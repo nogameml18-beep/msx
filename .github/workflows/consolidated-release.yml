@@ -1,0 +1,37 @@
+name: Consolidated release gate
+on:
+  push:
+    branches: [creditos-revendas-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 58e868f4978123ef3260d54f6c592ddfe060ca17
+          path: previous-production
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_consolidated_upgrade
+        env:
+          WV_PRODUCTION_CHECKOUT: previous-production
+  scale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_catalog_store
+      - run: python -m unittest -v test_catalog_store.Tests.test_million test_catalog_store.Tests.test_two_million_catalogs
+        env:
+          WV_SCALE_TEST: '1'
