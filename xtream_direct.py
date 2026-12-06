@@ -256,6 +256,21 @@ class XtreamDirect:
                     'token':self._token(owner,revision,'episode',episode,ext)})
         return items
 
+    def playback_ticket(self,owner,revision,kind,category,ident):
+        # Signed separately from playback tokens; only issued for authorized catalog items.
+        data=json.dumps([owner,revision,kind,category,ident,int(time.time())+900,secrets.token_hex(12)],separators=(',',':')).encode()
+        return base64.urlsafe_b64encode(data+hmac.digest(self.secret,b'view:'+data,'sha256')).decode().rstrip('=')
+
+    def verify_view(self,owner,revision,ticket):
+        try:
+            if not isinstance(ticket,str) or len(ticket)>2048:raise ValueError()
+            raw=base64.urlsafe_b64decode(ticket+'='*(-len(ticket)%4));data,sig=raw[:-32],raw[-32:]
+            if not hmac.compare_digest(sig,hmac.digest(self.secret,b'view:'+data,'sha256')):raise ValueError()
+            who,ver,kind,cat,ident,expiry,nonce=json.loads(data)
+            if who!=owner or ver!=revision or expiry<int(time.time()) or kind not in ('movie','series'):raise ValueError()
+            return kind,identifier(cat),identifier(ident),nonce
+        except Exception:raise ValueError('Comprovante de reprodução inválido') from None
+
     def playback(self,owner,revision,source,token):
         kind,ident,ext=self._verify(owner,revision,token)
         if kind=='series':raise ValueError('Selecione um episódio')
