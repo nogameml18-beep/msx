@@ -25,6 +25,7 @@ class XHR {
       case '/api/device/playlists/select':mode=d.playlist==='test-m'?'m3u':'xtream';result=[];break;
       case '/api/device/catalog/summary':result={version:revM,groups:[{kind:'movie',category:'Filmes',count:1}]};break;
       case '/api/device/catalog/page':result={items:[{kind:'movie',category:'Filmes',seq:1,name:'Ação'}],next:null};break;
+      case '/api/device/catalog/play':result={url:'https://example.invalid/movie/m3u/1.mp4'};break;
       default:throw Error(this.url);
     }
     this.responseText=JSON.stringify(result);this.onload();
@@ -52,7 +53,7 @@ function grid(data){
   search=await call('sk2');grid(search);assert.equal(lastQuery,'AC');
   let result=search.pages[0].items.find(i=>i.title==='Ação');
   assert.ok(!result.action.includes('device-token'));
-  const play=await call(action(result));assert.ok(play.items[0].action.startsWith('video:https://'));
+  const oldDirect=action(result);const play=await call(oldDirect);assert.ok(play.items[0].action.startsWith('video:https://'));
   search=await call('sback');assert.equal(lastQuery,'A');
   search=await call('sclear');grid(search);assert.ok(!search.pages[0].items.some(i=>i.title==='Ação'));
   const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));
@@ -64,6 +65,11 @@ function grid(data){
   assert.ok(!requests.some(([url])=>url.includes('provider/connect')));
 
   search=await call('sk0');grid(search);assert.ok(requests.some(([url,d])=>url.endsWith('catalog/page')&&d.query==='A'));
+  const oldLocal=action(search.pages[0].items.find(i=>i.title==='Ação'));assert.ok((await call(oldLocal)).items[0].action.startsWith('video:https://'));
+  const priorPlays=requests.filter(([u])=>u.endsWith('/play')).length;revM='rev-m-next';let stale=await call(oldLocal);assert.ok(stale.items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,priorPlays);
+  const switchBack=await call('lists');await call(action(switchBack.items.find(i=>i.title==='Xtream | Disponível')));assert.equal(mode,'xtream');
+  search=await call('sk0');grid(search);const fresh=action(search.pages[0].items.find(i=>i.title==='Ação'));assert.notEqual(fresh,oldDirect);stale=await call(oldDirect);assert.ok(stale.items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,priorPlays);
+  assert.ok((await call(fresh)).items[0].action.startsWith('video:https://'));
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
