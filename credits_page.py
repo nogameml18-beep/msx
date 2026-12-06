@@ -38,6 +38,7 @@ async function load(){
  for(const w of data.wallets){
   const card=node('div','','wallet');
   card.append(node('strong',w.name),node('div',w.balance.toLocaleString('pt-BR')+' créditos','balance'),node('small',w.enabled?'Ativa':'Suspensa'));
+  if(w.provider_identity)card.append(node('small','Provedor: '+(w.provider_identity.alias||'nome a definir')+' · Código: '+w.provider_identity.code));
   $('wallets').append(card);
  }
  ownGroup=role==='reseller'?data.wallets[0]?.group_id:null;
@@ -47,6 +48,7 @@ async function load(){
   const row=node('div','','entry');
   row.append(node('strong',w.name+' · '+w.balance+' créditos'),node('div',w.email),node('small','Sub-revenda de '+(w.parent_id===ownGroup&&ownGroup!==null?'você':names.get(w.parent_id)||'WhoVision')+' · '+(w.enabled?'Ativa':'Suspensa')));
   row.append(node('div','Modalidades: '+(w.annual_enabled&&w.monthly_enabled?'Anual e mensal':w.annual_enabled?'Anual':w.monthly_enabled?'Mensal':'Nenhuma')),node('div',w.annual_active+' ativas anuais · '+w.monthly_active+' ativas mensais'+(w.other_active?' · '+w.other_active+' sem plano':'')));
+  if(w.provider_identity)row.append(node('div','Provedor: '+(w.provider_identity.alias||'nome a definir')+' · Código: '+w.provider_identity.code));
   const link=node('a','Abrir revenda');link.href='/admin/reseller?group_id='+encodeURIComponent(w.group_id);row.append(document.createElement('br'),link);
   row.dataset.search=(w.name+' '+w.email).toLowerCase();
   $('tree').append(row);
@@ -88,8 +90,8 @@ $('searchNetwork').addEventListener('input',()=>{const q=$('searchNetwork').valu
 $('create').addEventListener('submit',async e=>{
  e.preventDefault();$('createButton').disabled=true;
  try{
-  await api('/api/admin/subresellers',{name:$('newName').value,email:$('newEmail').value,password:$('newPassword').value,annual:['annual','both'].includes($('newMode').value),monthly:['monthly','both'].includes($('newMode').value)});
-  $('create').reset();try{await load()}catch(e){}msg('Sub-revenda criada com saldo inicial zero.');
+  const created=await api('/api/admin/subresellers',{name:$('newName').value,email:$('newEmail').value,password:$('newPassword').value,annual:['annual','both'].includes($('newMode').value),monthly:['monthly','both'].includes($('newMode').value)});
+  $('create').reset();try{await load()}catch(e){}msg('Sub-revenda criada com saldo inicial zero.'+(created.provider_identity?' Código individual: '+created.provider_identity.code:''));
  }catch(e){msg(e.message+' · Se o resultado for incerto, confira a rede antes de repetir.')}
  finally{$('newPassword').value='';$('createButton').disabled=false}
 });

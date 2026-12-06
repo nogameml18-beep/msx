@@ -59,6 +59,13 @@ def init():
         c.execute('CREATE TABLE IF NOT EXISTS claimable_devices(code TEXT PRIMARY KEY)')
         c.execute('CREATE TABLE IF NOT EXISTS provider_login_allowed(code TEXT PRIMARY KEY,group_id INTEGER NOT NULL)')
 
+def provision_provider_identities():
+    if CATALOG_V3 is None:return
+    with connect() as c:
+        groups=[(r['group_id'],r['alias']) for r in c.execute("""SELECT a.group_id,COALESCE(p.alias,'') AS alias
+            FROM reseller_accounts a LEFT JOIN reseller_provider p ON p.group_id=a.group_id ORDER BY a.group_id""")]
+    CATALOG_V3.provider.identities(groups)
+
 def scoped_provider_urls(code,group):
     with connect() as c:
         r=c.execute("""SELECT d.expires,d.blocked,d.playlist,COALESCE(m.archived,0) AS archived,
@@ -299,6 +306,11 @@ class Handler(BaseHTTPRequestHandler):
                         result['unlimited']=True
                         result['network']=credits.network(c)
                         result['root_history']=credits.principal_history(c)
+                    visible={w['group_id'] for w in result['network']}|{w['group_id'] for w in result['wallets']}
+                    provider_groups=[(group,credits.provider_config(c,group)['alias']) for group in visible]
+                if CATALOG_V3 is not None:
+                    identities=CATALOG_V3.provider.identities(provider_groups)
+                    for row in result['network']+result['wallets']:row['provider_identity']=identities[row['group_id']]
                 return self.send(200,result)
             if path=='/api/admin/account':
                 identity=self.identity()
@@ -494,7 +506,8 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('INSERT INTO reseller_profiles(group_id,created_at) VALUES (?,?)',(group,now))
                     c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if parent is None else 'reseller:'+str(parent),'Conta criada',now))
                     if annual or monthly:credits.set_modalities(c,group,annual,monthly,now,parent)
-                return self.send(201,{'ok':True,'group_id':group})
+                    provider_identity=CATALOG_V3.provider.identity(group) if CATALOG_V3 is not None else None
+                return self.send(201,{'ok':True,'group_id':group,'provider_identity':provider_identity})
             if path=='/api/admin/reseller-modalities':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -733,6 +746,7 @@ class Handler(BaseHTTPRequestHandler):
                         if c.execute('SELECT 1 FROM admin_identity WHERE email=?',(email,)).fetchone() or c.execute('SELECT 1 FROM reseller_accounts WHERE email=? AND group_id!=?',(email,group)).fetchone():raise ValueError('E-mail já utilizado')
                         salt=secrets.token_hex(16)
                         c.execute('INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?) ON CONFLICT(group_id) DO UPDATE SET email=excluded.email,salt=excluded.salt,password_hash=excluded.password_hash,generation=generation+1',(group,email,salt,reseller_hash(password,salt)))
+                        if CATALOG_V3 is not None:CATALOG_V3.provider.identity(group,credits.provider_config(c,group)['alias'])
                     elif action in ('enable','disable'):
                         if not c.execute('UPDATE reseller_accounts SET enabled=?,generation=generation+1 WHERE group_id=?',(int(action=='enable'),group)).rowcount:raise ValueError('Conta não encontrada')
                     else:raise ValueError('Ação inválida')
@@ -863,5 +877,5 @@ if __name__=='__main__':
     DB.parent.mkdir(parents=True,exist_ok=True)
     if len(PASSWORD)<12:raise SystemExit('Defina WV_ADMIN_PASSWORD com pelo menos 12 caracteres.')
     init()
-    CATALOG_V3=CatalogJobs(DB.parent/'catalog-v3.sqlite3'); CATALOG_V3.scoped_provider_urls=scoped_provider_urls; CATALOG_V3.start()
+    CATALOG_V3=CatalogJobs(DB.parent/'catalog-v3.sqlite3'); CATALOG_V3.scoped_provider_urls=scoped_provider_urls; provision_provider_identities(); CATALOG_V3.start()
     host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);ThreadingHTTPServer((host,port),Handler).serve_forever()

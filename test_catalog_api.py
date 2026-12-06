@@ -197,6 +197,37 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
 
+    def test_individual_provider_codes_at_creation(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,parent,_=self.post('/api/admin/subresellers',{'name':'ProviderParent','email':'providerparent@example.invalid','password':'fixture-password-123','annual':True},admin)
+        self.assertEqual(st,201)
+        _,_,reseller=self.post('/api/admin/login',{'email':'providerparent@example.invalid','password':'fixture-password-123'})
+        reseller=reseller.split(';')[0]
+        st,child,_=self.post('/api/admin/subresellers',{'name':'ProviderChild','email':'providerchild@example.invalid','password':'fixture-password-123','annual':True},reseller)
+        self.assertEqual(st,201)
+        p=parent['provider_identity']['code'];q=child['provider_identity']['code']
+        root=server.CATALOG_V3.provider.config()['code']
+        self.assertRegex(p,r'^[1-9][0-9]{5}$')
+        self.assertRegex(q,r'^[1-9][0-9]{5}$')
+        self.assertEqual(len({p,q,root}),3)
+        self.assertEqual(server.CATALOG_V3.provider.find_identity(p),parent['group_id'])
+        self.assertEqual(server.CATALOG_V3.provider.find_identity(q),child['group_id'])
+        server.provision_provider_identities()
+        self.assertEqual(server.CATALOG_V3.provider.identity(child['group_id'])['code'],q)
+        self.assertEqual(self.post('/api/admin/reseller-provider',{'group_id':parent['group_id'],'action':'code','code':q},admin)[0],400)
+        _,device,_=self.post('/api/device/register',{})
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Fixture','days':365},admin)[0],200)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Fixture','group_id':parent['group_id'],'category':'annual'},admin)[0],200)
+        self.assertEqual(self.post('/api/admin/provider-login',{'action':'enable','code':device['code']},reseller)[0],200)
+        self.assertEqual(self.post('/api/admin/reseller-provider',{'group_id':parent['group_id'],'action':'add','url':'https://example.invalid'},reseller)[0],200)
+        payload={'token':device['token'],'provider':q,'username':'alice','password':'fixture'}
+        self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
+        self.assertEqual(self.post('/api/device/provider/connect',{**payload,'provider':root})[0],403)
+        self.assertEqual(self.post('/api/device/provider/connect',{**payload,'provider':p})[0],202)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual(self.post('/api/device/status',{'token':device['token']})[1]['catalog_mode'],'xtream')
+
     def test_reseller_provider_dns_isolation(self):
         def login(email,password):
             st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})

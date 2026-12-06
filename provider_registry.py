@@ -67,6 +67,11 @@ class ProviderRegistry:
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             return self._identity(db,group,legacy)
+    def identities(self,groups):
+        """Provision persistent codes for registered groups, never reassign existing identifiers."""
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            return {group:self._identity(db,group,legacy) for group,legacy in groups}
     def identity_change(self,group,action,value,legacy=''):
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
