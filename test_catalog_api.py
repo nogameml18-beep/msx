@@ -51,6 +51,60 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_reseller_requests_invitation_approval_and_scope(self):
+        def login(email,password):
+            st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(st,200);return cookie.split(';')[0]
+        admin=login('admin@example.invalid',server.PASSWORD)
+        groups=[]
+        for name in ('RequestParent','RequestOther'):
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'fixture-password-123','annual':True},admin)
+            self.assertEqual(st,201);groups.append(g['group_id'])
+        p=login('requestparent@example.invalid','fixture-password-123')
+        other=login('requestother@example.invalid','fixture-password-123')
+        path='/api/admin/reseller-requests'
+        self.assertEqual(self.post(path,{'action':'invite'})[0],401)
+        st,invite,_=self.post(path,{'action':'invite'},p)
+        self.assertEqual(st,200)
+        data={'token':invite['token'],'name':'Requested child','email':'requested@example.invalid','phone':'71999999999','password':'fixture-password-123','annual':True,'monthly':True}
+        self.assertEqual(self.post('/api/reseller/signup',{**data,'token':'x'*43})[0],400)
+        self.assertEqual(self.post('/api/reseller/signup',data)[0],202)
+        self.assertEqual(self.post('/api/reseller/signup',data)[0],202)
+        self.assertEqual(self.post('/api/admin/login',{'email':data['email'],'password':data['password']})[0],401)
+        with server.connect() as db:
+            r=db.execute('SELECT * FROM reseller_requests').fetchone()
+            ident=r['id'];self.assertEqual(r['parent_id'],groups[0]);self.assertNotEqual(r['password_hash'],data['password'])
+            self.assertEqual(db.execute('SELECT count(*) FROM reseller_requests').fetchone()[0],1)
+        def get(cookie):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path,headers={'Cookie':cookie})
+                response=c.getresponse();return response.status,json.loads(response.read())
+            finally:c.close()
+        self.assertEqual(get(other)[1]['requests'],[])
+        self.assertEqual(get(p)[1]['pending'],1)
+        self.assertNotIn('password_hash',json.dumps(get(admin)[1]))
+        decision={'action':'approve','id':ident,'annual':True,'monthly':True}
+        self.assertEqual(self.post(path,decision,other)[0],403)
+        self.assertEqual(self.post(path,decision,p)[0],403)
+        st,approved,_=self.post(path,decision,admin)
+        self.assertEqual(st,200);group=approved['group_id']
+        self.assertRegex(approved['provider_identity']['code'],r'^[1-9][0-9]{5}$')
+        self.assertEqual(self.post(path,decision,admin)[0],400)
+        with server.connect() as db:
+            self.assertEqual(server.credits.parent_of(db,group),groups[0])
+            self.assertTrue(server.credits.monthly_enabled(db,group))
+            self.assertTrue(server.credits.annual_enabled(db,group))
+            self.assertEqual(server.credits.balance(db,group),0)
+            self.assertEqual(db.execute('SELECT password_hash FROM reseller_requests WHERE id=?',(ident,)).fetchone()[0],'')
+        login(data['email'],data['password'])
+        self.assertEqual(self.post('/api/reseller/signup',{**data,'email':'reject@example.invalid','name':'Rejected child'})[0],202)
+        rejected=next(r for r in get(p)[1]['requests'] if r['state']=='pending')
+        self.assertEqual(self.post(path,{'action':'reject','id':rejected['id']},p)[0],200)
+        self.assertEqual(self.post(path,{'action':'revoke'},p)[0],200)
+        self.assertEqual(self.post('/api/reseller/signup',{**data,'email':'after@example.invalid'})[0],400)
+        self.assertEqual(get(p)[1]['pending'],0)
+
     def test_admin_delegation_scope_rotation_and_return(self):
         def login(email,password):
             status,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
