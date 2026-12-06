@@ -123,6 +123,8 @@ class CatalogJobs:
                 context='direct:'+row['owner']+':'+row['revision']
                 if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
                 else:db.execute('UPDATE direct_playlists SET source=? WHERE owner=?',(self.vault.seal(row['source'],context),row['owner']))
+            for row in db.execute('SELECT owner,revision,source FROM m3u_refresh_sources').fetchall():
+                self.vault.open(row['source'],'m3u:'+row['owner']+':'+row['revision'])
     def direct_source(self,owner):
         with self.store.connect() as db:
             row=db.execute('SELECT revision,source FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
@@ -330,12 +332,15 @@ class CatalogJobs:
                 self.check_space()
                 # Scope is derived only from the actual validated import origin, never a client-supplied ID.
                 scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
+                def publish_local(db):
+                    owner=job['owner'];revision=self.store._active(db,owner)['id']
+                    db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
+                    db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
+                    db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(owner,revision,self.vault.seal(source,'m3u:'+owner+':'+revision)))
                 with self.opener(source) as stream:
-                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=lambda db:(db.execute('DELETE FROM direct_playlists WHERE owner=?',(job['owner'],)),db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))))
+                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=publish_local)
                 self.direct.invalidate(job['owner'])
                 with self.store.connect() as db:
-                    revision=self._active(db,job['owner'])['id']
-                    db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(source,'m3u:'+job['owner']+':'+revision)))
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
             except Exception as error:
                 # Never persist raw exceptions, source URLs or credentials in public status.
