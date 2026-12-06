@@ -267,22 +267,16 @@ class CatalogStore:
                 with self.connect() as db:
                     db.execute('BEGIN IMMEDIATE')
                     if db.execute('SELECT 1 FROM catalog_active WHERE version=?',(key,)).fetchone():break
-                    n=db.execute('DELETE FROM catalog_items WHERE version=? AND seq IN (SELECT seq FROM catalog_items WHERE version=? ORDER BY seq LIMIT 2000)',(key,key)).rowcount
-                    removed+=n
-                    if not n:
+                    rows=db.execute('SELECT seq,meta_id FROM catalog_items WHERE version=? ORDER BY seq LIMIT 2000',(key,)).fetchall()
+                    if not rows:
                         db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND state IN ('retired','failed')",(key,))
                         break
-        # Do not scan metadata or vacuum on a normal import with nothing retired.
+                    db.executemany('DELETE FROM catalog_items WHERE version=? AND seq=?',[(key,r['seq']) for r in rows])
+                    removed+=len(rows)
+                    # Remove only the metadata touched by this retired/failed batch,
+                    # in the same transaction. Shared references remain protected.
+                    db.executemany('DELETE FROM shared_metadata WHERE id=? AND NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=shared_metadata.id)',[(mid,) for mid in {r['meta_id'] for r in rows}])
         if not keys:return removed
-        # No metadata is removed while a membership (including staging) references it.
-        last=0
-        while True:
-            with self.connect() as db:
-                db.execute('BEGIN IMMEDIATE')
-                ids=[r[0] for r in db.execute('SELECT m.id FROM shared_metadata m WHERE m.id>? AND NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=m.id) ORDER BY m.id LIMIT 2000',(last,))]
-                if not ids:break
-                db.executemany('DELETE FROM shared_metadata WHERE id=? AND NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=shared_metadata.id)',[(x,) for x in ids])
-                last=ids[-1]
         with self.connect() as db:
             db.execute('PRAGMA incremental_vacuum(2048)')
         return removed
