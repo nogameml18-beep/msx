@@ -200,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(202,CATALOG_V3.enqueue(code,d.get('url','')))
                 result=CATALOG_V3.status(CATALOG_V3.playlist_owner(code,str(d.get('playlist',''))),str(d.get('id','')))
                 return self.send(200,result) if result else self.send(200,{'state':'none','count':0})
-            if path in ('/api/device/catalog/summary','/api/device/catalog/page','/api/device/catalog/play','/api/device/playlists','/api/device/playlists/select'):
+            if path in ('/api/device/catalog/summary','/api/device/catalog/page','/api/device/catalog/play','/api/device/playlists','/api/device/playlists/select','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play'):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
                 token=str(d.get('token',''))
                 with connect() as c:
@@ -211,6 +211,20 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/device/playlists':return self.send(200,CATALOG_V3.playlist_rows(device['code']))
                 if path=='/api/device/playlists/select':return self.send(200,CATALOG_V3.select_playlist(device['code'],str(d.get('playlist',''))))
                 owner=CATALOG_V3.selected_owner(device['code']); store=CATALOG_V3.store
+                source=CATALOG_V3.direct_source(owner)
+                if path.startswith('/api/device/xtream/'):
+                    if not source:return self.send(409,{'error':'Lista Xtream não selecionada'})
+                    revision,config=source
+                    if d.get('version')!=revision:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                    direct=CATALOG_V3.direct
+                    if path.endswith('/categories'):result=direct.categories(owner,revision,config,d.get('kind'))
+                    elif path.endswith('/page'):result=direct.page(owner,revision,config,d.get('kind'),d.get('category'),offset=d.get('after',0),limit=d.get('limit',60),query=d.get('query') or '')
+                    elif path.endswith('/episodes'):result=direct.episodes(owner,revision,config,d.get('item_token'))
+                    else:result={'url':direct.playback(owner,revision,config,d.get('item_token'))}
+                    # Reject a result fetched while an administrator changed or removed the selected list.
+                    if CATALOG_V3.selected_owner(device['code'])!=owner or CATALOG_V3.direct_source(owner)!=source:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                    return self.send(200,result)
+                if source:return self.send(409,{'error':'Use o modo Xtream do player'})
                 if path.endswith('/summary'):return self.send(200,store.summary(owner))
                 if path.endswith('/page'):
                     return self.send(200,store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),after=d.get('after',0),limit=d.get('limit',60),version=d.get('version')))
@@ -232,11 +246,12 @@ class Handler(BaseHTTPRequestHandler):
                 result={'code':r['code'],'mac':device_mac(r['code']),'status':status,'expires':r['expires'],'revision':digest(legacy_playlist) if status=='active' else ''}
                 if status=='active' and CATALOG_V3 is not None:
                     owner=CATALOG_V3.selected_owner(r['code'])
-                    with CATALOG_V3.store.connect() as c: a=CATALOG_V3.store._active(c,owner)
+                    with CATALOG_V3.store.connect() as c: a=CATALOG_V3._active(c,owner)
                     if a:
-                        result.update({'catalog_v3':True,'revision':a['id'],'count':a['count']})
+                        result.update({'catalog_v3':True,'revision':a['id'],'count':a['count'],'catalog_mode':a['mode']})
                 if status=='active' and d.get('catalog'):
                     if result.get('catalog_v3'):
+                        if result.get('catalog_mode')=='xtream' and not d.get('supports_xtream'):return self.send(409,{'error':'Atualize o player para o modo Xtream'})
                         if not d.get('supports_v3'):return self.send(409,{'error':'Atualize o player para o catálogo V3'})
                     else:result['items']=json.loads(legacy_playlist)
                 return self.send(200,result)
