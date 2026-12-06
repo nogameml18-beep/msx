@@ -208,8 +208,11 @@ class CatalogJobs:
                     enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
                     request['urls']=[u for u in request['urls'] if u in enabled]
                     source,matched=resolve(request,self.opener)
+                origin,port=validate_url(source)
+                # Scope is derived only from the actual validated import origin, never a client-supplied ID.
+                scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
                 with self.opener(source) as stream:
-                    result=self.store.import_stream(job['owner'],stream,progress)
+                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope)
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
             except Exception:
