@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, blocked=false, mode='xtream', lastQuery, requests=[];
+let handler, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m';
 class XHR {
   open(method,url){this.url=url;}
   setRequestHeader(){}
@@ -13,15 +13,17 @@ class XHR {
     const d=JSON.parse(body);requests.push([this.url,d]);let result;
     this.status=200;
     switch(this.url){
-      case '/api/device/status':result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':'rev-m',code:'TEST',mac:'02:00:00:00:00:01'};break;
+      case '/api/device/status':result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,code:'TEST',mac:'02:00:00:00:00:01'};break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
       case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:'movie',category:'7',id:'123',name:'Ação',token:'private-ref'}]};break;
       case '/api/device/xtream/search':lastQuery=d.query;result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
       case '/api/device/xtream/resolve':result={token:'private-ref'};break;
       case '/api/device/xtream/play':result={url:'https://example.invalid/movie/test/123.mp4'};break;
       case '/api/device/playlists':result=[{id:'test-x',name:'Xtream',ready:true,selected:mode==='xtream'},{id:'test-m',name:'M3U',ready:true,selected:mode==='m3u'}];break;
+      case '/api/device/playlists/refresh':result=mode==='xtream'?{state:'ready',mode:'xtream'}:{state:'queued',id:'job-1',playlist:'test-m'};break;
+      case '/api/device/playlists/refresh-status':result={state:refreshState,count:refreshState==='running'?12:1};break;
       case '/api/device/playlists/select':mode=d.playlist==='test-m'?'m3u':'xtream';result=[];break;
-      case '/api/device/catalog/summary':result={version:'rev-m',groups:[{kind:'movie',category:'Filmes',count:1}]};break;
+      case '/api/device/catalog/summary':result={version:revM,groups:[{kind:'movie',category:'Filmes',count:1}]};break;
       case '/api/device/catalog/page':result={items:[{kind:'movie',category:'Filmes',seq:1,name:'Ação'}],next:null};break;
       default:throw Error(this.url);
     }
@@ -53,7 +55,14 @@ function grid(data){
   const play=await call(action(result));assert.ok(play.items[0].action.startsWith('video:https://'));
   search=await call('sback');assert.equal(lastQuery,'A');
   search=await call('sclear');grid(search);assert.ok(!search.pages[0].items.some(i=>i.title==='Ação'));
-  const lists=await call('lists');await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));
+  const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));
+  let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
+  const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
+  refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('12 itens')));assert.equal(mode,'m3u');
+  refreshState='failed';refreshed=await call('refreshProgress');assert.ok(refreshed.items.some(i=>i.title.includes('preservado')));assert.equal(mode,'m3u');assert.equal(revM,'rev-m');
+  refreshState='running';await call('refreshList');refreshState='ready';revM='rev-m-new';refreshed=await call('refreshProgress');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'m3u');
+  assert.ok(!requests.some(([url])=>url.includes('provider/connect')));
+
   search=await call('sk0');grid(search);assert.ok(requests.some(([url,d])=>url.endsWith('catalog/page')&&d.query==='A'));
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
