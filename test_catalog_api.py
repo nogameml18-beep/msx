@@ -685,6 +685,20 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(server.credits.detail(db,group,None,row['created_at'])['counts']['trial'],0)
             self.assertEqual(server.credits.balance(db,group),0)
         self.assertEqual(self.post(path,{**payload,'request_id':'trial-fixture-000003'},r)[0],400)
+        # A different device can convert a trial into an annual license without carrying over free days.
+        _,annual_device,_=self.post('/api/device/register',{})
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':annual_device['code'],'group_id':group,'name':'Annual fixture','category':'unclassified'},admin)[0],200)
+        self.assertEqual(self.post(path,{'code':annual_device['code'],'name':'Annual fixture','request_id':'trial-annual-000001'},r)[0],200)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':group,'annual':True,'monthly':True},admin)[0],200)
+        self.assertEqual(self.post('/api/admin/credits',{'action':'transfer','group_id':group,'quantity':1,'reason':'Purchase','request_id':'trial-credit-000001'},admin)[0],200)
+        st,annual,_=self.post('/api/admin/credits',{'action':'annual','group_id':group,'code':annual_device['code'],'reason':'Trial conversion','request_id':'trial-annual-000002'},r)
+        self.assertEqual(st,200)
+        with server.connect() as db:
+            row=db.execute("SELECT created_at FROM annual_credit_operations WHERE request_id='trial-annual-000002'").fetchone()
+            self.assertEqual(annual['expires']-row['created_at'],365*86400)
+            self.assertEqual(server.credits.balance(db,group),0)
+        self.assertEqual(self.post(path,{'code':annual_device['code'],'name':'Annual fixture','request_id':'trial-annual-000003'},r)[0],400)
+
 
     def test_monthly_is_separate_from_annual_credits(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
