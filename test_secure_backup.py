@@ -1,4 +1,4 @@
-import contextlib,http.client,io,json,sqlite3,tempfile,threading,unittest
+import contextlib,http.client,io,json,re,sqlite3,tempfile,threading,unittest
 from pathlib import Path
 from urllib.parse import urlencode
 from http.server import ThreadingHTTPServer
@@ -32,12 +32,18 @@ class BackupTests(unittest.TestCase):
                 self.assertEqual(req('POST','/api/admin/backup',form,headers)[0],401)
                 st,_,h=req('POST','/api/admin/login',json.dumps({'password':server.PASSWORD}),{'Content-Type':'application/json'})
                 self.assertEqual(st,200);headers['Cookie']=h['Set-Cookie'].split(';')[0]
-                self.assertEqual(req('GET','/admin/backup',headers=headers)[0],200)
+                st,html,_=req('GET','/admin/backup',headers=headers);self.assertEqual(st,200)
+                csrf=re.search(rb'name="csrf" value="([0-9a-f]{64})"',html).group(1).decode()
+                self.assertEqual(req('POST','/api/admin/backup',form,headers)[0],403)
+                form+='&csrf='+csrf
                 self.assertEqual(req('POST','/api/admin/backup',form,{**headers,'Origin':'https://invalid.example'})[0],403)
+                self.assertEqual(req('POST','/api/admin/backup',form,{**headers,'Origin':'null','Sec-Fetch-Site':'cross-site'})[0],403)
+                # Reset fixture-only rate limit so rejected test submissions do not mask subsequent checks.
+                server.ATTEMPTS.clear()
                 jobs.guard.acquire()
                 try:self.assertEqual(req('POST','/api/admin/backup',form,headers)[0],503)
                 finally:jobs.guard.release()
-                st,body,h=req('POST','/api/admin/backup',form,headers);self.assertEqual(st,200)
+                st,body,h=req('POST','/api/admin/backup',form,{**headers,'Origin':'null','Sec-Fetch-Site':'same-origin'});self.assertEqual(st,200)
                 self.assertIn('attachment',h['Content-Disposition']);self.assertEqual(int(h['Content-Length']),len(body))
                 self.assertNotIn(b'Fixture movie',body);self.assertNotIn(b'demo/secret',body)
                 backup=root/'snapshot.wvbackup';backup.write_bytes(body)
