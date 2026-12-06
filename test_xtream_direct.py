@@ -45,6 +45,22 @@ class DirectTests(unittest.TestCase):
         self.assertLessEqual(d.used,d.cache_bytes)
         d.invalidate('a')
         self.assertFalse(any(k[0]=='a' for k in d.cache))
+    def test_search_and_favorite_revalidation(self):
+        d=self.direct
+        cursor=None;results=[];calls=0
+        while True:
+            p=d.search('a','v1',self.a,'Filme 1',cursor,limit=5)
+            results.extend(p['items']);cursor=p['next'];calls+=1
+            self.assertLess(calls,100)
+            if cursor is None:break
+        self.assertEqual(sum(i['kind']=='movie' for i in results),35)
+        favorite=next(i for i in results if i['kind']=='movie')
+        renewed=d.resolve_item('a','v1',self.a,favorite['kind'],favorite['category'],favorite['id'])
+        self.assertEqual(renewed['id'],favorite['id'])
+        self.assertIn('/alice/secret/',d.playback('a','v1',self.a,renewed['token']))
+        with self.assertRaises(ValueError):d.resolve_item('b','v1',self.b,favorite['kind'],favorite['category'],favorite['id'])
+        with self.assertRaises(ValueError):d.resolve_item('a','v1',self.a,'movie','1','999999')
+        with self.assertRaises(ValueError):d.search('a','v1',self.a,'x')
     def test_episodes(self):
         d=self.direct
         item=d.page('a','v1',self.a,'series','1')['items'][0]
