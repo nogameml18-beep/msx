@@ -101,7 +101,7 @@ class CatalogJobs:
                 WHERE p.device=? ORDER BY p.created,p.id""",(device,)).fetchall()
             default=self.store._active(db,device)
             choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
-            selected=choice[0] if choice else device
+            selected=choice[0] if choice and any(r['id']==choice[0] and r['count'] for r in rows) else device if default else next((r['id'] for r in rows if r['count']),device)
             result=[dict(r,selected=r['id']==selected) for r in rows]
             if default:result.insert(0,{'id':device,'name':'Lista principal','count':default['count'],'state':'ready','selected':selected==device})
             return result
@@ -170,6 +170,7 @@ class CatalogJobs:
             if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
                 raise ValueError('Fila de importação cheia')
             now=int(time.time()); job=uuid.uuid4().hex
+            if ':' in owner and not new_playlist and not db.execute('SELECT 1 FROM device_playlists WHERE id=?',(owner,)).fetchone():raise ValueError('Lista não encontrada')
             if new_playlist:
                 device,name=new_playlist
                 if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
