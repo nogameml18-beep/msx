@@ -40,6 +40,22 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_mac_and_pending_provider(self):
+        _,a,_=self.post('/api/device/register',{})
+        self.assertRegex(a['mac'],r'^02(?::[0-9A-F]{2}){5}$')
+        self.assertEqual(server.device_code(a['mac']),a['code'])
+        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        self.assertEqual(self.post('/api/admin/provider',{'action':'add','url':'http://example.invalid'},cookie)[0],200)
+        p=server.CATALOG_V3.provider.config()
+        status,j,_=self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})
+        self.assertEqual(status,202)
+        self.assertEqual(self.post('/api/device/provider/status',{'token':a['token'],'id':j['id']})[1]['state'],'queued')
+        self.assertEqual(self.post('/api/device/catalog/page',{'token':a['token']})[0],403)
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':a['mac'],'name':'test','days':365},cookie)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
+        self.post('/api/admin/update',{'action':'block','code':a['mac']},cookie)
+        self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
     def test_end_to_end(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
