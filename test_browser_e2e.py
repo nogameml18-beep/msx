@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import sys
 import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -96,8 +97,20 @@ class BrowserTests(unittest.TestCase):
                     playlists={}
                     for name,source in [('Direct','http://127.0.0.1:25461/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','http://127.0.0.1:25461/catalog')]:
                         job=api('/api/admin/playlists',{'action':'add','code':mac,'name':name,'url':source})
-                        self.assertTrue(jobs.process_one())
-                        self.assertEqual(jobs.status(job['playlist'],job['id'])['state'],'ready')
+                        # Only synthetic data in this fixture; capture the exact exception
+                        # swallowed by the production importer's sanitized error handler.
+                        failures=[]
+                        def trace(frame,event,arg):
+                            if event=='exception' and frame.f_code.co_name=='process_one' and frame.f_globals.get('__name__')=='catalog_jobs':
+                                failures.append(type(arg[1]).__name__+': '+str(arg[1]))
+                            return trace
+                        previous=sys.gettrace()
+                        try:
+                            sys.settrace(trace)
+                            self.assertTrue(jobs.process_one())
+                        finally:sys.settrace(previous)
+                        status=jobs.status(job['playlist'],job['id'])
+                        self.assertEqual(status['state'],'ready',f'{name}: {status["message"]}; fixture errors={failures}')
                         playlists[name]=job['playlist']
                     device_token=page.evaluate("localStorage.getItem('wv_device_token')")
                     api('/api/device/playlists/select',{'token':device_token,'playlist':playlists['Direct']})
