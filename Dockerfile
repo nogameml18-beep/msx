@@ -8,7 +8,7 @@ WORKDIR /app
 COPY --from=media /vendor /app/vendor
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
-COPY server.py catalog_store.py catalog_jobs.py provider_registry.py xtream_direct.py source_vault.py secure_backup.py credits.py credits_page.py pix_payload.py /app/
-RUN python -m py_compile server.py catalog_store.py catalog_jobs.py provider_registry.py xtream_direct.py source_vault.py secure_backup.py credits.py credits_page.py pix_payload.py
+COPY server.py catalog_store.py catalog_jobs.py provider_registry.py xtream_direct.py source_vault.py secure_backup.py credits.py credits_page.py pix_payload.py pix_bank.py /app/
+RUN python -m py_compile server.py catalog_store.py catalog_jobs.py provider_registry.py xtream_direct.py source_vault.py secure_backup.py credits.py credits_page.py pix_payload.py pix_bank.py
 ENV WV_BIND=0.0.0.0 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 CMD ["python", "server.py"]

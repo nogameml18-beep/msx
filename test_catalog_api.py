@@ -51,6 +51,70 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_internal_bank_reconciliation_isolated_and_idempotent(self):
+        import time
+        from dataclasses import replace
+        from datetime import datetime
+        import pix_bank
+        now=int(time.time());period=datetime.fromtimestamp(now,server.credits.BILLING_TZ).strftime('%Y-%m')
+        def login(email,password):
+            st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(st,200);return cookie.split(';')[0]
+        admin=login('admin@example.invalid',server.PASSWORD)
+        def create(name,parent):
+            email=name.lower()+'@example.invalid'
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':email,'password':'fixture-password-123','monthly':True},parent)
+            self.assertEqual(st,201)
+            return g['group_id'],login(email,'fixture-password-123')
+        a,ca=create('BankParent',admin)
+        b,cb=create('BankChild',ca)
+        c,cc=create('BankOther',admin)
+        def config(cookie,key):
+            return self.post('/api/admin/pix-settings',{'enabled':True,'key':key,'name':'Recebedor Teste','city':'Salvador'},cookie)[0]
+        self.assertEqual(config(admin,'root@example.invalid'),200)
+        self.assertEqual(config(ca,'parent@example.invalid'),200)
+        with server.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for g in (a,b,c):
+                db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(g,period,'active_network',5,200,1000,period+'-26',now))
+            ids={r['group_id']:r['id'] for r in db.execute('SELECT id,group_id FROM monthly_invoices')}
+            with self.assertRaises(ValueError):
+                pix_bank.bind_verified_account(db,a,'fixture','parent-account','wrong@example.invalid',now)
+            pix_bank.bind_verified_account(db,0,'fixture','root-account','root@example.invalid',now)
+            pix_bank.bind_verified_account(db,a,'fixture','parent-account','parent@example.invalid',now)
+            with self.assertRaises(PermissionError):
+                pix_bank.bind_verified_account(db,a,'fixture','root-account','parent@example.invalid',now)
+        st,p,_=self.post('/api/admin/billing/pix',{'group_id':b,'invoice_id':ids[b]},cb)
+        self.assertEqual(st,200)
+        event=pix_bank.VerifiedReceipt('fixture','parent-account','event-1','E'+'3'*31,p['txid'],1000,int(time.time())+1)
+        with server.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            wrong=replace(event,account_ref='root-account',event_ref='wrong-account')
+            self.assertEqual(pix_bank.reconcile_verified_receipt(db,wrong,int(time.time())+1)['reason'],'unmatched_issuance')
+            mismatch=replace(event,event_ref='wrong-amount',amount_cents=999)
+            self.assertEqual(pix_bank.reconcile_verified_receipt(db,mismatch,int(time.time())+1)['reason'],'amount_or_date_mismatch')
+            self.assertEqual(db.execute('SELECT count(*) FROM invoice_payments').fetchone()[0],0)
+            self.assertEqual(pix_bank.reconcile_verified_receipt(db,event,int(time.time())+1)['state'],'applied')
+            self.assertTrue(pix_bank.reconcile_verified_receipt(db,event,int(time.time())+1)['replayed'])
+            self.assertEqual(pix_bank.reconcile_verified_receipt(db,replace(event,event_ref='second-event'),int(time.time())+1)['state'],'already_recorded')
+            with self.assertRaises(ValueError):
+                pix_bank.reconcile_verified_receipt(db,replace(event,amount_cents=500),int(time.time())+1)
+            invoice=server.credits.billing_snapshot(db,b,b,now)['invoices'][0]
+            self.assertEqual(invoice['status'],'paid')
+            self.assertEqual(invoice['payments'][0]['confirmation_mode'],'bank_verified')
+            self.assertEqual(db.execute('SELECT count(*) FROM invoice_payments').fetchone()[0],1)
+            self.assertEqual(pix_bank.status(db,a)['counts']['applied'],1)
+            self.assertEqual(pix_bank.status(db,0)['counts']['applied'],0)
+        st,p,_=self.post('/api/admin/billing/pix',{'group_id':c,'invoice_id':ids[c]},cc)
+        self.assertEqual(st,200)
+        self.assertEqual(config(admin,'rotated@example.invalid'),200)
+        with server.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            stale=replace(event,account_ref='root-account',event_ref='rotated',bank_id='E'+'4'*31,txid=p['txid'],received_at=int(time.time())+1)
+            self.assertEqual(pix_bank.reconcile_verified_receipt(db,stale,int(time.time())+1)['reason'],'binding_revoked')
+            self.assertEqual(db.execute('SELECT count(*) FROM invoice_payments').fetchone()[0],1)
+            self.assertFalse(pix_bank.status(db,0)['adapter_available'])
+
     def test_pix_issuance_audit_key_rotation_and_privacy(self):
         import time
         from datetime import datetime
