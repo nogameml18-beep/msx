@@ -330,6 +330,43 @@ class BrowserTests(unittest.TestCase):
             finally:
                 http.shutdown();http.server_close();thread.join()
 
+    def test_delegated_session_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server.DB=Path(temp)/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    r=context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                    self.assertTrue(r.ok)
+                    r=context.request.post(url+'/api/admin/subresellers',data={'name':'Delegated fixture','email':'delegate@example.invalid','password':'fixture-password-123'})
+                    self.assertTrue(r.ok)
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin/resellers')
+                    page.once('dialog',lambda d:d.accept())
+                    page.get_by_role('button',name='Entrar',exact=True).click()
+                    expect(page.locator('#delegatedBanner')).to_be_visible()
+                    expect(page.locator('#app')).to_be_visible()
+                    self.assertTrue(context.request.get(url+'/api/admin/account').json()['delegated'])
+                    page.locator('#bottomNav button[data-page="resellers"]').click()
+                    expect(page.locator('#delegatedBanner')).to_be_visible()
+                    page.locator('#leaveDelegation').click()
+                    expect(page.locator('#delegatedBanner')).to_have_count(0)
+                    expect(page.locator('#tree')).to_contain_text('Delegated fixture')
+                    self.assertEqual(context.request.get(url+'/api/admin/account').json()['role'],'admin')
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+
     def test_reseller_detail_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             server.DB=Path(temp)/'devices.sqlite3'
