@@ -51,6 +51,53 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_reseller_account_isolation_and_revocation(self):
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        def get(path,cookie=None):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path,headers={'Cookie':cookie} if cookie else {})
+                r=c.getresponse();return r.status,json.loads(r.read())
+            finally:c.close()
+        for name in ('Group A','Group B'):
+            self.assertEqual(self.post('/api/admin/client-groups',{'action':'add','name':name},cookie)[0],200)
+        groups=get('/api/admin/client-groups',cookie)[1]
+        ga,gb=groups[0]['id'],groups[1]['id']
+        for device,group in ((a,ga),(b,gb)):
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Fixture','days':365},cookie)[0],200)
+            self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Fixture','group_id':group,'category':'annual'},cookie)[0],200)
+        credentials={'email':'revenda@example.invalid','password':'test-only-passphrase'}
+        self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'save','group_id':ga,**credentials},cookie)[0],200)
+        st,_,reseller=self.post('/api/admin/login',credentials)
+        self.assertEqual(st,200);reseller=reseller.split(';')[0]
+        self.assertEqual(get('/api/admin/account',reseller)[1]['role'],'reseller')
+        self.assertEqual([d['code'] for d in get('/api/admin/devices',reseller)[1]],[a['code']])
+        self.assertEqual([g['id'] for g in get('/api/admin/client-groups',reseller)[1]],[ga])
+        self.assertEqual(get('/api/admin/reseller-accounts',reseller)[0],401)
+        self.assertEqual(get('/api/admin/provider',reseller)[0],401)
+        for endpoint,payload in (('playlists',{'action':'list','code':a['code']}),('update',{'action':'activate','code':a['code'],'days':365}),('client-groups',{'action':'add','name':'Unauthorized'}),('reseller-accounts',{'action':'disable','group_id':gb})):
+            self.assertEqual(self.post('/api/admin/'+endpoint,payload,reseller)[0],401)
+        edit={'action':'edit','code':a['code'],'name':'Allowed','category':'annual','group_id':ga}
+        self.assertEqual(self.post('/api/admin/clients',edit,reseller)[0],200)
+        self.assertEqual(self.post('/api/admin/clients',{**edit,'group_id':gb},reseller)[0],403)
+        self.assertEqual(self.post('/api/admin/clients',{**edit,'code':b['code']},reseller)[0],403)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'archive','codes':[a['code'],b['code']]},reseller)[0],403)
+        self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
+        with server.connect() as db:
+            row=db.execute('SELECT salt,password_hash FROM reseller_accounts WHERE group_id=?',(ga,)).fetchone()
+            self.assertNotEqual(row['password_hash'],credentials['password'])
+            self.assertEqual(len(row['salt']),32)
+        self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'disable','group_id':ga},cookie)[0],200)
+        self.assertEqual(get('/api/admin/devices',reseller)[0],401)
+        self.assertEqual(self.post('/api/admin/login',credentials)[0],401)
+        self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'enable','group_id':ga},cookie)[0],200)
+        self.assertEqual(get('/api/admin/devices',reseller)[0],401)
+        self.assertEqual(self.post('/api/admin/login',credentials)[0],200)
+        print('Reseller scope, cross-group write denial, admin-only operations, password hashing and session revocation verified')
+
     def test_email_identity_and_client_management(self):
         from unittest.mock import patch
         _,a,_=self.post('/api/device/register',{})
