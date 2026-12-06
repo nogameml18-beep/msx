@@ -1,0 +1,60 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const server=fs.readFileSync('server.py','utf8');
+const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
+const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
+const script=html.split('<script>')[1].split('</script>')[0];
+let handler, blocked=false, mode='xtream', lastQuery, requests=[];
+class XHR {
+  open(method,url){this.url=url;}
+  setRequestHeader(){}
+  send(body){
+    const d=JSON.parse(body);requests.push([this.url,d]);let result;
+    this.status=200;
+    switch(this.url){
+      case '/api/device/status':result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':'rev-m',code:'TEST',mac:'02:00:00:00:00:01'};break;
+      case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
+      case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:'movie',category:'7',id:'123',name:'Ação',token:'private-ref'}]};break;
+      case '/api/device/xtream/search':lastQuery=d.query;result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
+      case '/api/device/xtream/resolve':result={token:'private-ref'};break;
+      case '/api/device/xtream/play':result={url:'https://example.invalid/movie/test/123.mp4'};break;
+      case '/api/device/playlists':result=[{id:'test-x',name:'Xtream',ready:true,selected:mode==='xtream'},{id:'test-m',name:'M3U',ready:true,selected:mode==='m3u'}];break;
+      case '/api/device/playlists/select':mode=d.playlist==='test-m'?'m3u':'xtream';result=[];break;
+      case '/api/device/catalog/summary':result={version:'rev-m',groups:[{kind:'movie',category:'Filmes',count:1}]};break;
+      case '/api/device/catalog/page':result={items:[{kind:'movie',category:'Filmes',seq:1,name:'Ação'}],next:null};break;
+      default:throw Error(this.url);
+    }
+    this.responseText=JSON.stringify(result);this.onload();
+  }
+}
+vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:()=> 'device-token',setItem(){},removeItem(){}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(){}},setInterval:()=>1});
+function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve));}
+function action(item){return item.action.split(':interaction:')[1].split('@')[0];}
+function grid(data){
+  assert.equal(data.compress,true);
+  const seen=new Set();
+  for(const item of data.pages[0].items){
+    const [x,y,w,h]=item.layout.split(',').map(Number);
+    assert.ok(x>=0&&y>=0&&x+w<=16&&y+h<=8,item.title+' out of grid');
+    for(let a=x;a<x+w;a++)for(let b=y;b<y+h;b++){
+      const key=a+','+b;assert.ok(!seen.has(key),'overlap '+key);seen.add(key);
+    }
+  }
+}
+(async()=>{
+  let home=await call('home');assert.ok(home.items.some(i=>i.title==='Pesquisar'));
+  let search=await call('search');grid(search);
+  search=await call('sk0');grid(search);assert.equal(lastQuery,'A');
+  assert.ok(search.pages[0].items.some(i=>i.title==='Ação'));
+  search=await call('sk2');grid(search);assert.equal(lastQuery,'AC');
+  let result=search.pages[0].items.find(i=>i.title==='Ação');
+  assert.ok(!result.action.includes('device-token'));
+  const play=await call(action(result));assert.ok(play.items[0].action.startsWith('video:https://'));
+  search=await call('sback');assert.equal(lastQuery,'A');
+  search=await call('sclear');grid(search);assert.ok(!search.pages[0].items.some(i=>i.title==='Ação'));
+  const lists=await call('lists');await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));
+  search=await call('sk0');grid(search);assert.ok(requests.some(([url,d])=>url.endsWith('catalog/page')&&d.query==='A'));
+  blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
+  console.log('MSX search, layout, playback, selection and blocked-license checks passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
