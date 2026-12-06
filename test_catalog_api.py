@@ -496,6 +496,9 @@ class ApiTests(unittest.TestCase):
         with server.connect() as db:
             detail=server.credits.detail(db,group,None,int(__import__('time').time()))
             self.assertEqual((detail['counts']['annual'],detail['counts']['monthly'],detail['counts']['active']),(1,1,2))
+            self.assertEqual(len(detail['monthly_history']),1)
+            self.assertEqual(detail['monthly_history'][0]['code'],devices[1]['code'])
+            self.assertEqual(detail['monthly_history'][0]['expires']-detail['monthly_history'][0]['created_at'],30*86400)
             self.assertEqual(detail['balance'],1)
             self.assertEqual((detail['annual_enabled'],detail['monthly_enabled']),(1,1))
         self.assertEqual(self.post('/api/admin/reseller-modalities',{**grant,'annual':False},admin)[0],200)

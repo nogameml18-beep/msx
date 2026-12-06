@@ -213,15 +213,17 @@ def detail(db, target, viewer, now):
         COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='annual' THEN 1 ELSE 0 END),0) AS annual,
         COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='monthly' THEN 1 ELSE 0 END),0) AS monthly
         FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=?""",(now,now,now,target)).fetchone())
-    clients=[]; history=[]; entries=[]
+    clients=[]; history=[]; entries=[]; monthly_history=[]
     if allowed:
         clients=[dict(r) for r in db.execute("""SELECT d.code,d.name,d.expires,d.blocked,m.category,m.archived
             FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=? ORDER BY d.seen DESC LIMIT 200""",(target,))]
         entries=snapshot(db,target)["entries"]
-        history=[dict(r) for r in db.execute("SELECT action,created_at FROM reseller_audit WHERE group_id=? ORDER BY id DESC LIMIT 100",(target,))]
+        history=[dict(r) for r in db.execute("SELECT action,actor,created_at FROM reseller_audit WHERE group_id=? ORDER BY id DESC LIMIT 100",(target,))]
+        monthly_history=[dict(r) for r in db.execute("""SELECT code,actor,created_at,expires,previous_expires FROM monthly_operations
+            WHERE group_id=? ORDER BY id DESC LIMIT 100""",(target,))]
     return dict(row,phone=profile["phone"] if profile and allowed else "",
         created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "WhoVision",
-        counts=counts,children=own,can_manage=allowed,clients=clients,entries=entries,history=history,
+        counts=counts,children=own,can_manage=allowed,clients=clients,entries=entries,history=history,monthly_history=monthly_history,
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,
         can_grant_annual=viewer is None or annual_enabled(db,viewer),
         can_grant_monthly=viewer is None or monthly_enabled(db,viewer))
