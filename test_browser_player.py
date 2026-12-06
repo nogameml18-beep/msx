@@ -23,7 +23,7 @@ def provider(url):
     if not action:result={'user_info':{'auth':1,'status':'Active'}}
     elif action.endswith('_categories'):result=[{'category_id':'1','category_name':'Ação e aventura'}]
     elif action=='get_series':result=[{'series_id':8,'category_id':'1','name':'Série de ação'}]
-    elif action=='get_series_info':result={'info':{'plot':'Uma aventura'},'episodes':{'1':[{'id':'9','title':'Piloto','episode_num':1,'container_extension':'webm'}]}}
+    elif action=='get_series_info':result={'info':{'plot':'Uma aventura'},'episodes':{'2':[{'id':'11','title':'Final da temporada seguinte','episode_num':1,'container_extension':'webm'}],'1':[{'id':'10','title':'Segundo episódio','episode_num':2,'container_extension':'webm'},{'id':'9','title':'Piloto','episode_num':1,'container_extension':'webm'}]}}
     elif action=='get_vod_info':result={'info':{'plot':'Sinopse de teste realista','genre':'Ação','duration':'00:45'}}
     elif action=='get_short_epg':result={'epg_listings':[{'title':'Notícias','start_timestamp':'1700000000','stop_timestamp':'1700003600'}]}
     elif action=='get_live_streams':result=[{'stream_id':n,'category_id':'1','name':'Canal teste '+str(n)} for n in (2,3,4)]
@@ -204,6 +204,27 @@ class BrowserTests(unittest.TestCase):
                     episode.click()
                     expect(page.locator('#play')).to_be_visible()
                     page.wait_for_function("document.getElementById('video').currentTime > 0.2")
+                    expect(page.locator('#marathonToggle')).to_have_attribute('aria-pressed','false')
+                    page.locator('#marathonToggle').click()
+                    expect(page.locator('#marathonToggle')).to_have_attribute('aria-pressed','true')
+                    page.evaluate("document.getElementById('video').currentTime=document.getElementById('video').duration-0.15")
+                    expect(page.locator('#marathonPanel')).to_be_visible(timeout=10000)
+                    expect(page.locator('#marathonTitle')).to_contain_text('Segundo episódio')
+                    page.locator('#marathonCancel').click()
+                    expect(page.locator('#marathonPanel')).to_be_hidden()
+                    expect(page.locator('#playTitle')).to_have_text('Piloto')
+                    page.locator('#marathonToggle').click()
+                    page.locator('#marathonToggle').click()
+                    expect(page.locator('#marathonPanel')).to_be_visible()
+                    page.locator('#marathonNext').click()
+                    expect(page.locator('#playTitle')).to_have_text('Segundo episódio')
+                    page.wait_for_function("document.getElementById('video').currentTime > 0.2 && document.getElementById('video').currentTime < 10")
+                    page.evaluate("document.getElementById('video').currentTime=document.getElementById('video').duration-0.15")
+                    expect(page.locator('#marathonPanel')).to_be_visible(timeout=10000)
+                    expect(page.locator('#marathonTitle')).to_contain_text('Final da temporada seguinte')
+                    expect(page.locator('#playTitle')).to_have_text('Final da temporada seguinte',timeout=16000)
+                    page.wait_for_function("document.getElementById('video').currentTime > 0.2 && document.getElementById('video').currentTime < 10")
+                    page.locator('#marathonToggle').click()
                     page.locator('#back').click()
                     nav('Ao vivo')
                     expect(page.locator('.channelButton')).to_have_count(3)
