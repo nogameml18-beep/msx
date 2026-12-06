@@ -51,3 +51,5 @@ Teste API `test_consolidated_monthly_pix_manual_lifecycle`: cadastro com PIN, co
 - Verificar acesso negado a revendas e usuários anônimos, atualização e retorno no celular, estado indisponível sem apresentar contagens falsas, e ausência de segredos. A leitura disponível não substitui backup validado, teste físico e verificação da integridade.
 
 - Diagnóstico de reprodução Web: validar relatório local sem URLs, identificadores, títulos ou credenciais; classificação WV-NET/WV-TIME/WV-FORMAT/WV-DECODE e demais motivos; atualização e foco ao fechar durante reprodução, reinício do diagnóstico ao alternar perfil ou revisão. Códigos descrevem sintomas observados, não provam a causa raiz. Não enviam telemetria ao servidor. MSX nativo não expõe as mesmas métricas.
+
+- Regressões corrigidas no diagnóstico web: navegação Tab inclui o novo controle, diálogo acima do Modo Cinema, limpeza do conteúdo do diálogo ao encerrar a reprodução, isolamento do último relatório da reprodução principal (prévia ao vivo não sobrescreve), e negociação explícita do modo Xtream nas consultas de licença. Confirmar nova revisão na CI antes de liberar.
