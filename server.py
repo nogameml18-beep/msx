@@ -3,6 +3,8 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 from http.cookies import SimpleCookie
+from catalog_jobs import CatalogJobs
+CATALOG_V3=None
 BASE=Path(__file__).resolve().parent
 RAILWAY=bool(os.environ.get('RAILWAY_SERVICE_ID'))
 VOLUME=os.environ.get('RAILWAY_VOLUME_MOUNT_PATH','')
@@ -140,6 +142,30 @@ class Handler(BaseHTTPRequestHandler):
                     with LOCK:SESSIONS.pop(cookies['wv_session'].value,None)
                 except KeyError:pass
                 return self.send(200,{'ok':True},headers={'Set-Cookie':'wv_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'})
+            if path in ('/api/admin/catalog/import','/api/admin/catalog/status'):
+                if not self.auth():return self.send(401,{'error':'Entre no painel'})
+                if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
+                code=str(d.get('code','')).strip().upper()
+                with connect() as c: exists=c.execute('SELECT 1 FROM devices WHERE code=?',(code,)).fetchone()
+                if not exists:return self.send(404,{'error':'TV não encontrada'})
+                if path.endswith('/import'):
+                    return self.send(202,CATALOG_V3.enqueue(code,d.get('url','')))
+                result=CATALOG_V3.status(code,str(d.get('id','')))
+                return self.send(200,result) if result else self.send(404,{'error':'Importação não encontrada'})
+            if path in ('/api/device/catalog/summary','/api/device/catalog/page','/api/device/catalog/play'):
+                if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
+                token=str(d.get('token',''))
+                with connect() as c:
+                    device=c.execute('SELECT code,expires,blocked FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
+                    if not device:return self.send(401,{'error':'Dispositivo não registrado'})
+                    if device['blocked'] or device['expires']<=now:return self.send(403,{'error':'Dispositivo sem licença ativa'})
+                    c.execute('UPDATE devices SET seen=? WHERE code=?',(now,device['code']))
+                owner=device['code']; store=CATALOG_V3.store
+                if path.endswith('/summary'):return self.send(200,store.summary(owner))
+                if path.endswith('/page'):
+                    return self.send(200,store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),after=d.get('after',0),limit=d.get('limit',60),version=d.get('version')))
+                url=store.playback_url(owner,str(d.get('version','')),d.get('seq',0))
+                return self.send(200,{'url':url}) if url else self.send(404,{'error':'Conteúdo não encontrado'})
             if path=='/api/device/register':
                 if not self.rate(('register',self.client_address[0]),30,600):return self.send(429,{'error':'Limite temporário'})
                 code=secrets.token_hex(5).upper(); token=secrets.token_urlsafe(32)
@@ -189,4 +215,6 @@ if __name__=='__main__':
     if RAILWAY and not VOLUME:raise SystemExit('Anexe um volume persistente ao serviço em /data.')
     DB.parent.mkdir(parents=True,exist_ok=True)
     if len(PASSWORD)<12:raise SystemExit('Defina WV_ADMIN_PASSWORD com pelo menos 12 caracteres.')
-    init(); host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);ThreadingHTTPServer((host,port),Handler).serve_forever()
+    init()
+    CATALOG_V3=CatalogJobs(DB.parent/'catalog-v3.sqlite3'); CATALOG_V3.start()
+    host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);ThreadingHTTPServer((host,port),Handler).serve_forever()
