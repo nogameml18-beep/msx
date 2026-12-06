@@ -4,6 +4,7 @@ import re
 import hashlib
 import json
 import ipaddress
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
 from provider_registry import base_url
 
@@ -51,6 +52,7 @@ def init(db):
         fingerprint TEXT NOT NULL,group_id INTEGER,code TEXT NOT NULL,actor TEXT NOT NULL,
         previous_expires INTEGER NOT NULL,expires INTEGER NOT NULL,created_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_scope ON monthly_operations(group_id,id)")
+    db.execute("CREATE INDEX IF NOT EXISTS monthly_period ON monthly_operations(created_at,group_id,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS annual_access (
         group_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))""")
 
@@ -342,3 +344,54 @@ def monthly_activate(db,data,actor,now,group=None):
     db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at)
         VALUES (?,?,?,?,?,?,?,?)""",(request,fingerprint,row["group_id"],code,actor,row["expires"],expires,now))
     return {"ok":True,"expires":expires,"replayed":False}
+
+def monthly_report(db,viewer,period,scope,page,now):
+    # Competência em horário de Brasília, UTC-3; validade continua em segundos UTC.
+    tz=timezone(timedelta(hours=-3))
+    if period is None:period=datetime.fromtimestamp(now,tz).strftime('%Y-%m')
+    if not isinstance(period,str) or not re.fullmatch(r'20[0-9]{2}-(0[1-9]|1[0-2])',period):raise ValueError("Competência inválida")
+    year,month=map(int,period.split('-'))
+    start=int(datetime(year,month,1,tzinfo=tz).timestamp())
+    end=int(datetime(year+(month==12),1 if month==12 else month+1,1,tzinfo=tz).timestamp())
+    if type(page) is not int or not 1<=page<=100000:raise ValueError("Página inválida")
+    if viewer is None:
+        choices=[{"value":"all","label":"Toda a rede"},{"value":"owner","label":"WhoVision (admin)"}]
+        choices += [{"value":str(r["group_id"]),"label":r["name"]} for r in network(db)]
+        scope=scope or "all"
+    else:
+        choices=[{"value":str(viewer),"label":"Minha revenda"}]
+        choices += [{"value":str(r["group_id"]),"label":r["name"]} for r in network(db,viewer) if r["parent_id"]==viewer]
+        scope=scope or str(viewer)
+    if scope not in {r["value"] for r in choices}:raise PermissionError("Extrato não autorizado")
+    def predicate(column):
+        if scope=="all":return "1=1",[]
+        if scope=="owner":return column+" IS NULL",[]
+        return column+"=?",[int(scope)]
+    where,args=predicate("o.group_id")
+    params=[start,end,*args]
+    condition="o.created_at>=? AND o.created_at<? AND "+where
+    totals=dict(db.execute("""SELECT count(*) AS operations,count(DISTINCT o.code) AS devices,
+        COALESCE(sum(CASE WHEN o.previous_expires<=o.created_at THEN 1 ELSE 0 END),0) AS activations,
+        COALESCE(sum(CASE WHEN o.previous_expires>o.created_at THEN 1 ELSE 0 END),0) AS renewals
+        FROM monthly_operations o WHERE """+condition,params).fetchone())
+    groups=[dict(r) for r in db.execute("""SELECT o.group_id,COALESCE(g.name,CASE WHEN o.group_id IS NULL THEN 'WhoVision' ELSE 'Revenda '+CAST(o.group_id AS TEXT) END) AS name,
+        count(*) AS operations,count(DISTINCT o.code) AS devices,
+        sum(CASE WHEN o.previous_expires<=o.created_at THEN 1 ELSE 0 END) AS activations,
+        sum(CASE WHEN o.previous_expires>o.created_at THEN 1 ELSE 0 END) AS renewals
+        FROM monthly_operations o LEFT JOIN client_groups g ON g.id=o.group_id WHERE """+condition+
+        " GROUP BY o.group_id ORDER BY operations DESC,name",params)]
+    pages=max(1,(totals["operations"]+49)//50)
+    page=min(page,pages)
+    history=[dict(r) for r in db.execute("""SELECT o.code,o.group_id,o.created_at,o.previous_expires,o.expires,
+        COALESCE(g.name,CASE WHEN o.group_id IS NULL THEN 'WhoVision' ELSE 'Revenda '+CAST(o.group_id AS TEXT) END) AS reseller,
+        CASE WHEN o.previous_expires<=o.created_at THEN 'activation' ELSE 'renewal' END AS kind
+        FROM monthly_operations o LEFT JOIN client_groups g ON g.id=o.group_id WHERE """+condition+
+        " ORDER BY o.created_at DESC,o.id DESC LIMIT 50 OFFSET ?",[*params,(page-1)*50])]
+    active_where,active_args=predicate("m.group_id")
+    active=dict(db.execute("""SELECT count(*) AS total,
+        COALESCE(sum(CASE WHEN m.category='annual' THEN 1 ELSE 0 END),0) AS annual,
+        COALESCE(sum(CASE WHEN m.category='monthly' THEN 1 ELSE 0 END),0) AS monthly
+        FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+        WHERE d.expires>? AND d.blocked=0 AND COALESCE(m.archived,0)=0 AND """+active_where,[now,*active_args]).fetchone())
+    return {"period":period,"scope":scope,"choices":choices,"totals":totals,"groups":groups,"history":history,
+        "active":active,"page":page,"pages":pages,"timezone":"UTC-03:00"}

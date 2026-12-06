@@ -387,6 +387,50 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
         self.post('/api/admin/update',{'action':'block','code':a['mac']},cookie)
         self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
+    def test_monthly_report_period_scope_and_pagination(self):
+        from datetime import datetime, timezone, timedelta
+        tz=timezone(timedelta(hours=-3))
+        start=int(datetime(2026,12,1,tzinfo=tz).timestamp())
+        end=int(datetime(2027,1,1,tzinfo=tz).timestamp())
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        def create(name,cookie):
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'fixture-password-123'},cookie)
+            self.assertEqual(st,201);return g['group_id']
+        parent=create('FinanceParent',admin)
+        other=create('FinanceOther',admin)
+        _,_,p=self.post('/api/admin/login',{'email':'financeparent@example.invalid','password':'fixture-password-123'})
+        p=p.split(';')[0]
+        child=create('FinanceChild',p)
+        with server.connect() as db:
+            for group,code,category in ((parent,'ABCDEF0001','annual'),(child,'ABCDEF0002','monthly'),(other,'ABCDEF0003','monthly')):
+                db.execute('INSERT INTO devices(code,tokenhash,expires,seen) VALUES (?,?,?,?)',(code,code,4102444800,start))
+                db.execute('INSERT INTO client_meta(code,group_id,category) VALUES (?,?,?)',(code,group,category))
+            entries=[(parent,'ABCDEF0001',start-1,0),(parent,'ABCDEF0001',start,0),(child,'ABCDEF0002',start+1,start+100),(other,'ABCDEF0003',end-1,0),(other,'ABCDEF0003',end,0)]
+            entries += [(parent,'ABCDEF0001',start+10+i,0) for i in range(50)]
+            for i,(group,code,at,prev) in enumerate(entries):
+                db.execute('INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at) VALUES (?,?,?,?,?,?,?,?)',(str(i),'fixture',group,code,'fixture',prev,max(at,prev)+30*86400,at))
+        def get(query,cookie):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET','/api/admin/monthly-report?'+query,headers={'Cookie':cookie} if cookie else {})
+                r=c.getresponse();return r.status,json.loads(r.read())
+            finally:c.close()
+        self.assertEqual(get('period=2026-12',None)[0],401)
+        self.assertEqual(get('period=2026-13',admin)[0],400)
+        self.assertEqual(get('period=2026-12&page=0',admin)[0],400)
+        st,report=get('period=2026-12',admin)
+        self.assertEqual(st,200)
+        self.assertEqual(report['totals'],{'operations':53,'devices':3,'activations':52,'renewals':1})
+        self.assertEqual(len(report['history']),50)
+        self.assertEqual(report['pages'],2)
+        self.assertEqual(len(get('period=2026-12&page=2',admin)[1]['history']),3)
+        self.assertEqual(report['active'],{'total':3,'annual':1,'monthly':2})
+        self.assertEqual(get('period=2026-12',p)[1]['totals']['operations'],51)
+        self.assertEqual(get('period=2026-12&scope='+str(child),p)[1]['totals']['renewals'],1)
+        self.assertEqual(get('period=2026-12&scope='+str(other),p)[0],403)
+        self.assertEqual(get('period=2026-12&scope=all',p)[0],403)
+
     def test_delegated_modalities_only_within_authorized_subtree(self):
         def login(email,password):
             st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
