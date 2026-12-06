@@ -127,6 +127,19 @@ class BrowserTests(unittest.TestCase):
                     page.locator('.continueTile').click()
                     expect(page.locator('#play')).to_be_visible()
                     page.wait_for_function("document.getElementById('video').currentTime >= 14")
+                    # Simulate a transient HTML5 network error and verify real playback resumes.
+                    page.evaluate("""() => {const v=document.getElementById('video');v.pause();
+                        Object.defineProperty(v,'error',{configurable:true,value:{code:2}});
+                        v.dispatchEvent(new Event('error'));delete v.error;}""")
+                    expect(page.locator('#playMsg')).to_contain_text('Reconectando')
+                    page.wait_for_function("document.getElementById('video').currentTime >= 14 && !document.getElementById('video').paused && document.getElementById('playRetry').classList.contains('hidden')")
+                    # Unsupported format: no automatic retry, explicit retry button remains available.
+                    page.evaluate("""() => {const v=document.getElementById('video');v.pause();
+                        Object.defineProperty(v,'error',{configurable:true,value:{code:4}});
+                        v.dispatchEvent(new Event('error'));delete v.error;}""")
+                    expect(page.locator('#playRetry')).to_be_visible()
+                    page.locator('#playRetry').click()
+                    page.wait_for_function("document.getElementById('video').currentTime >= 14 && !document.getElementById('video').paused && document.getElementById('playRetry').classList.contains('hidden')")
                     page.locator('#back').click()
                     page.locator('#profileShortcut').click()
                     expect(page.get_by_role('heading',name='Quem vai assistir?')).to_be_visible()
