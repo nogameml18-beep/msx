@@ -70,6 +70,7 @@ function grid(data){
 
   search=await call('sk0');grid(search);assert.ok(requests.some(([url,d])=>url.endsWith('catalog/page')&&d.query==='A'));
   const oldLocal=action(search.pages[0].items.find(i=>i.title==='Ação'));assert.ok((await call(oldLocal)).items[0].action.startsWith('video:https://'));
+  const mFirst=await call(oldLocal),mSecond=await call(oldLocal);assert.notEqual(mFirst.items[0].properties['wv:playback'],mSecond.items[0].properties['wv:playback']);handler.handleData({video:{info:{properties:mSecond.items[0].properties},data:{position:180,duration:3600}}});handler.handleData({video:{info:{properties:mFirst.items[0].properties},data:{position:3599,duration:3600,ended:true}}});assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 3 min'));
   const priorPlays=requests.filter(([u])=>u.endsWith('/play')).length;revM='rev-m-next';let stale=await call(oldLocal);assert.ok(stale.items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,priorPlays);
   const switchBack=await call('lists');await call(action(switchBack.items.find(i=>i.title==='Xtream | Disponível')));assert.equal(mode,'xtream');
   search=await call('sk0');grid(search);const fresh=action(search.pages[0].items.find(i=>i.title==='Ação'));assert.notEqual(fresh,oldDirect);stale=await call(oldDirect);assert.ok(stale.items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,priorPlays);
@@ -133,10 +134,20 @@ function grid(data){
   const resumed=await call(action(hist.items.find(i=>i.title==='Ação · 2 min')));assert.equal(resumed.items[0].properties['resume:key'],props['resume:key']);assert.notEqual(resumed.items[0].properties['wv:playback'],props['wv:playback']);handler.handleData({video:{info:{properties:props},data:{position:128,duration:3600}}});assert.equal(viewCalls,viewsBefore+1);
   handler.handleData({video:{info:{properties:{'resume:key':'other'}},data:{position:999,duration:3600}}});
   assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 2 min'));
+  // A delayed completion from the previous session must not clear current progress.
   handler.handleData({video:{info:{properties:props},data:{position:3598,duration:3600,ended:true}}});
+  assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 2 min'));
+  const resumedProps=resumed.items[0].properties;
+  handler.handleData({video:{info:{properties:resumedProps},data:{position:3598,duration:3600,ended:true}}});
   assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
   assert.ok((await call('recent0')).items.some(i=>i.title==='Ação · Concluído'));
-  handler.handleData({video:{info:{properties:props},data:{position:120,duration:3600}}});
+  handler.handleData({video:{info:{properties:resumedProps},data:{position:120,duration:3600}}});
+  assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
+  assert.ok((await call('recent0')).items.some(i=>i.title==='Ação · Concluído'));
+  // Explicitly starting the same title again permits a new progress observation.
+  const replay=await call(action(hmp.items[1]));
+  handler.handleData({video:{info:{properties:replay.items[0].properties},data:{position:120,duration:3600}}});
+  assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 2 min'));
   const confirmation=await call('histclear');assert.ok(confirmation.items.some(i=>i.title==='Cancelar'));await call(action(confirmation.items.find(i=>i.title.startsWith('Confirmar limpeza'))));
   assert.ok(actions.some(a=>a.startsWith('resume:clear:context:wv:')));
   assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
