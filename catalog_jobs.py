@@ -279,6 +279,34 @@ class CatalogJobs:
     def origin_key(url):
         u,port=validate_url(url)
         return (u.scheme,u.hostname.rstrip('.').lower(),port)
+    def dns_usage(self,devices,servers):
+        """Count sources without exposing URLs with credentials. Unverifiable sources block deletion."""
+        keys={s['id']:self.origin_key(s['url']) for s in servers}
+        counts={i:0 for i in keys}
+        unknown=0;pending=0;seen=set()
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            for r in db.execute("""SELECT owner,revision,source,'xtream' AS mode FROM direct_playlists
+                UNION ALL SELECT owner,revision,source,'m3u' AS mode FROM m3u_refresh_sources"""):
+                owner=r['owner']
+                if owner.split(':',1)[0] not in devices:continue
+                active=self._active(db,owner)
+                if not active or active['id']!=r['revision']:continue
+                seen.add(owner)
+                try:
+                    if r['mode']=='xtream':
+                        conf=json.loads(self.vault.open(r['source'],'direct:'+owner+':'+r['revision']))
+                        key=self.origin_key(conf['base'])
+                    else:
+                        key=self.origin_key(self.vault.open(r['source'],'m3u:'+owner+':'+r['revision']))
+                    for ident,origin in keys.items():
+                        if key==origin:counts[ident]+=1
+                except Exception:unknown+=1
+            for r in db.execute("SELECT owner FROM catalog_active UNION SELECT owner FROM direct_playlists"):
+                if r['owner'].split(':',1)[0] in devices and r['owner'] not in seen:unknown+=1
+            for r in db.execute("SELECT owner FROM import_jobs WHERE state IN ('queued','running')"):
+                if r['owner'].split(':',1)[0] in devices:pending+=1
+        return {"counts":counts,"unknown":unknown,"pending":pending}
     def migration_inventory(self,devices,old,new):
         """Read only saved sources, never return their credentials to the UI."""
         old_key=self.origin_key(old);destination=base_url(new)

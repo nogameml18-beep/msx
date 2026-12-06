@@ -240,6 +240,44 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
 
+    def test_dns_removal_guard_and_unknown_sources(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Guard reseller','email':'guard@example.invalid','password':'fixture-password-123','annual':True},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        path='/api/admin/reseller-provider'
+        for url in ('https://old.example.invalid','https://new.example.invalid'):
+            st,cfg,_=self.post(path,{'group_id':group,'action':'add','url':url},admin)
+            self.assertEqual(st,200)
+        old,new=[r['id'] for r in cfg['servers']]
+        _,d,_=self.post('/api/device/register',{})
+        code=d['code']
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':code,'group_id':group,'name':'Fixture','category':'unclassified'},admin)[0],200)
+        source='https://old.example.invalid/get.php?username=alice&password=fixture&type=m3u_plus&output=m3u8'
+        server.CATALOG_V3.enqueue(code,source)
+        remove={'group_id':group,'action':'remove','id':old}
+        self.assertEqual(self.post(path,remove,admin)[0],400)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual(self.post(path,remove,admin)[0],400)
+        edit={'group_id':group,'action':'edit','id':old,'url':'https://other.example.invalid','label':'Rename'}
+        self.assertEqual(self.post(path,edit,admin)[0],400)
+        st,result,_=self.post(path,{**edit,'url':'https://old.example.invalid'},admin)
+        self.assertEqual(st,200);self.assertEqual(result['usage']['counts'][str(old)],1)
+        self.assertEqual(self.post(path,{'group_id':group,'action':'toggle','id':old},admin)[0],200)
+        self.assertEqual(self.post(path,remove,admin)[0],400)
+        server.CATALOG_V3.enqueue(code,source.replace('old.example','new.example'))
+        self.assertTrue(server.CATALOG_V3.process_one())
+        st,result,_=self.post(path,remove,admin)
+        self.assertEqual(st,200);self.assertEqual(len(result['servers']),1)
+        with server.connect() as db:
+            db.execute("UPDATE devices SET playlist=? WHERE code=?",('[{"name":"legacy"}]',code))
+        self.assertEqual(self.post(path,{'group_id':group,'action':'remove','id':new},admin)[0],400)
+        # Global legacy route must apply the same protection.
+        st,cfg,_=self.post('/api/admin/provider',{'action':'add','url':'https://new.example.invalid'},admin)
+        self.assertEqual(st,200)
+        gid=next(r['id'] for r in cfg['servers'] if r['url']=='https://new.example.invalid')
+        self.assertEqual(self.post('/api/admin/provider',{'action':'remove','id':gid},admin)[0],400)
+
     def test_dns_migration_preview_and_preservation(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]

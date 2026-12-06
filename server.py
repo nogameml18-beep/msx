@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, parse_qs
 from http.cookies import SimpleCookie
 from catalog_jobs import CatalogJobs, validate_url
 import credits
-from provider_registry import credentials, resolve
+from provider_registry import credentials, resolve, base_url
 from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHLY_HTML, FINANCE_HTML, TRIAL_HTML
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
 CATALOG_V3=None
@@ -88,6 +88,27 @@ def migration_scope(c,identity,group):
     devices={r['code']:dict(r) for r in c.execute("""SELECT d.code,d.name,d.playlist,COALESCE(m.group_id,0) AS owner
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code""") if groups is None or r['owner'] in groups}
     return config,devices
+
+def dns_usage(c,identity,group):
+    config,devices=migration_scope(c,identity,group)
+    usage=CATALOG_V3.dns_usage(devices,config['servers'])
+    usage['unknown']+=sum(1 for r in devices.values() if r['playlist']!='[]')
+    return usage
+
+def guard_dns_change(c,identity,group,data):
+    action=data.get('action')
+    if action not in ('remove','edit'):return
+    config,_=migration_scope(c,identity,group)
+    ident=data.get('id')
+    if type(ident) is not int:raise ValueError('DNS inválido')
+    row=next((r for r in config['servers'] if r['id']==ident),None)
+    if not row:raise ValueError('DNS não encontrado')
+    if action=='edit' and base_url(data.get('url'))==row['url']:return
+    usage=dns_usage(c,identity,group)
+    n=usage['counts'].get(ident,0)
+    if n:raise ValueError('DNS possui '+str(n)+' lista(s) vinculada(s). Migre as listas antes de alterar ou remover.')
+    if usage['pending']:raise ValueError('Aguarde as importações em andamento antes de alterar ou remover DNS.')
+    if usage['unknown']:raise ValueError('Há listas sem origem verificável. Revise as listas antigas antes de alterar ou remover DNS.')
 
 def scoped_provider_urls(code,group):
     with connect() as c:
@@ -245,7 +266,10 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/provider':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
                 if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
-                return self.send(200,CATALOG_V3.provider.config())
+                with connect() as c:
+                    result=CATALOG_V3.provider.config()
+                    result['usage']=dns_usage(c,{'role':'admin'},0)
+                return self.send(200,result)
             if path=='/admin/finance':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,FINANCE_HTML,'text/html; charset=utf-8')
@@ -309,6 +333,7 @@ class Handler(BaseHTTPRequestHandler):
                 if group:result.update(CATALOG_V3.provider.identity(group,result['alias']))
                 else:result.update(CATALOG_V3.provider.config())
                 result['can_change_code']=identity['role']=='admin'
+                with connect() as c:result['usage']=dns_usage(c,identity,group)
                 return self.send(200,result)
             if path=='/admin/reseller':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
@@ -648,9 +673,11 @@ class Handler(BaseHTTPRequestHandler):
                         if not active:return self.send(401,{'error':'Sessão inválida'})
                         if group!=active['group_id']:return self.send(403,{'error':'Provedor não autorizado'})
                     if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
+                    guard_dns_change(c,identity,group,d)
                     if group==0:
                         result=CATALOG_V3.provider.change(d)
                         result['can_change_code']=True
+                        result['usage']=dns_usage(c,identity,group)
                         return self.send(200,result)
                     actor='admin' if identity['role']=='admin' else 'reseller:'+str(group)
                     if d.get('action') in ('alias','code'):
@@ -664,6 +691,7 @@ class Handler(BaseHTTPRequestHandler):
                         ident=CATALOG_V3.provider.identity(group,result['alias'])
                     result.update(ident)
                     result['can_change_code']=identity['role']=='admin'
+                    result['usage']=dns_usage(c,identity,group)
                 return self.send(200,result)
             if path=='/api/admin/subresellers':
                 identity=self.identity()
@@ -754,7 +782,12 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/provider':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
                 if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
-                return self.send(200,CATALOG_V3.provider.change(d))
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    guard_dns_change(c,{'role':'admin'},0,d)
+                    result=CATALOG_V3.provider.change(d)
+                    result['usage']=dns_usage(c,{'role':'admin'},0)
+                return self.send(200,result)
             if path=='/api/admin/provider-login':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
