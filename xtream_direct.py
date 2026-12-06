@@ -196,6 +196,23 @@ class XtreamDirect:
             return {'version':revision,'items':page['items'],'next':nxt,'scanned':cat['name']}
         return {'version':revision,'items':[],'next':None,'scanned':''}
 
+    def details(self,owner,revision,source,kind,category,ident):
+        item=self.resolve_item(owner,revision,source,kind,category,ident)
+        if kind not in ('movie','series'):return {}
+        action='get_vod_info' if kind=='movie' else 'get_series_info'
+        param='vod_id' if kind=='movie' else 'series_id'
+        data=self._cached(owner,revision,source,action,**{param:item['id']})
+        if not isinstance(data,dict):raise ValueError('Informações indisponíveis')
+        info=data.get('info') or {}
+        if not isinstance(info,dict):return {}
+        result={}
+        for key,aliases in {'plot':('plot','description'),'genre':('genre',),'cast':('cast','actors'),'director':('director',),'year':('releasedate','releaseDate','year'),'duration':('duration',),'rating':('rating',)}.items():
+            for alias in aliases:
+                value=info.get(alias)
+                if isinstance(value,(str,int,float)) and str(value).strip():
+                    result[key]=str(value)[:4000 if key=='plot' else 400];break
+        return result
+
     def episodes(self,owner,revision,source,token):
         kind,ident,_=self._verify(owner,revision,token)
         if kind!='series':raise ValueError('Item não é uma série')
