@@ -134,12 +134,32 @@ class ApiTests(unittest.TestCase):
             self.assertIn('R$ 10,00',result['confirmation_message'])
             self.assertIn(result['txid'],result['confirmation_message'])
         self.assertEqual(self.post(path,{'group_id':b,'invoice_id':ids[b]},ca)[0],403)
+        original=result
+        msgpath='/api/admin/billing/pix-message'
+        request={'group_id':b,'invoice_id':ids[b],'txid':original['txid']}
+        self.assertEqual(self.post(msgpath,request)[0],401)
+        self.assertEqual(self.post(msgpath,request,ca)[0],403)
+        self.assertEqual(self.post(msgpath,request,admin)[0],403)
+        self.assertEqual(self.post(msgpath,{**request,'txid':'WV'+'A'*20},cb)[0],400)
+        self.assertEqual(config(ca,'parent@example.invalid','(71) 99999-0003'),200)
+        st,reopened,_=self.post(msgpath,request,cb)
+        self.assertEqual(st,200)
+        self.assertEqual(reopened['txid'],original['txid'])
+        self.assertIn('/5571999990003?',reopened['confirmation_url'])
+        self.assertEqual(reopened['amount_cents'],1000)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM pix_code_issuances').fetchone()[0],2)
         self.assertEqual(config(ca,'parent@example.invalid',''),200)
+        self.assertIsNone(self.post(msgpath,request,cb)[1]['confirmation_url'])
         result=pix(b,cb);self.assertIsNone(result['confirmation_url'])
         self.assertIn('MessageParent',result['confirmation_message'])
         with server.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM invoice_payments').fetchone()[0],0)
             self.assertEqual(server.credits.billing_snapshot(db,b,b,now)['invoices'][0]['balance_cents'],1000)
+        payment={'action':'payment','group_id':b,'invoice_id':ids[b],'amount_cents':1000,'method':'pix','reference':'Recebido e conferido','request_id':'message-test-payment-001'}
+        self.assertEqual(self.post('/api/admin/billing',payment,cb)[0],403)
+        self.assertEqual(self.post('/api/admin/billing',payment,ca)[0],200)
+        self.assertEqual(self.post(msgpath,request,cb)[0],400)
 
     def test_hierarchical_pix_recipient_and_reconciliation(self):
         import time

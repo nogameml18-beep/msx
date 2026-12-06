@@ -349,6 +349,7 @@ class Handler(BaseHTTPRequestHandler):
                         result['pix_available']=bool(result['group_id'] is not None and (identity['role']=='admin' or identity.get('group_id')==result['group_id']) and pix_payload.recipient_configuration(c,result['group_id']))
                         if identity.get('delegated'):result['can_receive']=False
                         result['pix_settings_allowed']=not bool(identity.get('delegated'))
+                        result['pix_message_allowed']=not bool(identity.get('delegated')) and identity.get('group_id') is not None and identity.get('group_id')==result['group_id']
                         return self.send(200,result)
                 except PermissionError as e:return self.send(403,{'error':str(e)})
                 except (ValueError,OverflowError) as e:return self.send(400,{'error':'Revenda inválida'})
@@ -655,6 +656,28 @@ class Handler(BaseHTTPRequestHandler):
                     result=pix_payload.save_configuration(c,viewer,d,now)
                     if viewer is not None:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(viewer,'reseller:'+str(viewer),'Configuração Pix alterada',now))
                 return self.send(200,result)
+            if path=='/api/admin/billing/pix-message':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                group=d.get('group_id');ident=d.get('invoice_id');txid=d.get('txid')
+                viewer=identity.get('group_id')
+                if identity.get('delegated') or viewer is None or type(group) is not int or group!=viewer:
+                    raise PermissionError('Somente a revenda pagadora pode solicitar confirmação')
+                if type(ident) is not int or not 1<=ident<=2**63-1 or not isinstance(txid,str) or not re.fullmatch(r'WV[A-F0-9]{20}',txid):
+                    raise ValueError('Identificador Pix inválido')
+                with connect() as c:
+                    c.execute('BEGIN')
+                    if not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                    row=c.execute('SELECT * FROM monthly_invoices WHERE id=? AND group_id=?',(ident,group)).fetchone()
+                    if not row:raise PermissionError('Fatura não autorizada')
+                    if credits.billing_invoice(c,row,now)['balance_cents']<=0:raise ValueError('Fatura já quitada')
+                    issue=c.execute('SELECT * FROM pix_code_issuances WHERE txid=? AND invoice_id=?',(txid,ident)).fetchone()
+                    if not issue:raise ValueError('Código Pix não encontrado nesta fatura')
+                    if issue['creditor_owner']!=(credits.parent_of(c,group) or 0):
+                        raise ValueError('Credor alterado. Procure o recebedor original para conferir o pagamento.')
+                    result=pix_payload.confirmation_message(c,group,ident,issue['amount_cents'],txid)
+                    result.update({'amount_cents':issue['amount_cents'],'txid':txid,'mode':'manual'})
+                return self.send(200,result,headers={'Cache-Control':'no-store'})
             if path=='/api/admin/billing/pix':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
