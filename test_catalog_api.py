@@ -51,6 +51,50 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_billing_active_network_counts_and_snapshot(self):
+        import time
+        from datetime import datetime,timezone,timedelta
+        now=int(time.time())
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,p,_=self.post('/api/admin/subresellers',{'name':'Billing network','email':'billing-network@example.invalid','password':'fixture-password-123','monthly':True},admin)
+        self.assertEqual(st,201);parent=p['group_id']
+        _,_,cookie=self.post('/api/admin/login',{'email':'billing-network@example.invalid','password':'fixture-password-123'})
+        cookie=cookie.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Billing descendant','email':'billing-descendant@example.invalid','password':'fixture-password-123','monthly':True},cookie)
+        self.assertEqual(st,201);child=g['group_id']
+        for n,(group,category,blocked,archived,age,used,expired) in enumerate([
+            (parent,'monthly',0,0,13,True,False),
+            (child,'monthly',1,0,13,True,True),
+            (child,'monthly',0,0,11,True,False),
+            (parent,'monthly',0,0,13,False,False),
+            (child,'annual',0,0,13,True,False),
+            (child,'trial',0,0,13,True,False),
+            (parent,'monthly',1,1,13,True,False)]):
+            _,d,_=self.post('/api/device/register',{})
+            with server.connect() as db:
+                db.execute('UPDATE devices SET expires=?,blocked=? WHERE code=?',(now-10 if expired else now+30*86400,blocked,d['code']))
+                db.execute('INSERT INTO client_meta(code,group_id,category,archived) VALUES (?,?,?,?)',(d['code'],group,category,archived))
+                db.execute('UPDATE billing_device_usage SET registered_at=?,first_used_at=? WHERE code=?',(now-age*3600,now-60 if used else None,d['code']))
+        with server.connect() as db:
+            self.assertEqual(server.credits.billable_network(db,parent,now),{'registered':4,'billable':2,'direct':1,'excluded':2,'subordinate':1})
+        path='/api/admin/billing'
+        self.assertEqual(self.post(path,{'action':'terms','group_id':parent,'unit_cents':200,'basis':'active_network','due_day':26},admin)[0],200)
+        period=datetime.fromtimestamp(now,timezone(timedelta(hours=-3))).strftime('%Y-%m')
+        body={'action':'preview','group_id':parent,'period':period}
+        st,preview,_=self.post(path,body,admin)
+        self.assertEqual(st,200);self.assertEqual(preview['total_cents'],400);self.assertEqual(preview['quantity'],2)
+        self.assertEqual(preview['due_date'],period+'-26')
+        self.assertEqual(self.post(path,{**body,'action':'issue','expected':preview},admin)[0],200)
+        with server.connect() as db:
+            db.execute("UPDATE client_meta SET archived=1 WHERE group_id=?",(child,))
+            invoice=server.credits.billing_snapshot(db,parent,parent,now)['invoices'][0]
+            self.assertEqual(invoice['total_cents'],400)
+            self.assertEqual(server.credits.billable_network(db,parent,now)['billable'],1)
+            report=server.credits.billing_overview(db,None,period,now)
+            self.assertEqual(report['balance_cents'],400)
+            self.assertEqual(server.credits.billing_overview(db,parent,period,now)['balance_cents'],0)
+
     def test_monthly_billing_immutable_invoice_and_payments(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]

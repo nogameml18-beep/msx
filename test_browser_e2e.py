@@ -395,6 +395,17 @@ class BrowserTests(unittest.TestCase):
                     page.get_by_role('button',name='Registrar recebimento').click()
                     expect(page.locator('#status')).to_have_text('Recebimento registrado.')
                     expect(page.locator('#invoices')).to_contain_text('Conferido manualmente')
+                    page.get_by_role('link',name='Faturas das sub-revendas').click()
+                    page.locator('#overviewPeriod').fill(last.strftime('%Y-%m'))
+                    page.locator('#overviewRefresh').click()
+                    expect(page.locator('#overviewRows')).to_contain_text('Billing mobile')
+                    page.locator('#overviewSearch').fill('inexistente')
+                    expect(page.locator('#overviewRows')).to_contain_text('Nenhuma fatura')
+                    page.locator('#overviewSearch').fill('Billing mobile')
+                    page.get_by_role('link',name='Cobrança',exact=True).click()
+                    expect(page.locator('#overviewRows')).to_contain_text('Billing mobile')
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+
                     self.assertFalse(errors,errors)
                     browser.close()
             finally:
