@@ -24,6 +24,46 @@ from catalog_jobs import CatalogJobs
 from test_catalog_api import fake_open
 
 class BrowserTests(unittest.TestCase):
+    def test_reseller_detail_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server.DB=Path(temp)/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    r=context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                    self.assertTrue(r.ok)
+                    r=context.request.post(url+'/api/admin/subresellers',data={'name':'Mobile revenda','email':'mobile@example.invalid','password':'fixture-password-123'})
+                    self.assertTrue(r.ok)
+                    group=r.json()['group_id']
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin/credits')
+                    page.locator('#tree a').click()
+                    expect(page.locator('#name')).to_have_text('Mobile revenda')
+                    page.locator('#transfer').click()
+                    page.locator('#qty').fill('10')
+                    page.locator('#reason').fill('Compra de créditos')
+                    page.locator('#moveSubmit').click()
+                    expect(page.locator('#status')).to_have_text('Movimentação registrada.')
+                    expect(page.locator('#metrics')).to_contain_text('10')
+                    page.get_by_role('button',name='Financeiro',exact=True).click()
+                    expect(page.locator('#body')).to_contain_text('Compra de créditos')
+                    page.get_by_role('button',name='Dados',exact=True).click()
+                    expect(page.locator('#body')).to_contain_text('Redefinir senha')
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+
     def test_player_end_to_end(self):
         with tempfile.TemporaryDirectory() as temp:
             base=Path(temp)
