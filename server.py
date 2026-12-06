@@ -20,6 +20,8 @@ PASSWORD=os.environ.get('WV_ADMIN_PASSWORD','')
 ADMIN_EMAIL=os.environ.get('WV_ADMIN_EMAIL','').strip().lower()
 PUBLIC=(os.environ.get('WV_PUBLIC_URL') or ('https://'+os.environ['RAILWAY_PUBLIC_DOMAIN'] if os.environ.get('RAILWAY_PUBLIC_DOMAIN') else '')).rstrip('/')
 SESSIONS={}; ATTEMPTS={}; LOCK=threading.Lock()
+SESSION_LIMIT=10000
+SESSION_LAST_SWEEP=0.0
 RATE_KEY_LIMIT=20000
 RATE_MAX_WINDOW=3600
 RATE_LAST_SWEEP=0.0
@@ -248,10 +250,28 @@ class Handler(BaseHTTPRequestHandler):
         return 'http://'+host
     def session_cookie(self,sid,seconds):
         return 'wv_session='+sid+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+str(max(0,int(seconds)))+('; Secure' if self.origin().startswith('https:') else '')
+    @staticmethod
+    def session_deadline(session):
+        # Delegation expiry stops access as reseller, but return remains
+        # possible until the original administrator session expires.
+        return session['original_expires'] if session.get('delegated') else session['expires']
+    @classmethod
+    def prune_sessions_locked(cls,now,force=False):
+        global SESSION_LAST_SWEEP
+        if force or now-SESSION_LAST_SWEEP>=60 or now<SESSION_LAST_SWEEP:
+            for sid,session in list(SESSIONS.items()):
+                if cls.session_deadline(session)<=now:SESSIONS.pop(sid,None)
+            SESSION_LAST_SWEEP=now
     def raw_session(self):
         try:
             sid=SimpleCookie(self.headers.get('Cookie',''))['wv_session'].value
-            with LOCK:return sid,SESSIONS.get(sid)
+            with LOCK:
+                now=time.time()
+                self.prune_sessions_locked(now)
+                session=SESSIONS.get(sid)
+                if session and self.session_deadline(session)<=now:
+                    SESSIONS.pop(sid,None);session=None
+                return sid,session
         except (KeyError,ValueError):return None,None
     def identity(self):
         try:
@@ -680,7 +700,15 @@ class Handler(BaseHTTPRequestHandler):
                         if not account or not account['enabled'] or not hmac.compare_digest(reseller_hash(password,account['salt']),account['password_hash']):return self.send(401,{'error':'E-mail ou senha inválidos'})
                         session={'role':'reseller','id':account['id'],'group_id':account['group_id'],'generation':account['generation'],'expires':now+8*3600}
                 sid=secrets.token_urlsafe(32)
-                with LOCK:SESSIONS[sid]=session
+                previous,_=self.raw_session()
+                with LOCK:
+                    self.prune_sessions_locked(time.time(),force=len(SESSIONS)>=SESSION_LIMIT)
+                    if len(SESSIONS)>=SESSION_LIMIT and previous not in SESSIONS:
+                        admitted=False
+                    else:
+                        # A successful re-login replaces only the session in this browser.
+                        SESSIONS.pop(previous,None);SESSIONS[sid]=session;admitted=True
+                if not admitted:return self.send(503,{'error':'Limite temporário de sessões; tente novamente'})
                 cookie='wv_session='+sid+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800'+('; Secure' if self.origin().startswith('https:') else '')
                 return self.send(200,{'ok':True},headers={'Set-Cookie':cookie})
             if path=='/api/admin/trial':

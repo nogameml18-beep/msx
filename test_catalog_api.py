@@ -89,6 +89,47 @@ class ApiTests(unittest.TestCase):
             self.assertTrue(handler.rate('third',1,600))
             self.assertEqual(set(server.ATTEMPTS),{'third'})
 
+    def test_session_cleanup_capacity_rotation_and_expired_delegation(self):
+        import time
+        from unittest.mock import patch
+        login={'email':'admin@example.invalid','password':server.PASSWORD}
+        _,_,cookie=self.post('/api/admin/login',login)
+        admin=cookie.split(';')[0];old=admin.split('=',1)[1]
+        st,group,_=self.post('/api/admin/subresellers',{'name':'Session reseller','email':'session@example.invalid','password':'fixture-password-123'},admin)
+        self.assertEqual(st,201)
+        now=time.time()
+        with server.LOCK:
+            server.SESSIONS['expired']={'role':'admin','expires':now-1}
+        with patch.object(server,'SESSION_LIMIT',1):
+            # A new login cannot evict a valid session belonging to another browser.
+            self.assertEqual(self.post('/api/admin/login',login)[0],503)
+            self.assertNotIn('expired',server.SESSIONS)
+            self.assertIn(old,server.SESSIONS)
+            st,_,cookie=self.post('/api/admin/login',login,admin)
+            self.assertEqual(st,200)
+            admin=cookie.split(';')[0];new=admin.split('=',1)[1]
+            self.assertNotEqual(old,new);self.assertNotIn(old,server.SESSIONS)
+            st,_,cookie=self.post('/api/admin/delegation/start',{'group_id':group['group_id']},admin)
+            self.assertEqual(st,200)
+            delegated=cookie.split(';')[0];sid=delegated.split('=',1)[1]
+            with server.LOCK:
+                server.SESSIONS[sid]['expires']=now-1
+                server.Handler.prune_sessions_locked(now,force=True)
+                self.assertIn(sid,server.SESSIONS)
+            self.assertEqual(self.post('/api/admin/pix-settings',{},delegated)[0],401)
+            st,_,cookie=self.post('/api/admin/delegation/return',{},delegated)
+            self.assertEqual(st,200);self.assertNotIn(sid,server.SESSIONS)
+            admin=cookie.split(';')[0];sid=admin.split('=',1)[1]
+            self.assertEqual(self.post('/api/admin/delegation/start',{'group_id':group['group_id']},admin)[0],200)
+            with server.LOCK:
+                current=next(iter(server.SESSIONS))
+                server.SESSIONS[current]['expires']=now-1
+                server.SESSIONS[current]['original_expires']=now-1
+                server.Handler.prune_sessions_locked(now,force=True)
+                self.assertFalse(server.SESSIONS)
+            self.assertEqual(self.post('/api/admin/delegation/return',{},'wv_session='+current)[0],403)
+            self.assertEqual(self.post('/api/admin/login',login)[0],200)
+
     def test_operational_diagnostics_access_and_degraded_state(self):
         def get(path,cookie=None):
             c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
