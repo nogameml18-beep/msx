@@ -458,6 +458,10 @@ class Handler(BaseHTTPRequestHandler):
                         active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
                         if not active:return self.send(401,{'error':'Sessão inválida'})
                         parent=active['group_id']
+                    annual=d.get('annual',False);monthly=d.get('monthly',False)
+                    if type(annual) is not bool or type(monthly) is not bool:raise ValueError('Modalidades inválidas')
+                    if parent is not None and ((annual and not credits.annual_enabled(c,parent)) or (monthly and not credits.monthly_enabled(c,parent))):
+                        raise PermissionError('Você não possui a modalidade solicitada; peça liberação à revenda superior')
                     if c.execute('SELECT 1 FROM client_groups WHERE name=?',(name,)).fetchone():raise ValueError('Nome de grupo já utilizado')
                     if c.execute('SELECT 1 FROM admin_identity WHERE email=?',(email,)).fetchone() or c.execute('SELECT 1 FROM reseller_accounts WHERE email=?',(email,)).fetchone():raise ValueError('E-mail já utilizado')
                     group=c.execute('INSERT INTO client_groups(name) VALUES (?)',(name,)).lastrowid
@@ -466,16 +470,21 @@ class Handler(BaseHTTPRequestHandler):
                     if parent is not None:c.execute('INSERT INTO reseller_parents(group_id,parent_id) VALUES (?,?)',(group,parent))
                     c.execute('INSERT INTO reseller_profiles(group_id,created_at) VALUES (?,?)',(group,now))
                     c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if parent is None else 'reseller:'+str(parent),'Conta criada',now))
+                    if annual or monthly:credits.set_modalities(c,group,annual,monthly,now,parent)
                 return self.send(201,{'ok':True,'group_id':group})
             if path=='/api/admin/reseller-modalities':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
-                if identity['role']!='admin':return self.send(403,{'error':'Somente o administrador define as modalidades'})
                 group=d.get('group_id')
                 if type(group) is not int or not 1<=group<=2**63-1:raise ValueError('Revenda inválida')
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
-                    credits.set_modalities(c,group,d.get('annual'),d.get('monthly'),now)
+                    viewer=None
+                    if identity['role']=='reseller':
+                        active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not active:return self.send(401,{'error':'Sessão inválida'})
+                        viewer=active['group_id']
+                    credits.set_modalities(c,group,d.get('annual'),d.get('monthly'),now,viewer)
                 return self.send(200,{'ok':True})
             if path=='/api/admin/reseller-detail':
                 identity=self.identity()

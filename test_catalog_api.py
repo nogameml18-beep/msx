@@ -146,7 +146,7 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(get('/api/admin/credits',cookie)[1]['unlimited'])
         status,child,_=self.post('/api/admin/subresellers',{'name':'Child','email':'child@example.invalid','password':'child-password-123'},reseller)
         self.assertEqual(status,201)
-        self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':False},reseller)[0],403)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':True},reseller)[0],403)
         self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':False},cookie)[0],200)
         move={'action':'transfer','group_id':child['group_id'],'quantity':5,'request_id':'nested-transfer-01','reason':'Child purchase'}
         status,movement,_=self.post('/api/admin/credits',move,reseller)
@@ -387,6 +387,43 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
         self.post('/api/admin/update',{'action':'block','code':a['mac']},cookie)
         self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
+    def test_delegated_modalities_only_within_authorized_subtree(self):
+        def login(email,password):
+            st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(st,200);return cookie.split(';')[0]
+        admin=login('admin@example.invalid',server.PASSWORD)
+        def create(name,cookie,annual=False,monthly=False):
+            return self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'fixture-password-123','annual':annual,'monthly':monthly},cookie)
+        def grant(group,cookie,annual,monthly):
+            return self.post('/api/admin/reseller-modalities',{'group_id':group,'annual':annual,'monthly':monthly},cookie)[0]
+        st,root,_=create('BothParent',admin,True,True)
+        self.assertEqual(st,201);root=root['group_id']
+        superior=login('bothparent@example.invalid','fixture-password-123')
+        st,child,_=create('AnnualChild',superior,True,False)
+        self.assertEqual(st,201);child=child['group_id']
+        annual=login('annualchild@example.invalid','fixture-password-123')
+        self.assertEqual(create('DeniedMonthly',annual,False,True)[0],403)
+        st,grand,_=create('PendingGrand',annual)
+        self.assertEqual(st,201);grand=grand['group_id']
+        self.assertEqual(grant(grand,annual,True,True),403)
+        self.assertEqual(grant(grand,annual,True,False),200)
+        self.assertEqual(grant(grand,superior,True,True),200)
+        self.assertEqual(grant(grand,annual,True,False),403)
+        self.assertEqual(grant(grand,annual,False,True),200)
+        self.assertEqual(grant(child,annual,True,True),403)
+        self.assertEqual(grant(root,annual,True,True),403)
+        st,unrelated,_=create('Unrelated',admin)
+        self.assertEqual(st,201)
+        self.assertEqual(grant(unrelated['group_id'],superior,True,True),403)
+        with server.connect() as db:
+            self.assertTrue(server.credits.monthly_enabled(db,grand))
+            self.assertFalse(server.credits.annual_enabled(db,grand))
+            self.assertFalse(server.credits.monthly_enabled(db,child))
+            detail=server.credits.detail(db,grand,child,int(__import__('time').time()))
+            self.assertTrue(detail['can_grant_annual'])
+            self.assertFalse(detail['can_grant_monthly'])
+            self.assertEqual(db.execute("SELECT count(*) FROM client_groups WHERE name='DeniedMonthly'").fetchone()[0],0)
+
     def test_commercial_modalities_and_active_counts(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]

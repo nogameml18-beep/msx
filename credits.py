@@ -220,7 +220,9 @@ def detail(db, target, viewer, now):
     return dict(row,phone=profile["phone"] if profile and allowed else "",
         created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "WhoVision",
         counts=counts,children=own,can_manage=allowed,clients=clients,entries=entries,history=history,
-        source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None)
+        source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,
+        can_grant_annual=viewer is None or annual_enabled(db,viewer),
+        can_grant_monthly=viewer is None or monthly_enabled(db,viewer))
 
 def provider_config(db,group):
     if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")
@@ -281,13 +283,26 @@ def annual_enabled(db,group):
     row=db.execute("SELECT a.enabled,m.enabled AS annual FROM reseller_accounts a LEFT JOIN annual_access m ON m.group_id=a.group_id WHERE a.group_id=?",(group,)).fetchone()
     return bool(row and row["enabled"] and row["annual"])
 
-def set_modalities(db,group,annual,monthly,now):
+def set_modalities(db,group,annual,monthly,now,viewer=None):
+    # A superior can modify only a modality it actually possesses, and only in its own subtree.
+    if type(annual) is not bool or type(monthly) is not bool:raise ValueError("Selecione as modalidades")
+    if viewer is not None:
+        if not any(r["group_id"]==group for r in network(db,viewer)):
+            raise PermissionError("Revenda fora da sua hierarquia")
+        old=db.execute("""SELECT COALESCE(a.enabled,0),COALESCE(m.enabled,0)
+            FROM reseller_accounts r LEFT JOIN annual_access a ON a.group_id=r.group_id
+            LEFT JOIN monthly_access m ON m.group_id=r.group_id WHERE r.group_id=?""",(group,)).fetchone()
+        if not old:raise ValueError("Revenda não encontrada")
+        if annual!=bool(old[0]) and not annual_enabled(db,viewer):raise PermissionError("Plano anual não autorizado para conceder")
+        if monthly!=bool(old[1]) and not monthly_enabled(db,viewer):raise PermissionError("Plano mensal não autorizado para conceder")
+        if not (annual_enabled(db,viewer) or monthly_enabled(db,viewer)):
+            raise PermissionError("Nenhuma modalidade autorizada para conceder")
     if type(annual) is not bool or type(monthly) is not bool:raise ValueError("Selecione as modalidades")
     if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")
     db.execute("INSERT INTO annual_access VALUES (?,?) ON CONFLICT(group_id) DO UPDATE SET enabled=excluded.enabled",(group,int(annual)))
     db.execute("INSERT INTO monthly_access VALUES (?,?) ON CONFLICT(group_id) DO UPDATE SET enabled=excluded.enabled",(group,int(monthly)))
     label=("Anual e mensal" if annual and monthly else "Anual" if annual else "Mensal" if monthly else "Nenhuma")
-    db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,"admin","Modalidades: "+label,now))
+    db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,"admin" if viewer is None else "reseller:"+str(viewer),"Modalidades: "+label,now))
 
 def monthly_enabled(db,group):
     row=db.execute("SELECT a.enabled,m.enabled AS monthly FROM reseller_accounts a LEFT JOIN monthly_access m ON m.group_id=a.group_id WHERE a.group_id=?",(group,)).fetchone()
