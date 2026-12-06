@@ -3,6 +3,9 @@ import sqlite3
 import re
 import hashlib
 import json
+import ipaddress
+from urllib.parse import urlsplit
+from provider_registry import base_url
 
 MAX_BALANCE = 1_000_000_000
 
@@ -34,6 +37,13 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL,
         actor TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS reseller_provider (
+        group_id INTEGER PRIMARY KEY, alias TEXT NOT NULL DEFAULT '')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS reseller_dns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL,
+        url TEXT NOT NULL,label TEXT NOT NULL,position INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,UNIQUE(group_id,url))""")
+    db.execute("CREATE INDEX IF NOT EXISTS reseller_dns_scope ON reseller_dns(group_id,position,id)")
 
 def parent_of(db, group):
     row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
@@ -186,3 +196,58 @@ def detail(db, target, viewer, now):
         created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "WhoVision",
         counts=counts,children=own,can_manage=allowed,clients=clients,entries=entries,history=history,
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None)
+
+def provider_config(db,group):
+    if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")
+    row=db.execute("SELECT alias FROM reseller_provider WHERE group_id=?",(group,)).fetchone()
+    return {"group_id":group,"alias":row["alias"] if row else "",
+        "servers":[dict(r) for r in db.execute("SELECT id,url,label,position,enabled FROM reseller_dns WHERE group_id=? ORDER BY position,id",(group,))]}
+
+def scoped_dns(value):
+    url=base_url(value)
+    host=urlsplit(url).hostname.rstrip(".").lower()
+    try:address=ipaddress.ip_address(host)
+    except ValueError:
+        if "." not in host or host.endswith((".local",".localhost",".internal",".home",".lan")) or host=="localhost":raise ValueError("Use um domínio público")
+    else:
+        if not address.is_global:raise ValueError("Endereço privado não permitido")
+    return url
+
+def provider_change(db,group,data,actor,now):
+    config=provider_config(db,group)
+    action=data.get("action")
+    if action=="alias":
+        alias=data.get("alias")
+        if not isinstance(alias,str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 _-]{1,38}[a-zA-Z0-9]",alias.strip()):raise ValueError("Nome do provedor: 3 a 40 caracteres")
+        db.execute("INSERT INTO reseller_provider(group_id,alias) VALUES (?,?) ON CONFLICT(group_id) DO UPDATE SET alias=excluded.alias",(group,alias.strip()))
+    elif action=="add":
+        url=scoped_dns(data.get("url"));label=data.get("label","")
+        if not isinstance(label,str) or len(label)>80:raise ValueError("Rótulo inválido")
+        if len(config["servers"])>=20:raise ValueError("Limite de 20 DNS")
+        if any(r["url"]==url for r in config["servers"]):raise ValueError("DNS já cadastrado")
+        pos=max((r["position"] for r in config["servers"]),default=0)+1
+        db.execute("INSERT INTO reseller_dns(group_id,url,label,position) VALUES (?,?,?,?)",(group,url,label.strip(),pos))
+    elif action in ("edit","toggle","remove","move"):
+        ident=data.get("id")
+        if type(ident) is not int:raise ValueError("DNS inválido")
+        rows=config["servers"];index=next((i for i,r in enumerate(rows) if r["id"]==ident),None)
+        if index is None:raise PermissionError("DNS não autorizado")
+        row=rows[index]
+        if action=="toggle":db.execute("UPDATE reseller_dns SET enabled=1-enabled WHERE group_id=? AND id=?",(group,ident))
+        elif action=="remove":db.execute("DELETE FROM reseller_dns WHERE group_id=? AND id=?",(group,ident))
+        elif action=="edit":
+            url=scoped_dns(data.get("url"));label=data.get("label","")
+            if not isinstance(label,str) or len(label)>80:raise ValueError("Rótulo inválido")
+            if any(r["url"]==url and r["id"]!=ident for r in rows):raise ValueError("DNS já cadastrado")
+            db.execute("UPDATE reseller_dns SET url=?,label=? WHERE group_id=? AND id=?",(url,label.strip(),group,ident))
+        else:
+            direction=data.get("direction")
+            if direction not in ("up","down"):raise ValueError("Direção inválida")
+            j=index+(-1 if direction=="up" else 1)
+            if 0<=j<len(rows):
+                other=rows[j]
+                db.execute("UPDATE reseller_dns SET position=? WHERE group_id=? AND id=?",(other["position"],group,ident))
+                db.execute("UPDATE reseller_dns SET position=? WHERE group_id=? AND id=?",(row["position"],group,other["id"]))
+    else:raise ValueError("Ação inválida")
+    db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,actor,"Provedor/DNS: "+action,now))
+    return provider_config(db,group)

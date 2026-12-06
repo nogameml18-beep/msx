@@ -167,6 +167,43 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'disable','group_id':groups[0]['id']},cookie)[0],200)
         self.assertEqual(get('/api/admin/credits',reseller)[0],401)
 
+    def test_reseller_provider_dns_isolation(self):
+        def login(email,password):
+            st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(st,200)
+            return cookie.split(';')[0]
+        def get(path,cookie):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path,headers={'Cookie':cookie})
+                r=c.getresponse();return r.status,json.loads(r.read())
+            finally:c.close()
+        admin=login('admin@example.invalid',server.PASSWORD)
+        groups=[]
+        for name in ('DnsA','DnsB'):
+            st,row,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'test-password-123'},admin)
+            self.assertEqual(st,201);groups.append(row['group_id'])
+        a=login('dnsa@example.invalid','test-password-123')
+        b=login('dnsb@example.invalid','test-password-123')
+        path='/api/admin/reseller-provider'
+        glob=get('/api/admin/provider',admin)[1]
+        def change(cookie,group,**data):return self.post(path,{'group_id':group,**data},cookie)
+        self.assertEqual(change(a,groups[1],action='alias',alias='Wrong')[0],403)
+        self.assertEqual(get(path+'?group_id='+str(groups[0]),b)[0],403)
+        self.assertEqual(change(a,groups[0],action='alias',alias='Provider A')[0],200)
+        self.assertEqual(change(a,groups[0],action='add',url='http://127.0.0.1')[0],400)
+        self.assertEqual(change(a,groups[0],action='add',url='http://localhost')[0],400)
+        st,row,_=change(a,groups[0],action='add',url='https://a.example.invalid',label='Principal')
+        self.assertEqual(st,200);ident=row['servers'][0]['id']
+        self.assertEqual(change(b,groups[1],action='remove',id=ident)[0],403)
+        self.assertEqual(change(a,groups[0],action='add',url='https://b.example.invalid')[0],200)
+        self.assertEqual(change(a,groups[0],action='move',id=ident,direction='down')[1]['servers'][1]['id'],ident)
+        self.assertEqual(change(a,groups[0],action='toggle',id=ident)[1]['servers'][1]['enabled'],0)
+        self.assertEqual(get(path+'?group_id='+str(groups[1]),b)[1]['servers'],[])
+        self.assertEqual(get('/api/admin/provider',admin)[1],glob)
+        self.assertEqual(change(admin,groups[0],action='remove',id=ident)[0],200)
+        self.assertEqual(len(get(path+'?group_id='+str(groups[0]),a)[1]['servers']),1)
+
     def test_reseller_self_service_claim_and_annual(self):
         def login(email,password):
             st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
