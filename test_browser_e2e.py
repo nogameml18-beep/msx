@@ -406,6 +406,17 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#overviewRows')).to_contain_text('Billing mobile')
                     self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
 
+                    page.goto(url+'/admin/billing?group_id='+str(group))
+                    expect(page.locator('#termsPanel')).to_be_visible()
+                    page.locator('#basis').select_option('active_network')
+                    page.get_by_role('button',name='Salvar condições').click()
+                    expect(page.locator('#status')).to_have_text('Condições salvas.')
+                    page.once('dialog',lambda d:d.accept())
+                    page.locator('#autoToggle').click()
+                    expect(page.locator('#autoStatus')).to_contain_text('Ativo')
+                    page.once('dialog',lambda d:d.accept())
+                    page.locator('#autoToggle').click()
+                    expect(page.locator('#autoStatus')).to_contain_text('Desativado')
                     self.assertFalse(errors,errors)
                     browser.close()
             finally:

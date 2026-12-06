@@ -51,6 +51,65 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_scheduled_billing_and_hierarchical_financial_block(self):
+        import time
+        from datetime import datetime,timedelta
+        now=int(time.time());tz=server.credits.BILLING_TZ
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Auto billing parent','email':'auto-bill@example.invalid','password':'fixture-password-123','annual':True,'monthly':True},admin)
+        self.assertEqual(st,201);parent=g['group_id']
+        _,_,cookie=self.post('/api/admin/login',{'email':'auto-bill@example.invalid','password':'fixture-password-123'})
+        cookie=cookie.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Auto billing child','email':'auto-child@example.invalid','password':'fixture-password-123','annual':True,'monthly':True},cookie)
+        self.assertEqual(st,201);child=g['group_id']
+        path='/api/admin/billing'
+        self.assertEqual(self.post(path,{'action':'terms','group_id':parent,'unit_cents':200,'basis':'active_network','due_day':10},admin)[0],200)
+        self.assertEqual(self.post(path,{'action':'automation','group_id':parent,'enabled':True},cookie)[0],403)
+        self.assertEqual(self.post(path,{'action':'automation','group_id':parent,'enabled':True},admin)[0],200)
+        local=datetime.fromtimestamp(now,tz)
+        cutoff=int(local.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+        due=(local.date()-timedelta(days=1)).isoformat()
+        devices={}
+        for category in ('monthly','annual','trial'):
+            _,d,_=self.post('/api/device/register',{})
+            devices[category]=d
+            with server.connect() as db:
+                db.execute('UPDATE devices SET expires=? WHERE code=?',(now+30*86400,d['code']))
+                db.execute('INSERT INTO client_meta(code,group_id,category) VALUES (?,?,?)',(d['code'],child,category))
+                db.execute('UPDATE billing_device_usage SET registered_at=?,first_used_at=? WHERE code=?',(cutoff-86400,cutoff-43200,d['code']))
+        with server.connect() as db:
+            db.execute('UPDATE billing_automation SET next_due=? WHERE group_id=?',(due,parent))
+            self.assertEqual(server.credits.billing_tick(db,cutoff+10),1)
+            self.assertEqual(server.credits.billing_tick(db,cutoff+20),0)
+            invoice=db.execute('SELECT * FROM monthly_invoices WHERE group_id=?',(parent,)).fetchone()
+            ident=invoice['id'];self.assertEqual(invoice['total_cents'],200)
+            self.assertTrue(server.credits.financial_blocked(db,child,now))
+            self.assertFalse(server.credits.financial_blocked(db,child,cutoff-1))
+        for category,d in devices.items():
+            st,result,_=self.post('/api/device/status',{'token':d['token']})
+            self.assertEqual(st,200)
+            self.assertEqual(result['status'],'blocked' if category=='monthly' else 'active')
+        d=devices['monthly']
+        self.assertEqual(self.post('/api/device/playlists',{'token':d['token']})[0],403)
+        self.assertEqual(self.post('/api/admin/monthly',{'action':'activate','code':d['code'],'request_id':'blocked-monthly-12345'},admin)[0],403)
+        payment={'action':'payment','group_id':parent,'invoice_id':ident,'amount_cents':100,'method':'pix','reference':'Recebido','request_id':'auto-pay-test-00001'}
+        self.assertEqual(self.post(path,payment,admin)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':d['token']})[1]['status'],'blocked')
+        self.assertEqual(self.post(path,{**payment,'request_id':'auto-pay-test-00002'},admin)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':d['token']})[1]['status'],'active')
+        with server.connect() as db:
+            db.execute('UPDATE devices SET blocked=1 WHERE code=?',(d['code'],))
+            self.assertFalse(server.credits.financial_blocked(db,child,now))
+            self.assertEqual(db.execute('SELECT blocked FROM devices WHERE code=?',(d['code'],)).fetchone()[0],1)
+            # Missed cutoff must not invent a past invoice or block an innocent network.
+            previous=(local.date().replace(day=1)-timedelta(days=1)).replace(day=10).isoformat()
+            if previous[:7]==due[:7]:previous=(datetime.fromisoformat(previous).date().replace(day=1)-timedelta(days=1)).replace(day=10).isoformat()
+            db.execute('UPDATE billing_automation SET next_due=? WHERE group_id=?',(previous,parent))
+            self.assertEqual(server.credits.billing_tick(db,now),1)
+            self.assertEqual(db.execute('SELECT state FROM billing_closures WHERE group_id=? AND period=?',(parent,previous[:7])).fetchone()[0],'review')
+            self.assertEqual(db.execute('SELECT count(*) FROM monthly_invoices WHERE group_id=?',(parent,)).fetchone()[0],1)
+
     def test_billing_active_network_counts_and_snapshot(self):
         import time
         from datetime import datetime,timezone,timedelta
