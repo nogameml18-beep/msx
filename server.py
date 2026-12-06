@@ -133,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             if path=='/admin/backup':
                 if not self.auth():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
-                return self.send(200,'''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>WhoVision | Backup seguro</title><style>body{background:#0d0a14;color:#f8f4ff;font:16px system-ui;max-width:520px;margin:40px auto;padding:20px}input,button{box-sizing:border-box;width:100%;padding:14px;margin:8px 0 18px;border-radius:8px;border:1px solid #7050a3;background:#20152e;color:white;font:inherit}button{background:#7837c7}a{color:#c3a2ff}p{line-height:1.5}</style><h1>Backup seguro</h1><p>O arquivo contém dados confidenciais e será criptografado. Guarde a frase secreta separadamente: sem ela, não será possível restaurá-lo. Aguarde a conclusão das importações antes de iniciar.</p><form method="post" action="/api/admin/backup"><label>Senha administrativa<input type="password" name="admin" required autocomplete="current-password"></label><label>Frase secreta exclusiva do backup (mínimo 16 caracteres)<input type="password" name="passphrase" required minlength="16" maxlength="256" autocomplete="new-password"></label><label>Confirme a frase secreta<input type="password" name="confirmation" required minlength="16" maxlength="256" autocomplete="new-password"></label><button>Gerar e baixar backup criptografado</button></form><a href="/admin">Voltar ao painel</a></html>''','text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+                return self.send(200,'''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>WhoVision | Backup seguro</title><style>body{background:#0d0a14;color:#f8f4ff;font:16px system-ui;max-width:520px;margin:40px auto;padding:20px}input,button{box-sizing:border-box;width:100%;padding:14px;margin:8px 0 18px;border-radius:8px;border:1px solid #7050a3;background:#20152e;color:white;font:inherit}button{background:#7837c7}a{color:#c3a2ff}p{line-height:1.5}</style><h1>Backup seguro</h1><p>O arquivo contém dados confidenciais e será criptografado. Guarde a frase secreta separadamente: sem ela, não será possível restaurá-lo. Aguarde a conclusão das importações antes de iniciar.</p><form method="post" action="/api/admin/backup"><input type="hidden" name="csrf" value="BACKUP_CSRF_TOKEN"><label>Senha administrativa<input type="password" name="admin" required autocomplete="current-password"></label><label>Frase secreta exclusiva do backup (mínimo 16 caracteres)<input type="password" name="passphrase" required minlength="16" maxlength="256" autocomplete="new-password"></label><label>Confirme a frase secreta<input type="password" name="confirmation" required minlength="16" maxlength="256" autocomplete="new-password"></label><button>Gerar e baixar backup criptografado</button></form><a href="/admin">Voltar ao painel</a></html>'''.replace('BACKUP_CSRF_TOKEN',self.backup_csrf()),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
             if path=='/health':return self.send(200,{'ok':True})
             if path=='/msx/start.json':return self.send(200,{'name':'WhoVision','version':'2.0.0','parameter':'content:request:interaction:home@'+self.origin()+'/msx/plugin.html'})
             if path=='/api/admin/provider':
@@ -163,15 +163,20 @@ class Handler(BaseHTTPRequestHandler):
             if path in files:return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8')
             return self.send(404,{'error':'Não encontrado'})
         except Exception:return self.send(500,{'error':'Erro interno'})
+    def backup_csrf(self):
+        # Session-bound proof; valid only while the admin session is authenticated.
+        sid=SimpleCookie(self.headers.get('Cookie',''))['wv_session'].value
+        return hmac.new(sid.encode(),b'whovision-backup-form-v2',hashlib.sha256).hexdigest()
     def backup_download(self):
         try:
             if not self.auth():return self.send(401,{'error':'Entre no painel'})
-            if self.headers.get('Origin')!=self.origin():return self.send(403,{'error':'Origem não autorizada'})
+            if self.headers.get('Origin') not in (None,'null',self.origin()) or self.headers.get('Sec-Fetch-Site')=='cross-site':return self.send(403,{'error':'Origem não autorizada'})
             if not self.headers.get('Content-Type','').startswith('application/x-www-form-urlencoded'):return self.send(415,{'error':'Use o formulário de backup'})
             if not self.rate(('backup',self.client_address[0]),3,600):return self.send(429,{'error':'Aguarde antes de tentar novamente'})
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=8192:return self.send(400,{'error':'Formulário inválido'})
-            fields=parse_qs(self.rfile.read(n).decode('utf-8'),strict_parsing=True,max_num_fields=3)
+            fields=parse_qs(self.rfile.read(n).decode('utf-8'),strict_parsing=True,max_num_fields=4)
+            if not hmac.compare_digest(fields.get('csrf',[''])[0],self.backup_csrf()):return self.send(403,{'error':'Formulário expirado ou inválido. Abra novamente /admin/backup.'})
             admin=fields.get('admin',[''])[0];password=fields.get('passphrase',[''])[0]
             if not hmac.compare_digest(digest(admin),digest(PASSWORD)):return self.send(401,{'error':'Senha administrativa inválida'})
             if not 16<=len(password)<=256 or password!=fields.get('confirmation',[''])[0] or password==admin:return self.send(400,{'error':'Informe e confirme uma frase secreta diferente da senha administrativa'})
