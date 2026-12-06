@@ -261,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(202,CATALOG_V3.enqueue(code,d.get('url','')))
                 result=CATALOG_V3.status(CATALOG_V3.playlist_owner(code,str(d.get('playlist',''))),str(d.get('id','')))
                 return self.send(200,result) if result else self.send(200,{'state':'none','count':0})
-            if path in ('/api/device/catalog/summary','/api/device/catalog/page','/api/device/catalog/play','/api/device/playlists','/api/device/playlists/select','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top'):
+            if path in ('/api/device/catalog/summary','/api/device/catalog/page','/api/device/catalog/play','/api/device/playlists','/api/device/playlists/select','/api/device/playlists/refresh','/api/device/playlists/refresh-status','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top'):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
                 token=str(d.get('token',''))
                 with connect() as c:
@@ -271,6 +271,13 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('UPDATE devices SET seen=? WHERE code=?',(now,device['code']))
                 if path=='/api/device/playlists':return self.send(200,CATALOG_V3.playlist_rows(device['code']))
                 if path=='/api/device/playlists/select':return self.send(200,CATALOG_V3.select_playlist(device['code'],str(d.get('playlist',''))))
+                if path=='/api/device/playlists/refresh':
+                    if not self.rate(('refresh-list',device['code']),2,300):return self.send(429,{'error':'Aguarde antes de atualizar novamente'})
+                    return self.send(200,CATALOG_V3.refresh_selected(device['code']))
+                if path=='/api/device/playlists/refresh-status':
+                    owner=CATALOG_V3.playlist_owner(device['code'],str(d.get('playlist','')))
+                    job=CATALOG_V3.status(owner,str(d.get('id','')))
+                    return self.send(200,{'state':job['state'],'count':job['count']} if job else {'state':'none','count':0})
                 owner=CATALOG_V3.selected_owner(device['code']); store=CATALOG_V3.store
                 source=CATALOG_V3.direct_source(owner)
                 if path.startswith('/api/device/xtream/'):
