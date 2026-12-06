@@ -6,6 +6,7 @@ import sqlite3
 import time
 import uuid
 import unicodedata
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 MAX_ITEMS = 2_000_000
@@ -89,11 +90,16 @@ class CatalogStore:
                     PRIMARY KEY(version,kind,category)
                 ) WITHOUT ROWID;
             """)
+    @contextmanager
     def connect(self):
         db=sqlite3.connect(self.path,timeout=30)
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
-        return db
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
     def import_stream(self, owner, stream, progress=None):
         """Write batches to staging. Switch active version only after success."""
         ver=uuid.uuid4().hex
