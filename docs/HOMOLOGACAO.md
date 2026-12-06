@@ -15,3 +15,9 @@ Base de migração: 58e868f4978123ef3260d54f6c592ddfe060ca17 (versão publicada 
 ## Cenário integrado adicional
 
 Teste API `test_consolidated_monthly_pix_manual_lifecycle`: cadastro com PIN, conversão de teste em mensalista, licença anual com crédito, fechamento sintético, bloqueio mensal seletivo, Pix/WhatsApp ao credor direto, proibição de baixa pelo devedor ou administrador indireto, pagamento parcial e quitação. Não envia WhatsApp nem movimenta dinheiro real. A validação de pagamento e reprodução em dispositivos físicos permanece manual.
+
+## Matriz de reprodução e compatibilidade
+
+- CI: mídia WebM local com transferência HTTP, HLS selecionado automaticamente, HLS.js forçado somente no navegador de teste, MPEG-TS, resolução e buffer observado, liberação do motor ao retornar, reconexão com nova autorização, troca rápida de canais e cancelamento da prévia. O HLS nativo não expõe a configuração HLS.js; não exigir instância JavaScript quando o motor nativo está ativo.
+- Dispositivos físicos: verificar MSX com controle remoto e player nativo, Smart TV com navegador integrado, TV Box/Fire TV compatível e celular/desktop. Registrar aparelho, modelo, versão do firmware, versão MSX/navegador, tipo de mídia autorizada, resultado, tempo observado de abertura e sintomas. Usar conteúdo autorizado, não compartilhar URLs privadas, tokens, senhas ou chaves Pix nos relatórios.
+- Teste manual: ativação por código/PIN, navegação direcional, voltar, alternar lista liberada, atualização bem-sucedida e falha com catálogo preservado, TV ao vivo, filme, episódio, áudio, tela cheia, favoritos/retomada, interrupção de rede, troca de canais e bloqueio de licença. No player nativo MSX, documentar quais controles dependem da plataforma; não considerar os testes Chromium equivalentes ao dispositivo físico.

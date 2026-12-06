@@ -916,10 +916,35 @@ class BrowserTests(unittest.TestCase):
                         self.assertFalse(metric['live'])
                         self.assertIsNotNone(metric['maxBufferAhead'])
                         if title=='Format HLS':
-                            config=page.evaluate("() => {const c=document.querySelector('#video')._wvMediaEngine.config;return [c.maxBufferLength,c.maxMaxBufferLength,c.maxBufferSize,c.backBufferLength]}")
-                            self.assertEqual(config,[30,45,32*1024*1024,15])
+                            self.assertIn(metric['format'],('HLS nativo','HLS.js'))
+                            if metric['format']=='HLS.js':
+                                config=page.evaluate("() => {const c=document.querySelector('#video')._wvMediaEngine.config;return [c.maxBufferLength,c.maxMaxBufferLength,c.maxBufferSize,c.backBufferLength]}")
+                                self.assertEqual(config,[30,45,32*1024*1024,15])
+                            else:
+                                self.assertTrue(page.evaluate("document.querySelector('#video')._wvMediaEngine == null"))
+                        else:
+                            self.assertEqual(metric['format'],'mpegts.js')
                         page.locator('#back').click()
                         self.assertTrue(page.evaluate("document.querySelector('#video')._wvMediaEngine == null && document.querySelector('#video')._wvBufferCleanup == null"))
+                    # Exercise the MSE HLS.js path even when this Chromium supports native HLS.
+                    # Override capability detection only in this test browser, never in production.
+                    page.evaluate("""() => {
+                        window.fixtureCanPlayType=HTMLMediaElement.prototype.canPlayType;
+                        HTMLMediaElement.prototype.canPlayType=function(type){
+                            if (/mpegurl/i.test(type)) return '';
+                            return window.fixtureCanPlayType.call(this,type);
+                        };
+                    }""")
+                    try:
+                        page.locator('.tile').filter(has_text='Format HLS').first.click()
+                        page.locator('#detailPlay').click()
+                        page.wait_for_function("document.querySelector('#video')._wvMetric?.format==='HLS.js' && document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
+                        config=page.evaluate("() => {const c=document.querySelector('#video')._wvMediaEngine.config;return [c.maxBufferLength,c.maxMaxBufferLength,c.maxBufferSize,c.backBufferLength]}")
+                        self.assertEqual(config,[30,45,32*1024*1024,15])
+                        page.locator('#back').click()
+                        self.assertTrue(page.evaluate("document.querySelector('#video')._wvMediaEngine == null && document.querySelector('#video')._wvBufferCleanup == null"))
+                    finally:
+                        page.evaluate("HTMLMediaElement.prototype.canPlayType=window.fixtureCanPlayType;delete window.fixtureCanPlayType")
                     self.assertIn('sample.m3u8',format_requests)
                     self.assertIn('sample.ts',format_requests)
                     self.assertTrue(any(x.startswith('segment') for x in format_requests))
