@@ -150,8 +150,10 @@ class CatalogJobs:
             if not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não encontrada')
             if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(ident,)).fetchone():raise ValueError('Aguarde a importação terminar')
             db.execute('DELETE FROM device_playlist_choice WHERE device=? AND playlist=?',(device,ident))
+            db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(ident,))
             db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
             db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
+        self.wake.set()
         return self.playlist_rows(device)
     def recover(self):
         # Do not retry interrupted imports silently. Preserve the previous active catalog.
@@ -175,11 +177,12 @@ class CatalogJobs:
         return self._enqueue(owner,url)
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
-        return self._enqueue(owner,json.dumps(request,ensure_ascii=False))
-    def _enqueue(self,owner,url,new_playlist=None):
+        return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
+    def _enqueue(self,owner,url,new_playlist=None,initial_only=False):
         self.check_space()
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            if initial_only and self.store._active(db,owner):raise ValueError('Lista existente protegida; alterações somente pelo administrador')
             if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone():
                 raise ValueError('Já existe uma importação para este dispositivo')
             if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
@@ -252,6 +255,10 @@ class CatalogJobs:
             self.wake.clear()
             try:
                 if self.process_one():continue
+                # Process explicit removals even when there is no import queued.
+                if self.guard.acquire(blocking=False):
+                    try:self.store.collect_inactive()
+                    finally:self.guard.release()
             except Exception:
                 # Avoid printing origin information.
                 pass
