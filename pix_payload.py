@@ -30,6 +30,30 @@ def configuration():
             "city":_label(os.environ.get("WV_PIX_CITY",""),15)}
     except ValueError:return None
 
+def own_configuration(db,owner):
+    row=db.execute("SELECT * FROM reseller_pix WHERE owner=?",(owner or 0,)).fetchone()
+    if row:return {"key":row["pix_key"],"name":row["name"],"city":row["city"]} if row["enabled"] else None
+    return configuration() if not owner else None
+
+def recipient_configuration(db,group):
+    row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
+    owner=row[0] if row else 0
+    return own_configuration(db,owner)
+
+def save_configuration(db,owner,data,now):
+    enabled=data.get("enabled")
+    if type(enabled) is not bool:raise ValueError("Configuração Pix inválida")
+    if enabled:
+        key=data.get("key");name=data.get("name");city=data.get("city")
+        if not isinstance(name,str) or not isinstance(city,str):raise ValueError("Informe nome e cidade")
+        config={"key":_key(key),"name":_label(name,25),"city":_label(city,15)}
+        _field("26",_field("00","br.gov.bcb.pix")+_field("01",config["key"]))
+    else:config={"key":"","name":"","city":""}
+    db.execute("""INSERT INTO reseller_pix VALUES (?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
+        enabled=excluded.enabled,pix_key=excluded.pix_key,name=excluded.name,city=excluded.city,updated_at=excluded.updated_at""",
+        (owner or 0,int(enabled),config["key"],config["name"],config["city"],now))
+    return {"ok":True}
+
 def build_payload(config,cents,txid):
     if type(cents) is not int or not 1<=cents<=999999999999:
         raise ValueError("Valor fora do limite do Pix Copia e Cola")

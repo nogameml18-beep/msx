@@ -83,6 +83,13 @@ def init(db):
         request_id TEXT NOT NULL UNIQUE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
         method TEXT NOT NULL, reference TEXT NOT NULL, created_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS invoice_payment_scope ON invoice_payments(invoice_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS reseller_pix (
+        owner INTEGER PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+        pix_key TEXT NOT NULL,name TEXT NOT NULL,city TEXT NOT NULL,updated_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS pix_reconciliations (
+        bank_id TEXT PRIMARY KEY,invoice_id INTEGER NOT NULL REFERENCES monthly_invoices(id),
+        payment_id INTEGER NOT NULL UNIQUE REFERENCES invoice_payments(id),
+        amount_cents INTEGER NOT NULL CHECK(amount_cents>0),confirmed_at INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_automation (
         group_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), next_due TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_closures (
@@ -565,6 +572,7 @@ def billing_snapshot(db,viewer,group,now):
     result={"choices":choices,"group_id":group,"can_write":viewer is None,"terms":None,"invoices":[]}
     if group is None:return result
     billing_scope(db,viewer,group)
+    result["can_receive"]=viewer is None or (viewer!=group and parent_of(db,group)==viewer)
     terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
     result["terms"]=dict(terms) if terms else None
     result["forecast"]=billing_forecast(db,group,now,terms)
@@ -599,9 +607,10 @@ def billing_preview(db,group,period,now):
         "issued":bool(db.execute("SELECT 1 FROM monthly_invoices WHERE group_id=? AND period=?",(group,period)).fetchone())}
 
 def billing_change(db,viewer,data,now):
-    if viewer is not None:raise PermissionError("Somente o administrador geral registra condições e pagamentos")
     group=data.get("group_id");billing_scope(db,viewer,group)
     action=data.get("action")
+    if viewer is not None and (action not in ("payment","pix_reconcile") or parent_of(db,group)!=viewer or viewer==group):
+        raise PermissionError("Somente o administrador configura condições; recebimentos são registrados pelo credor direto")
     if action=="automation":
         enabled=data.get("enabled")
         if type(enabled) is not bool:raise ValueError("Escolha habilitado ou desabilitado")
@@ -633,6 +642,22 @@ def billing_change(db,viewer,data,now):
             if auto and auto["next_due"]==p["due_date"]:
                 db.execute("INSERT OR IGNORE INTO billing_closures VALUES (?,?,?,?,?,?)",(group,p["period"],p["due_date"],"closed",ident,now))
         return {"ok":True,"invoice_id":ident}
+    if action=="pix_reconcile":
+        ident=data.get("invoice_id");amount=data.get("amount_cents");bank_id=data.get("bank_id")
+        if data.get("confirmed") is not True:raise ValueError("Confirme o recebimento no extrato bancário")
+        if type(ident) is not int or type(amount) is not int or amount<1 or not isinstance(bank_id,str) or not re.fullmatch(r'E[A-Za-z0-9]{31}',bank_id):raise ValueError("Informe valor e identificador EndToEnd do Pix válidos")
+        row=db.execute("SELECT * FROM monthly_invoices WHERE id=? AND group_id=?",(ident,group)).fetchone()
+        if not row:raise PermissionError("Fatura não autorizada")
+        existing=db.execute("SELECT * FROM pix_reconciliations WHERE bank_id=?",(bank_id,)).fetchone()
+        if existing:
+            if (existing["invoice_id"],existing["amount_cents"])!=(ident,amount):raise ValueError("Pix já conciliado em outra operação")
+            return {"ok":True,"replayed":True}
+        if db.execute("SELECT 1 FROM invoice_payments WHERE method='pix' AND instr(reference,?)>0",(bank_id,)).fetchone():raise ValueError("Identificador já registrado em pagamento manual; confira o histórico")
+        request="pix-reconcile-"+hashlib.sha256(bank_id.encode()).hexdigest()
+        result=billing_change(db,viewer,{"action":"payment","group_id":group,"invoice_id":ident,"amount_cents":amount,"method":"pix","reference":"Pix conferido: "+bank_id,"request_id":request},now)
+        payment=db.execute("SELECT id FROM invoice_payments WHERE request_id=?",(request,)).fetchone()
+        db.execute("INSERT INTO pix_reconciliations VALUES (?,?,?,?,?)",(bank_id,ident,payment[0],amount,now))
+        return result
     if action=="payment":
         ident=data.get("invoice_id");amount=data.get("amount_cents");method=data.get("method");reference=data.get("reference","");request=data.get("request_id")
         if type(ident) is not int or type(amount) is not int or amount<1 or method not in ("pix","cash","transfer","card","other") or not isinstance(reference,str) or not 1<=len(reference.strip())<=250 or not isinstance(request,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',request):raise ValueError("Dados de pagamento inválidos")
@@ -642,6 +667,8 @@ def billing_change(db,viewer,data,now):
         if existing:
             if (existing["invoice_id"],existing["amount_cents"],existing["method"],existing["reference"])!=(ident,amount,method,reference.strip()):raise ValueError("Identificador já utilizado")
             return {"ok":True,"replayed":True}
+        if method=="pix" and any(db.execute("SELECT 1 FROM pix_reconciliations WHERE bank_id=?",(x,)).fetchone() for x in re.findall(r'E[A-Za-z0-9]{31}',reference)):
+            raise ValueError("Pix já conciliado")
         if amount>billing_invoice(db,row,now)["balance_cents"]:raise ValueError("Pagamento excede saldo em aberto")
         db.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,request,amount,method,reference.strip(),now))
         if row["basis"]=="active_network" and billing_invoice(db,row,now)["balance_cents"]==0:

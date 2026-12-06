@@ -315,6 +315,13 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/admin/billing':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,BILLING_HTML,'text/html; charset=utf-8')
+            if path=='/api/admin/pix-settings':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Configuração Pix indisponível no acesso delegado'})
+                with connect() as c:
+                    cfg=pix_payload.own_configuration(c,identity.get('group_id'))
+                return self.send(200,{'enabled':bool(cfg),'configuration':cfg},headers={'Cache-Control':'no-store'})
             if path=='/api/admin/billing-overview':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -335,7 +342,9 @@ class Handler(BaseHTTPRequestHandler):
                     with connect() as c:
                         c.execute('BEGIN')
                         result=credits.billing_snapshot(c,identity.get('group_id'),group,int(time.time()))
-                        result['pix_available']=bool(pix_payload.configuration() and result['group_id'] is not None and (identity['role']=='admin' or identity.get('group_id')==result['group_id']))
+                        result['pix_available']=bool(result['group_id'] is not None and (identity['role']=='admin' or identity.get('group_id')==result['group_id']) and pix_payload.recipient_configuration(c,result['group_id']))
+                        if identity.get('delegated'):result['can_receive']=False
+                        result['pix_settings_allowed']=not bool(identity.get('delegated'))
                         return self.send(200,result)
                 except PermissionError as e:return self.send(403,{'error':str(e)})
                 except (ValueError,OverflowError) as e:return self.send(400,{'error':'Revenda inválida'})
@@ -630,11 +639,21 @@ class Handler(BaseHTTPRequestHandler):
                     if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
                     result=credits.trial_activate(c,dict(d,code=code),'admin' if identity['role']=='admin' else 'reseller:'+str(identity['id']),now,identity.get('group_id'))
                 return self.send(200,result)
+            if path=='/api/admin/pix-settings':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Configuração Pix indisponível no acesso delegado'})
+                if 'group_id' in d:return self.send(400,{'error':'Somente a própria chave pode ser configurada'})
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    viewer=identity.get('group_id')
+                    if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                    result=pix_payload.save_configuration(c,viewer,d,now)
+                    if viewer is not None:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(viewer,'reseller:'+str(viewer),'Configuração Pix alterada',now))
+                return self.send(200,result)
             if path=='/api/admin/billing/pix':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
-                config=pix_payload.configuration()
-                if not config:return self.send(503,{'error':'Pix ainda não configurado'})
                 group=d.get('group_id');ident=d.get('invoice_id')
                 if type(ident) is not int or not 1<=ident<=2**63-1:raise ValueError('Fatura inválida')
                 with connect() as c:
@@ -643,6 +662,8 @@ class Handler(BaseHTTPRequestHandler):
                     if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
                     if viewer is not None and group!=viewer:raise PermissionError('Somente a própria revenda pode consultar seu Pix')
                     credits.billing_scope(c,viewer,group)
+                    config=pix_payload.recipient_configuration(c,group)
+                    if not config:return self.send(503,{'error':'Pix do credor direto ainda não configurado'})
                     row=c.execute('SELECT * FROM monthly_invoices WHERE id=? AND group_id=?',(ident,group)).fetchone()
                     if not row:raise PermissionError('Fatura não autorizada')
                     amount=credits.billing_invoice(c,row,now)['balance_cents']
@@ -655,7 +676,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
-                    result=credits.billing_change(c,identity.get('group_id'),d,now)
+                    viewer=identity.get('group_id')
+                    if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                    if identity.get('delegated') and d.get('action') in ('payment','pix_reconcile'):return self.send(403,{'error':'Recebimentos indisponíveis no acesso delegado'})
+                    result=credits.billing_change(c,viewer,d,now)
                 return self.send(200,result)
             if path=='/api/admin/monthly':
                 identity=self.identity()
