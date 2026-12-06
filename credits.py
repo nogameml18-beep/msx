@@ -51,6 +51,8 @@ def init(db):
         fingerprint TEXT NOT NULL,group_id INTEGER,code TEXT NOT NULL,actor TEXT NOT NULL,
         previous_expires INTEGER NOT NULL,expires INTEGER NOT NULL,created_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_scope ON monthly_operations(group_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS annual_access (
+        group_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))""")
 
 def parent_of(db, group):
     row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
@@ -58,9 +60,22 @@ def parent_of(db, group):
 
 def network(db, group=None):
     rows=db.execute("""SELECT a.group_id,g.name,a.email,a.enabled,p.parent_id,
+        COALESCE(aa.enabled,0) AS annual_enabled,COALESCE(ma.enabled,0) AS monthly_enabled,
+        COALESCE(n.annual_active,0) AS annual_active,COALESCE(n.monthly_active,0) AS monthly_active,
+        COALESCE(n.other_active,0) AS other_active,
         COALESCE((SELECT balance_after FROM reseller_credit_ledger l WHERE l.group_id=a.group_id ORDER BY l.id DESC LIMIT 1),0) AS balance
         FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
-        LEFT JOIN reseller_parents p ON p.group_id=a.group_id ORDER BY g.name COLLATE NOCASE""").fetchall()
+        LEFT JOIN reseller_parents p ON p.group_id=a.group_id
+        LEFT JOIN annual_access aa ON aa.group_id=a.group_id
+        LEFT JOIN monthly_access ma ON ma.group_id=a.group_id
+        LEFT JOIN (SELECT m.group_id,
+            SUM(CASE WHEN m.category='annual' THEN 1 ELSE 0 END) AS annual_active,
+            SUM(CASE WHEN m.category='monthly' THEN 1 ELSE 0 END) AS monthly_active,
+            SUM(CASE WHEN m.category NOT IN ('annual','monthly') THEN 1 ELSE 0 END) AS other_active
+            FROM client_meta m JOIN devices d ON d.code=m.code
+            WHERE d.expires>CAST(strftime('%s','now') AS INTEGER) AND d.blocked=0 AND m.archived=0
+            GROUP BY m.group_id) n ON n.group_id=a.group_id
+        ORDER BY g.name COLLATE NOCASE""").fetchall()
     if group is None:return [dict(r) for r in rows]
     children={}
     for row in rows:children.setdefault(row["parent_id"],[]).append(row)
@@ -134,11 +149,14 @@ def operation(db, data, actor, now, reseller_group=None):
     if kind=="annual":
         if reseller_group is None or group!=reseller_group:raise ValueError("Cliente não autorizado")
         if not isinstance(code,str) or not re.fullmatch(r"[0-9A-F]{10}",code):raise ValueError("Dispositivo inválido")
+        if not annual_enabled(db,reseller_group):raise PermissionError("Plano anual não liberado para esta revenda")
         qty=1
     elif kind in ("transfer","collect"):
         if type(qty) is not int or not 1<=qty<=MAX_BALANCE:raise ValueError("Quantidade inválida")
         if reseller_group is not None and parent_of(db,group)!=reseller_group:
             raise PermissionError("Somente sub-revendas diretas")
+        if kind=="transfer" and reseller_group is not None and (not annual_enabled(db,reseller_group) or not annual_enabled(db,group)):
+            raise PermissionError("Plano anual precisa estar liberado para ambas as revendas")
     else:raise ValueError("Operação inválida")
     fingerprint=json.dumps([kind,group,qty,reason,code,actor],ensure_ascii=False,separators=(",",":"))
     previous=db.execute("SELECT fingerprint,result FROM annual_credit_operations WHERE request_id=?",(request,)).fetchone()
@@ -258,6 +276,18 @@ def provider_change(db,group,data,actor,now):
     else:raise ValueError("Ação inválida")
     db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,actor,"Provedor/DNS: "+action,now))
     return provider_config(db,group)
+
+def annual_enabled(db,group):
+    row=db.execute("SELECT a.enabled,m.enabled AS annual FROM reseller_accounts a LEFT JOIN annual_access m ON m.group_id=a.group_id WHERE a.group_id=?",(group,)).fetchone()
+    return bool(row and row["enabled"] and row["annual"])
+
+def set_modalities(db,group,annual,monthly,now):
+    if type(annual) is not bool or type(monthly) is not bool:raise ValueError("Selecione as modalidades")
+    if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")
+    db.execute("INSERT INTO annual_access VALUES (?,?) ON CONFLICT(group_id) DO UPDATE SET enabled=excluded.enabled",(group,int(annual)))
+    db.execute("INSERT INTO monthly_access VALUES (?,?) ON CONFLICT(group_id) DO UPDATE SET enabled=excluded.enabled",(group,int(monthly)))
+    label=("Anual e mensal" if annual and monthly else "Anual" if annual else "Mensal" if monthly else "Nenhuma")
+    db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,"admin","Modalidades: "+label,now))
 
 def monthly_enabled(db,group):
     row=db.execute("SELECT a.enabled,m.enabled AS monthly FROM reseller_accounts a LEFT JOIN monthly_access m ON m.group_id=a.group_id WHERE a.group_id=?",(group,)).fetchone()

@@ -115,6 +115,7 @@ class ApiTests(unittest.TestCase):
         for i,g in enumerate(groups):
             credentials={'email':f'reseller{i}@example.invalid','password':'test-only-password'}
             self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'save','group_id':g['id'],**credentials},cookie)[0],200)
+            self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':g['id'],'annual':True,'monthly':False},cookie)[0],200)
             payload={'action':'transfer','group_id':g['id'],'quantity':10+i,'request_id':f'credit-test-0000{i}','reason':'Initial transfer'}
             self.assertEqual(self.post('/api/admin/credits',payload,cookie)[0],200)
             self.assertTrue(self.post('/api/admin/credits',payload,cookie)[1]['replayed'])
@@ -145,6 +146,8 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(get('/api/admin/credits',cookie)[1]['unlimited'])
         status,child,_=self.post('/api/admin/subresellers',{'name':'Child','email':'child@example.invalid','password':'child-password-123'},reseller)
         self.assertEqual(status,201)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':False},reseller)[0],403)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':False},cookie)[0],200)
         move={'action':'transfer','group_id':child['group_id'],'quantity':5,'request_id':'nested-transfer-01','reason':'Child purchase'}
         status,movement,_=self.post('/api/admin/credits',move,reseller)
         self.assertEqual(status,200)
@@ -155,6 +158,7 @@ class ApiTests(unittest.TestCase):
         child_cookie=child_cookie.split(';')[0]
         status,grandchild,_=self.post('/api/admin/subresellers',{'name':'Grandchild','email':'grandchild@example.invalid','password':'grand-password-123'},child_cookie)
         self.assertEqual(status,201)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':grandchild['group_id'],'annual':True,'monthly':False},cookie)[0],200)
         gm={**move,'group_id':grandchild['group_id'],'quantity':2,'request_id':'nested-transfer-03'}
         self.assertEqual(self.post('/api/admin/credits',gm,child_cookie)[1]['own_balance'],3)
         self.assertEqual(self.post('/api/admin/credits',gm,reseller)[0],403)
@@ -265,6 +269,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/clients',payload,b)[0],403)
         self.assertNotIn('pairing_pin',self.post('/api/device/status',{'token':device['token']})[1])
         annual={'action':'annual','group_id':groups[0],'code':device['code'],'reason':'Annual license','request_id':'self-annual-00001'}
+        self.assertEqual(self.post('/api/admin/credits',annual,a)[0],403)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':groups[0],'annual':True,'monthly':False},admin)[0],200)
         self.assertEqual(self.post('/api/admin/credits',annual,a)[0],400)
         self.assertEqual(self.post('/api/admin/credits',{'action':'transfer','group_id':groups[0],'quantity':1,'reason':'Purchase','request_id':'self-transfer-001'},admin)[0],200)
         self.assertEqual(self.post('/api/admin/credits',annual,a)[1]['balance'],0)
@@ -381,6 +387,43 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
         self.post('/api/admin/update',{'action':'block','code':a['mac']},cookie)
         self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
+    def test_commercial_modalities_and_active_counts(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Both plans','email':'both@example.invalid','password':'fixture-password-123'},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        _,_,r=self.post('/api/admin/login',{'email':'both@example.invalid','password':'fixture-password-123'})
+        r=r.split(';')[0]
+        grant={'group_id':group,'annual':True,'monthly':True}
+        self.assertEqual(self.post('/api/admin/reseller-modalities',grant,r)[0],403)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',grant,admin)[0],200)
+        st,child,_=self.post('/api/admin/subresellers',{'name':'No inherited plans','email':'none@example.invalid','password':'fixture-password-123'},r)
+        self.assertEqual(st,201)
+        with server.connect() as db:
+            self.assertFalse(server.credits.annual_enabled(db,child['group_id']))
+            self.assertFalse(server.credits.monthly_enabled(db,child['group_id']))
+        devices=[]
+        for category in ('annual','monthly','annual'):
+            _,d,_=self.post('/api/device/register',{})
+            self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'name':'Fixture','group_id':group,'category':category},admin)[0],200)
+            devices.append(d)
+        self.assertEqual(self.post('/api/admin/credits',{'action':'transfer','group_id':group,'quantity':2,'reason':'Purchase','request_id':'modalities-credit-001'},admin)[0],200)
+        annual={'action':'annual','group_id':group,'code':devices[0]['code'],'reason':'Annual license','request_id':'modalities-annual-001'}
+        monthly={'action':'activate','code':devices[1]['code'],'request_id':'modalities-monthly-001'}
+        self.assertEqual(self.post('/api/admin/credits',annual,r)[0],200)
+        self.assertEqual(self.post('/api/admin/monthly',monthly,r)[0],200)
+        with server.connect() as db:
+            detail=server.credits.detail(db,group,None,int(__import__('time').time()))
+            self.assertEqual((detail['counts']['annual'],detail['counts']['monthly'],detail['counts']['active']),(1,1,2))
+            self.assertEqual(detail['balance'],1)
+            self.assertEqual((detail['annual_enabled'],detail['monthly_enabled']),(1,1))
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{**grant,'annual':False},admin)[0],200)
+        self.assertEqual(self.post('/api/admin/credits',{**annual,'request_id':'modalities-annual-002'},r)[0],403)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':devices[0]['code'],'name':'Fixture','group_id':group,'category':'monthly'},r)[0],403)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{**grant,'monthly':False},admin)[0],200)
+        self.assertEqual(self.post('/api/admin/monthly',{**monthly,'request_id':'modalities-monthly-002'},r)[0],403)
+        self.assertEqual(self.post('/api/device/status',{'token':devices[1]['token']})[1]['status'],'active')
+
     def test_monthly_is_separate_from_annual_credits(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]
