@@ -154,6 +154,7 @@ class BrowserTests(unittest.TestCase):
                     nav('Início')
                     expect(page.locator('.continueSection')).to_be_visible()
                     expect(page.locator('.continueTile')).to_contain_text('Filme 63')
+                    self.assertTrue(page.evaluate("document.querySelector('.homeHero').nextElementSibling.classList.contains('continueSection')"))
                     page.locator('.continueTile').click()
                     expect(page.locator('#play')).to_be_visible()
                     page.wait_for_function("document.getElementById('video').currentTime >= 14")
