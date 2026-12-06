@@ -79,6 +79,16 @@ def provision_provider_identities():
             FROM reseller_accounts a LEFT JOIN reseller_provider p ON p.group_id=a.group_id ORDER BY a.group_id""")]
     CATALOG_V3.provider.identities(groups)
 
+def billing_worker():
+    while True:
+        try:
+            with connect() as c:
+                c.execute('BEGIN IMMEDIATE')
+                credits.billing_tick(c,int(time.time()))
+        except Exception:
+            print('WhoVision: falha na rotina de fechamento financeiro',flush=True)
+        time.sleep(15)
+
 def migration_allowed(code,group,destination):
     with connect() as c:
         row=c.execute("""SELECT COALESCE(m.group_id,0) AS owner FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
@@ -130,7 +140,7 @@ def scoped_provider_urls(code,group):
             COALESCE(m.group_id,0) AS owner,a.group_id AS allowed
             FROM devices d LEFT JOIN client_meta m ON m.code=d.code
             LEFT JOIN provider_login_allowed a ON a.code=d.code WHERE d.code=?""",(code,)).fetchone()
-        if not r or r['blocked'] or r['archived'] or r['expires']<=time.time() or r['playlist']!='[]' or r['owner']!=group or r['allowed']!=group:
+        if not r or r['blocked'] or r['archived'] or r['expires']<=time.time() or r['playlist']!='[]' or r['owner']!=group or r['allowed']!=group or credits.device_financial_blocked(c,code,int(time.time())):
             raise ValueError('Dispositivo sem autorização de conexão')
         if group:
             account=c.execute('SELECT enabled FROM reseller_accounts WHERE group_id=?',(group,)).fetchone()
@@ -947,8 +957,9 @@ class Handler(BaseHTTPRequestHandler):
                         COALESCE(m.group_id,0) AS owner,a.group_id AS allowed
                         FROM devices d LEFT JOIN client_meta m ON m.code=d.code
                         LEFT JOIN provider_login_allowed a ON a.code=d.code WHERE d.tokenhash=?""",(digest(token),)).fetchone()
+                    financial=bool(r and credits.device_financial_blocked(c,r['code'],now))
                 if not r:return self.send(401,{'error':'Dispositivo não registrado'})
-                if r['blocked'] or r['archived'] or r['expires']<=now or r['owner']!=r['allowed'] or r['playlist']!='[]':
+                if r['blocked'] or r['archived'] or financial or r['expires']<=now or r['owner']!=r['allowed'] or r['playlist']!='[]':
                     return self.send(403,{'error':'Conexão não autorizada pelo painel'})
                 code=r['code']
                 if path.endswith('/status'):
@@ -998,7 +1009,7 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as c:
                     device=c.execute('SELECT code,expires,blocked FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
                     if not device:return self.send(401,{'error':'Dispositivo não registrado'})
-                    if device['blocked'] or device['expires']<=now:return self.send(403,{'error':'Dispositivo sem licença ativa'})
+                    if device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,device['code'],now):return self.send(403,{'error':'Dispositivo sem licença ativa'})
                     c.execute('UPDATE devices SET seen=? WHERE code=?',(now,device['code']))
                 if path=='/api/device/playlists':return self.send(200,[row for row in CATALOG_V3.playlist_rows(device['code']) if row['ready']])
                 if path=='/api/device/playlists/select':return self.send(200,CATALOG_V3.select_playlist(device['code'],str(d.get('playlist',''))))
@@ -1052,12 +1063,13 @@ class Handler(BaseHTTPRequestHandler):
                     r=c.execute('SELECT * FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
                     if not r:return self.send(401,{'error':'Dispositivo não registrado'})
                     c.execute('UPDATE devices SET seen=? WHERE code=?',(now,r['code']))
-                    if r['expires']>now and not r['blocked']:
+                    financial=credits.device_financial_blocked(c,r['code'],now)
+                    if r['expires']>now and not r['blocked'] and not financial:
                         c.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=COALESCE(first_used_at,excluded.first_used_at)",(r['code'],now,now))
                     claimable=c.execute('SELECT 1 FROM claimable_devices WHERE code=? AND NOT EXISTS(SELECT 1 FROM client_meta WHERE code=?)',(r['code'],r['code'])).fetchone()
                     allowed=c.execute("""SELECT 1 FROM provider_login_allowed a LEFT JOIN client_meta m ON m.code=a.code
                         WHERE a.code=? AND a.group_id=COALESCE(m.group_id,0) AND COALESCE(m.archived,0)=0""",(r['code'],)).fetchone()
-                status='blocked' if r['blocked'] else ('pending' if not r['expires'] else ('expired' if r['expires']<=now else 'active'))
+                status='blocked' if r['blocked'] or financial else ('pending' if not r['expires'] else ('expired' if r['expires']<=now else 'active'))
                 legacy_playlist='[]' if CATALOG_V3 is not None and CATALOG_V3.primary_removed(r['code']) else r['playlist']
                 result={'code':r['code'],'mac':device_mac(r['code']),'status':status,'expires':r['expires'],'revision':digest(legacy_playlist) if status=='active' else ''}
                 if status=='pending' and claimable and not r['name'] and r['playlist']=='[]':
@@ -1250,4 +1262,5 @@ if __name__=='__main__':
     if len(PASSWORD)<12:raise SystemExit('Defina WV_ADMIN_PASSWORD com pelo menos 12 caracteres.')
     init()
     CATALOG_V3=CatalogJobs(DB.parent/'catalog-v3.sqlite3'); CATALOG_V3.scoped_provider_urls=scoped_provider_urls; CATALOG_V3.migration_allowed=migration_allowed; provision_provider_identities(); CATALOG_V3.start()
+    threading.Thread(target=billing_worker,daemon=True,name='billing-closure').start()
     host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);ThreadingHTTPServer((host,port),Handler).serve_forever()

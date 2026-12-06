@@ -79,6 +79,11 @@ def init(db):
         request_id TEXT NOT NULL UNIQUE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
         method TEXT NOT NULL, reference TEXT NOT NULL, created_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS invoice_payment_scope ON invoice_payments(invoice_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS billing_automation (
+        group_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), next_due TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS billing_closures (
+        group_id INTEGER NOT NULL, period TEXT NOT NULL, due_date TEXT NOT NULL, state TEXT NOT NULL,
+        invoice_id INTEGER, captured_at INTEGER NOT NULL, PRIMARY KEY(group_id,period))""")
     db.execute("""CREATE TABLE IF NOT EXISTS monthly_limits (
         group_id INTEGER PRIMARY KEY,max_active INTEGER NOT NULL CHECK(max_active>=0 AND max_active<=1000000000))""")
     db.execute("""CREATE TABLE IF NOT EXISTS annual_access (
@@ -412,6 +417,7 @@ def monthly_activate(db,data,actor,now,group=None):
         if previous["fingerprint"]!=fingerprint:raise ValueError("Identificador já utilizado")
         return {"ok":True,"expires":previous["expires"],"replayed":True}
     if row["blocked"] or row["archived"]:raise ValueError("Cliente bloqueado ou arquivado")
+    if row["group_id"] is not None and financial_blocked(db,row["group_id"],now):raise PermissionError("Rede com bloqueio financeiro mensal")
     before=monthly_memberships(db,code,now)
     expires=(now if row["category"]=="trial" else max(now,row["expires"]))+30*86400
     db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
@@ -555,6 +561,10 @@ def billing_snapshot(db,viewer,group,now):
     terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
     result["terms"]=dict(terms) if terms else None
     result["forecast"]=billing_forecast(db,group,now,terms)
+    automation=db.execute("SELECT * FROM billing_automation WHERE group_id=?",(group,)).fetchone()
+    result["automation"]=dict(automation) if automation else None
+    result["financial_blocked"]=financial_blocked(db,group,now)
+    result["closures"]=[dict(r) for r in db.execute("SELECT period,due_date,state,captured_at FROM billing_closures WHERE group_id=? ORDER BY period DESC LIMIT 24",(group,))]
     result["invoices"]=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC LIMIT 120",(group,))]
     return result
 
@@ -585,9 +595,21 @@ def billing_change(db,viewer,data,now):
     if viewer is not None:raise PermissionError("Somente o administrador geral registra condições e pagamentos")
     group=data.get("group_id");billing_scope(db,viewer,group)
     action=data.get("action")
+    if action=="automation":
+        enabled=data.get("enabled")
+        if type(enabled) is not bool:raise ValueError("Escolha habilitado ou desabilitado")
+        terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+        if enabled and (not terms or terms["basis"]!="active_network"):raise ValueError("Configure cobrança por TVs da rede primeiro")
+        prior=db.execute("SELECT * FROM billing_automation WHERE group_id=?",(group,)).fetchone()
+        if enabled and prior and prior["enabled"]:return {"ok":True}
+        due=next_billing_due(now,terms["due_day"]) if enabled else (prior["next_due"] if prior else "")
+        db.execute("INSERT INTO billing_automation VALUES (?,?,?) ON CONFLICT(group_id) DO UPDATE SET enabled=excluded.enabled,next_due=excluded.next_due",(group,int(enabled),due))
+        return {"ok":True}
     if action=="terms":
         cents=data.get("unit_cents");basis=data.get("basis");day=data.get("due_day")
         if type(cents) is not int or not 1<=cents<=100000000 or basis not in ("operations","devices","active_network") or type(day) is not int or not 1<=day<=28:raise ValueError("Preço, forma de cobrança ou vencimento inválido")
+        auto=db.execute("SELECT enabled FROM billing_automation WHERE group_id=?",(group,)).fetchone()
+        if auto and auto["enabled"]:raise ValueError("Desative o fechamento automático antes de alterar as condições")
         db.execute("""INSERT INTO billing_terms VALUES (?,?,?,?,?) ON CONFLICT(group_id) DO UPDATE SET
             unit_cents=excluded.unit_cents,basis=excluded.basis,due_day=excluded.due_day,updated_at=excluded.updated_at""",(group,cents,basis,day,now))
         return {"ok":True}
@@ -626,7 +648,8 @@ def billing_overview(db,viewer,period,now):
         invoices=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC",(group,))]
         invoice=next((i for i in invoices if i["period"]==period),None)
         cards.append({"group_id":group,"name":g["name"],"email":g["email"],"balance":g["balance"],
-            "monthly_enabled":g["monthly_enabled"],"forecast":forecast if period==forecast["period"] else None,"invoice":invoice,"terms":dict(terms) if terms else None})
+            "monthly_enabled":g["monthly_enabled"],"forecast":forecast if period==forecast["period"] else None,"invoice":invoice,"terms":dict(terms) if terms else None,
+            "financial_blocked":financial_blocked(db,group,now)})
         for i in invoices:
             if i["balance_cents"]>0:outstanding.append(dict(i,name=g["name"]))
     outstanding.sort(key=lambda i:i["due_date"])
@@ -634,3 +657,52 @@ def billing_overview(db,viewer,period,now):
     return {"period":period,"groups":cards,"outstanding":outstanding,"total_cents":sum(i["total_cents"] for i in invoices),
         "paid_cents":sum(i["paid_cents"] for i in invoices),"balance_cents":sum(i["balance_cents"] for i in invoices),
         "overdue_cents":sum(i["balance_cents"] for i in outstanding if i["status"]=="overdue")}
+
+BILLING_TZ=timezone(timedelta(hours=-3))
+
+def next_billing_due(now,day):
+    current=datetime.fromtimestamp(now,BILLING_TZ)
+    y,m=current.year,current.month
+    if current.day>day:y,m=y+(m==12),1 if m==12 else m+1
+    return f"{y:04d}-{m:02d}-{day:02d}"
+
+def advance_billing_due(due,day):
+    y,m=map(int,due[:7].split('-'))
+    return f"{y+(m==12):04d}-{1 if m==12 else m+1:02d}-{day:02d}"
+
+def financial_blocked(db,group,now):
+    if group is None:return False
+    today=datetime.fromtimestamp(now,BILLING_TZ).date().isoformat()
+    return bool(db.execute("""WITH RECURSIVE lineage(id) AS (
+        SELECT ? UNION SELECT p.parent_id FROM reseller_parents p JOIN lineage l ON p.group_id=l.id WHERE p.parent_id IS NOT NULL)
+        SELECT 1 FROM billing_closures c JOIN monthly_invoices i ON i.id=c.invoice_id
+        WHERE c.group_id IN (SELECT id FROM lineage) AND c.state='closed' AND i.due_date<?
+        AND i.total_cents>COALESCE((SELECT sum(p.amount_cents) FROM invoice_payments p WHERE p.invoice_id=i.id),0) LIMIT 1""",(group,today)).fetchone())
+
+def device_financial_blocked(db,code,now):
+    row=db.execute("SELECT group_id,category FROM client_meta WHERE code=?",(code,)).fetchone()
+    return bool(row and row["category"]=="monthly" and financial_blocked(db,row["group_id"],now))
+
+def billing_tick(db,now):
+    """Close scheduled invoices near midnight. Never invent a historical count after an outage."""
+    today=datetime.fromtimestamp(now,BILLING_TZ).date().isoformat()
+    rows=db.execute("""SELECT a.group_id,a.next_due,t.unit_cents,t.due_day
+        FROM billing_automation a JOIN billing_terms t ON t.group_id=a.group_id
+        WHERE a.enabled=1 AND t.basis='active_network' AND a.next_due<? ORDER BY a.group_id""",(today,)).fetchall()
+    for r in rows:
+        group=r["group_id"];due=r["next_due"];period=due[:7]
+        cutoff=int((datetime.fromisoformat(due).replace(tzinfo=BILLING_TZ)+timedelta(days=1)).timestamp())
+        invoice=db.execute("SELECT id FROM monthly_invoices WHERE group_id=? AND period=? AND basis='active_network'",(group,period)).fetchone()
+        state="closed" if invoice else "review"
+        ident=invoice[0] if invoice else None
+        # If the server missed the cutoff by more than two minutes, require review.
+        # The timestamp records the actual capture, not an invented historical snapshot.
+        if not invoice and 0<=now-cutoff<=120:
+            qty=billable_network(db,group,cutoff)["billable"]
+            total=qty*r["unit_cents"]
+            if total<=10**14 and not db.execute("SELECT 1 FROM monthly_invoices WHERE group_id=? AND period=?",(group,period)).fetchone():
+                ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,period,"active_network",qty,r["unit_cents"],total,due,now)).lastrowid
+                state="closed"
+        db.execute("INSERT OR IGNORE INTO billing_closures VALUES (?,?,?,?,?,?)",(group,period,due,state,ident,now))
+        db.execute("UPDATE billing_automation SET next_due=? WHERE group_id=?",(next_billing_due(now,r["due_day"]),group))
+    return len(rows)
