@@ -270,9 +270,7 @@ class CatalogJobs:
         direct=self.direct_source(owner)
         if direct:
             revision,config=direct
-            self.direct.probe(config)
-            self.direct.invalidate(owner)
-            for kind in ('live','movie','series'):self.direct.categories(owner,revision,config,kind)
+            self.direct.refresh(owner,revision,config)
             if self.selected_owner(device)!=owner or self.direct_source(owner)!=direct:raise ValueError('Lista alterada; tente novamente')
             return {'state':'ready','mode':'xtream'}
         with self.store.connect() as db:
