@@ -56,6 +56,37 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
         self.post('/api/admin/update',{'action':'block','code':a['mac']},cookie)
         self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
+    def test_multiple_playlists(self):
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        for d in (a,b):
+            self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'test','days':365},cookie)
+        def add(name):
+            st,j,_=self.post('/api/admin/playlists',{'action':'add','code':a['code'],'name':name,'url':'https://example.invalid/catalog'},cookie)
+            self.assertEqual(st,202)
+            self.assertTrue(server.CATALOG_V3.process_one())
+            return j['playlist']
+        first=add('Principal')
+        second=add('Reserva')
+        token=a['token']
+        st,rows,_=self.post('/api/device/playlists',{'token':token})
+        self.assertEqual(st,200);self.assertEqual(len(rows),2)
+        self.assertEqual(sum(bool(x['selected']) for x in rows),1)
+        self.assertEqual(self.post('/api/device/playlists/select',{'token':b['token'],'playlist':first})[0],400)
+        self.assertEqual(self.post('/api/device/playlists/select',{'token':token,'playlist':first})[0],200)
+        _,one,_=self.post('/api/device/catalog/summary',{'token':token})
+        self.assertEqual(self.post('/api/device/playlists/select',{'token':token,'playlist':second})[0],200)
+        _,two,_=self.post('/api/device/catalog/summary',{'token':token})
+        self.assertNotEqual(one['version'],two['version'])
+        self.assertEqual(self.post('/api/device/catalog/play',{'token':token,'version':one['version'],'seq':1})[0],404)
+        self.assertEqual(self.post('/api/admin/playlists',{'action':'remove','code':b['code'],'playlist':second},cookie)[0],400)
+        self.assertEqual(self.post('/api/admin/playlists',{'action':'rename','code':a['code'],'playlist':first,'name':'Esportes'},cookie)[0],200)
+        self.assertEqual(self.post('/api/admin/playlists',{'action':'remove','code':a['code'],'playlist':second},cookie)[0],200)
+        _,fallback,_=self.post('/api/device/catalog/summary',{'token':token})
+        self.assertEqual(fallback['version'],one['version'])
+        self.assertEqual(self.post('/api/device/status',{'token':token})[1]['status'],'active')
     def test_end_to_end(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
