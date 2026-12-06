@@ -56,6 +56,19 @@ def init(db):
         code TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, group_id INTEGER, actor TEXT NOT NULL,
         created_at INTEGER NOT NULL, expires INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_period ON monthly_operations(created_at,group_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS billing_terms (
+        group_id INTEGER PRIMARY KEY, unit_cents INTEGER NOT NULL CHECK(unit_cents BETWEEN 1 AND 100000000),
+        basis TEXT NOT NULL CHECK(basis IN ('operations','devices')), due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 28),
+        updated_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS monthly_invoices (
+        id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, period TEXT NOT NULL, basis TEXT NOT NULL,
+        quantity INTEGER NOT NULL, unit_cents INTEGER NOT NULL, total_cents INTEGER NOT NULL,
+        due_date TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(group_id,period))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS invoice_payments (
+        id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES monthly_invoices(id),
+        request_id TEXT NOT NULL UNIQUE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+        method TEXT NOT NULL, reference TEXT NOT NULL, created_at INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS invoice_payment_scope ON invoice_payments(invoice_id,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS monthly_limits (
         group_id INTEGER PRIMARY KEY,max_active INTEGER NOT NULL CHECK(max_active>=0 AND max_active<=1000000000))""")
     db.execute("""CREATE TABLE IF NOT EXISTS annual_access (
@@ -486,3 +499,80 @@ def trial_activate(db,data,actor,now,group=None):
     if row["group_id"] is not None:
         db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(row["group_id"],actor,"Teste gratuito de 7 dias: "+code,now))
     return {"ok":True,"expires":expires,"replayed":False}
+
+def billing_scope(db,viewer,group):
+    if type(group) is not int or not 1<=group<=2**63-1:raise ValueError("Revenda inválida")
+    if viewer is not None and viewer!=group and not can_manage(db,group,viewer):raise PermissionError("Financeiro não autorizado")
+    if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")
+
+def billing_invoice(db,row,now):
+    payments=[dict(r) for r in db.execute("SELECT id,amount_cents,method,reference,created_at FROM invoice_payments WHERE invoice_id=? ORDER BY id",(row["id"],))]
+    paid=sum(p["amount_cents"] for p in payments)
+    today=datetime.fromtimestamp(now,timezone(timedelta(hours=-3))).date().isoformat()
+    return dict(row,paid_cents=paid,balance_cents=row["total_cents"]-paid,payments=payments,
+        status="paid" if paid==row["total_cents"] else "overdue" if today>row["due_date"] else "partial" if paid else "open")
+
+def billing_snapshot(db,viewer,group,now):
+    choices=[{"id":r["group_id"],"name":r["name"]} for r in network(db,viewer) if viewer is None or r["parent_id"]==viewer]
+    if viewer is not None:
+        own=db.execute("SELECT name FROM client_groups WHERE id=?",(viewer,)).fetchone()
+        choices.insert(0,{"id":viewer,"name":own[0]})
+    if group is None:group=choices[0]["id"] if choices else None
+    result={"choices":choices,"group_id":group,"can_write":viewer is None,"terms":None,"invoices":[]}
+    if group is None:return result
+    billing_scope(db,viewer,group)
+    terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+    result["terms"]=dict(terms) if terms else None
+    result["invoices"]=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC LIMIT 120",(group,))]
+    return result
+
+def billing_preview(db,group,period,now):
+    billing_scope(db,None,group)
+    if not isinstance(period,str) or not re.fullmatch(r'20[0-9]{2}-(0[1-9]|1[0-2])',period):raise ValueError("Competência inválida")
+    tz=timezone(timedelta(hours=-3))
+    year,month=map(int,period.split('-'))
+    start=int(datetime(year,month,1,tzinfo=tz).timestamp())
+    year,month=year+(month==12),1 if month==12 else month+1
+    end=int(datetime(year,month,1,tzinfo=tz).timestamp())
+    if end>now:raise ValueError("Somente competências encerradas podem ser faturadas")
+    terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+    if not terms:raise ValueError("Configure o preço e a forma de cobrança primeiro")
+    counts=db.execute("SELECT count(*) AS operations,count(DISTINCT code) AS devices FROM monthly_operations WHERE group_id=? AND created_at>=? AND created_at<?",(group,start,end)).fetchone()
+    qty=counts[terms["basis"]];total=qty*terms["unit_cents"]
+    if total>10**14:raise ValueError("Total acima do limite")
+    return {"group_id":group,"period":period,"basis":terms["basis"],"quantity":qty,"unit_cents":terms["unit_cents"],"total_cents":total,
+        "due_date":f"{year:04d}-{month:02d}-{terms['due_day']:02d}","operations":counts["operations"],"devices":counts["devices"],
+        "issued":bool(db.execute("SELECT 1 FROM monthly_invoices WHERE group_id=? AND period=?",(group,period)).fetchone())}
+
+def billing_change(db,viewer,data,now):
+    if viewer is not None:raise PermissionError("Somente o administrador geral registra condições e pagamentos")
+    group=data.get("group_id");billing_scope(db,viewer,group)
+    action=data.get("action")
+    if action=="terms":
+        cents=data.get("unit_cents");basis=data.get("basis");day=data.get("due_day")
+        if type(cents) is not int or not 1<=cents<=100000000 or basis not in ("operations","devices") or type(day) is not int or not 1<=day<=28:raise ValueError("Preço, forma de cobrança ou vencimento inválido")
+        db.execute("""INSERT INTO billing_terms VALUES (?,?,?,?,?) ON CONFLICT(group_id) DO UPDATE SET
+            unit_cents=excluded.unit_cents,basis=excluded.basis,due_day=excluded.due_day,updated_at=excluded.updated_at""",(group,cents,basis,day,now))
+        return {"ok":True}
+    if action in ("preview","issue"):
+        p=billing_preview(db,group,data.get("period"),now)
+        if action=="preview":return p
+        if p["issued"]:raise ValueError("Já existe fatura desta competência")
+        if not p["quantity"]:raise ValueError("Nenhuma operação mensal nesta competência")
+        expected=data.get("expected")
+        if not isinstance(expected,dict) or any(expected.get(k)!=p[k] for k in ("basis","quantity","unit_cents","total_cents","due_date")):raise ValueError("Prévia alterada; consulte novamente")
+        ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,p["period"],p["basis"],p["quantity"],p["unit_cents"],p["total_cents"],p["due_date"],now)).lastrowid
+        return {"ok":True,"invoice_id":ident}
+    if action=="payment":
+        ident=data.get("invoice_id");amount=data.get("amount_cents");method=data.get("method");reference=data.get("reference","");request=data.get("request_id")
+        if type(ident) is not int or type(amount) is not int or amount<1 or method not in ("pix","cash","transfer","card","other") or not isinstance(reference,str) or not 1<=len(reference.strip())<=250 or not isinstance(request,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',request):raise ValueError("Dados de pagamento inválidos")
+        row=db.execute("SELECT * FROM monthly_invoices WHERE id=? AND group_id=?",(ident,group)).fetchone()
+        if not row:raise PermissionError("Fatura não autorizada")
+        existing=db.execute("SELECT * FROM invoice_payments WHERE request_id=?",(request,)).fetchone()
+        if existing:
+            if (existing["invoice_id"],existing["amount_cents"],existing["method"],existing["reference"])!=(ident,amount,method,reference.strip()):raise ValueError("Identificador já utilizado")
+            return {"ok":True,"replayed":True}
+        if amount>billing_invoice(db,row,now)["balance_cents"]:raise ValueError("Pagamento excede saldo em aberto")
+        db.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,request,amount,method,reference.strip(),now))
+        return {"ok":True,"replayed":False}
+    raise ValueError("Ação inválida")
