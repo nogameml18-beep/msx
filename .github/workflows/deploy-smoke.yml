@@ -2,7 +2,7 @@ name: Deployment readiness
 on:
   push:
     branches: [catalogo-escala-v3]
-    paths: ['Dockerfile','build_media_assets.sh','server.py','catalog_store.py','catalog_jobs.py','provider_registry.py','xtream_direct.py','source_vault.py','requirements.txt','test_release_migration.py','test_catalog_api.py','.github/workflows/deploy-smoke.yml']
+    paths: ['Dockerfile','build_media_assets.sh','server.py','catalog_store.py','catalog_jobs.py','provider_registry.py','xtream_direct.py','source_vault.py','requirements.txt','secure_backup.py','test_secure_backup.py','test_release_migration.py','test_catalog_api.py','.github/workflows/deploy-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -70,12 +70,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: b6f9a82893e804e387d408933462eae3534eaa32
+          ref: 18ca4b7e1a51a895c6484d9f868c3ce8e6762754
           path: previous-release
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - run: pip install -r requirements.txt
-      - run: python -m unittest -v test_release_migration
+      - run: python -m unittest -v test_release_migration test_secure_backup
         env:
           WV_PREVIOUS_CHECKOUT: previous-release
