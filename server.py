@@ -19,6 +19,18 @@ DB=Path(os.environ.get('WV_DB', str(Path(VOLUME)/'whovision.sqlite3') if VOLUME 
 PASSWORD=os.environ.get('WV_ADMIN_PASSWORD','')
 ADMIN_EMAIL=os.environ.get('WV_ADMIN_EMAIL','').strip().lower()
 PUBLIC=(os.environ.get('WV_PUBLIC_URL') or ('https://'+os.environ['RAILWAY_PUBLIC_DOMAIN'] if os.environ.get('RAILWAY_PUBLIC_DOMAIN') else '')).rstrip('/')
+def public_origins(value):
+    # Explicit HTTPS origins only. No arbitrary forwarded host or wildcard.
+    allowed={}
+    for part in value.split(','):
+        origin=part.strip().rstrip('/').lower()
+        if not origin:continue
+        host=origin.removeprefix('https://')
+        if not origin.startswith('https://') or len(host)>253 or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',host):
+            raise ValueError('WV_PUBLIC_URLS exige endereços HTTPS completos, sem caminho, porta ou curinga')
+        allowed[host]=origin
+    return allowed
+PUBLIC_ORIGINS=public_origins(os.environ.get('WV_PUBLIC_URLS',''))
 SESSIONS={}; ATTEMPTS={}; LOCK=threading.Lock()
 SESSION_LIMIT=10000
 SESSION_LAST_SWEEP=0.0
@@ -243,6 +255,12 @@ class Handler(BaseHTTPRequestHandler):
         try:self.end_headers();self.wfile.write(body)
         except (BrokenPipeError,ConnectionResetError,TimeoutError):self.close_connection=True
     def origin(self):
+        if PUBLIC_ORIGINS:
+            hosts=self.headers.get_all('Host',[])
+            host=hosts[0].lower() if len(hosts)==1 else ''
+            if host.endswith(':443'):host=host[:-4]
+            if host not in PUBLIC_ORIGINS:raise PermissionError('Domínio não autorizado')
+            return PUBLIC_ORIGINS[host]
         if PUBLIC: return PUBLIC
         if RAILWAY: raise ValueError('Configure o domínio HTTPS do Railway')
         host=self.headers.get('Host','')
@@ -340,6 +358,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             path=urlsplit(self.path).path
+            if PUBLIC_ORIGINS and path!='/health':self.origin()
             if path=='/admin/backup':
                 if not self.auth():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,'''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>WhoVision | Backup seguro</title><style>body{background:#0d0a14;color:#f8f4ff;font:16px system-ui;max-width:520px;margin:40px auto;padding:20px}input,button{box-sizing:border-box;width:100%;padding:14px;margin:8px 0 18px;border-radius:8px;border:1px solid #7050a3;background:#20152e;color:white;font:inherit}button{background:#7837c7}a{color:#c3a2ff}p{line-height:1.5}</style><h1>Backup seguro</h1><p>O arquivo contém dados confidenciais e será criptografado. Guarde a frase secreta separadamente: sem ela, não será possível restaurá-lo. Aguarde a conclusão das importações antes de iniciar.</p><form method="post" action="/api/admin/backup"><input type="hidden" name="csrf" value="BACKUP_CSRF_TOKEN"><label>Senha administrativa<input type="password" name="admin" required autocomplete="current-password"></label><label>Frase secreta exclusiva do backup (mínimo 16 caracteres)<input type="password" name="passphrase" required minlength="16" maxlength="256" autocomplete="new-password"></label><label>Confirme a frase secreta<input type="password" name="confirmation" required minlength="16" maxlength="256" autocomplete="new-password"></label><button>Gerar e baixar backup criptografado</button></form><a href="/admin">Voltar ao painel</a></html>'''.replace('BACKUP_CSRF_TOKEN',self.backup_csrf()),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
@@ -599,6 +618,7 @@ class Handler(BaseHTTPRequestHandler):
             files={'/':'admin.html','/admin':'admin.html','/tv':'tv.html','/admin-original':'admin-original.html','/msx/plugin.html':'plugin.html'}
             if path in files:return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8')
             return self.send(404,{'error':'Não encontrado'})
+        except PermissionError:return self.send(403,{'error':'Acesso não autorizado'})
         except Exception:return self.send(500,{'error':'Erro interno'})
     def backup_csrf(self):
         # Session-bound proof; valid only while the admin session is authenticated.
@@ -630,6 +650,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection=True
         finally:BACKUP_LOCK.release()
     def do_POST(self):
+        if PUBLIC_ORIGINS:
+            try:self.origin()
+            except PermissionError:return self.send(403,{'error':'Domínio não autorizado'})
         if urlsplit(self.path).path=='/api/admin/backup':return self.backup_download()
         if not BACKUP_GATE.enter():return self.send(503,{'error':'Backup em preparação; tente novamente'})
         try:return self._do_POST()

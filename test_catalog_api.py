@@ -51,6 +51,39 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_explicit_https_domains_and_same_origin_requests(self):
+        from unittest.mock import patch
+        app='app.example.invalid';panel='painel.example.invalid'
+        allowed=server.public_origins('https://'+app+', https://'+panel+'/')
+        for invalid in ('http://app.example.invalid','https://*.example.invalid','https://app.example.invalid/path','https://app.example.invalid:443','https://app.example.invalid@evil.invalid'):
+            with self.assertRaises(ValueError):server.public_origins(invalid)
+        def request(method,path,host,origin=None,body=None,forwarded=None):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            headers={'Host':host}
+            if origin:headers['Origin']=origin
+            if forwarded:headers['X-Forwarded-Host']=forwarded
+            if body is not None:headers['Content-Type']='application/json'
+            try:
+                c.request(method,path,body=json.dumps(body) if body is not None else None,headers=headers)
+                r=c.getresponse();return r.status,r.read(),r.getheader('Set-Cookie')
+            finally:c.close()
+        with patch.object(server,'PUBLIC_ORIGINS',allowed),patch.object(server,'PUBLIC','https://old.example.invalid'):
+            for host in (app,panel):
+                status,raw,_=request('GET','/msx/start.json',host)
+                self.assertEqual(status,200)
+                self.assertTrue(json.loads(raw)['parameter'].endswith('https://'+host+'/msx/plugin.html'))
+            self.assertEqual(request('GET','/tv',app)[0],200)
+            self.assertEqual(request('GET','/admin',panel)[0],200)
+            self.assertEqual(request('GET','/msx/start.json','evil.invalid',forwarded=app)[0],403)
+            self.assertEqual(request('GET','/health','health.internal')[0],200)
+            login={'email':'admin@example.invalid','password':server.PASSWORD}
+            self.assertEqual(request('POST','/api/admin/login',panel,'https://'+app,login)[0],403)
+            self.assertEqual(request('POST','/api/admin/login','evil.invalid','https://'+panel,login,forwarded=panel)[0],403)
+            status,_,cookie=request('POST','/api/admin/login',panel,'https://'+panel,login)
+            self.assertEqual(status,200);self.assertIn('; Secure',cookie);self.assertNotIn('Domain=',cookie)
+            self.assertEqual(request('POST','/api/device/register',app,'https://'+app,{})[0],200)
+            self.assertEqual(request('POST','/api/admin/backup','evil.invalid')[0],403)
+
     def test_http_body_framing_rejects_truncated_and_ambiguous_requests(self):
         import socket
         def raw(headers,body):
