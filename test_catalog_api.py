@@ -167,6 +167,33 @@ class ApiTests(unittest.TestCase):
                     self.assertTrue(row['source'].startswith('enc:v1:'))
         self.assertEqual(self.post('/api/device/playlists/refresh-status',{'token':b['token'],'playlist':local,'id':refresh['id']})[0],403)
         self.assertEqual(self.post('/api/device/playlists/refresh',{'token':a['token']})[0],429)
+        server.ATTEMPTS.clear()
+        previous=jobs.store.summary(local)
+        old_opener=jobs.opener
+        @contextlib.contextmanager
+        def broken(url):
+            yield io.BytesIO(b'invalid catalog')
+        jobs.opener=broken
+        try:
+            st,failed,_=self.post('/api/device/playlists/refresh',{'token':a['token']})
+            self.assertEqual(st,200);self.assertTrue(jobs.process_one())
+            self.assertEqual(self.post('/api/device/playlists/refresh-status',{'token':a['token'],'playlist':local,'id':failed['id']})[1]['state'],'failed')
+            self.assertEqual(jobs.store.summary(local),previous)
+            self.assertEqual(jobs.selected_owner(a['code']),local)
+            self.assertEqual(self.post('/api/device/catalog/play',{'token':a['token'],'version':previous['version'],'seq':1})[0],200)
+        finally:jobs.opener=old_opener
+        self.assertEqual(self.post('/api/device/playlists/select',{'token':a['token'],'playlist':direct})[0],200)
+        self.assertEqual(jobs.selected_owner(a['code']),direct)
+        before=jobs.direct_source(direct)
+        from unittest.mock import patch
+        with patch.object(jobs.direct,'_request',side_effect=ValueError('Synthetic provider failure')):
+            self.assertEqual(self.post('/api/device/playlists/refresh',{'token':a['token']})[0],400)
+        self.assertEqual(jobs.direct_source(direct),before)
+        self.assertEqual(jobs.selected_owner(a['code']),direct)
+        for action in ('add','refresh','rename','remove'):
+            self.assertEqual(self.post('/api/admin/playlists',{'token':a['token'],'code':a['code'],'action':action,'playlist':local,'url':'http://example.invalid/catalog'})[0],401)
+        self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':'any','username':'fake','password':'fake'})[0],403)
+
 
     def test_hybrid_lists(self):
         _,a,_=self.post('/api/device/register',{})
