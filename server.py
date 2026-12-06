@@ -1139,6 +1139,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200,{'state':job['state'],'count':job['count']} if job else {'state':'none','count':0})
                 owner=CATALOG_V3.selected_owner(device['code']); store=CATALOG_V3.store
                 source=CATALOG_V3.direct_source(owner)
+                def recheck_license():
+                    # Provider calls can outlast an administrative change. Never
+                    # return newly resolved media after a known revocation.
+                    checked=int(time.time())
+                    with connect() as c:
+                        current=c.execute('SELECT code,expires,blocked FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
+                        if not current or current['code']!=device['code']:
+                            return 401,{'error':'Dispositivo não registrado'}
+                        if current['blocked'] or current['expires']<=checked or credits.device_financial_blocked(c,current['code'],checked):
+                            return 403,{'error':'Dispositivo sem licença ativa'}
+                    return None
                 if path.startswith('/api/device/xtream/'):
                     if not source:return self.send(409,{'error':'Lista Xtream não selecionada'})
                     revision,config=source
@@ -1159,13 +1170,29 @@ class Handler(BaseHTTPRequestHandler):
                             result['view_ticket']=direct.view_ticket_for_play(owner,revision,config,d.get('item_token'),d.get('category'))
                     # Reject a result fetched while an administrator changed or removed the selected list.
                     if CATALOG_V3.selected_owner(device['code'])!=owner or CATALOG_V3.direct_source(owner)!=source:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                    denied=recheck_license()
+                    if denied:return self.send(*denied)
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
-                if path.endswith('/summary'):return self.send(200,store.summary(owner))
-                if path.endswith('/page'):
-                    return self.send(200,store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),after=d.get('after',0),limit=d.get('limit',60),version=d.get('version')))
-                url=store.playback_url(owner,str(d.get('version','')),d.get('seq',0))
-                return self.send(200,{'url':url}) if url else self.send(404,{'error':'Conteúdo não encontrado'})
+                if path.endswith('/summary'):
+                    result=store.summary(owner);version=result['version']
+                elif path.endswith('/page'):
+                    result=store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),after=d.get('after',0),limit=d.get('limit',60),version=d.get('version'))
+                    version=result['version']
+                else:
+                    version=str(d.get('version',''))
+                    url=store.playback_url(owner,version,d.get('seq',0))
+                    if not url:return self.send(404,{'error':'Conteúdo não encontrado'})
+                    result={'url':url}
+                with store.connect() as catalog_db:
+                    current=CATALOG_V3._active(catalog_db,owner)
+                if (CATALOG_V3.selected_owner(device['code'])!=owner or
+                    (current and current['mode']!='m3u') or
+                    (current['id'] if current else None)!=version):
+                    return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                denied=recheck_license()
+                if denied:return self.send(*denied)
+                return self.send(200,result)
             if path=='/api/device/register':
                 if not self.rate(('register',self.client_address[0]),30,600):return self.send(429,{'error':'Limite temporário'})
                 code=secrets.token_hex(5).upper(); token=secrets.token_urlsafe(32)

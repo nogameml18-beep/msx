@@ -1600,6 +1600,54 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post(path,payload,a)[0],403)
         self.assertEqual(self.post(path,payload,b)[0],202)
 
+    def test_recheck_after_catalog_query_and_playback(self):
+        from unittest.mock import patch
+        _,device,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        code=device['code'];token=device['token'];jobs=server.CATALOG_V3
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':code,'name':'Race fixture','days':365},cookie)[0],200)
+        ids=[]
+        for name,url in [('Local A','https://example.invalid/catalog'),('Local B','https://example.invalid/catalog'),('Direct','http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')]:
+            st,job,_=self.post('/api/admin/playlists',{'action':'add','code':code,'name':name,'url':url},cookie)
+            self.assertEqual(st,202);self.assertTrue(jobs.process_one());ids.append(job['playlist'])
+        first,second,direct=ids
+        def select(owner):jobs.select_playlist(code,owner)
+        def block(value):
+            with server.connect() as db:db.execute('UPDATE devices SET blocked=? WHERE code=?',(int(value),code))
+        select(first);version=jobs.store.summary(first)['version']
+        body={'token':token,'version':version,'seq':1}
+        play='/api/device/catalog/play'
+        original=jobs.store.playback_url
+        def changed(*args,**kwargs):
+            url=original(*args,**kwargs);select(second);return url
+        with patch.object(jobs.store,'playback_url',side_effect=changed):
+            status,data,_=self.post(play,body)
+            self.assertEqual(status,409);self.assertNotIn('url',data)
+        select(first)
+        def revoked(*args,**kwargs):
+            url=original(*args,**kwargs);block(True);return url
+        with patch.object(jobs.store,'playback_url',side_effect=revoked):
+            status,data,_=self.post(play,body)
+            self.assertEqual(status,403);self.assertNotIn('url',data)
+        block(False);self.assertEqual(self.post(play,body)[0],200)
+        original_page=jobs.store.page
+        def changed_page(*args,**kwargs):
+            page=original_page(*args,**kwargs);select(second);return page
+        with patch.object(jobs.store,'page',side_effect=changed_page):
+            status,data,_=self.post('/api/device/catalog/page',{'token':token,'version':version})
+            self.assertEqual(status,409);self.assertNotIn('items',data)
+        select(direct);version=jobs.direct_source(direct)[0]
+        _,item,_=self.post('/api/device/xtream/resolve',{'token':token,'version':version,'kind':'movie','category':'1','id':'1'})
+        body={'token':token,'version':version,'item_token':item['token']}
+        original_direct=jobs.direct.playback
+        def revoked_direct(*args,**kwargs):
+            url=original_direct(*args,**kwargs);block(True);return url
+        with patch.object(jobs.direct,'playback',side_effect=revoked_direct):
+            status,data,_=self.post('/api/device/xtream/play',body)
+            self.assertEqual(status,403);self.assertNotIn('url',data)
+        block(False);self.assertEqual(self.post('/api/device/xtream/play',body)[0],200)
+
     def test_multiple_playlists(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
