@@ -1,0 +1,177 @@
+"""On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
+
+Provider credentials remain server-side. The caller must authorize the selected
+playlist before passing its identity and source. Every cached response is scoped
+to that playlist revision, not merely to the provider hostname.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import threading
+import time
+from collections import OrderedDict
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from provider_registry import base_url, credentials
+
+KINDS = {'live':('get_live_categories','get_live_streams','stream_id'),
+         'movie':('get_vod_categories','get_vod_streams','stream_id'),
+         'series':('get_series_categories','get_series','series_id')}
+MAX_RESPONSE = 16*1024*1024
+CACHE_BYTES = 24*1024*1024
+CACHE_TTL = 120
+SAFE_ID = re.compile(r'^[0-9]{1,18}$')
+SAFE_EXT = re.compile(r'^[a-zA-Z0-9]{1,8}$')
+
+def source_from_m3u(url):
+    """Recognize only standard Xtream URL; return None for ordinary M3U."""
+    p=urlsplit(url)
+    if p.path!='/get.php':return None
+    q=parse_qs(p.query,keep_blank_values=True)
+    if set(q)-{'username','password','type','output'}:return None
+    if any(len(v)!=1 for v in q.values()):return None
+    if not q.get('username') or not q.get('password'):return None
+    if q.get('type',['m3u_plus'])[0] not in ('m3u','m3u_plus'):return None
+    auth,output=credentials(q['username'][0],q['password'][0],q.get('output',['mpegts'])[0])
+    return {'base':base_url(p.scheme+'://'+p.netloc),'auth':auth,'output':output}
+
+def identifier(value):
+    s=str(value)
+    if not SAFE_ID.fullmatch(s):raise ValueError('Identificador inválido na resposta do provedor')
+    return s
+
+class XtreamDirect:
+    def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL):
+        self.opener=opener
+        self.secret=secrets.token_bytes(32)
+        self.cache=OrderedDict()
+        self.cache_bytes=cache_bytes
+        self.ttl=ttl
+        self.used=0
+        self.lock=threading.Lock()
+
+    def _request(self,source,action=None,**params):
+        query=dict(source['auth'])
+        if action:query['action']=action
+        query.update(params)
+        url=source['base']+'/player_api.php?'+urlencode(query)
+        raw=bytearray()
+        with self.opener(url) as stream:
+            while True:
+                data=stream.readline(65536)
+                if not data:break
+                raw.extend(data)
+                if len(raw)>MAX_RESPONSE:raise ValueError('Resposta do provedor muito grande; use categoria menor ou modo M3U')
+        try:return bytes(raw),json.loads(raw)
+        except (ValueError,UnicodeError):raise ValueError('Resposta Xtream inválida') from None
+
+    def probe(self,source):
+        _,result=self._request(source)
+        info=result.get('user_info',{}) if isinstance(result,dict) else {}
+        if str(info.get('auth'))!='1' or str(info.get('status','')).lower()!='active':
+            raise ValueError('Credenciais Xtream não autorizadas')
+        return True
+
+    def invalidate(self,owner):
+        with self.lock:
+            for key in list(self.cache):
+                if key[0]==owner:
+                    _,raw=self.cache.pop(key);self.used-=len(raw)
+
+    def _cached(self,owner,revision,source,action,**params):
+        # Cache contains only raw JSON, not large expanded Python objects.
+        # Include a private keyed source fingerprint to prevent stale credentials
+        # from accidentally sharing cache even if a caller reuses a revision.
+        fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
+        key=(owner,revision,fingerprint,action,tuple(sorted(params.items())))
+        now=time.monotonic()
+        with self.lock:
+            item=self.cache.pop(key,None)
+            if item:
+                stamp,raw=item;self.used-=len(raw)
+                if now-stamp<self.ttl:
+                    self.cache[key]=(stamp,raw);self.used+=len(raw)
+                    return json.loads(raw)
+        raw,parsed=self._request(source,action,**params)
+        with self.lock:
+            old=self.cache.pop(key,None)
+            if old:self.used-=len(old[1])
+            if len(raw)<=self.cache_bytes:
+                while self.cache and self.used+len(raw)>self.cache_bytes:
+                    _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
+                self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
+        return parsed
+
+    def categories(self,owner,revision,source,kind):
+        if kind not in KINDS:raise ValueError('Tipo inválido')
+        result=self._cached(owner,revision,source,KINDS[kind][0])
+        if not isinstance(result,list):raise ValueError('Categorias Xtream indisponíveis')
+        return [{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
+
+    def _token(self,owner,revision,kind,ident,extension=''):
+        data=json.dumps([owner,revision,kind,ident,extension,int(time.time())+600],separators=(',',':')).encode()
+        sig=hmac.digest(self.secret,data,'sha256')
+        return base64.urlsafe_b64encode(data+sig).decode().rstrip('=')
+
+    def _verify(self,owner,revision,token):
+        try:
+            if not isinstance(token,str) or len(token)>2048:raise ValueError()
+            raw=base64.urlsafe_b64decode(token+'='*(-len(token)%4));data,sig=raw[:-32],raw[-32:]
+            if not hmac.compare_digest(sig,hmac.digest(self.secret,data,'sha256')):raise ValueError()
+            who,rev,kind,ident,ext,expires=json.loads(data)
+            if who!=owner or rev!=revision or expires<int(time.time()):raise ValueError()
+            return kind,identifier(ident),ext
+        except Exception:raise ValueError('Item inválido, expirado ou não autorizado') from None
+
+    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query=''):
+        if kind not in KINDS:raise ValueError('Tipo inválido')
+        category=identifier(category)
+        allowed={c['id'] for c in self.categories(owner,revision,source,kind)}
+        if category not in allowed:raise ValueError('Categoria não autorizada')
+        result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
+        if not isinstance(result,list):raise ValueError('Conteúdos Xtream indisponíveis')
+        offset=max(0,int(offset));limit=max(1,min(100,int(limit)))
+        selected=[];total=0;query=str(query).casefold()
+        for row in result:
+            # Do not trust a provider that ignores the requested category filter.
+            if str(row.get('category_id',''))!=category:continue
+            ident=identifier(row[KINDS[kind][2]])
+            name=str(row.get('name') or 'Sem título')
+            if query and query not in name.casefold():continue
+            if offset<=total<offset+limit:
+                ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
+                if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
+                selected.append({'id':ident,'kind':kind,'name':name,'category':category,
+                    'logo':str(row.get('stream_icon') or row.get('cover') or ''),
+                    'token':self._token(owner,revision,kind,ident,ext)})
+            total+=1
+        return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
+
+    def episodes(self,owner,revision,source,token):
+        kind,ident,_=self._verify(owner,revision,token)
+        if kind!='series':raise ValueError('Item não é uma série')
+        result=self._cached(owner,revision,source,'get_series_info',series_id=ident)
+        episodes=result.get('episodes') if isinstance(result,dict) else None
+        if not isinstance(episodes,dict):raise ValueError('Episódios indisponíveis')
+        items=[]
+        for season,rows in episodes.items():
+            if not isinstance(rows,list):raise ValueError('Temporada inválida')
+            for row in rows:
+                episode=identifier(row['id']);ext=str(row.get('container_extension') or 'mp4')
+                if not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
+                items.append({'season':str(season),'episode':str(row.get('episode_num','')),
+                    'name':str(row.get('title') or 'Episódio'),'kind':'episode',
+                    'token':self._token(owner,revision,'episode',episode,ext)})
+        return items
+
+    def playback(self,owner,revision,source,token):
+        kind,ident,ext=self._verify(owner,revision,token)
+        if kind=='series':raise ValueError('Selecione um episódio')
+        if kind=='live':ext='m3u8' if source['output']=='m3u8' else 'ts'
+        if kind not in ('live','movie','episode') or not SAFE_EXT.fullmatch(ext):
+            raise ValueError('Formato inválido')
+        path='series' if kind=='episode' else kind
+        a=source['auth']
+        return source['base']+'/'+path+'/'+quote(a['username'],safe='')+'/'+quote(a['password'],safe='')+'/'+ident+'.'+ext
