@@ -2,7 +2,7 @@ name: Browser end-to-end
 on:
   push:
     branches: [catalogo-escala-v3]
-    paths: ['server.py','catalog_jobs.py','catalog_store.py','provider_registry.py','xtream_direct.py','source_vault.py','test_catalog_api.py','test_browser_e2e.py','.github/workflows/browser-e2e.yml','requirements.txt']
+    paths: ['server.py','catalog_jobs.py','catalog_store.py','provider_registry.py','xtream_direct.py','source_vault.py','test_catalog_api.py','test_browser_e2e.py','.github/workflows/browser-e2e.yml','requirements.txt','build_media_assets.sh','Dockerfile']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,6 +15,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sh build_media_assets.sh
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
