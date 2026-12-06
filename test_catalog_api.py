@@ -51,6 +51,54 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_email_identity_and_client_management(self):
+        from unittest.mock import patch
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        self.assertEqual(self.post('/api/admin/login',{'password':server.PASSWORD})[0],401)
+        self.assertEqual(self.post('/api/admin/login',{'email':'invalid','password':server.PASSWORD})[0],401)
+        self.assertEqual(self.post('/api/admin/login',{'email':'attacker@example.invalid','password':'wrong'})[0],401)
+        status,_,cookie=self.post('/api/admin/login',{'email':'Admin@Example.invalid','password':server.PASSWORD})
+        self.assertEqual(status,200);cookie=cookie.split(';')[0]
+        self.assertEqual(self.post('/api/admin/login',{'email':'wrong@example.invalid','password':server.PASSWORD})[0],401)
+        def get(path,cookie=None):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path,headers={'Cookie':cookie} if cookie else {})
+                r=c.getresponse();return r.status,json.loads(r.read())
+            finally:c.close()
+        self.assertEqual(get('/api/admin/account')[0],401)
+        self.assertEqual(get('/api/admin/account',cookie),(200,{'email':'admin@example.invalid','role':'admin'}))
+        self.assertEqual(self.post('/api/admin/client-groups',{'action':'add','name':'Revenda A'})[0],401)
+        self.assertEqual(self.post('/api/admin/client-groups',{'action':'add','name':'Revenda A'},cookie)[0],200)
+        group=get('/api/admin/client-groups',cookie)[1][0]
+        for d in (a,b):
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Original','days':365},cookie)[0],200)
+        before={d['code']:d for d in get('/api/admin/devices',cookie)[1]}
+        edit={'action':'edit','code':a['code'],'name':'Cliente atualizado','group_id':group['id'],'category':'annual','contact':'Contato teste','notes':'Nota teste'}
+        self.assertEqual(self.post('/api/admin/clients',edit)[0],401)
+        self.assertEqual(self.post('/api/admin/clients',edit,cookie)[0],200)
+        result={d['code']:d for d in get('/api/admin/devices',cookie)[1]}[a['code']]
+        self.assertEqual((result['name'],result['reseller'],result['category'],result['expires']),('Cliente atualizado','Revenda A','annual',before[a['code']]['expires']))
+        self.assertEqual(self.post('/api/admin/catalog/import',{'code':a['code'],'url':'https://example.invalid/catalog'},cookie)[0],202)
+        jobs=server.CATALOG_V3;self.assertTrue(jobs.process_one())
+        version=jobs.store.summary(a['code'])
+        self.assertEqual(self.post('/api/admin/clients',{'action':'archive','codes':[a['code']]},cookie)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'blocked')
+        self.assertEqual(jobs.store.summary(a['code']),version)
+        self.assertEqual(self.post('/api/admin/update',{'action':'unblock','code':a['code']},cookie)[0],400)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'restore','codes':[a['code']]},cookie)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
+        self.assertEqual(jobs.store.summary(a['code']),version)
+        with server.connect() as db:db.execute('UPDATE devices SET expires=1 WHERE code=?',(b['code'],))
+        self.assertEqual(self.post('/api/admin/clients',{'action':'archive_expired'},cookie)[1]['changed'],1)
+        rows={d['code']:d for d in get('/api/admin/devices',cookie)[1]}
+        self.assertFalse(rows[a['code']]['archived']);self.assertTrue(rows[b['code']]['archived'])
+        server.init()
+        self.assertEqual(get('/api/admin/account',cookie)[1]['email'],'admin@example.invalid')
+        self.assertEqual(get('/api/admin/client-groups',cookie)[1][0]['name'],'Revenda A')
+        print('Email login, customer metadata, groups, reversible archive, expired-only batch and catalog preservation verified')
+
     def test_mac_and_pending_provider(self):
         _,a,_=self.post('/api/device/register',{})
         self.assertRegex(a['mac'],r'^02(?::[0-9A-F]{2}){5}$')
