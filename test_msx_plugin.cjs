@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m';
+let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[];
 class XHR {
   open(method,url){this.url=url;}
   setRequestHeader(){}
@@ -28,10 +28,10 @@ class XHR {
       case '/api/device/catalog/play':result={url:'https://example.invalid/movie/m3u/1.mp4'};break;
       default:throw Error(this.url);
     }
-    this.responseText=JSON.stringify(result);this.onload();
+    this.responseText=JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
-vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:()=> 'device-token',setItem(){},removeItem(){}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(){}},setInterval:()=>1});
+vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:()=> 'device-token',setItem(){},removeItem(){}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve));}
 function action(item){return item.action.split(':interaction:')[1].split('@')[0];}
 function grid(data){
@@ -70,6 +70,25 @@ function grid(data){
   const switchBack=await call('lists');await call(action(switchBack.items.find(i=>i.title==='Xtream | Disponível')));assert.equal(mode,'xtream');
   search=await call('sk0');grid(search);const fresh=action(search.pages[0].items.find(i=>i.title==='Ação'));assert.notEqual(fresh,oldDirect);stale=await call(oldDirect);assert.ok(stale.items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,priorPlays);
   assert.ok((await call(fresh)).items[0].action.startsWith('video:https://'));
+  // A periodic check must not reject an action arriving while the network is slow.
+  handler.ready();holdStatus=true;poll();assert.equal(held.length,1);
+  const qBefore=requests.length,actionBefore=actions.length;
+  const first=call('sclear'),second=call('sk0'),third=call('sk2');
+  assert.equal(requests.length,qBefore);
+  holdStatus=false;held.shift().onload();
+  await first;grid(await second);grid(await third);assert.equal(lastQuery,'AC');
+  assert.equal(actions.length,actionBefore);
+  // A failed status request completes once; the next queued request still runs.
+  holdStatus=true;let completions=0;
+  const failed=new Promise(resolve=>handler.handleRequest('home',{},v=>{completions++;resolve(v)}));
+  const recovery=call('settings');assert.equal(held.length,1);const xhr=held.shift();holdStatus=false;
+  xhr.ontimeout();xhr.onerror();xhr.onload();
+  assert.ok((await failed).headline.includes('Conexão'));assert.equal(completions,1);
+  assert.ok((await recovery).items.some(i=>i.title==='Minhas listas'));
+  // Bound the waiting queue: no unbounded remote-key backlog.
+  holdStatus=true;const active=call('home');const waiting=Array.from({length:4},()=>call('settings'));
+  const overflow=await call('home');assert.ok(overflow.items[0].title.includes('solicitações em andamento'));
+  assert.equal(held.length,1);holdStatus=false;held.shift().onload();await active;await Promise.all(waiting);
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
