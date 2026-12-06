@@ -50,6 +50,11 @@ def init():
         if ADMIN_EMAIL:
             c.execute('INSERT INTO admin_identity(singleton,email) VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET email=excluded.email',(ADMIN_EMAIL,))
 
+        c.execute("CREATE TABLE IF NOT EXISTS reseller_accounts(id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL UNIQUE REFERENCES client_groups(id), email TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, generation INTEGER NOT NULL DEFAULT 1)")
+
+def reseller_hash(password,salt):
+    return hashlib.scrypt(password.encode('utf-8'),salt=bytes.fromhex(salt),n=16384,r=8,p=1,dklen=32).hex()
+
 def valid_email(value):
     return isinstance(value,str) and len(value)<=254 and bool(re.fullmatch(r"[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)+",value))
 
@@ -121,12 +126,25 @@ class Handler(BaseHTTPRequestHandler):
         host=self.headers.get('Host','')
         if not re.fullmatch(r'[a-zA-Z0-9.\-]+(?::\d+)?',host): raise ValueError('Host inválido')
         return 'http://'+host
-    def auth(self):
+    def identity(self):
         try:
-            cookies=SimpleCookie(self.headers.get('Cookie','')); sid=cookies['wv_session'].value
-            with LOCK: expiry=SESSIONS.get(sid,0)
-            return expiry>time.time()
-        except (KeyError,ValueError):return False
+            sid=SimpleCookie(self.headers.get('Cookie',''))['wv_session'].value
+            with LOCK: session=SESSIONS.get(sid)
+            if not session or session['expires']<=time.time():return None
+            if session['role']=='admin':return session
+            with connect() as c:
+                row=c.execute('SELECT id,group_id,email,enabled,generation FROM reseller_accounts WHERE id=?',(session['id'],)).fetchone()
+            if not row or not row['enabled'] or row['generation']!=session['generation']:return None
+            return dict(session,email=row['email'],group_id=row['group_id'])
+        except (KeyError,ValueError):return None
+    def auth(self):
+        identity=self.identity()
+        return bool(identity and identity['role']=='admin')
+    def client_access(self,identity,code,db):
+        if not identity:return False
+        if identity['role']=='admin':return True
+        row=db.execute('SELECT group_id FROM client_meta WHERE code=?',(code,)).fetchone()
+        return bool(row and row['group_id']==identity['group_id'])
     def read_json(self):
         n=int(self.headers.get('Content-Length','0'))
         if not 0<n<=21_000_000:raise ValueError('Tamanho inválido')
@@ -152,15 +170,24 @@ class Handler(BaseHTTPRequestHandler):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
                 return self.send(200,CATALOG_V3.provider.config())
             if path=='/api/admin/account':
-                if not self.auth():return self.send(401,{'error':'Entre no painel'})
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity['role']=='reseller':return self.send(200,{'email':identity['email'],'role':'reseller','group_id':identity['group_id']})
                 with connect() as c: row=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
                 return self.send(200,{'email':row['email'] if row else '', 'role':'admin'})
             if path=='/api/admin/client-groups':
-                if not self.auth():return self.send(401,{'error':'Entre no painel'})
-                with connect() as c:rows=c.execute('SELECT id,name FROM client_groups ORDER BY name COLLATE NOCASE').fetchall()
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                with connect() as c:
+                    rows=c.execute('SELECT id,name FROM client_groups WHERE ? IS NULL OR id=? ORDER BY name COLLATE NOCASE',(identity.get('group_id'),identity.get('group_id'))).fetchall()
+                return self.send(200,[dict(row) for row in rows])
+            if path=='/api/admin/reseller-accounts':
+                if not self.auth():return self.send(401,{'error':'Entre como administrador'})
+                with connect() as c: rows=c.execute('SELECT id,group_id,email,enabled FROM reseller_accounts ORDER BY email').fetchall()
                 return self.send(200,[dict(row) for row in rows])
             if path=='/api/admin/devices':
-                if not self.auth():return self.send(401,{'error':'Entre no painel'})
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
                 with connect() as c: rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,d.playlist,d.seen,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
                 counts={};direct={};removed=set()
                 if CATALOG_V3 is not None:
@@ -170,6 +197,7 @@ class Handler(BaseHTTPRequestHandler):
                         removed={r['device'] for r in c.execute("SELECT device FROM removed_primary")}
                 result=[]
                 for r in rows:
+                    if identity['role']=='reseller' and r['group_id']!=identity['group_id']:continue
                     code=r['code'];n=counts.get(code,0 if code in removed or code in direct else len(json.loads(r['playlist'])))
                     x=direct.get(code,0)
                     result.append(dict(code=code,mac=device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],notes=r['notes'],archived=bool(r['archived'])))
@@ -228,14 +256,20 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/login':
                 if not self.rate(('login',self.client_address[0]),8,600):return self.send(429,{'error':'Muitas tentativas'})
                 email=str(d.get('email','')).strip().lower()
-                if not valid_email(email) or not hmac.compare_digest(digest(str(d.get('password',''))),digest(PASSWORD)):return self.send(401,{'error':'E-mail ou senha inválidos'})
+                password=str(d.get('password',''))
+                if not valid_email(email) or len(password)>256:return self.send(401,{'error':'E-mail ou senha inválidos'})
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
                     identity=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
-                    if identity and not hmac.compare_digest(identity['email'].encode(),email.encode()):return self.send(401,{'error':'E-mail ou senha inválidos'})
-                    if not identity:c.execute('INSERT INTO admin_identity VALUES (1,?)',(email,))
+                    if (not identity or identity['email']==email) and hmac.compare_digest(digest(password),digest(PASSWORD)):
+                        if not identity:c.execute('INSERT INTO admin_identity VALUES (1,?)',(email,))
+                        session={'role':'admin','expires':now+8*3600}
+                    else:
+                        account=c.execute('SELECT * FROM reseller_accounts WHERE email=?',(email,)).fetchone()
+                        if not account or not account['enabled'] or not hmac.compare_digest(reseller_hash(password,account['salt']),account['password_hash']):return self.send(401,{'error':'E-mail ou senha inválidos'})
+                        session={'role':'reseller','id':account['id'],'group_id':account['group_id'],'generation':account['generation'],'expires':now+8*3600}
                 sid=secrets.token_urlsafe(32)
-                with LOCK:SESSIONS[sid]=now+8*3600
+                with LOCK:SESSIONS[sid]=session
                 cookie='wv_session='+sid+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800'+('; Secure' if self.origin().startswith('https:') else '')
                 return self.send(200,{'ok':True},headers={'Set-Cookie':cookie})
             if path=='/api/admin/logout':
@@ -359,18 +393,37 @@ class Handler(BaseHTTPRequestHandler):
                         if not c.execute('UPDATE client_groups SET name=? WHERE id=?',(name,int(d.get('id',0)))).rowcount:raise ValueError('Grupo não encontrado')
                     else:raise ValueError('Ação inválida')
                 return self.send(200,{'ok':True})
+            if path=='/api/admin/reseller-accounts':
+                if not self.auth():return self.send(401,{'error':'Entre como administrador'})
+                action=d.get('action');group=int(d.get('group_id',0))
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    if not c.execute('SELECT 1 FROM client_groups WHERE id=?',(group,)).fetchone():raise ValueError('Grupo não encontrado')
+                    if action=='save':
+                        email=str(d.get('email','')).strip().lower();password=str(d.get('password',''))
+                        if not valid_email(email) or not 12<=len(password)<=256:raise ValueError('E-mail válido e senha de 12 a 256 caracteres são obrigatórios')
+                        if c.execute('SELECT 1 FROM admin_identity WHERE email=?',(email,)).fetchone() or c.execute('SELECT 1 FROM reseller_accounts WHERE email=? AND group_id!=?',(email,group)).fetchone():raise ValueError('E-mail já utilizado')
+                        salt=secrets.token_hex(16)
+                        c.execute('INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?) ON CONFLICT(group_id) DO UPDATE SET email=excluded.email,salt=excluded.salt,password_hash=excluded.password_hash,generation=generation+1',(group,email,salt,reseller_hash(password,salt)))
+                    elif action in ('enable','disable'):
+                        if not c.execute('UPDATE reseller_accounts SET enabled=?,generation=generation+1 WHERE group_id=?',(int(action=='enable'),group)).rowcount:raise ValueError('Conta não encontrada')
+                    else:raise ValueError('Ação inválida')
+                return self.send(200,{'ok':True})
             if path=='/api/admin/clients':
-                if not self.auth():return self.send(401,{'error':'Entre no painel'})
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
                 action=d.get('action')
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
                     if action=='edit':
                         code=device_code(d.get('code',''));name=str(d.get('name','')).strip()
+                        if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
                         if not c.execute('SELECT 1 FROM devices WHERE code=?',(code,)).fetchone():return self.send(404,{'error':'TV não encontrada'})
                         category=d.get('category','unclassified')
                         if category not in ('unclassified','annual','provider'):raise ValueError('Categoria inválida')
                         if not 1<=len(name)<=100:raise ValueError('Nome inválido')
                         group=d.get('group_id')
+                        if identity['role']=='reseller' and group!=identity['group_id']:return self.send(403,{'error':'Transferência exclusiva do administrador'})
                         if group is not None:
                             group=int(group)
                             if not c.execute('SELECT 1 FROM client_groups WHERE id=?',(group,)).fetchone():raise ValueError('Grupo não encontrado')
@@ -381,11 +434,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(200,{'ok':True})
                     if action not in ('archive','archive_expired','restore'):raise ValueError('Ação inválida')
                     if action=='archive_expired':
-                        codes=[x['code'] for x in c.execute('SELECT d.code FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.expires>0 AND d.expires<=? AND COALESCE(m.archived,0)=0',(now,))]
+                        codes=[x['code'] for x in c.execute('SELECT d.code FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.expires>0 AND d.expires<=? AND COALESCE(m.archived,0)=0 AND (? IS NULL OR m.group_id=?)',(now,identity.get('group_id'),identity.get('group_id')))]
                     else:
                         raw=d.get('codes',[])
                         if not isinstance(raw,list) or not 1<=len(raw)<=500:raise ValueError('Selecione entre 1 e 500 dispositivos')
                         codes=list(dict.fromkeys(device_code(x) for x in raw))
+                    if any(not self.client_access(identity,code,c) for code in codes):return self.send(403,{'error':'Cliente não autorizado'})
                     changed=0
                     for code in codes:
                         row=c.execute('SELECT d.blocked,COALESCE(m.archived,0) AS archived,COALESCE(m.was_blocked,0) AS was_blocked FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?',(code,)).fetchone()
