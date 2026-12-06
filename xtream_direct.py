@@ -119,19 +119,19 @@ class XtreamDirect:
         if not isinstance(result,list):raise ValueError('Categorias Xtream indisponíveis')
         return [{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
 
-    def _token(self,owner,revision,kind,ident,extension=''):
-        data=json.dumps([owner,revision,kind,ident,extension,int(time.time())+600],separators=(',',':')).encode()
+    def _token(self,owner,revision,kind,ident,extension='',parent=None):
+        data=json.dumps([owner,revision,kind,ident,extension,int(time.time())+600,parent],separators=(',',':')).encode()
         sig=hmac.digest(self.secret,data,'sha256')
         return base64.urlsafe_b64encode(data+sig).decode().rstrip('=')
 
-    def _verify(self,owner,revision,token):
+    def _verify(self,owner,revision,token,with_parent=False):
         try:
             if not isinstance(token,str) or len(token)>2048:raise ValueError()
             raw=base64.urlsafe_b64decode(token+'='*(-len(token)%4));data,sig=raw[:-32],raw[-32:]
             if not hmac.compare_digest(sig,hmac.digest(self.secret,data,'sha256')):raise ValueError()
-            who,rev,kind,ident,ext,expires=json.loads(data)
+            who,rev,kind,ident,ext,expires,parent=json.loads(data)
             if who!=owner or rev!=revision or expires<int(time.time()):raise ValueError()
-            return kind,identifier(ident),ext
+            return (kind,identifier(ident),ext,parent) if with_parent else (kind,identifier(ident),ext)
         except Exception:raise ValueError('Item inválido, expirado ou não autorizado') from None
 
     def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query=''):
@@ -253,8 +253,16 @@ class XtreamDirect:
                 if not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
                 items.append({'season':str(season),'episode':str(row.get('episode_num','')),
                     'name':str(row.get('title') or 'Episódio'),'kind':'episode',
-                    'token':self._token(owner,revision,'episode',episode,ext)})
+                    'token':self._token(owner,revision,'episode',episode,ext,parent=ident)})
         return items
+
+    def view_ticket_for_play(self,owner,revision,source,token,category):
+        kind,ident,_,parent=self._verify(owner,revision,token,with_parent=True)
+        if kind=='movie':target=ident
+        elif kind=='episode' and parent:kind='series';target=identifier(parent)
+        else:return None
+        item=self.resolve_item(owner,revision,source,kind,category,target)
+        return self.playback_ticket(owner,revision,kind,item['category'],target)
 
     def playback_ticket(self,owner,revision,kind,category,ident):
         # Signed separately from playback tokens; only issued for authorized catalog items.
