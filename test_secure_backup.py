@@ -64,6 +64,64 @@ class BackupTests(unittest.TestCase):
                 print('Authenticated encrypted HTTP download, wrong password, tampering, restored license and duplicate catalog verified')
             finally:http.shutdown();http.server_close();t.join();jobs.close();server.CATALOG_V3=None
 
+    def test_financial_backup_gate_and_restore(self):
+        from unittest.mock import patch
+        from secure_backup import make_archive,encrypt_archive,BackupGate
+        from datetime import datetime,timedelta
+        import time
+        import credits
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);db=root/'whovision.sqlite3'
+            with patch.object(server,'DB',db),patch.object(server,'BACKUP_GATE',BackupGate()):
+                server.init()
+                jobs=CatalogJobs(root/'catalog-v3.sqlite3')
+                try:
+                    now=int(time.time());due=(datetime.fromtimestamp(now,credits.BILLING_TZ).date()-timedelta(days=1)).isoformat()
+                    with server.connect() as c:
+                        for group,name in ((1,'Credor teste'),(2,'Revenda teste')):
+                            c.execute("INSERT INTO client_groups VALUES (?,?)",(group,name))
+                            c.execute("INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?)",(group,'fixture'+str(group)+'@example.invalid','fixture-salt','fixture-hash'))
+                        c.execute("INSERT INTO reseller_parents VALUES (2,1)")
+                        c.execute("INSERT INTO reseller_pix VALUES (?,?,?,?,?,?)",(1,1,'fixture@example.invalid','Credor teste','Salvador',now))
+                        c.execute("INSERT INTO pix_confirmation_contacts VALUES (?,?,?)",(1,'5571999990000',now))
+                        ident=c.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(2,due[:7],'active_network',5,200,1000,due,now)).lastrowid
+                        c.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,'backup-fixture-payment',1000,'pix','Conferido manualmente',now))
+                        c.execute("INSERT INTO billing_closures VALUES (?,?,?,?,?,?)",(2,due[:7],due,'closed',ident,now))
+                        credits.set_manual_financial_block(c,2,1,True,'Conferência pendente',now)
+                        tables=('reseller_accounts','reseller_parents','reseller_pix','pix_confirmation_contacts','monthly_invoices','invoice_payments','billing_closures','billing_manual_blocks','reseller_audit')
+                        expected={name:[tuple(r) for r in c.execute('SELECT * FROM '+name+' ORDER BY rowid')] for name in tables}
+                        self.assertTrue(credits.financial_blocked(c,2,now))
+                    # A financial cycle must not begin during a backup, and a backup cannot
+                    # begin in the middle of a financial cycle. Errors release the gate.
+                    with patch.object(credits,'billing_tick') as tick:
+                        self.assertTrue(server.BACKUP_GATE.begin())
+                        try:
+                            self.assertFalse(server.billing_cycle())
+                            tick.assert_not_called()
+                        finally:server.BACKUP_GATE.end()
+                        def check_gate(*args):
+                            self.assertFalse(server.BACKUP_GATE.begin())
+                            raise RuntimeError('synthetic closing error')
+                        tick.side_effect=check_gate
+                        with self.assertRaises(RuntimeError):server.billing_cycle()
+                        self.assertEqual(server.BACKUP_GATE.active,0)
+                    out=root/'financial.wvbackup'
+                    with make_archive(db,jobs.store.path,server.BACKUP_GATE,jobs.guard) as archive:
+                        with out.open('wb') as f:encrypt_archive(archive,'synthetic backup passphrase',f)
+                    dest=root/'restored';restore_backup(out,'synthetic backup passphrase',dest)
+                    with patch.object(server,'DB',dest/'whovision.sqlite3'):
+                        server.init();server.init()
+                        with server.connect() as c:
+                            for table,rows in expected.items():
+                                self.assertEqual([tuple(r) for r in c.execute('SELECT * FROM '+table+' ORDER BY rowid')],rows,table)
+                            self.assertTrue(credits.financial_blocked(c,2,now))
+                            self.assertEqual(credits.billing_snapshot(c,2,2,now)['invoices'][0]['status'],'paid')
+                            credits.set_manual_financial_block(c,2,1,False,'Liberado após restauração',now)
+                            self.assertFalse(credits.financial_blocked(c,2,now))
+                    with server.connect() as c:
+                        self.assertTrue(credits.financial_blocked(c,2,now))
+                finally:jobs.close()
+
     def test_encrypted_xtream_restore_requires_original_key(self):
         import base64,secrets,os
         from unittest.mock import patch

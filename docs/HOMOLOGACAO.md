@@ -29,3 +29,9 @@ Teste API `test_consolidated_monthly_pix_manual_lifecycle`: cadastro com PIN, co
 - Não considerar “100% funcional” sem execução dos testes exigidos na revisão exata e registro da homologação por plataforma. Bloquear publicação se houver regressão, incompatibilidade de recurso anunciado, falha de persistência/autorização ou backup não confirmado.
 
 - Bloqueio financeiro manual: testar aplicação pelo responsável direto ou administrador, negação ao próprio devedor e acesso delegado, herança na rede mensalista, acesso ao painel preservado, licenças anuais/testes não afetados, quitação sem remoção automática, desbloqueio individual sem remover bloqueios herdados, registro de motivo e autor.
+
+## Recuperação financeira
+
+- A rotina de fechamento respeita a mesma proteção de operações usada pelo backup criptografado. Se a captura estiver em andamento, o ciclo é pulado e a rotina normal reavalia no próximo ciclo. Se o fechamento perder sua janela segura, segue para revisão, sem estimar valores históricos.
+- Teste sintético de exportação e restauração: contas, hierarquia, configurações Pix/WhatsApp, faturas quitadas, pagamentos, bloqueio manual e auditoria devem permanecer íntegros após duas inicializações do banco restaurado. Remover o bloqueio na cópia não pode alterar a origem. Não substituir o volume de produção.
+- Favoritos, perfis e progresso armazenados localmente no aparelho não integram o backup de servidor; verificar a persistência local separadamente.

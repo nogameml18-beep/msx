@@ -70,7 +70,7 @@ jobs.close()
                     self.assertEqual(credits.parent_of(db,2),1)
                     self.assertEqual(db.execute("SELECT count(*) FROM billing_device_usage").fetchone()[0],3)
                     self.assertEqual(db.execute("SELECT count(*) FROM billing_device_usage WHERE first_used_at IS NOT NULL").fetchone()[0],0)
-                    for table in ("monthly_invoices","invoice_payments","monthly_operations","billing_automation","reseller_pix"):
+                    for table in ("monthly_invoices","invoice_payments","monthly_operations","billing_automation","reseller_pix","billing_manual_blocks","pix_confirmation_contacts"):
                         self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone()[0],0,table)
                     self.assertFalse(credits.financial_blocked(db,2,int(time.time())))
                 jobs=CatalogJobs(root/"catalog-v3.sqlite3")

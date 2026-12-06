@@ -80,12 +80,20 @@ def provision_provider_identities():
             FROM reseller_accounts a LEFT JOIN reseller_provider p ON p.group_id=a.group_id ORDER BY a.group_id""")]
     CATALOG_V3.provider.identities(groups)
 
+def billing_cycle():
+    # Coordinate automatic financial writes with the two-database backup.
+    if not BACKUP_GATE.enter():return False
+    try:
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            credits.billing_tick(c,int(time.time()))
+        return True
+    finally:BACKUP_GATE.leave()
+
 def billing_worker():
     while True:
         try:
-            with connect() as c:
-                c.execute('BEGIN IMMEDIATE')
-                credits.billing_tick(c,int(time.time()))
+            billing_cycle()
         except Exception:
             print('WhoVision: falha na rotina de fechamento financeiro',flush=True)
         time.sleep(15)
