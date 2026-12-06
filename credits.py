@@ -56,10 +56,20 @@ def init(db):
         code TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, group_id INTEGER, actor TEXT NOT NULL,
         created_at INTEGER NOT NULL, expires INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_period ON monthly_operations(created_at,group_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS billing_device_usage (
+        code TEXT PRIMARY KEY, registered_at INTEGER NOT NULL, first_used_at INTEGER)""")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_terms (
         group_id INTEGER PRIMARY KEY, unit_cents INTEGER NOT NULL CHECK(unit_cents BETWEEN 1 AND 100000000),
-        basis TEXT NOT NULL CHECK(basis IN ('operations','devices')), due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 28),
+        basis TEXT NOT NULL CHECK(basis IN ('operations','devices','active_network')), due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 28),
         updated_at INTEGER NOT NULL)""")
+    if "'active_network'" not in db.execute("SELECT sql FROM sqlite_master WHERE name='billing_terms'").fetchone()[0]:
+        db.execute("ALTER TABLE billing_terms RENAME TO billing_terms_old")
+        db.execute("""CREATE TABLE billing_terms (
+            group_id INTEGER PRIMARY KEY, unit_cents INTEGER NOT NULL CHECK(unit_cents BETWEEN 1 AND 100000000),
+            basis TEXT NOT NULL CHECK(basis IN ('operations','devices','active_network')),
+            due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 28),updated_at INTEGER NOT NULL)""")
+        db.execute("INSERT INTO billing_terms SELECT * FROM billing_terms_old")
+        db.execute("DROP TABLE billing_terms_old")
     db.execute("""CREATE TABLE IF NOT EXISTS monthly_invoices (
         id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, period TEXT NOT NULL, basis TEXT NOT NULL,
         quantity INTEGER NOT NULL, unit_cents INTEGER NOT NULL, total_cents INTEGER NOT NULL,
@@ -500,6 +510,27 @@ def trial_activate(db,data,actor,now,group=None):
         db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(row["group_id"],actor,"Teste gratuito de 7 dias: "+code,now))
     return {"ok":True,"expires":expires,"replayed":False}
 
+def billable_network(db,group,now):
+    """Monthly category only; an expired or manually blocked device remains billable until archived."""
+    row=db.execute("""WITH RECURSIVE subtree(id) AS (
+        SELECT ? UNION SELECT p.group_id FROM reseller_parents p JOIN subtree s ON p.parent_id=s.id)
+        SELECT count(*) AS registered,
+            COALESCE(sum(CASE WHEN u.registered_at<=? AND u.first_used_at IS NOT NULL AND u.first_used_at<=? THEN 1 ELSE 0 END),0) AS billable,
+            COALESCE(sum(CASE WHEN u.registered_at<=? AND u.first_used_at IS NOT NULL AND u.first_used_at<=? AND m.group_id=? THEN 1 ELSE 0 END),0) AS direct
+        FROM devices d JOIN client_meta m ON m.code=d.code LEFT JOIN billing_device_usage u ON u.code=d.code
+        WHERE m.group_id IN (SELECT id FROM subtree) AND m.category='monthly' AND m.archived=0""",
+        (group,now-12*3600,now,now-12*3600,now,group)).fetchone()
+    return dict(row,excluded=row["registered"]-row["billable"],subordinate=row["billable"]-row["direct"])
+
+def billing_forecast(db,group,now,terms):
+    usage=billable_network(db,group,now)
+    current=datetime.fromtimestamp(now,timezone(timedelta(hours=-3)))
+    period=current.strftime('%Y-%m')
+    day=terms["due_day"] if terms else None
+    return dict(usage,period=period,due_date=f"{period}-{day:02d}" if day else None,
+        unit_cents=terms["unit_cents"] if terms and terms["basis"]=="active_network" else None,
+        total_cents=usage["billable"]*terms["unit_cents"] if terms and terms["basis"]=="active_network" else None)
+
 def billing_scope(db,viewer,group):
     if type(group) is not int or not 1<=group<=2**63-1:raise ValueError("Revenda inválida")
     if viewer is not None and viewer!=group and not can_manage(db,group,viewer):raise PermissionError("Financeiro não autorizado")
@@ -523,6 +554,7 @@ def billing_snapshot(db,viewer,group,now):
     billing_scope(db,viewer,group)
     terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
     result["terms"]=dict(terms) if terms else None
+    result["forecast"]=billing_forecast(db,group,now,terms)
     result["invoices"]=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC LIMIT 120",(group,))]
     return result
 
@@ -534,9 +566,14 @@ def billing_preview(db,group,period,now):
     start=int(datetime(year,month,1,tzinfo=tz).timestamp())
     year,month=year+(month==12),1 if month==12 else month+1
     end=int(datetime(year,month,1,tzinfo=tz).timestamp())
-    if end>now:raise ValueError("Somente competências encerradas podem ser faturadas")
     terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
     if not terms:raise ValueError("Configure o preço e a forma de cobrança primeiro")
+    if terms["basis"]=="active_network":
+        forecast=billing_forecast(db,group,now,terms)
+        if period!=forecast["period"]:raise ValueError("Apuração por TV usa somente a competência atual; não reconstrói contagens passadas")
+        if forecast["total_cents"]>10**14:raise ValueError("Total acima do limite")
+        return {"group_id":group,"period":period,"basis":"active_network","quantity":forecast["billable"],"unit_cents":terms["unit_cents"],"total_cents":forecast["total_cents"],"due_date":forecast["due_date"],"issued":bool(db.execute("SELECT 1 FROM monthly_invoices WHERE group_id=? AND period=?",(group,period)).fetchone())}
+    if end>now:raise ValueError("Somente competências encerradas podem ser faturadas")
     counts=db.execute("SELECT count(*) AS operations,count(DISTINCT code) AS devices FROM monthly_operations WHERE group_id=? AND created_at>=? AND created_at<?",(group,start,end)).fetchone()
     qty=counts[terms["basis"]];total=qty*terms["unit_cents"]
     if total>10**14:raise ValueError("Total acima do limite")
@@ -550,7 +587,7 @@ def billing_change(db,viewer,data,now):
     action=data.get("action")
     if action=="terms":
         cents=data.get("unit_cents");basis=data.get("basis");day=data.get("due_day")
-        if type(cents) is not int or not 1<=cents<=100000000 or basis not in ("operations","devices") or type(day) is not int or not 1<=day<=28:raise ValueError("Preço, forma de cobrança ou vencimento inválido")
+        if type(cents) is not int or not 1<=cents<=100000000 or basis not in ("operations","devices","active_network") or type(day) is not int or not 1<=day<=28:raise ValueError("Preço, forma de cobrança ou vencimento inválido")
         db.execute("""INSERT INTO billing_terms VALUES (?,?,?,?,?) ON CONFLICT(group_id) DO UPDATE SET
             unit_cents=excluded.unit_cents,basis=excluded.basis,due_day=excluded.due_day,updated_at=excluded.updated_at""",(group,cents,basis,day,now))
         return {"ok":True}
@@ -558,7 +595,7 @@ def billing_change(db,viewer,data,now):
         p=billing_preview(db,group,data.get("period"),now)
         if action=="preview":return p
         if p["issued"]:raise ValueError("Já existe fatura desta competência")
-        if not p["quantity"]:raise ValueError("Nenhuma operação mensal nesta competência")
+        if not p["quantity"]:raise ValueError("Nenhuma TV ou operação faturável nesta competência")
         expected=data.get("expected")
         if not isinstance(expected,dict) or any(expected.get(k)!=p[k] for k in ("basis","quantity","unit_cents","total_cents","due_date")):raise ValueError("Prévia alterada; consulte novamente")
         ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,p["period"],p["basis"],p["quantity"],p["unit_cents"],p["total_cents"],p["due_date"],now)).lastrowid
@@ -576,3 +613,24 @@ def billing_change(db,viewer,data,now):
         db.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,request,amount,method,reference.strip(),now))
         return {"ok":True,"replayed":False}
     raise ValueError("Ação inválida")
+
+def billing_overview(db,viewer,period,now):
+    if not isinstance(period,str) or not re.fullmatch(r'20[0-9]{2}-(0[1-9]|1[0-2])',period):raise ValueError("Competência inválida")
+    rows=network(db,viewer)
+    groups=[r for r in rows if viewer is None or r["parent_id"]==viewer]
+    cards=[];outstanding=[]
+    for g in groups:
+        group=g["group_id"]
+        terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+        forecast=billing_forecast(db,group,now,terms)
+        invoices=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC",(group,))]
+        invoice=next((i for i in invoices if i["period"]==period),None)
+        cards.append({"group_id":group,"name":g["name"],"email":g["email"],"balance":g["balance"],
+            "monthly_enabled":g["monthly_enabled"],"forecast":forecast if period==forecast["period"] else None,"invoice":invoice,"terms":dict(terms) if terms else None})
+        for i in invoices:
+            if i["balance_cents"]>0:outstanding.append(dict(i,name=g["name"]))
+    outstanding.sort(key=lambda i:i["due_date"])
+    invoices=[g["invoice"] for g in cards if g["invoice"]]
+    return {"period":period,"groups":cards,"outstanding":outstanding,"total_cents":sum(i["total_cents"] for i in invoices),
+        "paid_cents":sum(i["paid_cents"] for i in invoices),"balance_cents":sum(i["balance_cents"] for i in invoices),
+        "overdue_cents":sum(i["balance_cents"] for i in outstanding if i["status"]=="overdue")}

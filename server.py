@@ -56,6 +56,8 @@ def init():
         c.execute("CREATE TABLE IF NOT EXISTS reseller_accounts(id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL UNIQUE REFERENCES client_groups(id), email TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, generation INTEGER NOT NULL DEFAULT 1)")
 
         credits.init(c)
+        # Legacy devices lack reliable first-use timestamps. Start observing them without retroactive charges.
+        c.execute("INSERT OR IGNORE INTO billing_device_usage(code,registered_at) SELECT code,? FROM devices",(int(time.time()),))
         c.execute("""CREATE TABLE IF NOT EXISTS reseller_invites (
             owner INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE)""")
         c.execute("""CREATE TABLE IF NOT EXISTS reseller_requests (
@@ -285,6 +287,17 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/admin/billing':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,BILLING_HTML,'text/html; charset=utf-8')
+            if path=='/api/admin/billing-overview':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                try:
+                    q=parse_qs(urlsplit(self.path).query)
+                    period=q.get('period',[None])[0]
+                    if not period:period=time.strftime('%Y-%m',time.gmtime(time.time()-10800))
+                    with connect() as c:
+                        c.execute('BEGIN')
+                        return self.send(200,credits.billing_overview(c,identity.get('group_id'),period,int(time.time())))
+                except ValueError as e:return self.send(400,{'error':str(e)})
             if path=='/api/admin/billing':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -1030,6 +1043,7 @@ class Handler(BaseHTTPRequestHandler):
                 code=secrets.token_hex(5).upper(); token=secrets.token_urlsafe(32)
                 with connect() as c:
                     c.execute('INSERT INTO devices(code,tokenhash,seen) VALUES(?,?,?)',(code,digest(token),now))
+                    c.execute('INSERT INTO billing_device_usage(code,registered_at) VALUES (?,?)',(code,now))
                     c.execute('INSERT INTO claimable_devices(code) VALUES (?)',(code,))
                 return self.send(200,{'code':code,'mac':device_mac(code),'token':token})
             if path=='/api/device/status':
@@ -1038,6 +1052,8 @@ class Handler(BaseHTTPRequestHandler):
                     r=c.execute('SELECT * FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
                     if not r:return self.send(401,{'error':'Dispositivo não registrado'})
                     c.execute('UPDATE devices SET seen=? WHERE code=?',(now,r['code']))
+                    if r['expires']>now and not r['blocked']:
+                        c.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=COALESCE(first_used_at,excluded.first_used_at)",(r['code'],now,now))
                     claimable=c.execute('SELECT 1 FROM claimable_devices WHERE code=? AND NOT EXISTS(SELECT 1 FROM client_meta WHERE code=?)',(r['code'],r['code'])).fetchone()
                     allowed=c.execute("""SELECT 1 FROM provider_login_allowed a LEFT JOIN client_meta m ON m.code=a.code
                         WHERE a.code=? AND a.group_id=COALESCE(m.group_id,0) AND COALESCE(m.archived,0)=0""",(r['code'],)).fetchone()
