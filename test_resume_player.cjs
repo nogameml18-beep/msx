@@ -6,7 +6,7 @@ new vm.Script(js);
 assert.ok(js.indexOf('continueRow(c);var sections=')>=0,'resume rail directly under hero');
 const source=js.slice(js.indexOf('var resumeSeek='),js.indexOf('function stop()'));
 let storage={},video={currentTime:120,duration:3600,ended:false},plays=[],called=[];
-const ctx={playing:true,chosen:{direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'Test movie',url:'http://private.invalid/user/password',token:'secret-token'},active:true,v3:{version:'a',direct:true},playSerial:0,localStorage:{getItem:k=>storage[k],setItem:(k,v)=>storage[k]=v},$:()=>video,play:i=>plays.push(i),directPost:(path,args)=>{called.push(path);return Promise.resolve(path==='resolve'?{token:'fresh-series'}:[{id:'22',series_id:'8',kind:'episode',token:'fresh-episode'}])},details:()=>{},console,setTimeout};
+const ctx={profileKey:k=>k,playing:true,chosen:{direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'Test movie',url:'http://private.invalid/user/password',token:'secret-token'},active:true,v3:{version:'a',direct:true},playSerial:0,localStorage:{getItem:k=>storage[k],setItem:(k,v)=>storage[k]=v},$:()=>video,play:i=>plays.push(i),directPost:(path,args)=>{called.push(path);return Promise.resolve(path==='resolve'?{token:'fresh-series'}:[{id:'22',series_id:'8',kind:'episode',token:'fresh-episode'}])},details:()=>{},console,setTimeout};
 vm.createContext(ctx);vm.runInContext(source,ctx);
 ctx.resumeReady=true;ctx.saveResume(true);
 let saved=JSON.parse(storage.wv_resume_v1),key=Object.keys(saved)[0];
