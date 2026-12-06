@@ -135,6 +135,39 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM shared_metadata').fetchone()[0],2)
         self.assertEqual(self.post('/api/device/status',{'token':a['token'],'catalog':True})[1]['items'],[])
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
+    def test_refresh_selected_playlist(self):
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        jobs=server.CATALOG_V3
+        self.assertEqual(self.post('/api/device/playlists/refresh',{'token':a['token']})[0],403)
+        self.post('/api/admin/update',{'action':'activate','code':a['code'],'name':'Refresh','days':365},cookie)
+        for name,url in [('Direct','http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','https://example.invalid/catalog')]:
+            st,job,_=self.post('/api/admin/playlists',{'action':'add','code':a['code'],'name':name,'url':url},cookie)
+            self.assertEqual(st,202);self.assertTrue(jobs.process_one())
+            self.assertEqual(jobs.status(job['playlist'],job['id'])['state'],'ready')
+            self.assertEqual(self.post('/api/device/playlists/select',{'token':a['token'],'playlist':job['playlist']})[0],200)
+            if name=='Direct':
+                direct=job['playlist'];revision=jobs.direct_source(direct)[0]
+                self.assertEqual(self.post('/api/device/playlists/refresh',{'token':a['token']})[:2],(200,{'state':'ready','mode':'xtream'}))
+                self.assertEqual(jobs.direct_source(direct)[0],revision)
+            else:
+                local=job['playlist'];old=jobs.store.summary(local)['version']
+                st,refresh,_=self.post('/api/device/playlists/refresh',{'token':a['token']})
+                self.assertEqual(st,200);self.assertEqual(refresh['state'],'queued')
+                self.assertEqual(jobs.store.summary(local)['version'],old)
+                self.assertTrue(jobs.process_one())
+                st,info,_=self.post('/api/device/playlists/refresh-status',{'token':a['token'],'playlist':local,'id':refresh['id']})
+                self.assertEqual((st,info['state'],info['count']),(200,'ready',2))
+                self.assertNotEqual(jobs.store.summary(local)['version'],old)
+                self.assertEqual(jobs.direct_source(direct)[0],revision)
+                with jobs.store.connect() as db:
+                    row=db.execute('SELECT source FROM m3u_refresh_sources WHERE owner=?',(local,)).fetchone()
+                    self.assertTrue(row['source'].startswith('enc:v1:'))
+        self.assertEqual(self.post('/api/device/playlists/refresh-status',{'token':b['token'],'playlist':local,'id':refresh['id']})[0],403)
+        self.assertEqual(self.post('/api/device/playlists/refresh',{'token':a['token']})[0],429)
+
     def test_hybrid_lists(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
