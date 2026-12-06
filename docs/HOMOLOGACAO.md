@@ -44,3 +44,8 @@ Teste API `test_consolidated_monthly_pix_manual_lifecycle`: cadastro com PIN, co
 4. A produção deve continuar na revisão base `58e868f4978123ef3260d54f6c592ddfe060ca17` para o gate atual de migração. Se a revisão mudar, revalidar o gate com a base exata antes de publicar. Não acionar implantação sem autorização explícita e backup confirmado.
 
 - A autenticação e o `integrity_check` isoladamente não bastam: rejeitar bancos trocados, vazios ou com colunas essenciais ausentes, mesmo dentro de um arquivo autenticado. A verificação de estrutura mínima não comprova a completude de todos os registros, a disponibilidade da chave de origem ou a compatibilidade funcional após migração. Não exportar conteúdo do backup para relatórios.
+
+## Diagnóstico operacional do administrador
+
+- A tela `/admin/diagnostics` informa disponibilidade de leitura dos bancos, estado do processador de importações, fila e captura de backup, espaço ocupado/livre no sistema de arquivos. Não exibe caminhos, URLs, credenciais ou clientes. Não cria arquivos nem consulta provedores. O endpoint público `/health` permanece apenas um teste de vida; não representa prontidão completa.
+- Verificar acesso negado a revendas e usuários anônimos, atualização e retorno no celular, estado indisponível sem apresentar contagens falsas, e ausência de segredos. A leitura disponível não substitui backup validado, teste físico e verificação da integridade.

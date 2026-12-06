@@ -51,6 +51,45 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_operational_diagnostics_access_and_degraded_state(self):
+        def get(path,cookie=None):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path,headers={'Cookie':cookie} if cookie else {})
+                r=c.getresponse();return r.status,r.read(),r.getheader('Cache-Control')
+            finally:c.close()
+        path='/api/admin/diagnostics'
+        self.assertEqual(get(path)[0],401)
+        self.assertEqual(get('/admin/diagnostics')[0],401)
+        st,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(st,200);admin=cookie.split(';')[0]
+        st,group,_=self.post('/api/admin/subresellers',{'name':'Diagnostics reseller','email':'diag@example.invalid','password':'fixture-password-123'},admin)
+        self.assertEqual(st,201)
+        st,_,cookie=self.post('/api/admin/login',{'email':'diag@example.invalid','password':'fixture-password-123'})
+        self.assertEqual(st,200);reseller=cookie.split(';')[0]
+        self.assertEqual(get(path,reseller)[0],403)
+        self.assertEqual(get('/admin/diagnostics',reseller)[0],403)
+        job=server.CATALOG_V3.enqueue('AABBCCDDEE','https://example.invalid/catalog')
+        st,body,cache=get(path,admin)
+        self.assertEqual(st,200);self.assertEqual(cache,'no-store')
+        data=json.loads(body)
+        self.assertTrue(data['database']);self.assertTrue(data['catalog'])
+        self.assertEqual(data['queued'],1);self.assertEqual(data['running'],0)
+        self.assertEqual(data['import_worker'],'not_running')
+        self.assertNotIn(b'example.invalid',body);self.assertNotIn(b'AABBCCDDEE',body)
+        self.assertNotIn(str(server.DB).encode(),body);self.assertNotIn(server.PASSWORD.encode(),body)
+        self.assertIn(b'Diagn',get('/admin/diagnostics',admin)[1])
+        self.assertTrue(server.BACKUP_GATE.begin())
+        try:self.assertTrue(json.loads(get(path,admin)[1])['backup_in_progress'])
+        finally:server.BACKUP_GATE.end()
+        original=server.CATALOG_V3
+        try:
+            server.CATALOG_V3=None
+            data=json.loads(get(path,admin)[1])
+            self.assertFalse(data['catalog']);self.assertIsNone(data['queued'])
+            self.assertEqual(get('/health')[0],200)
+        finally:server.CATALOG_V3=original
+
     def test_consolidated_monthly_pix_manual_lifecycle(self):
         import time
         from datetime import datetime,timedelta
