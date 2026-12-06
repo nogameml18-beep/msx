@@ -1,0 +1,21 @@
+name: Browser integration
+on:
+  push:
+    branches: [catalogo-escala-v3]
+    paths: ['server.py','catalog_store.py','catalog_jobs.py','xtream_direct.py','source_vault.py','test_browser_player.py','.github/workflows/browser-integration.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: python -m unittest -v test_browser_player
