@@ -85,10 +85,13 @@ class BackupTests(unittest.TestCase):
                     self.assertFalse((dest/'catalog-v3.sqlite3.key').exists())
                 finally:jobs.close()
             with patch.dict(os.environ,{'WV_SOURCE_KEY':other}):
-                wrong=CatalogJobs(dest/'catalog-v3.sqlite3',opener=fake_open)
-                try:
-                    with self.assertRaises(ValueError):wrong.direct_source(owner)
-                finally:wrong.close()
+                with self.assertRaisesRegex(ValueError,'Não foi possível abrir a origem protegida'):
+                    CatalogJobs(dest/'catalog-v3.sqlite3',opener=fake_open)
+            # The refused startup must not modify the encrypted source.
+            with patch.dict(os.environ,{'WV_SOURCE_KEY':key}):
+                recovered=CatalogJobs(dest/'catalog-v3.sqlite3',opener=fake_open)
+                try:self.assertEqual(recovered.direct_source(owner),expected)
+                finally:recovered.close()
             print('Xtream backup restored with original encryption key; incorrect key rejected')
 
 # Alias avoids shadowing by the fixture HTTP server.
