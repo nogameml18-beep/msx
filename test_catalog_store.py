@@ -3,7 +3,7 @@ import os
 import tempfile
 import time
 import unittest
-from catalog_store import CatalogStore, iter_m3u
+from catalog_store import CatalogStore, iter_m3u, BATCH
 
 class Synthetic:
     def __init__(self,n):self.n=n;self.index=-1;self.pending=None
@@ -50,10 +50,10 @@ class Tests(unittest.TestCase):
         old=self.db.import_stream('a',Synthetic(3))
         class Broken(Synthetic):
             def readline(self,limit):
-                if self.index>2500:raise ValueError('broken')
+                if self.index>BATCH+500:raise ValueError('broken')
                 return super().readline(limit)
-        with self.assertRaises(ValueError):self.db.import_stream('a',Broken(3000))
-        self.assertEqual(self.db.collect_inactive(),2000)
+        with self.assertRaises(ValueError):self.db.import_stream('a',Broken(BATCH+1000))
+        self.assertEqual(self.db.collect_inactive(),BATCH)
         self.assertEqual(self.db.summary('a')['version'],old['version'])
     def test_shared_metadata_private_permissions(self):
         def stream(rows,client):
