@@ -69,7 +69,7 @@ class CatalogStore:
         with self.connect() as db:
             # V3 has not been deployed; reject an incompatible experimental DB rather than overwrite it.
             cols={r['name'] for r in db.execute('PRAGMA table_info(catalog_versions)')}
-            if cols and 'storage_id' not in cols:
+            if cols and ('storage_id' not in cols or 'scope_id' not in cols):
                 raise RuntimeError('Banco V3 experimental antigo: migração offline necessária')
             itemcols={r['name'] for r in db.execute('PRAGMA table_info(catalog_items)')}
             if itemcols and 'meta_id' not in itemcols:
@@ -79,6 +79,7 @@ class CatalogStore:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS catalog_versions (
                     storage_id INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, created INTEGER NOT NULL,
+                    scope_id INTEGER NOT NULL REFERENCES metadata_scopes(id),
                     count INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS catalog_active (
@@ -128,7 +129,7 @@ class CatalogStore:
         with self.connect() as db:
             db.execute('INSERT OR IGNORE INTO metadata_scopes(name) VALUES (?)',(scope_name,))
             scope_id=db.execute('SELECT id FROM metadata_scopes WHERE name=?',(scope_name,)).fetchone()[0]
-            key=db.execute("INSERT INTO catalog_versions(id,owner,created,count,state) VALUES (?,?,?,0,'loading')",(ver,owner,int(time.time()))).lastrowid
+            key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state) VALUES (?,?,?,?,0,'loading')",(ver,owner,int(time.time()),scope_id)).lastrowid
         count=0; batch=[]
         try:
             with self.connect() as db:
@@ -179,7 +180,7 @@ class CatalogStore:
             db.executemany("INSERT INTO catalog_groups VALUES (?,?,?,?) ON CONFLICT(version,kind,category) DO UPDATE SET count=count+excluded.count",[(*k,n) for k,n in groups.items()])
     @staticmethod
     def _active(db,owner):
-        return db.execute("SELECT v.id,v.storage_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
+        return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
     def summary(self,owner):
         with self.connect() as db:
             db.execute('BEGIN')
@@ -203,7 +204,7 @@ class CatalogStore:
                 where.append('i.kind=?');args.append(kind)
             if category is not None:where.append('i.category=?');args.append(category)
             if query:
-                q=normalize(query[:180]);where.extend(['m.search_name>=?','m.search_name<?']);args.extend([q,q+'\U0010ffff'])
+                q=normalize(query[:180]);where.extend(['m.scope=?','m.search_name>=?','m.search_name<?']);args.extend([a['scope_id'],q,q+'\U0010ffff'])
             sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
@@ -231,11 +232,14 @@ class CatalogStore:
                         db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND state IN ('ready','failed')",(key,))
                         break
         # No metadata is removed while a membership (including staging) references it.
+        last=0
         while True:
             with self.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
-                n=db.execute('DELETE FROM shared_metadata WHERE id IN (SELECT m.id FROM shared_metadata m WHERE NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=m.id) LIMIT 2000)').rowcount
-            if not n:break
+                ids=[r[0] for r in db.execute('SELECT m.id FROM shared_metadata m WHERE m.id>? AND NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=m.id) ORDER BY m.id LIMIT 2000',(last,))]
+                if not ids:break
+                db.executemany('DELETE FROM shared_metadata WHERE id=? AND NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=shared_metadata.id)',[(x,) for x in ids])
+                last=ids[-1]
         with self.connect() as db:
             db.execute('PRAGMA incremental_vacuum(2048)')
         return removed
