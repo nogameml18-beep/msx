@@ -102,6 +102,7 @@ class CatalogJobs:
                 CREATE TABLE IF NOT EXISTS direct_playlists(owner TEXT PRIMARY KEY, revision TEXT NOT NULL, source TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS direct_views(owner TEXT NOT NULL,revision TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,item TEXT NOT NULL,day INTEGER NOT NULL,views INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(owner,revision,kind,category,item,day)) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS view_receipts(nonce TEXT PRIMARY KEY,created INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS view_receipts_created ON view_receipts(created);
                 CREATE TABLE IF NOT EXISTS removed_primary (device TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS device_playlist_choice (
                     device TEXT PRIMARY KEY, playlist TEXT NOT NULL
@@ -306,7 +307,7 @@ class CatalogJobs:
                 # Scope is derived only from the actual validated import origin, never a client-supplied ID.
                 scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
                 with self.opener(source) as stream:
-                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=lambda db:db.execute('DELETE FROM direct_playlists WHERE owner=?',(job['owner'],)))
+                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=lambda db:(db.execute('DELETE FROM direct_playlists WHERE owner=?',(job['owner'],)),db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))))
                 self.direct.invalidate(job['owner'])
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
