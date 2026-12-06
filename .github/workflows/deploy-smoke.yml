@@ -2,7 +2,7 @@ name: Deployment readiness
 on:
   push:
     branches: [catalogo-escala-v3]
-    paths: ['Dockerfile','build_media_assets.sh','server.py','catalog_store.py','catalog_jobs.py','provider_registry.py','xtream_direct.py','source_vault.py','requirements.txt','.github/workflows/deploy-smoke.yml']
+    paths: ['Dockerfile','build_media_assets.sh','server.py','catalog_store.py','catalog_jobs.py','provider_registry.py','xtream_direct.py','source_vault.py','requirements.txt','test_release_migration.py','test_catalog_api.py','.github/workflows/deploy-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -62,3 +62,20 @@ jobs:
           assert result['code']==d['code'] and result['status']=='active'
           print('Device and license persisted across container replacement')
           PY
+
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: b6f9a82893e804e387d408933462eae3534eaa32
+          path: previous-release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_release_migration
+        env:
+          WV_PREVIOUS_CHECKOUT: previous-release
