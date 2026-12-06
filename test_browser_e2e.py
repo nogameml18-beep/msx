@@ -434,6 +434,8 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#overviewSearch').fill('Billing mobile')
                     page.get_by_role('link',name='Cobrança',exact=True).click()
                     expect(page.locator('#overviewRows')).to_contain_text('Billing mobile')
+                    expect(page.locator('#overviewExplanation')).to_contain_text('subordinados diretos')
+                    expect(page.locator('#overviewRows')).to_contain_text('Credor direto: WhoVision')
                     self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
 
                     page.goto(url+'/admin/billing?group_id='+str(group))

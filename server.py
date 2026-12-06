@@ -330,12 +330,16 @@ class Handler(BaseHTTPRequestHandler):
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 try:
-                    q=parse_qs(urlsplit(self.path).query)
+                    q=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                    if any(len(v)!=1 for v in q.values()):raise ValueError('Parâmetros inválidos')
                     period=q.get('period',[None])[0]
+                    view=q.get('view',['network'])[0]
                     if not period:period=time.strftime('%Y-%m',time.gmtime(time.time()-10800))
                     with connect() as c:
                         c.execute('BEGIN')
-                        return self.send(200,credits.billing_overview(c,identity.get('group_id'),period,int(time.time())))
+                        viewer=identity.get('group_id')
+                        if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                        return self.send(200,credits.billing_overview(c,viewer,period,int(time.time()),view,bool(identity.get('delegated'))),headers={'Cache-Control':'no-store'})
                 except ValueError as e:return self.send(400,{'error':str(e)})
             if path=='/api/admin/billing':
                 identity=self.identity()

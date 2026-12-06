@@ -711,10 +711,11 @@ def billing_change(db,viewer,data,now):
         return {"ok":True,"replayed":False}
     raise ValueError("Ação inválida")
 
-def billing_overview(db,viewer,period,now):
+def billing_overview(db,viewer,period,now,view='network',delegated=False):
     if not isinstance(period,str) or not re.fullmatch(r'20[0-9]{2}-(0[1-9]|1[0-2])',period):raise ValueError("Competência inválida")
+    if view not in ('network','receivables'):raise ValueError("Visão financeira inválida")
     rows=network(db,viewer)
-    groups=[r for r in rows if viewer is None or r["parent_id"]==viewer]
+    groups=[r for r in rows if (view=='network' and viewer is None) or r["parent_id"]==viewer]
     cards=[];outstanding=[]
     for g in groups:
         group=g["group_id"]
@@ -722,16 +723,23 @@ def billing_overview(db,viewer,period,now):
         forecast=billing_forecast(db,group,now,terms)
         invoices=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC",(group,))]
         invoice=next((i for i in invoices if i["period"]==period),None)
+        creditor=g["parent_id"]
+        creditor_row=db.execute("SELECT name FROM client_groups WHERE id=?",(creditor,)).fetchone() if creditor is not None else None
+        creditor_name="WhoVision" if creditor is None else creditor_row[0] if creditor_row else "Credor não encontrado"
+        can_receive=not delegated and creditor==viewer
         cards.append({"group_id":group,"name":g["name"],"email":g["email"],"balance":g["balance"],
+            "creditor_name":creditor_name,"can_receive":can_receive,
             "monthly_enabled":g["monthly_enabled"],"forecast":forecast if period==forecast["period"] else None,"invoice":invoice,"terms":dict(terms) if terms else None,
             "financial_blocked":financial_blocked(db,group,now)})
         for i in invoices:
-            if i["balance_cents"]>0:outstanding.append(dict(i,name=g["name"]))
+            if i["balance_cents"]>0:outstanding.append(dict(i,name=g["name"],creditor_name=creditor_name,can_receive=can_receive))
     outstanding.sort(key=lambda i:i["due_date"])
     invoices=[g["invoice"] for g in cards if g["invoice"]]
-    return {"period":period,"groups":cards,"outstanding":outstanding,"total_cents":sum(i["total_cents"] for i in invoices),
+    return {"period":period,"view":view,"groups":cards,"outstanding":outstanding,"total_cents":sum(i["total_cents"] for i in invoices),
         "paid_cents":sum(i["paid_cents"] for i in invoices),"balance_cents":sum(i["balance_cents"] for i in invoices),
-        "overdue_cents":sum(i["balance_cents"] for i in outstanding if i["status"]=="overdue")}
+        "overdue_cents":sum(i["balance_cents"] for i in outstanding if i["status"]=="overdue"),
+        "direct_outstanding_cents":sum(i["balance_cents"] for i in outstanding if i["can_receive"]),
+        "direct_overdue_cents":sum(i["balance_cents"] for i in outstanding if i["can_receive"] and i["status"]=="overdue")}
 
 BILLING_TZ=timezone(timedelta(hours=-3))
 

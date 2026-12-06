@@ -96,6 +96,49 @@ class ApiTests(unittest.TestCase):
             self.assertNotIn('old-recipient@example.invalid',str(invoice))
             self.assertEqual(db.execute('SELECT count(*) FROM pix_code_issuances').fetchone()[0],2)
 
+    def test_receivables_separate_direct_creditors_from_network(self):
+        import time
+        from datetime import datetime
+        now=int(time.time());period=datetime.fromtimestamp(now,server.credits.BILLING_TZ).strftime('%Y-%m')
+        def login(email,password):
+            st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(st,200);return cookie.split(';')[0]
+        admin=login('admin@example.invalid',server.PASSWORD)
+        def create(name,parent):
+            email=name.lower()+'@example.invalid'
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':email,'password':'fixture-password-123','monthly':True},parent)
+            self.assertEqual(st,201);return g['group_id'],login(email,'fixture-password-123')
+        a,ca=create('ReceivablesParent',admin)
+        b,cb=create('ReceivablesChild',ca)
+        c,cc=create('ReceivablesGrandchild',cb)
+        with server.connect() as db:
+            for group,amount in ((a,1000),(b,2000),(c,3000)):
+                db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,period,'active_network',1,amount,amount,period+'-26',now))
+            network=server.credits.billing_overview(db,None,period,now)
+            self.assertEqual(network['balance_cents'],6000)
+            self.assertEqual(network['direct_outstanding_cents'],1000)
+            direct=server.credits.billing_overview(db,None,period,now,'receivables')
+            self.assertEqual(direct['balance_cents'],1000)
+            self.assertEqual([g['group_id'] for g in direct['groups']],[a])
+            for viewer,child,amount,name in ((a,b,2000,'ReceivablesParent'),(b,c,3000,'ReceivablesChild')):
+                result=server.credits.billing_overview(db,viewer,period,now,'receivables')
+                self.assertEqual(result['balance_cents'],amount)
+                self.assertEqual([g['group_id'] for g in result['groups']],[child])
+                self.assertEqual(result['groups'][0]['creditor_name'],name)
+                self.assertTrue(result['groups'][0]['can_receive'])
+            delegated=server.credits.billing_overview(db,a,period,now,'receivables',True)
+            self.assertFalse(delegated['groups'][0]['can_receive'])
+            self.assertEqual(delegated['direct_outstanding_cents'],0)
+        def get(cookie,view):
+            conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                conn.request('GET','/api/admin/billing-overview?period='+period+'&view='+view,headers={'Cookie':cookie})
+                r=conn.getresponse();return r.status,json.loads(r.read())
+            finally:conn.close()
+        self.assertEqual(get(admin,'receivables')[1]['balance_cents'],1000)
+        self.assertEqual(get(ca,'receivables')[1]['balance_cents'],2000)
+        self.assertEqual(get(ca,'invalid')[0],400)
+
     def test_pix_confirmation_message_targets_direct_creditor(self):
         import time
         from datetime import datetime
