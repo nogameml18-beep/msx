@@ -417,6 +417,17 @@ class BrowserTests(unittest.TestCase):
                     page.once('dialog',lambda d:d.accept())
                     page.locator('#autoToggle').click()
                     expect(page.locator('#autoStatus')).to_contain_text('Desativado')
+                    page.get_by_role('link',name='Extrato',exact=True).click()
+                    expect(page.locator('#status')).to_have_text('Extrato atualizado.')
+                    expect(page.locator('#rows')).to_contain_text('Pagamento registrado')
+                    page.locator('#kind').select_option('payments')
+                    page.locator('#apply').click()
+                    expect(page.locator('#status')).to_have_text('Extrato atualizado.')
+                    expect(page.locator('#rows')).to_contain_text('Conferido manualmente')
+                    with page.expect_download() as dl:
+                        page.locator('#export').click()
+                    self.assertTrue(dl.value.suggested_filename.endswith('.csv'))
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
                     self.assertFalse(errors,errors)
                     browser.close()
             finally:

@@ -51,6 +51,43 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_unified_financial_statement_scope_and_totals(self):
+        import time
+        from datetime import datetime
+        now=int(time.time());period=datetime.fromtimestamp(now,server.credits.BILLING_TZ).strftime('%Y-%m')
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        groups=[]
+        for name in ('StatementA','StatementB'):
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'fixture-password-123','annual':True,'monthly':True},admin)
+            self.assertEqual(st,201);groups.append(g['group_id'])
+        _,_,r=self.post('/api/admin/login',{'email':'statementa@example.invalid','password':'fixture-password-123'})
+        r=r.split(';')[0]
+        group=groups[0]
+        with server.connect() as db:
+            server.credits.operation(db,{'action':'transfer','group_id':group,'quantity':10,'reason':'Transferência inicial','request_id':'statement-transfer-01'},'admin:fixture',now)
+            server.credits.operation(db,{'action':'collect','group_id':group,'quantity':2,'reason':'Recolhimento','request_id':'statement-collect-01'},'admin:fixture',now)
+            server.credits.operation(db,{'action':'transfer','group_id':groups[1],'quantity':99,'reason':'Outra rede','request_id':'statement-transfer-02'},'admin:fixture',now)
+            ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,period,'active_network',5,200,1000,period+'-26',now)).lastrowid
+            db.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,'statement-payment-01',300,'pix','Conferido',now))
+            db.execute("INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at) VALUES (?,?,?,?,?,?,?,?)",('statement-monthly-01','fixture',group,'AABBCCDDEE','admin',0,now+30*86400,now))
+            db.execute("INSERT INTO admin_annual_events(group_id,code,created_at) VALUES (NULL,'AABBCCDDEF',?)",(now,))
+        def get(cookie,scope='all',kind='all',export=0):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET','/api/admin/statement?period='+period+'&scope='+scope+'&kind='+kind+'&export='+str(export),headers={'Cookie':cookie})
+                response=c.getresponse();return response.status,json.loads(response.read())
+            finally:c.close()
+        self.assertEqual(get(r,str(groups[1]))[0],403)
+        self.assertEqual(get(r,'owner')[0],403)
+        st,d=get(r)
+        self.assertEqual(st,200)
+        self.assertEqual(d['totals'],{'count':5,'invoiced_cents':1000,'received_cents':300,'credit_in':10,'credit_out':2})
+        self.assertEqual({x['group_id'] for x in d['rows']},{group})
+        self.assertEqual(get(r,'all','payments',1)[1]['rows'][0]['cents'],300)
+        self.assertEqual(get(admin,'owner')[1]['rows'][0]['description'],'Ativação anual pelo administrador')
+        self.assertEqual(get(admin)[1]['totals']['credit_in'],109)
+
     def test_monthly_archive_grace_and_billing_due_after_payment(self):
         import time
         from datetime import datetime,timedelta
