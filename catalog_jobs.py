@@ -100,6 +100,7 @@ class CatalogJobs:
                 );
                 CREATE INDEX IF NOT EXISTS device_playlist_owner ON device_playlists(device);
                 CREATE TABLE IF NOT EXISTS direct_playlists(owner TEXT PRIMARY KEY, revision TEXT NOT NULL, source TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS m3u_refresh_sources(owner TEXT PRIMARY KEY, revision TEXT NOT NULL, source TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS direct_views(owner TEXT NOT NULL,revision TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,item TEXT NOT NULL,day INTEGER NOT NULL,views INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(owner,revision,kind,category,item,day)) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS view_receipts(nonce TEXT PRIMARY KEY,created INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS view_receipts_created ON view_receipts(created);
@@ -207,6 +208,7 @@ class CatalogJobs:
             db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(ident,))
             db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
             db.execute('DELETE FROM direct_playlists WHERE owner=?',(ident,))
+            db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(ident,))
             db.execute('DELETE FROM direct_views WHERE owner=?',(ident,))
             db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
             if ident==device:db.execute('INSERT OR IGNORE INTO removed_primary(device) VALUES (?)',(device,))
@@ -236,10 +238,13 @@ class CatalogJobs:
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
-    def _enqueue(self,owner,url,new_playlist=None,initial_only=False):
+    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None):
         # Direct sources do not need a full catalog on disk.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            if expected_revision is not None:
+                active=self._active(db,owner)
+                if not active or active['id']!=expected_revision:raise ValueError('Lista alterada; tente novamente')
             if initial_only:
                 existing=self._active(db,owner)
                 removed=db.execute('SELECT 1 FROM removed_primary WHERE device=?',(owner,)).fetchone()
@@ -258,6 +263,23 @@ class CatalogJobs:
             db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
         self.wake.set()
         return {'id':job,'state':'queued','playlist':owner}
+    def refresh_selected(self,device):
+        owner=self.selected_owner(device)
+        direct=self.direct_source(owner)
+        if direct:
+            revision,config=direct
+            self.direct.probe(config)
+            self.direct.invalidate(owner)
+            for kind in ('live','movie','series'):self.direct.categories(owner,revision,config,kind)
+            if self.selected_owner(device)!=owner or self.direct_source(owner)!=direct:raise ValueError('Lista alterada; tente novamente')
+            return {'state':'ready','mode':'xtream'}
+        with self.store.connect() as db:
+            active=self._active(db,owner)
+            row=db.execute('SELECT revision,source FROM m3u_refresh_sources WHERE owner=?',(owner,)).fetchone()
+        if not active or not row or row['revision']!=active['id']:
+            raise ValueError('Lista antiga sem origem salva. Solicite ao administrador uma atualização da URL.')
+        source=self.vault.open(row['source'],'m3u:'+owner+':'+row['revision'])
+        return dict(self._enqueue(owner,source,expected_revision=row['revision']),mode='m3u')
     def status(self,owner,job):
         with self.store.connect() as db:
             if job:
@@ -297,6 +319,7 @@ class CatalogJobs:
                         db.execute('BEGIN IMMEDIATE')
                         db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(job['owner'],))
                         db.execute('DELETE FROM catalog_active WHERE owner=?',(job['owner'],))
+                        db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(job['owner'],))
                         db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))
                         db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
                         db.execute("UPDATE import_jobs SET state='ready',source='',count=0,message='Xtream conectado; catálogo sob demanda',updated=? WHERE id=?",(int(time.time()),job['id']))
@@ -311,6 +334,8 @@ class CatalogJobs:
                     result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=lambda db:(db.execute('DELETE FROM direct_playlists WHERE owner=?',(job['owner'],)),db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))))
                 self.direct.invalidate(job['owner'])
                 with self.store.connect() as db:
+                    revision=self._active(db,job['owner'])['id']
+                    db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(source,'m3u:'+job['owner']+':'+revision)))
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
             except Exception as error:
                 # Never persist raw exceptions, source URLs or credentials in public status.
