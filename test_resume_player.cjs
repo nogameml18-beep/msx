@@ -3,6 +3,9 @@ const raw=fs.readFileSync('server.py','utf8').split('\n').find(l=>l.startsWith("
 const html=JSON.parse(raw.slice("ASSETS['tv.html'] = ".length));
 const js=html.split('<script>')[1].split('</script>')[0];
 new vm.Script(js);
+const configContext=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function bufferProfile('),js.indexOf('function detachMedia(')),configContext);
+for(const mode of ['fast','normal','stable']){const vod=configContext.bufferProfile(mode,false),live=configContext.bufferProfile(mode,true);assert.ok(live.target<vod.target&&vod.target<=vod.max&&vod.cleanupMin<vod.cleanupMax);assert.ok(vod.bytes<=32*1024*1024)}
+assert.equal(configContext.bufferProfile('invalid',true).target,12);assert.equal(configContext.bufferProfile('fast',false).stash,false);assert.equal(configContext.bufferProfile('stable',false).stash,true);
 assert.ok(js.indexOf('continueRow(c);var sections=')>=0,'resume rail directly under hero');
 const source=js.slice(js.indexOf('var resumeSeek='),js.indexOf('function stop()'));
 let storage={},video={currentTime:120,duration:3600,ended:false},plays=[],called=[];

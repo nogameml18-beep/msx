@@ -170,7 +170,7 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.channelButton')).to_have_count(3)
                     channel_requests=[]
                     def observe(req):
-                        if req.url.endswith('/api/device/xtream/resolve') and req.method=='POST':
+                        if req.url.endswith('/api/device/xtream/resolve') and req.method=='POST' and req.post_data_json.get('kind')=='live':
                             channel_requests.append(req.post_data_json)
                     page.on('request',observe)
                     # Fast selections must start only the final channel.
