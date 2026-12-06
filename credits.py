@@ -83,6 +83,9 @@ def init(db):
         request_id TEXT NOT NULL UNIQUE, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
         method TEXT NOT NULL, reference TEXT NOT NULL, created_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS invoice_payment_scope ON invoice_payments(invoice_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS invoice_receipt_audit (
+        payment_id INTEGER PRIMARY KEY REFERENCES invoice_payments(id),
+        receiver_group INTEGER, receiver_name TEXT NOT NULL, recorded_at INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_pix (
         owner INTEGER PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
         pix_key TEXT NOT NULL,name TEXT NOT NULL,city TEXT NOT NULL,updated_at INTEGER NOT NULL)""")
@@ -557,7 +560,13 @@ def billing_scope(db,viewer,group):
     if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")
 
 def billing_invoice(db,row,now):
-    payments=[dict(r) for r in db.execute("SELECT id,amount_cents,method,reference,created_at FROM invoice_payments WHERE invoice_id=? ORDER BY id",(row["id"],))]
+    payments=[dict(r) for r in db.execute("""SELECT p.id,p.amount_cents,p.method,p.reference,p.created_at,
+        a.receiver_name AS recorded_by,
+        CASE WHEN x.bank_id IS NOT NULL THEN 'manual_endtoend' ELSE 'manual' END AS confirmation_mode,
+        x.bank_id AS bank_id
+        FROM invoice_payments p LEFT JOIN invoice_receipt_audit a ON a.payment_id=p.id
+        LEFT JOIN pix_reconciliations x ON x.payment_id=p.id
+        WHERE p.invoice_id=? ORDER BY p.id""",(row["id"],))]
     paid=sum(p["amount_cents"] for p in payments)
     today=datetime.fromtimestamp(now,timezone(timedelta(hours=-3))).date().isoformat()
     return dict(row,paid_cents=paid,balance_cents=row["total_cents"]-paid,payments=payments,
@@ -573,6 +582,9 @@ def billing_snapshot(db,viewer,group,now):
     if group is None:return result
     billing_scope(db,viewer,group)
     result["can_receive"]=viewer!=group and parent_of(db,group)==viewer
+    creditor=parent_of(db,group)
+    creditor_name=db.execute("SELECT name FROM client_groups WHERE id=?",(creditor,)).fetchone() if creditor is not None else None
+    result["creditor_name"]="WhoVision" if creditor is None else creditor_name[0] if creditor_name else "Credor não encontrado"
     terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
     result["terms"]=dict(terms) if terms else None
     result["forecast"]=billing_forecast(db,group,now,terms)
@@ -675,7 +687,10 @@ def billing_change(db,viewer,data,now):
                 if db.execute("SELECT 1 FROM pix_reconciliations WHERE bank_id=?",(bank_id,)).fetchone() or db.execute("SELECT 1 FROM invoice_payments WHERE method='pix' AND instr(reference,?)>0",(bank_id,)).fetchone():
                     raise ValueError("Pix já registrado; confira o histórico")
         if amount>billing_invoice(db,row,now)["balance_cents"]:raise ValueError("Pagamento excede saldo em aberto")
-        db.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,request,amount,method,reference.strip(),now))
+        payment_id=db.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,request,amount,method,reference.strip(),now)).lastrowid
+        receiver=db.execute("SELECT name FROM client_groups WHERE id=?",(viewer,)).fetchone() if viewer is not None else None
+        receiver_name="WhoVision" if viewer is None else receiver[0] if receiver else "Revenda não encontrada"
+        db.execute("INSERT INTO invoice_receipt_audit VALUES (?,?,?,?)",(payment_id,viewer,receiver_name,now))
         if row["basis"]=="active_network" and billing_invoice(db,row,now)["balance_cents"]==0:
             settle_billing_cycle(db,group,row,now)
         return {"ok":True,"replayed":False}

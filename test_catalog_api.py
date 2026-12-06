@@ -115,6 +115,16 @@ class ApiTests(unittest.TestCase):
         with server.connect() as db:
             self.assertEqual(server.credits.billing_snapshot(db,b,b,now)['invoices'][0]['status'],'paid')
             self.assertEqual(db.execute('SELECT count(*) FROM pix_reconciliations').fetchone()[0],2)
+            snap=server.credits.billing_snapshot(db,b,b,now)
+            self.assertEqual(snap['creditor_name'],'PixParent')
+            self.assertFalse(snap['can_receive'])
+            self.assertFalse(server.credits.billing_snapshot(db,None,b,now)['can_receive'])
+            self.assertTrue(server.credits.billing_snapshot(db,a,b,now)['can_receive'])
+            for receipt in snap['invoices'][0]['payments']:
+                self.assertEqual(receipt['recorded_by'],'PixParent')
+                self.assertEqual(receipt['confirmation_mode'],'manual_endtoend')
+                self.assertTrue(receipt['bank_id'].startswith('E'))
+            self.assertEqual(db.execute('SELECT count(*) FROM invoice_receipt_audit WHERE receiver_group=?',(a,)).fetchone()[0],2)
         st,_,cookie=self.post('/api/admin/delegation/start',{'group_id':a},admin)
         self.assertEqual(st,200);delegated=cookie.split(';')[0]
         self.assertEqual(config(delegated,'redirect@example.invalid'),403)
