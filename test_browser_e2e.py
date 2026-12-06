@@ -5,7 +5,7 @@ external credentials or licensed provider media enter the public CI logs.
 """
 import os
 import contextlib
-import http.client
+from http.client import HTTPConnection
 import json
 import re
 import subprocess
@@ -61,7 +61,7 @@ class BrowserTests(unittest.TestCase):
                 # Test-only injection: production continues to use public-IP validation.
                 u=urlsplit(url)
                 if u.scheme!='http' or u.hostname!='127.0.0.1' or u.port!=25461:raise ValueError('Unexpected fixture origin')
-                connection=http.client.HTTPConnection(u.hostname,u.port,timeout=5)
+                connection=HTTPConnection(u.hostname,u.port,timeout=5)
                 try:
                     connection.request('GET',u.path+('?' +u.query if u.query else ''))
                     response=connection.getresponse()
