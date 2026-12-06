@@ -94,6 +94,55 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.db.summary('a')['count'],n)
         self.assertEqual(self.db.summary('b')['count'],n)
         self.assertIsNone(self.db.playback_url('b',a['version'],1))
+    def test_private_url_prefixes(self):
+        def stream(user):
+            lines=['#EXTM3U']
+            for i in range(4):
+                lines.extend([f'#EXTINF:-1 group-title="Filmes",Filme {i}',f'https://origin.example/movie/{user}/password/{i}.mp4?token=abc%2Fdef'])
+            lines.extend(['#EXTINF:-1,Especial','https://origin.example/single?x=one'])
+            return io.BytesIO(('\n'.join(lines)+'\n').encode())
+        scope='https://origin.example:443'
+        a=self.db.import_stream('a',stream('alice'),scope=scope)
+        b=self.db.import_stream('b',stream('bob'),scope=scope)
+        for owner,ver,user in [('a',a,'alice'),('b',b,'bob')]:
+            for i in range(4):
+                self.assertEqual(self.db.playback_url(owner,ver['version'],i+1),f'https://origin.example/movie/{user}/password/{i}.mp4?token=abc%2Fdef')
+            self.assertEqual(self.db.playback_url(owner,ver['version'],5),'https://origin.example/single?x=one')
+        self.assertIsNone(self.db.playback_url('b',a['version'],1))
+        with self.db.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM private_url_prefixes').fetchone()[0],2)
+            self.assertEqual(db.execute('SELECT count(*) FROM catalog_items WHERE url_prefix_id IS NOT NULL').fetchone()[0],8)
+            self.assertEqual(db.execute("SELECT count(*) FROM shared_metadata WHERE name LIKE '%password%'").fetchone()[0],0)
+        self.db.import_stream('a',Synthetic(2),scope=scope)
+        self.db.collect_inactive()
+        self.assertIn('/bob/',self.db.playback_url('b',b['version'],1))
+        with self.db.connect() as db:self.assertEqual(db.execute("SELECT count(*) FROM private_url_prefixes WHERE prefix LIKE '%alice%'").fetchone()[0],0)
+    @unittest.skipUnless(os.getenv('WV_SCALE_TEST')=='1','opt-in scale benchmark')
+    def test_two_million_catalogs(self):
+        class AccountSynthetic(Synthetic):
+            def __init__(self,n,account):super().__init__(n);self.account=account
+            def readline(self,limit):
+                result=super().readline(limit)
+                if result.startswith(b'https://example.invalid/'):
+                    return result.replace(b'https://example.invalid/',b'https://example.invalid/'+self.account+b'/unique-password/',1)
+                return result
+        n=1_100_000;scope='https://example.invalid:443'
+        def disk():
+            return sum(os.path.getsize(self.db.path+x) for x in ('','-wal','-shm') if os.path.exists(self.db.path+x))
+        peak=[0]
+        def progress(_):peak[0]=max(peak[0],disk())
+        t=time.monotonic()
+        a=self.db.import_stream('a',AccountSynthetic(n,b'alice'),progress,scope=scope)
+        first=disk()
+        b=self.db.import_stream('b',AccountSynthetic(n,b'bob'),progress,scope=scope)
+        total=disk()
+        with self.db.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM shared_metadata').fetchone()[0],n)
+            self.assertEqual(db.execute('SELECT count(*) FROM catalog_items').fetchone()[0],2*n)
+        self.assertIn('/alice/',self.db.playback_url('a',a['version'],1))
+        self.assertIn('/bob/',self.db.playback_url('b',b['version'],1))
+        self.assertIsNone(self.db.playback_url('b',a['version'],1))
+        print(f'Shared benchmark: {2*n} memberships; {n} metadata; first bytes={first}; total bytes={total}; sampled peak bytes={peak[0]}; {time.monotonic()-t:.2f}s')
     def test_limit(self):
         with self.assertRaises(ValueError):list(iter_m3u(Synthetic(3),max_items=2))
     @unittest.skipUnless(os.getenv('WV_SCALE_TEST')=='1','opt-in scale benchmark')
