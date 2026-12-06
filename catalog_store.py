@@ -2,6 +2,8 @@
 Integration with authentication, network fetching and clients is intentionally separate.
 """
 import re
+import hashlib
+import json
 import sqlite3
 import time
 import uuid
@@ -69,6 +71,9 @@ class CatalogStore:
             cols={r['name'] for r in db.execute('PRAGMA table_info(catalog_versions)')}
             if cols and 'storage_id' not in cols:
                 raise RuntimeError('Banco V3 experimental antigo: migração offline necessária')
+            itemcols={r['name'] for r in db.execute('PRAGMA table_info(catalog_items)')}
+            if itemcols and 'meta_id' not in itemcols:
+                raise RuntimeError('Banco V3 experimental anterior: migração offline necessária')
             db.execute('PRAGMA auto_vacuum=INCREMENTAL')
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript("""
@@ -79,16 +84,27 @@ class CatalogStore:
                 CREATE TABLE IF NOT EXISTS catalog_active (
                     owner TEXT PRIMARY KEY, version INTEGER NOT NULL REFERENCES catalog_versions(storage_id)
                 );
+                CREATE TABLE IF NOT EXISTS metadata_scopes (
+                    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS shared_metadata (
+                    id INTEGER PRIMARY KEY, scope INTEGER NOT NULL REFERENCES metadata_scopes(id),
+                    fingerprint BLOB NOT NULL,
+                    kind TEXT NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL,
+                    search_name TEXT NOT NULL, logo TEXT NOT NULL, tvg_id TEXT NOT NULL,
+                    UNIQUE(scope,fingerprint)
+                );
+                CREATE INDEX IF NOT EXISTS shared_search ON shared_metadata(scope,search_name,id);
                 CREATE TABLE IF NOT EXISTS catalog_items (
                     version INTEGER NOT NULL REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
-                    seq INTEGER NOT NULL, kind TEXT NOT NULL, category TEXT NOT NULL,
-                    name TEXT NOT NULL, search_name TEXT NOT NULL, logo TEXT NOT NULL,
-                    tvg_id TEXT NOT NULL, url TEXT NOT NULL,
+                    seq INTEGER NOT NULL, meta_id INTEGER NOT NULL REFERENCES shared_metadata(id),
+                    kind TEXT NOT NULL, category TEXT NOT NULL, private_logo TEXT NOT NULL,
+                    url TEXT NOT NULL,
                     PRIMARY KEY(version,seq)
                 ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS cat_kind ON catalog_items(version,kind,seq);
                 CREATE INDEX IF NOT EXISTS cat_group ON catalog_items(version,kind,category,seq);
-                CREATE INDEX IF NOT EXISTS cat_search ON catalog_items(version,search_name,seq);
+                CREATE INDEX IF NOT EXISTS cat_meta ON catalog_items(meta_id,version,seq);
                 CREATE TABLE IF NOT EXISTS catalog_groups (
                     version INTEGER NOT NULL REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
                     kind TEXT NOT NULL, category TEXT NOT NULL, count INTEGER NOT NULL,
@@ -105,10 +121,13 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None):
         """Write batches to staging. Switch active version only after success."""
         ver=uuid.uuid4().hex
+        scope_name=scope or 'private:'+owner
         with self.connect() as db:
+            db.execute('INSERT OR IGNORE INTO metadata_scopes(name) VALUES (?)',(scope_name,))
+            scope_id=db.execute('SELECT id FROM metadata_scopes WHERE name=?',(scope_name,)).fetchone()[0]
             key=db.execute("INSERT INTO catalog_versions(id,owner,created,count,state) VALUES (?,?,?,0,'loading')",(ver,owner,int(time.time()))).lastrowid
         count=0; batch=[]
         try:
@@ -116,9 +135,9 @@ class CatalogStore:
                 for item in iter_m3u(stream):
                     batch.append((key,*item)); count+=1
                     if len(batch)>=BATCH:
-                        self._batch(db,batch); batch=[]
+                        self._batch(db,batch,scope_id,scope_name); batch=[]
                         if progress: progress(count)
-                if batch: self._batch(db,batch)
+                if batch: self._batch(db,batch,scope_id,scope_name)
                 with db:
                     db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
                     db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
@@ -129,11 +148,34 @@ class CatalogStore:
                 db.execute("UPDATE catalog_versions SET state='failed' WHERE id=?",(ver,))
             raise
     @staticmethod
-    def _batch(db,batch):
-        groups={}
-        for v,_,kind,cat,*_ in batch: groups[(v,kind,cat)]=groups.get((v,kind,cat),0)+1
+    def _batch(db,batch,scope_id,scope_name):
+        groups={}; values={}; pending=[]
+        for v,seq,kind,cat,name,search,logo,tvg,url in batch:
+            # Exact public-looking cover references can be interned; query/userinfo and
+            # same-origin or non-HTTPS covers remain in the private membership.
+            try:
+                p=urlsplit(logo); origin=urlsplit(scope_name)
+                public=bool(logo and p.scheme=='https' and p.hostname and not p.query and not p.fragment and not p.username and not p.password and origin.hostname and p.hostname!=origin.hostname)
+            except ValueError:public=False
+            shared_logo=logo if public else ''
+            private_logo='' if public else logo
+            meta=(kind,cat,name,search,shared_logo,tvg)
+            fingerprint=hashlib.blake2b(json.dumps(meta,ensure_ascii=False,separators=(',',':')).encode(),digest_size=16).digest()
+            if fingerprint in values and values[fingerprint]!=meta:raise ValueError('Colisão de metadados')
+            values[fingerprint]=meta
+            pending.append((v,seq,fingerprint,kind,cat,private_logo,url))
+            groups[(v,kind,cat)]=groups.get((v,kind,cat),0)+1
         with db:
-            db.executemany("INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?,?,?)",batch)
+            db.executemany('INSERT OR IGNORE INTO shared_metadata(scope,fingerprint,kind,category,name,search_name,logo,tvg_id) VALUES (?,?,?,?,?,?,?,?)',[(scope_id,k,*m) for k,m in values.items()])
+            ids={}
+            keys=list(values)
+            for offset in range(0,len(keys),500):
+                part=keys[offset:offset+500]
+                q=','.join('?' for _ in part)
+                for row in db.execute('SELECT id,fingerprint,kind,category,name,search_name,logo,tvg_id FROM shared_metadata WHERE scope=? AND fingerprint IN ('+q+')',(scope_id,*part)):
+                    if tuple(row)[2:]!=values[row['fingerprint']]:raise ValueError('Colisão de metadados')
+                    ids[row['fingerprint']]=row['id']
+            db.executemany('INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?)',[(v,seq,ids[f],kind,cat,logo,url) for v,seq,f,kind,cat,logo,url in pending])
             db.executemany("INSERT INTO catalog_groups VALUES (?,?,?,?) ON CONFLICT(version,kind,category) DO UPDATE SET count=count+excluded.count",[(*k,n) for k,n in groups.items()])
     @staticmethod
     def _active(db,owner):
@@ -155,14 +197,14 @@ class CatalogStore:
             if not a:return {'version':None,'items':[],'next':None}
             v=a['id']
             if version is not None and version!=v:raise ValueError('Catálogo atualizado; reinicie a navegação')
-            where=['version=?','seq>?']; args=[a['storage_id'],after]
+            where=['i.version=?','i.seq>?']; args=[a['storage_id'],after]
             if kind:
                 if kind not in ('live','movie','series'):raise ValueError('Tipo inválido')
-                where.append('kind=?');args.append(kind)
-            if category is not None:where.append('category=?');args.append(category)
+                where.append('i.kind=?');args.append(kind)
+            if category is not None:where.append('i.category=?');args.append(category)
             if query:
-                q=normalize(query[:180]);where.extend(['search_name>=?','search_name<?']);args.extend([q,q+'\U0010ffff'])
-            sql='SELECT seq,kind,category,name,logo,tvg_id FROM catalog_items WHERE '+' AND '.join(where)+' ORDER BY seq LIMIT ?'
+                q=normalize(query[:180]);where.extend(['m.search_name>=?','m.search_name<?']);args.extend([q,q+'\U0010ffff'])
+            sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
     def playback_url(self,owner,version,seq):
@@ -188,6 +230,12 @@ class CatalogStore:
                     if not n:
                         db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND state IN ('ready','failed')",(key,))
                         break
+        # No metadata is removed while a membership (including staging) references it.
+        while True:
+            with self.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                n=db.execute('DELETE FROM shared_metadata WHERE id IN (SELECT m.id FROM shared_metadata m WHERE NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=m.id) LIMIT 2000)').rowcount
+            if not n:break
         with self.connect() as db:
             db.execute('PRAGMA incremental_vacuum(2048)')
         return removed
