@@ -50,7 +50,16 @@ function grid(data){
   }
 }
 (async()=>{
-  let home=await call('home');assert.ok(home.items.some(i=>i.title==='Pesquisar'));assert.ok(home.items.some(i=>i.title==='Top 10 filmes'));assert.ok(home.items.some(i=>i.title==='Vistos por último'));assert.ok((await call('topmovie')).items.some(i=>i.title.includes('Ainda não há reproduções')));
+  let home=await call('home');grid(home);const homeItems=home.pages[0].items;
+  assert.equal(homeItems.length,18);assert.deepEqual(Array.from(homeItems.slice(0,3),i=>i.title),['TV ao vivo','Filmes','Séries']);
+  assert.ok(homeItems.some(i=>i.title==='Pesquisar'));assert.ok(homeItems.some(i=>i.title==='Top 10 filmes'));assert.ok(homeItems.some(i=>i.title==='Vistos por último'));
+  assert.equal(new Set(homeItems.map(action)).size,18);
+  assert.ok(homeItems.every(i=>i.action.startsWith('content:request:interaction:')&&!i.action.includes('device-token')));
+  assert.ok(!requests.some(([url])=>url.includes('/xtream/')),'home must not call the provider');
+  assert.ok((await call(action(homeItems[0]))).items.some(i=>i.title==='Ação'));
+  assert.ok((await call(action(homeItems[1]))).items.some(i=>i.title==='Ação'));
+  assert.ok((await call(action(homeItems[2]))).items.some(i=>i.title==='Ação'));
+  assert.ok((await call('topmovie')).items.some(i=>i.title.includes('Ainda não há reproduções')));
   let search=await call('search');grid(search);
   search=await call('sk0');grid(search);assert.equal(lastQuery,'A');
   assert.ok(search.pages[0].items.some(i=>i.title==='Ação'));
@@ -63,6 +72,7 @@ function grid(data){
   const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
+  const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedItems.length,11);assert.ok(!indexedItems.some(i=>i.title.startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
   refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('12 itens')));assert.equal(mode,'m3u');
   refreshState='failed';refreshed=await call('refreshProgress');assert.ok(refreshed.items.some(i=>i.title.includes('preservado')));assert.equal(mode,'m3u');assert.equal(revM,'rev-m');
   refreshState='running';await call('refreshList');refreshState='ready';revM='rev-m-new';refreshed=await call('refreshProgress');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'m3u');
@@ -93,7 +103,7 @@ function grid(data){
   // Malformed success and generic 401 must neither authorize a play nor erase the device token.
   statusOverride={status:200,body:{status:'active'}};assert.ok((await call('home')).headline.includes('Conexão'));
   statusOverride={status:401,body:{error:'Falha temporária'}};assert.ok((await call('home')).headline.includes('Conexão'));assert.equal(storage.wv_native_token,'device-token');
-  statusOverride=null;assert.ok((await call('home')).items.some(i=>i.title==='Pesquisar'));
+  statusOverride=null;assert.ok((await call('home')).pages[0].items.some(i=>i.title==='Pesquisar'));
   // The MSX search keeps a bounded working set; users can refine a broad search.
   await call('sclear');searchBulk=true;let broad=await call('sk0');for(let n=0;n<9;n++)broad=await call('snext');grid(broad);assert.ok(broad.pages[0].items.some(i=>i.title.includes('600 resultados · refine a busca')));assert.ok(!broad.pages[0].items.some(i=>i.title==='Continuar busca'));const beforeLimit=requests.filter(([u])=>u.endsWith('/xtream/search')).length;await call('snext');assert.equal(requests.filter(([u])=>u.endsWith('/xtream/search')).length,beforeLimit);searchBulk=false;await call('sclear');
   // Bound the waiting queue: no unbounded remote-key backlog.
