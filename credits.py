@@ -22,6 +22,8 @@ def init(db):
         created_at INTEGER NOT NULL
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS credit_group_id ON reseller_credit_ledger(group_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS admin_annual_events (
+        id INTEGER PRIMARY KEY,group_id INTEGER,code TEXT NOT NULL,created_at INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS annual_credit_operations (
         id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL UNIQUE,
         fingerprint TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
@@ -745,3 +747,49 @@ def settle_billing_cycle(db,group,invoice,now):
     proposed=advance_billing_due(paid_period,auto["due_day"])
     due=max(proposed,advance_billing_due(latest,auto["due_day"]),auto["next_due"])
     db.execute("UPDATE billing_automation SET next_due=? WHERE group_id=?",(due,group))
+
+def financial_statement(db,viewer,period,scope,kind,page,now,export=False):
+    if period is None:period=datetime.fromtimestamp(now,BILLING_TZ).strftime('%Y-%m')
+    if not isinstance(period,str) or not re.fullmatch(r'20[0-9]{2}-(0[1-9]|1[0-2])',period):raise ValueError("Competência inválida")
+    if kind not in ("all","credits","invoices","payments","monthly"):raise ValueError("Tipo de movimentação inválido")
+    if type(page) is not int or not 1<=page<=100000:raise ValueError("Página inválida")
+    y,m=map(int,period.split('-'))
+    start=int(datetime(y,m,1,tzinfo=BILLING_TZ).timestamp())
+    end=int(datetime(y+(m==12),1 if m==12 else m+1,1,tzinfo=BILLING_TZ).timestamp())
+    choices=[{"value":"all","label":"Toda a rede" if viewer is None else "Minha revenda e subordinadas diretas"}]
+    if viewer is None:choices.append({"value":"owner","label":"WhoVision (administrador)"})
+    else:choices.append({"value":str(viewer),"label":"Minha revenda"})
+    choices.extend({"value":str(r["group_id"]),"label":r["name"]} for r in network(db,viewer) if viewer is None or r["parent_id"]==viewer)
+    scope=scope or "all"
+    if scope not in {r["value"] for r in choices}:raise PermissionError("Extrato não autorizado")
+    if scope=="all":
+        where="1=1" if viewer is None else "(e.group_id=? OR e.group_id IN (SELECT group_id FROM reseller_parents WHERE parent_id=?))"
+        args=[] if viewer is None else [viewer,viewer]
+    elif scope=="owner":where="e.group_id IS NULL";args=[]
+    else:where="e.group_id=?";args=[int(scope)]
+    if kind!="all":where+=" AND e.kind=?";args.append(kind)
+    query="""WITH events AS (
+        SELECT 'credit-'||l.id AS event_id,l.group_id,l.created_at,'credits' AS kind,
+        CASE WHEN l.reason LIKE 'Licença anual: %' THEN 'Ativação / renovação anual'
+             WHEN l.request_id LIKE 'annual-%-parent' THEN CASE WHEN l.delta<0 THEN 'Transferência enviada' ELSE 'Recolhimento recebido' END
+             WHEN l.request_id LIKE 'annual-%' THEN CASE WHEN l.delta>0 THEN 'Créditos recebidos' ELSE 'Créditos recolhidos' END
+             ELSE 'Ajuste de créditos' END AS description,l.reason AS reference,l.delta AS credits,NULL AS cents,l.balance_after AS balance
+        FROM reseller_credit_ledger l
+        UNION ALL SELECT 'admin-annual-'||a.id,a.group_id,a.created_at,'credits','Ativação anual pelo administrador',a.code,NULL,NULL,NULL FROM admin_annual_events a
+        UNION ALL SELECT 'monthly-'||o.id,o.group_id,o.created_at,'monthly','Ativação / renovação mensal (30 dias)',o.code,NULL,NULL,NULL FROM monthly_operations o
+        UNION ALL SELECT 'invoice-'||i.id,i.group_id,i.created_at,'invoices','Fatura emitida',i.period,NULL,i.total_cents,NULL FROM monthly_invoices i
+        UNION ALL SELECT 'payment-'||p.id,i.group_id,p.created_at,'payments','Pagamento registrado',p.method||' · '||p.reference||' · '||i.period,NULL,p.amount_cents,NULL
+        FROM invoice_payments p JOIN monthly_invoices i ON i.id=p.invoice_id
+        ) """
+    condition=" FROM events e LEFT JOIN client_groups g ON g.id=e.group_id WHERE e.created_at>=? AND e.created_at<? AND "+where
+    params=[start,end,*args]
+    totals=dict(db.execute(query+"""SELECT count(*) AS count,
+        COALESCE(sum(CASE WHEN e.kind='invoices' THEN e.cents ELSE 0 END),0) AS invoiced_cents,
+        COALESCE(sum(CASE WHEN e.kind='payments' THEN e.cents ELSE 0 END),0) AS received_cents,
+        COALESCE(sum(CASE WHEN e.credits>0 THEN e.credits ELSE 0 END),0) AS credit_in,
+        COALESCE(sum(CASE WHEN e.credits<0 THEN -e.credits ELSE 0 END),0) AS credit_out"""+condition,params).fetchone())
+    pages=max(1,(totals["count"]+49)//50);page=min(page,pages)
+    if export and totals["count"]>20000:raise ValueError("Exportação limitada a 20 mil registros; refine os filtros")
+    rows=[dict(r) for r in db.execute(query+"""SELECT e.*,COALESCE(g.name,CASE WHEN e.group_id IS NULL THEN 'WhoVision' ELSE 'Revenda removida' END) AS reseller"""+condition+
+        " ORDER BY e.created_at DESC,e.event_id DESC LIMIT ? OFFSET ?",[*params,20000 if export else 50,0 if export else (page-1)*50])]
+    return {"period":period,"scope":scope,"kind":kind,"choices":choices,"rows":rows,"totals":totals,"page":page,"pages":pages}

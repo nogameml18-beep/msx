@@ -7,7 +7,7 @@ from http.cookies import SimpleCookie
 from catalog_jobs import CatalogJobs, validate_url
 import credits
 from provider_registry import credentials, resolve, base_url
-from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHLY_HTML, FINANCE_HTML, TRIAL_HTML, REQUESTS_HTML, SIGNUP_HTML, BILLING_HTML
+from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHLY_HTML, FINANCE_HTML, TRIAL_HTML, REQUESTS_HTML, SIGNUP_HTML, BILLING_HTML, STATEMENT_HTML
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
 CATALOG_V3=None
 BASE=Path(__file__).resolve().parent
@@ -214,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
         # Never record credentials, tokens or request URLs.
         pass
     def send(self,status,body,kind='application/json; charset=utf-8',headers=None):
-        if isinstance(body,str) and kind.startswith('text/html') and urlsplit(self.path).path in ('/','/admin','/admin/credits','/admin/resellers','/admin/reseller','/admin/reseller-provider','/admin/monthly','/admin/finance','/admin/trial','/admin/reseller-requests','/admin/billing'):
+        if isinstance(body,str) and kind.startswith('text/html') and urlsplit(self.path).path in ('/','/admin','/admin/credits','/admin/resellers','/admin/reseller','/admin/reseller-provider','/admin/monthly','/admin/finance','/admin/trial','/admin/reseller-requests','/admin/billing','/admin/statement'):
             _,session=self.raw_session()
             if session and session.get('delegated'):
                 banner="""<aside id="delegatedBanner" style="position:fixed;z-index:10000;left:8px;right:8px;bottom:76px;max-width:700px;margin:auto;background:#382154;border:1px solid #b879ff;border-radius:12px;padding:10px;color:white;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font:14px system-ui"><strong>Modo delegado · administrador</strong><button type="button" id="leaveDelegation" style="background:#7540ba;color:white;border:0;border-radius:8px;padding:10px;font:inherit">Voltar à minha conta</button><span id="delegationStatus" role="status"></span></aside><script>document.getElementById('leaveDelegation').onclick=async function(){this.disabled=true;try{const r=await fetch('/api/admin/delegation/return',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();if(!r.ok)throw Error(d.error||'Falha');location.replace('/admin/resellers')}catch(e){document.getElementById('delegationStatus').textContent=e.message;this.disabled=false}};</script>"""
@@ -294,6 +294,23 @@ class Handler(BaseHTTPRequestHandler):
                     result=CATALOG_V3.provider.config()
                     result['usage']=dns_usage(c,{'role':'admin'},0)
                 return self.send(200,result)
+            if path=='/admin/statement':
+                if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
+                return self.send(200,STATEMENT_HTML,'text/html; charset=utf-8')
+            if path=='/api/admin/statement':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                try:
+                    q=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                    if any(len(v)!=1 for v in q.values()):raise ValueError('Parâmetros inválidos')
+                    with connect() as c:
+                        c.execute('BEGIN')
+                        viewer=identity.get('group_id')
+                        if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                        result=credits.financial_statement(c,viewer,q.get('period',[None])[0],q.get('scope',[None])[0],q.get('kind',['all'])[0],int(q.get('page',['1'])[0]),int(time.time()),q.get('export',['0'])[0]=='1')
+                    return self.send(200,result)
+                except PermissionError as e:return self.send(403,{'error':str(e)})
+                except (ValueError,OverflowError) as e:return self.send(400,{'error':str(e)})
             if path=='/admin/billing':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,BILLING_HTML,'text/html; charset=utf-8')
@@ -1245,6 +1262,9 @@ class Handler(BaseHTTPRequestHandler):
                             category=d['category']
                             if category not in ('unclassified','annual','monthly'):raise ValueError('Categoria inválida')
                             c.execute('INSERT INTO client_meta(code,category) VALUES (?,?) ON CONFLICT(code) DO UPDATE SET category=excluded.category',(code,category))
+                            if category=='annual':
+                                group=c.execute('SELECT group_id FROM client_meta WHERE code=?',(code,)).fetchone()[0]
+                                c.execute('INSERT INTO admin_annual_events(group_id,code,created_at) VALUES (?,?,?)',(group,code,now))
                     elif action=='block':c.execute('UPDATE devices SET blocked=1 WHERE code=?',(code,))
                     elif action=='unblock':
                         before=credits.monthly_memberships(c,code,now)
