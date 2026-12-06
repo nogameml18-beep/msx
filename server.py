@@ -1200,7 +1200,7 @@ class Handler(BaseHTTPRequestHandler):
                     if any(not self.client_access(identity,code,c) for code in codes):return self.send(403,{'error':'Cliente não autorizado'})
                     changed=0
                     for code in codes:
-                        row=c.execute('SELECT d.blocked,COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived,COALESCE(m.was_blocked,0) AS was_blocked FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?',(code,)).fetchone()
+                        row=c.execute("SELECT d.blocked,COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived,COALESCE(m.was_blocked,0) AS was_blocked FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?",(code,)).fetchone()
                         if not row:raise ValueError('Dispositivo não encontrado')
                         if action=='restore' and row['archived']:
                             if row['category']=='monthly' and identity['role']!='admin':raise PermissionError('Restauração de mensalista exclusiva do administrador')
