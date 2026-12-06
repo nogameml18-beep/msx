@@ -43,7 +43,7 @@ jobs:
               req=urllib.request.Request(base+path,data=json.dumps(body).encode(),headers={'Content-Type':'application/json',**headers})
               with urllib.request.urlopen(req) as r:return json.load(r),r.headers
           device,_=post('/api/device/register',{})
-          _,headers=post('/api/admin/login',{'password':'synthetic-test-password'})
+          _,headers=post('/api/admin/login',{'email':'admin@example.invalid','password':'synthetic-test-password'})
           cookie=headers['Set-Cookie'].split(';')[0]
           post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Persistence test','days':1},{'Cookie':cookie})
           result,_=post('/api/device/status',{'token':device['token']})
