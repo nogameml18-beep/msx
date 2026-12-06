@@ -699,7 +699,11 @@ def billing_tick(db,now):
     today=datetime.fromtimestamp(now,BILLING_TZ).date().isoformat()
     rows=db.execute("""SELECT a.group_id,a.next_due,t.unit_cents,t.due_day
         FROM billing_automation a JOIN billing_terms t ON t.group_id=a.group_id
-        WHERE a.enabled=1 AND t.basis='active_network' AND a.next_due<? ORDER BY a.group_id""",(today,)).fetchall()
+        WHERE a.enabled=1 AND t.basis='active_network' AND a.next_due<?
+        AND NOT EXISTS (SELECT 1 FROM monthly_invoices i WHERE i.group_id=a.group_id AND i.basis='active_network'
+            AND i.period<substr(a.next_due,1,7)
+            AND i.total_cents>COALESCE((SELECT sum(p.amount_cents) FROM invoice_payments p WHERE p.invoice_id=i.id),0))
+        ORDER BY a.group_id""",(today,)).fetchall()
     for r in rows:
         group=r["group_id"];due=r["next_due"];period=due[:7]
         cutoff=int((datetime.fromisoformat(due).replace(tzinfo=BILLING_TZ)+timedelta(days=1)).timestamp())
@@ -731,13 +735,13 @@ def settle_billing_cycle(db,group,invoice,now):
     auto=db.execute("""SELECT a.next_due,t.due_day FROM billing_automation a JOIN billing_terms t ON t.group_id=a.group_id
         WHERE a.group_id=? AND a.enabled=1 AND t.basis='active_network'""",(group,)).fetchone()
     if not auto:return
-    # Only the current/latest scheduled cycle may advance the date. Other debts still block.
+    # Settle the cycle only when all outstanding active-network invoices are paid,
+    # regardless of the order in which payments were received.
     latest=db.execute("SELECT max(due_date) FROM monthly_invoices WHERE group_id=? AND basis='active_network'",(group,)).fetchone()[0]
-    if invoice["due_date"]!=latest:return
     outstanding=db.execute("""SELECT 1 FROM monthly_invoices i WHERE i.group_id=? AND i.basis='active_network'
         AND i.total_cents>COALESCE((SELECT sum(p.amount_cents) FROM invoice_payments p WHERE p.invoice_id=i.id),0) LIMIT 1""",(group,)).fetchone()
     if outstanding:return
     paid_period=datetime.fromtimestamp(now,BILLING_TZ).strftime('%Y-%m')
     proposed=advance_billing_due(paid_period,auto["due_day"])
-    due=max(proposed,advance_billing_due(invoice["due_date"],auto["due_day"]),auto["next_due"])
+    due=max(proposed,advance_billing_due(latest,auto["due_day"]),auto["next_due"])
     db.execute("UPDATE billing_automation SET next_due=? WHERE group_id=?",(due,group))

@@ -51,6 +51,58 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_monthly_archive_grace_and_billing_due_after_payment(self):
+        import time
+        from datetime import datetime,timedelta
+        now=int(time.time());tz=server.credits.BILLING_TZ
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Cycle reseller','email':'cycle@example.invalid','password':'fixture-password-123','monthly':True},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        _,_,cookie=self.post('/api/admin/login',{'email':'cycle@example.invalid','password':'fixture-password-123'})
+        cookie=cookie.split(';')[0]
+        _,d,_=self.post('/api/device/register',{})
+        code=d['code']
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=? WHERE code=?',(now+60*86400,code))
+            db.execute("INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'monthly')",(code,group))
+            db.execute('UPDATE billing_device_usage SET registered_at=?,first_used_at=? WHERE code=?',(now-86400,now-43200,code))
+        path='/api/admin/clients'
+        self.assertEqual(self.post(path,{'action':'archive','codes':[code]},cookie)[0],200)
+        with server.connect() as db:
+            self.assertEqual(server.credits.billable_network(db,group,now)['billable'],0)
+        self.assertEqual(self.post(path,{'action':'restore','codes':[code]},cookie)[0],403)
+        self.assertEqual(self.post(path,{'action':'restore','codes':[code]},admin)[0],200)
+        with server.connect() as db:
+            self.assertEqual(server.credits.billable_network(db,group,now)['billable'],1)
+        self.assertEqual(self.post(path,{'action':'archive','codes':[code]},cookie)[0],200)
+        with server.connect() as db:
+            db.execute('UPDATE billing_archive_history SET archived_at=? WHERE code=?',(now-31*86400,code))
+        self.assertEqual(self.post(path,{'action':'restore','codes':[code]},admin)[0],200)
+        with server.connect() as db:
+            self.assertIsNone(db.execute('SELECT first_used_at FROM billing_device_usage WHERE code=?',(code,)).fetchone()[0])
+            self.assertEqual(server.credits.billable_network(db,group,now)['billable'],0)
+            db.execute('UPDATE billing_device_usage SET registered_at=?,first_used_at=? WHERE code=?',(now-86400,now-43200,code))
+        path='/api/admin/billing'
+        self.assertEqual(self.post(path,{'action':'terms','group_id':group,'unit_cents':200,'basis':'active_network','due_day':26},admin)[0],200)
+        self.assertEqual(self.post(path,{'action':'automation','group_id':group,'enabled':True},admin)[0],200)
+        with server.connect() as db:
+            due=db.execute('SELECT next_due FROM billing_automation WHERE group_id=?',(group,)).fetchone()[0]
+            preview=server.credits.billing_preview(db,group,due[:7],now)
+            self.assertEqual(preview['quantity'],1)
+            self.assertEqual(preview['due_date'],due)
+            result=server.credits.billing_change(db,None,{'action':'issue','group_id':group,'period':due[:7],'expected':preview},now)
+            ident=result['invoice_id']
+            self.assertEqual(db.execute('SELECT state FROM billing_closures WHERE invoice_id=?',(ident,)).fetchone()[0],'closed')
+            payment={'action':'payment','group_id':group,'invoice_id':ident,'amount_cents':100,'method':'pix','reference':'Conferido','request_id':'cycle-payment-000001'}
+            late=int((datetime.fromisoformat(due).replace(tzinfo=tz)+timedelta(days=40)).timestamp())
+            server.credits.billing_change(db,None,payment,late)
+            self.assertEqual(db.execute('SELECT next_due FROM billing_automation WHERE group_id=?',(group,)).fetchone()[0],due)
+            server.credits.billing_change(db,None,{**payment,'request_id':'cycle-payment-000002'},late)
+            expected=server.credits.advance_billing_due(datetime.fromtimestamp(late,tz).strftime('%Y-%m'),26)
+            self.assertEqual(db.execute('SELECT next_due FROM billing_automation WHERE group_id=?',(group,)).fetchone()[0],expected)
+            self.assertFalse(server.credits.financial_blocked(db,group,late))
+
     def test_scheduled_billing_and_hierarchical_financial_block(self):
         import time
         from datetime import datetime,timedelta
