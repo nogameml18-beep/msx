@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[];
+let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0;
 class XHR {
   open(method,url){this.url=url;}
   setRequestHeader(){}
@@ -15,9 +15,10 @@ class XHR {
     switch(this.url){
       case '/api/device/status':result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,code:'TEST',mac:'02:00:00:00:00:01'};break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
-      case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:'movie',category:'7',id:'123',name:'Ação',token:'private-ref'}]};break;
+      case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',token:'private-ref'}]};break;
       case '/api/device/xtream/search':lastQuery=d.query;result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
       case '/api/device/xtream/resolve':result={token:'private-ref'};break;
+      case '/api/device/xtream/episodes':episodeGeneration++;result=[{id:'900',season:'2',episode:'1',name:'Final',token:'episode-'+episodeGeneration+'-900'},...Array.from({length:45},(_,i)=>({id:String(100+i),season:'1',episode:String(i+1),name:'Piloto '+(i+1),token:'episode-'+episodeGeneration+'-'+(100+i)})).reverse()];break;
       case '/api/device/xtream/play':result={url:'https://example.invalid/movie/test/123.mp4'};break;
       case '/api/device/playlists':result=[{id:'test-x',name:'Xtream',ready:true,selected:mode==='xtream'},{id:'test-m',name:'M3U',ready:true,selected:mode==='m3u'}];break;
       case '/api/device/playlists/refresh':result=mode==='xtream'?{state:'ready',mode:'xtream'}:{state:'queued',id:'job-1',playlist:'test-m'};break;
@@ -89,6 +90,15 @@ function grid(data){
   holdStatus=true;const active=call('home');const waiting=Array.from({length:4},()=>call('settings'));
   const overflow=await call('home');assert.ok(overflow.items[0].title.includes('solicitações em andamento'));
   assert.equal(held.length,1);holdStatus=false;held.shift().onload();await active;await Promise.all(waiting);
+  const seriesCats=await call('xseriesp0'),seriesPage=await call(action(seriesCats.items[1]));
+  const series=await call(action(seriesPage.items[1]));assert.equal(series.items[1].title,'Temporada 1 (45 episódios)');assert.equal(series.items[2].title,'Temporada 2 (1 episódios)');
+  const season1=await call(action(series.items[1]));assert.equal(season1.items[1].title,'E1 | Piloto 1');assert.equal(season1.items.length,42);
+  const season2page=await call(action(season1.items.find(i=>i.title==='Próximos episódios')));assert.equal(season2page.items[1].title,'E41 | Piloto 41');assert.equal(season2page.items.length,7);
+  const oldEpisode=action(season2page.items[1]),generationBefore=episodeGeneration;
+  const episodePlay=await call(oldEpisode);assert.ok(episodePlay.items[0].action.startsWith('video:https://'));assert.equal(episodeGeneration,generationBefore+1);
+  assert.equal(requests.filter(([u])=>u.endsWith('/play')).at(-1)[1].item_token,'episode-'+episodeGeneration+'-140');
+  const returned=await call(action(episodePlay.items[1]));assert.equal(returned.items[1].title,'E41 | Piloto 41');
+  await call(action(seriesPage.items[1]));const expiredEpisode=await call(oldEpisode);assert.ok(expiredEpisode.items.some(i=>i.title.includes('expirou')));
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
