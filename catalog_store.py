@@ -165,6 +165,8 @@ class CatalogStore:
                     saved=db.execute('SELECT count(*) FROM catalog_items WHERE version=?',(key,)).fetchone()[0]
                     grouped=db.execute('SELECT COALESCE(sum(count),0) FROM catalog_groups WHERE version=?',(key,)).fetchone()[0]
                     if saved!=count or grouped!=count:raise CatalogIntegrityError(count,min(saved,grouped),abs(count-min(saved,grouped)))
+                    # Only a successful explicit replacement retires the previous active version.
+                    db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(owner,))
                     db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
                     db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
             return {'version':ver,'count':count}
@@ -253,12 +255,12 @@ class CatalogStore:
             return row['url'] if row else None
 
     def collect_inactive(self):
-        """Remove failed/superseded catalog rows in bounded transactions.
+        """Remove explicitly retired versions and failed staging rows in bounded transactions.
         The active pointer is rechecked in each transaction. Never remove loading versions.
         This is a single-worker maintenance operation; free pages can be reused by later imports.
         """
         with self.connect() as db:
-            keys=[r[0] for r in db.execute("SELECT storage_id FROM catalog_versions WHERE state IN ('ready','failed') AND storage_id NOT IN (SELECT version FROM catalog_active)")]
+            keys=[r[0] for r in db.execute("SELECT storage_id FROM catalog_versions WHERE state IN ('retired','failed') AND storage_id NOT IN (SELECT version FROM catalog_active)")]
         removed=0
         for key in keys:
             while True:
@@ -268,8 +270,10 @@ class CatalogStore:
                     n=db.execute('DELETE FROM catalog_items WHERE version=? AND seq IN (SELECT seq FROM catalog_items WHERE version=? ORDER BY seq LIMIT 2000)',(key,key)).rowcount
                     removed+=n
                     if not n:
-                        db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND state IN ('ready','failed')",(key,))
+                        db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND state IN ('retired','failed')",(key,))
                         break
+        # Do not scan metadata or vacuum on a normal import with nothing retired.
+        if not keys:return removed
         # No metadata is removed while a membership (including staging) references it.
         last=0
         while True:
