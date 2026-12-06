@@ -67,6 +67,28 @@ def provision_provider_identities():
             FROM reseller_accounts a LEFT JOIN reseller_provider p ON p.group_id=a.group_id ORDER BY a.group_id""")]
     CATALOG_V3.provider.identities(groups)
 
+def migration_allowed(code,group,destination):
+    with connect() as c:
+        row=c.execute("""SELECT COALESCE(m.group_id,0) AS owner FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
+        if not row or row['owner']!=group:return False
+        try:servers=credits.provider_config(c,group)['servers'] if group else CATALOG_V3.provider.config()['servers']
+        except ValueError:return False
+        return any(r['enabled'] and r['url']==destination for r in servers)
+
+def migration_scope(c,identity,group):
+    viewer=identity.get('group_id')
+    if viewer is not None and group!=viewer:raise PermissionError('Provedor não autorizado')
+    if group:
+        config=credits.provider_config(c,group)
+        groups={group,*[r['group_id'] for r in credits.network(c,group)]}
+    else:
+        if viewer is not None:raise PermissionError('Provedor não autorizado')
+        config=CATALOG_V3.provider.config()
+        groups=None
+    devices={r['code']:dict(r) for r in c.execute("""SELECT d.code,d.name,d.playlist,COALESCE(m.group_id,0) AS owner
+        FROM devices d LEFT JOIN client_meta m ON m.code=d.code""") if groups is None or r['owner'] in groups}
+    return config,devices
+
 def scoped_provider_urls(code,group):
     with connect() as c:
         r=c.execute("""SELECT d.expires,d.blocked,d.playlist,COALESCE(m.archived,0) AS archived,
@@ -535,6 +557,61 @@ class Handler(BaseHTTPRequestHandler):
                         actor=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
                         result=credits.operation(c,d,'admin:'+str(actor['email'] if actor else 'admin'),now)
                 return self.send(200,result)
+            if path=='/api/admin/dns-migration':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
+                group=d.get('group_id');action=d.get('action')
+                if type(group) is not int or not 0<=group<=2**63-1:raise ValueError('Revenda inválida')
+                if action not in ('preview','enqueue','status'):raise ValueError('Ação inválida')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE' if action=='enqueue' else 'BEGIN')
+                    if identity['role']=='reseller' and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                    config,devices=migration_scope(c,identity,group)
+                    if action=='status':
+                        jobs=d.get('jobs')
+                        if not isinstance(jobs,list) or not 1<=len(jobs)<=10:raise ValueError('Lote inválido')
+                        results=[]
+                        for job in jobs:
+                            if not isinstance(job,dict) or not isinstance(job.get('owner'),str) or not isinstance(job.get('id'),str):raise ValueError('Operação inválida')
+                            if job['owner'].split(':',1)[0] not in devices:raise PermissionError('Lista não autorizada')
+                            result=CATALOG_V3.status(job['owner'],job['id'])
+                            if not result:raise ValueError('Operação não encontrada')
+                            results.append({k:result[k] for k in ('id','owner','state','count','message')})
+                        return self.send(200,{'jobs':results})
+                    old_id=d.get('old_id');new_id=d.get('new_id')
+                    if type(old_id) is not int or type(new_id) is not int or old_id==new_id:raise ValueError('Escolha dois DNS diferentes')
+                    old=next((r for r in config['servers'] if r['id']==old_id),None)
+                    new=next((r for r in config['servers'] if r['id']==new_id and r['enabled']),None)
+                    if not old or not new:raise ValueError('DNS de origem ou destino indisponível')
+                    rows,unknown=CATALOG_V3.migration_inventory(devices,old['url'],new['url'])
+                    unknown+=sum(1 for r in devices.values() if r['playlist']!='[]')
+                    by_group={}
+                    for row in rows:
+                        owner=devices[row['device']]['owner']
+                        if owner not in by_group:
+                            try:
+                                servers=credits.provider_config(c,owner)['servers'] if owner else CATALOG_V3.provider.config()['servers']
+                                by_group[owner]=any(x['enabled'] and x['url']==new['url'] for x in servers)
+                            except ValueError:by_group[owner]=False
+                        row['group']=owner;row['destination']=new['url'];row['eligible']=by_group[owner] and not row['pending']
+                        row['customer']=devices[row['device']]['name'] or row['device']
+                    if action=='preview':
+                        public=[{k:r[k] for k in ('owner','revision','device','mode','name','customer','pending','eligible','group')} for r in rows]
+                        return self.send(200,{'total':len(rows),'eligible':sum(r['eligible'] for r in rows),'unknown':unknown,'rows':public[:500],'truncated':len(rows)>500})
+                    selected=d.get('selected')
+                    if not isinstance(selected,list) or not 1<=len(selected)<=10:raise ValueError('Selecione até 10 listas')
+                    candidates={(r['owner'],r['revision']):r for r in rows if r['eligible']}
+                    batch=[];seen=set()
+                    for item in selected:
+                        if not isinstance(item,dict) or not isinstance(item.get('owner'),str) or not isinstance(item.get('revision'),str):raise ValueError('Lista inválida')
+                        key=(item['owner'],item['revision'])
+                        if key in seen or key not in candidates:raise ValueError('Lista não autorizada ou alterada; consulte novamente')
+                        seen.add(key);batch.append(candidates[key])
+                    CATALOG_V3.migration_allowed=migration_allowed
+                    jobs=CATALOG_V3.enqueue_migration_batch(batch)
+                    if group:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if identity['role']=='admin' else 'reseller:'+str(group),'Migração DNS enfileirada: '+str(len(jobs))+' listas',now))
+                return self.send(202,{'jobs':jobs})
             if path=='/api/admin/provider-test':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -1006,5 +1083,5 @@ if __name__=='__main__':
     DB.parent.mkdir(parents=True,exist_ok=True)
     if len(PASSWORD)<12:raise SystemExit('Defina WV_ADMIN_PASSWORD com pelo menos 12 caracteres.')
     init()
-    CATALOG_V3=CatalogJobs(DB.parent/'catalog-v3.sqlite3'); CATALOG_V3.scoped_provider_urls=scoped_provider_urls; provision_provider_identities(); CATALOG_V3.start()
+    CATALOG_V3=CatalogJobs(DB.parent/'catalog-v3.sqlite3'); CATALOG_V3.scoped_provider_urls=scoped_provider_urls; CATALOG_V3.migration_allowed=migration_allowed; provision_provider_identities(); CATALOG_V3.start()
     host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);ThreadingHTTPServer((host,port),Handler).serve_forever()

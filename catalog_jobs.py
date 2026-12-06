@@ -2,7 +2,7 @@
 import contextlib
 import json
 import os
-from provider_registry import ProviderRegistry, resolve
+from provider_registry import ProviderRegistry, resolve, base_url
 import http.client
 import ipaddress
 import shutil
@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit, urlencode
 
 from catalog_store import CatalogStore, CatalogIntegrityError
 from xtream_direct import XtreamDirect, source_from_m3u
@@ -78,6 +78,7 @@ class CatalogJobs:
         self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)
         self.scoped_provider_urls=None
+        self.migration_allowed=None
         self.opener=opener
         self.direct=XtreamDirect(opener)
         self.wake=threading.Event()
@@ -274,6 +275,67 @@ class CatalogJobs:
             db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
         self.wake.set()
         return {'id':job,'state':'queued','playlist':owner}
+    @staticmethod
+    def origin_key(url):
+        u,port=validate_url(url)
+        return (u.scheme,u.hostname.rstrip('.').lower(),port)
+    def migration_inventory(self,devices,old,new):
+        """Read only saved sources, never return their credentials to the UI."""
+        old_key=self.origin_key(old);destination=base_url(new)
+        if old_key==self.origin_key(destination):raise ValueError('Escolha dois DNS diferentes')
+        matches=[];unknown=0
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            for r in db.execute("""SELECT owner,revision,source,'xtream' AS mode FROM direct_playlists
+                UNION ALL SELECT owner,revision,source,'m3u' AS mode FROM m3u_refresh_sources"""):
+                owner=r['owner'];device=owner.split(':',1)[0]
+                if device not in devices:continue
+                active=self._active(db,owner)
+                if not active or active['id']!=r['revision']:continue
+                try:
+                    if r['mode']=='xtream':
+                        conf=json.loads(self.vault.open(r['source'],'direct:'+owner+':'+r['revision']))
+                        if self.origin_key(conf['base'])!=old_key:continue
+                        source=destination+'/get.php?'+urlencode(dict(conf['auth'],type='m3u_plus',output=conf['output']))
+                    else:
+                        original=self.vault.open(r['source'],'m3u:'+owner+':'+r['revision'])
+                        if self.origin_key(original)!=old_key:continue
+                        u=urlsplit(original);v=urlsplit(destination)
+                        source=urlunsplit((v.scheme,v.netloc,u.path,u.query,''))
+                    validate_url(source)
+                except Exception:
+                    unknown+=1;continue
+                pending=bool(db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone())
+                name=db.execute('SELECT name FROM device_playlists WHERE id=?',(owner,)).fetchone()
+                matches.append(dict(owner=owner,revision=r['revision'],device=device,mode=r['mode'],name=name[0] if name else 'Lista principal',pending=pending,source=source))
+            # Legacy catalogs without a saved source must be reviewed manually.
+            for r in db.execute("""SELECT a.owner FROM catalog_active a LEFT JOIN m3u_refresh_sources m ON m.owner=a.owner
+                WHERE m.owner IS NULL"""):
+                if r['owner'].split(':',1)[0] in devices:unknown+=1
+        return matches,unknown
+    def enqueue_migration_batch(self,rows):
+        if not 1<=len(rows)<=MAX_QUEUED:raise ValueError('Selecione até 10 listas por lote')
+        jobs=[]
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            pending=db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]
+            if pending+len(rows)>MAX_QUEUED:raise ValueError('Fila cheia; aguarde as importações atuais')
+            for r in rows:
+                owner=r['owner'];active=self._active(db,owner)
+                if not active or active['id']!=r['revision']:raise ValueError('Lista alterada; consulte novamente')
+                if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone():raise ValueError('Lista com importação em andamento')
+                request=json.dumps({'type':'migration','url':r['source'],'group':r['group'],'revision':r['revision'],'destination':r['destination']})
+                now=int(time.time());job=uuid.uuid4().hex
+                db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(request,'job:'+owner+':'+job),now,now))
+                jobs.append({'id':job,'owner':owner,'state':'queued'})
+        self.wake.set()
+        return jobs
+    def verify_migration(self,owner,request):
+        if not self.migration_allowed or not self.migration_allowed(owner.split(':',1)[0],request['group'],request['destination']):
+            raise ValueError('Autorização de migração alterada')
+        with self.store.connect() as db:
+            active=self._active(db,owner)
+            if not active or active['id']!=request['revision']:raise ValueError('Lista alterada')
     def refresh_selected(self,device):
         owner=self.selected_owner(device)
         direct=self.direct_source(owner)
@@ -311,11 +373,15 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
             try:
                 self.store.collect_inactive()
-                source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched=''
+                source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched='';migration=None
                 if source.startswith('{'):
                     request=json.loads(source)
-                    if request.get('type')!='provider':raise ValueError('Origem inválida')
-                    if 'group' in request:
+                    if request.get('type')=='migration':
+                        migration=request
+                        self.verify_migration(job['owner'],migration)
+                        source=migration['url']
+                    elif request.get('type')!='provider':raise ValueError('Origem inválida')
+                    elif 'group' in request:
                         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
                         current=self.scoped_provider_urls(job['owner'],request['group'])
                         enabled=set(request['urls'])
@@ -323,7 +389,7 @@ class CatalogJobs:
                     else:
                         enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
                         request['urls']=[u for u in request['urls'] if u in enabled]
-                    source,matched=resolve(request,self.opener)
+                    if migration is None:source,matched=resolve(request,self.opener)
                 origin,port=validate_url(source)
                 direct=source_from_m3u(source)
                 if direct is not None:
@@ -332,6 +398,7 @@ class CatalogJobs:
                     for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
                     if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'],request['group']):
                         raise ValueError('Autorização do provedor alterada')
+                    if migration:self.verify_migration(job['owner'],migration)
                     with self.store.connect() as db:
                         db.execute('BEGIN IMMEDIATE')
                         db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(job['owner'],))
@@ -352,6 +419,7 @@ class CatalogJobs:
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
                     db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(owner,revision,self.vault.seal(source,'m3u:'+owner+':'+revision)))
+                if migration:self.verify_migration(job['owner'],migration)
                 with self.opener(source) as stream:
                     result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=publish_local)
                 self.direct.invalidate(job['owner'])
