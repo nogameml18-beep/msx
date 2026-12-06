@@ -2,7 +2,7 @@ name: MSX plugin checks
 on:
   push:
     branches: [catalogo-escala-v3]
-    paths: ['server.py','test_msx_plugin.cjs','test_resume_player.cjs','.github/workflows/msx-plugin.yml']
+    paths: ['server.py','test_msx_plugin.cjs','test_resume_player.cjs','test_profiles_player.cjs','.github/workflows/msx-plugin.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,3 +17,4 @@ jobs:
           node-version: '22'
       - run: node test_msx_plugin.cjs
       - run: node test_resume_player.cjs
+      - run: node test_profiles_player.cjs
