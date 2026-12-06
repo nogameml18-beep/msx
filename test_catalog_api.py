@@ -151,6 +151,17 @@ class ApiTests(unittest.TestCase):
         local=add(a,'Local','https://example.invalid/catalog')
         direct=add(a,'Direct',xtream('alice'))
         other=add(b,'Other',xtream('bob'))
+        def admin_devices():
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET','/api/admin/devices',headers={'Cookie':cookie})
+                response=c.getresponse()
+                self.assertEqual(response.status,200)
+                return {row['code']:row for row in json.loads(response.read())}
+            finally:c.close()
+        devices=admin_devices()
+        self.assertEqual((devices[a['code']]['count'],devices[a['code']]['direct_lists'],devices[a['code']]['has_catalog']),(2,1,True))
+        self.assertEqual((devices[b['code']]['count'],devices[b['code']]['direct_lists'],devices[b['code']]['has_catalog']),(0,1,True))
         self.assertEqual(jobs.store.summary(direct)['count'],0)
         self.assertEqual(jobs.store.summary(local)['count'],2)
         self.assertEqual(self.post('/api/device/playlists/select',{'token':a['token'],'playlist':direct})[0],200)
@@ -176,6 +187,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(jobs.selected_owner(a['code']),local)
         self.assertEqual(jobs.store.summary(local)['count'],2)
         self.assertIsNotNone(jobs.direct_source(other))
+        devices=admin_devices()
+        self.assertEqual((devices[a['code']]['count'],devices[a['code']]['direct_lists'],devices[a['code']]['has_catalog']),(2,0,True))
+        self.assertTrue(devices[b['code']]['has_catalog'])
     def test_rankings_and_receipts(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
