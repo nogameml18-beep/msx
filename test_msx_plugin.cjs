@@ -111,6 +111,21 @@ function grid(data){
   let local=await call('kindmoviep0'),localPage=await call(action(local.items.find(i=>i.title.includes('Filmes')))),localMovie=await call(action(localPage.items.find(i=>i.title==='Ação')));await call(action(localMovie.items.find(i=>i.title==='♡ Favoritar')));
   favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title==='Ação'));revM='new-favorites-revision';favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title.includes('Nenhum favorito')));
   listMenu=await call('lists');await call(action(listMenu.items.find(i=>i.title==='Xtream | Disponível')));favorites=await call('fav0');const favoritePlay=await call(action(favorites.items.find(i=>i.title==='Ação')));await call(action(favoritePlay.items.find(i=>i.title==='♥ Remover favorito')));assert.ok((await call('fav0')).items.some(i=>i.title.includes('Nenhum favorito')));
+  // MSX owns the actual resume position; history requires an attached playback observation.
+  const hm=await call('xmoviep0'),hmp=await call(action(hm.items[1])),hp=await call(action(hmp.items[1]));
+  const props=hp.items[0].properties;assert.ok(props['resume:key'].startsWith('wv:'));assert.equal(props['trigger:pause'],'interaction:commit:video');
+  assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
+  handler.handleData({video:{info:{properties:props},data:{position:125,duration:3600,ended:false}}});
+  let hist=await call('hist0');assert.ok(hist.items.some(i=>i.title==='Ação · 2 min'));assert.ok(!storage.wv_native_history_v1.includes('https://')&&!storage.wv_native_history_v1.includes('private-ref'));
+  const resumed=await call(action(hist.items.find(i=>i.title==='Ação · 2 min')));assert.equal(resumed.items[0].properties['resume:key'],props['resume:key']);
+  handler.handleData({video:{info:{properties:{'resume:key':'other'}},data:{position:999,duration:3600}}});
+  assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 2 min'));
+  handler.handleData({video:{info:{properties:props},data:{position:3598,duration:3600,ended:true}}});
+  assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
+  handler.handleData({video:{info:{properties:props},data:{position:120,duration:3600}}});
+  const confirmation=await call('histclear');assert.ok(confirmation.items.some(i=>i.title==='Cancelar'));await call('histconfirm');
+  assert.ok(actions.some(a=>a.startsWith('resume:clear:context:wv:')));
+  assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
