@@ -83,7 +83,69 @@ class CatalogJobs:
                 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_owner ON import_jobs(owner)
                   WHERE state IN ('queued','running');
                 CREATE INDEX IF NOT EXISTS import_job_queue ON import_jobs(state,created);
+                CREATE TABLE IF NOT EXISTS device_playlists (
+                    id TEXT PRIMARY KEY, device TEXT NOT NULL, name TEXT NOT NULL,
+                    created INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS device_playlist_owner ON device_playlists(device);
+                CREATE TABLE IF NOT EXISTS device_playlist_choice (
+                    device TEXT PRIMARY KEY, playlist TEXT NOT NULL
+                );
             """)
+    def playlist_rows(self,device):
+        with self.store.connect() as db:
+            rows=db.execute("""SELECT p.id,p.name,COALESCE(v.count,0) AS count,
+                (SELECT state FROM import_jobs j WHERE j.owner=p.id ORDER BY created DESC,rowid DESC LIMIT 1) AS state
+                FROM device_playlists p LEFT JOIN catalog_active a ON a.owner=p.id
+                LEFT JOIN catalog_versions v ON v.storage_id=a.version
+                WHERE p.device=? ORDER BY p.created,p.id""",(device,)).fetchall()
+            default=self.store._active(db,device)
+            choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
+            selected=choice[0] if choice else device
+            result=[dict(r,selected=r['id']==selected) for r in rows]
+            if default:result.insert(0,{'id':device,'name':'Lista principal','count':default['count'],'state':'ready','selected':selected==device})
+            return result
+    def selected_owner(self,device):
+        with self.store.connect() as db:
+            row=db.execute('SELECT p.id FROM device_playlist_choice c JOIN device_playlists p ON p.id=c.playlist AND p.device=c.device JOIN catalog_active a ON a.owner=p.id WHERE c.device=?',(device,)).fetchone()
+            if row:return row[0]
+            if self.store._active(db,device):return device
+            row=db.execute('SELECT p.id FROM device_playlists p JOIN catalog_active a ON a.owner=p.id WHERE p.device=? ORDER BY p.created,p.id LIMIT 1',(device,)).fetchone()
+            return row[0] if row else device
+    def select_playlist(self,device,ident):
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if ident!=device and not db.execute('SELECT 1 FROM device_playlists WHERE id=? AND device=?',(ident,device)).fetchone():
+                raise ValueError('Lista não vinculada ao dispositivo')
+            if not self.store._active(db,ident):raise ValueError('Lista ainda não disponível')
+            db.execute('INSERT INTO device_playlist_choice VALUES (?,?) ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist',(device,ident))
+        return self.playlist_rows(device)
+    def playlist_owner(self,device,ident):
+        if not ident or ident==device:return device
+        with self.store.connect() as db:
+            if not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não vinculada ao dispositivo')
+        return ident
+    def add_playlist(self,device,name,url):
+        name=str(name).strip()
+        if not 1<=len(name)<=80:raise ValueError('Nome da lista inválido')
+        validate_url(url)
+        ident=device+':'+uuid.uuid4().hex
+        return self._enqueue(ident,url,new_playlist=(device,name))
+    def rename_playlist(self,device,ident,name):
+        name=str(name).strip()
+        if not 1<=len(name)<=80:raise ValueError('Nome inválido')
+        with self.store.connect() as db:
+            if not db.execute('UPDATE device_playlists SET name=? WHERE device=? AND id=?',(name,device,ident)).rowcount:raise ValueError('Lista não encontrada')
+        return self.playlist_rows(device)
+    def remove_playlist(self,device,ident):
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não encontrada')
+            if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(ident,)).fetchone():raise ValueError('Aguarde a importação terminar')
+            db.execute('DELETE FROM device_playlist_choice WHERE device=? AND playlist=?',(device,ident))
+            db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
+            db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
+        return self.playlist_rows(device)
     def recover(self):
         # Do not retry interrupted imports silently. Preserve the previous active catalog.
         with self.store.connect() as db:
@@ -99,7 +161,7 @@ class CatalogJobs:
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False))
-    def _enqueue(self,owner,url):
+    def _enqueue(self,owner,url,new_playlist=None):
         self.check_space()
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -108,9 +170,13 @@ class CatalogJobs:
             if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
                 raise ValueError('Fila de importação cheia')
             now=int(time.time()); job=uuid.uuid4().hex
+            if new_playlist:
+                device,name=new_playlist
+                if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
+                db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
             db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,url,now,now))
         self.wake.set()
-        return {'id':job,'state':'queued'}
+        return {'id':job,'state':'queued','playlist':owner}
     def status(self,owner,job):
         with self.store.connect() as db:
             if job:
