@@ -44,6 +44,13 @@ def init(db):
         url TEXT NOT NULL,label TEXT NOT NULL,position INTEGER NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1,UNIQUE(group_id,url))""")
     db.execute("CREATE INDEX IF NOT EXISTS reseller_dns_scope ON reseller_dns(group_id,position,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS monthly_access (
+        group_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS monthly_operations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,request_id TEXT NOT NULL UNIQUE,
+        fingerprint TEXT NOT NULL,group_id INTEGER,code TEXT NOT NULL,actor TEXT NOT NULL,
+        previous_expires INTEGER NOT NULL,expires INTEGER NOT NULL,created_at INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS monthly_scope ON monthly_operations(group_id,id)")
 
 def parent_of(db, group):
     row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
@@ -184,7 +191,7 @@ def detail(db, target, viewer, now):
     counts=dict(db.execute("""SELECT COUNT(*) AS total,
         COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 THEN 1 ELSE 0 END),0) AS active,
         COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='annual' THEN 1 ELSE 0 END),0) AS annual,
-        COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='provider' THEN 1 ELSE 0 END),0) AS provider
+        COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='monthly' THEN 1 ELSE 0 END),0) AS monthly
         FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=?""",(now,now,now,target)).fetchone())
     clients=[]; history=[]; entries=[]
     if allowed:
@@ -251,3 +258,42 @@ def provider_change(db,group,data,actor,now):
     else:raise ValueError("Ação inválida")
     db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,actor,"Provedor/DNS: "+action,now))
     return provider_config(db,group)
+
+def monthly_enabled(db,group):
+    row=db.execute("SELECT a.enabled,m.enabled AS monthly FROM reseller_accounts a LEFT JOIN monthly_access m ON m.group_id=a.group_id WHERE a.group_id=?",(group,)).fetchone()
+    return bool(row and row["enabled"] and row["monthly"])
+
+def monthly_snapshot(db,group=None):
+    history=[dict(r) for r in db.execute("""SELECT o.code,o.group_id,o.previous_expires,o.expires,o.created_at,
+        COALESCE(g.name,'WhoVision') AS reseller FROM monthly_operations o LEFT JOIN client_groups g ON g.id=o.group_id
+        WHERE (? IS NULL OR o.group_id=?) ORDER BY o.id DESC LIMIT 100""",(group,group))]
+    count=db.execute("SELECT count(*) FROM monthly_operations WHERE (? IS NULL OR group_id=?)",(group,group)).fetchone()[0]
+    result={"enabled":group is None or monthly_enabled(db,group),"history":history,"total":count}
+    if group is None:
+        result["accounts"]=[dict(r) for r in db.execute("""SELECT a.group_id,g.name,a.enabled AS account_enabled,COALESCE(m.enabled,0) AS enabled
+            FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id LEFT JOIN monthly_access m ON m.group_id=a.group_id ORDER BY g.name""")]
+    return result
+
+def monthly_activate(db,data,actor,now,group=None):
+    request=data.get("request_id");code=data.get("code");name=data.get("name")
+    if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):raise ValueError("Identificador inválido")
+    if not isinstance(code,str) or not re.fullmatch(r"[0-9A-F]{10}",code):raise ValueError("Dispositivo inválido")
+    if name is not None and (not isinstance(name,str) or not 1<=len(name.strip())<=100):raise ValueError("Nome inválido")
+    row=db.execute("""SELECT d.expires,d.blocked,m.group_id,COALESCE(m.archived,0) AS archived
+        FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
+    if not row or (group is not None and row["group_id"]!=group):raise PermissionError("Cliente não autorizado")
+    if group is not None and not monthly_enabled(db,group):raise PermissionError("Plano mensal não liberado para esta revenda")
+    fingerprint=json.dumps([code,actor,row["group_id"],name],separators=(",",":"))
+    previous=db.execute("SELECT fingerprint,expires FROM monthly_operations WHERE request_id=?",(request,)).fetchone()
+    if previous:
+        if previous["fingerprint"]!=fingerprint:raise ValueError("Identificador já utilizado")
+        return {"ok":True,"expires":previous["expires"],"replayed":True}
+    if row["blocked"] or row["archived"]:raise ValueError("Cliente bloqueado ou arquivado")
+    expires=max(now,row["expires"])+30*86400
+    db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
+    if name is not None:db.execute("UPDATE devices SET name=? WHERE code=?",(name.strip(),code))
+    db.execute("INSERT INTO client_meta(code,category) VALUES (?,'monthly') ON CONFLICT(code) DO UPDATE SET category='monthly'",(code,))
+    db.execute("DELETE FROM claimable_devices WHERE code=?",(code,))
+    db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at)
+        VALUES (?,?,?,?,?,?,?,?)""",(request,fingerprint,row["group_id"],code,actor,row["expires"],expires,now))
+    return {"ok":True,"expires":expires,"replayed":False}

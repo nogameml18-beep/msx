@@ -381,6 +381,39 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
         self.post('/api/admin/update',{'action':'block','code':a['mac']},cookie)
         self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
+    def test_monthly_is_separate_from_annual_credits(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Monthly reseller','email':'monthly@example.invalid','password':'fixture-password-123'},admin)
+        self.assertEqual(st,201)
+        group=g['group_id']
+        _,_,reseller=self.post('/api/admin/login',{'email':'monthly@example.invalid','password':'fixture-password-123'})
+        reseller=reseller.split(';')[0]
+        _,device,_=self.post('/api/device/register',{})
+        _,other,_=self.post('/api/device/register',{})
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Monthly client','group_id':group,'category':'monthly'},admin)[0],200)
+        path='/api/admin/monthly'
+        payload={'action':'activate','code':device['code'],'request_id':'monthly-operation-001','name':'Monthly client'}
+        perm={'action':'permission','group_id':group,'enabled':True}
+        self.assertEqual(self.post(path,payload,reseller)[0],403)
+        self.assertEqual(self.post(path,perm,reseller)[0],403)
+        self.assertEqual(self.post(path,perm,admin)[0],200)
+        self.assertEqual(self.post(path,{**payload,'code':other['code']},reseller)[0],403)
+        st,first,_=self.post(path,payload,reseller)
+        self.assertEqual(st,200)
+        self.assertTrue(self.post(path,payload,reseller)[1]['replayed'])
+        st,second,_=self.post(path,{**payload,'request_id':'monthly-operation-002'},reseller)
+        self.assertEqual(st,200)
+        self.assertEqual(second['expires']-first['expires'],30*86400)
+        with server.connect() as db:
+            self.assertEqual(server.credits.balance(db,group),0)
+            self.assertEqual(server.credits.monthly_snapshot(db,group)['total'],2)
+            self.assertEqual(db.execute('SELECT category FROM client_meta WHERE code=?',(device['code'],)).fetchone()[0],'monthly')
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Monthly client','group_id':group,'category':'provider'},admin)[0],400)
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'category':'monthly','days':30},admin)[0],400)
+        self.assertEqual(self.post(path,{**perm,'enabled':False},admin)[0],200)
+        self.assertEqual(self.post(path,{**payload,'request_id':'monthly-operation-003'},reseller)[0],403)
+
     def test_reseller_catalog_permissions_and_preservation(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]
