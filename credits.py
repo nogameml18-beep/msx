@@ -58,6 +58,8 @@ def init(db):
     db.execute("CREATE INDEX IF NOT EXISTS monthly_period ON monthly_operations(created_at,group_id,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_device_usage (
         code TEXT PRIMARY KEY, registered_at INTEGER NOT NULL, first_used_at INTEGER)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS billing_archive_history (
+        code TEXT PRIMARY KEY, archived_at INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_terms (
         group_id INTEGER PRIMARY KEY, unit_cents INTEGER NOT NULL CHECK(unit_cents BETWEEN 1 AND 100000000),
         basis TEXT NOT NULL CHECK(basis IN ('operations','devices','active_network')), due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 28),
@@ -533,7 +535,10 @@ def billing_forecast(db,group,now,terms):
     current=datetime.fromtimestamp(now,timezone(timedelta(hours=-3)))
     period=current.strftime('%Y-%m')
     day=terms["due_day"] if terms else None
-    return dict(usage,period=period,due_date=f"{period}-{day:02d}" if day else None,
+    auto=db.execute("SELECT next_due FROM billing_automation WHERE group_id=? AND enabled=1",(group,)).fetchone()
+    due=auto["next_due"] if auto and terms and terms["basis"]=="active_network" else (f"{period}-{day:02d}" if day else None)
+    if due:period=due[:7]
+    return dict(usage,period=period,due_date=due,
         unit_cents=terms["unit_cents"] if terms and terms["basis"]=="active_network" else None,
         total_cents=usage["billable"]*terms["unit_cents"] if terms and terms["basis"]=="active_network" else None)
 
@@ -580,7 +585,7 @@ def billing_preview(db,group,period,now):
     if not terms:raise ValueError("Configure o preço e a forma de cobrança primeiro")
     if terms["basis"]=="active_network":
         forecast=billing_forecast(db,group,now,terms)
-        if period!=forecast["period"]:raise ValueError("Apuração por TV usa somente a competência atual; não reconstrói contagens passadas")
+        if period!=forecast["period"]:raise ValueError("Selecione a competência do próximo vencimento; não reconstruímos contagens passadas")
         if forecast["total_cents"]>10**14:raise ValueError("Total acima do limite")
         return {"group_id":group,"period":period,"basis":"active_network","quantity":forecast["billable"],"unit_cents":terms["unit_cents"],"total_cents":forecast["total_cents"],"due_date":forecast["due_date"],"issued":bool(db.execute("SELECT 1 FROM monthly_invoices WHERE group_id=? AND period=?",(group,period)).fetchone())}
     if end>now:raise ValueError("Somente competências encerradas podem ser faturadas")
@@ -621,6 +626,10 @@ def billing_change(db,viewer,data,now):
         expected=data.get("expected")
         if not isinstance(expected,dict) or any(expected.get(k)!=p[k] for k in ("basis","quantity","unit_cents","total_cents","due_date")):raise ValueError("Prévia alterada; consulte novamente")
         ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,p["period"],p["basis"],p["quantity"],p["unit_cents"],p["total_cents"],p["due_date"],now)).lastrowid
+        if p["basis"]=="active_network":
+            auto=db.execute("SELECT next_due FROM billing_automation WHERE group_id=? AND enabled=1",(group,)).fetchone()
+            if auto and auto["next_due"]==p["due_date"]:
+                db.execute("INSERT OR IGNORE INTO billing_closures VALUES (?,?,?,?,?,?)",(group,p["period"],p["due_date"],"closed",ident,now))
         return {"ok":True,"invoice_id":ident}
     if action=="payment":
         ident=data.get("invoice_id");amount=data.get("amount_cents");method=data.get("method");reference=data.get("reference","");request=data.get("request_id")
@@ -633,6 +642,8 @@ def billing_change(db,viewer,data,now):
             return {"ok":True,"replayed":True}
         if amount>billing_invoice(db,row,now)["balance_cents"]:raise ValueError("Pagamento excede saldo em aberto")
         db.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,request,amount,method,reference.strip(),now))
+        if row["basis"]=="active_network" and billing_invoice(db,row,now)["balance_cents"]==0:
+            settle_billing_cycle(db,group,row,now)
         return {"ok":True,"replayed":False}
     raise ValueError("Ação inválida")
 
@@ -706,3 +717,27 @@ def billing_tick(db,now):
         db.execute("INSERT OR IGNORE INTO billing_closures VALUES (?,?,?,?,?,?)",(group,period,due,state,ident,now))
         db.execute("UPDATE billing_automation SET next_due=? WHERE group_id=?",(next_billing_due(now,r["due_day"]),group))
     return len(rows)
+
+def archive_billing_device(db,code,now):
+    db.execute("INSERT INTO billing_archive_history VALUES (?,?) ON CONFLICT(code) DO UPDATE SET archived_at=excluded.archived_at",(code,now))
+
+def restore_billing_device(db,code,now):
+    row=db.execute("SELECT archived_at FROM billing_archive_history WHERE code=?",(code,)).fetchone()
+    if row and now-row["archived_at"]>30*86400:
+        db.execute("UPDATE billing_device_usage SET registered_at=?,first_used_at=NULL WHERE code=?",(now,code))
+    db.execute("DELETE FROM billing_archive_history WHERE code=?",(code,))
+
+def settle_billing_cycle(db,group,invoice,now):
+    auto=db.execute("""SELECT a.next_due,t.due_day FROM billing_automation a JOIN billing_terms t ON t.group_id=a.group_id
+        WHERE a.group_id=? AND a.enabled=1 AND t.basis='active_network'""",(group,)).fetchone()
+    if not auto:return
+    # Only the current/latest scheduled cycle may advance the date. Other debts still block.
+    latest=db.execute("SELECT max(due_date) FROM monthly_invoices WHERE group_id=? AND basis='active_network'",(group,)).fetchone()[0]
+    if invoice["due_date"]!=latest:return
+    outstanding=db.execute("""SELECT 1 FROM monthly_invoices i WHERE i.group_id=? AND i.basis='active_network'
+        AND i.total_cents>COALESCE((SELECT sum(p.amount_cents) FROM invoice_payments p WHERE p.invoice_id=i.id),0) LIMIT 1""",(group,)).fetchone()
+    if outstanding:return
+    paid_period=datetime.fromtimestamp(now,BILLING_TZ).strftime('%Y-%m')
+    proposed=advance_billing_due(paid_period,auto["due_day"])
+    due=max(proposed,advance_billing_due(invoice["due_date"],auto["due_day"]),auto["next_due"])
+    db.execute("UPDATE billing_automation SET next_due=? WHERE group_id=?",(due,group))
