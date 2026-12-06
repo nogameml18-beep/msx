@@ -50,6 +50,7 @@ class DirectTests(unittest.TestCase):
         self.assertNotEqual(one,two)
         self.assertEqual(d._cached('a','v1',self.a,'get_vod_categories'),two)
         self.assertEqual(d.flights,{})
+        self.assertEqual(d.diagnostics()['joined'],1)
         self.assertLessEqual(d.used,d.cache_bytes)
 
     def test_invalidation_and_failure_release_waiters_without_stale_cache(self):
@@ -161,6 +162,31 @@ class DirectTests(unittest.TestCase):
             self.assertTrue(first.result(5))
         self.assertTrue(d.refresh('b','v1',self.b))
         self.assertEqual(d.refreshes,{})
+
+    def test_diagnostics_counts_and_no_secrets(self):
+        from unittest.mock import patch
+        d=self.direct
+        empty=d.diagnostics()
+        self.assertIsNone(empty['hit_percent']);self.assertIsNone(empty['fetch_mean_ms'])
+        d.categories('private-owner','private-revision',self.a,'movie')
+        d.categories('private-owner','private-revision',self.a,'movie')
+        first=d.diagnostics()
+        self.assertEqual((first['hits'],first['misses'],first['fetch_ok'],first['hit_percent']),(1,1,1,50.0))
+        self.assertEqual(first['cache_bytes'],d.used)
+        self.assertGreaterEqual(first['fetch_mean_ms'],0)
+        with patch.object(d,'_request',side_effect=ValueError('private-secret')):
+            with self.assertRaises(ValueError):d.categories('b','v1',self.b,'movie')
+            with self.assertRaises(ValueError):d.refresh('b','v1',self.b)
+        self.assertTrue(d.refresh('private-owner','private-revision',self.a))
+        d.invalidate('private-owner')
+        final=d.diagnostics()
+        self.assertEqual(final['fetch_error'],1)
+        self.assertEqual(final['refresh_error'],1);self.assertEqual(final['refresh_ok'],1)
+        self.assertEqual(final['active_fetches'],0);self.assertEqual(final['active_refreshes'],0)
+        self.assertGreater(final['invalidations'],0)
+        self.assertEqual(final['cache_bytes'],0)
+        self.assertNotIn('private',json.dumps(final));self.assertNotIn('alice',json.dumps(final))
+        self.assertNotIn('secret',json.dumps(final))
 
     def test_recognize(self):
         self.assertIsNone(source_from_m3u('https://example.invalid/list.m3u'))

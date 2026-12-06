@@ -76,9 +76,12 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(data['database']);self.assertTrue(data['catalog'])
         self.assertEqual(data['queued'],1);self.assertEqual(data['running'],0)
         self.assertEqual(data['import_worker'],'not_running')
+        self.assertEqual(data['xtream_cache']['hits'],0)
+        self.assertIsNone(data['xtream_cache']['hit_percent'])
+        self.assertIsNone(data['xtream_cache']['fetch_mean_ms'])
         self.assertNotIn(b'example.invalid',body);self.assertNotIn(b'AABBCCDDEE',body)
         self.assertNotIn(str(server.DB).encode(),body);self.assertNotIn(server.PASSWORD.encode(),body)
-        self.assertIn(b'Diagn',get('/admin/diagnostics',admin)[1])
+        self.assertIn(b'Cache Xtream',get('/admin/diagnostics',admin)[1])
         self.assertTrue(server.BACKUP_GATE.begin())
         try:self.assertTrue(json.loads(get(path,admin)[1])['backup_in_progress'])
         finally:server.BACKUP_GATE.end()
@@ -86,7 +89,7 @@ class ApiTests(unittest.TestCase):
         try:
             server.CATALOG_V3=None
             data=json.loads(get(path,admin)[1])
-            self.assertFalse(data['catalog']);self.assertIsNone(data['queued'])
+            self.assertFalse(data['catalog']);self.assertIsNone(data['queued']);self.assertIsNone(data['xtream_cache'])
             self.assertEqual(get('/health')[0],200)
         finally:server.CATALOG_V3=original
 

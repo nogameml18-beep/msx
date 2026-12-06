@@ -24,7 +24,7 @@ def storage(path):
 def snapshot(db_path,catalog,gate):
     result={'checked_at':int(time.time()),'database':False,'catalog':False,
             'import_worker':'unavailable','queued':None,'running':None,
-            'database_storage':storage(db_path),'catalog_storage':None}
+            'database_storage':storage(db_path),'catalog_storage':None,'xtream_cache':None}
     with gate.lock:
         result['backup_in_progress']=gate.exporting
         result['operations_in_progress']=gate.active
@@ -34,6 +34,7 @@ def snapshot(db_path,catalog,gate):
     except (OSError,sqlite3.Error):pass
     if catalog is not None:
         result['catalog_storage']=storage(catalog.store.path)
+        result['xtream_cache']=catalog.direct.diagnostics()
         worker=catalog.worker
         result['import_worker']='running' if worker and worker.is_alive() else 'not_running'
         try:
@@ -51,6 +52,23 @@ def render(data):
         if value is None:return row(label,'Indisponível')
         pct=value['used_percent']
         return '<section><h2>'+html.escape(label)+'</h2>'+row('Banco e arquivos auxiliares',size(value['database_bytes']))+row('Espaço livre no sistema de arquivos',size(value['free_bytes']))+row('Ocupação do sistema de arquivos',str(pct)+'%' if pct is not None else 'Indisponível')+('</section>')
+    def cache_section(m):
+        if m is None:return '<section><h2>Cache Xtream</h2>'+row('Métricas','Indisponíveis')+'</section>'
+        rows=[('Dados brutos armazenados',size(m['cache_bytes'])+' / '+size(m['cache_limit_bytes'])),
+              ('Entradas armazenadas',m['cache_entries']),
+              ('Reaproveitamento direto',str(m['hit_percent'])+'%' if m['hit_percent'] is not None else 'Sem consultas'),
+              ('Consultas atendidas pelo cache',m['hits']),('Consultas novas',m['misses']),
+              ('Consultas simultâneas compartilhadas',m['joined']),
+              ('Consultas em andamento',str(m['active_fetches'])+' / '+str(m['fetch_limit'])),
+              ('Consultas recusadas por limite',m['busy']),('Esperas expiradas',m['timeouts']),
+              ('Consultas concluídas com sucesso',m['fetch_ok']),('Consultas com falha',m['fetch_error']),
+              ('Tempo médio de consulta nova',str(m['fetch_mean_ms'])+' ms' if m['fetch_mean_ms'] is not None else 'Sem consultas concluídas'),
+              ('Entradas removidas por espaço',m['evictions']),('Entradas invalidadas',m['invalidations']),
+              ('Atualizações em andamento',str(m['active_refreshes'])+' / '+str(m['refresh_limit'])),
+              ('Atualizações concluídas',m['refresh_ok']),('Atualizações com falha',m['refresh_error']),
+              ('Atualizações recusadas por limite ou duplicidade',m['refresh_busy']),
+              ('Tempo do motor desde inicialização',str(m['uptime_seconds'])+' s')]
+        return '<section><h2>Cache Xtream</h2>'+''.join(row(label,value) for label,value in rows)+'<p>Contadores acumulados desde a inicialização do processo. O tamanho do cache bruto não representa o consumo total de RAM. O tempo médio inclui consultas novas concluídas com sucesso ou falha, não mede a reprodução.</p></section>'
     ready=lambda v:'Leitura disponível' if v else 'Leitura indisponível'
     job={'running':'Em execução','not_running':'Não iniciado ou parado','unavailable':'Indisponível'}[data['import_worker']]
-    return '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Diagnóstico</title><style>body{background:#0b0a0f;color:#f6f2fa;font:16px system-ui;max-width:780px;margin:auto;padding:18px;overflow-wrap:anywhere}section{background:#15131b;border:1px solid #362b46;border-radius:12px;padding:16px;margin:14px 0}h1{font-size:25px}h2{font-size:18px}.row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid #30283b;padding:10px 0}.links{display:flex;gap:12px;flex-wrap:wrap}a{color:#d6b3ff;padding:8px 0}p{color:#c4b9cf;line-height:1.5}</style></head><body><main><h1>Diagnóstico operacional</h1><p>Consulta somente leitura. Não testa a reprodução nem a conexão com provedores.</p><nav class="links"><a href="/admin">Voltar ao painel</a><a href="/admin/diagnostics">Atualizar diagnóstico</a><a href="/admin/backup">Backup seguro</a></nav><section><h2>Serviços internos</h2>'''+row('Banco administrativo',ready(data['database']))+row('Banco de catálogo',ready(data['catalog']))+row('Processador de importações',job)+row('Importações na fila',data['queued'] if data['queued'] is not None else 'Indisponível')+row('Importações em processamento',data['running'] if data['running'] is not None else 'Indisponível')+row('Captura de backup', 'Em andamento' if data['backup_in_progress'] else 'Sem captura ativa')+row('Operações protegidas em andamento',data['operations_in_progress'])+'</section>'+volume('Armazenamento administrativo',data['database_storage'])+volume('Armazenamento de catálogo',data['catalog_storage'])+'<p>Os dois bancos podem compartilhar o mesmo volume. Não some o espaço livre. A disponibilidade de leitura não comprova a integridade completa dos bancos nem a existência de um backup válido.</p></main></body></html>'
+    return '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Diagnóstico</title><style>body{background:#0b0a0f;color:#f6f2fa;font:16px system-ui;max-width:780px;margin:auto;padding:18px;overflow-wrap:anywhere}section{background:#15131b;border:1px solid #362b46;border-radius:12px;padding:16px;margin:14px 0}h1{font-size:25px}h2{font-size:18px}.row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid #30283b;padding:10px 0}.links{display:flex;gap:12px;flex-wrap:wrap}a{color:#d6b3ff;padding:8px 0}p{color:#c4b9cf;line-height:1.5}</style></head><body><main><h1>Diagnóstico operacional</h1><p>Consulta somente leitura. Não testa a reprodução nem a conexão com provedores.</p><nav class="links"><a href="/admin">Voltar ao painel</a><a href="/admin/diagnostics">Atualizar diagnóstico</a><a href="/admin/backup">Backup seguro</a></nav><section><h2>Serviços internos</h2>'''+row('Banco administrativo',ready(data['database']))+row('Banco de catálogo',ready(data['catalog']))+row('Processador de importações',job)+row('Importações na fila',data['queued'] if data['queued'] is not None else 'Indisponível')+row('Importações em processamento',data['running'] if data['running'] is not None else 'Indisponível')+row('Captura de backup', 'Em andamento' if data['backup_in_progress'] else 'Sem captura ativa')+row('Operações protegidas em andamento',data['operations_in_progress'])+'</section>'+cache_section(data['xtream_cache'])+volume('Armazenamento administrativo',data['database_storage'])+volume('Armazenamento de catálogo',data['catalog_storage'])+'<p>Os dois bancos podem compartilhar o mesmo volume. Não some o espaço livre. A disponibilidade de leitura não comprova a integridade completa dos bancos nem a existência de um backup válido.</p></main></body></html>'

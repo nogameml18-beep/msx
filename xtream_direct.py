@@ -71,6 +71,23 @@ class XtreamDirect:
         self.lock=threading.Lock()
         self.flights={}
         self.refreshes={}
+        self.started=time.monotonic()
+        self.metrics=dict.fromkeys(('hits','misses','joined','busy','timeouts','evictions','invalidations','fetch_ok','fetch_error','refresh_ok','refresh_error','refresh_busy'),0)
+        self.fetch_elapsed=0.0
+
+    def diagnostics(self):
+        """Aggregate process-local counters only: no keys, URLs or credentials."""
+        with self.lock:
+            m=dict(self.metrics)
+            requests=m['hits']+m['misses']+m['joined']+m['busy']
+            completed=m['fetch_ok']+m['fetch_error']
+            return dict(m,uptime_seconds=int(time.monotonic()-self.started),
+                        cache_bytes=self.used,cache_limit_bytes=self.cache_bytes,
+                        cache_entries=len(self.cache),cache_ttl_seconds=self.ttl,
+                        active_fetches=len(self.flights),fetch_limit=MAX_CACHE_FLIGHTS,
+                        active_refreshes=len(self.refreshes),refresh_limit=MAX_REFRESH_FLIGHTS,
+                        hit_percent=round(100*m['hits']/requests,1) if requests else None,
+                        fetch_mean_ms=round(1000*self.fetch_elapsed/completed,1) if completed else None)
 
     def _request(self,source,action=None,**params):
         query=dict(source['auth'])
@@ -97,7 +114,7 @@ class XtreamDirect:
     def _invalidate_locked(self,owner):
         for key in list(self.cache):
             if key[0]==owner:
-                _,raw=self.cache.pop(key);self.used-=len(raw)
+                _,raw=self.cache.pop(key);self.used-=len(raw);self.metrics['invalidations']+=1
         for key,flight in self.flights.items():
             if key[0]==owner:
                 flight['invalidated']=True
@@ -113,11 +130,14 @@ class XtreamDirect:
         # Never allow an older or invalidated refresh to overwrite a newer cache.
         with self.lock:
             if owner in self.refreshes:
+                self.metrics['refresh_busy']+=1
                 raise ValueError('Atualização desta lista em andamento')
             if len(self.refreshes)>=MAX_REFRESH_FLIGHTS:
+                self.metrics['refresh_busy']+=1
                 raise ValueError('Atualizações ocupadas; tente novamente')
             ticket={'invalidated':False}
             self.refreshes[owner]=ticket
+        success=False
         try:
             self.probe(source)
             fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
@@ -141,15 +161,18 @@ class XtreamDirect:
                 self._invalidate_locked(owner)
                 for key,raw in staged:
                     while self.cache and self.used+len(raw)>self.cache_bytes:
-                        _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
+                        _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted);self.metrics['evictions']+=1
                     self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
+            success=True
             return True
         finally:
             with self.lock:
+                self.metrics['refresh_ok' if success else 'refresh_error']+=1
                 if self.refreshes.get(owner) is ticket:del self.refreshes[owner]
 
     def _wait_flight(self,flight):
         if not flight['event'].wait(CACHE_WAIT_SECONDS):
+            with self.lock:self.metrics['timeouts']+=1
             raise ValueError('Consulta em andamento; tente novamente')
         with self.lock:
             if flight['invalidated']:
@@ -170,17 +193,20 @@ class XtreamDirect:
                 stamp,value=item;self.used-=len(value)
                 if time.monotonic()-stamp<self.ttl:
                     self.cache[key]=(stamp,value);self.used+=len(value)
-                    raw=value
+                    raw=value;self.metrics['hits']+=1
             if raw is None:
                 flight=self.flights.get(key)
                 leader=flight is None
                 if leader:
                     if len(self.flights)>=MAX_CACHE_FLIGHTS:
+                        self.metrics['busy']+=1
                         raise ValueError('Provedor ocupado; tente novamente')
                     flight={'event':threading.Event(),'invalidated':False,'raw':None}
-                    self.flights[key]=flight
+                    self.flights[key]=flight;self.metrics['misses']+=1
+                else:self.metrics['joined']+=1
         if raw is not None:return json.loads(raw)
         if not leader:return self._wait_flight(flight)
+        started=time.monotonic();success=False
         try:
             raw,parsed=self._request(source,action,**params)
             with self.lock:
@@ -190,13 +216,16 @@ class XtreamDirect:
                 if old:self.used-=len(old[1])
                 if len(raw)<=self.cache_bytes:
                     while self.cache and self.used+len(raw)>self.cache_bytes:
-                        _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
+                        _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted);self.metrics['evictions']+=1
                     self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
                 flight['raw']=raw
+            success=True
             return parsed
         finally:
             # Failure also releases waiters and frees the slot. No failure is cached.
             with self.lock:
+                self.metrics['fetch_ok' if success else 'fetch_error']+=1
+                self.fetch_elapsed+=time.monotonic()-started
                 if self.flights.get(key) is flight:del self.flights[key]
                 flight['event'].set()
 
