@@ -213,6 +213,32 @@ class XtreamDirect:
                     result[key]=str(value)[:4000 if key=='plot' else 400];break
         return result
 
+    def epg(self,owner,revision,source,category,ident):
+        item=self.resolve_item(owner,revision,source,'live',category,ident)
+        data=self._cached(owner,revision,source,'get_short_epg',stream_id=item['id'],limit=8)
+        listings=data.get('epg_listings') if isinstance(data,dict) else None
+        if not isinstance(listings,list):raise ValueError('Guia de programação indisponível')
+        def decode(value):
+            raw=str(value or '')[:16000]
+            try:
+                decoded=base64.b64decode(raw,validate=True).decode('utf-8')
+                if decoded and all(c.isprintable() or c in '\\r\\n\\t' for c in decoded):return decoded[:4000]
+            except (ValueError,UnicodeError):pass
+            return raw[:4000]
+        def stamp(value):
+            try:
+                n=int(value)
+                return n if 0<n<4102444800 else None
+            except (TypeError,ValueError):return None
+        result=[]
+        for entry in listings[:8]:
+            if not isinstance(entry,dict):continue
+            start=stamp(entry.get('start_timestamp'));end=stamp(entry.get('stop_timestamp'))
+            result.append({'title':decode(entry.get('title')),'description':decode(entry.get('description')),
+                'start':start,'end':end,'start_label':str(entry.get('start') or '')[:40],
+                'end_label':str(entry.get('end') or '')[:40]})
+        return result
+
     def episodes(self,owner,revision,source,token):
         kind,ident,_=self._verify(owner,revision,token)
         if kind!='series':raise ValueError('Item não é uma série')
