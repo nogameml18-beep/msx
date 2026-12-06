@@ -138,6 +138,51 @@ class BrowserTests(unittest.TestCase):
                 http.shutdown();http.server_close();thread.join()
                 server.CATALOG_V3.close();server.CATALOG_V3=None
 
+    def test_delegated_modalities_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server.DB=Path(temp)/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    admin=browser.new_context()
+                    r=admin.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                    self.assertTrue(r.ok)
+                    r=admin.request.post(url+'/api/admin/subresellers',data={'name':'Annual parent','email':'annual@example.invalid','password':'fixture-password-123','annual':True,'monthly':False})
+                    self.assertTrue(r.ok)
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    r=context.request.post(url+'/api/admin/login',data={'email':'annual@example.invalid','password':'fixture-password-123'})
+                    self.assertTrue(r.ok)
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin/credits')
+                    expect(page.locator('#newMode option')).to_have_count(2)
+                    page.locator('#newName').fill('Child annual')
+                    page.locator('#newEmail').fill('childannual@example.invalid')
+                    page.locator('#newPassword').fill('fixture-password-123')
+                    page.locator('#newMode').select_option('annual')
+                    page.locator('#createButton').click()
+                    expect(page.locator('#tree')).to_contain_text('Child annual')
+                    page.locator('#tree a').click()
+                    page.get_by_role('button',name='Dados',exact=True).click()
+                    expect(page.locator('#commercialMode option')).to_have_count(2)
+                    expect(page.locator('#commercialMode')).to_have_value('annual')
+                    page.locator('#commercialMode').select_option('none')
+                    page.once('dialog',lambda d:d.accept())
+                    page.get_by_role('button',name='Salvar modalidades').click()
+                    expect(page.locator('#status')).to_have_text('Modalidades salvas.')
+                    expect(page.locator('#commercialMode')).to_have_value('none')
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+
     def test_reseller_detail_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             server.DB=Path(temp)/'devices.sqlite3'
