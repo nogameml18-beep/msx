@@ -95,6 +95,7 @@ class CatalogJobs:
                     created INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS device_playlist_owner ON device_playlists(device);
+                CREATE TABLE IF NOT EXISTS removed_primary (device TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS device_playlist_choice (
                     device TEXT PRIMARY KEY, playlist TEXT NOT NULL
                 );
@@ -144,15 +145,20 @@ class CatalogJobs:
         with self.store.connect() as db:
             if not db.execute('UPDATE device_playlists SET name=? WHERE device=? AND id=?',(name,device,ident)).rowcount:raise ValueError('Lista não encontrada')
         return self.playlist_rows(device)
+    def primary_removed(self,device):
+        with self.store.connect() as db:
+            return bool(db.execute('SELECT 1 FROM removed_primary WHERE device=?',(device,)).fetchone())
     def remove_playlist(self,device,ident):
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            if not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não encontrada')
+            if ident!=device and not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não encontrada')
+            if ident==device and not self.store._active(db,device):raise ValueError('Lista principal não encontrada')
             if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(ident,)).fetchone():raise ValueError('Aguarde a importação terminar')
             db.execute('DELETE FROM device_playlist_choice WHERE device=? AND playlist=?',(device,ident))
             db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(ident,))
             db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
             db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
+            if ident==device:db.execute('INSERT OR IGNORE INTO removed_primary(device) VALUES (?)',(device,))
         self.wake.set()
         return self.playlist_rows(device)
     def recover(self):
