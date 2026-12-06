@@ -51,6 +51,51 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_pix_issuance_audit_key_rotation_and_privacy(self):
+        import time
+        from datetime import datetime
+        now=int(time.time());period=datetime.fromtimestamp(now,server.credits.BILLING_TZ).strftime('%Y-%m')
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Pix Audit Payer','email':'pix-audit-payer@example.invalid','password':'fixture-password-123','monthly':True},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        _,_,r=self.post('/api/admin/login',{'email':'pix-audit-payer@example.invalid','password':'fixture-password-123'})
+        r=r.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Pix Audit Other','email':'pix-audit-other@example.invalid','password':'fixture-password-123','monthly':True},admin)
+        self.assertEqual(st,201)
+        _,_,other=self.post('/api/admin/login',{'email':'pix-audit-other@example.invalid','password':'fixture-password-123'})
+        other=other.split(';')[0]
+        def config(cookie,key):
+            return self.post('/api/admin/pix-settings',{'enabled':True,'key':key,'name':'Recebedor Teste','city':'Salvador'},cookie)
+        self.assertEqual(config(admin,'old-recipient@example.invalid')[0],200)
+        with server.connect() as db:
+            ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,period,'active_network',5,200,1000,period+'-26',now)).lastrowid
+        body={'group_id':group,'invoice_id':ident}
+        path='/api/admin/billing/pix'
+        st,first,_=self.post(path,body,r)
+        self.assertEqual(st,200)
+        self.assertIn('old-recipient@example.invalid',first['payload'])
+        self.assertEqual(config(admin,'new-recipient@example.invalid')[0],200)
+        st,second,_=self.post(path,body,r)
+        self.assertEqual(st,200)
+        self.assertIn('new-recipient@example.invalid',second['payload'])
+        self.assertNotEqual(first['txid'],second['txid'])
+        self.assertEqual(self.post(path,body,other)[0],403)
+        self.assertEqual(self.post('/api/admin/pix-settings',{'enabled':False},admin)[0],200)
+        self.assertEqual(self.post(path,body,r)[0],503)
+        with server.connect() as db:
+            history=server.pix_payload.configuration_history(db,None)
+            self.assertEqual([x['action'] for x in history],['disabled','updated','enabled'])
+            self.assertNotIn('old-recipient@example.invalid',str(history))
+            self.assertNotIn('new-recipient@example.invalid',str(history))
+            self.assertEqual(server.pix_payload.configuration_history(db,group),[])
+            invoice=server.credits.billing_snapshot(db,group,group,now)['invoices'][0]
+            self.assertEqual(invoice['balance_cents'],1000)
+            self.assertEqual(invoice['payments'],[])
+            self.assertEqual({x['txid'] for x in invoice['pix_issuances']},{first['txid'],second['txid']})
+            self.assertNotIn('old-recipient@example.invalid',str(invoice))
+            self.assertEqual(db.execute('SELECT count(*) FROM pix_code_issuances').fetchone()[0],2)
+
     def test_hierarchical_pix_recipient_and_reconciliation(self):
         import time
         from datetime import datetime
