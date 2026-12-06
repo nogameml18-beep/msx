@@ -12,6 +12,7 @@ RAILWAY=bool(os.environ.get('RAILWAY_SERVICE_ID'))
 VOLUME=os.environ.get('RAILWAY_VOLUME_MOUNT_PATH','')
 DB=Path(os.environ.get('WV_DB', str(Path(VOLUME)/'whovision.sqlite3') if VOLUME else str(BASE/'whovision.sqlite3')))
 PASSWORD=os.environ.get('WV_ADMIN_PASSWORD','')
+ADMIN_EMAIL=os.environ.get('WV_ADMIN_EMAIL','').strip().lower()
 PUBLIC=(os.environ.get('WV_PUBLIC_URL') or ('https://'+os.environ['RAILWAY_PUBLIC_DOMAIN'] if os.environ.get('RAILWAY_PUBLIC_DOMAIN') else '')).rstrip('/')
 SESSIONS={}; ATTEMPTS={}; LOCK=threading.Lock()
 DAY=86400
@@ -42,6 +43,15 @@ def connect():
 def init():
     with connect() as c:
         c.execute('CREATE TABLE IF NOT EXISTS devices(code TEXT PRIMARY KEY, tokenhash TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT "", expires INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, playlist TEXT NOT NULL DEFAULT "[]", seen INTEGER NOT NULL)')
+
+        c.execute('CREATE TABLE IF NOT EXISTS admin_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), email TEXT NOT NULL)')
+        c.execute('CREATE TABLE IF NOT EXISTS client_groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)')
+        c.execute("CREATE TABLE IF NOT EXISTS client_meta(code TEXT PRIMARY KEY, group_id INTEGER, category TEXT NOT NULL DEFAULT 'unclassified', contact TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0, was_blocked INTEGER NOT NULL DEFAULT 0)")
+        if ADMIN_EMAIL:
+            c.execute('INSERT INTO admin_identity(singleton,email) VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET email=excluded.email',(ADMIN_EMAIL,))
+
+def valid_email(value):
+    return isinstance(value,str) and len(value)<=254 and bool(re.fullmatch(r"[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)+",value))
 
 def digest(s): return hashlib.sha256(s.encode()).hexdigest()
 def device_mac(code):
@@ -141,9 +151,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
                 if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
                 return self.send(200,CATALOG_V3.provider.config())
+            if path=='/api/admin/account':
+                if not self.auth():return self.send(401,{'error':'Entre no painel'})
+                with connect() as c: row=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
+                return self.send(200,{'email':row['email'] if row else '', 'role':'admin'})
+            if path=='/api/admin/client-groups':
+                if not self.auth():return self.send(401,{'error':'Entre no painel'})
+                with connect() as c:rows=c.execute('SELECT id,name FROM client_groups ORDER BY name COLLATE NOCASE').fetchall()
+                return self.send(200,[dict(row) for row in rows])
             if path=='/api/admin/devices':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
-                with connect() as c: rows=c.execute('SELECT code,name,expires,blocked,playlist,seen FROM devices ORDER BY seen DESC').fetchall()
+                with connect() as c: rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,d.playlist,d.seen,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
                 counts={};direct={};removed=set()
                 if CATALOG_V3 is not None:
                     with CATALOG_V3.store.connect() as c:
@@ -154,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
                 for r in rows:
                     code=r['code'];n=counts.get(code,0 if code in removed or code in direct else len(json.loads(r['playlist'])))
                     x=direct.get(code,0)
-                    result.append(dict(code=code,mac=device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,has_catalog=bool(n or x),seen=r['seen']))
+                    result.append(dict(code=code,mac=device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],notes=r['notes'],archived=bool(r['archived'])))
                 return self.send(200,result)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
@@ -209,7 +227,13 @@ class Handler(BaseHTTPRequestHandler):
             d=self.read_json(); now=int(time.time())
             if path=='/api/admin/login':
                 if not self.rate(('login',self.client_address[0]),8,600):return self.send(429,{'error':'Muitas tentativas'})
-                if not hmac.compare_digest(digest(str(d.get('password',''))),digest(PASSWORD)):return self.send(401,{'error':'Senha inválida'})
+                email=str(d.get('email','')).strip().lower()
+                if not valid_email(email) or not hmac.compare_digest(digest(str(d.get('password',''))),digest(PASSWORD)):return self.send(401,{'error':'E-mail ou senha inválidos'})
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    identity=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
+                    if identity and not hmac.compare_digest(identity['email'].encode(),email.encode()):return self.send(401,{'error':'E-mail ou senha inválidos'})
+                    if not identity:c.execute('INSERT INTO admin_identity VALUES (1,?)',(email,))
                 sid=secrets.token_urlsafe(32)
                 with LOCK:SESSIONS[sid]=now+8*3600
                 cookie='wv_session='+sid+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800'+('; Secure' if self.origin().startswith('https:') else '')
@@ -320,6 +344,59 @@ class Handler(BaseHTTPRequestHandler):
                         if not d.get('supports_v3'):return self.send(409,{'error':'Atualize o player para o catálogo V3'})
                     else:result['items']=json.loads(legacy_playlist)
                 return self.send(200,result)
+            if path=='/api/admin/client-groups':
+                if not self.auth():return self.send(401,{'error':'Entre no painel'})
+                action=d.get('action');name=str(d.get('name','')).strip()
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    if action=='add':
+                        if not 1<=len(name)<=80:raise ValueError('Nome inválido')
+                        if c.execute('SELECT 1 FROM client_groups WHERE name=?',(name,)).fetchone():raise ValueError('Grupo já existe')
+                        c.execute('INSERT INTO client_groups(name) VALUES (?)',(name,))
+                    elif action=='rename':
+                        if not 1<=len(name)<=80:raise ValueError('Nome inválido')
+                        if c.execute('SELECT 1 FROM client_groups WHERE name=? AND id!=?',(name,int(d.get('id',0)))).fetchone():raise ValueError('Grupo já existe')
+                        if not c.execute('UPDATE client_groups SET name=? WHERE id=?',(name,int(d.get('id',0)))).rowcount:raise ValueError('Grupo não encontrado')
+                    else:raise ValueError('Ação inválida')
+                return self.send(200,{'ok':True})
+            if path=='/api/admin/clients':
+                if not self.auth():return self.send(401,{'error':'Entre no painel'})
+                action=d.get('action')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    if action=='edit':
+                        code=device_code(d.get('code',''));name=str(d.get('name','')).strip()
+                        if not c.execute('SELECT 1 FROM devices WHERE code=?',(code,)).fetchone():return self.send(404,{'error':'TV não encontrada'})
+                        category=d.get('category','unclassified')
+                        if category not in ('unclassified','annual','provider'):raise ValueError('Categoria inválida')
+                        if not 1<=len(name)<=100:raise ValueError('Nome inválido')
+                        group=d.get('group_id')
+                        if group is not None:
+                            group=int(group)
+                            if not c.execute('SELECT 1 FROM client_groups WHERE id=?',(group,)).fetchone():raise ValueError('Grupo não encontrado')
+                        contact=str(d.get('contact','')).strip();notes=str(d.get('notes','')).strip()
+                        if len(contact)>100 or len(notes)>1000:raise ValueError('Dados do cliente excedem o limite')
+                        c.execute('UPDATE devices SET name=? WHERE code=?',(name,code))
+                        c.execute('INSERT INTO client_meta(code,group_id,category,contact,notes) VALUES (?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET group_id=excluded.group_id,category=excluded.category,contact=excluded.contact,notes=excluded.notes',(code,group,category,contact,notes))
+                        return self.send(200,{'ok':True})
+                    if action not in ('archive','archive_expired','restore'):raise ValueError('Ação inválida')
+                    if action=='archive_expired':
+                        codes=[x['code'] for x in c.execute('SELECT d.code FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.expires>0 AND d.expires<=? AND COALESCE(m.archived,0)=0',(now,))]
+                    else:
+                        raw=d.get('codes',[])
+                        if not isinstance(raw,list) or not 1<=len(raw)<=500:raise ValueError('Selecione entre 1 e 500 dispositivos')
+                        codes=list(dict.fromkeys(device_code(x) for x in raw))
+                    changed=0
+                    for code in codes:
+                        row=c.execute('SELECT d.blocked,COALESCE(m.archived,0) AS archived,COALESCE(m.was_blocked,0) AS was_blocked FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?',(code,)).fetchone()
+                        if not row:raise ValueError('Dispositivo não encontrado')
+                        if action=='restore' and row['archived']:
+                            c.execute('UPDATE client_meta SET archived=0 WHERE code=?',(code,))
+                            c.execute('UPDATE devices SET blocked=? WHERE code=?',(row['was_blocked'],code));changed+=1
+                        elif action!='restore' and not row['archived']:
+                            c.execute('INSERT INTO client_meta(code,archived,was_blocked) VALUES (?,1,?) ON CONFLICT(code) DO UPDATE SET archived=1,was_blocked=excluded.was_blocked',(code,row['blocked']))
+                            c.execute('UPDATE devices SET blocked=1 WHERE code=?',(code,));changed+=1
+                return self.send(200,{'changed':changed})
             if path=='/api/admin/update':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
                 code=device_code(d.get('code','')); action=d.get('action')
@@ -335,6 +412,7 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE');r=c.execute('SELECT * FROM devices WHERE code=?',(code,)).fetchone()
                     if not r:return self.send(404,{'error':'TV não encontrada'})
+                    if action in ('activate','unblock') and c.execute('SELECT 1 FROM client_meta WHERE code=? AND archived=1',(code,)).fetchone():raise ValueError('Restaure o cliente da lixeira primeiro')
                     if action=='activate':
                         days=int(d.get('days',365));
                         if not 1<=days<=730:raise ValueError('Validade deve ter entre 1 e 730 dias')
