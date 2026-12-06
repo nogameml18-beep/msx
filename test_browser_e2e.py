@@ -5,6 +5,7 @@ external credentials or licensed provider media enter the public CI logs.
 """
 import os
 import contextlib
+import io
 from http.client import HTTPConnection
 import json
 import re
@@ -195,7 +196,9 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.continueSection')).to_have_count(0)
                     page.locator('#topNav button').filter(has_text='Configurações').click()
                     old_version=jobs.store.summary(playlists['Local'])['version']
-                    page.get_by_role('button',name=re.compile('Atualizar lista')).click()
+                    with page.expect_response(lambda response: response.url.endswith('/api/device/playlists/refresh')) as refresh_response:
+                        page.get_by_role('button',name=re.compile('Atualizar lista')).click()
+                    self.assertEqual(refresh_response.value.json()['state'],'queued')
                     expect(page.locator('.settingsNotice')).to_contain_text('Atualizando lista')
                     self.assertTrue(jobs.process_one())
                     expect(page.locator('.settingsNotice')).to_have_text('Lista atualizada com sucesso.',timeout=10000)
@@ -209,7 +212,9 @@ class BrowserTests(unittest.TestCase):
                         yield io.BytesIO(b'invalid catalog')
                     jobs.opener=broken
                     try:
-                        page.get_by_role('button',name=re.compile('Atualizar lista')).click()
+                        with page.expect_response(lambda response: response.url.endswith('/api/device/playlists/refresh')) as refresh_response:
+                            page.get_by_role('button',name=re.compile('Atualizar lista')).click()
+                        self.assertEqual(refresh_response.value.json()['state'],'queued')
                         expect(page.locator('.settingsNotice')).to_contain_text('Atualizando lista')
                         self.assertTrue(jobs.process_one())
                         expect(page.locator('.settingsNotice')).to_contain_text('catálogo anterior foi preservado',timeout=10000)
