@@ -6,6 +6,7 @@ import qrcode
 from qrcode.image.svg import SvgPathFillImage
 import os
 import re
+import secrets
 import unicodedata
 
 def _field(tag,value):
@@ -44,7 +45,32 @@ def recipient_configuration(db,group):
     owner=row[0] if row else 0
     return own_configuration(db,owner)
 
+def mask_key(key):
+    if not key:return None
+    if "@" in key:return "E-mail ••••"+key[-4:]
+    if key.startswith("+"):return "Celular ••••"+key[-4:]
+    if key.isdigit():return ("CPF" if len(key)==11 else "CNPJ")+" ••••"+key[-4:]
+    return "Aleatória ••••"+key[-4:]
+
+def configuration_history(db,owner):
+    return [dict(r) for r in db.execute("""SELECT action,previous_mask,new_mask,created_at
+        FROM pix_configuration_audit WHERE owner=? ORDER BY id DESC LIMIT 20""",(owner or 0,))]
+
+def issue_code(db,group,invoice_id,amount,now):
+    config=recipient_configuration(db,group)
+    if not config:raise ValueError("Pix do credor direto ainda não configurado")
+    row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
+    owner=(row[0] if row else None) or 0
+    txid="WV"+secrets.token_hex(10).upper()
+    code=build_payload(config,amount,txid)
+    qr=qr_svg_base64(code)
+    db.execute("""INSERT INTO pix_code_issuances(txid,invoice_id,creditor_owner,recipient_name,key_mask,amount_cents,created_at)
+        VALUES (?,?,?,?,?,?,?)""",(txid,invoice_id,owner,config["name"],mask_key(config["key"]),amount,now))
+    return {"payload":code,"qr_svg_base64":qr,"amount_cents":amount,"txid":txid,"recipient":config["name"],
+        "key_mask":mask_key(config["key"]),"mode":"manual","issued_at":now}
+
 def save_configuration(db,owner,data,now):
+    before=own_configuration(db,owner)
     enabled=data.get("enabled")
     if type(enabled) is not bool:raise ValueError("Configuração Pix inválida")
     if enabled:
@@ -56,6 +82,11 @@ def save_configuration(db,owner,data,now):
     db.execute("""INSERT INTO reseller_pix VALUES (?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
         enabled=excluded.enabled,pix_key=excluded.pix_key,name=excluded.name,city=excluded.city,updated_at=excluded.updated_at""",
         (owner or 0,int(enabled),config["key"],config["name"],config["city"],now))
+    after=config if enabled else None
+    if before!=after:
+        action="disabled" if not enabled else "updated" if before else "enabled"
+        db.execute("INSERT INTO pix_configuration_audit(owner,action,previous_mask,new_mask,created_at) VALUES (?,?,?,?,?)",
+            (owner or 0,action,mask_key(before["key"]) if before else None,mask_key(after["key"]) if after else None,now))
     return {"ok":True}
 
 def build_payload(config,cents,txid):

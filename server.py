@@ -320,8 +320,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 if identity.get('delegated'):return self.send(403,{'error':'Configuração Pix indisponível no acesso delegado'})
                 with connect() as c:
-                    cfg=pix_payload.own_configuration(c,identity.get('group_id'))
-                return self.send(200,{'enabled':bool(cfg),'configuration':cfg},headers={'Cache-Control':'no-store'})
+                    viewer=identity.get('group_id')
+                    if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                    cfg=pix_payload.own_configuration(c,viewer)
+                    history=pix_payload.configuration_history(c,viewer)
+                return self.send(200,{'enabled':bool(cfg),'configuration':cfg,'history':history},headers={'Cache-Control':'no-store'})
             if path=='/api/admin/billing-overview':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -656,8 +659,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 group=d.get('group_id');ident=d.get('invoice_id')
                 if type(ident) is not int or not 1<=ident<=2**63-1:raise ValueError('Fatura inválida')
+                if not self.rate(('pix-issue',identity.get('group_id') or 0),30,60):return self.send(429,{'error':'Aguarde antes de gerar novos códigos Pix'})
                 with connect() as c:
-                    c.execute('BEGIN')
+                    c.execute('BEGIN IMMEDIATE')
                     viewer=identity.get('group_id')
                     if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
                     if viewer is not None and group!=viewer:raise PermissionError('Somente a própria revenda pode consultar seu Pix')
@@ -668,9 +672,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not row:raise PermissionError('Fatura não autorizada')
                     amount=credits.billing_invoice(c,row,now)['balance_cents']
                     if amount<=0:raise ValueError('Fatura já quitada')
-                    txid='WV'+format(ident,'X')
-                    code=pix_payload.build_payload(config,amount,txid)
-                return self.send(200,{'payload':code,'qr_svg_base64':pix_payload.qr_svg_base64(code),'amount_cents':amount,'txid':txid,'recipient':config['name'],'mode':'manual'},headers={'Cache-Control':'no-store'})
+                    result=pix_payload.issue_code(c,group,ident,amount,now)
+                return self.send(200,result,headers={'Cache-Control':'no-store'})
             if path=='/api/admin/billing':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})

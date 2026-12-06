@@ -89,6 +89,15 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_pix (
         owner INTEGER PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
         pix_key TEXT NOT NULL,name TEXT NOT NULL,city TEXT NOT NULL,updated_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS pix_configuration_audit (
+        id INTEGER PRIMARY KEY,owner INTEGER NOT NULL,action TEXT NOT NULL,
+        previous_mask TEXT,new_mask TEXT,created_at INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS pix_config_audit_owner ON pix_configuration_audit(owner,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS pix_code_issuances (
+        txid TEXT PRIMARY KEY,invoice_id INTEGER NOT NULL REFERENCES monthly_invoices(id),
+        creditor_owner INTEGER NOT NULL,recipient_name TEXT NOT NULL,key_mask TEXT NOT NULL,
+        amount_cents INTEGER NOT NULL CHECK(amount_cents>0),created_at INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS pix_issuance_invoice ON pix_code_issuances(invoice_id,created_at)")
     db.execute("""CREATE TABLE IF NOT EXISTS pix_reconciliations (
         bank_id TEXT PRIMARY KEY,invoice_id INTEGER NOT NULL REFERENCES monthly_invoices(id),
         payment_id INTEGER NOT NULL UNIQUE REFERENCES invoice_payments(id),
@@ -593,6 +602,10 @@ def billing_snapshot(db,viewer,group,now):
     result["financial_blocked"]=financial_blocked(db,group,now)
     result["closures"]=[dict(r) for r in db.execute("SELECT period,due_date,state,captured_at FROM billing_closures WHERE group_id=? ORDER BY period DESC LIMIT 24",(group,))]
     result["invoices"]=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC LIMIT 120",(group,))]
+    if viewer==group or result["can_receive"]:
+        for invoice in result["invoices"]:
+            invoice["pix_issuances"]=[dict(r) for r in db.execute("""SELECT txid,recipient_name,key_mask,amount_cents,created_at
+                FROM pix_code_issuances WHERE invoice_id=? ORDER BY created_at DESC,rowid DESC LIMIT 10""",(invoice["id"],))]
     return result
 
 def billing_preview(db,group,period,now):
