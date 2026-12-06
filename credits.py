@@ -29,6 +29,11 @@ def init(db):
         parent_id INTEGER NOT NULL REFERENCES client_groups(id),
         CHECK(group_id!=parent_id))""")
     db.execute("CREATE INDEX IF NOT EXISTS reseller_parent_idx ON reseller_parents(parent_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS reseller_profiles (
+        group_id INTEGER PRIMARY KEY, phone TEXT NOT NULL DEFAULT '', created_at INTEGER)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS reseller_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL,
+        actor TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL)""")
 
 def parent_of(db, group):
     row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
@@ -154,3 +159,30 @@ def operation(db, data, actor, now, reseller_group=None):
 def principal_history(db):
     return [dict(row) for row in db.execute("""SELECT kind,group_id,delta,reason,created_at
         FROM annual_credit_operations WHERE actor LIKE 'admin:%' AND kind IN ('transfer','collect') ORDER BY id DESC LIMIT 100""")]
+
+def can_manage(db, target, viewer):
+    return viewer is None or parent_of(db,target)==viewer
+
+def detail(db, target, viewer, now):
+    rows=network(db,viewer)
+    row=next((r for r in rows if r["group_id"]==target),None)
+    if not row:raise PermissionError("Revenda não autorizada")
+    allowed=can_manage(db,target,viewer)
+    profile=db.execute("SELECT phone,created_at FROM reseller_profiles WHERE group_id=?",(target,)).fetchone()
+    parent=db.execute("SELECT name FROM client_groups WHERE id=?",(row["parent_id"],)).fetchone()
+    own=network(db,target)
+    counts=dict(db.execute("""SELECT COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 THEN 1 ELSE 0 END),0) AS active,
+        COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='annual' THEN 1 ELSE 0 END),0) AS annual,
+        COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='provider' THEN 1 ELSE 0 END),0) AS provider
+        FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=?""",(now,now,now,target)).fetchone())
+    clients=[]; history=[]; entries=[]
+    if allowed:
+        clients=[dict(r) for r in db.execute("""SELECT d.code,d.name,d.expires,d.blocked,m.category,m.archived
+            FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=? ORDER BY d.seen DESC LIMIT 200""",(target,))]
+        entries=snapshot(db,target)["entries"]
+        history=[dict(r) for r in db.execute("SELECT action,created_at FROM reseller_audit WHERE group_id=? ORDER BY id DESC LIMIT 100",(target,))]
+    return dict(row,phone=profile["phone"] if profile and allowed else "",
+        created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "WhoVision",
+        counts=counts,children=own,can_manage=allowed,clients=clients,entries=entries,history=history,
+        source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None)

@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, parse_qs
 from http.cookies import SimpleCookie
 from catalog_jobs import CatalogJobs
 import credits
-from credits_page import HTML as CREDIT_HTML
+from credits_page import HTML as CREDIT_HTML, DETAIL_HTML
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
 CATALOG_V3=None
 BASE=Path(__file__).resolve().parent
@@ -176,6 +176,26 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/admin/credits':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,CREDIT_HTML,'text/html; charset=utf-8')
+            if path=='/admin/reseller':
+                if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
+                return self.send(200,DETAIL_HTML,'text/html; charset=utf-8')
+            if path=='/api/admin/reseller-detail':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                try:
+                    group=int(parse_qs(urlsplit(self.path).query).get('group_id',['0'])[0])
+                    if not 1<=group<=2**63-1:raise ValueError()
+                except ValueError:return self.send(400,{'error':'Revenda inválida'})
+                with connect() as c:
+                    c.execute('BEGIN')
+                    viewer=None
+                    if identity['role']=='reseller':
+                        active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not active:return self.send(401,{'error':'Sessão inválida'})
+                        viewer=active['group_id']
+                    try:result=credits.detail(c,group,viewer,int(time.time()))
+                    except PermissionError:return self.send(403,{'error':'Revenda não autorizada'})
+                return self.send(200,result)
             if path=='/api/admin/credits':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -331,7 +351,42 @@ class Handler(BaseHTTPRequestHandler):
                     salt=secrets.token_hex(16)
                     c.execute('INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?)',(group,email,salt,reseller_hash(password,salt)))
                     if parent is not None:c.execute('INSERT INTO reseller_parents(group_id,parent_id) VALUES (?,?)',(group,parent))
+                    c.execute('INSERT INTO reseller_profiles(group_id,created_at) VALUES (?,?)',(group,now))
+                    c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if parent is None else 'reseller:'+str(parent),'Conta criada',now))
                 return self.send(201,{'ok':True,'group_id':group})
+            if path=='/api/admin/reseller-detail':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                group=d.get('group_id');action=d.get('action')
+                if type(group) is not int or not 1<=group<=2**63-1:raise ValueError('Revenda inválida')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    viewer=None
+                    if identity['role']=='reseller':
+                        active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not active:return self.send(401,{'error':'Sessão inválida'})
+                        viewer=active['group_id']
+                    if not credits.can_manage(c,group,viewer):return self.send(403,{'error':'Somente sub-revendas diretas'})
+                    if not c.execute('SELECT 1 FROM reseller_accounts WHERE group_id=?',(group,)).fetchone():return self.send(404,{'error':'Revenda não encontrada'})
+                    if action=='edit':
+                        name=d.get('name');phone=d.get('phone','')
+                        if not isinstance(name,str) or not 1<=len(name.strip())<=80 or not isinstance(phone,str) or len(phone)>60:raise ValueError('Dados inválidos')
+                        if c.execute('SELECT 1 FROM client_groups WHERE name=? AND id!=?',(name.strip(),group)).fetchone():raise ValueError('Nome já utilizado')
+                        c.execute('UPDATE client_groups SET name=? WHERE id=?',(name.strip(),group))
+                        c.execute('INSERT INTO reseller_profiles(group_id,phone) VALUES (?,?) ON CONFLICT(group_id) DO UPDATE SET phone=excluded.phone',(group,phone.strip()))
+                        event='Dados atualizados'
+                    elif action=='reset':
+                        password=d.get('password')
+                        if not isinstance(password,str) or not 12<=len(password)<=256:raise ValueError('Senha de 12 a 256 caracteres obrigatória')
+                        salt=secrets.token_hex(16)
+                        c.execute('UPDATE reseller_accounts SET salt=?,password_hash=?,generation=generation+1 WHERE group_id=?',(salt,reseller_hash(password,salt),group))
+                        event='Senha redefinida'
+                    elif action in ('enable','disable'):
+                        c.execute('UPDATE reseller_accounts SET enabled=?,generation=generation+1 WHERE group_id=?',(int(action=='enable'),group))
+                        event='Conta reativada' if action=='enable' else 'Conta suspensa'
+                    else:raise ValueError('Ação inválida')
+                    c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if viewer is None else 'reseller:'+str(viewer),event,now))
+                return self.send(200,{'ok':True})
             if path=='/api/admin/logout':
                 try:
                     cookies=SimpleCookie(self.headers.get('Cookie',''))

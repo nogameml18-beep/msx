@@ -167,6 +167,43 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'disable','group_id':groups[0]['id']},cookie)[0],200)
         self.assertEqual(get('/api/admin/credits',reseller)[0],401)
 
+    def test_reseller_details_and_management_scope(self):
+        def login(email,password):
+            st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(st,200)
+            return cookie.split(';')[0]
+        def detail(group,cookie):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET','/api/admin/reseller-detail?group_id='+str(group),headers={'Cookie':cookie})
+                r=c.getresponse();return r.status,json.loads(r.read())
+            finally:c.close()
+        def create(name,cookie):
+            st,d,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'test-password-123'},cookie)
+            self.assertEqual(st,201);return d['group_id']
+        admin=login('admin@example.invalid',server.PASSWORD)
+        a=create('Parent',admin);b=create('Other',admin)
+        parent=login('parent@example.invalid','test-password-123')
+        child=create('Child',parent)
+        child_cookie=login('child@example.invalid','test-password-123')
+        grand=create('Grand',child_cookie)
+        self.assertEqual(detail(b,parent)[0],403)
+        self.assertEqual(detail(child,parent)[1]['can_manage'],True)
+        self.assertEqual(detail(grand,parent)[1]['can_manage'],False)
+        self.assertEqual(detail(grand,admin)[1]['can_manage'],True)
+        payload={'action':'edit','group_id':child,'name':'Child edited','phone':'5571999999999'}
+        self.assertEqual(self.post('/api/admin/reseller-detail',payload,parent)[0],200)
+        self.assertEqual(detail(child,parent)[1]['phone'],'5571999999999')
+        self.assertEqual(self.post('/api/admin/reseller-detail',{**payload,'group_id':grand},parent)[0],403)
+        self.assertEqual(self.post('/api/admin/reseller-detail',{'action':'reset','group_id':child,'password':'new-password-123'},parent)[0],200)
+        self.assertEqual(detail(grand,child_cookie)[0],401)
+        child_cookie=login('child@example.invalid','new-password-123')
+        self.assertEqual(self.post('/api/admin/reseller-detail',{'action':'disable','group_id':child},parent)[0],200)
+        self.assertEqual(detail(grand,child_cookie)[0],401)
+        self.assertEqual(detail(child,parent)[1]['enabled'],0)
+        self.assertIn('Senha redefinida',[x['action'] for x in detail(child,parent)[1]['history']])
+        self.assertEqual(self.post('/api/admin/reseller-detail',{'action':'enable','group_id':child},parent)[0],200)
+
     def test_email_identity_and_client_management(self):
         from unittest.mock import patch
         _,a,_=self.post('/api/device/register',{})
