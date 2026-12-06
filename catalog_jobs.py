@@ -188,7 +188,11 @@ class CatalogJobs:
         self.check_space()
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            if initial_only and self.store._active(db,owner):raise ValueError('Lista existente protegida; alterações somente pelo administrador')
+            if initial_only:
+                existing=self.store._active(db,owner)
+                removed=db.execute('SELECT 1 FROM removed_primary WHERE device=?',(owner,)).fetchone()
+                additional=db.execute('SELECT 1 FROM device_playlists WHERE device=? LIMIT 1',(owner,)).fetchone()
+                if existing or removed or additional:raise ValueError('Lista protegida; alterações somente pelo administrador')
             if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone():
                 raise ValueError('Já existe uma importação para este dispositivo')
             if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
