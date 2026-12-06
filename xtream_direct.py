@@ -23,6 +23,8 @@ KINDS = {'live':('get_live_categories','get_live_streams','stream_id'),
 MAX_RESPONSE = 16*1024*1024
 CACHE_BYTES = 24*1024*1024
 CACHE_TTL = 120
+MAX_CACHE_FLIGHTS = 6
+CACHE_WAIT_SECONDS = 20
 SAFE_ID = re.compile(r'^[0-9]{1,18}$')
 SAFE_EXT = re.compile(r'^[a-zA-Z0-9]{1,8}$')
 
@@ -66,6 +68,7 @@ class XtreamDirect:
         self.ttl=ttl
         self.used=0
         self.lock=threading.Lock()
+        self.flights={}
 
     def _request(self,source,action=None,**params):
         query=dict(source['auth'])
@@ -89,11 +92,18 @@ class XtreamDirect:
             raise ValueError('Credenciais Xtream não autorizadas')
         return True
 
+    def _invalidate_locked(self,owner):
+        for key in list(self.cache):
+            if key[0]==owner:
+                _,raw=self.cache.pop(key);self.used-=len(raw)
+        for key,flight in self.flights.items():
+            if key[0]==owner:
+                flight['invalidated']=True
+                flight['event'].set()
+
     def invalidate(self,owner):
         with self.lock:
-            for key in list(self.cache):
-                if key[0]==owner:
-                    _,raw=self.cache.pop(key);self.used-=len(raw)
+            self._invalidate_locked(owner)
 
     def refresh(self,owner,revision,source):
         # Fetch and validate all category responses before touching the working cache.
@@ -108,38 +118,64 @@ class XtreamDirect:
             staged.append(((owner,revision,fingerprint,action,()),raw))
         if sum(len(raw) for _,raw in staged)>self.cache_bytes:raise ValueError('Categorias excedem o limite de cache')
         with self.lock:
-            for key in list(self.cache):
-                if key[0]==owner:
-                    _,raw=self.cache.pop(key);self.used-=len(raw)
+            self._invalidate_locked(owner)
             for key,raw in staged:
                 while self.cache and self.used+len(raw)>self.cache_bytes:
                     _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
                 self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
         return True
 
+    def _wait_flight(self,flight):
+        if not flight['event'].wait(CACHE_WAIT_SECONDS):
+            raise ValueError('Consulta em andamento; tente novamente')
+        with self.lock:
+            if flight['invalidated']:
+                raise ValueError('Lista atualizada; tente novamente')
+            raw=flight.get('raw')
+        if raw is None:
+            raise ValueError('Não foi possível consultar o provedor; tente novamente')
+        # Parse separately outside the lock: no mutable data shared by clients.
+        return json.loads(raw)
+
     def _cached(self,owner,revision,source,action,**params):
-        # Cache contains only raw JSON, not large expanded Python objects.
-        # Include a private keyed source fingerprint to prevent stale credentials
-        # from accidentally sharing cache even if a caller reuses a revision.
         fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
         key=(owner,revision,fingerprint,action,tuple(sorted(params.items())))
-        now=time.monotonic()
+        raw=None
         with self.lock:
             item=self.cache.pop(key,None)
             if item:
-                stamp,raw=item;self.used-=len(raw)
-                if now-stamp<self.ttl:
-                    self.cache[key]=(stamp,raw);self.used+=len(raw)
-                    return json.loads(raw)
-        raw,parsed=self._request(source,action,**params)
-        with self.lock:
-            old=self.cache.pop(key,None)
-            if old:self.used-=len(old[1])
-            if len(raw)<=self.cache_bytes:
-                while self.cache and self.used+len(raw)>self.cache_bytes:
-                    _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
-                self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
-        return parsed
+                stamp,value=item;self.used-=len(value)
+                if time.monotonic()-stamp<self.ttl:
+                    self.cache[key]=(stamp,value);self.used+=len(value)
+                    raw=value
+            if raw is None:
+                flight=self.flights.get(key)
+                leader=flight is None
+                if leader:
+                    if len(self.flights)>=MAX_CACHE_FLIGHTS:
+                        raise ValueError('Provedor ocupado; tente novamente')
+                    flight={'event':threading.Event(),'invalidated':False,'raw':None}
+                    self.flights[key]=flight
+        if raw is not None:return json.loads(raw)
+        if not leader:return self._wait_flight(flight)
+        try:
+            raw,parsed=self._request(source,action,**params)
+            with self.lock:
+                if flight['invalidated']:
+                    raise ValueError('Lista atualizada; tente novamente')
+                old=self.cache.pop(key,None)
+                if old:self.used-=len(old[1])
+                if len(raw)<=self.cache_bytes:
+                    while self.cache and self.used+len(raw)>self.cache_bytes:
+                        _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
+                    self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
+                flight['raw']=raw
+            return parsed
+        finally:
+            # Failure also releases waiters and frees the slot. No failure is cached.
+            with self.lock:
+                if self.flights.get(key) is flight:del self.flights[key]
+                flight['event'].set()
 
     def categories(self,owner,revision,source,kind):
         if kind not in KINDS:raise ValueError('Tipo inválido')

@@ -25,6 +25,82 @@ class DirectTests(unittest.TestCase):
         self.direct=XtreamDirect(opener,cache_bytes=50000)
         self.a=source_from_m3u('http://origin.example/get.php?username=alice&password=secret&type=m3u_plus&output=mpegts')
         self.b=source_from_m3u('http://origin.example/get.php?username=bob&password=other&type=m3u_plus&output=mpegts')
+    def test_concurrent_cache_miss_shares_request_and_isolates_results(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from unittest.mock import patch
+        d=self.direct;entered=threading.Event();release=threading.Event();joined=threading.Event()
+        original=d._request;wait=d._wait_flight
+        def slow(*args,**kwargs):
+            entered.set()
+            if not release.wait(5):raise AssertionError('fixture timeout')
+            return original(*args,**kwargs)
+        def follower(flight):
+            joined.set();return wait(flight)
+        with patch.object(d,'_request',side_effect=slow),patch.object(d,'_wait_flight',side_effect=follower),ThreadPoolExecutor(max_workers=2) as pool:
+            first=pool.submit(d._cached,'a','v1',self.a,'get_vod_categories')
+            try:
+                self.assertTrue(entered.wait(5))
+                second=pool.submit(d._cached,'a','v1',self.a,'get_vod_categories')
+                self.assertTrue(joined.wait(5))
+            finally:release.set()
+            one,two=first.result(5),second.result(5)
+        self.assertEqual(self.calls,[('alice','get_vod_categories','')])
+        self.assertEqual(one,two);one[0]['category_name']='mutated'
+        self.assertNotEqual(one,two)
+        self.assertEqual(d._cached('a','v1',self.a,'get_vod_categories'),two)
+        self.assertEqual(d.flights,{})
+        self.assertLessEqual(d.used,d.cache_bytes)
+
+    def test_invalidation_and_failure_release_waiters_without_stale_cache(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from unittest.mock import patch
+        d=self.direct;original=d._request;wait=d._wait_flight
+        for invalidate in (True,False):
+            entered=threading.Event();release=threading.Event();joined=threading.Event()
+            def slow(*args,**kwargs):
+                entered.set()
+                if not release.wait(5):raise AssertionError('fixture timeout')
+                if not invalidate:raise ValueError('fixture unavailable')
+                return original(*args,**kwargs)
+            def follower(flight):
+                joined.set();return wait(flight)
+            with patch.object(d,'_request',side_effect=slow),patch.object(d,'_wait_flight',side_effect=follower),ThreadPoolExecutor(max_workers=2) as pool:
+                first=pool.submit(d._cached,'a','v1',self.a,'get_vod_categories')
+                try:
+                    self.assertTrue(entered.wait(5))
+                    second=pool.submit(d._cached,'a','v1',self.a,'get_vod_categories')
+                    self.assertTrue(joined.wait(5))
+                    if invalidate:d.invalidate('a')
+                finally:release.set()
+                for future in (first,second):
+                    with self.assertRaises(ValueError):future.result(5)
+            self.assertEqual(d.flights,{})
+            self.assertFalse(d.cache);self.assertEqual(d.used,0)
+        self.assertEqual(d.categories('a','v1',self.a,'movie')[0]['id'],'1')
+
+    def test_cache_concurrency_limit_preserves_existing_hits(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from unittest.mock import patch
+        d=self.direct;original=d._request
+        self.assertEqual(d.categories('cached','v1',self.a,'movie')[0]['id'],'1')
+        entered=threading.Event();release=threading.Event()
+        def slow(*args,**kwargs):
+            entered.set()
+            if not release.wait(5):raise AssertionError('fixture timeout')
+            return original(*args,**kwargs)
+        with patch('xtream_direct.MAX_CACHE_FLIGHTS',1),patch.object(d,'_request',side_effect=slow),ThreadPoolExecutor(max_workers=1) as pool:
+            first=pool.submit(d.categories,'a','v1',self.a,'movie')
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(d.categories('cached','v1',self.a,'movie')[0]['id'],'1')
+                with self.assertRaisesRegex(ValueError,'ocupado'):d.categories('b','v1',self.b,'movie')
+            finally:release.set()
+            self.assertEqual(first.result(5)[0]['id'],'1')
+        self.assertEqual(d.categories('b','v1',self.b,'movie')[0]['id'],'2')
+
     def test_recognize(self):
         self.assertIsNone(source_from_m3u('https://example.invalid/list.m3u'))
         self.assertTrue(self.direct.probe(self.a))
