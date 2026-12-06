@@ -112,9 +112,6 @@ class ApiTests(unittest.TestCase):
         for name in ('A','B'):
             self.assertEqual(self.post('/api/admin/client-groups',{'action':'add','name':name},cookie)[0],200)
         groups=get('/api/admin/client-groups',cookie)[1]
-        fund={'action':'fund','group_id':0,'quantity':30,'request_id':'credit-fund-00001','reason':'Initial purchase'}
-        self.assertEqual(self.post('/api/admin/credits',fund,cookie)[1]['root_balance'],30)
-        self.assertTrue(self.post('/api/admin/credits',fund,cookie)[1]['replayed'])
         for i,g in enumerate(groups):
             credentials={'email':f'reseller{i}@example.invalid','password':'test-only-password'}
             self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'save','group_id':g['id'],**credentials},cookie)[0],200)
@@ -128,12 +125,12 @@ class ApiTests(unittest.TestCase):
         self.assertEqual([w['group_id'] for w in result['wallets']],[groups[0]['id']])
         self.assertEqual(len(result['entries']),1)
         self.assertEqual(result['wallets'][0]['balance'],10)
-        self.assertEqual(self.post('/api/admin/credits',payload,reseller)[0],401)
-        self.assertEqual(get('/api/admin/credits',cookie)[1]['root_balance'],9)
+        self.assertEqual(self.post('/api/admin/credits',payload,reseller)[0],403)
+        self.assertTrue(get('/api/admin/credits',cookie)[1]['unlimited'])
         self.assertNotIn('root_balance',result)
-        self.assertEqual(self.post('/api/admin/credits',{**payload,'quantity':10,'request_id':'credit-test-debit'},cookie)[0],400)
+        self.assertEqual(self.post('/api/admin/credits',{**payload,'action':'collect','quantity':999,'request_id':'credit-test-debit'},cookie)[0],400)
         collect={**payload,'action':'collect','quantity':2,'request_id':'credit-collect-01'}
-        self.assertEqual(self.post('/api/admin/credits',collect,cookie)[1]['root_balance'],11)
+        self.assertTrue(self.post('/api/admin/credits',collect,cookie)[1]['unlimited'])
         _,device,_=self.post('/api/device/register',{})
         self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Test TV','category':'annual','group_id':groups[0]['id']},cookie)[0],200)
         annual={'action':'annual','group_id':groups[0]['id'],'code':device['code'],'reason':'Annual license','request_id':'annual-test-00001'}
@@ -145,7 +142,28 @@ class ApiTests(unittest.TestCase):
         renewed=self.post('/api/admin/credits',{**annual,'request_id':'annual-test-00002'},reseller)[1]
         self.assertEqual(renewed['expires']-receipt['expires'],365*86400)
         self.assertEqual(renewed['balance'],8)
-        self.assertEqual(get('/api/admin/credits',cookie)[1]['root_balance'],11)
+        self.assertTrue(get('/api/admin/credits',cookie)[1]['unlimited'])
+        status,child,_=self.post('/api/admin/subresellers',{'name':'Child','email':'child@example.invalid','password':'child-password-123'},reseller)
+        self.assertEqual(status,201)
+        move={'action':'transfer','group_id':child['group_id'],'quantity':5,'request_id':'nested-transfer-01','reason':'Child purchase'}
+        status,movement,_=self.post('/api/admin/credits',move,reseller)
+        self.assertEqual(status,200)
+        self.assertEqual(movement['own_balance'],3)
+        self.assertTrue(self.post('/api/admin/credits',move,reseller)[1]['replayed'])
+        self.assertEqual(self.post('/api/admin/credits',{**move,'quantity':4,'request_id':'nested-transfer-02'},reseller)[0],400)
+        _,_,child_cookie=self.post('/api/admin/login',{'email':'child@example.invalid','password':'child-password-123'})
+        child_cookie=child_cookie.split(';')[0]
+        status,grandchild,_=self.post('/api/admin/subresellers',{'name':'Grandchild','email':'grandchild@example.invalid','password':'grand-password-123'},child_cookie)
+        self.assertEqual(status,201)
+        gm={**move,'group_id':grandchild['group_id'],'quantity':2,'request_id':'nested-transfer-03'}
+        self.assertEqual(self.post('/api/admin/credits',gm,child_cookie)[1]['own_balance'],3)
+        self.assertEqual(self.post('/api/admin/credits',gm,reseller)[0],403)
+        self.assertEqual(self.post('/api/admin/credits',{**move,'action':'collect','quantity':2,'request_id':'nested-collect-001'},reseller)[1]['own_balance'],5)
+        self.assertEqual(self.post('/api/admin/credits',{**move,'action':'collect','quantity':2,'request_id':'nested-collect-002'},reseller)[0],400)
+        data=get('/api/admin/credits',reseller)[1]
+        self.assertEqual({x['group_id'] for x in data['network']},{child['group_id'],grandchild['group_id']})
+        self.assertEqual(data['wallets'][0]['balance'],5)
+        self.assertEqual({x['group_id'] for x in get('/api/admin/credits',child_cookie)[1]['network']},{grandchild['group_id']})
         self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'disable','group_id':groups[0]['id']},cookie)[0],200)
         self.assertEqual(get('/api/admin/credits',reseller)[0],401)
 

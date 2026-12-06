@@ -5,11 +5,12 @@ HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 </style></head><body><main><a href="/admin">← Voltar ao painel</a><h1>Créditos e saldo</h1>
 <p><small>Créditos de licença WhoVision. Consulte os saldos e as últimas 100 movimentações.</small></p>
 <div id="status" role="status" aria-live="polite"></div>
-<section class="panel" id="principal" hidden><h2>Seu saldo principal</h2><div class="balance" id="rootBalance"></div><p><small>1 crédito = 1 TV por 365 dias. Transferências saem deste saldo; recolhimentos retornam a ele.</small></p><div id="rootHistory"></div></section>
+<section class="panel" id="principal" hidden><h2>Seu saldo principal</h2><div class="balance" id="rootBalance"></div><p><small>1 crédito = 1 TV por 365 dias. O administrador tem créditos ilimitados. Revendas distribuem apenas créditos disponíveis.</small></p><div id="rootHistory"></div></section>
 <section class="panel"><h2>Carteiras</h2><div id="wallets" class="grid"></div></section>
+<section class="panel" id="network" hidden><h2>Minha rede de sub-revendas</h2><div id="tree"></div><form id="create"><label for="newName">Nome da sub-revenda</label><input id="newName" required maxlength="80"><label for="newEmail">E-mail</label><input id="newEmail" required type="email" maxlength="254"><label for="newPassword">Senha inicial (mínimo 12 caracteres)</label><input id="newPassword" required type="password" minlength="12" maxlength="256" autocomplete="new-password"><button id="createButton">Criar sub-revenda</button></form></section>
 <section class="panel" id="adjust" hidden><h2>Movimentar créditos</h2><form id="form">
 <label for="group">Revenda</label><select id="group" required></select>
-<label for="kind">Operação</label><select id="kind"><option value="transfer">Passar créditos</option><option value="collect">Recolher créditos</option><option value="fund">Registrar recarga do saldo principal</option></select>
+<label for="kind">Operação</label><select id="kind"><option value="transfer">Passar créditos</option><option value="collect">Recolher créditos</option></select>
 <label for="qty">Quantidade</label><input id="qty" type="number" min="1" max="1000000000" step="1" required>
 <label for="reason">Justificativa</label><input id="reason" minlength="3" maxlength="250" required>
 <button id="submit">Confirmar movimentação</button></form></section>
@@ -35,16 +36,27 @@ async function load(){
   const card=node('div','','wallet');
   card.append(node('strong',w.name),node('div',w.balance.toLocaleString('pt-BR')+' créditos','balance'),node('small',w.enabled?'Ativa':'Suspensa'));
   $('wallets').append(card);
-  const opt=node('option',w.name);opt.value=w.group_id;$('group').append(opt);
  }
+ ownGroup=role==='reseller'?data.wallets[0]?.group_id:null;
+ $('network').hidden=false;$('tree').replaceChildren();
+ const names=new Map(data.network.map(w=>[w.group_id,w.name]));
+ for(const w of data.network){
+  const row=node('div','','entry');
+  row.append(node('strong',w.name+' · '+w.balance+' créditos'),node('div',w.email),node('small','Sub-revenda de '+(w.parent_id===ownGroup&&ownGroup!==null?'você':names.get(w.parent_id)||'WhoVision')+' · '+(w.enabled?'Ativa':'Suspensa')));
+  $('tree').append(row);
+  if(role==='admin'||w.parent_id===ownGroup){
+   const opt=node('option',w.name+' ('+w.balance+' créditos)');opt.value=w.group_id;$('group').append(opt);
+  }
+ }
+ if(!data.network.length)$('tree').append(node('p','Nenhuma sub-revenda cadastrada.'));
  if(selected)$('group').value=selected;
- if(!$('group').value&&data.wallets.length)$('group').selectedIndex=0;
- $('adjust').hidden=role!=='admin';
+ if(!$('group').value&&$('group').options.length)$('group').selectedIndex=0;
+ $('adjust').hidden=!$('group').options.length;
  $('principal').hidden=role!=='admin';
  if(role==='admin'){
-  $('rootBalance').textContent=data.root_balance+' créditos';
+  $('rootBalance').textContent='∞ Créditos ilimitados';
   $('rootHistory').replaceChildren();
-  for(const x of data.root_history.slice(0,10))$('rootHistory').append(node('div',(x.kind==='fund'?'Recarga':x.kind==='transfer'?'Transferência':'Recolhimento')+' · '+x.reason+' · Saldo principal: '+x.root_after,'entry'));
+  for(const x of data.root_history.slice(0,10))$('rootHistory').append(node('div',(x.kind==='fund'?'Recarga':x.kind==='transfer'?'Transferência':'Recolhimento')+' · '+x.reason+' · '+Math.abs(x.delta)+' créditos','entry'));
   $('group').required=$('kind').value!=='fund';$('group').disabled=$('kind').value==='fund';
  }else{
   ownGroup=data.wallets[0]?.group_id;
@@ -64,7 +76,14 @@ async function load(){
   $('entries').append(row);
  }
 }
-$('kind').addEventListener('change',()=>{$('group').required=$('kind').value!=='fund';$('group').disabled=$('kind').value==='fund'});
+$('create').addEventListener('submit',async e=>{
+ e.preventDefault();$('createButton').disabled=true;
+ try{
+  await api('/api/admin/subresellers',{name:$('newName').value,email:$('newEmail').value,password:$('newPassword').value});
+  $('create').reset();try{await load()}catch(e){}msg('Sub-revenda criada com saldo inicial zero.');
+ }catch(e){msg(e.message+' · Se o resultado for incerto, confira a rede antes de repetir.')}
+ finally{$('newPassword').value='';$('createButton').disabled=false}
+});
 function requestId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}
 $('activate').addEventListener('click',async()=>{
  if(!licensePending){

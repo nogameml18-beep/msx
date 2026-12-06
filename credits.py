@@ -24,6 +24,31 @@ def init(db):
         group_id INTEGER NOT NULL, delta INTEGER NOT NULL, root_after INTEGER NOT NULL,
         reason TEXT NOT NULL, created_at INTEGER NOT NULL, result TEXT NOT NULL)""")
 
+    db.execute("""CREATE TABLE IF NOT EXISTS reseller_parents (
+        group_id INTEGER PRIMARY KEY REFERENCES client_groups(id),
+        parent_id INTEGER NOT NULL REFERENCES client_groups(id),
+        CHECK(group_id!=parent_id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS reseller_parent_idx ON reseller_parents(parent_id)")
+
+def parent_of(db, group):
+    row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
+    return row[0] if row else None
+
+def network(db, group=None):
+    rows=db.execute("""SELECT a.group_id,g.name,a.email,a.enabled,p.parent_id,
+        COALESCE((SELECT balance_after FROM reseller_credit_ledger l WHERE l.group_id=a.group_id ORDER BY l.id DESC LIMIT 1),0) AS balance
+        FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
+        LEFT JOIN reseller_parents p ON p.group_id=a.group_id ORDER BY g.name COLLATE NOCASE""").fetchall()
+    if group is None:return [dict(r) for r in rows]
+    children={}
+    for row in rows:children.setdefault(row["parent_id"],[]).append(row)
+    result=[];seen={group};stack=list(reversed(children.get(group,[])))
+    while stack:
+        row=stack.pop();key=row["group_id"]
+        if key in seen:continue
+        seen.add(key);result.append(dict(row));stack.extend(reversed(children.get(key,[])))
+    return result
+
 def balance(db, group):
     row = db.execute("SELECT balance_after FROM reseller_credit_ledger WHERE group_id=? ORDER BY id DESC LIMIT 1", (group,)).fetchone()
     return row[0] if row else 0
@@ -69,12 +94,8 @@ def snapshot(db, group=None):
         WHERE (? IS NULL OR l.group_id=?) ORDER BY l.id DESC LIMIT 100""",(group,group))]
     return {"wallets":wallets,"entries":entries}
 
-def root_balance(db):
-    row=db.execute("SELECT root_after FROM annual_credit_operations ORDER BY id DESC LIMIT 1").fetchone()
-    return row[0] if row else 0
-
 def operation(db, data, actor, now, reseller_group=None):
-    """One atomic operation; caller must hold BEGIN IMMEDIATE."""
+    """Atomic movement. Root issues unlimited credits; finite wallets conserve credits."""
     kind=data.get("action")
     group=data.get("group_id",0)
     qty=data.get("quantity")
@@ -83,40 +104,36 @@ def operation(db, data, actor, now, reseller_group=None):
     code=data.get("code","")
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):
         raise ValueError("Identificador inválido")
-    if type(group) is not int or not 0<=group<=2**63-1:
+    if type(group) is not int or not 1<=group<=2**63-1:
         raise ValueError("Revenda inválida")
     if not isinstance(reason,str) or not 3<=len(reason.strip())<=250:
         raise ValueError("Informe uma justificativa")
     reason=reason.strip()
     if kind=="annual":
-        if reseller_group is None or group!=reseller_group:
-            raise ValueError("Cliente não autorizado")
-        if not isinstance(code,str) or not re.fullmatch(r"[0-9A-F]{10}",code):
-            raise ValueError("Dispositivo inválido")
+        if reseller_group is None or group!=reseller_group:raise ValueError("Cliente não autorizado")
+        if not isinstance(code,str) or not re.fullmatch(r"[0-9A-F]{10}",code):raise ValueError("Dispositivo inválido")
         qty=1
-    elif reseller_group is not None:
-        raise ValueError("Operação exclusiva do administrador")
-    elif kind not in ("fund","transfer","collect") or type(qty) is not int or not 1<=qty<=MAX_BALANCE:
-        raise ValueError("Operação ou quantidade inválida")
-    if kind=="fund" and group!=0 or kind!="fund" and group==0:
-        raise ValueError("Carteira inválida")
+    elif kind in ("transfer","collect"):
+        if type(qty) is not int or not 1<=qty<=MAX_BALANCE:raise ValueError("Quantidade inválida")
+        if reseller_group is not None and parent_of(db,group)!=reseller_group:
+            raise PermissionError("Somente sub-revendas diretas")
+    else:raise ValueError("Operação inválida")
     fingerprint=json.dumps([kind,group,qty,reason,code,actor],ensure_ascii=False,separators=(",",":"))
     previous=db.execute("SELECT fingerprint,result FROM annual_credit_operations WHERE request_id=?",(request,)).fetchone()
     if previous:
         if previous["fingerprint"]!=fingerprint:raise ValueError("Identificador já utilizado em outra operação")
-        return dict(json.loads(previous["result"]),replayed=True)
-    root=root_balance(db)
+        result=json.loads(previous["result"])
+        result.pop("root_balance",None)
+        if reseller_group is None:result["unlimited"]=True
+        return dict(result,replayed=True)
     key="annual-"+hashlib.sha256(request.encode()).hexdigest()
-    if kind=="fund":
-        root+=qty
-        if root>MAX_BALANCE:raise ValueError("Limite excedido")
-        result={"balance":root}
-        delta=qty
-    elif kind in ("transfer","collect"):
+    if kind in ("transfer","collect"):
         delta=qty if kind=="transfer" else -qty
-        root-=delta
-        if not 0<=root<=MAX_BALANCE:raise ValueError("Saldo principal insuficiente ou limite excedido")
+        # Both entries share a transaction; a failure rolls back the pair.
+        if reseller_group is not None:
+            adjust(db,dict(group_id=reseller_group,delta=-delta,request_id=key+"-parent",reason=reason),actor,now)
         result=adjust(db,dict(group_id=group,delta=delta,request_id=key,reason=reason),actor,now)
+        if reseller_group is not None:result["own_balance"]=balance(db,reseller_group)
     else:
         row=db.execute("""SELECT d.expires,d.blocked,m.archived,m.group_id FROM devices d
             JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
@@ -129,11 +146,11 @@ def operation(db, data, actor, now, reseller_group=None):
         db.execute("UPDATE client_meta SET category='annual' WHERE code=?",(code,))
         result["expires"]=expires
     result.update(ok=True,replayed=False)
-    if reseller_group is None:result["root_balance"]=root
+    if reseller_group is None:result["unlimited"]=True
     db.execute("""INSERT INTO annual_credit_operations(request_id,fingerprint,actor,kind,group_id,delta,root_after,reason,created_at,result)
-        VALUES (?,?,?,?,?,?,?,?,?,?)""",(request,fingerprint,actor,kind,group,delta,root,reason,now,json.dumps(result)))
+        VALUES (?,?,?,?,?,?,?,?,?,?)""",(request,fingerprint,actor,kind,group,delta,0,reason,now,json.dumps(result)))
     return result
 
 def principal_history(db):
-    return [dict(row) for row in db.execute("""SELECT kind,group_id,delta,root_after,reason,created_at
-        FROM annual_credit_operations WHERE kind!='annual' ORDER BY id DESC LIMIT 100""")]
+    return [dict(row) for row in db.execute("""SELECT kind,group_id,delta,reason,created_at
+        FROM annual_credit_operations WHERE actor LIKE 'admin:%' AND kind IN ('transfer','collect') ORDER BY id DESC LIMIT 100""")]
