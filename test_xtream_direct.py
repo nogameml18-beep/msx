@@ -101,6 +101,67 @@ class DirectTests(unittest.TestCase):
             self.assertEqual(first.result(5)[0]['id'],'1')
         self.assertEqual(d.categories('b','v1',self.b,'movie')[0]['id'],'2')
 
+    def test_refresh_cannot_repopulate_invalidated_owner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from unittest.mock import patch
+        d=self.direct;entered=threading.Event();release=threading.Event()
+        original=d._request
+        d.categories('a','v1',self.a,'movie')
+        def slow(source,action=None,**params):
+            if action=='get_live_categories':
+                entered.set()
+                if not release.wait(5):raise AssertionError('fixture timeout')
+            return original(source,action,**params)
+        with patch.object(d,'_request',side_effect=slow),ThreadPoolExecutor(max_workers=1) as pool:
+            pending=pool.submit(d.refresh,'a','v1',self.a)
+            try:
+                self.assertTrue(entered.wait(5))
+                with self.assertRaisesRegex(ValueError,'andamento'):d.refresh('a','v1',self.a)
+                d.invalidate('a')
+                self.assertFalse(any(k[0]=='a' for k in d.cache))
+            finally:release.set()
+            with self.assertRaisesRegex(ValueError,'Lista alterada'):pending.result(5)
+        self.assertFalse(any(k[0]=='a' for k in d.cache))
+        self.assertEqual(d.refreshes,{})
+        self.assertTrue(d.refresh('a','v2',self.a))
+        self.assertEqual({k[1] for k in d.cache if k[0]=='a'},{'v2'})
+
+    def test_failed_refresh_preserves_working_cache_and_releases_slot(self):
+        from unittest.mock import patch
+        d=self.direct;original=d._request
+        d.categories('a','v1',self.a,'movie')
+        before=list(d.cache.items());used=d.used
+        def invalid(source,action=None,**params):
+            if action=='get_series_categories':return b'[null]',[None]
+            return original(source,action,**params)
+        with patch.object(d,'_request',side_effect=invalid):
+            with self.assertRaisesRegex(ValueError,'inválidas'):d.refresh('a','v1',self.a)
+        self.assertEqual(list(d.cache.items()),before)
+        self.assertEqual(d.used,used);self.assertEqual(d.refreshes,{})
+        self.assertTrue(d.refresh('a','v1',self.a))
+
+    def test_refresh_concurrency_limit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        import threading
+        d=self.direct;original=d.probe
+        entered=threading.Event();release=threading.Event()
+        def slow(source):
+            entered.set()
+            if not release.wait(5):raise AssertionError('fixture timeout')
+            return original(source)
+        with patch('xtream_direct.MAX_REFRESH_FLIGHTS',1),patch.object(d,'probe',side_effect=slow),ThreadPoolExecutor(max_workers=1) as pool:
+            first=pool.submit(d.refresh,'a','v1',self.a)
+            try:
+                self.assertTrue(entered.wait(5))
+                with self.assertRaisesRegex(ValueError,'ocupadas'):d.refresh('b','v1',self.b)
+                self.assertEqual(d.categories('b','v1',self.b,'movie')[0]['id'],'2')
+            finally:release.set()
+            self.assertTrue(first.result(5))
+        self.assertTrue(d.refresh('b','v1',self.b))
+        self.assertEqual(d.refreshes,{})
+
     def test_recognize(self):
         self.assertIsNone(source_from_m3u('https://example.invalid/list.m3u'))
         self.assertTrue(self.direct.probe(self.a))

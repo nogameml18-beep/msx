@@ -24,6 +24,7 @@ MAX_RESPONSE = 16*1024*1024
 CACHE_BYTES = 24*1024*1024
 CACHE_TTL = 120
 MAX_CACHE_FLIGHTS = 6
+MAX_REFRESH_FLIGHTS = 2
 CACHE_WAIT_SECONDS = 20
 SAFE_ID = re.compile(r'^[0-9]{1,18}$')
 SAFE_EXT = re.compile(r'^[a-zA-Z0-9]{1,8}$')
@@ -69,6 +70,7 @@ class XtreamDirect:
         self.used=0
         self.lock=threading.Lock()
         self.flights={}
+        self.refreshes={}
 
     def _request(self,source,action=None,**params):
         query=dict(source['auth'])
@@ -104,26 +106,47 @@ class XtreamDirect:
     def invalidate(self,owner):
         with self.lock:
             self._invalidate_locked(owner)
+            refresh=self.refreshes.get(owner)
+            if refresh is not None:refresh['invalidated']=True
 
     def refresh(self,owner,revision,source):
-        # Fetch and validate all category responses before touching the working cache.
-        self.probe(source)
-        fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
-        staged=[]
-        for kind in KINDS:
-            action=KINDS[kind][0]
-            raw,parsed=self._request(source,action)
-            if not isinstance(parsed,list):raise ValueError('Categorias Xtream indisponíveis')
-            for row in parsed:identifier(row['category_id'])
-            staged.append(((owner,revision,fingerprint,action,()),raw))
-        if sum(len(raw) for _,raw in staged)>self.cache_bytes:raise ValueError('Categorias excedem o limite de cache')
+        # Never allow an older or invalidated refresh to overwrite a newer cache.
         with self.lock:
-            self._invalidate_locked(owner)
-            for key,raw in staged:
-                while self.cache and self.used+len(raw)>self.cache_bytes:
-                    _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
-                self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
-        return True
+            if owner in self.refreshes:
+                raise ValueError('Atualização desta lista em andamento')
+            if len(self.refreshes)>=MAX_REFRESH_FLIGHTS:
+                raise ValueError('Atualizações ocupadas; tente novamente')
+            ticket={'invalidated':False}
+            self.refreshes[owner]=ticket
+        try:
+            self.probe(source)
+            fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
+            staged=[];total=0
+            for kind in KINDS:
+                with self.lock:
+                    if ticket['invalidated']:raise ValueError('Lista alterada; tente novamente')
+                action=KINDS[kind][0]
+                raw,parsed=self._request(source,action)
+                if not isinstance(parsed,list):raise ValueError('Categorias Xtream indisponíveis')
+                for row in parsed:
+                    if not isinstance(row,dict) or 'category_id' not in row:
+                        raise ValueError('Categorias Xtream inválidas')
+                    identifier(row['category_id'])
+                total+=len(raw)
+                if total>self.cache_bytes:raise ValueError('Categorias excedem o limite de cache')
+                staged.append(((owner,revision,fingerprint,action,()),raw))
+                del parsed
+            with self.lock:
+                if ticket['invalidated']:raise ValueError('Lista alterada; tente novamente')
+                self._invalidate_locked(owner)
+                for key,raw in staged:
+                    while self.cache and self.used+len(raw)>self.cache_bytes:
+                        _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
+                    self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
+            return True
+        finally:
+            with self.lock:
+                if self.refreshes.get(owner) is ticket:del self.refreshes[owner]
 
     def _wait_flight(self,flight):
         if not flight['event'].wait(CACHE_WAIT_SECONDS):
