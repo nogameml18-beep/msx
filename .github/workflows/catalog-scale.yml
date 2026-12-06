@@ -14,8 +14,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m py_compile server.py catalog_store.py catalog_jobs.py
-      - run: python -m unittest -v test_catalog_store test_catalog_api
+      - run: python -m py_compile server.py catalog_store.py catalog_jobs.py provider_registry.py
+      - run: python -m unittest -v test_catalog_store test_catalog_api test_provider_registry
       - run: python -m unittest -v test_catalog_store.Tests.test_million
         env:
           WV_SCALE_TEST: '1'
