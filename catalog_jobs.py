@@ -15,6 +15,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from catalog_store import CatalogStore, CatalogIntegrityError
+from xtream_direct import XtreamDirect, source_from_m3u
+from source_vault import SourceVault, PREFIX
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
@@ -73,8 +75,10 @@ def open_catalog(url):
 class CatalogJobs:
     def __init__(self,path,opener=open_catalog):
         self.store=CatalogStore(path)
+        self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)
         self.opener=opener
+        self.direct=XtreamDirect(opener)
         self.wake=threading.Event()
         self.stop=threading.Event()
         self.worker=None
@@ -95,37 +99,82 @@ class CatalogJobs:
                     created INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS device_playlist_owner ON device_playlists(device);
+                CREATE TABLE IF NOT EXISTS direct_playlists(owner TEXT PRIMARY KEY, revision TEXT NOT NULL, source TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS direct_views(owner TEXT NOT NULL,revision TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,item TEXT NOT NULL,day INTEGER NOT NULL,views INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(owner,revision,kind,category,item,day)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS view_receipts(nonce TEXT PRIMARY KEY,created INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS view_receipts_created ON view_receipts(created);
                 CREATE TABLE IF NOT EXISTS removed_primary (device TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS device_playlist_choice (
                     device TEXT PRIMARY KEY, playlist TEXT NOT NULL
                 );
             """)
+        self._protect_existing_sources()
+    def _protect_existing_sources(self):
+        # Validate the key for existing encrypted rows and upgrade older plaintext
+        # source records atomically. No active catalog is removed or reimported.
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for row in db.execute("SELECT id,owner,source FROM import_jobs WHERE source<>''").fetchall():
+                context='job:'+row['owner']+':'+row['id']
+                if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
+                else:db.execute('UPDATE import_jobs SET source=? WHERE id=?',(self.vault.seal(row['source'],context),row['id']))
+            for row in db.execute('SELECT owner,revision,source FROM direct_playlists').fetchall():
+                context='direct:'+row['owner']+':'+row['revision']
+                if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
+                else:db.execute('UPDATE direct_playlists SET source=? WHERE owner=?',(self.vault.seal(row['source'],context),row['owner']))
+    def direct_source(self,owner):
+        with self.store.connect() as db:
+            row=db.execute('SELECT revision,source FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
+            return (row['revision'],json.loads(self.vault.open(row['source'],'direct:'+owner+':'+row['revision']))) if row else None
+    def _active(self,db,owner):
+        direct=db.execute('SELECT revision AS id FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
+        if direct:return {'id':direct['id'],'count':None,'mode':'xtream','ready':True}
+        local=self.store._active(db,owner)
+        return dict(local,mode='m3u',ready=True) if local else None
+    def record_view(self,owner,revision,ticket):
+        kind,cat,ident,nonce=self.direct.verify_view(owner,revision,ticket)
+        now=int(time.time());day=now//86400
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM direct_playlists WHERE owner=? AND revision=?',(owner,revision)).fetchone():raise ValueError('Lista alterada')
+            db.execute('DELETE FROM view_receipts WHERE created<?',(now-3600,))
+            added=db.execute('INSERT OR IGNORE INTO view_receipts VALUES (?,?)',(nonce,now)).rowcount
+            if added:db.execute('INSERT INTO direct_views VALUES (?,?,?,?,?,?,1) ON CONFLICT(owner,revision,kind,category,item,day) DO UPDATE SET views=views+1',(owner,revision,kind,cat,ident,day))
+            db.execute('DELETE FROM direct_views WHERE owner=? AND day<?',(owner,day-29))
+        return {'recorded':bool(added)}
+    def top_views(self,owner,revision,config,kind):
+        if kind not in ('movie','series'):raise ValueError('Tipo inválido')
+        with self.store.connect() as db:
+            rows=db.execute('SELECT category,item,SUM(views) AS views FROM direct_views WHERE owner=? AND revision=? AND kind=? AND day>=? GROUP BY category,item ORDER BY views DESC,item,category LIMIT 10',(owner,revision,kind,int(time.time())//86400-29)).fetchall()
+        items=[]
+        for row in rows:
+            try:item=self.direct.resolve_item(owner,revision,config,kind,row['category'],row['item'])
+            except ValueError:continue
+            item['views']=row['views'];items.append(item)
+        return items
     def playlist_rows(self,device):
         with self.store.connect() as db:
-            rows=db.execute("""SELECT p.id,p.name,COALESCE(v.count,0) AS count,
-                (SELECT state FROM import_jobs j WHERE j.owner=p.id ORDER BY created DESC,rowid DESC LIMIT 1) AS state
-                FROM device_playlists p LEFT JOIN catalog_active a ON a.owner=p.id
-                LEFT JOIN catalog_versions v ON v.storage_id=a.version
-                WHERE p.device=? ORDER BY p.created,p.id""",(device,)).fetchall()
-            default=self.store._active(db,device)
+            db.execute('BEGIN')
+            rows=[]
+            for p in db.execute('SELECT id,name FROM device_playlists WHERE device=? ORDER BY created,id',(device,)):
+                a=self._active(db,p['id'])
+                job=db.execute('SELECT state,count FROM import_jobs WHERE owner=? ORDER BY created DESC,rowid DESC LIMIT 1',(p['id'],)).fetchone()
+                rows.append(dict(p,count=a['count'] if a else 0,mode=a['mode'] if a else None,ready=bool(a),state=job['state'] if job else 'ready' if a else None,processed=job['count'] if job else 0))
+            default=self._active(db,device)
+            if default:rows.insert(0,dict(id=device,name='Lista principal',count=default['count'],mode=default['mode'],ready=True,state='ready'))
             choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
-            selected=choice[0] if choice and any(r['id']==choice[0] and r['count'] for r in rows) else device if default else next((r['id'] for r in rows if r['count']),device)
-            result=[dict(r,selected=r['id']==selected) for r in rows]
-            if default:result.insert(0,{'id':device,'name':'Lista principal','count':default['count'],'state':'ready','selected':selected==device})
-            return result
+            available=[r['id'] for r in rows if r['ready']]
+            selected=choice[0] if choice and choice[0] in available else available[0] if available else None
+            return [dict(r,selected=r['id']==selected) for r in rows]
     def selected_owner(self,device):
-        with self.store.connect() as db:
-            row=db.execute('SELECT p.id FROM device_playlist_choice c JOIN device_playlists p ON p.id=c.playlist AND p.device=c.device JOIN catalog_active a ON a.owner=p.id WHERE c.device=?',(device,)).fetchone()
-            if row:return row[0]
-            if self.store._active(db,device):return device
-            row=db.execute('SELECT p.id FROM device_playlists p JOIN catalog_active a ON a.owner=p.id WHERE p.device=? ORDER BY p.created,p.id LIMIT 1',(device,)).fetchone()
-            return row[0] if row else device
+        rows=self.playlist_rows(device)
+        return next((r['id'] for r in rows if r['selected']),device)
     def select_playlist(self,device,ident):
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if ident!=device and not db.execute('SELECT 1 FROM device_playlists WHERE id=? AND device=?',(ident,device)).fetchone():
                 raise ValueError('Lista não vinculada ao dispositivo')
-            if not self.store._active(db,ident):raise ValueError('Lista ainda não disponível')
+            if not self._active(db,ident):raise ValueError('Lista ainda não disponível')
             db.execute('INSERT INTO device_playlist_choice VALUES (?,?) ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist',(device,ident))
         return self.playlist_rows(device)
     def playlist_owner(self,device,ident):
@@ -152,13 +201,16 @@ class CatalogJobs:
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if ident!=device and not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não encontrada')
-            if ident==device and not self.store._active(db,device):raise ValueError('Lista principal não encontrada')
+            if ident==device and not self._active(db,device):raise ValueError('Lista principal não encontrada')
             if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(ident,)).fetchone():raise ValueError('Aguarde a importação terminar')
             db.execute('DELETE FROM device_playlist_choice WHERE device=? AND playlist=?',(device,ident))
             db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(ident,))
             db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
+            db.execute('DELETE FROM direct_playlists WHERE owner=?',(ident,))
+            db.execute('DELETE FROM direct_views WHERE owner=?',(ident,))
             db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
             if ident==device:db.execute('INSERT OR IGNORE INTO removed_primary(device) VALUES (?)',(device,))
+        self.direct.invalidate(ident)
         self.wake.set()
         return self.playlist_rows(device)
     def recover(self):
@@ -185,11 +237,11 @@ class CatalogJobs:
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
     def _enqueue(self,owner,url,new_playlist=None,initial_only=False):
-        self.check_space()
+        # Direct sources do not need a full catalog on disk.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if initial_only:
-                existing=self.store._active(db,owner)
+                existing=self._active(db,owner)
                 removed=db.execute('SELECT 1 FROM removed_primary WHERE device=?',(owner,)).fetchone()
                 additional=db.execute('SELECT 1 FROM device_playlists WHERE device=? LIMIT 1',(owner,)).fetchone()
                 if existing or removed or additional:raise ValueError('Lista protegida; alterações somente pelo administrador')
@@ -203,7 +255,7 @@ class CatalogJobs:
                 device,name=new_playlist
                 if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
                 db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
-            db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,url,now,now))
+            db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
         self.wake.set()
         return {'id':job,'state':'queued','playlist':owner}
     def status(self,owner,job):
@@ -228,8 +280,7 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
             try:
                 self.store.collect_inactive()
-                self.check_space()
-                source=job['source']; matched=''
+                source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched=''
                 if source.startswith('{'):
                     request=json.loads(source)
                     if request.get('type')!='provider':raise ValueError('Origem inválida')
@@ -237,10 +288,28 @@ class CatalogJobs:
                     request['urls']=[u for u in request['urls'] if u in enabled]
                     source,matched=resolve(request,self.opener)
                 origin,port=validate_url(source)
+                direct=source_from_m3u(source)
+                if direct is not None:
+                    self.direct.probe(direct)
+                    revision=uuid.uuid4().hex
+                    for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
+                    with self.store.connect() as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(job['owner'],))
+                        db.execute('DELETE FROM catalog_active WHERE owner=?',(job['owner'],))
+                        db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))
+                        db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
+                        db.execute("UPDATE import_jobs SET state='ready',source='',count=0,message='Xtream conectado; catálogo sob demanda',updated=? WHERE id=?",(int(time.time()),job['id']))
+                    self.direct.invalidate(job['owner'])
+                    try:self.store.collect_inactive()
+                    except Exception:pass  # Published revision is already committed; maintenance cannot mark it failed.
+                    return True
+                self.check_space()
                 # Scope is derived only from the actual validated import origin, never a client-supplied ID.
                 scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
                 with self.opener(source) as stream:
-                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope)
+                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=lambda db:(db.execute('DELETE FROM direct_playlists WHERE owner=?',(job['owner'],)),db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))))
+                self.direct.invalidate(job['owner'])
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
             except Exception as error:
@@ -249,7 +318,7 @@ class CatalogJobs:
                 if isinstance(error,CatalogIntegrityError):message=str(error)
                 elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
                 with self.store.connect() as db:
-                    db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=?",(message,int(time.time()),job['id']))
+                    db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=? AND state='running'",(message,int(time.time()),job['id']))
             try:self.store.collect_inactive()
             except Exception:pass  # Retry maintenance on the next import/startup.
             return True

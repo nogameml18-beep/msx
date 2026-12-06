@@ -1,0 +1,209 @@
+"""End-to-end browser checks against the real WhoVision HTTP server.
+
+Synthetic provider responses and a locally generated video are used so no
+external credentials or licensed provider media enter the public CI logs.
+"""
+import os
+import contextlib
+from http.client import HTTPConnection
+import json
+import re
+import subprocess
+import tempfile
+import threading
+import sys
+import unittest
+from pathlib import Path
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlsplit
+
+from playwright.sync_api import sync_playwright, expect
+import server
+from catalog_jobs import CatalogJobs
+from test_catalog_api import fake_open
+
+class BrowserTests(unittest.TestCase):
+    def test_player_end_to_end(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            video=base/'sample.webm'
+            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=purple:s=160x90:r=10','-t','45','-c:v','libvpx','-b:v','50k','-g','10','-y',str(video)],check=True)
+            media=video.read_bytes()
+            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=320x180:rate=25','-t','12','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-g','50','-sc_threshold','0','-f','mpegts','-y',str(base/'sample.ts')],check=True)
+            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-i',str(base/'sample.ts'),'-c','copy','-f','hls','-hls_time','2','-hls_playlist_type','vod','-hls_segment_filename',str(base/'segment%03d.ts'),str(base/'sample.m3u8')],check=True)
+            format_requests=[]
+            transfers=[]
+            class Origin(BaseHTTPRequestHandler):
+                def log_message(self,*args):pass
+                def do_GET(self):
+                    if self.path.startswith('/player_api.php'):
+                        with fake_open('http://example.invalid'+self.path) as stream:body=stream.read()
+                        self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+                    if self.path.startswith('/formats/'):
+                        name=self.path.split('?',1)[0].rsplit('/',1)[1]
+                        if not re.fullmatch(r'sample\.(ts|m3u8)|segment[0-9]{3}\.ts',name):self.send_error(404);return
+                        body=(base/name).read_bytes()
+                        format_requests.append(name)
+                        self.send_response(200)
+                        self.send_header('Access-Control-Allow-Origin','*')
+                        self.send_header('Content-Type','application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp2t')
+                        self.send_header('Content-Length',str(len(body)));self.end_headers()
+                        try:self.wfile.write(body)
+                        except (BrokenPipeError,ConnectionResetError):pass
+                        return
+                    if self.path=='/catalog':
+                        body=('#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttp://127.0.0.1:25461/movie/1.webm\n#EXTINF:-1 group-title="Filmes",Format HLS\nhttp://127.0.0.1:25461/formats/sample.m3u8\n#EXTINF:-1 group-title="Filmes",Format MPEGTS\nhttp://127.0.0.1:25461/formats/sample.ts\n#EXTINF:-1 group-title="TV",Example channel\nhttp://127.0.0.1:25461/live/2.ts\n').encode()
+                        self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+                    if not self.path.startswith(('/movie/','/series/')):
+                        self.send_error(404);return
+                    match=re.fullmatch(r'bytes=(\d+)-(\d*)',self.headers.get('Range',''))
+                    start=0;end=len(media)-1
+                    if match:
+                        start=int(match[1]);end=min(int(match[2]) if match[2] else end,end)
+                        if start>end:self.send_error(416);return
+                    body=media[start:end+1];transfers.append((start,len(body)))
+                    self.send_response(206 if match else 200)
+                    self.send_header('Content-Type','video/webm');self.send_header('Accept-Ranges','bytes');self.send_header('Cache-Control','no-store')
+                    if match:self.send_header('Content-Range',f'bytes {start}-{end}/{len(media)}')
+                    self.send_header('Content-Length',str(len(body)));self.end_headers()
+                    try:self.wfile.write(body)
+                    except (BrokenPipeError,ConnectionResetError):pass
+            origin=ThreadingHTTPServer(('127.0.0.1',25461),Origin)
+            origin_thread=threading.Thread(target=origin.serve_forever,daemon=True);origin_thread.start()
+            self.addCleanup(origin.server_close);self.addCleanup(origin_thread.join);self.addCleanup(origin.shutdown)
+            @contextlib.contextmanager
+            def fixture_http_open(url):
+                # Test-only injection: production continues to use public-IP validation.
+                u=urlsplit(url)
+                if u.scheme!='http' or u.hostname!='127.0.0.1' or u.port!=25461:raise ValueError('Unexpected fixture origin')
+                connection=HTTPConnection(u.hostname,u.port,timeout=5)
+                try:
+                    connection.request('GET',u.path+('?' +u.query if u.query else ''))
+                    response=connection.getresponse()
+                    if response.status!=200:raise ValueError('Fixture HTTP error')
+                    yield response
+                finally:connection.close()
+            server.DB=base/'devices.sqlite3';server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False;server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            jobs=CatalogJobs(base/'catalog.sqlite3',opener=fixture_http_open)
+            server.CATALOG_V3=jobs
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch(args=['--autoplay-policy=no-user-gesture-required'])
+                    context=browser.new_context(viewport={'width':1280,'height':720})
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/tv')
+                    expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
+                    mac=page.locator('#code').inner_text()
+                    admin=context.new_page();admin.goto(url+'/admin')
+                    admin.locator('#password').fill(server.PASSWORD)
+                    admin.locator('#loginForm button').click()
+                    expect(admin.locator('#app')).to_be_visible()
+                    def api(path,payload):
+                        response=context.request.post(url+path,data=payload)
+                        self.assertTrue(response.ok,f'{path}: {response.status}')
+                        return response.json()
+                    api('/api/admin/update',{'action':'activate','code':mac,'name':'Browser fixture','days':365})
+                    playlists={}
+                    for name,source in [('Direct','http://127.0.0.1:25461/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','http://127.0.0.1:25461/catalog')]:
+                        job=api('/api/admin/playlists',{'action':'add','code':mac,'name':name,'url':source})
+                        # Only synthetic data in this fixture; capture the exact exception
+                        # swallowed by the production importer's sanitized error handler.
+                        failures=[]
+                        def trace(frame,event,arg):
+                            if event=='exception' and frame.f_code.co_name=='process_one' and frame.f_globals.get('__name__')=='catalog_jobs':
+                                failures.append(type(arg[1]).__name__+': '+str(arg[1]))
+                            return trace
+                        previous=sys.gettrace()
+                        try:
+                            sys.settrace(trace)
+                            self.assertTrue(jobs.process_one())
+                        finally:sys.settrace(previous)
+                        status=jobs.status(job['playlist'],job['id'])
+                        self.assertEqual(status['state'],'ready',f'{name}: {status["message"]}; fixture errors={failures}')
+                        playlists[name]=job['playlist']
+                    device_token=page.evaluate("localStorage.getItem('wv_device_token')")
+                    api('/api/device/playlists/select',{'token':device_token,'playlist':playlists['Direct']})
+                    page.locator('#check').click()
+                    expect(page.locator('#activation')).to_be_hidden()
+                    expect(page.locator('#topNav')).to_be_visible()
+                    expect(page.locator('.side')).to_be_hidden()
+                    expect(page.locator('#content')).to_contain_text('Filmes em destaque')
+                    page.locator('#topNav button').filter(has_text='Filmes').click()
+                    expect(page.locator('.vodGrid .tile')).to_have_count(60)
+                    page.get_by_role('button',name='Próxima página →').click()
+                    expect(page.locator('.vodGrid .tile')).to_have_count(2)
+                    page.locator('.vodGrid .tile').first.click()
+                    expect(page.locator('#detail')).to_be_visible()
+                    page.locator('#detailFav').click()
+                    expect(page.locator('#detailFav')).to_contain_text('Remover')
+                    page.locator('#detailPlay').click()
+                    expect(page.locator('#play')).to_be_visible()
+                    page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
+                    page.evaluate("document.querySelector('#video').currentTime=18")
+                    page.wait_for_function("document.querySelector('#video').currentTime>=18 && !document.querySelector('#video').seeking")
+                    page.locator('#back').click()
+                    page.locator('#topNav button').filter(has_text='Início').click()
+                    expect(page.locator('.continueSection')).to_be_visible()
+                    page.locator('.continueTile').first.click()
+                    page.wait_for_function("document.querySelector('#video').currentTime>=17 && !document.querySelector('#video').seeking",timeout=20000)
+                    page.locator('#back').click()
+                    page.locator('#profileShortcut').click()
+                    page.get_by_role('button',name=re.compile('Adicionar perfil')).click()
+                    page.locator('.profileForm input').fill('Segundo')
+                    page.get_by_role('button',name='Salvar',exact=True).click()
+                    page.locator('.profileChoice').filter(has_text='Segundo').click()
+                    expect(page.locator('.continueSection')).to_have_count(0)
+                    page.locator('#profileShortcut').click()
+                    page.locator('.profileChoice').filter(has_text='Principal').click()
+                    expect(page.locator('.continueSection')).to_be_visible()
+                    page.locator('#search').fill('62 item')
+                    expect(page.locator('#content')).to_contain_text('Item 62')
+                    page.locator('#topNav button').filter(has_text='Conta').click()
+                    expect(page.locator('#content')).to_contain_text('Minhas listas')
+                    page.locator('.emptyCard').filter(has_text='Local').get_by_role('button',name='Selecionar').click()
+                    expect(page.locator('#content')).to_contain_text('Example film')
+                    expect(page.locator('.continueSection')).to_have_count(0)
+                    # Actual M3U media transfer and forced stop when an administrator changes selection.
+                    page.locator('#topNav button').filter(has_text='Filmes').click()
+                    page.locator('.tile').filter(has_text='Example film').first.click()
+                    page.locator('#detailPlay').click()
+                    page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
+                    page.locator('#back').click()
+                    for title in ('Format HLS','Format MPEGTS'):
+                        page.locator('.tile').filter(has_text=title).first.click()
+                        page.locator('#detailPlay').click()
+                        page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
+                        page.locator('#back').click()
+                        self.assertTrue(page.evaluate("document.querySelector('#video')._wvMediaEngine == null"))
+                    self.assertIn('sample.m3u8',format_requests)
+                    self.assertIn('sample.ts',format_requests)
+                    self.assertTrue(any(x.startswith('segment') for x in format_requests))
+                    print('HLS and MPEG-TS requests:',len(format_requests))
+                    page.locator('.tile').filter(has_text='Example film').first.click()
+                    page.locator('#detailPlay').click()
+                    page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
+                    api('/api/device/playlists/select',{'token':device_token,'playlist':playlists['Direct']})
+                    page.locator('#refresh').click()
+                    expect(page.locator('#play')).to_be_hidden()
+                    expect(page.locator('.vodGrid .tile')).to_have_count(60)
+                    self.assertTrue(transfers,'No video was transferred by HTTP')
+                    page.set_viewport_size({'width':375,'height':800})
+                    expect(page.locator('#mobileNav')).to_be_visible()
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=window.innerWidth+1'))
+                    api('/api/admin/update',{'action':'block','code':mac})
+                    page.locator('#refresh').click()
+                    expect(page.locator('#activation')).to_be_visible()
+                    expect(page.locator('#state')).to_contain_text('bloqueado')
+                    self.assertEqual(errors,[])
+                    print('HTTP media requests:',len(transfers),'bytes sent:',sum(n for _,n in transfers))
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join();jobs.close();server.CATALOG_V3=None
+
+if __name__=='__main__':unittest.main(verbosity=2)

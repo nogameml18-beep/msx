@@ -9,12 +9,23 @@ import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 import server
+from urllib.parse import parse_qs,urlsplit
 from catalog_jobs import CatalogJobs
 
 M3U=b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttps://example.invalid/movie/1.mp4\n#EXTINF:-1 group-title="TV",Example channel\nhttps://example.invalid/live/2.m3u8\n'
 @contextlib.contextmanager
 def fake_open(url):
-    yield io.BytesIO(M3U if 'bad' not in url else b'invalid\n')
+    u=urlsplit(url);q=parse_qs(u.query)
+    if u.path=='/player_api.php':
+        user=q['username'][0];action=q.get('action',[''])[0]
+        category='1' if user=='alice' else '2'
+        if not action:result={'user_info':{'auth':0 if user=='bad' else 1,'status':'Active'}}
+        elif action.endswith('_categories'):result=[{'category_id':category,'category_name':'Categoria'}]
+        elif action=='get_series':result=[{'series_id':8,'category_id':category,'name':'Series'}]
+        elif action=='get_series_info':result={'episodes':{'1':[{'id':'9','title':'Pilot','episode_num':1,'container_extension':'mp4'}]}}
+        else:result=[{'stream_id':i,'category_id':category,'name':'Item '+str(i),'container_extension':'mp4'} for i in range(1,63)]
+        yield io.BytesIO(json.dumps(result).encode())
+    else:yield io.BytesIO(M3U if 'bad' not in url else b'invalid\n')
 
 class ApiTests(unittest.TestCase):
     def setUp(self):
@@ -124,6 +135,109 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM shared_metadata').fetchone()[0],2)
         self.assertEqual(self.post('/api/device/status',{'token':a['token'],'catalog':True})[1]['items'],[])
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
+    def test_hybrid_lists(self):
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        jobs=server.CATALOG_V3
+        for d in (a,b):self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Test','days':365},cookie)
+        def add(d,name,url):
+            st,j,_=self.post('/api/admin/playlists',{'action':'add','code':d['code'],'name':name,'url':url},cookie)
+            self.assertEqual(st,202);self.assertTrue(jobs.process_one())
+            self.assertEqual(jobs.status(j['playlist'],j['id'])['state'],'ready')
+            return j['playlist']
+        def xtream(user):return 'http://example.invalid/get.php?username='+user+'&password=fake&type=m3u_plus&output=mpegts'
+        local=add(a,'Local','https://example.invalid/catalog')
+        direct=add(a,'Direct',xtream('alice'))
+        other=add(b,'Other',xtream('bob'))
+        def admin_devices():
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET','/api/admin/devices',headers={'Cookie':cookie})
+                response=c.getresponse()
+                self.assertEqual(response.status,200)
+                return {row['code']:row for row in json.loads(response.read())}
+            finally:c.close()
+        devices=admin_devices()
+        self.assertEqual((devices[a['code']]['count'],devices[a['code']]['direct_lists'],devices[a['code']]['has_catalog']),(2,1,True))
+        self.assertEqual((devices[b['code']]['count'],devices[b['code']]['direct_lists'],devices[b['code']]['has_catalog']),(0,1,True))
+        self.assertEqual(jobs.store.summary(direct)['count'],0)
+        self.assertEqual(jobs.store.summary(local)['count'],2)
+        self.assertEqual(self.post('/api/device/playlists/select',{'token':a['token'],'playlist':direct})[0],200)
+        st,info,_=self.post('/api/device/status',{'token':a['token'],'supports_xtream':True,'supports_v3':True})
+        self.assertEqual((st,info['catalog_mode'],info['count']),(200,'xtream',None))
+        args={'token':a['token'],'version':info['revision']}
+        st,cats,_=self.post('/api/device/xtream/categories',dict(args,kind='movie'))
+        self.assertEqual((st,cats[0]['id']),(200,'1'))
+        st,page,_=self.post('/api/device/xtream/page',dict(args,kind='movie',category='1'))
+        self.assertEqual((st,page['count'],len(page['items']),page['next']),(200,62,60,60))
+        st,tail,_=self.post('/api/device/xtream/page',dict(args,kind='movie',category='1',after=60))
+        self.assertEqual((st,len(tail['items']),tail['next']),(200,2,None))
+        tok=page['items'][0]['token']
+        self.assertEqual(self.post('/api/device/xtream/play',dict(args,item_token=tok))[1]['url'],'http://example.invalid/movie/alice/fake/1.mp4')
+        other_revision=jobs.direct_source(other)[0]
+        self.assertEqual(self.post('/api/device/xtream/play',{'token':b['token'],'version':other_revision,'item_token':tok})[0],400)
+        st,j,_=self.post('/api/admin/playlists',{'action':'refresh','code':a['code'],'playlist':direct,'url':xtream('bad')},cookie)
+        self.assertEqual(st,202);jobs.process_one()
+        self.assertEqual(jobs.status(direct,j['id'])['state'],'failed')
+        self.assertEqual(jobs.direct_source(direct)[0],info['revision'])
+        self.assertEqual(self.post('/api/admin/playlists',{'action':'remove','code':a['code'],'playlist':direct},cookie)[0],200)
+        self.assertIsNone(jobs.direct_source(direct))
+        self.assertEqual(jobs.selected_owner(a['code']),local)
+        self.assertEqual(jobs.store.summary(local)['count'],2)
+        self.assertIsNotNone(jobs.direct_source(other))
+        devices=admin_devices()
+        self.assertEqual((devices[a['code']]['count'],devices[a['code']]['direct_lists'],devices[a['code']]['has_catalog']),(2,0,True))
+        self.assertTrue(devices[b['code']]['has_catalog'])
+    def test_direct_publish_survives_maintenance_failure(self):
+        _,device,_=self.post('/api/device/register',{})
+        jobs=server.CATALOG_V3
+        job=jobs.enqueue(device['code'],'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
+        cleanup=jobs.store.collect_inactive
+        calls=[]
+        def fail_after_publish():
+            calls.append(True)
+            if len(calls)>1:raise OSError('Synthetic maintenance failure')
+            return cleanup()
+        jobs.store.collect_inactive=fail_after_publish
+        try:self.assertTrue(jobs.process_one())
+        finally:jobs.store.collect_inactive=cleanup
+        self.assertEqual(jobs.status(device['code'],job['id'])['state'],'ready')
+        self.assertIsNotNone(jobs.direct_source(device['code']))
+        self.assertEqual(len(calls),2)
+
+    def test_rankings_and_receipts(self):
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        cookie=cookie.split(';')[0];jobs=server.CATALOG_V3
+        for d in (a,b):
+            self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Test','days':365},cookie)
+            st,j,_=self.post('/api/admin/playlists',{'action':'add','code':d['code'],'name':'Direct','url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'},cookie)
+            self.assertEqual(st,202);jobs.process_one()
+        owner=jobs.selected_owner(a['code']);revision=jobs.direct_source(owner)[0]
+        args={'token':a['token'],'version':revision}
+        self.assertEqual(self.post('/api/device/xtream/top',dict(args,kind='movie'))[1],[])
+        page=self.post('/api/device/xtream/page',dict(args,kind='movie',category='1'))[1]
+        for item in [page['items'][1],page['items'][0],page['items'][1]]:
+            st,p,_=self.post('/api/device/xtream/play',dict(args,item_token=item['token'],category='1'))
+            self.assertEqual(st,200);ticket=p['view_ticket']
+            self.assertTrue(self.post('/api/device/xtream/view',dict(args,ticket=ticket))[1]['recorded'])
+            self.assertFalse(self.post('/api/device/xtream/view',dict(args,ticket=ticket))[1]['recorded'])
+        top=self.post('/api/device/xtream/top',dict(args,kind='movie'))[1]
+        self.assertEqual([(x['id'],x['views']) for x in top],[('2',2),('1',1)])
+        series=self.post('/api/device/xtream/page',dict(args,kind='series',category='1'))[1]['items'][0]
+        ep=self.post('/api/device/xtream/episodes',dict(args,item_token=series['token']))[1][0]
+        st,p,_=self.post('/api/device/xtream/play',dict(args,item_token=ep['token'],category='1'))
+        self.assertEqual(st,200)
+        self.assertTrue(self.post('/api/device/xtream/view',dict(args,ticket=p['view_ticket']))[1]['recorded'])
+        self.assertEqual(self.post('/api/device/xtream/top',dict(args,kind='series'))[1][0]['id'],series['id'])
+        other=jobs.selected_owner(b['code']);other_rev=jobs.direct_source(other)[0]
+        self.assertEqual(self.post('/api/device/xtream/view',{'token':b['token'],'version':other_rev,'ticket':ticket})[0],400)
+        self.assertEqual(self.post('/api/device/xtream/top',{'token':b['token'],'version':other_rev,'kind':'movie'})[1],[])
+        self.assertEqual(self.post('/api/admin/playlists',{'action':'remove','code':a['code'],'playlist':owner},cookie)[0],200)
+        with jobs.store.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM direct_views WHERE owner=?',(owner,)).fetchone()[0],0)
     def test_end_to_end(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})

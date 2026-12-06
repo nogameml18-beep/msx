@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,7 +19,12 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(parse_qs(u.query)['username'],['fake+user'])
                 self.assertEqual(parse_qs(u.query)['password'],['fake&pass'])
                 if u.path=='/player_api.php':
-                    yield io.BytesIO(b'{"user_info":{"auth":0}}' if u.hostname=='first.example' else b'{"user_info":{"auth":1,"status":"Active"}}')
+                    action=parse_qs(u.query).get('action',[''])[0]
+                    if action:
+                        self.assertEqual(u.hostname,'second.example')
+                        self.assertTrue(action.endswith('_categories'))
+                        yield io.BytesIO(b'[{"category_id":"1","category_name":"TV"}]')
+                    else:yield io.BytesIO(b'{"user_info":{"auth":0}}' if u.hostname=='first.example' else b'{"user_info":{"auth":1,"status":"Active"}}')
                 else:
                     self.assertEqual(u.hostname,'second.example')
                     yield io.BytesIO(b'#EXTM3U\n#EXTINF:-1 group-title="TV",Synthetic channel\nhttps://example.invalid/live/1.m3u8\n')
@@ -32,11 +38,12 @@ class ProviderTests(unittest.TestCase):
             job=j.enqueue_provider('tv',code,'fake+user','fake&pass','mpegts')
             self.assertTrue(j.process_one())
             state=j.status('tv',job['id'])
-            self.assertEqual((state['state'],state['count']),('ready',1))
-            self.assertEqual(calls,[('first.example','/player_api.php'),('second.example','/player_api.php'),('second.example','/get.php')])
+            self.assertEqual((state['state'],state['count']),('ready',0))
+            self.assertEqual(calls,[('first.example','/player_api.php')]+[('second.example','/player_api.php')]*5)
             self.assertNotIn('source',state)
-            self.assertIn('second.example',state['message'])
-            self.assertEqual(j.store.summary('tv')['count'],1)
+            self.assertIn('Xtream',state['message'])
+            self.assertEqual(j.store.summary('tv')['count'],0)
+            self.assertEqual(j.direct_source('tv')[1]['base'],'http://second.example')
             p.change({'action':'toggle','id':cfg['servers'][0]['id']})
             p.change({'action':'alias','alias':'newvision'})
             self.assertEqual(p.request('newvision','u','p','m3u8')['urls'],['http://second.example'])

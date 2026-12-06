@@ -1,7 +1,7 @@
 name: Catalog scale tests
 on:
   push:
-    branches: [catalogo-escala-v3]
+    branches: [catalogo-escala-v3, release-hibrida]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,8 +14,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m py_compile server.py catalog_store.py catalog_jobs.py provider_registry.py
-      - run: python -m unittest -v test_catalog_store test_catalog_api test_provider_registry
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile server.py catalog_store.py catalog_jobs.py provider_registry.py xtream_direct.py source_vault.py
+      - run: python -m unittest -v test_catalog_store test_catalog_api test_provider_registry test_xtream_direct test_source_vault
       - run: python -m unittest -v test_catalog_store.Tests.test_million test_catalog_store.Tests.test_two_million_catalogs
         env:
           WV_SCALE_TEST: '1'

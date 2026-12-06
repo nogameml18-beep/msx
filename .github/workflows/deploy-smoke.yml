@@ -1,0 +1,81 @@
+name: Deployment readiness
+on:
+  push:
+    branches: [catalogo-escala-v3, release-hibrida]
+    paths: ['Dockerfile','build_media_assets.sh','server.py','catalog_store.py','catalog_jobs.py','provider_registry.py','xtream_direct.py','source_vault.py','requirements.txt','secure_backup.py','test_secure_backup.py','test_release_migration.py','test_catalog_api.py','.github/workflows/deploy-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t whovision:smoke .
+      - name: Verify startup, assets, persistence and key requirement
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker volume create wv-smoke >/dev/null
+          trap 'docker rm -f wv-smoke-server >/dev/null 2>&1 || true; docker volume rm wv-smoke >/dev/null 2>&1 || true' EXIT
+          key="$(python -c 'import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')"
+          echo "::add-mask::$key"
+          if docker run --rm -e RAILWAY_SERVICE_ID=test -e RAILWAY_VOLUME_MOUNT_PATH=/data -e WV_ADMIN_PASSWORD=synthetic-test-password -v wv-smoke:/data whovision:smoke; then
+            echo 'ERROR: startup accepted missing production key';exit 1
+          fi
+          start() {
+            docker run -d --name wv-smoke-server -p 127.0.0.1:18080:8080 -e RAILWAY_SERVICE_ID=test -e RAILWAY_VOLUME_MOUNT_PATH=/data -e WV_PUBLIC_URL=https://example.invalid -e WV_ADMIN_PASSWORD=synthetic-test-password -e WV_SOURCE_KEY="$key" -v wv-smoke:/data whovision:smoke >/dev/null
+            for i in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:18080/health >/dev/null 2>&1; then return; fi
+              sleep 1
+            done
+            docker logs wv-smoke-server;exit 1
+          }
+          start
+          python - <<'PY'
+          import json,urllib.request,pathlib
+          base='http://127.0.0.1:18080'
+          for path in ('/tv','/admin','/msx/start.json','/msx/plugin.html','/media/hls.min.js','/media/mpegts.min.js'):
+              with urllib.request.urlopen(base+path) as r:
+                  assert r.status==200 and len(r.read())>100,path
+          def post(path,body,headers={}):
+              req=urllib.request.Request(base+path,data=json.dumps(body).encode(),headers={'Content-Type':'application/json',**headers})
+              with urllib.request.urlopen(req) as r:return json.load(r),r.headers
+          device,_=post('/api/device/register',{})
+          _,headers=post('/api/admin/login',{'password':'synthetic-test-password'})
+          cookie=headers['Set-Cookie'].split(';')[0]
+          post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Persistence test','days':1},{'Cookie':cookie})
+          result,_=post('/api/device/status',{'token':device['token']})
+          assert result['status']=='active'
+          pathlib.Path('/tmp/wv-smoke-device.json').write_text(json.dumps(device))
+          print('Container health, player, admin, native MSX, bundled media libraries and activation verified')
+          PY
+          docker rm -f wv-smoke-server >/dev/null
+          start
+          python - <<'PY'
+          import json,urllib.request,pathlib
+          d=json.loads(pathlib.Path('/tmp/wv-smoke-device.json').read_text())
+          req=urllib.request.Request('http://127.0.0.1:18080/api/device/status',data=json.dumps({'token':d['token']}).encode(),headers={'Content-Type':'application/json'})
+          with urllib.request.urlopen(req) as r:
+              result=json.load(r)
+          assert result['code']==d['code'] and result['status']=='active'
+          print('Device and license persisted across container replacement')
+          PY
+
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 017650242121d081280e0d7f2e47fd5e7a40c6da
+          path: previous-release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_release_migration test_secure_backup
+        env:
+          WV_PREVIOUS_CHECKOUT: previous-release

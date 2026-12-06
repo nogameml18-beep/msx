@@ -64,6 +64,42 @@ class BackupTests(unittest.TestCase):
                 print('Authenticated encrypted HTTP download, wrong password, tampering, restored license and duplicate catalog verified')
             finally:http.shutdown();http.server_close();t.join();jobs.close();server.CATALOG_V3=None
 
+    def test_encrypted_xtream_restore_requires_original_key(self):
+        import base64,secrets,os
+        from unittest.mock import patch
+        from test_catalog_api import fake_open
+        from secure_backup import make_archive,encrypt_archive,BackupGate
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);db=root/'whovision.sqlite3';server.DB=db;server.init()
+            key=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+            other=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+            with patch.dict(os.environ,{'WV_SOURCE_KEY':key}):
+                jobs=CatalogJobs(root/'catalog-v3.sqlite3',opener=fake_open)
+                try:
+                    owner='AABBCCDDEE';job=jobs.enqueue(owner,'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
+                    self.assertTrue(jobs.process_one())
+                    self.assertEqual(jobs.status(owner,job['id'])['state'],'ready')
+                    expected=jobs.direct_source(owner)
+                    out=root/'direct.wvbackup'
+                    with make_archive(db,jobs.store.path,BackupGate(),jobs.guard) as archive:
+                        with out.open('wb') as f:encrypt_archive(archive,'synthetic backup passphrase',f)
+                    dest=root/'restored'
+                    restore_backup(out,'synthetic backup passphrase',dest)
+                    restored=CatalogJobs(dest/'catalog-v3.sqlite3',opener=fake_open)
+                    try:self.assertEqual(restored.direct_source(owner),expected)
+                    finally:restored.close()
+                    self.assertFalse((dest/'catalog-v3.sqlite3.key').exists())
+                finally:jobs.close()
+            with patch.dict(os.environ,{'WV_SOURCE_KEY':other}):
+                with self.assertRaisesRegex(ValueError,'Não foi possível abrir a origem protegida'):
+                    CatalogJobs(dest/'catalog-v3.sqlite3',opener=fake_open)
+            # The refused startup must not modify the encrypted source.
+            with patch.dict(os.environ,{'WV_SOURCE_KEY':key}):
+                recovered=CatalogJobs(dest/'catalog-v3.sqlite3',opener=fake_open)
+                try:self.assertEqual(recovered.direct_source(owner),expected)
+                finally:recovered.close()
+            print('Xtream backup restored with original encryption key; incorrect key rejected')
+
 # Alias avoids shadowing by the fixture HTTP server.
 import http.client as http_module
 if __name__=='__main__':unittest.main(verbosity=2)

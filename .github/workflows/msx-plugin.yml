@@ -1,0 +1,20 @@
+name: MSX plugin checks
+on:
+  push:
+    branches: [catalogo-escala-v3, release-hibrida]
+    paths: ['server.py','test_msx_plugin.cjs','test_resume_player.cjs','test_profiles_player.cjs','.github/workflows/msx-plugin.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node test_msx_plugin.cjs
+      - run: node test_resume_player.cjs
+      - run: node test_profiles_player.cjs

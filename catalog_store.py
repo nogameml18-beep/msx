@@ -134,6 +134,7 @@ class CatalogStore:
     def connect(self):
         db=sqlite3.connect(self.path,timeout=30)
         db.row_factory=sqlite3.Row
+        db.create_function('wv_normalize',1,normalize,deterministic=True)
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('PRAGMA cache_size=-8192')
         try:
@@ -141,7 +142,7 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None):
         """Write batches to staging. Switch active version only after success."""
         ver=uuid.uuid4().hex
         scope_name=scope or 'private:'+owner
@@ -168,6 +169,7 @@ class CatalogStore:
                     db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(owner,))
                     db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
                     db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
+                    if publish_hook:publish_hook(db)
             return {'version':ver,'count':count}
         except BaseException:
             # Previous active version is not affected; failed staging can be garbage-collected.
@@ -228,7 +230,7 @@ class CatalogStore:
             if not a:return {'version':None,'count':0,'groups':[]}
             return {'version':a['id'],'count':a['count'],'groups':[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]}
     def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None):
-        """Page by cursor, not OFFSET. Search is normalized title prefix.
+        """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
         limit=max(1,min(PAGE_MAX,int(limit))); after=max(0,int(after))
@@ -244,7 +246,9 @@ class CatalogStore:
                 where.append('i.kind=?');args.append(kind)
             if category is not None:where.append('i.category=?');args.append(category)
             if query:
-                q=normalize(query[:180]);where.extend(['m.scope=?','m.search_name>=?','m.search_name<?']);args.extend([a['scope_id'],q,q+'\U0010ffff'])
+                terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
+                for term in terms:
+                    where.append('(instr(m.search_name,?)>0 OR instr(wv_normalize(i.category),?)>0)');args.extend([term,term])
             sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
