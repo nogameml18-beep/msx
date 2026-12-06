@@ -112,7 +112,9 @@ def guard_dns_change(c,identity,group,data):
     ident=data.get('id')
     if type(ident) is not int:raise ValueError('DNS inválido')
     row=next((r for r in config['servers'] if r['id']==ident),None)
-    if not row:raise ValueError('DNS não encontrado')
+    if not row:
+        if group:raise PermissionError('DNS não autorizado')
+        raise ValueError('DNS não encontrado')
     if action=='edit' and base_url(data.get('url'))==row['url']:return
     usage=dns_usage(c,identity,group)
     n=usage['counts'].get(ident,0)

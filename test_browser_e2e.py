@@ -350,6 +350,58 @@ class BrowserTests(unittest.TestCase):
             finally:
                 http.shutdown();http.server_close();thread.join()
 
+    def test_reseller_signup_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            server.DB=base/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            server.CATALOG_V3=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    r=context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                    self.assertTrue(r.ok)
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin/resellers')
+                    page.get_by_role('link',name='Pedidos de cadastro').click()
+                    page.locator('#invite').click()
+                    expect(page.locator('#link')).to_be_visible()
+                    link=page.locator('#link').input_value()
+                    applicant=browser.new_context(viewport={'width':390,'height':844})
+                    form=applicant.new_page()
+                    form.on('pageerror',lambda e:errors.append(str(e)))
+                    form.goto(link)
+                    form.locator('#name').fill('Requested mobile')
+                    form.locator('#email').fill('mobile-request@example.invalid')
+                    form.locator('#password').fill('fixture-password-123')
+                    form.locator('#mode').select_option('both')
+                    form.locator('#submit').click()
+                    expect(form.locator('#status')).to_contain_text('Solicitação recebida')
+                    page.locator('#refresh').click()
+                    expect(page.locator('#count')).to_have_text('1 pedidos pendentes')
+                    page.get_by_label('Modalidade autorizada').select_option('both')
+                    page.once('dialog',lambda d:d.accept())
+                    page.get_by_role('button',name='Aprovar',exact=True).click()
+                    expect(page.locator('#status')).to_contain_text('Cadastro aprovado. Código do provedor:')
+                    page.locator('#filter').select_option('approved')
+                    expect(page.locator('#rows')).to_contain_text('Requested mobile')
+                    page.get_by_role('link',name='Abrir revenda').click()
+                    expect(page.locator('#name')).to_have_text('Requested mobile')
+                    self.assertTrue(applicant.request.post(url+'/api/admin/login',data={'email':'mobile-request@example.invalid','password':'fixture-password-123'}).ok)
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+                server.CATALOG_V3.close();server.CATALOG_V3=None
+
     def test_delegated_session_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             server.DB=Path(temp)/'devices.sqlite3'
