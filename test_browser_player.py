@@ -73,7 +73,7 @@ class BrowserTests(unittest.TestCase):
                     page.goto(base+'/tv')
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                     mac=page.locator('#code').inner_text()
-                    response=ctx.request.post(base+'/api/admin/login',data={'password':server.PASSWORD});self.assertEqual(response.status,200)
+                    response=ctx.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD});self.assertEqual(response.status,200)
                     cookie=response.headers['set-cookie'].split(';')[0]
                     def admin(path,data):
                         result=ctx.request.post(base+'/api/admin/'+path,data=data,headers={'Cookie':cookie})
