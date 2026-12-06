@@ -1,0 +1,36 @@
+name: Settings verification
+on:
+  push:
+    branches: [central-configuracoes-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile server.py catalog_jobs.py
+      - run: python -m unittest -v test_catalog_api test_xtream_direct test_source_vault test_secure_backup
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sh build_media_assets.sh
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: python -m unittest -v test_browser_e2e test_browser_player
+      - run: node test_msx_plugin.cjs && node test_resume_player.cjs && node test_profiles_player.cjs
