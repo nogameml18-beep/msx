@@ -17,7 +17,7 @@ assert.equal(saved[key].position,120);assert.equal(saved[key].duration,3600);
 assert.ok(!storage.wv_resume_v1.includes('private.invalid')&&!storage.wv_resume_v1.includes('secret-token'));
 ctx.resumeItem(saved[key]);assert.equal(plays[0].resumeAt,120);
 ctx.v3.version='b';ctx.resumeItem(saved[key]);assert.equal(plays.length,1);
-ctx.v3.version='a';video.currentTime=3599;ctx.saveResume(true);assert.equal(Object.keys(JSON.parse(storage.wv_resume_v1)).length,0);
+ctx.v3.version='a';video.currentTime=3599;ctx.saveResume(true);assert.equal(Object.keys(JSON.parse(storage.wv_resume_v1)).length,0);let recent=JSON.parse(storage.wv_recent_v1);assert.equal(recent[key].completed,true);assert.ok(!storage.wv_recent_v1.includes('private.invalid')&&!storage.wv_recent_v1.includes('secret-token'));
 ctx.chosen={kind:'live',direct:true,version:'a',id:'1',category:'7'};video.currentTime=150;ctx.saveResume(true);assert.equal(Object.keys(JSON.parse(storage.wv_resume_v1)).length,0);
 ctx.chosen={kind:'episode',direct:true,version:'a',id:'22',series_id:'8',category:'7',seriesName:'Series',season:'1',episode:'2',name:'Episode',token:'old-secret'};ctx.saveResume(true);
 saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(saved[key].series_id,'8');assert.ok(!storage.wv_resume_v1.includes('old-secret'));

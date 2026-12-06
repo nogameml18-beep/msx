@@ -122,6 +122,7 @@ function grid(data){
   assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 2 min'));
   handler.handleData({video:{info:{properties:props},data:{position:3598,duration:3600,ended:true}}});
   assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
+  assert.ok((await call('recent0')).items.some(i=>i.title==='Ação · Concluído'));
   handler.handleData({video:{info:{properties:props},data:{position:120,duration:3600}}});
   const confirmation=await call('histclear');assert.ok(confirmation.items.some(i=>i.title==='Cancelar'));await call(action(confirmation.items.find(i=>i.title.startsWith('Confirmar limpeza'))));
   assert.ok(actions.some(a=>a.startsWith('resume:clear:context:wv:')));
@@ -149,6 +150,9 @@ function grid(data){
   const oldConfirmation=await call('histclear');pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='ANA')));
   assert.ok((await call(action(oldConfirmation.items.find(i=>i.title.startsWith('Confirmar limpeza'))))).items.some(i=>i.title.includes('expirou')));
   assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 4 min'));
+  assert.ok((await call('recent0')).items.some(i=>i.title==='Ação · 4 min'));
+  let rc=await call('recentclear');await call(action(rc.items.find(i=>i.title.startsWith('Confirmar limpeza'))));assert.ok((await call('recent0')).items.some(i=>i.title.includes('Nenhum conteúdo')));assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 4 min'));
+  pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='Principal')));assert.ok((await call('recent0')).items.some(i=>i.title==='Ação · 2 min'));
   assert.ok(JSON.parse(storage['wv_native_profiles_v1:TEST']).profiles.some(p=>p.name==='ANA'));
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
