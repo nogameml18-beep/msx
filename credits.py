@@ -52,6 +52,9 @@ def init(db):
         fingerprint TEXT NOT NULL,group_id INTEGER,code TEXT NOT NULL,actor TEXT NOT NULL,
         previous_expires INTEGER NOT NULL,expires INTEGER NOT NULL,created_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_scope ON monthly_operations(group_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS trial_operations (
+        code TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, group_id INTEGER, actor TEXT NOT NULL,
+        created_at INTEGER NOT NULL, expires INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_period ON monthly_operations(created_at,group_id,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS monthly_limits (
         group_id INTEGER PRIMARY KEY,max_active INTEGER NOT NULL CHECK(max_active>=0 AND max_active<=1000000000))""")
@@ -66,7 +69,7 @@ def network(db, group=None):
     rows=db.execute("""SELECT a.group_id,g.name,a.email,a.enabled,p.parent_id,
         COALESCE(aa.enabled,0) AS annual_enabled,COALESCE(ma.enabled,0) AS monthly_enabled,
         COALESCE(n.annual_active,0) AS annual_active,COALESCE(n.monthly_active,0) AS monthly_active,
-        COALESCE(n.other_active,0) AS other_active,
+        COALESCE(n.other_active,0) AS other_active,COALESCE(n.trial_active,0) AS trial_active,
         COALESCE(n2.total,0) AS total_clients,COALESCE(pf.phone,'') AS phone,ml.max_active AS monthly_limit,
         COALESCE((SELECT balance_after FROM reseller_credit_ledger l WHERE l.group_id=a.group_id ORDER BY l.id DESC LIMIT 1),0) AS balance
         FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
@@ -79,7 +82,8 @@ def network(db, group=None):
         LEFT JOIN (SELECT m.group_id,
             SUM(CASE WHEN m.category='annual' THEN 1 ELSE 0 END) AS annual_active,
             SUM(CASE WHEN m.category='monthly' THEN 1 ELSE 0 END) AS monthly_active,
-            SUM(CASE WHEN m.category NOT IN ('annual','monthly') THEN 1 ELSE 0 END) AS other_active
+            SUM(CASE WHEN m.category='trial' THEN 1 ELSE 0 END) AS trial_active,
+            SUM(CASE WHEN m.category NOT IN ('annual','monthly','trial') THEN 1 ELSE 0 END) AS other_active
             FROM client_meta m JOIN devices d ON d.code=m.code
             WHERE d.expires>CAST(strftime('%s','now') AS INTEGER) AND d.blocked=0 AND m.archived=0
             GROUP BY m.group_id) n ON n.group_id=a.group_id
@@ -185,13 +189,13 @@ def operation(db, data, actor, now, reseller_group=None):
         result=adjust(db,dict(group_id=group,delta=delta,request_id=key,reason=reason),actor,now)
         if reseller_group is not None:result["own_balance"]=balance(db,reseller_group)
     else:
-        row=db.execute("""SELECT d.expires,d.blocked,m.archived,m.group_id FROM devices d
+        row=db.execute("""SELECT d.expires,d.blocked,m.archived,m.group_id,m.category FROM devices d
             JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
         if not row or row["group_id"]!=group:raise ValueError("Cliente não autorizado")
         if row["blocked"] or row["archived"]:raise ValueError("Cliente bloqueado ou arquivado")
         delta=-1
         result=adjust(db,dict(group_id=group,delta=delta,request_id=key,reason="Licença anual: "+code),actor,now)
-        expires=max(now,row["expires"])+365*86400
+        expires=(now if row["category"]=="trial" else max(now,row["expires"]))+365*86400
         db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
         db.execute("UPDATE client_meta SET category='annual' WHERE code=?",(code,))
         result["expires"]=expires
@@ -219,8 +223,9 @@ def detail(db, target, viewer, now):
     counts=dict(db.execute("""SELECT COUNT(*) AS total,
         COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 THEN 1 ELSE 0 END),0) AS active,
         COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='annual' THEN 1 ELSE 0 END),0) AS annual,
-        COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='monthly' THEN 1 ELSE 0 END),0) AS monthly
-        FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=?""",(now,now,now,target)).fetchone())
+        COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='monthly' THEN 1 ELSE 0 END),0) AS monthly,
+        COALESCE(SUM(CASE WHEN d.expires>? AND d.blocked=0 AND m.archived=0 AND m.category='trial' THEN 1 ELSE 0 END),0) AS trial
+        FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=?""",(now,now,now,now,target)).fetchone())
     clients=[]; history=[]; entries=[]; monthly_history=[]
     if allowed:
         clients=[dict(r) for r in db.execute("""SELECT d.code,d.name,d.expires,d.blocked,m.category,m.archived
@@ -374,7 +379,7 @@ def monthly_activate(db,data,actor,now,group=None):
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):raise ValueError("Identificador inválido")
     if not isinstance(code,str) or not re.fullmatch(r"[0-9A-F]{10}",code):raise ValueError("Dispositivo inválido")
     if name is not None and (not isinstance(name,str) or not 1<=len(name.strip())<=100):raise ValueError("Nome inválido")
-    row=db.execute("""SELECT d.expires,d.blocked,m.group_id,COALESCE(m.archived,0) AS archived
+    row=db.execute("""SELECT d.expires,d.blocked,m.group_id,COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
     if not row or (group is not None and row["group_id"]!=group):raise PermissionError("Cliente não autorizado")
     if group is not None and not monthly_enabled(db,group):raise PermissionError("Plano mensal não liberado para esta revenda")
@@ -385,14 +390,14 @@ def monthly_activate(db,data,actor,now,group=None):
         return {"ok":True,"expires":previous["expires"],"replayed":True}
     if row["blocked"] or row["archived"]:raise ValueError("Cliente bloqueado ou arquivado")
     before=monthly_memberships(db,code,now)
-    expires=max(now,row["expires"])+30*86400
+    expires=(now if row["category"]=="trial" else max(now,row["expires"]))+30*86400
     db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
     if name is not None:db.execute("UPDATE devices SET name=? WHERE code=?",(name.strip(),code))
     db.execute("INSERT INTO client_meta(code,category) VALUES (?,'monthly') ON CONFLICT(code) DO UPDATE SET category='monthly'",(code,))
     check_monthly_capacity(db,code,before,now)
     db.execute("DELETE FROM claimable_devices WHERE code=?",(code,))
     db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at)
-        VALUES (?,?,?,?,?,?,?,?)""",(request,fingerprint,row["group_id"],code,actor,row["expires"],expires,now))
+        VALUES (?,?,?,?,?,?,?,?)""",(request,fingerprint,row["group_id"],code,actor,0 if row["category"]=="trial" else row["expires"],expires,now))
     return {"ok":True,"expires":expires,"replayed":False}
 
 def monthly_report(db,viewer,period,scope,page,now):
@@ -440,8 +445,44 @@ def monthly_report(db,viewer,period,scope,page,now):
     active_where,active_args=predicate("m.group_id")
     active=dict(db.execute("""SELECT count(*) AS total,
         COALESCE(sum(CASE WHEN m.category='annual' THEN 1 ELSE 0 END),0) AS annual,
-        COALESCE(sum(CASE WHEN m.category='monthly' THEN 1 ELSE 0 END),0) AS monthly
+        COALESCE(sum(CASE WHEN m.category='monthly' THEN 1 ELSE 0 END),0) AS monthly,
+        COALESCE(sum(CASE WHEN m.category='trial' THEN 1 ELSE 0 END),0) AS trial
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code
         WHERE d.expires>? AND d.blocked=0 AND COALESCE(m.archived,0)=0 AND """+active_where,[now,*active_args]).fetchone())
     return {"period":period,"scope":scope,"choices":choices,"totals":totals,"groups":groups,"history":history,
         "active":active,"page":page,"pages":pages,"timezone":"UTC-03:00"}
+
+TRIAL_DAYS=7
+
+def trial_snapshot(db,group,now):
+    enabled=group is None or annual_enabled(db,group) or monthly_enabled(db,group)
+    rows=[dict(r) for r in db.execute("""SELECT d.code,d.name,d.expires,COALESCE(m.category,'unclassified') AS category
+        FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN trial_operations t ON t.code=d.code
+        WHERE (? IS NULL OR m.group_id=?) AND d.expires=0 AND d.blocked=0 AND COALESCE(m.archived,0)=0
+        AND t.code IS NULL AND COALESCE(m.category,'unclassified')='unclassified' ORDER BY d.seen DESC""",(group,group))]
+    return {"enabled":enabled,"days":TRIAL_DAYS,"eligible":rows if enabled else []}
+
+def trial_activate(db,data,actor,now,group=None):
+    code=data.get("code");request=data.get("request_id");name=data.get("name")
+    if not isinstance(code,str) or not re.fullmatch(r"[0-9A-F]{10}",code):raise ValueError("Dispositivo inválido")
+    if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):raise ValueError("Identificador inválido")
+    if not isinstance(name,str) or not 1<=len(name.strip())<=100:raise ValueError("Informe o nome do cliente")
+    row=db.execute("""SELECT d.expires,d.blocked,COALESCE(m.archived,0) AS archived,m.group_id,
+        COALESCE(m.category,'unclassified') AS category FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
+    if not row or (group is not None and row["group_id"]!=group):raise PermissionError("Cliente não autorizado")
+    if group is not None and not (annual_enabled(db,group) or monthly_enabled(db,group)):raise PermissionError("Nenhuma modalidade comercial autorizada")
+    existing=db.execute("SELECT * FROM trial_operations WHERE code=? OR request_id=?",(code,request)).fetchone()
+    if existing:
+        if existing["code"]==code and existing["request_id"]==request and existing["actor"]==actor and existing["group_id"]==row["group_id"]:
+            return {"ok":True,"expires":existing["expires"],"replayed":True}
+        raise ValueError("Este dispositivo já utilizou o teste gratuito ou identificador repetido")
+    if row["expires"] or row["blocked"] or row["archived"] or row["category"]!="unclassified":
+        raise ValueError("Teste disponível somente para dispositivos novos, sem licença anterior")
+    expires=now+TRIAL_DAYS*86400
+    db.execute("UPDATE devices SET name=?,expires=? WHERE code=?",(name.strip(),expires,code))
+    db.execute("INSERT INTO client_meta(code,category) VALUES (?,'trial') ON CONFLICT(code) DO UPDATE SET category='trial'",(code,))
+    db.execute("DELETE FROM claimable_devices WHERE code=?",(code,))
+    db.execute("INSERT INTO trial_operations VALUES (?,?,?,?,?,?)",(code,request,row["group_id"],actor,now,expires))
+    if row["group_id"] is not None:
+        db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(row["group_id"],actor,"Teste gratuito de 7 dias: "+code,now))
+    return {"ok":True,"expires":expires,"replayed":False}

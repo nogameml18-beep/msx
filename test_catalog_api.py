@@ -524,7 +524,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(report['history']),50)
         self.assertEqual(report['pages'],2)
         self.assertEqual(len(get('period=2026-12&page=2',admin)[1]['history']),3)
-        self.assertEqual(report['active'],{'total':3,'annual':1,'monthly':2})
+        self.assertEqual(report['active'],{'total':3,'annual':1,'monthly':2,'trial':0})
         self.assertEqual(get('period=2026-12',p)[1]['totals']['operations'],51)
         self.assertEqual(get('period=2026-12&scope='+str(child),p)[1]['totals']['renewals'],1)
         self.assertEqual(get('period=2026-12&scope='+str(other),p)[0],403)
@@ -650,6 +650,41 @@ class ApiTests(unittest.TestCase):
         with server.connect() as db:
             usage=server.credits.monthly_usage(db,parent,int(__import__('time').time()))
             self.assertEqual(usage,{'limit':None,'direct':1,'network':2})
+
+    def test_seven_day_trial_and_paid_conversion(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Trial reseller','email':'trial@example.invalid','password':'fixture-password-123','monthly':True},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        _,_,r=self.post('/api/admin/login',{'email':'trial@example.invalid','password':'fixture-password-123'})
+        r=r.split(';')[0]
+        _,d,_=self.post('/api/device/register',{})
+        _,foreign,_=self.post('/api/device/register',{})
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'group_id':group,'name':'Fixture','category':'unclassified'},admin)[0],200)
+        path='/api/admin/trial'
+        payload={'code':d['code'],'name':'Fixture','request_id':'trial-fixture-000001'}
+        self.assertEqual(self.post(path,{**payload,'code':foreign['code']},r)[0],403)
+        st,trial,_=self.post(path,payload,r)
+        self.assertEqual(st,200)
+        self.assertTrue(self.post(path,payload,r)[1]['replayed'])
+        self.assertEqual(self.post(path,{**payload,'request_id':'trial-fixture-000002'},r)[0],400)
+        with server.connect() as db:
+            row=db.execute('SELECT * FROM trial_operations WHERE code=?',(d['code'],)).fetchone()
+            self.assertEqual(row['expires']-row['created_at'],7*86400)
+            self.assertEqual(server.credits.balance(db,group),0)
+            self.assertEqual(server.credits.monthly_snapshot(db,group)['total'],0)
+            self.assertEqual(server.credits.detail(db,group,None,row['created_at'])['counts']['trial'],1)
+            self.assertEqual(server.credits.monthly_usage(db,group,row['created_at'])['network'],0)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'group_id':group,'name':'Fixture','category':'monthly'},admin)[0],400)
+        st,paid,_=self.post('/api/admin/monthly',{'action':'activate','code':d['code'],'request_id':'trial-convert-000001'},r)
+        self.assertEqual(st,200)
+        with server.connect() as db:
+            row=db.execute('SELECT * FROM monthly_operations WHERE code=?',(d['code'],)).fetchone()
+            self.assertEqual(paid['expires']-row['created_at'],30*86400)
+            self.assertEqual(row['previous_expires'],0)
+            self.assertEqual(server.credits.detail(db,group,None,row['created_at'])['counts']['trial'],0)
+            self.assertEqual(server.credits.balance(db,group),0)
+        self.assertEqual(self.post(path,{**payload,'request_id':'trial-fixture-000003'},r)[0],400)
 
     def test_monthly_is_separate_from_annual_credits(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})

@@ -262,7 +262,7 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#nav button[data-page="finance"]').click()
                     expect(page.locator('#status')).to_have_text('Extrato atualizado.')
                     expect(page.locator('#totals .metric strong')).to_have_text(['2','1','1','1'])
-                    expect(page.locator('#active .metric strong')).to_have_text(['0','1','0','1'])
+                    expect(page.locator('#active .metric strong')).to_have_text(['0','1','0','0','1'])
                     expect(page.locator('#groups')).to_contain_text('Finance fixture')
                     period=page.locator('#period').input_value()
                     page.set_viewport_size({'width':390,'height':844})
@@ -362,6 +362,39 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#delegatedBanner')).to_have_count(0)
                     expect(page.locator('#tree')).to_contain_text('Delegated fixture')
                     self.assertEqual(context.request.get(url+'/api/admin/account').json()['role'],'admin')
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+
+    def test_trial_mobile_activation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server.DB=Path(temp)/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    r=context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                    self.assertTrue(r.ok)
+                    device=context.request.post(url+'/api/device/register',data={}).json()
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin/trial?code='+device['code'])
+                    expect(page.locator('#device')).to_have_value(device['code'])
+                    page.locator('#name').fill('Trial mobile')
+                    page.once('dialog',lambda d:d.accept())
+                    page.locator('#activate').click()
+                    expect(page.locator('#status')).to_contain_text('Teste liberado até')
+                    expect(page.locator('#activate')).to_be_disabled()
+                    with server.connect() as db:
+                        self.assertEqual(db.execute('SELECT category FROM client_meta WHERE code=?',(device['code'],)).fetchone()[0],'trial')
                     self.assertFalse(errors,errors)
                     browser.close()
             finally:
