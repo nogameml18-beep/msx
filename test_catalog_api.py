@@ -176,6 +176,37 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(jobs.selected_owner(a['code']),local)
         self.assertEqual(jobs.store.summary(local)['count'],2)
         self.assertIsNotNone(jobs.direct_source(other))
+    def test_rankings_and_receipts(self):
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        cookie=cookie.split(';')[0];jobs=server.CATALOG_V3
+        for d in (a,b):
+            self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Test','days':365},cookie)
+            st,j,_=self.post('/api/admin/playlists',{'action':'add','code':d['code'],'name':'Direct','url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'},cookie)
+            self.assertEqual(st,202);jobs.process_one()
+        owner=jobs.selected_owner(a['code']);revision=jobs.direct_source(owner)[0]
+        args={'token':a['token'],'version':revision}
+        self.assertEqual(self.post('/api/device/xtream/top',dict(args,kind='movie'))[1],[])
+        page=self.post('/api/device/xtream/page',dict(args,kind='movie',category='1'))[1]
+        for item in [page['items'][1],page['items'][0],page['items'][1]]:
+            st,p,_=self.post('/api/device/xtream/play',dict(args,item_token=item['token'],category='1'))
+            self.assertEqual(st,200);ticket=p['view_ticket']
+            self.assertTrue(self.post('/api/device/xtream/view',dict(args,ticket=ticket))[1]['recorded'])
+            self.assertFalse(self.post('/api/device/xtream/view',dict(args,ticket=ticket))[1]['recorded'])
+        top=self.post('/api/device/xtream/top',dict(args,kind='movie'))[1]
+        self.assertEqual([(x['id'],x['views']) for x in top],[('2',2),('1',1)])
+        series=self.post('/api/device/xtream/page',dict(args,kind='series',category='1'))[1]['items'][0]
+        ep=self.post('/api/device/xtream/episodes',dict(args,item_token=series['token']))[1][0]
+        st,p,_=self.post('/api/device/xtream/play',dict(args,item_token=ep['token'],category='1'))
+        self.assertEqual(st,200)
+        self.assertTrue(self.post('/api/device/xtream/view',dict(args,ticket=p['view_ticket']))[1]['recorded'])
+        self.assertEqual(self.post('/api/device/xtream/top',dict(args,kind='series'))[1][0]['id'],series['id'])
+        other=jobs.selected_owner(b['code']);other_rev=jobs.direct_source(other)[0]
+        self.assertEqual(self.post('/api/device/xtream/view',{'token':b['token'],'version':other_rev,'ticket':ticket})[0],400)
+        self.assertEqual(self.post('/api/device/xtream/top',{'token':b['token'],'version':other_rev,'kind':'movie'})[1],[])
+        self.assertEqual(self.post('/api/admin/playlists',{'action':'remove','code':a['code'],'playlist':owner},cookie)[0],200)
+        with jobs.store.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM direct_views WHERE owner=?',(owner,)).fetchone()[0],0)
     def test_end_to_end(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
