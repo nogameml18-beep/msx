@@ -102,6 +102,7 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                     mac=page.locator('#code').inner_text()
                     admin=context.new_page();admin.goto(url+'/admin')
+                    admin.locator('#email').fill('admin@example.invalid')
                     admin.locator('#password').fill(server.PASSWORD)
                     admin.locator('#loginForm button').click()
                     expect(admin.locator('#app')).to_be_visible()
