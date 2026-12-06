@@ -395,6 +395,15 @@ class BrowserTests(unittest.TestCase):
                     page.get_by_role('button',name='Registrar recebimento').click()
                     expect(page.locator('#status')).to_have_text('Recebimento registrado.')
                     expect(page.locator('#invoices')).to_contain_text('Conferido manualmente')
+                    import os
+                    from unittest.mock import patch
+                    with patch.dict(os.environ,{'WV_PIX_MANUAL_ENABLED':'1','WV_PIX_KEY':'fixture@example.invalid','WV_PIX_NAME':'WhoVision Teste','WV_PIX_CITY':'Salvador'}):
+                        page.reload()
+                        page.get_by_role('button',name='Pix Copia e Cola',exact=True).click()
+                        expect(page.get_by_label('Código Pix')).to_have_value(re.compile('.*54045[.]25.*'))
+                        expect(page.locator('#invoices')).to_contain_text('A baixa é manual')
+                        expect(page.get_by_role('button',name='Copiar código',exact=True)).to_be_visible()
+
                     page.get_by_role('link',name='Faturas das sub-revendas').click()
                     page.locator('#overviewPeriod').fill(last.strftime('%Y-%m'))
                     page.locator('#overviewRefresh').click()
