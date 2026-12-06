@@ -27,11 +27,67 @@ class ProviderRegistry:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS provider_config(id INTEGER PRIMARY KEY CHECK(id=1), code TEXT NOT NULL, alias TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS provider_dns(id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE IF NOT EXISTS provider_names(name TEXT PRIMARY KEY COLLATE NOCASE, group_id INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS provider_identity(group_id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, alias TEXT NOT NULL DEFAULT '');
             """)
             db.execute("INSERT OR IGNORE INTO provider_config VALUES(1,?,'whovision')",(str(100000+secrets.randbelow(900000)),))
+            root=db.execute("SELECT code,alias FROM provider_config WHERE id=1").fetchone()
+            db.execute("INSERT OR IGNORE INTO provider_identity VALUES(0,?,?)",(root["code"],root["alias"]))
+            db.execute("INSERT OR IGNORE INTO provider_names VALUES(?,0)",(root["alias"],))
+            db.execute("INSERT OR IGNORE INTO provider_names VALUES('whovision',0)")
+    @staticmethod
+    def _alias(value):
+        if not isinstance(value,str):raise ValueError('Nome inválido')
+        alias=value.strip().lower()
+        if not re.fullmatch(r'[a-z0-9]{3,20}',alias) or alias.isdigit():raise ValueError('Nome: 3 a 20 letras/números, sem espaços ou acentos, não somente números')
+        return alias
+    def _identity(self,db,group,legacy=''):
+        row=db.execute("SELECT code,alias FROM provider_identity WHERE group_id=?",(group,)).fetchone()
+        if not row:
+            for _ in range(100):
+                code=str(100000+secrets.randbelow(900000))
+                if not db.execute("SELECT 1 FROM provider_identity WHERE code=?",(code,)).fetchone():break
+            else:raise ValueError('Não foi possível gerar código exclusivo')
+            db.execute("INSERT INTO provider_identity VALUES(?,?,'')",(group,code))
+            if legacy:
+                try:self._reserve(db,group,legacy)
+                except ValueError:pass
+            row=db.execute("SELECT code,alias FROM provider_identity WHERE group_id=?",(group,)).fetchone()
+        return dict(row,aliases=[r[0] for r in db.execute("SELECT name FROM provider_names WHERE group_id=? ORDER BY rowid",(group,))])
+    def _reserve(self,db,group,value):
+        alias=self._alias(value)
+        row=db.execute("SELECT group_id FROM provider_names WHERE name=?",(alias,)).fetchone()
+        if row and row[0]!=group:raise ValueError('Nome de provedor já reservado')
+        if not row:
+            if db.execute("SELECT count(*) FROM provider_names WHERE group_id=?",(group,)).fetchone()[0]>=3:raise ValueError('Limite de três nomes reservados')
+            db.execute("INSERT INTO provider_names VALUES(?,?)",(alias,group))
+        db.execute("UPDATE provider_identity SET alias=? WHERE group_id=?",(alias,group))
+        if group==0:db.execute("UPDATE provider_config SET alias=? WHERE id=1",(alias,))
+    def identity(self,group,legacy=''):
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            return self._identity(db,group,legacy)
+    def identity_change(self,group,action,value,legacy=''):
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self._identity(db,group,legacy)
+            if action=='alias':self._reserve(db,group,value)
+            elif action=='code':
+                if not isinstance(value,str) or not re.fullmatch(r'[0-9]{6}',value) or value.startswith('0'):raise ValueError('Código deve ter seis dígitos, sem zero inicial')
+                if db.execute("SELECT 1 FROM provider_identity WHERE code=? AND group_id!=?",(value,group)).fetchone():raise ValueError('Código já utilizado')
+                db.execute("UPDATE provider_identity SET code=? WHERE group_id=?",(value,group))
+                if group==0:db.execute("UPDATE provider_config SET code=? WHERE id=1",(value,))
+            else:raise ValueError('Ação inválida')
+            return self._identity(db,group)
+    def find_identity(self,value):
+        key=str(value).strip().lower()
+        with self.store.connect() as db:
+            row=db.execute("SELECT group_id FROM provider_identity WHERE code=? UNION SELECT group_id FROM provider_names WHERE name=?",(key,key)).fetchone()
+            return row[0] if row else None
     def config(self):
         with self.store.connect() as db:
             config=dict(db.execute('SELECT code,alias FROM provider_config WHERE id=1').fetchone())
+            config['aliases']=[r[0] for r in db.execute("SELECT name FROM provider_names WHERE group_id=0 ORDER BY rowid")]
             config['servers']=[dict(r) for r in db.execute('SELECT id,url,label,position,enabled FROM provider_dns ORDER BY position,id')]
             return config
     def change(self,d):
@@ -39,9 +95,13 @@ class ProviderRegistry:
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if action=='alias':
-                alias=str(d.get('alias','')).lower()
-                if not re.fullmatch(r'[a-z0-9]{3,20}',alias) or alias.isdigit():raise ValueError('Nome: 3 a 20 letras/números, não somente números')
-                db.execute('UPDATE provider_config SET alias=? WHERE id=1',(alias,))
+                self._reserve(db,0,d.get('alias'))
+            elif action=='code':
+                code=d.get('code')
+                if not isinstance(code,str) or not re.fullmatch(r'[1-9][0-9]{5}',code):raise ValueError('Código deve ter seis dígitos')
+                if db.execute("SELECT 1 FROM provider_identity WHERE code=? AND group_id!=0",(code,)).fetchone():raise ValueError('Código já utilizado')
+                db.execute("UPDATE provider_identity SET code=? WHERE group_id=0",(code,))
+                db.execute("UPDATE provider_config SET code=? WHERE id=1",(code,))
             elif action=='add':
                 url=base_url(d.get('url'));label=str(d.get('label',''))[:80]
                 if db.execute('SELECT count(*) FROM provider_dns').fetchone()[0]>=20:raise ValueError('Limite de 20 DNS')
@@ -68,7 +128,7 @@ class ProviderRegistry:
         return self.config()
     def request(self,code,user,password,output):
         config=self.config()
-        if str(code).strip().lower() not in (config['code'],config['alias']):raise ValueError('Provedor ou credenciais inválidos')
+        if str(code).strip().lower() not in [config['code'],*config['aliases']]:raise ValueError('Provedor ou credenciais inválidos')
         auth,output=credentials(user,password,output)
         urls=[s['url'] for s in config['servers'] if s['enabled']]
         if not urls:raise ValueError('Provedor sem DNS disponível')

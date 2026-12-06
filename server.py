@@ -201,6 +201,9 @@ class Handler(BaseHTTPRequestHandler):
                         if group!=active['group_id']:return self.send(403,{'error':'Provedor não autorizado'})
                     try:result=credits.provider_config(c,group)
                     except ValueError as e:return self.send(404,{'error':str(e)})
+                if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
+                result.update(CATALOG_V3.provider.identity(group,result['alias']))
+                result['can_change_code']=identity['role']=='admin'
                 return self.send(200,result)
             if path=='/admin/reseller':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
@@ -367,7 +370,19 @@ class Handler(BaseHTTPRequestHandler):
                         active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
                         if not active:return self.send(401,{'error':'Sessão inválida'})
                         if group!=active['group_id']:return self.send(403,{'error':'Provedor não autorizado'})
-                    result=credits.provider_change(c,group,d,'admin' if identity['role']=='admin' else 'reseller:'+str(group),now)
+                    if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
+                    actor='admin' if identity['role']=='admin' else 'reseller:'+str(group)
+                    if d.get('action') in ('alias','code'):
+                        if d.get('action')=='code' and identity['role']!='admin':return self.send(403,{'error':'Somente o administrador altera o código'})
+                        result=credits.provider_config(c,group)
+                        action=d['action']
+                        ident=CATALOG_V3.provider.identity_change(group,action,d.get(action),result['alias'])
+                        c.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,actor,'Provedor: '+action,now))
+                    else:
+                        result=credits.provider_change(c,group,d,actor,now)
+                        ident=CATALOG_V3.provider.identity(group,result['alias'])
+                    result.update(ident)
+                    result['can_change_code']=identity['role']=='admin'
                 return self.send(200,result)
             if path=='/api/admin/subresellers':
                 identity=self.identity()

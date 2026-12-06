@@ -16,7 +16,7 @@ jobs:
           python-version: '3.13'
       - run: pip install -r requirements.txt
       - run: python -m py_compile server.py catalog_jobs.py credits.py credits_page.py
-      - run: python -m unittest -v test_credits test_catalog_api test_xtream_direct test_source_vault test_secure_backup
+      - run: python -m unittest -v test_credits test_catalog_api test_provider_registry test_xtream_direct test_source_vault test_secure_backup
       - run: docker build -t whovision:admin-test .
   browser:
     runs-on: ubuntu-latest
