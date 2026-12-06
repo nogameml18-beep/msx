@@ -1648,6 +1648,48 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(status,403);self.assertNotIn('url',data)
         block(False);self.assertEqual(self.post('/api/device/xtream/play',body)[0],200)
 
+    def test_selected_owner_fast_path_matches_playlist_rows(self):
+        from unittest.mock import patch
+        jobs=server.CATALOG_V3
+        device='FASTDEVICE';foreign='OTHERDEVICE'
+        def expected():
+            return next((r['id'] for r in jobs.playlist_rows(device) if r['selected']),device)
+        def compare():
+            want=expected()
+            queries=[]
+            original=jobs.store.connect
+            @contextlib.contextmanager
+            def traced():
+                with original() as db:
+                    db.set_trace_callback(queries.append)
+                    yield db
+            with patch.object(jobs.store,'connect',side_effect=traced),patch.object(jobs,'playlist_rows',side_effect=AssertionError('slow path')):
+                self.assertEqual(jobs.selected_owner(device),want)
+            reads=[q for q in queries if q.lstrip().upper().startswith(('SELECT','WITH'))]
+            self.assertEqual(len(reads),1,queries)
+            self.assertNotIn('import_jobs',reads[0])
+        compare()
+        pending=jobs.add_playlist(device,'Pending','https://example.invalid/catalog')['playlist']
+        compare() # pending is not eligible
+        self.assertTrue(jobs.process_one());compare()
+        direct=jobs.add_playlist(device,'Direct','http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')['playlist']
+        self.assertTrue(jobs.process_one());compare()
+        jobs.enqueue(device,'https://example.invalid/catalog');self.assertTrue(jobs.process_one());compare()
+        jobs.select_playlist(device,direct);compare()
+        self.assertEqual(jobs.selected_owner(device),direct)
+        jobs.remove_playlist(device,direct);compare()
+        self.assertEqual(jobs.selected_owner(device),device)
+        jobs.remove_playlist(device,device);compare()
+        self.assertEqual(jobs.selected_owner(device),pending)
+        other=jobs.add_playlist(foreign,'Foreign','https://example.invalid/catalog')['playlist']
+        self.assertTrue(jobs.process_one())
+        # Even a stale or foreign choice cannot select an unrelated list.
+        with jobs.store.connect() as db:
+            db.execute('INSERT INTO device_playlist_choice(device,playlist) VALUES (?,?) ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist',(device,other))
+        compare();self.assertEqual(jobs.selected_owner(device),pending)
+        jobs.remove_playlist(device,pending);compare()
+        self.assertEqual(jobs.selected_owner(device),device)
+
     def test_multiple_playlists(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})

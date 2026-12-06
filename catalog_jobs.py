@@ -172,8 +172,25 @@ class CatalogJobs:
             selected=choice[0] if choice and choice[0] in available else available[0] if available else None
             return [dict(r,selected=r['id']==selected) for r in rows]
     def selected_owner(self,device):
-        rows=self.playlist_rows(device)
-        return next((r['id'] for r in rows if r['selected']),device)
+        # Hot path for every status/catalog/media request. Resolve the choice
+        # in one SQLite snapshot, without reading import jobs or list details.
+        # Ordering must match playlist_rows: explicit ready choice, primary,
+        # then oldest ready additional list (id breaks timestamp ties).
+        with self.store.connect() as db:
+            row=db.execute("""WITH candidates(id,priority,created) AS (
+                SELECT ?,0,0
+                UNION ALL
+                SELECT id,1,created FROM device_playlists WHERE device=?
+            )
+            SELECT c.id FROM candidates c
+            WHERE EXISTS(SELECT 1 FROM direct_playlists d WHERE d.owner=c.id)
+               OR EXISTS(SELECT 1 FROM catalog_active a
+                         JOIN catalog_versions v ON v.storage_id=a.version
+                         WHERE a.owner=c.id)
+            ORDER BY CASE WHEN c.id=(SELECT playlist FROM device_playlist_choice WHERE device=?) THEN 0 ELSE 1 END,
+                     c.priority,c.created,c.id
+            LIMIT 1""",(device,device,device)).fetchone()
+        return row['id'] if row else device
     def select_playlist(self,device,ident):
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
