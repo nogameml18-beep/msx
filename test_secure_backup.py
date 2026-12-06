@@ -1,0 +1,63 @@
+import contextlib,http.client,io,json,sqlite3,tempfile,threading,unittest
+from pathlib import Path
+from urllib.parse import urlencode
+from http.server import ThreadingHTTPServer
+from cryptography.exceptions import InvalidTag
+import server
+from catalog_jobs import CatalogJobs
+from secure_backup import restore_backup
+
+class BackupTests(unittest.TestCase):
+    def test_download_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);server.DB=root/'whovision.sqlite3';server.PASSWORD='synthetic-admin-password';server.PUBLIC='';server.RAILWAY=False;server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init();jobs=CatalogJobs(root/'catalog-v3.sqlite3');server.CATALOG_V3=jobs
+            owner='AABBCCDDEE'
+            with contextlib.closing(sqlite3.connect(server.DB)) as c:
+                c.execute("INSERT INTO devices(code,tokenhash,name,expires,seen) VALUES(?,?,?,?,?)",(owner,server.digest('test-device-token'),'Fixture',4000000000,1));c.commit()
+            data=b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Fixture movie\nhttp://example.invalid/movie/demo/secret/1.mp4\n#EXTINF:-1 group-title="Filmes",Fixture movie\nhttp://example.invalid/movie/demo/secret/1.mp4\n'
+            jobs.store.import_stream(owner,io.BytesIO(data))
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            t=threading.Thread(target=http.serve_forever,daemon=True);t.start()
+            origin='http://127.0.0.1:'+str(http.server_port)
+            def req(method,path,body=None,headers=None):
+                c=http_client=http_module.HTTPConnection('127.0.0.1',http.server_port,timeout=20)
+                try:
+                    c.request(method,path,body,headers or {});r=c.getresponse();return r.status,r.read(),dict(r.getheaders())
+                finally:c.close()
+            try:
+                self.assertEqual(req('GET','/admin/backup')[0],401)
+                form=urlencode({'admin':server.PASSWORD,'passphrase':'synthetic backup passphrase','confirmation':'synthetic backup passphrase'})
+                headers={'Origin':origin,'Content-Type':'application/x-www-form-urlencoded'}
+                self.assertEqual(req('POST','/api/admin/backup',form,headers)[0],401)
+                st,_,h=req('POST','/api/admin/login',json.dumps({'password':server.PASSWORD}),{'Content-Type':'application/json'})
+                self.assertEqual(st,200);headers['Cookie']=h['Set-Cookie'].split(';')[0]
+                self.assertEqual(req('GET','/admin/backup',headers=headers)[0],200)
+                self.assertEqual(req('POST','/api/admin/backup',form,{**headers,'Origin':'https://invalid.example'})[0],403)
+                jobs.guard.acquire()
+                try:self.assertEqual(req('POST','/api/admin/backup',form,headers)[0],503)
+                finally:jobs.guard.release()
+                st,body,h=req('POST','/api/admin/backup',form,headers);self.assertEqual(st,200)
+                self.assertIn('attachment',h['Content-Disposition']);self.assertEqual(int(h['Content-Length']),len(body))
+                self.assertNotIn(b'Fixture movie',body);self.assertNotIn(b'demo/secret',body)
+                backup=root/'snapshot.wvbackup';backup.write_bytes(body)
+                with self.assertRaises(InvalidTag):restore_backup(backup,'wrong backup passphrase',root/'wrong')
+                self.assertFalse((root/'wrong').exists())
+                damaged=root/'damaged';damaged.write_bytes(body[:-20]+bytes([body[-20]^1])+body[-19:])
+                with self.assertRaises(InvalidTag):restore_backup(damaged,'synthetic backup passphrase',root/'tampered')
+                self.assertFalse((root/'tampered').exists())
+                dest=root/'restored';restore_backup(backup,'synthetic backup passphrase',dest)
+                with contextlib.closing(sqlite3.connect(dest/'whovision.sqlite3')) as db:
+                    self.assertEqual(db.execute('SELECT name,expires FROM devices WHERE code=?',(owner,)).fetchone(),('Fixture',4000000000))
+                from catalog_store import CatalogStore
+                store=CatalogStore(dest/'catalog-v3.sqlite3')
+                self.assertEqual(store.summary(owner)['count'],2)
+                self.assertEqual(store.playback_url(owner,store.summary(owner)['version'],2),'http://example.invalid/movie/demo/secret/1.mp4')
+                self.assertEqual(jobs.store.summary(owner)['count'],2)
+                self.assertFalse(server.BACKUP_GATE.exporting)
+                print('Authenticated encrypted HTTP download, wrong password, tampering, restored license and duplicate catalog verified')
+            finally:http.shutdown();http.server_close();t.join();jobs.close();server.CATALOG_V3=None
+
+# Alias avoids shadowing by the fixture HTTP server.
+import http.client as http_module
+if __name__=='__main__':unittest.main(verbosity=2)
