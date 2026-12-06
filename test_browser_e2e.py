@@ -61,10 +61,14 @@ class BrowserTests(unittest.TestCase):
                         self.assertTrue(response.ok,f'{path}: {response.status}')
                         return response.json()
                     api('/api/admin/update',{'action':'activate','code':mac,'name':'Browser fixture','days':365})
+                    playlists={}
                     for name,source in [('Direct','http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','https://example.invalid/catalog')]:
                         job=api('/api/admin/playlists',{'action':'add','code':mac,'name':name,'url':source})
                         self.assertTrue(jobs.process_one())
                         self.assertEqual(jobs.status(job['playlist'],job['id'])['state'],'ready')
+                        playlists[name]=job['playlist']
+                    device_token=page.evaluate("localStorage.getItem('wv_device_token')")
+                    api('/api/device/playlists/select',{'token':device_token,'playlist':playlists['Direct']})
                     page.locator('#check').click()
                     expect(page.locator('#activation')).to_be_hidden()
                     expect(page.locator('#topNav')).to_be_visible()
