@@ -49,3 +49,5 @@ Teste API `test_consolidated_monthly_pix_manual_lifecycle`: cadastro com PIN, co
 
 - A tela `/admin/diagnostics` informa disponibilidade de leitura dos bancos, estado do processador de importações, fila e captura de backup, espaço ocupado/livre no sistema de arquivos. Não exibe caminhos, URLs, credenciais ou clientes. Não cria arquivos nem consulta provedores. O endpoint público `/health` permanece apenas um teste de vida; não representa prontidão completa.
 - Verificar acesso negado a revendas e usuários anônimos, atualização e retorno no celular, estado indisponível sem apresentar contagens falsas, e ausência de segredos. A leitura disponível não substitui backup validado, teste físico e verificação da integridade.
+
+- Diagnóstico de reprodução Web: validar relatório local sem URLs, identificadores, títulos ou credenciais; classificação WV-NET/WV-TIME/WV-FORMAT/WV-DECODE e demais motivos; atualização e foco ao fechar durante reprodução, reinício do diagnóstico ao alternar perfil ou revisão. Códigos descrevem sintomas observados, não provam a causa raiz. Não enviam telemetria ao servidor. MSX nativo não expõe as mesmas métricas.

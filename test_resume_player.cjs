@@ -3,6 +3,8 @@ const raw=fs.readFileSync('server.py','utf8').split('\n').find(l=>l.startsWith("
 const html=JSON.parse(raw.slice("ASSETS['tv.html'] = ".length));
 const js=html.split('<script>')[1].split('</script>')[0];
 new vm.Script(js);
+const diagnostic=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function diagnosticReason('),js.indexOf('function technicalSettings(')),diagnostic);
+const report=diagnostic.diagnosticReport({format:'HTML5',failure:'FORMAT',openMs:500,waits:2,mode:'stable',live:false,stallMs:100,maxBufferAhead:4,width:1920,height:1080,url:'https://secret.invalid/user/password',token:'private-token',title:'private-title'});assert.ok(report.includes('WV-FORMAT'));assert.ok(report.includes('1920 × 1080'));assert.ok(!/secret|private|https:/.test(report));assert.ok(diagnostic.diagnosticReport({format:'https://private.invalid',failure:'__proto__'}).includes('Não identificado'));assert.ok(diagnostic.diagnosticReport({}).includes('Nenhuma reprodução'));
 const configContext=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function bufferProfile('),js.indexOf('function detachMedia(')),configContext);
 for(const mode of ['fast','normal','stable']){const vod=configContext.bufferProfile(mode,false),live=configContext.bufferProfile(mode,true);assert.ok(live.target<vod.target&&vod.target<=vod.max&&vod.cleanupMin<vod.cleanupMax);assert.ok(vod.bytes<=32*1024*1024)}
 assert.equal(configContext.bufferProfile('invalid',true).target,12);assert.equal(configContext.bufferProfile('fast',false).stash,false);assert.equal(configContext.bufferProfile('stable',false).stash,true);
