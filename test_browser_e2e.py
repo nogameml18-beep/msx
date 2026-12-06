@@ -4,13 +4,17 @@ Synthetic provider responses and a locally generated video are used so no
 external credentials or licensed provider media enter the public CI logs.
 """
 import os
+import contextlib
+import http.client
+import json
 import re
 import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from http.server import ThreadingHTTPServer
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright, expect
 import server
@@ -24,10 +28,49 @@ class BrowserTests(unittest.TestCase):
             video=base/'sample.webm'
             subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=purple:s=160x90:r=10','-t','45','-c:v','libvpx','-b:v','50k','-g','10','-y',str(video)],check=True)
             media=video.read_bytes()
+            transfers=[]
+            class Origin(BaseHTTPRequestHandler):
+                def log_message(self,*args):pass
+                def do_GET(self):
+                    if self.path.startswith('/player_api.php'):
+                        with fake_open('http://example.invalid'+self.path) as stream:body=stream.read()
+                        self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+                    if self.path=='/catalog':
+                        body=('#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttp://127.0.0.1:25461/movie/1.webm\n#EXTINF:-1 group-title="TV",Example channel\nhttp://127.0.0.1:25461/live/2.ts\n').encode()
+                        self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+                    if not self.path.startswith(('/movie/','/series/')):
+                        self.send_error(404);return
+                    match=re.fullmatch(r'bytes=(\d+)-(\d*)',self.headers.get('Range',''))
+                    start=0;end=len(media)-1
+                    if match:
+                        start=int(match[1]);end=min(int(match[2]) if match[2] else end,end)
+                        if start>end:self.send_error(416);return
+                    body=media[start:end+1];transfers.append((start,len(body)))
+                    self.send_response(206 if match else 200)
+                    self.send_header('Content-Type','video/webm');self.send_header('Accept-Ranges','bytes');self.send_header('Cache-Control','no-store')
+                    if match:self.send_header('Content-Range',f'bytes {start}-{end}/{len(media)}')
+                    self.send_header('Content-Length',str(len(body)));self.end_headers()
+                    try:self.wfile.write(body)
+                    except (BrokenPipeError,ConnectionResetError):pass
+            origin=ThreadingHTTPServer(('127.0.0.1',25461),Origin)
+            origin_thread=threading.Thread(target=origin.serve_forever,daemon=True);origin_thread.start()
+            self.addCleanup(origin.server_close);self.addCleanup(origin_thread.join);self.addCleanup(origin.shutdown)
+            @contextlib.contextmanager
+            def fixture_http_open(url):
+                # Test-only injection: production continues to use public-IP validation.
+                u=urlsplit(url)
+                if u.scheme!='http' or u.hostname!='127.0.0.1' or u.port!=25461:raise ValueError('Unexpected fixture origin')
+                connection=http.client.HTTPConnection(u.hostname,u.port,timeout=5)
+                try:
+                    connection.request('GET',u.path+('?' +u.query if u.query else ''))
+                    response=connection.getresponse()
+                    if response.status!=200:raise ValueError('Fixture HTTP error')
+                    yield response
+                finally:connection.close()
             server.DB=base/'devices.sqlite3';server.PASSWORD='synthetic-admin-password'
             server.PUBLIC='';server.RAILWAY=False;server.SESSIONS.clear();server.ATTEMPTS.clear()
             server.init()
-            jobs=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
+            jobs=CatalogJobs(base/'catalog.sqlite3',opener=fixture_http_open)
             server.CATALOG_V3=jobs
             http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
             thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
@@ -38,17 +81,6 @@ class BrowserTests(unittest.TestCase):
                     context=browser.new_context(viewport={'width':1280,'height':720})
                     page=context.new_page();errors=[]
                     page.on('pageerror',lambda e:errors.append(str(e)))
-                    def stream(route):
-                        headers={'Content-Type':'video/webm','Accept-Ranges':'bytes','Cache-Control':'no-store'}
-                        match=re.fullmatch(r'bytes=(\d+)-(\d*)',route.request.headers.get('range',''))
-                        if match:
-                            start=int(match[1]);end=min(int(match[2]) if match[2] else len(media)-1,len(media)-1)
-                            if start>end:
-                                route.fulfill(status=416,headers={'Content-Range':'bytes */'+str(len(media))},body=b'');return
-                            headers['Content-Range']=f'bytes {start}-{end}/{len(media)}'
-                            route.fulfill(status=206,headers=headers,body=media[start:end+1])
-                        else:route.fulfill(status=200,headers=headers,body=media)
-                    context.route('http://example.invalid/movie/**',stream)
                     page.goto(url+'/tv')
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                     mac=page.locator('#code').inner_text()
@@ -62,7 +94,7 @@ class BrowserTests(unittest.TestCase):
                         return response.json()
                     api('/api/admin/update',{'action':'activate','code':mac,'name':'Browser fixture','days':365})
                     playlists={}
-                    for name,source in [('Direct','http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','https://example.invalid/catalog')]:
+                    for name,source in [('Direct','http://127.0.0.1:25461/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','http://127.0.0.1:25461/catalog')]:
                         job=api('/api/admin/playlists',{'action':'add','code':mac,'name':name,'url':source})
                         self.assertTrue(jobs.process_one())
                         self.assertEqual(jobs.status(job['playlist'],job['id'])['state'],'ready')
@@ -109,6 +141,16 @@ class BrowserTests(unittest.TestCase):
                     page.locator('.emptyCard').filter(has_text='Local').get_by_role('button',name='Selecionar').click()
                     expect(page.locator('#content')).to_contain_text('Example film')
                     expect(page.locator('.continueSection')).to_have_count(0)
+                    # Actual M3U media transfer and forced stop when an administrator changes selection.
+                    page.locator('#topNav button').filter(has_text='Filmes').click()
+                    page.locator('.tile').filter(has_text='Example film').first.click()
+                    page.locator('#detailPlay').click()
+                    page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
+                    api('/api/device/playlists/select',{'token':device_token,'playlist':playlists['Direct']})
+                    page.locator('#refresh').click()
+                    expect(page.locator('#play')).to_be_hidden()
+                    expect(page.locator('.vodGrid .tile')).to_have_count(60)
+                    self.assertTrue(transfers,'No video was transferred by HTTP')
                     page.set_viewport_size({'width':375,'height':800})
                     expect(page.locator('#mobileNav')).to_be_visible()
                     self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=window.innerWidth+1'))
@@ -117,6 +159,7 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#activation')).to_be_visible()
                     expect(page.locator('#state')).to_contain_text('bloqueado')
                     self.assertEqual(errors,[])
+                    print('HTTP media requests:',len(transfers),'bytes sent:',sum(n for _,n in transfers))
                     browser.close()
             finally:
                 http.shutdown();http.server_close();thread.join();jobs.close();server.CATALOG_V3=None
