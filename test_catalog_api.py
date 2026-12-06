@@ -98,6 +98,38 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/login',credentials)[0],200)
         print('Reseller scope, cross-group write denial, admin-only operations, password hashing and session revocation verified')
 
+    def test_credit_wallet_permissions_and_idempotency(self):
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        def get(path,cookie=None):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path,headers={'Cookie':cookie} if cookie else {})
+                r=c.getresponse();return r.status,json.loads(r.read())
+            finally:c.close()
+        self.assertEqual(get('/api/admin/credits')[0],401)
+        self.assertEqual(self.post('/api/admin/credits',{})[0],401)
+        for name in ('A','B'):
+            self.assertEqual(self.post('/api/admin/client-groups',{'action':'add','name':name},cookie)[0],200)
+        groups=get('/api/admin/client-groups',cookie)[1]
+        for i,g in enumerate(groups):
+            credentials={'email':f'reseller{i}@example.invalid','password':'test-only-password'}
+            self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'save','group_id':g['id'],**credentials},cookie)[0],200)
+            payload={'group_id':g['id'],'delta':10+i,'request_id':f'credit-test-0000{i}','reason':'Initial grant'}
+            self.assertEqual(self.post('/api/admin/credits',payload,cookie)[0],200)
+            self.assertTrue(self.post('/api/admin/credits',payload,cookie)[1]['replayed'])
+        _,_,reseller=self.post('/api/admin/login',{'email':'reseller0@example.invalid','password':'test-only-password'})
+        reseller=reseller.split(';')[0]
+        st,result=get('/api/admin/credits?group_id='+str(groups[1]['id']),reseller)
+        self.assertEqual(st,200)
+        self.assertEqual([w['group_id'] for w in result['wallets']],[groups[0]['id']])
+        self.assertEqual(len(result['entries']),1)
+        self.assertEqual(result['wallets'][0]['balance'],10)
+        self.assertEqual(self.post('/api/admin/credits',payload,reseller)[0],401)
+        self.assertEqual(self.post('/api/admin/credits',{**payload,'delta':-999,'request_id':'credit-test-debit'},cookie)[0],400)
+        self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'disable','group_id':groups[0]['id']},cookie)[0],200)
+        self.assertEqual(get('/api/admin/credits',reseller)[0],401)
+
     def test_email_identity_and_client_management(self):
         from unittest.mock import patch
         _,a,_=self.post('/api/device/register',{})

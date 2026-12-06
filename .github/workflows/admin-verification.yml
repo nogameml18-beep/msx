@@ -1,7 +1,7 @@
 name: Admin verification
 on:
   push:
-    branches: [painel-admin-v2]
+    branches: [painel-admin-v2, creditos-revendas-v1]
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,8 +15,8 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install -r requirements.txt
-      - run: python -m py_compile server.py catalog_jobs.py
-      - run: python -m unittest -v test_catalog_api test_xtream_direct test_source_vault test_secure_backup
+      - run: python -m py_compile server.py catalog_jobs.py credits.py credits_page.py
+      - run: python -m unittest -v test_credits test_catalog_api test_xtream_direct test_source_vault test_secure_backup
       - run: docker build -t whovision:admin-test .
   browser:
     runs-on: ubuntu-latest
