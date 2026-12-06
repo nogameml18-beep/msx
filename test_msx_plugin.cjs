@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 class XHR {
   open(method,url){this.url=url;}
   setRequestHeader(){}
@@ -19,7 +19,9 @@ class XHR {
       case '/api/device/xtream/search':lastQuery=d.query;result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
       case '/api/device/xtream/resolve':result={token:'private-ref'};break;
       case '/api/device/xtream/episodes':episodeGeneration++;result=[{id:'900',season:'2',episode:'1',name:'Final',token:'episode-'+episodeGeneration+'-900'},...Array.from({length:45},(_,i)=>({id:String(100+i),season:'1',episode:String(i+1),name:'Piloto '+(i+1),token:'episode-'+episodeGeneration+'-'+(100+i)})).reverse()];break;
-      case '/api/device/xtream/play':result={url:'https://example.invalid/movie/test/123.mp4'};break;
+      case '/api/device/xtream/play':result={url:'https://example.invalid/movie/test/123.mp4',view_ticket:'signed-view-'+requests.length};break;
+      case '/api/device/xtream/view':viewCalls++;viewCount++;result={recorded:true};break;
+      case '/api/device/xtream/top':result=viewCount&&d.kind==='movie'?[{kind:'movie',category:'7',id:'123',name:'Ação',views:viewCount}]:[];break;
       case '/api/device/playlists':result=[{id:'test-x',name:'Xtream',ready:true,selected:mode==='xtream'},{id:'test-m',name:'M3U',ready:true,selected:mode==='m3u'}];break;
       case '/api/device/playlists/refresh':result=mode==='xtream'?{state:'ready',mode:'xtream'}:{state:'queued',id:'job-1',playlist:'test-m'};break;
       case '/api/device/playlists/refresh-status':result={state:refreshState,count:refreshState==='running'?12:1};break;
@@ -47,7 +49,7 @@ function grid(data){
   }
 }
 (async()=>{
-  let home=await call('home');assert.ok(home.items.some(i=>i.title==='Pesquisar'));
+  let home=await call('home');assert.ok(home.items.some(i=>i.title==='Pesquisar'));assert.ok(home.items.some(i=>i.title==='Top 10 filmes'));assert.ok(home.items.some(i=>i.title==='Vistos por último'));assert.ok((await call('topmovie')).items.some(i=>i.title.includes('Ainda não há reproduções')));
   let search=await call('search');grid(search);
   search=await call('sk0');grid(search);assert.equal(lastQuery,'A');
   assert.ok(search.pages[0].items.some(i=>i.title==='Ação'));
@@ -116,9 +118,12 @@ function grid(data){
   const hm=await call('xmoviep0'),hmp=await call(action(hm.items[1])),hp=await call(action(hmp.items[1]));
   const props=hp.items[0].properties;assert.ok(props['resume:key'].startsWith('wv:'));assert.equal(props['trigger:pause'],'interaction:commit:video');
   assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
+  const viewsBefore=viewCalls;handler.handleData({video:{info:{properties:props},data:{position:5,duration:3600}}});assert.equal(viewCalls,viewsBefore);
   handler.handleData({video:{info:{properties:props},data:{position:125,duration:3600,ended:false}}});
+  handler.handleData({video:{info:{properties:props},data:{position:126,duration:3600,ended:false}}});assert.equal(viewCalls,viewsBefore+1);
+  const ranking=await call('topmovie');assert.ok(ranking.items.some(i=>i.title==='1º · Ação'));assert.ok((await call('topseries')).items.some(i=>i.title.includes('Ainda não há reproduções')));
   let hist=await call('hist0');assert.ok(hist.items.some(i=>i.title==='Ação · 2 min'));assert.ok(!storage.wv_native_history_v1.includes('https://')&&!storage.wv_native_history_v1.includes('private-ref'));
-  const resumed=await call(action(hist.items.find(i=>i.title==='Ação · 2 min')));assert.equal(resumed.items[0].properties['resume:key'],props['resume:key']);
+  const resumed=await call(action(hist.items.find(i=>i.title==='Ação · 2 min')));assert.equal(resumed.items[0].properties['resume:key'],props['resume:key']);assert.notEqual(resumed.items[0].properties['wv:playback'],props['wv:playback']);handler.handleData({video:{info:{properties:props},data:{position:128,duration:3600}}});assert.equal(viewCalls,viewsBefore+1);
   handler.handleData({video:{info:{properties:{'resume:key':'other'}},data:{position:999,duration:3600}}});
   assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 2 min'));
   handler.handleData({video:{info:{properties:props},data:{position:3598,duration:3600,ended:true}}});
