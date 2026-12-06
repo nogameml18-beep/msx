@@ -51,6 +51,88 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_consolidated_monthly_pix_manual_lifecycle(self):
+        import time
+        from datetime import datetime,timedelta
+        from urllib.parse import urlsplit,parse_qs
+        now=int(time.time())
+        def login(email,password):
+            status,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(status,200);return cookie.split(';')[0]
+        admin=login('admin@example.invalid',server.PASSWORD)
+        def create(name,parent):
+            email=name.lower()+'@example.invalid'
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':email,'password':'fixture-password-123','annual':True,'monthly':True},parent)
+            self.assertEqual(st,201)
+            return g['group_id'],login(email,'fixture-password-123')
+        parent,creditor=create('LifecycleParent',admin)
+        child,payer=create('LifecycleChild',creditor)
+        self.assertEqual(self.post('/api/admin/pix-settings',{'enabled':True,'key':'lifecycle@example.invalid','name':'Lifecycle Credor','city':'Salvador','whatsapp':'(71) 99999-0001'},creditor)[0],200)
+        def claim(label):
+            st,d,_=self.post('/api/device/register',{})
+            self.assertEqual(st,200)
+            st,state,_=self.post('/api/device/status',{'token':d['token']})
+            self.assertEqual(st,200)
+            self.assertEqual(self.post('/api/admin/clients',{'action':'claim','code':d['mac'],'pin':state['pairing_pin'],'name':label,'contact':'123'},payer)[0],200)
+            return d
+        monthly=claim('Lifecycle monthly')
+        annual=claim('Lifecycle annual')
+        trial=claim('Lifecycle trial')
+        for device,key in ((monthly,'monthly'),(trial,'trial')):
+            self.assertEqual(self.post('/api/admin/trial',{'code':device['code'],'name':'Lifecycle '+key,'request_id':'lifecycle-trial-'+key+'-0001'},payer)[0],200)
+        self.assertEqual(self.post('/api/admin/monthly',{'action':'activate','code':monthly['code'],'request_id':'lifecycle-monthly-0001'},payer)[0],200)
+        for group,cookie,req in ((parent,admin,'lifecycle-transfer-01'),(child,creditor,'lifecycle-transfer-02')):
+            self.assertEqual(self.post('/api/admin/credits',{'action':'transfer','group_id':group,'quantity':1,'reason':'Lifecycle fixture','request_id':req},cookie)[0],200)
+        self.assertEqual(self.post('/api/admin/credits',{'action':'annual','group_id':child,'code':annual['code'],'reason':'Lifecycle annual','request_id':'lifecycle-annual-0001'},payer)[0],200)
+        for d in (monthly,annual,trial):
+            self.assertEqual(self.post('/api/device/status',{'token':d['token']})[1]['status'],'active')
+        path='/api/admin/billing'
+        self.assertEqual(self.post(path,{'action':'terms','group_id':child,'unit_cents':200,'basis':'active_network','due_day':10},admin)[0],200)
+        self.assertEqual(self.post(path,{'action':'automation','group_id':child,'enabled':True},admin)[0],200)
+        # Synthetic closing instant; no waiting for the actual month to roll over.
+        local=datetime.fromtimestamp(now,server.credits.BILLING_TZ)
+        cutoff=int(local.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+        due=(local.date()-timedelta(days=1)).isoformat()
+        with server.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('UPDATE billing_device_usage SET registered_at=?,first_used_at=? WHERE code=?',(cutoff-86400,cutoff-43200,monthly['code']))
+            db.execute('UPDATE billing_automation SET next_due=? WHERE group_id=?',(due,child))
+            self.assertEqual(server.credits.billing_tick(db,cutoff+10),1)
+            row=db.execute('SELECT * FROM monthly_invoices WHERE group_id=?',(child,)).fetchone()
+            self.assertEqual((row['quantity'],row['total_cents']),(1,200))
+            ident=row['id']
+        self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'blocked')
+        for d in (annual,trial):
+            self.assertEqual(self.post('/api/device/status',{'token':d['token']})[1]['status'],'active')
+        body={'group_id':child,'invoice_id':ident}
+        st,pix,_=self.post('/api/admin/billing/pix',body,payer)
+        self.assertEqual(st,200)
+        self.assertEqual(pix['amount_cents'],200)
+        self.assertIn('lifecycle@example.invalid',pix['payload'])
+        self.assertEqual(urlsplit(pix['confirmation_url']).path,'/5571999990001')
+        self.assertIn('R$ 2,00',parse_qs(urlsplit(pix['confirmation_url']).query)['text'][0])
+        self.assertEqual(self.post('/api/admin/billing/pix-message',{**body,'txid':pix['txid']},payer)[0],200)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM invoice_payments').fetchone()[0],0)
+        self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'blocked')
+        payment={**body,'action':'payment','amount_cents':100,'method':'pix','reference':'Conferido no banco','request_id':'lifecycle-payment-001'}
+        self.assertEqual(self.post(path,payment,payer)[0],403)
+        self.assertEqual(self.post(path,payment,admin)[0],403)
+        self.assertEqual(self.post(path,payment,creditor)[0],200)
+        self.assertTrue(self.post(path,payment,creditor)[1]['replayed'])
+        self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'blocked')
+        self.assertEqual(self.post(path,{**payment,'request_id':'lifecycle-payment-002'},creditor)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'active')
+        self.assertEqual(self.post('/api/admin/billing/pix',body,payer)[0],400)
+        with server.connect() as db:
+            invoice=server.credits.billing_snapshot(db,child,child,int(time.time()))['invoices'][0]
+            self.assertEqual(invoice['status'],'paid')
+            self.assertEqual(invoice['paid_cents'],200)
+            self.assertEqual(len(invoice['payments']),2)
+            self.assertTrue(all(p['recorded_by']=='LifecycleParent' for p in invoice['payments']))
+            self.assertEqual(server.credits.balance(db,child),0)
+            self.assertEqual(db.execute('SELECT count(*) FROM pix_code_issuances').fetchone()[0],1)
+
     def test_pix_issuance_audit_key_rotation_and_privacy(self):
         import time
         from datetime import datetime

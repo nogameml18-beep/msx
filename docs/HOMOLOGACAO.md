@@ -11,3 +11,7 @@ Base de migração: 58e868f4978123ef3260d54f6c592ddfe060ca17 (versão publicada 
 - Revisar modalidades das revendas existentes antes de emitir novas licenças. Sem preço ou cobrança automática habilitados por padrão.
 - Verificar backup criptografado recente, volume persistente e chave de criptografia; não modificar segredos, não substituir volume. Validar migração em cópia isolada. Rollback deve considerar compatibilidade de esquema e dados gerados após upgrade; não restaurar backup sobre produção sem autorização e procedimento de recuperação.
 - Somente publicar após aprovação explícita e todos os gates exigidos. Registrar SHA anterior e candidato, verificar saúde e dados após publicação.
+
+## Cenário integrado adicional
+
+Teste API `test_consolidated_monthly_pix_manual_lifecycle`: cadastro com PIN, conversão de teste em mensalista, licença anual com crédito, fechamento sintético, bloqueio mensal seletivo, Pix/WhatsApp ao credor direto, proibição de baixa pelo devedor ou administrador indireto, pagamento parcial e quitação. Não envia WhatsApp nem movimenta dinheiro real. A validação de pagamento e reprodução em dispositivos físicos permanece manual.
