@@ -51,6 +51,40 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_static_pix_invoice_scope_and_manual_confirmation(self):
+        import os,time,binascii
+        from unittest.mock import patch
+        from datetime import datetime
+        import pix_payload
+        now=int(time.time());period=datetime.fromtimestamp(now,server.credits.BILLING_TZ).strftime('%Y-%m')
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Pix fixture','email':'pix-fixture@example.invalid','password':'fixture-password-123','monthly':True},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        _,_,r=self.post('/api/admin/login',{'email':'pix-fixture@example.invalid','password':'fixture-password-123'})
+        r=r.split(';')[0]
+        with server.connect() as db:
+            ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,period,'active_network',5,200,1000,period+'-26',now)).lastrowid
+        path='/api/admin/billing/pix';data={'group_id':group,'invoice_id':ident}
+        with patch.dict(os.environ,{'WV_PIX_MANUAL_ENABLED':'0'}):
+            self.assertEqual(self.post(path,data,r)[0],503)
+        with patch.dict(os.environ,{'WV_PIX_MANUAL_ENABLED':'1','WV_PIX_KEY':'fixture@example.invalid','WV_PIX_NAME':'WhoVision Teste','WV_PIX_CITY':'Salvador'}):
+            self.assertEqual(self.post(path,data)[0],401)
+            self.assertEqual(self.post(path,{**data,'group_id':group+999},r)[0],403)
+            st,p,_=self.post(path,{**data,'amount_cents':1},r)
+            self.assertEqual(st,200);self.assertEqual(p['amount_cents'],1000);self.assertEqual(p['mode'],'manual')
+            self.assertIn('540510.00',p['payload'])
+            self.assertEqual(p['payload'][-4:],format(binascii.crc_hqx(p['payload'][:-4].encode('ascii'),0xffff),'04X'))
+            with server.connect() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM invoice_payments').fetchone()[0],0)
+            payment={'action':'payment','group_id':group,'invoice_id':ident,'amount_cents':300,'method':'pix','reference':'Conferido no banco','request_id':'pix-fixture-pay-0001'}
+            self.assertEqual(self.post('/api/admin/billing',payment,admin)[0],200)
+            self.assertEqual(self.post(path,data,r)[1]['amount_cents'],700)
+            self.assertEqual(self.post('/api/admin/billing',{**payment,'amount_cents':700,'request_id':'pix-fixture-pay-0002'},admin)[0],200)
+            self.assertEqual(self.post(path,data,r)[0],400)
+        with self.assertRaises(ValueError):
+            pix_payload.build_payload({'key':'invalid','name':'Teste','city':'Salvador'},100,'WV1')
+
     def test_unified_financial_statement_scope_and_totals(self):
         import time
         from datetime import datetime

@@ -7,6 +7,7 @@ from http.cookies import SimpleCookie
 from catalog_jobs import CatalogJobs, validate_url
 import credits
 from provider_registry import credentials, resolve, base_url
+import pix_payload
 from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHLY_HTML, FINANCE_HTML, TRIAL_HTML, REQUESTS_HTML, SIGNUP_HTML, BILLING_HTML, STATEMENT_HTML
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
 CATALOG_V3=None
@@ -333,7 +334,9 @@ class Handler(BaseHTTPRequestHandler):
                     group=int(q['group_id'][0]) if 'group_id' in q else None
                     with connect() as c:
                         c.execute('BEGIN')
-                        return self.send(200,credits.billing_snapshot(c,identity.get('group_id'),group,int(time.time())))
+                        result=credits.billing_snapshot(c,identity.get('group_id'),group,int(time.time()))
+                        result['pix_available']=bool(pix_payload.configuration() and result['group_id'] is not None and (identity['role']=='admin' or identity.get('group_id')==result['group_id']))
+                        return self.send(200,result)
                 except PermissionError as e:return self.send(403,{'error':str(e)})
                 except (ValueError,OverflowError) as e:return self.send(400,{'error':'Revenda inválida'})
             if path=='/admin/finance':
@@ -627,6 +630,26 @@ class Handler(BaseHTTPRequestHandler):
                     if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
                     result=credits.trial_activate(c,dict(d,code=code),'admin' if identity['role']=='admin' else 'reseller:'+str(identity['id']),now,identity.get('group_id'))
                 return self.send(200,result)
+            if path=='/api/admin/billing/pix':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                config=pix_payload.configuration()
+                if not config:return self.send(503,{'error':'Pix ainda não configurado'})
+                group=d.get('group_id');ident=d.get('invoice_id')
+                if type(ident) is not int or not 1<=ident<=2**63-1:raise ValueError('Fatura inválida')
+                with connect() as c:
+                    c.execute('BEGIN')
+                    viewer=identity.get('group_id')
+                    if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                    if viewer is not None and group!=viewer:raise PermissionError('Somente a própria revenda pode consultar seu Pix')
+                    credits.billing_scope(c,viewer,group)
+                    row=c.execute('SELECT * FROM monthly_invoices WHERE id=? AND group_id=?',(ident,group)).fetchone()
+                    if not row:raise PermissionError('Fatura não autorizada')
+                    amount=credits.billing_invoice(c,row,now)['balance_cents']
+                    if amount<=0:raise ValueError('Fatura já quitada')
+                    txid='WV'+format(ident,'X')
+                    code=pix_payload.build_payload(config,amount,txid)
+                return self.send(200,{'payload':code,'amount_cents':amount,'txid':txid,'recipient':config['name'],'mode':'manual'},headers={'Cache-Control':'no-store'})
             if path=='/api/admin/billing':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
