@@ -572,7 +572,7 @@ def billing_snapshot(db,viewer,group,now):
     result={"choices":choices,"group_id":group,"can_write":viewer is None,"terms":None,"invoices":[]}
     if group is None:return result
     billing_scope(db,viewer,group)
-    result["can_receive"]=viewer is None or (viewer!=group and parent_of(db,group)==viewer)
+    result["can_receive"]=viewer!=group and parent_of(db,group)==viewer
     terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
     result["terms"]=dict(terms) if terms else None
     result["forecast"]=billing_forecast(db,group,now,terms)
@@ -609,8 +609,11 @@ def billing_preview(db,group,period,now):
 def billing_change(db,viewer,data,now):
     group=data.get("group_id");billing_scope(db,viewer,group)
     action=data.get("action")
-    if viewer is not None and (action not in ("payment","pix_reconcile") or parent_of(db,group)!=viewer or viewer==group):
-        raise PermissionError("Somente o administrador configura condições; recebimentos são registrados pelo credor direto")
+    if action in ("payment","pix_reconcile"):
+        if viewer==group or parent_of(db,group)!=viewer:
+            raise PermissionError("Somente o credor direto pode registrar recebimentos")
+    elif viewer is not None:
+        raise PermissionError("Somente o administrador configura condições comerciais")
     if action=="automation":
         enabled=data.get("enabled")
         if type(enabled) is not bool:raise ValueError("Escolha habilitado ou desabilitado")
@@ -667,8 +670,10 @@ def billing_change(db,viewer,data,now):
         if existing:
             if (existing["invoice_id"],existing["amount_cents"],existing["method"],existing["reference"])!=(ident,amount,method,reference.strip()):raise ValueError("Identificador já utilizado")
             return {"ok":True,"replayed":True}
-        if method=="pix" and any(db.execute("SELECT 1 FROM pix_reconciliations WHERE bank_id=?",(x,)).fetchone() for x in re.findall(r'E[A-Za-z0-9]{31}',reference)):
-            raise ValueError("Pix já conciliado")
+        if method=="pix":
+            for bank_id in re.findall(r'E[A-Za-z0-9]{31}',reference):
+                if db.execute("SELECT 1 FROM pix_reconciliations WHERE bank_id=?",(bank_id,)).fetchone() or db.execute("SELECT 1 FROM invoice_payments WHERE method='pix' AND instr(reference,?)>0",(bank_id,)).fetchone():
+                    raise ValueError("Pix já registrado; confira o histórico")
         if amount>billing_invoice(db,row,now)["balance_cents"]:raise ValueError("Pagamento excede saldo em aberto")
         db.execute("INSERT INTO invoice_payments(invoice_id,request_id,amount_cents,method,reference,created_at) VALUES (?,?,?,?,?,?)",(ident,request,amount,method,reference.strip(),now))
         if row["basis"]=="active_network" and billing_invoice(db,row,now)["balance_cents"]==0:

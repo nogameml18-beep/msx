@@ -94,11 +94,23 @@ class ApiTests(unittest.TestCase):
         path='/api/admin/billing'
         body={'action':'pix_reconcile','group_id':b,'invoice_id':ids[b],'amount_cents':300,'bank_id':'E'+'1'*31,'confirmed':True}
         self.assertEqual(self.post(path,body,cb)[0],403)
+        self.assertEqual(self.post(path,body,admin)[0],403)
+        self.assertEqual(self.post(path,{**body,'group_id':c,'invoice_id':ids[c]},admin)[0],403)
+        with server.connect() as db:
+            self.assertFalse(server.credits.billing_snapshot(db,None,b,now)['can_receive'])
+            self.assertTrue(server.credits.billing_snapshot(db,None,a,now)['can_receive'])
+            self.assertTrue(server.credits.billing_snapshot(db,a,b,now)['can_receive'])
+            self.assertFalse(server.credits.billing_snapshot(db,b,b,now)['can_receive'])
+        manual={'action':'payment','group_id':b,'invoice_id':ids[b],'amount_cents':100,'method':'cash','reference':'Recebido','request_id':'pix-direct-creditor-test-001'}
+        self.assertEqual(self.post(path,manual,admin)[0],403)
+        self.assertEqual(self.post(path,manual,cb)[0],403)
         self.assertEqual(self.post(path,{**body,'confirmed':False},ca)[0],400)
         self.assertEqual(self.post(path,body,ca)[0],200)
         self.assertTrue(self.post(path,body,ca)[1]['replayed'])
         self.assertEqual(self.post(path,{**body,'group_id':c,'invoice_id':ids[c]},ca)[0],403)
         self.assertEqual(self.post(path,{**body,'group_id':c,'invoice_id':ids[c]},cb)[0],400)
+        duplicate_manual={**manual,'method':'pix','reference':'Comprovante '+body['bank_id']}
+        self.assertEqual(self.post(path,duplicate_manual,ca)[0],400)
         self.assertEqual(self.post(path,{**body,'amount_cents':700,'bank_id':'E'+'2'*31},ca)[0],200)
         with server.connect() as db:
             self.assertEqual(server.credits.billing_snapshot(db,b,b,now)['invoices'][0]['status'],'paid')
