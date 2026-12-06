@@ -1,6 +1,7 @@
 """Experimental persistent import queue for authorized M3U catalogs."""
 import contextlib
 import json
+import os
 from provider_registry import ProviderRegistry, resolve
 import http.client
 import ipaddress
@@ -17,7 +18,8 @@ from catalog_store import CatalogStore
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
-MIN_FREE_BYTES = 128 * 1024 * 1024
+MIN_FREE_BYTES = 64 * 1024 * 1024
+DEFAULT_RAILWAY_BUDGET_MB = 400
 
 def validate_url(url):
     if not isinstance(url,str) or len(url)>4000 or any(c.isspace() or ord(c)<32 for c in url):
@@ -153,7 +155,15 @@ class CatalogJobs:
             db.execute("UPDATE catalog_versions SET state='failed' WHERE state='loading'")
         self.store.collect_inactive()
     def check_space(self):
-        if shutil.disk_usage(Path(self.store.path).parent).free<MIN_FREE_BYTES:
+        # Explicit budget also protects hosted volumes when statvfs reports the
+        # underlying filesystem rather than the service's quota.
+        path=Path(self.store.path)
+        budget=int(os.getenv('WV_CATALOG_DISK_MB',str(DEFAULT_RAILWAY_BUDGET_MB if os.getenv('RAILWAY_SERVICE_ID') else 0)))
+        size=0
+        for suffix in ('','-wal','-shm','-journal'):
+            try:size+=Path(str(path)+suffix).stat().st_size
+            except FileNotFoundError:pass
+        if (budget>0 and size>=budget*1_000_000) or shutil.disk_usage(path.parent).free<MIN_FREE_BYTES:
             raise ValueError('Espaço de armazenamento insuficiente para importar')
     def enqueue(self,owner,url):
         validate_url(url)
@@ -215,10 +225,11 @@ class CatalogJobs:
                     result=self.store.import_stream(job['owner'],stream,progress,scope=scope)
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
-            except Exception:
+            except Exception as error:
                 # Never persist raw exceptions, source URLs or credentials in public status.
+                message='Limite de armazenamento atingido; catálogo anterior preservado.' if isinstance(error,ValueError) and str(error)=='Espaço de armazenamento insuficiente para importar' else 'Falha na importação. Confira catálogo, limites, conexão e espaço.'
                 with self.store.connect() as db:
-                    db.execute("UPDATE import_jobs SET state='failed',source='',message='Falha na importação. Confira catálogo, limites, conexão e espaço.',updated=? WHERE id=?",(int(time.time()),job['id']))
+                    db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=?",(message,int(time.time()),job['id']))
             try:self.store.collect_inactive()
             except Exception:pass  # Retry maintenance on the next import/startup.
             return True
