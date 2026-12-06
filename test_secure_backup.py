@@ -75,6 +75,57 @@ class BackupTests(unittest.TestCase):
                 print('Authenticated encrypted HTTP download, wrong password, tampering, restored license and duplicate catalog verified')
             finally:http.shutdown();http.server_close();t.join();jobs.close();server.CATALOG_V3=None
 
+    def test_reject_authenticated_archive_with_wrong_database_schema(self):
+        import zipfile
+        from unittest.mock import patch
+        from secure_backup import encrypt_archive, NAMES
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            main=root/NAMES[0]
+            with patch.object(server,'DB',main):
+                server.init()
+            jobs=CatalogJobs(root/NAMES[1]);jobs.close()
+            password='synthetic backup passphrase'
+            scratch=root/'verification';scratch.mkdir()
+            empty=root/'empty.sqlite3'
+            with contextlib.closing(sqlite3.connect(empty)) as db:
+                db.execute('CREATE TABLE unrelated(id INTEGER)');db.commit()
+                self.assertEqual(db.execute('PRAGMA integrity_check').fetchall(),[('ok',)])
+            incomplete=root/'incomplete.sqlite3'
+            with contextlib.closing(sqlite3.connect(incomplete)) as db:
+                with contextlib.closing(sqlite3.connect(main)) as source:source.backup(db)
+                db.execute('DROP TABLE devices')
+                db.execute('CREATE TABLE devices(code TEXT PRIMARY KEY)')
+                db.commit()
+            def make_encrypted(label,first,second):
+                z=root/(label+'.zip')
+                with zipfile.ZipFile(z,'w') as archive:
+                    for source,name in zip((first,second),NAMES):archive.write(source,name)
+                out=root/(label+'.wvbackup')
+                with out.open('wb') as handle:encrypt_archive(z,password,handle)
+                return out
+            good=make_encrypted('good',main,root/NAMES[1])
+            with patch.object(tempfile,'tempdir',str(scratch)):
+                self.assertTrue(verify_backup(good,password))
+                for label,first,second in (
+                    ('swapped',root/NAMES[1],main),
+                    ('empty_main',empty,root/NAMES[1]),
+                    ('incomplete_main',incomplete,root/NAMES[1]),
+                    ('empty_catalog',main,empty),
+                ):
+                    archive=make_encrypted(label,first,second)
+                    original=archive.read_bytes()
+                    target=root/('restore_'+label)
+                    with self.subTest(label=label):
+                        with self.assertRaisesRegex(ValueError,'Estrutura incompatível'):
+                            verify_backup(archive,password)
+                        with self.assertRaisesRegex(ValueError,'Estrutura incompatível'):
+                            restore_backup(archive,password,target)
+                        self.assertFalse(target.exists())
+                        self.assertEqual(list(scratch.iterdir()),[])
+                        self.assertEqual(archive.read_bytes(),original)
+                self.assertEqual(list(scratch.iterdir()),[])
+
     def test_financial_backup_gate_and_restore(self):
         from unittest.mock import patch
         from secure_backup import make_archive,encrypt_archive,BackupGate

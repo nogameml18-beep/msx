@@ -21,6 +21,42 @@ CHUNK=1024*1024
 NAMES=('whovision.sqlite3','catalog-v3.sqlite3')
 MAX_ARCHIVE=600*1024*1024
 
+# Minimal schema present in the previous production revision as well as the
+# consolidated candidate. Extra tables/columns are allowed during migration.
+REQUIRED_SCHEMA={
+    'whovision.sqlite3':{
+        'devices':('code','tokenhash','expires','blocked','seen'),
+        'admin_identity':('singleton','email'),
+        'client_groups':('id','name'),
+        'client_meta':('code','group_id','archived'),
+        'reseller_accounts':('group_id','email','salt','password_hash'),
+    },
+    'catalog-v3.sqlite3':{
+        'catalog_versions':('storage_id','id','owner','scope_id','count','state'),
+        'catalog_active':('owner','version'),
+        'catalog_items':('version','seq','meta_id','kind','category','url'),
+        'shared_metadata':('id',),
+        'metadata_scopes':('id',),
+        'device_playlists':('id','device','name'),
+        'direct_playlists':('owner','revision','source'),
+    },
+}
+
+def check_database(path,name,full=False):
+    """Read-only, reject wrong database role or missing baseline schema."""
+    with contextlib.closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        tables={row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        for table,columns in REQUIRED_SCHEMA[name].items():
+            if table not in tables:
+                raise ValueError('Estrutura incompatível: '+name+' / '+table)
+            actual={row[1] for row in db.execute('PRAGMA table_info('+table+')')}
+            if not set(columns).issubset(actual):
+                raise ValueError('Estrutura incompatível: '+name+' / '+table)
+        pragma='integrity_check' if full else 'quick_check'
+        if db.execute('PRAGMA '+pragma).fetchall()!=[('ok',)]:
+            raise ValueError('Banco inválido: '+name)
+
 def key_for(password,salt):
     if not isinstance(password,str) or not 16<=len(password)<=256:raise ValueError('Use uma frase secreta de 16 a 256 caracteres')
     return PBKDF2HMAC(algorithm=hashes.SHA256(),length=32,salt=salt,iterations=600000).derive(password.encode('utf-8'))
@@ -103,8 +139,7 @@ def verified_backup_contents(source,password):
             if sum(i.file_size for i in z.infolist())>MAX_ARCHIVE:raise ValueError('Backup excede limite')
             for name in NAMES:
                 with z.open(name) as src,open(root/name,'wb') as out:shutil.copyfileobj(src,out,CHUNK)
-                with contextlib.closing(sqlite3.connect(root/name)) as db:
-                    if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('Banco inválido')
+                check_database(root/name,name)
         yield root
 
 def restore_backup(source,password,destination):
@@ -124,9 +159,7 @@ def verify_backup(source,password):
     """Authenticate and check both SQLite databases without retaining a restored copy."""
     with verified_backup_contents(source,password) as root:
         for name in NAMES:
-            with contextlib.closing(sqlite3.connect((root/name).resolve().as_uri()+'?mode=ro',uri=True)) as db:
-                if db.execute('PRAGMA integrity_check').fetchall()!=[('ok',)]:
-                    raise ValueError('Banco inválido: '+name)
+            check_database(root/name,name,full=True)
     return True
 
 if __name__=='__main__':
@@ -140,7 +173,7 @@ if __name__=='__main__':
     password=getpass.getpass('Frase secreta: ')
     if args.verify_only:
         verify_backup(args.backup,password)
-        print('Backup autenticado: integridade dos dois bancos SQLite aprovada. Nenhuma cópia restaurada foi mantida.')
+        print('Backup autenticado: integridade e estrutura mínima dos dois bancos SQLite aprovadas. Nenhuma cópia restaurada foi mantida.')
     else:
         restore_backup(args.backup,password,args.new_directory)
         print('Backup validado e restaurado em pasta nova. Nenhum banco em produção foi substituído.')
