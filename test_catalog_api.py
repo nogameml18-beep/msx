@@ -78,7 +78,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual([g['id'] for g in get('/api/admin/client-groups',reseller)[1]],[ga])
         self.assertEqual(get('/api/admin/reseller-accounts',reseller)[0],401)
         self.assertEqual(get('/api/admin/provider',reseller)[0],401)
-        for endpoint,payload in (('playlists',{'action':'list','code':a['code']}),('update',{'action':'activate','code':a['code'],'days':365}),('client-groups',{'action':'add','name':'Unauthorized'}),('reseller-accounts',{'action':'disable','group_id':gb})):
+        for endpoint,payload in (('update',{'action':'activate','code':a['code'],'days':365}),('client-groups',{'action':'add','name':'Unauthorized'}),('reseller-accounts',{'action':'disable','group_id':gb})):
             self.assertEqual(self.post('/api/admin/'+endpoint,payload,reseller)[0],401)
         edit={'action':'edit','code':a['code'],'name':'Allowed','category':'annual','group_id':ga}
         self.assertEqual(self.post('/api/admin/clients',edit,reseller)[0],200)
@@ -381,6 +381,54 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
         self.post('/api/admin/update',{'action':'block','code':a['mac']},cookie)
         self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
+    def test_reseller_catalog_permissions_and_preservation(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        accounts=[]
+        for name in ('ListA','ListB'):
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'test-password-123'},admin)
+            self.assertEqual(st,201)
+            _,_,cookie=self.post('/api/admin/login',{'email':name.lower()+'@example.invalid','password':'test-password-123'})
+            cookie=cookie.split(';')[0]
+            _,device,_=self.post('/api/device/register',{})
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':name,'days':365},admin)[0],200)
+            self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':name,'group_id':g['group_id'],'category':'annual'},admin)[0],200)
+            self.assertEqual(self.post('/api/admin/reseller-provider',{'action':'add','group_id':g['group_id'],'url':'https://example.invalid'},cookie)[0],200)
+            accounts.append((g['group_id'],cookie,device))
+        ga,a,one=accounts[0];gb,b,two=accounts[1]
+        path='/api/admin/playlists'
+        payload={'action':'add','code':one['code'],'name':'Principal','url':'https://example.invalid/catalog'}
+        before=self.post('/api/device/status',{'token':one['token']})[1]['expires']
+        self.assertEqual(self.post(path,payload,b)[0],403)
+        self.assertEqual(self.post(path,{**payload,'url':'https://other.invalid/catalog'},a)[0],403)
+        st,job,_=self.post(path,payload,a)
+        self.assertEqual(st,202)
+        ident=job['playlist']
+        transfer={'action':'edit','code':one['code'],'name':'Moved','group_id':gb,'category':'annual'}
+        self.assertEqual(self.post('/api/admin/clients',transfer,admin)[0],400)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual(self.post('/api/admin/catalog/status',{'code':one['code'],'playlist':ident,'id':job['id']},a)[1]['state'],'ready')
+        self.assertEqual(self.post('/api/admin/catalog/status',{'code':one['code'],'playlist':ident,'id':job['id']},b)[0],403)
+        self.assertEqual(self.post(path,{'action':'list','code':one['code']},b)[0],403)
+        self.assertEqual(self.post(path,{'action':'remove','code':two['code'],'playlist':ident},b)[0],400)
+        self.assertEqual(self.post(path,{'action':'rename','code':one['code'],'playlist':ident,'name':'Reserva'},a)[0],200)
+        old=server.CATALOG_V3.store.summary(ident)['version']
+        st,job,_=self.post(path,{'action':'refresh','code':one['code'],'playlist':ident,'url':'https://example.invalid/bad'},a)
+        self.assertEqual(st,202);self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual(server.CATALOG_V3.status(ident,job['id'])['state'],'failed')
+        self.assertEqual(server.CATALOG_V3.store.summary(ident)['version'],old)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'archive','codes':[one['code']]},a)[0],200)
+        self.assertEqual(self.post(path,payload,a)[0],400)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'restore','codes':[one['code']]},a)[0],200)
+        self.assertEqual(self.post(path,{'action':'remove','code':one['code'],'playlist':ident},a)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':one['token']})[1]['expires'],before)
+        with server.connect() as db:
+            self.assertEqual(server.credits.balance(db,ga),0)
+            self.assertEqual(server.credits.balance(db,gb),0)
+        self.assertEqual(self.post('/api/admin/clients',transfer,admin)[0],200)
+        self.assertEqual(self.post(path,payload,a)[0],403)
+        self.assertEqual(self.post(path,payload,b)[0],202)
+
     def test_multiple_playlists(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})

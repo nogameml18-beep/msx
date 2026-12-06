@@ -24,6 +24,62 @@ from catalog_jobs import CatalogJobs
 from test_catalog_api import fake_open
 
 class BrowserTests(unittest.TestCase):
+    def test_reseller_manage_lists_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            server.DB=base/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            server.CATALOG_V3=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    admin=browser.new_context()
+                    def api(context,path,data):
+                        r=context.request.post(url+path,data=data)
+                        self.assertTrue(r.ok,f'{path}: {r.status}')
+                        return r.json()
+                    api(admin,'/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+                    group=api(admin,'/api/admin/subresellers',{'name':'List reseller','email':'list@example.invalid','password':'fixture-password-123'})['group_id']
+                    device=api(admin,'/api/device/register',{})
+                    api(admin,'/api/admin/update',{'action':'activate','code':device['code'],'name':'List client','days':365})
+                    api(admin,'/api/admin/clients',{'action':'edit','code':device['code'],'name':'List client','category':'annual','group_id':group})
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    api(context,'/api/admin/login',{'email':'list@example.invalid','password':'fixture-password-123'})
+                    api(context,'/api/admin/reseller-provider',{'action':'add','group_id':group,'url':'https://example.invalid'})
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin')
+                    expect(page.locator('#app')).to_be_visible()
+                    page.locator('#bottomNav button[data-page="clients"]').click()
+                    page.locator('.clientIdentity').click()
+                    page.locator('[data-action="list"]').click()
+                    page.locator('#listName').fill('Principal')
+                    page.locator('#listUrl').fill('https://example.invalid/catalog')
+                    with page.expect_response(lambda r:r.url.endswith('/api/admin/playlists') and r.request.post_data_json.get('action')=='add') as response:
+                        page.locator('#playlistForm button').click()
+                    self.assertEqual(response.value.status,202)
+                    self.assertTrue(server.CATALOG_V3.process_one())
+                    expect(page.locator('#playlistRows')).to_contain_text('Disponível',timeout=15000)
+                    expect(page.locator('#playlistRows')).to_contain_text('Principal')
+                    page.once('dialog',lambda d:d.accept('Reserva'))
+                    page.locator('[data-pl="rename"]').click()
+                    expect(page.locator('#playlistRows')).to_contain_text('Reserva')
+                    page.once('dialog',lambda d:d.accept())
+                    page.locator('[data-pl="remove"]').click()
+                    expect(page.locator('[data-pl="remove"]')).to_have_count(0)
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+                server.CATALOG_V3.close();server.CATALOG_V3=None
+
     def test_authorized_provider_login_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             base=Path(temp)
