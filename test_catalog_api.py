@@ -116,6 +116,7 @@ class ApiTests(unittest.TestCase):
             self.assertIsNone(db.execute('SELECT 1 FROM catalog_versions WHERE id=?',(first,)).fetchone())
         self.assertEqual(self.post('/api/admin/playlists',{'code':a['code'],'action':'remove','playlist':a['code']},cookie)[0],200)
         self.assertTrue(jobs.primary_removed(a['code']))
+        self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':provider,'username':'u','password':'p'})[0],400)
         self.assertEqual(jobs.store.collect_inactive(),2)
         self.assertEqual(jobs.store.summary(a['code'])['count'],0)
         self.assertEqual(jobs.store.summary(b['code'])['version'],other)
