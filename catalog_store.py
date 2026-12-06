@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 MAX_ITEMS = 2_000_000
 MAX_BYTES = 1_000_000_000
 MAX_LINE = 65_536
-BATCH = 2000
+BATCH = 4000
 PAGE_MAX = 100
 ATTR = re.compile(r'([\w-]+)="([^"]*)"')
 HLS = re.compile(r'^#EXT-X-(?:TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE|ENDLIST)')
@@ -121,6 +121,7 @@ class CatalogStore:
         db=sqlite3.connect(self.path,timeout=30)
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
+        db.execute('PRAGMA cache_size=-8192')
         try:
             with db:
                 yield db
@@ -137,12 +138,15 @@ class CatalogStore:
         count=0; batch=[]
         try:
             with self.connect() as db:
+                db.execute('CREATE TEMP TABLE IF NOT EXISTS incoming_metadata(fingerprint BLOB PRIMARY KEY,kind TEXT,category TEXT,name TEXT,search_name TEXT,logo TEXT,tvg_id TEXT) WITHOUT ROWID')
                 for item in iter_m3u(stream):
                     batch.append((key,*item)); count+=1
                     if len(batch)>=BATCH:
                         self._batch(db,batch,scope_id,scope_name); batch=[]
                         if progress: progress(count)
-                if batch: self._batch(db,batch,scope_id,scope_name)
+                if batch:
+                    self._batch(db,batch,scope_id,scope_name)
+                    if progress:progress(count)
                 with db:
                     db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
                     db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
@@ -155,12 +159,13 @@ class CatalogStore:
     @staticmethod
     def _batch(db,batch,scope_id,scope_name):
         groups={}; values={}; pending=[]; prefixes={}
+        origin=urlsplit(scope_name)
         for v,seq,kind,cat,name,search,logo,tvg,url in batch:
             # Exact public-looking cover references can be interned; query/userinfo and
             # same-origin or non-HTTPS covers remain in the private membership.
             try:
-                p=urlsplit(logo); origin=urlsplit(scope_name)
-                public=bool(logo and p.scheme=='https' and p.hostname and not p.query and not p.fragment and not p.username and not p.password and origin.hostname and p.hostname!=origin.hostname)
+                p=urlsplit(logo) if logo else None
+                public=bool(p and p.scheme=='https' and p.hostname and not p.query and not p.fragment and not p.username and not p.password and origin.hostname and p.hostname!=origin.hostname)
             except ValueError:public=False
             shared_logo=logo if public else ''
             private_logo='' if public else logo
@@ -176,15 +181,16 @@ class CatalogStore:
             pending.append((v,seq,fingerprint,kind,cat,private_logo,url,prefix,tail))
             groups[(v,kind,cat)]=groups.get((v,kind,cat),0)+1
         with db:
-            db.executemany('INSERT OR IGNORE INTO shared_metadata(scope,fingerprint,kind,category,name,search_name,logo,tvg_id) VALUES (?,?,?,?,?,?,?,?)',[(scope_id,k,*m) for k,m in values.items()])
-            ids={}
-            keys=list(values)
-            for offset in range(0,len(keys),500):
-                part=keys[offset:offset+500]
-                q=','.join('?' for _ in part)
-                for row in db.execute('SELECT id,fingerprint,kind,category,name,search_name,logo,tvg_id FROM shared_metadata WHERE scope=? AND fingerprint IN ('+q+')',(scope_id,*part)):
-                    if tuple(row)[2:]!=values[row['fingerprint']]:raise ValueError('Colisão de metadados')
-                    ids[row['fingerprint']]=row['id']
+            # Join the batch against the indexed fingerprint table inside SQLite,
+            # instead of serializing every existing metadata row back to Python.
+            db.execute('DELETE FROM incoming_metadata')
+            db.executemany('INSERT INTO incoming_metadata VALUES (?,?,?,?,?,?,?)',[(k,*m) for k,m in values.items()])
+            db.execute("""INSERT OR IGNORE INTO shared_metadata(scope,fingerprint,kind,category,name,search_name,logo,tvg_id)
+                SELECT ?,fingerprint,kind,category,name,search_name,logo,tvg_id FROM incoming_metadata""",(scope_id,))
+            collision=db.execute("""SELECT 1 FROM incoming_metadata n JOIN shared_metadata m ON m.scope=? AND m.fingerprint=n.fingerprint
+                WHERE (m.kind,m.category,m.name,m.search_name,m.logo,m.tvg_id)<>(n.kind,n.category,n.name,n.search_name,n.logo,n.tvg_id) LIMIT 1""",(scope_id,)).fetchone()
+            if collision:raise ValueError('Colisão de metadados')
+            ids=dict(db.execute('SELECT n.fingerprint,m.id FROM incoming_metadata n JOIN shared_metadata m ON m.scope=? AND m.fingerprint=n.fingerprint',(scope_id,)))
             version=pending[0][0]
             common=[p for p,n in prefixes.items() if n>=2]
             db.executemany('INSERT OR IGNORE INTO private_url_prefixes(version,prefix) VALUES (?,?)',[(version,p) for p in common])
