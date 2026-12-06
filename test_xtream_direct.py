@@ -18,7 +18,7 @@ class DirectTests(unittest.TestCase):
             elif action.endswith('_categories'):result=[{'category_id':category,'category_name':'Categoria'}]
             elif action=='get_series':result=[{'series_id':5,'category_id':category,'name':'Série'}]
             elif action=='get_series_info':result={'episodes':{'1':[{'id':'99','title':'Piloto','episode_num':1,'container_extension':'mkv'}]}}
-            else:result=[{'stream_id':i,'category_id':category,'name':'Filme '+str(i),'container_extension':'mp4'} for i in range(1,124)]
+            else:result=[{'stream_id':i,'category_id':category,'name':'Filme '+str(i),'container_extension':'mp4','genre':'Ação','plot':'Aventura espacial','cast':'João Silva'} for i in range(1,124)]
             yield io.BytesIO(json.dumps(result).encode())
         self.direct=XtreamDirect(opener,cache_bytes=50000)
         self.a=source_from_m3u('http://origin.example/get.php?username=alice&password=secret&type=m3u_plus&output=mpegts')
@@ -70,6 +70,11 @@ class DirectTests(unittest.TestCase):
         self.assertTrue(matches_title('João-Paulo',search_terms('paulo joao')))
         p=self.direct.page('a','v1',self.a,'movie','1',query='1 filme',limit=100)
         self.assertEqual(p['count'],sum('1' in str(n) for n in range(1,124)))
+    def test_metadata_keywords(self):
+        for q in ('acao espacial','silva categoria','aventura joao','categoria filme 123'):
+            p=self.direct.page('a','v1',self.a,'movie','1',query=q,limit=100)
+            self.assertGreater(p['count'],0,q)
+        self.assertEqual(self.direct.page('a','v1',self.a,'movie','1',query='espacial romance')['count'],0)
     def test_episodes(self):
         d=self.direct
         item=d.page('a','v1',self.a,'series','1')['items'][0]
