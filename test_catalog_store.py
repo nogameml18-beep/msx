@@ -3,7 +3,7 @@ import os
 import tempfile
 import time
 import unittest
-from catalog_store import CatalogStore, iter_m3u, BATCH
+from catalog_store import CatalogStore, iter_m3u, BATCH, CatalogIntegrityError
 
 class Synthetic:
     def __init__(self,n):self.n=n;self.index=-1;self.pending=None
@@ -143,6 +143,29 @@ class Tests(unittest.TestCase):
         self.assertIn('/bob/',self.db.playback_url('b',b['version'],1))
         self.assertIsNone(self.db.playback_url('b',a['version'],1))
         print(f'Shared benchmark: {2*n} memberships; {n} metadata; first bytes={first}; total bytes={total}; sampled peak bytes={peak[0]}; {time.monotonic()-t:.2f}s')
+    def test_integral_import_duplicates_and_long_titles(self):
+        name='Título '+('a'*250)
+        raw=('#EXTM3U\n#EXTINF:-1 group-title="Filmes",'+name+'\nhttps://origin.example/movie/u/p/1.mp4\n#EXTINF:-1 group-title="Filmes",'+name+'\nhttps://origin.example/movie/u/p/2.mp4\n').encode()
+        ver=self.db.import_stream('a',io.BytesIO(raw))
+        rows=self.db.page('a')['items']
+        self.assertEqual(ver['count'],2)
+        self.assertEqual([x['name'] for x in rows],[name,name])
+        self.assertNotEqual(self.db.playback_url('a',ver['version'],1),self.db.playback_url('a',ver['version'],2))
+    def test_invalid_entries_reject_whole_update(self):
+        old=self.db.import_stream('a',Synthetic(2))
+        raw=b'#EXTM3U\n#EXTINF:-1,Valid\nhttps://origin.example/1\n#EXTINF:-1,Missing URL\n#EXTINF:-1,Invalid URL\nfile:///tmp/one\n#EXTINF:-1,Missing final URL\n'
+        with self.assertRaises(CatalogIntegrityError) as ctx:
+            self.db.import_stream('a',io.BytesIO(raw))
+        self.assertEqual((ctx.exception.received,ctx.exception.accepted,ctx.exception.rejected),(4,1,3))
+        self.assertEqual(self.db.summary('a')['version'],old['version'])
+        self.assertEqual(self.db.summary('a')['count'],2)
+    def test_truncated_http_transfer(self):
+        from catalog_jobs import TimedReader
+        class Response(io.BytesIO):
+            length=100
+        reader=TimedReader(Response(b'#EXTM3U\n'))
+        self.assertEqual(reader.readline(100),b'#EXTM3U\n')
+        with self.assertRaisesRegex(ValueError,'Transferência HTTP incompleta'):reader.readline(100)
     def test_limit(self):
         with self.assertRaises(ValueError):list(iter_m3u(Synthetic(3),max_items=2))
     @unittest.skipUnless(os.getenv('WV_SCALE_TEST')=='1','opt-in scale benchmark')
