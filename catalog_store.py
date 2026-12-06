@@ -72,7 +72,7 @@ class CatalogStore:
             if cols and ('storage_id' not in cols or 'scope_id' not in cols):
                 raise RuntimeError('Banco V3 experimental antigo: migração offline necessária')
             itemcols={r['name'] for r in db.execute('PRAGMA table_info(catalog_items)')}
-            if itemcols and 'meta_id' not in itemcols:
+            if itemcols and not {'meta_id','url_prefix_id'}.issubset(itemcols):
                 raise RuntimeError('Banco V3 experimental anterior: migração offline necessária')
             db.execute('PRAGMA auto_vacuum=INCREMENTAL')
             db.execute('PRAGMA journal_mode=WAL')
@@ -96,11 +96,15 @@ class CatalogStore:
                     UNIQUE(scope,fingerprint)
                 );
                 CREATE INDEX IF NOT EXISTS shared_search ON shared_metadata(scope,search_name,id);
+                CREATE TABLE IF NOT EXISTS private_url_prefixes (
+                    id INTEGER PRIMARY KEY, version INTEGER NOT NULL REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
+                    prefix TEXT NOT NULL, UNIQUE(version,prefix)
+                );
                 CREATE TABLE IF NOT EXISTS catalog_items (
                     version INTEGER NOT NULL REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
                     seq INTEGER NOT NULL, meta_id INTEGER NOT NULL REFERENCES shared_metadata(id),
                     kind TEXT NOT NULL, category TEXT NOT NULL, private_logo TEXT NOT NULL,
-                    url TEXT NOT NULL,
+                    url TEXT NOT NULL, url_prefix_id INTEGER REFERENCES private_url_prefixes(id),
                     PRIMARY KEY(version,seq)
                 ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS cat_kind ON catalog_items(version,kind,seq);
@@ -150,7 +154,7 @@ class CatalogStore:
             raise
     @staticmethod
     def _batch(db,batch,scope_id,scope_name):
-        groups={}; values={}; pending=[]
+        groups={}; values={}; pending=[]; prefixes={}
         for v,seq,kind,cat,name,search,logo,tvg,url in batch:
             # Exact public-looking cover references can be interned; query/userinfo and
             # same-origin or non-HTTPS covers remain in the private membership.
@@ -164,7 +168,12 @@ class CatalogStore:
             fingerprint=hashlib.blake2b(json.dumps(meta,ensure_ascii=False,separators=(',',':')).encode(),digest_size=16).digest()
             if fingerprint in values and values[fingerprint]!=meta:raise ValueError('Colisão de metadados')
             values[fingerprint]=meta
-            pending.append((v,seq,fingerprint,kind,cat,private_logo,url))
+            # Only factor exact strings; never infer or rewrite credentials or media paths.
+            # A prefix is private to this version, including when two clients use the same host.
+            head,sep,tail=url.rpartition('/')
+            prefix=head+sep if sep and head.startswith(('http://','https://')) and len(head)>20 and tail else ''
+            if prefix:prefixes[prefix]=prefixes.get(prefix,0)+1
+            pending.append((v,seq,fingerprint,kind,cat,private_logo,url,prefix,tail))
             groups[(v,kind,cat)]=groups.get((v,kind,cat),0)+1
         with db:
             db.executemany('INSERT OR IGNORE INTO shared_metadata(scope,fingerprint,kind,category,name,search_name,logo,tvg_id) VALUES (?,?,?,?,?,?,?,?)',[(scope_id,k,*m) for k,m in values.items()])
@@ -176,7 +185,14 @@ class CatalogStore:
                 for row in db.execute('SELECT id,fingerprint,kind,category,name,search_name,logo,tvg_id FROM shared_metadata WHERE scope=? AND fingerprint IN ('+q+')',(scope_id,*part)):
                     if tuple(row)[2:]!=values[row['fingerprint']]:raise ValueError('Colisão de metadados')
                     ids[row['fingerprint']]=row['id']
-            db.executemany('INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?)',[(v,seq,ids[f],kind,cat,logo,url) for v,seq,f,kind,cat,logo,url in pending])
+            version=pending[0][0]
+            common=[p for p,n in prefixes.items() if n>=2]
+            db.executemany('INSERT OR IGNORE INTO private_url_prefixes(version,prefix) VALUES (?,?)',[(version,p) for p in common])
+            prefix_ids={}
+            for offset in range(0,len(common),500):
+                part=common[offset:offset+500];q=','.join('?' for _ in part)
+                prefix_ids.update((row['prefix'],row['id']) for row in db.execute('SELECT id,prefix FROM private_url_prefixes WHERE version=? AND prefix IN ('+q+')',(version,*part)))
+            db.executemany('INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?,?)',[(v,seq,ids[f],kind,cat,logo,tail if prefix in prefix_ids else url,prefix_ids.get(prefix)) for v,seq,f,kind,cat,logo,url,prefix,tail in pending])
             db.executemany("INSERT INTO catalog_groups VALUES (?,?,?,?) ON CONFLICT(version,kind,category) DO UPDATE SET count=count+excluded.count",[(*k,n) for k,n in groups.items()])
     @staticmethod
     def _active(db,owner):
@@ -210,7 +226,7 @@ class CatalogStore:
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
     def playback_url(self,owner,version,seq):
         with self.connect() as db:
-            row=db.execute('SELECT i.url FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version WHERE a.owner=? AND v.id=? AND i.seq=?',(owner,version,int(seq))).fetchone()
+            row=db.execute('SELECT COALESCE(p.prefix,'')||i.url AS url FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)',(owner,version,int(seq))).fetchone()
             return row['url'] if row else None
 
     def collect_inactive(self):
