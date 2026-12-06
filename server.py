@@ -7,7 +7,7 @@ from http.cookies import SimpleCookie
 from catalog_jobs import CatalogJobs, validate_url
 import credits
 from provider_registry import credentials, resolve, base_url
-from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHLY_HTML, FINANCE_HTML, TRIAL_HTML
+from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHLY_HTML, FINANCE_HTML, TRIAL_HTML, REQUESTS_HTML, SIGNUP_HTML
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
 CATALOG_V3=None
 BASE=Path(__file__).resolve().parent
@@ -56,6 +56,16 @@ def init():
         c.execute("CREATE TABLE IF NOT EXISTS reseller_accounts(id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL UNIQUE REFERENCES client_groups(id), email TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, generation INTEGER NOT NULL DEFAULT 1)")
 
         credits.init(c)
+        c.execute("""CREATE TABLE IF NOT EXISTS reseller_invites (
+            owner INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS reseller_requests (
+            id INTEGER PRIMARY KEY, parent_id INTEGER, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
+            phone TEXT NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL,
+            annual INTEGER NOT NULL, monthly INTEGER NOT NULL, created_at INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','rejected')),
+            decided_at INTEGER, decided_by TEXT, group_id INTEGER)""")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS reseller_pending_email ON reseller_requests(email) WHERE state='pending'")
+        c.execute("CREATE INDEX IF NOT EXISTS reseller_request_scope ON reseller_requests(parent_id,state,id)")
         c.execute("UPDATE client_meta SET category='unclassified' WHERE category='provider'")
         c.execute('CREATE TABLE IF NOT EXISTS claimable_devices(code TEXT PRIMARY KEY)')
         c.execute('CREATE TABLE IF NOT EXISTS provider_login_allowed(code TEXT PRIMARY KEY,group_id INTEGER NOT NULL)')
@@ -190,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
         # Never record credentials, tokens or request URLs.
         pass
     def send(self,status,body,kind='application/json; charset=utf-8',headers=None):
-        if isinstance(body,str) and kind.startswith('text/html') and urlsplit(self.path).path in ('/','/admin','/admin/credits','/admin/resellers','/admin/reseller','/admin/reseller-provider','/admin/monthly','/admin/finance','/admin/trial'):
+        if isinstance(body,str) and kind.startswith('text/html') and urlsplit(self.path).path in ('/','/admin','/admin/credits','/admin/resellers','/admin/reseller','/admin/reseller-provider','/admin/monthly','/admin/finance','/admin/trial','/admin/reseller-requests'):
             _,session=self.raw_session()
             if session and session.get('delegated'):
                 banner="""<aside id="delegatedBanner" style="position:fixed;z-index:10000;left:8px;right:8px;bottom:76px;max-width:700px;margin:auto;background:#382154;border:1px solid #b879ff;border-radius:12px;padding:10px;color:white;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font:14px system-ui"><strong>Modo delegado · administrador</strong><button type="button" id="leaveDelegation" style="background:#7540ba;color:white;border:0;border-radius:8px;padding:10px;font:inherit">Voltar à minha conta</button><span id="delegationStatus" role="status"></span></aside><script>document.getElementById('leaveDelegation').onclick=async function(){this.disabled=true;try{const r=await fetch('/api/admin/delegation/return',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();if(!r.ok)throw Error(d.error||'Falha');location.replace('/admin/resellers')}catch(e){document.getElementById('delegationStatus').textContent=e.message;this.disabled=false}};</script>"""
@@ -305,6 +315,25 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as c:
                     result=credits.monthly_snapshot(c,identity.get('group_id'))
                 return self.send(200,result)
+            if path=='/reseller/signup':
+                return self.send(200,SIGNUP_HTML,'text/html; charset=utf-8')
+            if path=='/admin/reseller-requests':
+                if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
+                return self.send(200,REQUESTS_HTML,'text/html; charset=utf-8')
+            if path=='/api/admin/reseller-requests':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                with connect() as c:
+                    viewer=identity.get('group_id')
+                    rows=[dict(r) for r in c.execute("""SELECT r.id,r.parent_id,r.name,r.email,r.phone,r.annual,r.monthly,r.created_at,
+                        r.state,r.decided_at,r.decided_by,r.group_id,COALESCE(g.name,'WhoVision') AS parent_name
+                        FROM reseller_requests r LEFT JOIN client_groups g ON g.id=r.parent_id
+                        WHERE (? IS NULL OR r.parent_id=?) ORDER BY (r.state='pending') DESC,r.id DESC LIMIT 200""",(viewer,viewer))]
+                    token=c.execute('SELECT token FROM reseller_invites WHERE owner=?',(viewer or 0,)).fetchone()
+                    annual=viewer is None or credits.annual_enabled(c,viewer)
+                    monthly=viewer is None or credits.monthly_enabled(c,viewer)
+                    count=c.execute("SELECT count(*) FROM reseller_requests WHERE state='pending' AND (? IS NULL OR parent_id=?)",(viewer,viewer)).fetchone()[0]
+                return self.send(200,{'requests':rows,'pending':count,'token':token[0] if token else None,'annual':annual,'monthly':monthly})
             if path=='/admin/resellers':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,CREDIT_HTML,'text/html; charset=utf-8')
@@ -692,6 +721,71 @@ class Handler(BaseHTTPRequestHandler):
                     result.update(ident)
                     result['can_change_code']=identity['role']=='admin'
                     result['usage']=dns_usage(c,identity,group)
+                return self.send(200,result)
+            if path=='/api/reseller/signup':
+                if not self.rate(('reseller-signup',self.client_address[0]),8,3600):return self.send(429,{'error':'Muitas solicitações; tente novamente mais tarde'})
+                token=d.get('token');name=d.get('name');email=d.get('email');phone=d.get('phone','');password=d.get('password')
+                annual=d.get('annual');monthly=d.get('monthly')
+                if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):raise ValueError('Convite inválido')
+                if not isinstance(name,str) or not 1<=len(name.strip())<=80 or not isinstance(email,str) or not valid_email(email.strip().lower()) or not isinstance(phone,str) or len(phone)>60 or not isinstance(password,str) or not 12<=len(password)<=256 or type(annual) is not bool or type(monthly) is not bool or not (annual or monthly):raise ValueError('Preencha nome, e-mail, senha e modalidade válidos')
+                email=email.strip().lower()
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    invite=c.execute('SELECT owner FROM reseller_invites WHERE token=?',(token,)).fetchone()
+                    if not invite:raise ValueError('Convite inválido ou revogado')
+                    parent=invite['owner'] or None
+                    if parent is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE group_id=? AND enabled=1',(parent,)).fetchone():raise ValueError('Convite indisponível')
+                    if c.execute('SELECT 1 FROM admin_identity WHERE email=?',(email,)).fetchone() or c.execute('SELECT 1 FROM reseller_accounts WHERE email=?',(email,)).fetchone() or c.execute("SELECT 1 FROM reseller_requests WHERE email=? AND state='pending'",(email,)).fetchone():
+                        return self.send(202,{'ok':True,'message':'Solicitação recebida para análise, se elegível.'})
+                    salt=secrets.token_hex(16)
+                    c.execute("""INSERT INTO reseller_requests(parent_id,name,email,phone,salt,password_hash,annual,monthly,created_at)
+                        VALUES (?,?,?,?,?,?,?,?,?)""",(parent,name.strip(),email,phone.strip(),salt,reseller_hash(password,salt),int(annual),int(monthly),now))
+                return self.send(202,{'ok':True,'message':'Solicitação recebida para análise, se elegível.'})
+            if path=='/api/admin/reseller-requests':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                action=d.get('action')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    viewer=identity.get('group_id')
+                    if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND group_id=? AND enabled=1 AND generation=?',(identity['id'],viewer,identity['generation'])).fetchone():return self.send(401,{'error':'Sessão inválida'})
+                    if action in ('invite','revoke'):
+                        if action=='revoke':
+                            c.execute('DELETE FROM reseller_invites WHERE owner=?',(viewer or 0,))
+                            result={'ok':True,'token':None}
+                        else:
+                            token=secrets.token_urlsafe(32)
+                            c.execute('INSERT OR IGNORE INTO reseller_invites(owner,token) VALUES (?,?)',(viewer or 0,token))
+                            result={'ok':True,'token':c.execute('SELECT token FROM reseller_invites WHERE owner=?',(viewer or 0,)).fetchone()[0]}
+                    elif action in ('approve','reject'):
+                        ident=d.get('id')
+                        if type(ident) is not int or ident<1:raise ValueError('Pedido inválido')
+                        r=c.execute('SELECT * FROM reseller_requests WHERE id=?',(ident,)).fetchone()
+                        if not r or (viewer is not None and r['parent_id']!=viewer):raise PermissionError('Pedido não autorizado')
+                        if r['state']!='pending':raise ValueError('Pedido já analisado')
+                        actor='admin' if viewer is None else 'reseller:'+str(viewer)
+                        if action=='reject':
+                            c.execute("UPDATE reseller_requests SET state='rejected',decided_at=?,decided_by=?,salt='',password_hash='' WHERE id=?",(now,actor,ident))
+                            result={'ok':True}
+                        else:
+                            annual=d.get('annual');monthly=d.get('monthly')
+                            if type(annual) is not bool or type(monthly) is not bool or not (annual or monthly):raise ValueError('Selecione ao menos uma modalidade')
+                            if viewer is not None and ((annual and not credits.annual_enabled(c,viewer)) or (monthly and not credits.monthly_enabled(c,viewer))):raise PermissionError('Modalidade não autorizada; solicite aprovação do administrador')
+                            parent=r['parent_id']
+                            if parent is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE group_id=? AND enabled=1',(parent,)).fetchone():raise ValueError('Revenda superior suspensa')
+                            if c.execute('SELECT 1 FROM client_groups WHERE name=?',(r['name'],)).fetchone():raise ValueError('Nome já utilizado; recuse ou solicite outro cadastro')
+                            if c.execute('SELECT 1 FROM admin_identity WHERE email=?',(r['email'],)).fetchone() or c.execute('SELECT 1 FROM reseller_accounts WHERE email=?',(r['email'],)).fetchone():raise ValueError('E-mail já utilizado')
+                            if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível; pedido mantido pendente'})
+                            group=c.execute('INSERT INTO client_groups(name) VALUES (?)',(r['name'],)).lastrowid
+                            c.execute('INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?)',(group,r['email'],r['salt'],r['password_hash']))
+                            if parent is not None:c.execute('INSERT INTO reseller_parents(group_id,parent_id) VALUES (?,?)',(group,parent))
+                            c.execute('INSERT INTO reseller_profiles(group_id,phone,created_at) VALUES (?,?,?)',(group,r['phone'],now))
+                            credits.set_modalities(c,group,annual,monthly,now,viewer)
+                            provider=CATALOG_V3.provider.identity(group)
+                            c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,actor,'Cadastro aprovado por pedido '+str(ident),now))
+                            c.execute("UPDATE reseller_requests SET state='approved',decided_at=?,decided_by=?,group_id=?,salt='',password_hash='' WHERE id=?",(now,actor,group,ident))
+                            result={'ok':True,'group_id':group,'provider_identity':provider}
+                    else:raise ValueError('Ação inválida')
                 return self.send(200,result)
             if path=='/api/admin/subresellers':
                 identity=self.identity()
