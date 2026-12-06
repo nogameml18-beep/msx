@@ -1,7 +1,7 @@
 name: Xtream direct tests
 on:
   push:
-    branches: [catalogo-escala-v3]
+    branches: [catalogo-escala-v3, release-hibrida]
     paths: ['xtream_direct.py', 'test_xtream_direct.py', '.github/workflows/xtream-direct.yml', 'provider_registry.py']
   workflow_dispatch:
 permissions:

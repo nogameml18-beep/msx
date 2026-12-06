@@ -1,7 +1,7 @@
 name: Browser integration
 on:
   push:
-    branches: [catalogo-escala-v3]
+    branches: [catalogo-escala-v3, release-hibrida]
     paths: ['server.py','catalog_store.py','catalog_jobs.py','xtream_direct.py','source_vault.py','test_browser_player.py','.github/workflows/browser-integration.yml']
   workflow_dispatch:
 permissions:

@@ -1,7 +1,7 @@
 name: Deployment readiness
 on:
   push:
-    branches: [catalogo-escala-v3]
+    branches: [catalogo-escala-v3, release-hibrida]
     paths: ['Dockerfile','build_media_assets.sh','server.py','catalog_store.py','catalog_jobs.py','provider_registry.py','xtream_direct.py','source_vault.py','requirements.txt','secure_backup.py','test_secure_backup.py','test_release_migration.py','test_catalog_api.py','.github/workflows/deploy-smoke.yml']
   workflow_dispatch:
 permissions:
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: 18ca4b7e1a51a895c6484d9f868c3ce8e6762754
+          ref: 017650242121d081280e0d7f2e47fd5e7a40c6da
           path: previous-release
       - uses: actions/setup-python@v5
         with:

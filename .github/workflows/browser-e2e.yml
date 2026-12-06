@@ -1,7 +1,7 @@
 name: Browser end-to-end
 on:
   push:
-    branches: [catalogo-escala-v3]
+    branches: [catalogo-escala-v3, release-hibrida]
     paths: ['server.py','catalog_jobs.py','catalog_store.py','provider_registry.py','xtream_direct.py','source_vault.py','test_catalog_api.py','test_browser_e2e.py','.github/workflows/browser-e2e.yml','requirements.txt','build_media_assets.sh','Dockerfile']
   workflow_dispatch:
 permissions:

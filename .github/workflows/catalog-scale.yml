@@ -1,7 +1,7 @@
 name: Catalog scale tests
 on:
   push:
-    branches: [catalogo-escala-v3]
+    branches: [catalogo-escala-v3, release-hibrida]
   workflow_dispatch:
 permissions:
   contents: read

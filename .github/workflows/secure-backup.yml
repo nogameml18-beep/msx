@@ -1,7 +1,7 @@
 name: Secure backup verification
 on:
   push:
-    branches: [backup-seguro-estavel]
+    branches: [backup-seguro-estavel, fix-backup-origin]
   workflow_dispatch:
 permissions:
   contents: read

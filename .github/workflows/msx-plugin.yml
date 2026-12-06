@@ -1,7 +1,7 @@
 name: MSX plugin checks
 on:
   push:
-    branches: [catalogo-escala-v3]
+    branches: [catalogo-escala-v3, release-hibrida]
     paths: ['server.py','test_msx_plugin.cjs','test_resume_player.cjs','test_profiles_player.cjs','.github/workflows/msx-plugin.yml']
   workflow_dispatch:
 permissions:
