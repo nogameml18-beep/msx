@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0;
+let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 class XHR {
   open(method,url){this.url=url;}
   setRequestHeader(){}
@@ -13,7 +13,7 @@ class XHR {
     const d=JSON.parse(body);requests.push([this.url,d]);let result;
     this.status=200;
     switch(this.url){
-      case '/api/device/status':result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,code:'TEST',mac:'02:00:00:00:00:01'};break;
+      case '/api/device/status':result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,playlist_id:mode==='xtream'?'test-x':'test-m',code:deviceCode,mac:'02:00:00:00:00:01'};break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
       case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',token:'private-ref'}]};break;
       case '/api/device/xtream/search':lastQuery=d.query;result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
@@ -32,7 +32,7 @@ class XHR {
     this.responseText=JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
-vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:()=> 'device-token',setItem(){},removeItem(){}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
+vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve));}
 function action(item){return item.action.split(':interaction:')[1].split('@')[0];}
 function grid(data){
@@ -99,6 +99,18 @@ function grid(data){
   assert.equal(requests.filter(([u])=>u.endsWith('/play')).at(-1)[1].item_token,'episode-'+episodeGeneration+'-140');
   const returned=await call(action(episodePlay.items[1]));assert.equal(returned.items[1].title,'E41 | Piloto 41');
   await call(action(seriesPage.items[1]));const expiredEpisode=await call(oldEpisode);assert.ok(expiredEpisode.items.some(i=>i.title.includes('expirou')));
+  // Local favorites store identifiers only; never playback URLs or bearer tokens.
+  const movieList=await call('xmoviep0'),movies=await call(action(movieList.items[1]));
+  const movie=await call(action(movies.items[1]));const added=await call(action(movie.items.find(i=>i.title==='♡ Favoritar')));
+  assert.ok(added.items.some(i=>i.title==='Favorito salvo.'));assert.ok(added.items.some(i=>i.title==='Ação'));
+  assert.ok(!storage.wv_native_favorites_v1.includes('private-ref')&&!storage.wv_native_favorites_v1.includes('https://')&&!storage.wv_native_favorites_v1.includes('device-token'));
+  let favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title==='Ação'));
+  deviceCode='OTHER';favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title.includes('Nenhum favorito')));
+  deviceCode='TEST';favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title==='Ação'));
+  let listMenu=await call('lists');await call(action(listMenu.items.find(i=>i.title==='M3U | Disponível')));favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title.includes('Nenhum favorito')));
+  let local=await call('kindmoviep0'),localPage=await call(action(local.items.find(i=>i.title.includes('Filmes')))),localMovie=await call(action(localPage.items.find(i=>i.title==='Ação')));await call(action(localMovie.items.find(i=>i.title==='♡ Favoritar')));
+  favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title==='Ação'));revM='new-favorites-revision';favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title.includes('Nenhum favorito')));
+  listMenu=await call('lists');await call(action(listMenu.items.find(i=>i.title==='Xtream | Disponível')));favorites=await call('fav0');const favoritePlay=await call(action(favorites.items.find(i=>i.title==='Ação')));await call(action(favoritePlay.items.find(i=>i.title==='♥ Remover favorito')));assert.ok((await call('fav0')).items.some(i=>i.title.includes('Nenhum favorito')));
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
