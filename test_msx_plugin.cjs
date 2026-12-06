@@ -163,6 +163,15 @@ function grid(data){
   recommendFixture=true;let rec=await call('recommended');assert.ok(rec.items.some(i=>i.title==='Novo filme'));assert.ok(!rec.items.some(i=>i.title==='Ação'||i.title==='Outra categoria'));
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='ANA')));rec=await call('recommended');assert.ok(rec.items.some(i=>i.title==='Novo filme')); // resume still informs recommendations after recent history is cleared
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='Adicionar perfil')));await call('pk1');await call('pksave');pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='B')));const callsBefore=requests.filter(([u])=>u.endsWith('/xtream/page')).length;rec=await call('recommended');assert.ok(rec.items.some(i=>i.title.includes('Favorite ou assista')));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/page')).length,callsBefore);
+  // Fresh profile: surprise works without fake personal preferences or automatic playback.
+  const sm=await call('surprise');assert.ok(sm.items.some(i=>i.title==='Escolher um filme'));
+  const beforeSurprise=requests.filter(([u])=>u.endsWith('/play')).length;
+  const firstSurprise=await call(action(sm.items.find(i=>i.title==='Escolher um filme')));
+  assert.ok(firstSurprise.items.some(i=>i.title==='Descoberta da lista'));
+  const chosen=firstSurprise.items.find(i=>i.title==='Ação'||i.title==='Novo filme');assert.ok(chosen);
+  const secondSurprise=await call(action(firstSurprise.items.find(i=>i.title==='Outra sugestão')));
+  assert.ok(secondSurprise.items.some(i=>i.title==='Ação'||i.title==='Novo filme'));assert.ok(!secondSurprise.items.some(i=>i.title===chosen.title));
+  assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeSurprise);
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
