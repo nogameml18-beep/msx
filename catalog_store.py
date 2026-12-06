@@ -152,7 +152,6 @@ class CatalogStore:
         count=0; batch=[]
         try:
             with self.connect() as db:
-                db.execute('CREATE TEMP TABLE IF NOT EXISTS incoming_metadata(fingerprint BLOB PRIMARY KEY,kind TEXT,category TEXT,name TEXT,search_name TEXT,logo TEXT,tvg_id TEXT) WITHOUT ROWID')
                 for item in iter_m3u(stream):
                     batch.append((key,*item)); count+=1
                     if len(batch)>=BATCH:
@@ -200,16 +199,16 @@ class CatalogStore:
             pending.append((v,seq,fingerprint,kind,cat,private_logo,url,prefix,tail))
             groups[(v,kind,cat)]=groups.get((v,kind,cat),0)+1
         with db:
-            # Join the batch against the indexed fingerprint table inside SQLite,
-            # instead of serializing every existing metadata row back to Python.
-            db.execute('DELETE FROM incoming_metadata')
-            db.executemany('INSERT INTO incoming_metadata VALUES (?,?,?,?,?,?,?)',[(k,*m) for k,m in values.items()])
-            db.execute("""INSERT OR IGNORE INTO shared_metadata(scope,fingerprint,kind,category,name,search_name,logo,tvg_id)
-                SELECT ?,fingerprint,kind,category,name,search_name,logo,tvg_id FROM incoming_metadata""",(scope_id,))
-            collision=db.execute("""SELECT 1 FROM incoming_metadata n JOIN shared_metadata m ON m.scope=? AND m.fingerprint=n.fingerprint
-                WHERE (m.kind,m.category,m.name,m.search_name,m.logo,m.tvg_id)<>(n.kind,n.category,n.name,n.search_name,n.logo,n.tvg_id) LIMIT 1""",(scope_id,)).fetchone()
-            if collision:raise ValueError('Colisão de metadados')
-            ids=dict(db.execute('SELECT n.fingerprint,m.id FROM incoming_metadata n JOIN shared_metadata m ON m.scope=? AND m.fingerprint=n.fingerprint',(scope_id,)))
+            # Bounded indexed lookups avoid full provider-scope scans.
+            db.executemany('INSERT OR IGNORE INTO shared_metadata(scope,fingerprint,kind,category,name,search_name,logo,tvg_id) VALUES (?,?,?,?,?,?,?,?)',[(scope_id,k,*m) for k,m in values.items()])
+            ids={}
+            keys=list(values)
+            for offset in range(0,len(keys),500):
+                part=keys[offset:offset+500]
+                q=','.join('?' for _ in part)
+                for row in db.execute('SELECT id,fingerprint,kind,category,name,search_name,logo,tvg_id FROM shared_metadata WHERE scope=? AND fingerprint IN ('+q+')',(scope_id,*part)):
+                    if tuple(row)[2:]!=values[row['fingerprint']]:raise ValueError('Colisão de metadados')
+                    ids[row['fingerprint']]=row['id']
             version=pending[0][0]
             common=[p for p,n in prefixes.items() if n>=2]
             db.executemany('INSERT OR IGNORE INTO private_url_prefixes(version,prefix) VALUES (?,?)',[(version,p) for p in common])
