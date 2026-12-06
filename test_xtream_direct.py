@@ -17,6 +17,7 @@ class DirectTests(unittest.TestCase):
             if action=='auth':result={'user_info':{'auth':1,'status':'Active'}}
             elif action.endswith('_categories'):result=[{'category_id':category,'category_name':'Categoria'}]
             elif action=='get_series':result=[{'series_id':5,'category_id':category,'name':'Série'}]
+            elif action=='get_short_epg':result={'epg_listings':[{'title':'Tm90w61jaWFz','description':'VGVzdGU=','start_timestamp':'1700000000','stop_timestamp':'1700003600','secret':'private'}]}
             elif action=='get_vod_info':result={'info':{'plot':'História de ação','genre':'Ação','cast':'João Silva','rating':'8.5','secret':'do not expose'}}
             elif action=='get_series_info':result={'episodes':{'1':[{'id':'99','title':'Piloto','episode_num':1,'container_extension':'mkv'}]}}
             else:result=[{'stream_id':i,'category_id':category,'name':'Filme '+str(i),'container_extension':'mp4','genre':'Ação','plot':'Aventura espacial','cast':'João Silva'} for i in range(1,124)]
@@ -76,6 +77,14 @@ class DirectTests(unittest.TestCase):
             p=self.direct.page('a','v1',self.a,'movie','1',query=q,limit=100)
             self.assertGreater(p['count'],0,q)
         self.assertEqual(self.direct.page('a','v1',self.a,'movie','1',query='espacial romance')['count'],0)
+    def test_epg_authorized(self):
+        guide=self.direct.epg('a','v1',self.a,'1','123')
+        self.assertEqual(guide[0]['title'],'Notícias')
+        self.assertEqual(guide[0]['description'],'Teste')
+        self.assertEqual(guide[0]['start'],1700000000)
+        self.assertNotIn('secret',guide[0])
+        with self.assertRaises(ValueError):self.direct.epg('b','v1',self.b,'1','123')
+        with self.assertRaises(ValueError):self.direct.epg('a','v1',self.a,'1','999999')
     def test_details_authorized(self):
         info=self.direct.details('a','v1',self.a,'movie','1','123')
         self.assertEqual(info['plot'],'História de ação')
