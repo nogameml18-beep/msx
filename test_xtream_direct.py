@@ -53,14 +53,23 @@ class DirectTests(unittest.TestCase):
             results.extend(p['items']);cursor=p['next'];calls+=1
             self.assertLess(calls,100)
             if cursor is None:break
-        self.assertEqual(sum(i['kind']=='movie' for i in results),35)
+        self.assertEqual(sum(i['kind']=='movie' for i in results),sum('1' in str(n) for n in range(1,124)))
         favorite=next(i for i in results if i['kind']=='movie')
         renewed=d.resolve_item('a','v1',self.a,favorite['kind'],favorite['category'],favorite['id'])
         self.assertEqual(renewed['id'],favorite['id'])
         self.assertIn('/alice/secret/',d.playback('a','v1',self.a,renewed['token']))
         with self.assertRaises(ValueError):d.resolve_item('b','v1',self.b,favorite['kind'],favorite['category'],favorite['id'])
         with self.assertRaises(ValueError):d.resolve_item('a','v1',self.a,'movie','1','999999')
-        with self.assertRaises(ValueError):d.search('a','v1',self.a,'x')
+        self.assertIsNotNone(d.search('a','v1',self.a,'x')['next'])
+        with self.assertRaises(ValueError):d.search('a','v1',self.a,'!')
+    def test_live_search_normalized_fragments(self):
+        from xtream_direct import search_terms,matches_title
+        for q in ('acao','heroi','herói ação','CAO RÓI','çã'):
+            self.assertTrue(matches_title('Ação do Herói',search_terms(q)),q)
+        self.assertFalse(matches_title('Ação do Herói',search_terms('herói espaço')))
+        self.assertTrue(matches_title('João-Paulo',search_terms('paulo joao')))
+        p=self.direct.page('a','v1',self.a,'movie','1',query='1 filme',limit=100)
+        self.assertEqual(p['count'],sum('1' in str(n) for n in range(1,124)))
     def test_episodes(self):
         d=self.direct
         item=d.page('a','v1',self.a,'series','1')['items'][0]
