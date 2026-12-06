@@ -51,6 +51,59 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_monthly_billing_immutable_invoice_and_payments(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        groups=[]
+        for name in ('BillingA','BillingB'):
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'fixture-password-123','monthly':True},admin)
+            self.assertEqual(st,201);groups.append(g['group_id'])
+        _,_,reseller=self.post('/api/admin/login',{'email':'billinga@example.invalid','password':'fixture-password-123'})
+        reseller=reseller.split(';')[0]
+        group=groups[0]
+        path='/api/admin/billing'
+        terms={'action':'terms','group_id':group,'unit_cents':1250,'basis':'operations','due_day':10}
+        self.assertEqual(self.post(path,terms,reseller)[0],403)
+        self.assertEqual(self.post(path,{**terms,'unit_cents':True},admin)[0],400)
+        self.assertEqual(self.post(path,terms,admin)[0],200)
+        from datetime import datetime,timezone,timedelta
+        tz=timezone(timedelta(hours=-3))
+        now=datetime.now(tz);last=now.replace(day=1)-timedelta(days=1)
+        period=last.strftime('%Y-%m')
+        at=int(last.replace(hour=12,minute=0,second=0,microsecond=0).timestamp())
+        with server.connect() as db:
+            for n,code in enumerate(('AABBCCDDEE','AABBCCDDEE','AABBCCDDEF')):
+                db.execute('INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at) VALUES (?,?,?,?,?,?,?,?)',('bill-fixture-'+str(n),'fixture',group,code,'admin',0,at+30*86400,at))
+            db.execute('INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at) VALUES (?,?,?,?,?,?,?,?)',('bill-fixture-other','fixture',groups[1],'AABBCCDDEE','admin',0,at+30*86400,at))
+        preview={'action':'preview','group_id':group,'period':period}
+        st,p,_=self.post(path,preview,admin)
+        self.assertEqual(st,200);self.assertEqual(p['quantity'],3);self.assertEqual(p['devices'],2);self.assertEqual(p['total_cents'],3750)
+        self.assertEqual(self.post(path,{**preview,'period':now.strftime('%Y-%m')},admin)[0],400)
+        self.assertEqual(self.post(path,{**preview,'action':'issue','expected':{**p,'total_cents':1}},admin)[0],400)
+        st,invoice,_=self.post(path,{**preview,'action':'issue','expected':p},admin)
+        self.assertEqual(st,200);ident=invoice['invoice_id']
+        self.assertEqual(self.post(path,{**preview,'action':'issue','expected':p},admin)[0],400)
+        self.assertEqual(self.post(path,{**terms,'unit_cents':2000,'basis':'devices'},admin)[0],200)
+        payment={'action':'payment','group_id':group,'invoice_id':ident,'amount_cents':1000,'method':'pix','reference':'Recebimento conferido','request_id':'billing-payment-0001'}
+        self.assertEqual(self.post(path,payment,reseller)[0],403)
+        self.assertEqual(self.post(path,{**payment,'group_id':groups[1]},admin)[0],403)
+        self.assertEqual(self.post(path,payment,admin)[0],200)
+        self.assertTrue(self.post(path,payment,admin)[1]['replayed'])
+        self.assertEqual(self.post(path,{**payment,'amount_cents':2751,'request_id':'billing-payment-0002'},admin)[0],400)
+        self.assertEqual(self.post(path,{**payment,'amount_cents':2750,'request_id':'billing-payment-0003'},admin)[0],200)
+        def get(cookie,group):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path+'?group_id='+str(group),headers={'Cookie':cookie})
+                response=c.getresponse();return response.status,json.loads(response.read())
+            finally:c.close()
+        st,result=get(reseller,group)
+        self.assertEqual(st,200);self.assertFalse(result['can_write'])
+        f=result['invoices'][0]
+        self.assertEqual((f['total_cents'],f['unit_cents'],f['paid_cents'],f['balance_cents'],f['status']),(3750,1250,3750,0,'paid'))
+        self.assertEqual(len(f['payments']),2)
+        self.assertEqual(get(reseller,groups[1])[0],403)
+
     def test_reseller_requests_invitation_approval_and_scope(self):
         def login(email,password):
             st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})

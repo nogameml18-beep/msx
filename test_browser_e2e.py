@@ -350,6 +350,57 @@ class BrowserTests(unittest.TestCase):
             finally:
                 http.shutdown();http.server_close();thread.join()
 
+    def test_billing_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            server.DB=base/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            server.CATALOG_V3=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    self.assertTrue(context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD}).ok)
+                    r=context.request.post(url+'/api/admin/subresellers',data={'name':'Billing mobile','email':'billing-mobile@example.invalid','password':'fixture-password-123','monthly':True})
+                    self.assertTrue(r.ok);group=r.json()['group_id']
+                    from datetime import datetime,timezone,timedelta
+                    last=datetime.now(timezone(timedelta(hours=-3))).replace(day=1)-timedelta(days=1)
+                    at=int(last.timestamp())
+                    with server.connect() as db:
+                        db.execute('INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at) VALUES (?,?,?,?,?,?,?,?)',('mobile-billing-fixture','fixture',group,'AABBCCDDEE','admin',0,at+30*86400,at))
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin/billing?group_id='+str(group))
+                    expect(page.locator('#termsPanel')).to_be_visible()
+                    page.locator('#price').fill('10,50')
+                    page.locator('#basis').select_option('operations')
+                    page.locator('#due').fill('10')
+                    page.get_by_role('button',name='Salvar condições').click()
+                    expect(page.locator('#status')).to_have_text('Condições salvas.')
+                    page.locator('#period').fill(last.strftime('%Y-%m'))
+                    page.get_by_role('button',name='Consultar prévia').click()
+                    expect(page.locator('#issue')).to_be_visible()
+                    page.once('dialog',lambda d:d.accept())
+                    page.locator('#issue').click()
+                    expect(page.locator('#status')).to_have_text('Fatura emitida.')
+                    page.get_by_label('Valor recebido',exact=True).fill('5,25')
+                    page.get_by_label('Referência obrigatória',exact=True).fill('Conferido manualmente')
+                    page.once('dialog',lambda d:d.accept())
+                    page.get_by_role('button',name='Registrar recebimento').click()
+                    expect(page.locator('#status')).to_have_text('Recebimento registrado.')
+                    expect(page.locator('#invoices')).to_contain_text('Conferido manualmente')
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+                server.CATALOG_V3.close();server.CATALOG_V3=None
+
     def test_reseller_signup_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             base=Path(temp)
