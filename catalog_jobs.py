@@ -1,0 +1,278 @@
+"""Experimental persistent import queue for authorized M3U catalogs."""
+import contextlib
+import json
+import os
+from provider_registry import ProviderRegistry, resolve
+import http.client
+import ipaddress
+import shutil
+import socket
+import ssl
+import threading
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from catalog_store import CatalogStore, CatalogIntegrityError
+
+ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
+MAX_QUEUED = 10
+MIN_FREE_BYTES = 64 * 1024 * 1024
+DEFAULT_RAILWAY_BUDGET_MB = 400
+
+def validate_url(url):
+    if not isinstance(url,str) or len(url)>4000 or any(c.isspace() or ord(c)<32 for c in url):
+        raise ValueError('URL de catálogo inválida')
+    try:
+        u=urlsplit(url)
+        port=u.port or (443 if u.scheme=='https' else 80)
+    except ValueError:
+        raise ValueError('URL de catálogo inválida') from None
+    if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.fragment or port not in ALLOWED_PORTS:
+        raise ValueError('URL de catálogo inválida ou porta não permitida')
+    return u,port
+
+class TimedReader:
+    def __init__(self,response,seconds=600):
+        self.response=response
+        self.deadline=time.monotonic()+seconds
+        self.received=0
+        self.expected=response.length
+    def readline(self,limit):
+        if time.monotonic()>self.deadline:
+            raise ValueError('Tempo limite de importação atingido')
+        data=self.response.readline(limit)
+        self.received+=len(data)
+        if not data and self.expected is not None and self.received!=self.expected:raise ValueError('Transferência HTTP incompleta')
+        return data
+
+@contextlib.contextmanager
+def open_catalog(url):
+    u,port=validate_url(url)
+    conn=None
+    try:
+        addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
+        if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
+            raise ValueError('Endereço de origem não público')
+        ip=addresses[0][4][0]
+        conn=(http.client.HTTPSConnection(u.hostname,port,timeout=15,context=ssl.create_default_context()) if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=15))
+        conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),timeout,source_address)
+        conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'identity'})
+        response=conn.getresponse()
+        if response.status!=200:
+            raise ValueError('Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos')
+        if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
+            raise ValueError('Codificação de catálogo não suportada')
+        yield TimedReader(response)
+    except (OSError,http.client.HTTPException):
+        raise ValueError('Falha de conexão com a origem do catálogo') from None
+    finally:
+        if conn:conn.close()
+
+class CatalogJobs:
+    def __init__(self,path,opener=open_catalog):
+        self.store=CatalogStore(path)
+        self.provider=ProviderRegistry(self.store)
+        self.opener=opener
+        self.wake=threading.Event()
+        self.stop=threading.Event()
+        self.worker=None
+        self.guard=threading.Lock()
+        with self.store.connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS import_jobs (
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, source TEXT NOT NULL,
+                    state TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+                    message TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL,
+                    updated INTEGER NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_owner ON import_jobs(owner)
+                  WHERE state IN ('queued','running');
+                CREATE INDEX IF NOT EXISTS import_job_queue ON import_jobs(state,created);
+                CREATE TABLE IF NOT EXISTS device_playlists (
+                    id TEXT PRIMARY KEY, device TEXT NOT NULL, name TEXT NOT NULL,
+                    created INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS device_playlist_owner ON device_playlists(device);
+                CREATE TABLE IF NOT EXISTS removed_primary (device TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS device_playlist_choice (
+                    device TEXT PRIMARY KEY, playlist TEXT NOT NULL
+                );
+            """)
+    def playlist_rows(self,device):
+        with self.store.connect() as db:
+            rows=db.execute("""SELECT p.id,p.name,COALESCE(v.count,0) AS count,
+                (SELECT state FROM import_jobs j WHERE j.owner=p.id ORDER BY created DESC,rowid DESC LIMIT 1) AS state
+                FROM device_playlists p LEFT JOIN catalog_active a ON a.owner=p.id
+                LEFT JOIN catalog_versions v ON v.storage_id=a.version
+                WHERE p.device=? ORDER BY p.created,p.id""",(device,)).fetchall()
+            default=self.store._active(db,device)
+            choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
+            selected=choice[0] if choice and any(r['id']==choice[0] and r['count'] for r in rows) else device if default else next((r['id'] for r in rows if r['count']),device)
+            result=[dict(r,selected=r['id']==selected) for r in rows]
+            if default:result.insert(0,{'id':device,'name':'Lista principal','count':default['count'],'state':'ready','selected':selected==device})
+            return result
+    def selected_owner(self,device):
+        with self.store.connect() as db:
+            row=db.execute('SELECT p.id FROM device_playlist_choice c JOIN device_playlists p ON p.id=c.playlist AND p.device=c.device JOIN catalog_active a ON a.owner=p.id WHERE c.device=?',(device,)).fetchone()
+            if row:return row[0]
+            if self.store._active(db,device):return device
+            row=db.execute('SELECT p.id FROM device_playlists p JOIN catalog_active a ON a.owner=p.id WHERE p.device=? ORDER BY p.created,p.id LIMIT 1',(device,)).fetchone()
+            return row[0] if row else device
+    def select_playlist(self,device,ident):
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if ident!=device and not db.execute('SELECT 1 FROM device_playlists WHERE id=? AND device=?',(ident,device)).fetchone():
+                raise ValueError('Lista não vinculada ao dispositivo')
+            if not self.store._active(db,ident):raise ValueError('Lista ainda não disponível')
+            db.execute('INSERT INTO device_playlist_choice VALUES (?,?) ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist',(device,ident))
+        return self.playlist_rows(device)
+    def playlist_owner(self,device,ident):
+        if not ident or ident==device:return device
+        with self.store.connect() as db:
+            if not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não vinculada ao dispositivo')
+        return ident
+    def add_playlist(self,device,name,url):
+        name=str(name).strip()
+        if not 1<=len(name)<=80:raise ValueError('Nome da lista inválido')
+        validate_url(url)
+        ident=device+':'+uuid.uuid4().hex
+        return self._enqueue(ident,url,new_playlist=(device,name))
+    def rename_playlist(self,device,ident,name):
+        name=str(name).strip()
+        if not 1<=len(name)<=80:raise ValueError('Nome inválido')
+        with self.store.connect() as db:
+            if not db.execute('UPDATE device_playlists SET name=? WHERE device=? AND id=?',(name,device,ident)).rowcount:raise ValueError('Lista não encontrada')
+        return self.playlist_rows(device)
+    def primary_removed(self,device):
+        with self.store.connect() as db:
+            return bool(db.execute('SELECT 1 FROM removed_primary WHERE device=?',(device,)).fetchone())
+    def remove_playlist(self,device,ident):
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if ident!=device and not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não encontrada')
+            if ident==device and not self.store._active(db,device):raise ValueError('Lista principal não encontrada')
+            if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(ident,)).fetchone():raise ValueError('Aguarde a importação terminar')
+            db.execute('DELETE FROM device_playlist_choice WHERE device=? AND playlist=?',(device,ident))
+            db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(ident,))
+            db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
+            db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
+            if ident==device:db.execute('INSERT OR IGNORE INTO removed_primary(device) VALUES (?)',(device,))
+        self.wake.set()
+        return self.playlist_rows(device)
+    def recover(self):
+        # Do not retry interrupted imports silently. Preserve the previous active catalog.
+        with self.store.connect() as db:
+            db.execute("UPDATE import_jobs SET state='failed',source='',message='Importação interrompida; envie novamente',updated=? WHERE state='running'",(int(time.time()),))
+            db.execute("UPDATE catalog_versions SET state='failed' WHERE state='loading'")
+        self.store.collect_inactive()
+    def check_space(self):
+        # Explicit budget also protects hosted volumes when statvfs reports the
+        # underlying filesystem rather than the service's quota.
+        path=Path(self.store.path)
+        budget=int(os.getenv('WV_CATALOG_DISK_MB',str(DEFAULT_RAILWAY_BUDGET_MB if os.getenv('RAILWAY_SERVICE_ID') else 0)))
+        size=0
+        for suffix in ('','-wal','-shm','-journal'):
+            try:size+=Path(str(path)+suffix).stat().st_size
+            except FileNotFoundError:pass
+        if (budget>0 and size>=budget*1_000_000) or shutil.disk_usage(path.parent).free<MIN_FREE_BYTES:
+            raise ValueError('Espaço de armazenamento insuficiente para importar')
+    def enqueue(self,owner,url):
+        validate_url(url)
+        return self._enqueue(owner,url)
+    def enqueue_provider(self,owner,code,user,password,output):
+        request=self.provider.request(code,user,password,output)
+        return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
+    def _enqueue(self,owner,url,new_playlist=None,initial_only=False):
+        self.check_space()
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if initial_only:
+                existing=self.store._active(db,owner)
+                removed=db.execute('SELECT 1 FROM removed_primary WHERE device=?',(owner,)).fetchone()
+                additional=db.execute('SELECT 1 FROM device_playlists WHERE device=? LIMIT 1',(owner,)).fetchone()
+                if existing or removed or additional:raise ValueError('Lista protegida; alterações somente pelo administrador')
+            if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone():
+                raise ValueError('Já existe uma importação para este dispositivo')
+            if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
+                raise ValueError('Fila de importação cheia')
+            now=int(time.time()); job=uuid.uuid4().hex
+            if ':' in owner and not new_playlist and not db.execute('SELECT 1 FROM device_playlists WHERE id=?',(owner,)).fetchone():raise ValueError('Lista não encontrada')
+            if new_playlist:
+                device,name=new_playlist
+                if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
+                db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
+            db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,url,now,now))
+        self.wake.set()
+        return {'id':job,'state':'queued','playlist':owner}
+    def status(self,owner,job):
+        with self.store.connect() as db:
+            if job:
+                r=db.execute('SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE id=? AND owner=?',(job,owner)).fetchone()
+            else:
+                r=db.execute('SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE owner=? ORDER BY created DESC,rowid DESC LIMIT 1',(owner,)).fetchone()
+            return dict(r) if r else None
+    def process_one(self):
+        # One import at a time per service. Single-process worker is required.
+        if not self.guard.acquire(blocking=False):return False
+        try:
+            with self.store.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                job=db.execute("SELECT * FROM import_jobs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
+                if not job:return False
+                db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
+            def progress(count):
+                self.check_space()
+                with self.store.connect() as db:
+                    db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
+            try:
+                self.store.collect_inactive()
+                self.check_space()
+                source=job['source']; matched=''
+                if source.startswith('{'):
+                    request=json.loads(source)
+                    if request.get('type')!='provider':raise ValueError('Origem inválida')
+                    enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
+                    request['urls']=[u for u in request['urls'] if u in enabled]
+                    source,matched=resolve(request,self.opener)
+                origin,port=validate_url(source)
+                # Scope is derived only from the actual validated import origin, never a client-supplied ID.
+                scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
+                with self.opener(source) as stream:
+                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope)
+                with self.store.connect() as db:
+                    db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
+            except Exception as error:
+                # Never persist raw exceptions, source URLs or credentials in public status.
+                message='Limite de armazenamento atingido; catálogo anterior preservado.' if isinstance(error,ValueError) and str(error)=='Espaço de armazenamento insuficiente para importar' else 'Falha na importação. Confira catálogo, limites, conexão e espaço.'
+                if isinstance(error,CatalogIntegrityError):message=str(error)
+                elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
+                with self.store.connect() as db:
+                    db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=?",(message,int(time.time()),job['id']))
+            try:self.store.collect_inactive()
+            except Exception:pass  # Retry maintenance on the next import/startup.
+            return True
+        finally:
+            self.guard.release()
+    def start(self):
+        if self.worker:return
+        self.recover()
+        self.worker=threading.Thread(target=self._loop,daemon=True,name='catalog-import')
+        self.worker.start()
+    def _loop(self):
+        while not self.stop.is_set():
+            self.wake.clear()
+            try:
+                if self.process_one():continue
+                # Process explicit removals even when there is no import queued.
+                if self.guard.acquire(blocking=False):
+                    try:self.store.collect_inactive()
+                    finally:self.guard.release()
+            except Exception:
+                # Avoid printing origin information.
+                pass
+            self.wake.wait(5)
+    def close(self):
+        self.stop.set();self.wake.set()
+        if self.worker:self.worker.join(timeout=2)

@@ -1,0 +1,21 @@
+name: Catalog scale tests
+on:
+  push:
+    branches: [catalogo-escala-v3]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m py_compile server.py catalog_store.py catalog_jobs.py provider_registry.py
+      - run: python -m unittest -v test_catalog_store test_catalog_api test_provider_registry
+      - run: python -m unittest -v test_catalog_store.Tests.test_million test_catalog_store.Tests.test_two_million_catalogs
+        env:
+          WV_SCALE_TEST: '1'
