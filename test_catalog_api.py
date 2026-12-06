@@ -112,10 +112,13 @@ class ApiTests(unittest.TestCase):
         for name in ('A','B'):
             self.assertEqual(self.post('/api/admin/client-groups',{'action':'add','name':name},cookie)[0],200)
         groups=get('/api/admin/client-groups',cookie)[1]
+        fund={'action':'fund','group_id':0,'quantity':30,'request_id':'credit-fund-00001','reason':'Initial purchase'}
+        self.assertEqual(self.post('/api/admin/credits',fund,cookie)[1]['root_balance'],30)
+        self.assertTrue(self.post('/api/admin/credits',fund,cookie)[1]['replayed'])
         for i,g in enumerate(groups):
             credentials={'email':f'reseller{i}@example.invalid','password':'test-only-password'}
             self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'save','group_id':g['id'],**credentials},cookie)[0],200)
-            payload={'group_id':g['id'],'delta':10+i,'request_id':f'credit-test-0000{i}','reason':'Initial grant'}
+            payload={'action':'transfer','group_id':g['id'],'quantity':10+i,'request_id':f'credit-test-0000{i}','reason':'Initial transfer'}
             self.assertEqual(self.post('/api/admin/credits',payload,cookie)[0],200)
             self.assertTrue(self.post('/api/admin/credits',payload,cookie)[1]['replayed'])
         _,_,reseller=self.post('/api/admin/login',{'email':'reseller0@example.invalid','password':'test-only-password'})
@@ -126,7 +129,23 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(result['entries']),1)
         self.assertEqual(result['wallets'][0]['balance'],10)
         self.assertEqual(self.post('/api/admin/credits',payload,reseller)[0],401)
-        self.assertEqual(self.post('/api/admin/credits',{**payload,'delta':-999,'request_id':'credit-test-debit'},cookie)[0],400)
+        self.assertEqual(get('/api/admin/credits',cookie)[1]['root_balance'],9)
+        self.assertNotIn('root_balance',result)
+        self.assertEqual(self.post('/api/admin/credits',{**payload,'quantity':10,'request_id':'credit-test-debit'},cookie)[0],400)
+        collect={**payload,'action':'collect','quantity':2,'request_id':'credit-collect-01'}
+        self.assertEqual(self.post('/api/admin/credits',collect,cookie)[1]['root_balance'],11)
+        _,device,_=self.post('/api/device/register',{})
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Test TV','category':'annual','group_id':groups[0]['id']},cookie)[0],200)
+        annual={'action':'annual','group_id':groups[0]['id'],'code':device['code'],'reason':'Annual license','request_id':'annual-test-00001'}
+        status,receipt,_=self.post('/api/admin/credits',annual,reseller)
+        self.assertEqual(status,200)
+        self.assertEqual(receipt['balance'],9)
+        self.assertNotIn('root_balance',receipt)
+        self.assertTrue(self.post('/api/admin/credits',annual,reseller)[1]['replayed'])
+        renewed=self.post('/api/admin/credits',{**annual,'request_id':'annual-test-00002'},reseller)[1]
+        self.assertEqual(renewed['expires']-receipt['expires'],365*86400)
+        self.assertEqual(renewed['balance'],8)
+        self.assertEqual(get('/api/admin/credits',cookie)[1]['root_balance'],11)
         self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'disable','group_id':groups[0]['id']},cookie)[0],200)
         self.assertEqual(get('/api/admin/credits',reseller)[0],401)
 

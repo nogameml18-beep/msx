@@ -185,7 +185,10 @@ class Handler(BaseHTTPRequestHandler):
                         active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
                         if not active:return self.send(401,{'error':'Sessão inválida'})
                         result=credits.snapshot(c,active['group_id'])
-                    else:result=credits.snapshot(c)
+                    else:
+                        result=credits.snapshot(c)
+                        result['root_balance']=credits.root_balance(c)
+                        result['root_history']=credits.principal_history(c)
                 return self.send(200,result)
             if path=='/api/admin/account':
                 identity=self.identity()
@@ -291,11 +294,19 @@ class Handler(BaseHTTPRequestHandler):
                 cookie='wv_session='+sid+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800'+('; Secure' if self.origin().startswith('https:') else '')
                 return self.send(200,{'ok':True},headers={'Set-Cookie':cookie})
             if path=='/api/admin/credits':
-                if not self.auth():return self.send(401,{'error':'Entre como administrador'})
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity['role']=='reseller' and d.get('action')!='annual':return self.send(401,{'error':'Operação exclusiva do administrador'})
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
-                    actor=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
-                    result=credits.adjust(c,d,actor['email'] if actor else 'admin',now)
+                    if identity['role']=='reseller':
+                        active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not active:return self.send(401,{'error':'Sessão inválida'})
+                        if not self.client_access(identity,device_code(d.get('code','')),c):return self.send(403,{'error':'Cliente não autorizado'})
+                        result=credits.operation(c,d,'reseller:'+str(identity['id']),now,active['group_id'])
+                    else:
+                        actor=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
+                        result=credits.operation(c,d,'admin:'+str(actor['email'] if actor else 'admin'),now)
                 return self.send(200,result)
             if path=='/api/admin/logout':
                 try:

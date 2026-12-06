@@ -5,17 +5,19 @@ HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 </style></head><body><main><a href="/admin">← Voltar ao painel</a><h1>Créditos e saldo</h1>
 <p><small>Créditos de licença WhoVision. Consulte os saldos e as últimas 100 movimentações.</small></p>
 <div id="status" role="status" aria-live="polite"></div>
+<section class="panel" id="principal" hidden><h2>Seu saldo principal</h2><div class="balance" id="rootBalance"></div><p><small>1 crédito = 1 TV por 365 dias. Transferências saem deste saldo; recolhimentos retornam a ele.</small></p><div id="rootHistory"></div></section>
 <section class="panel"><h2>Carteiras</h2><div id="wallets" class="grid"></div></section>
 <section class="panel" id="adjust" hidden><h2>Movimentar créditos</h2><form id="form">
 <label for="group">Revenda</label><select id="group" required></select>
-<label for="kind">Operação</label><select id="kind"><option value="1">Conceder créditos</option><option value="-1">Retirar créditos</option></select>
+<label for="kind">Operação</label><select id="kind"><option value="transfer">Passar créditos</option><option value="collect">Recolher créditos</option><option value="fund">Registrar recarga do saldo principal</option></select>
 <label for="qty">Quantidade</label><input id="qty" type="number" min="1" max="1000000000" step="1" required>
 <label for="reason">Justificativa</label><input id="reason" minlength="3" maxlength="250" required>
 <button id="submit">Confirmar movimentação</button></form></section>
+<section class="panel" id="license" hidden><h2>Ativação / renovação anual</h2><p>1 crédito por TV. A validade ativa será prorrogada por 365 dias.</p><label for="device">Cliente atribuído</label><select id="device"></select><button id="activate">Ativar / renovar com 1 crédito</button></section>
 <section class="panel"><h2>Extrato recente</h2><div id="entries"></div></section>
 </main><script>
 const $=id=>document.getElementById(id);
-let role='', pending=null;
+let role='', pending=null, licensePending=null, ownGroup=null;
 const msg=s=>$('status').textContent=s;
 async function api(path,body){
  const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -37,7 +39,22 @@ async function load(){
  }
  if(selected)$('group').value=selected;
  if(!$('group').value&&data.wallets.length)$('group').selectedIndex=0;
- $('adjust').hidden=role!=='admin'||!data.wallets.length;
+ $('adjust').hidden=role!=='admin';
+ $('principal').hidden=role!=='admin';
+ if(role==='admin'){
+  $('rootBalance').textContent=data.root_balance+' créditos';
+  $('rootHistory').replaceChildren();
+  for(const x of data.root_history.slice(0,10))$('rootHistory').append(node('div',(x.kind==='fund'?'Recarga':x.kind==='transfer'?'Transferência':'Recolhimento')+' · '+x.reason+' · Saldo principal: '+x.root_after,'entry'));
+  $('group').required=$('kind').value!=='fund';$('group').disabled=$('kind').value==='fund';
+ }else{
+  ownGroup=data.wallets[0]?.group_id;
+  const devices=await api('/api/admin/devices');
+  $('device').replaceChildren();
+  for(const d of devices.filter(d=>!d.archived&&!d.blocked)){
+   const opt=node('option',(d.name||d.mac)+' · '+d.mac);opt.value=d.code;$('device').append(opt);
+  }
+  $('license').hidden=false;$('activate').disabled=!$('device').value;
+ }
  if(!data.entries.length)$('entries').append(node('p','Nenhuma movimentação registrada.'));
  for(const e of data.entries){
   const row=node('div','','entry');
@@ -47,13 +64,28 @@ async function load(){
   $('entries').append(row);
  }
 }
+$('kind').addEventListener('change',()=>{$('group').required=$('kind').value!=='fund';$('group').disabled=$('kind').value==='fund'});
+function requestId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}
+$('activate').addEventListener('click',async()=>{
+ if(!licensePending){
+  if(!$('device').value||!confirm('Consumir 1 crédito anual para '+$('device').selectedOptions[0].textContent+'?'))return;
+  licensePending={action:'annual',group_id:ownGroup,code:$('device').value,reason:'Ativação ou renovação anual',request_id:requestId()};
+ }
+ $('activate').disabled=true;$('device').disabled=true;
+ try{
+  const r=await api('/api/admin/credits',licensePending);licensePending=null;
+  try{await load()}catch(e){}
+  msg('Licença registrada. Validade: '+new Date(r.expires*1000).toLocaleDateString('pt-BR'));
+ }catch(e){if(e.definite)licensePending=null;msg(e.definite?e.message:'Resultado incerto. Use Tentar novamente para repetir sem nova cobrança.')}
+ finally{$('device').disabled=!!licensePending;$('activate').disabled=!licensePending&&!$('device').value;$('activate').textContent=licensePending?'Tentar novamente':'Ativar / renovar com 1 crédito'}
+});
 $('form').addEventListener('submit',async event=>{
  event.preventDefault();
  if(!pending){
-  const group_id=Number($('group').value),delta=Number($('qty').value)*Number($('kind').value),reason=$('reason').value.trim();
-  if(!confirm('Confirmar '+(delta>0?'+':'')+delta+' créditos para '+$('group').selectedOptions[0].textContent+'?'))return;
-  const request_id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
-  pending={group_id,delta,reason,request_id};
+  const action=$('kind').value,group_id=action==='fund'?0:Number($('group').value),quantity=Number($('qty').value),reason=$('reason').value.trim();
+  const target=action==='fund'?'saldo principal':$('group').selectedOptions[0]?.textContent;
+  if(!target||!confirm('Confirmar '+$('kind').selectedOptions[0].textContent+': '+quantity+' créditos · '+target+'?'))return;
+  pending={action,group_id,quantity,reason,request_id:requestId()};
  }
  $('submit').disabled=true;
  for(const id of ['group','kind','qty','reason'])$(id).disabled=true;
@@ -65,6 +97,7 @@ $('form').addEventListener('submit',async event=>{
  finally{
   $('submit').disabled=false;$('submit').textContent=pending?'Tentar novamente':'Confirmar movimentação';
   for(const id of ['group','kind','qty','reason'])$(id).disabled=!!pending;
+  $('group').disabled=!!pending||$('kind').value==='fund';
  }
 });
 (async()=>{try{const account=await api('/api/admin/account');role=account.role;await load()}catch(e){msg('Não foi possível carregar os créditos. Entre novamente no painel.')}})();
