@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 class XHR {
   open(method,url){this.url=url;}
   setRequestHeader(){}
@@ -15,7 +15,7 @@ class XHR {
     switch(this.url){
       case '/api/device/status':result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,playlist_id:mode==='xtream'?'test-x':'test-m',code:deviceCode,mac:'02:00:00:00:00:01'};break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
-      case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',token:'private-ref'}]};break;
+      case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',token:'private-ref'}]};if(recommendFixture&&d.kind==='movie'){result.items.push({kind:'movie',category:'7',id:'124',name:'Novo filme'},{kind:'movie',category:'99',id:'125',name:'Outra categoria'});result.count=3}break;
       case '/api/device/xtream/search':lastQuery=d.query;result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
       case '/api/device/xtream/resolve':result={token:'private-ref'};break;
       case '/api/device/xtream/episodes':episodeGeneration++;result=[{id:'900',season:'2',episode:'1',name:'Final',token:'episode-'+episodeGeneration+'-900'},...Array.from({length:45},(_,i)=>({id:String(100+i),season:'1',episode:String(i+1),name:'Piloto '+(i+1),token:'episode-'+episodeGeneration+'-'+(100+i)})).reverse()];break;
@@ -160,6 +160,9 @@ function grid(data){
   let rc=await call('recentclear');await call(action(rc.items.find(i=>i.title.startsWith('Confirmar limpeza'))));assert.ok((await call('recent0')).items.some(i=>i.title.includes('Nenhum conteúdo')));assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 4 min'));
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='Principal')));assert.ok((await call('recent0')).items.some(i=>i.title==='Ação · 2 min'));
   assert.ok(JSON.parse(storage['wv_native_profiles_v1:TEST']).profiles.some(p=>p.name==='ANA'));
+  recommendFixture=true;let rec=await call('recommended');assert.ok(rec.items.some(i=>i.title==='Novo filme'));assert.ok(!rec.items.some(i=>i.title==='Ação'||i.title==='Outra categoria'));
+  pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='ANA')));rec=await call('recommended');assert.ok(rec.items.some(i=>i.title==='Novo filme')); // resume still informs recommendations after recent history is cleared
+  pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='Adicionar perfil')));await call('pk1');await call('pksave');pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='B')));const callsBefore=requests.filter(([u])=>u.endsWith('/xtream/page')).length;rec=await call('recommended');assert.ok(rec.items.some(i=>i.title.includes('Favorite ou assista')));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/page')).length,callsBefore);
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
