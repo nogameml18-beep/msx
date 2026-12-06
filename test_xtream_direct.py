@@ -17,6 +17,7 @@ class DirectTests(unittest.TestCase):
             if action=='auth':result={'user_info':{'auth':1,'status':'Active'}}
             elif action.endswith('_categories'):result=[{'category_id':category,'category_name':'Categoria'}]
             elif action=='get_series':result=[{'series_id':5,'category_id':category,'name':'Série'}]
+            elif action=='get_vod_info':result={'info':{'plot':'História de ação','genre':'Ação','cast':'João Silva','rating':'8.5','secret':'do not expose'}}
             elif action=='get_series_info':result={'episodes':{'1':[{'id':'99','title':'Piloto','episode_num':1,'container_extension':'mkv'}]}}
             else:result=[{'stream_id':i,'category_id':category,'name':'Filme '+str(i),'container_extension':'mp4','genre':'Ação','plot':'Aventura espacial','cast':'João Silva'} for i in range(1,124)]
             yield io.BytesIO(json.dumps(result).encode())
@@ -75,6 +76,13 @@ class DirectTests(unittest.TestCase):
             p=self.direct.page('a','v1',self.a,'movie','1',query=q,limit=100)
             self.assertGreater(p['count'],0,q)
         self.assertEqual(self.direct.page('a','v1',self.a,'movie','1',query='espacial romance')['count'],0)
+    def test_details_authorized(self):
+        info=self.direct.details('a','v1',self.a,'movie','1','123')
+        self.assertEqual(info['plot'],'História de ação')
+        self.assertEqual(info['rating'],'8.5')
+        self.assertNotIn('secret',info)
+        with self.assertRaises(ValueError):self.direct.details('b','v1',self.b,'movie','1','123')
+        with self.assertRaises(ValueError):self.direct.details('a','v1',self.a,'movie','1','999999')
     def test_episodes(self):
         d=self.direct
         item=d.page('a','v1',self.a,'series','1')['items'][0]
