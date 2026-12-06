@@ -24,6 +24,64 @@ from catalog_jobs import CatalogJobs
 from test_catalog_api import fake_open
 
 class BrowserTests(unittest.TestCase):
+    def test_authorized_provider_login_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            server.DB=base/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            server.CATALOG_V3=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    tv=context.new_page();admin=context.new_page();errors=[]
+                    for p in (tv,admin):p.on('pageerror',lambda e:errors.append(str(e)))
+                    tv.goto(url+'/tv')
+                    expect(tv.locator('#code')).not_to_have_text('— — —')
+                    token=tv.evaluate("localStorage.getItem('wv_device_token')")
+                    device=context.request.post(url+'/api/device/status',data={'token':token}).json()
+                    admin.goto(url+'/admin')
+                    admin.locator('#email').fill('admin@example.invalid')
+                    admin.locator('#password').fill(server.PASSWORD)
+                    admin.locator('#loginForm button').click()
+                    expect(admin.locator('#app')).to_be_visible()
+                    def api(path,payload):
+                        r=context.request.post(url+path,data=payload)
+                        self.assertTrue(r.ok,f'{path}: {r.status}')
+                        return r.json()
+                    api('/api/admin/provider',{'action':'add','url':'https://example.invalid'})
+                    api('/api/admin/update',{'action':'activate','code':device['code'],'name':'Browser provider','days':365})
+                    admin.locator('#refresh').click()
+                    admin.locator('#bottomNav button[data-page="clients"]').click()
+                    expect(admin.locator('.clientIdentity')).to_contain_text('Browser provider')
+                    admin.locator('.clientIdentity').click()
+                    admin.once('dialog',lambda d:d.accept())
+                    admin.locator('[data-action="providerLogin"]').click()
+                    expect(admin.locator('[data-action="providerLogin"]')).to_have_text('Revogar conexão por provedor')
+                    tv.reload()
+                    expect(tv.locator('#providerLoginForm')).to_be_visible()
+                    tv.locator('#connect-provider').fill('whovision')
+                    tv.locator('#connect-username').fill('alice')
+                    tv.locator('#connect-password').fill('fixture')
+                    with tv.expect_response(lambda r:r.url.endswith('/api/device/provider/connect')) as response:
+                        tv.locator('#providerLoginForm button').click()
+                    self.assertEqual(response.value.status,202)
+                    self.assertTrue(server.CATALOG_V3.process_one())
+                    expect(tv.locator('#providerLoginForm')).to_have_count(0,timeout=15000)
+                    state=api('/api/device/status',{'token':token})
+                    self.assertEqual(state['catalog_mode'],'xtream')
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+                server.CATALOG_V3.close();server.CATALOG_V3=None
+
     def test_reseller_detail_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             server.DB=Path(temp)/'devices.sqlite3'
