@@ -55,7 +55,7 @@ class ApiTests(unittest.TestCase):
         _,a,_=self.post('/api/device/register',{})
         self.assertRegex(a['mac'],r'^02(?::[0-9A-F]{2}){5}$')
         self.assertEqual(server.device_code(a['mac']),a['code'])
-        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0]
         self.assertEqual(self.post('/api/admin/provider',{'action':'add','url':'http://example.invalid'},cookie)[0],200)
         p=server.CATALOG_V3.provider.config()
@@ -70,7 +70,7 @@ class ApiTests(unittest.TestCase):
     def test_multiple_playlists(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
-        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0]
         for d in (a,b):
             self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'test','days':365},cookie)
@@ -101,7 +101,7 @@ class ApiTests(unittest.TestCase):
     def test_explicit_removal_and_replacement(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
-        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0]
         jobs=server.CATALOG_V3
         for d in (a,b):
@@ -138,7 +138,7 @@ class ApiTests(unittest.TestCase):
     def test_refresh_selected_playlist(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
-        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0]
         jobs=server.CATALOG_V3
         self.assertEqual(self.post('/api/device/playlists/refresh',{'token':a['token']})[0],403)
@@ -198,7 +198,7 @@ class ApiTests(unittest.TestCase):
     def test_hybrid_lists(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
-        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0]
         jobs=server.CATALOG_V3
         for d in (a,b):self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Test','days':365},cookie)
@@ -270,7 +270,7 @@ class ApiTests(unittest.TestCase):
     def test_rankings_and_receipts(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
-        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0];jobs=server.CATALOG_V3
         for d in (a,b):
             self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Test','days':365},cookie)
@@ -303,7 +303,7 @@ class ApiTests(unittest.TestCase):
         _,b,_=self.post('/api/device/register',{})
         self.assertEqual(self.post('/api/device/catalog/summary',{'token':a['token']})[0],403)
         self.assertEqual(self.post('/api/admin/catalog/import',{'code':a['code'],'url':'https://example.invalid/catalog'})[0],401)
-        status,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        status,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         self.assertEqual(status,200);cookie=cookie.split(';')[0]
         for d in (a,b):
             self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'test','days':365},cookie)[0],200)
