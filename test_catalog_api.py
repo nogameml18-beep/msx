@@ -139,6 +139,14 @@ class ApiTests(unittest.TestCase):
         with server.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM reseller_audit WHERE group_id=? AND action LIKE 'Bloqueio financeiro manual%'",(child,)).fetchone()[0],2)
             self.assertFalse(server.credits.manual_financial_block(db,child))
+        # A superior administrator may take control of an existing manual block.
+        self.assertEqual(self.post(detail,block,creditor)[0],200)
+        self.assertEqual(self.post(detail,{**block,'reason':'Bloqueio administrativo'},admin)[0],200)
+        self.assertEqual(self.post(detail,{**block,'enabled':False},creditor)[0],403)
+        self.assertEqual(self.post(detail,block,creditor)[0],403)
+        self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'blocked')
+        self.assertEqual(self.post(detail,{**block,'enabled':False,'reason':'Liberação administrativa'},admin)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'active')
         self.assertEqual(self.post('/api/admin/billing/pix',body,payer)[0],400)
         with server.connect() as db:
             invoice=server.credits.billing_snapshot(db,child,child,int(time.time()))['invoices'][0]

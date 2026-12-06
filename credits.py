@@ -768,8 +768,13 @@ def set_manual_financial_block(db,group,viewer,enabled,reason,now):
     if type(enabled) is not bool or not isinstance(reason,str) or not 1<=len(reason.strip())<=240:raise ValueError("Informe um motivo de até 240 caracteres")
     actor="admin" if viewer is None else "reseller:"+str(viewer)
     previous=manual_financial_block(db,group)
-    if bool(previous)==enabled:return False
-    if enabled:db.execute("INSERT INTO billing_manual_blocks VALUES (?,?,?,?)",(group,reason.strip(),actor,now))
+    if previous and previous["actor"]=="admin" and viewer is not None:
+        raise PermissionError("Somente o administrador pode alterar este bloqueio")
+    # Administrator may take ownership of an existing direct-creditor block.
+    if bool(previous)==enabled and not (enabled and viewer is None and previous["actor"]!="admin"):return False
+    if enabled:
+        db.execute("""INSERT INTO billing_manual_blocks VALUES (?,?,?,?)
+            ON CONFLICT(group_id) DO UPDATE SET reason=excluded.reason,actor=excluded.actor,created_at=excluded.created_at""",(group,reason.strip(),actor,now))
     else:db.execute("DELETE FROM billing_manual_blocks WHERE group_id=?",(group,))
     db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,actor,("Bloqueio financeiro manual aplicado: " if enabled else "Bloqueio financeiro manual removido: ")+reason.strip(),now))
     return True
