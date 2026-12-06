@@ -102,6 +102,21 @@ def init(db):
         bank_id TEXT PRIMARY KEY,invoice_id INTEGER NOT NULL REFERENCES monthly_invoices(id),
         payment_id INTEGER NOT NULL UNIQUE REFERENCES invoice_payments(id),
         amount_cents INTEGER NOT NULL CHECK(amount_cents>0),confirmed_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS pix_bank_bindings (
+        id INTEGER PRIMARY KEY,owner INTEGER NOT NULL,provider TEXT NOT NULL,account_ref TEXT NOT NULL,
+        enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),created_at INTEGER NOT NULL,revoked_at INTEGER,
+        UNIQUE(provider,account_ref))""")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pix_bank_owner_active ON pix_bank_bindings(owner) WHERE enabled=1")
+    db.execute("""CREATE TABLE IF NOT EXISTS pix_issuance_bank_binding (
+        txid TEXT PRIMARY KEY REFERENCES pix_code_issuances(txid),binding_id INTEGER NOT NULL REFERENCES pix_bank_bindings(id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS pix_verified_receipts (
+        id INTEGER PRIMARY KEY,binding_id INTEGER NOT NULL REFERENCES pix_bank_bindings(id),event_ref TEXT NOT NULL,
+        bank_id TEXT NOT NULL,txid TEXT NOT NULL,amount_cents INTEGER NOT NULL,received_at INTEGER NOT NULL,
+        processed_at INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,
+        invoice_id INTEGER REFERENCES monthly_invoices(id),payment_id INTEGER REFERENCES invoice_payments(id),
+        UNIQUE(binding_id,event_ref))""")
+    db.execute("CREATE INDEX IF NOT EXISTS pix_verified_receipts_binding ON pix_verified_receipts(binding_id,id)")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pix_verified_receipts_applied ON pix_verified_receipts(bank_id) WHERE state='applied'")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_automation (
         group_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), next_due TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_closures (
@@ -571,7 +586,8 @@ def billing_scope(db,viewer,group):
 def billing_invoice(db,row,now):
     payments=[dict(r) for r in db.execute("""SELECT p.id,p.amount_cents,p.method,p.reference,p.created_at,
         a.receiver_name AS recorded_by,
-        CASE WHEN x.bank_id IS NOT NULL THEN 'manual_endtoend' ELSE 'manual' END AS confirmation_mode,
+        CASE WHEN EXISTS (SELECT 1 FROM pix_verified_receipts v WHERE v.payment_id=p.id AND v.state='applied') THEN 'bank_verified'
+             WHEN x.bank_id IS NOT NULL THEN 'manual_endtoend' ELSE 'manual' END AS confirmation_mode,
         x.bank_id AS bank_id
         FROM invoice_payments p LEFT JOIN invoice_receipt_audit a ON a.payment_id=p.id
         LEFT JOIN pix_reconciliations x ON x.payment_id=p.id

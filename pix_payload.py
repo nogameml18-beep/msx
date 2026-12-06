@@ -66,6 +66,9 @@ def issue_code(db,group,invoice_id,amount,now):
     qr=qr_svg_base64(code)
     db.execute("""INSERT INTO pix_code_issuances(txid,invoice_id,creditor_owner,recipient_name,key_mask,amount_cents,created_at)
         VALUES (?,?,?,?,?,?,?)""",(txid,invoice_id,owner,config["name"],mask_key(config["key"]),amount,now))
+    binding=db.execute("SELECT id FROM pix_bank_bindings WHERE owner=? AND enabled=1",(owner,)).fetchone()
+    if binding:
+        db.execute("INSERT INTO pix_issuance_bank_binding VALUES (?,?)",(txid,binding[0]))
     return {"payload":code,"qr_svg_base64":qr,"amount_cents":amount,"txid":txid,"recipient":config["name"],
         "key_mask":mask_key(config["key"]),"mode":"manual","issued_at":now}
 
@@ -84,6 +87,8 @@ def save_configuration(db,owner,data,now):
         (owner or 0,int(enabled),config["key"],config["name"],config["city"],now))
     after=config if enabled else None
     if before!=after:
+        # Re-onboarding is required after any change of recipient configuration.
+        db.execute("UPDATE pix_bank_bindings SET enabled=0,revoked_at=? WHERE owner=? AND enabled=1",(now,owner or 0))
         action="disabled" if not enabled else "updated" if before else "enabled"
         db.execute("INSERT INTO pix_configuration_audit(owner,action,previous_mask,new_mask,created_at) VALUES (?,?,?,?,?)",
             (owner or 0,action,mask_key(before["key"]) if before else None,mask_key(after["key"]) if after else None,now))
