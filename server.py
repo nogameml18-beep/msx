@@ -460,6 +460,7 @@ class Handler(BaseHTTPRequestHandler):
                         viewer=active['group_id']
                     try:result=credits.detail(c,group,viewer,int(time.time()))
                     except PermissionError:return self.send(403,{'error':'Revenda não autorizada'})
+                    result['can_financial_block']=result['can_manage'] and not bool(identity.get('delegated'))
                     provider=credits.provider_config(c,group)
                 if CATALOG_V3 is not None:
                     result['provider_identity']=CATALOG_V3.provider.identity(group,provider['alias'])
@@ -999,11 +1000,15 @@ class Handler(BaseHTTPRequestHandler):
                         salt=secrets.token_hex(16)
                         c.execute('UPDATE reseller_accounts SET salt=?,password_hash=?,generation=generation+1 WHERE group_id=?',(salt,reseller_hash(password,salt),group))
                         event='Senha redefinida'
+                    elif action=='financial_block':
+                        if identity.get('delegated'):return self.send(403,{'error':'Bloqueio financeiro indisponível no acesso delegado'})
+                        credits.set_manual_financial_block(c,group,viewer,d.get('enabled'),d.get('reason'),now)
+                        event=None
                     elif action in ('enable','disable'):
                         c.execute('UPDATE reseller_accounts SET enabled=?,generation=generation+1 WHERE group_id=?',(int(action=='enable'),group))
                         event='Conta reativada' if action=='enable' else 'Conta suspensa'
                     else:raise ValueError('Ação inválida')
-                    c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if viewer is None else 'reseller:'+str(viewer),event,now))
+                    if event is not None:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if viewer is None else 'reseller:'+str(viewer),event,now))
                 return self.send(200,{'ok':True})
             if path=='/api/admin/logout':
                 _,session=self.raw_session()

@@ -121,8 +121,24 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post(path,payment,creditor)[0],200)
         self.assertTrue(self.post(path,payment,creditor)[1]['replayed'])
         self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'blocked')
+        detail='/api/admin/reseller-detail'
+        block={'action':'financial_block','group_id':child,'enabled':True,'reason':'Conferência manual'}
+        self.assertEqual(self.post(detail,block,payer)[0],403)
+        self.assertEqual(self.post(detail,block,creditor)[0],200)
+        self.assertEqual(self.post(detail,block,creditor)[0],200) # idempotent state
         self.assertEqual(self.post(path,{**payment,'request_id':'lifecycle-payment-002'},creditor)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'blocked')
+        for d in (annual,trial):
+            self.assertEqual(self.post('/api/device/status',{'token':d['token']})[1]['status'],'active')
+        self.assertEqual(self.post('/api/admin/login',{'email':'lifecyclechild@example.invalid','password':'fixture-password-123'})[0],200)
+        self.assertEqual(self.post(detail,{**block,'group_id':parent,'reason':'Bloqueio da rede superior'},admin)[0],200)
+        self.assertEqual(self.post(detail,{**block,'enabled':False,'reason':'Liberado pelo credor'},creditor)[0],200)
+        self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'blocked')
+        self.assertEqual(self.post(detail,{**block,'group_id':parent,'enabled':False,'reason':'Rede liberada'},admin)[0],200)
         self.assertEqual(self.post('/api/device/status',{'token':monthly['token']})[1]['status'],'active')
+        with server.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reseller_audit WHERE group_id=? AND action LIKE 'Bloqueio financeiro manual%'",(child,)).fetchone()[0],2)
+            self.assertFalse(server.credits.manual_financial_block(db,child))
         self.assertEqual(self.post('/api/admin/billing/pix',body,payer)[0],400)
         with server.connect() as db:
             invoice=server.credits.billing_snapshot(db,child,child,int(time.time()))['invoices'][0]

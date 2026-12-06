@@ -104,6 +104,9 @@ def init(db):
         bank_id TEXT PRIMARY KEY,invoice_id INTEGER NOT NULL REFERENCES monthly_invoices(id),
         payment_id INTEGER NOT NULL UNIQUE REFERENCES invoice_payments(id),
         amount_cents INTEGER NOT NULL CHECK(amount_cents>0),confirmed_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS billing_manual_blocks (
+        group_id INTEGER PRIMARY KEY REFERENCES client_groups(id),
+        reason TEXT NOT NULL, actor TEXT NOT NULL, created_at INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_automation (
         group_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), next_due TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_closures (
@@ -289,7 +292,8 @@ def detail(db, target, viewer, now):
             WHERE group_id=? ORDER BY id DESC LIMIT 100""",(target,))]
     return dict(row,phone=profile["phone"] if profile and allowed else "",
         created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "WhoVision",
-        counts=counts,monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,clients=clients,entries=entries,history=history,monthly_history=monthly_history,
+        counts=counts,monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,
+        manual_financial_block=manual_financial_block(db,target) if allowed else None,financial_blocked=financial_blocked(db,target,now),clients=clients,entries=entries,history=history,monthly_history=monthly_history,
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,
         can_grant_annual=viewer is None or annual_enabled(db,viewer),
         can_grant_monthly=viewer is None or monthly_enabled(db,viewer))
@@ -602,6 +606,7 @@ def billing_snapshot(db,viewer,group,now):
     automation=db.execute("SELECT * FROM billing_automation WHERE group_id=?",(group,)).fetchone()
     result["automation"]=dict(automation) if automation else None
     result["financial_blocked"]=financial_blocked(db,group,now)
+    result["manual_financial_block"]=bool(manual_financial_block(db,group))
     result["closures"]=[dict(r) for r in db.execute("SELECT period,due_date,state,captured_at FROM billing_closures WHERE group_id=? ORDER BY period DESC LIMIT 24",(group,))]
     result["invoices"]=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC LIMIT 120",(group,))]
     if viewer==group or result["can_receive"]:
@@ -753,8 +758,27 @@ def advance_billing_due(due,day):
     y,m=map(int,due[:7].split('-'))
     return f"{y+(m==12):04d}-{1 if m==12 else m+1:02d}-{day:02d}"
 
+def manual_financial_block(db,group):
+    row=db.execute("SELECT reason,actor,created_at FROM billing_manual_blocks WHERE group_id=?",(group,)).fetchone()
+    return dict(row) if row else None
+
+def set_manual_financial_block(db,group,viewer,enabled,reason,now):
+    if not can_manage(db,group,viewer) or viewer==group:raise PermissionError("Somente o responsável autorizado pode alterar o bloqueio")
+    if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")
+    if type(enabled) is not bool or not isinstance(reason,str) or not 1<=len(reason.strip())<=240:raise ValueError("Informe um motivo de até 240 caracteres")
+    actor="admin" if viewer is None else "reseller:"+str(viewer)
+    previous=manual_financial_block(db,group)
+    if bool(previous)==enabled:return False
+    if enabled:db.execute("INSERT INTO billing_manual_blocks VALUES (?,?,?,?)",(group,reason.strip(),actor,now))
+    else:db.execute("DELETE FROM billing_manual_blocks WHERE group_id=?",(group,))
+    db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,actor,("Bloqueio financeiro manual aplicado: " if enabled else "Bloqueio financeiro manual removido: ")+reason.strip(),now))
+    return True
+
 def financial_blocked(db,group,now):
     if group is None:return False
+    if db.execute("""WITH RECURSIVE lineage(id) AS (
+        SELECT ? UNION SELECT p.parent_id FROM reseller_parents p JOIN lineage l ON p.group_id=l.id WHERE p.parent_id IS NOT NULL)
+        SELECT 1 FROM billing_manual_blocks WHERE group_id IN (SELECT id FROM lineage) LIMIT 1""",(group,)).fetchone():return True
     today=datetime.fromtimestamp(now,BILLING_TZ).date().isoformat()
     return bool(db.execute("""WITH RECURSIVE lineage(id) AS (
         SELECT ? UNION SELECT p.parent_id FROM reseller_parents p JOIN lineage l ON p.group_id=l.id WHERE p.parent_id IS NOT NULL)
