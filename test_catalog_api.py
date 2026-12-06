@@ -1,0 +1,72 @@
+import contextlib
+import http.client
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from http.server import ThreadingHTTPServer
+import server
+from catalog_jobs import CatalogJobs
+
+M3U=b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttps://example.invalid/movie/1.mp4\n#EXTINF:-1 group-title="TV",Example channel\nhttps://example.invalid/live/2.m3u8\n'
+@contextlib.contextmanager
+def fake_open(url):
+    yield io.BytesIO(M3U if 'bad' not in url else b'invalid\n')
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        server.DB=Path(self.tmp.name)/'legacy.sqlite3'
+        server.PASSWORD='test-password-12345'
+        server.PUBLIC=''
+        server.RAILWAY=False
+        server.SESSIONS.clear();server.ATTEMPTS.clear()
+        server.init()
+        server.CATALOG_V3=CatalogJobs(Path(self.tmp.name)/'catalog.sqlite3',opener=fake_open)
+        self.http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+        self.thread=threading.Thread(target=self.http.serve_forever,daemon=True);self.thread.start()
+    def tearDown(self):
+        self.http.shutdown();self.http.server_close();self.thread.join()
+        server.CATALOG_V3.close();server.CATALOG_V3=None
+        self.tmp.cleanup()
+    def post(self,path,data,cookie=None):
+        c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+        headers={'Content-Type':'application/json'}
+        if cookie:headers['Cookie']=cookie
+        try:
+            c.request('POST',path,body=json.dumps(data),headers=headers)
+            r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
+        finally:c.close()
+    def test_end_to_end(self):
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        self.assertEqual(self.post('/api/device/catalog/summary',{'token':a['token']})[0],403)
+        self.assertEqual(self.post('/api/admin/catalog/import',{'code':a['code'],'url':'https://example.invalid/catalog'})[0],401)
+        status,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        self.assertEqual(status,200);cookie=cookie.split(';')[0]
+        for d in (a,b):
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'test','days':365},cookie)[0],200)
+        status,j,_=self.post('/api/admin/catalog/import',{'code':a['code'],'url':'https://example.invalid/catalog?password=fake'},cookie)
+        self.assertEqual(status,202)
+        self.assertEqual(self.post('/api/admin/catalog/import',{'code':a['code'],'url':'https://example.invalid/catalog'},cookie)[0],400)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        status,job,_=self.post('/api/admin/catalog/status',{'code':a['code'],'id':j['id']},cookie)
+        self.assertEqual((status,job['state'],job['count']),(200,'ready',2))
+        self.assertNotIn('source',job)
+        status,p,_=self.post('/api/device/catalog/page',{'token':a['token'],'limit':1})
+        self.assertEqual(status,200);self.assertEqual(len(p['items']),1);self.assertNotIn('url',p['items'][0])
+        status,q,_=self.post('/api/device/catalog/page',{'token':a['token'],'after':p['next'],'version':p['version'],'limit':1})
+        self.assertEqual((status,q['items'][0]['seq']),(200,2))
+        play={'version':p['version'],'seq':p['items'][0]['seq']}
+        self.assertEqual(self.post('/api/device/catalog/play',dict(play,token=b['token']))[0],404)
+        self.assertEqual(self.post('/api/device/catalog/play',dict(play,token=a['token']))[0],200)
+        _,bad,_=self.post('/api/admin/catalog/import',{'code':a['code'],'url':'https://example.invalid/bad'},cookie)
+        server.CATALOG_V3.process_one()
+        self.assertEqual(self.post('/api/admin/catalog/status',{'code':a['code'],'id':bad['id']},cookie)[1]['state'],'failed')
+        self.assertEqual(self.post('/api/device/catalog/summary',{'token':a['token']})[1]['version'],p['version'])
+        self.post('/api/admin/update',{'action':'block','code':a['code']},cookie)
+        self.assertEqual(self.post('/api/device/catalog/play',dict(play,token=a['token']))[0],403)
+if __name__=='__main__':unittest.main()
