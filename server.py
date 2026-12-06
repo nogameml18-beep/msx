@@ -133,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
                 counts={}
                 if CATALOG_V3 is not None:
                     with CATALOG_V3.store.connect() as c:
-                        counts={r['owner']:r['count'] for r in c.execute("SELECT a.owner,v.count FROM catalog_active a JOIN catalog_versions v ON v.id=a.version")}
+                        counts={r['owner']:r['count'] for r in c.execute("SELECT a.owner,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version")}
                 return self.send(200,[dict(code=r['code'],mac=device_mac(r['code']),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=counts[r['code']] if r['code'] in counts else len(json.loads(r['playlist'])),seen=r['seen']) for r in rows])
             files={'/':'admin.html','/admin':'admin.html','/tv':'tv.html','/admin-original':'admin-original.html','/msx/plugin.html':'plugin.html'}
             if path in files:return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8')
