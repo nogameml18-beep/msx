@@ -1,0 +1,148 @@
+"""Browser integration: actual WhoVision HTTP server, synthetic provider and playable test video."""
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from http.server import ThreadingHTTPServer
+from urllib.parse import parse_qs,urlsplit
+
+from playwright.sync_api import sync_playwright,expect
+from catalog_jobs import CatalogJobs
+import server
+
+@contextlib.contextmanager
+def provider(url):
+    q=parse_qs(urlsplit(url).query)
+    action=q.get('action',[''])[0]
+    if not action:result={'user_info':{'auth':1,'status':'Active'}}
+    elif action.endswith('_categories'):result=[{'category_id':'1','category_name':'Ação e aventura'}]
+    elif action=='get_series':result=[{'series_id':8,'category_id':'1','name':'Série de ação'}]
+    elif action=='get_series_info':result={'info':{'plot':'Uma aventura'},'episodes':{'1':[{'id':'9','title':'Piloto','episode_num':1,'container_extension':'webm'}]}}
+    elif action=='get_vod_info':result={'info':{'plot':'Sinopse de teste realista','genre':'Ação','duration':'00:45'}}
+    elif action=='get_short_epg':result={'epg_listings':[{'title':'Notícias','start_timestamp':'1700000000','stop_timestamp':'1700003600'}]}
+    elif action=='get_live_streams':result=[{'stream_id':2,'category_id':'1','name':'Canal teste'}]
+    elif action=='get_vod_streams':result=[{'stream_id':n,'category_id':'1','name':'Filme '+str(n),'genre':'Ação','container_extension':'webm'} for n in range(1,64)]
+    else:raise AssertionError('Unexpected provider action: '+action)
+    yield io.BytesIO(json.dumps(result).encode())
+
+class BrowserTests(unittest.TestCase):
+    def test_web_player(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)
+            video=folder/'fixture.webm'
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=purple:s=160x90:r=10','-t','45','-c:v','libvpx','-b:v','80k','-an',str(video)],check=True)
+            media=video.read_bytes()
+            class Handler(server.Handler):
+                def do_GET(self):
+                    if self.path!='/fixture.webm':return super().do_GET()
+                    start,end=0,len(media)-1
+                    match=re.fullmatch(r'bytes=(\d+)-(\d*)',self.headers.get('Range',''))
+                    if match:
+                        start=int(match[1]);end=min(end,int(match[2]) if match[2] else end)
+                        if start>end:
+                            self.send_response(416);self.send_header('Content-Range',f'bytes */{len(media)}');self.end_headers();return
+                    self.send_response(206 if match else 200)
+                    self.send_header('Content-Type','video/webm')
+                    self.send_header('Accept-Ranges','bytes')
+                    self.send_header('Content-Length',str(end-start+1))
+                    if match:self.send_header('Content-Range',f'bytes {start}-{end}/{len(media)}')
+                    self.end_headers()
+                    try:self.wfile.write(media[start:end+1])
+                    except (BrokenPipeError,ConnectionResetError):pass
+            server.DB=folder/'legacy.sqlite3';server.PASSWORD='browser-test-password'
+            server.PUBLIC='';server.RAILWAY=False;server.SESSIONS.clear();server.ATTEMPTS.clear();server.init()
+            jobs=CatalogJobs(folder/'catalog.sqlite3',opener=provider);server.CATALOG_V3=jobs
+            http=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            base=f'http://127.0.0.1:{http.server_port}'
+            original=jobs.direct.playback
+            def fixture_playback(*args):
+                original(*args) # validate the signed reference and real authorization path first
+                return base+'/fixture.webm'
+            jobs.direct.playback=fixture_playback
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    ctx=browser.new_context(viewport={'width':1280,'height':720})
+                    page=ctx.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+                    page.goto(base+'/tv')
+                    expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
+                    mac=page.locator('#code').inner_text()
+                    response=ctx.request.post(base+'/api/admin/login',data={'password':server.PASSWORD});self.assertEqual(response.status,200)
+                    cookie=response.headers['set-cookie'].split(';')[0]
+                    def admin(path,data):
+                        result=ctx.request.post(base+'/api/admin/'+path,data=data,headers={'Cookie':cookie})
+                        self.assertIn(result.status,(200,202),result.text());return result.json()
+                    admin('update',{'action':'activate','code':mac,'name':'Browser fixture','days':30})
+                    admin('playlists',{'action':'add','code':mac,'name':'Teste Xtream','url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'})
+                    self.assertTrue(jobs.process_one())
+                    page.locator('#check').click()
+                    expect(page.locator('#catalog')).to_be_visible()
+                    expect(page.get_by_role('heading',name='Filmes em destaque')).to_be_visible()
+                    expect(page.locator('#topNav')).to_be_visible()
+                    expect(page.locator('.side')).to_be_hidden()
+                    def nav(name):
+                        page.locator('#topNav').get_by_role('button',name=name,exact=False).click()
+                    nav('Filmes')
+                    expect(page.locator('.vodGrid .tile')).to_have_count(60)
+                    page.get_by_role('button',name='Próxima página →').click()
+                    expect(page.locator('.vodGrid .tile')).to_have_count(3)
+                    page.locator('#search').fill('acao 63')
+                    expect(page.locator('#content .tile').filter(has_text='Filme 63')).to_be_visible(timeout=15000)
+                    page.locator('#content .tile').filter(has_text='Filme 63').first.click()
+                    expect(page.locator('#detailSynopsis')).to_contain_text('Sinopse de teste realista')
+                    page.locator('#detailFav').click()
+                    page.locator('#detailPlay').click()
+                    expect(page.locator('#play')).to_be_visible()
+                    page.wait_for_function("document.getElementById('video').currentTime > 0.2")
+                    page.evaluate("document.getElementById('video').currentTime=15")
+                    page.wait_for_function("document.getElementById('video').currentTime >= 15")
+                    page.evaluate("document.getElementById('video').pause()")
+                    page.locator('#back').click()
+                    nav('Início')
+                    expect(page.locator('.continueSection')).to_be_visible()
+                    expect(page.locator('.continueTile')).to_contain_text('Filme 63')
+                    page.locator('.continueTile').click()
+                    expect(page.locator('#play')).to_be_visible()
+                    page.wait_for_function("document.getElementById('video').currentTime >= 14")
+                    page.locator('#back').click()
+                    page.locator('#profileShortcut').click()
+                    expect(page.get_by_role('heading',name='Quem vai assistir?')).to_be_visible()
+                    page.get_by_role('button',name='Adicionar perfil').click()
+                    page.locator('.profileForm input').fill('Segundo')
+                    page.get_by_role('button',name='Salvar',exact=True).click()
+                    page.get_by_role('button',name='Segundo',exact=False).first.click()
+                    expect(page.get_by_role('heading',name='Filmes em destaque')).to_be_visible()
+                    expect(page.locator('.continueSection')).to_have_count(0)
+                    nav('Favoritos')
+                    expect(page.get_by_text('Nenhum favorito nesta lista.')).to_be_visible()
+                    page.locator('#profileShortcut').click()
+                    page.get_by_role('button',name='Principal',exact=False).first.click()
+                    expect(page.locator('.continueSection')).to_be_visible()
+                    nav('Favoritos')
+                    expect(page.locator('#content .tile').filter(has_text='Filme 63')).to_be_visible()
+                    nav('Séries')
+                    page.locator('.vodGrid .tile').first.click()
+                    page.locator('#detailPlay').click()
+                    expect(page.get_by_role('button',name='Temporada 1')).to_be_visible()
+                    expect(page.get_by_role('button',name=re.compile('Piloto'))).to_be_visible()
+                    nav('Ao vivo')
+                    expect(page.locator('.channelButton')).to_have_count(1)
+                    page.locator('.channelButton').click()
+                    expect(page.locator('.epgGuide')).to_contain_text('Notícias')
+                    nav('Início')
+                    page.set_viewport_size({'width':390,'height':844})
+                    expect(page.locator('#mobileNav')).to_be_visible()
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth+1'))
+                    self.assertEqual(errors,[])
+                    ctx.close();browser.close()
+                    print('Chromium real video, seek/resume, keyword search, pagination, profiles, EPG and mobile layout verified')
+            finally:
+                http.shutdown();http.server_close();thread.join();jobs.close();server.CATALOG_V3=None
+
+if __name__=='__main__':unittest.main()
