@@ -141,7 +141,7 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None):
         """Write batches to staging. Switch active version only after success."""
         ver=uuid.uuid4().hex
         scope_name=scope or 'private:'+owner
@@ -168,6 +168,7 @@ class CatalogStore:
                     db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(owner,))
                     db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
                     db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
+                    if publish_hook:publish_hook(db)
             return {'version':ver,'count':count}
         except BaseException:
             # Previous active version is not affected; failed staging can be garbage-collected.
