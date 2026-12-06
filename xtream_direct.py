@@ -137,7 +137,7 @@ class XtreamDirect:
     def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query=''):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         category=identifier(category)
-        allowed={c['id'] for c in self.categories(owner,revision,source,kind)}
+        allowed={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
         if category not in allowed:raise ValueError('Categoria não autorizada')
         result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
         if not isinstance(result,list):raise ValueError('Conteúdos Xtream indisponíveis')
@@ -148,7 +148,7 @@ class XtreamDirect:
             if str(row.get('category_id',''))!=category:continue
             ident=identifier(row[KINDS[kind][2]])
             name=str(row.get('name') or 'Sem título')
-            if terms and not matches_title(name,terms):continue
+            if terms and not matches_title(' '.join((name,allowed[category],str(row.get('genre') or ''),str(row.get('cast') or ''),str(row.get('director') or ''),str(row.get('plot') or ''))),terms):continue
             if offset<=total<offset+limit:
                 ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
                 if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
