@@ -229,7 +229,7 @@ class CatalogStore:
             if not a:return {'version':None,'count':0,'groups':[]}
             return {'version':a['id'],'count':a['count'],'groups':[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]}
     def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None):
-        """Page by cursor, not OFFSET. Search is normalized title prefix.
+        """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
         limit=max(1,min(PAGE_MAX,int(limit))); after=max(0,int(after))
@@ -245,7 +245,9 @@ class CatalogStore:
                 where.append('i.kind=?');args.append(kind)
             if category is not None:where.append('i.category=?');args.append(category)
             if query:
-                q=normalize(query[:180]);where.extend(['m.scope=?','m.search_name>=?','m.search_name<?']);args.extend([a['scope_id'],q,q+'\U0010ffff'])
+                terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
+                for term in terms:
+                    where.append('instr(m.search_name,?)>0');args.append(term)
             sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
