@@ -12,6 +12,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from provider_registry import base_url, credentials
@@ -36,6 +37,14 @@ def source_from_m3u(url):
     if q.get('type',['m3u_plus'])[0] not in ('m3u','m3u_plus'):return None
     auth,output=credentials(q['username'][0],q['password'][0],q.get('output',['mpegts'])[0])
     return {'base':base_url(p.scheme+'://'+p.netloc),'auth':auth,'output':output}
+
+def search_terms(value):
+    folded=''.join(c for c in unicodedata.normalize('NFKD',str(value).casefold()) if not unicodedata.combining(c))
+    return re.findall(r'[^\W_]+',folded,flags=re.UNICODE)
+
+def matches_title(title,terms):
+    normalized=' '.join(search_terms(title))
+    return all(term in normalized for term in terms)
 
 def identifier(value):
     s=str(value)
@@ -133,13 +142,13 @@ class XtreamDirect:
         result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
         if not isinstance(result,list):raise ValueError('Conteúdos Xtream indisponíveis')
         offset=max(0,int(offset));limit=max(1,min(100,int(limit)))
-        selected=[];total=0;query=str(query).casefold()
+        selected=[];total=0;terms=search_terms(str(query)[:180])
         for row in result:
             # Do not trust a provider that ignores the requested category filter.
             if str(row.get('category_id',''))!=category:continue
             ident=identifier(row[KINDS[kind][2]])
             name=str(row.get('name') or 'Sem título')
-            if query and query not in name.casefold():continue
+            if terms and not matches_title(name,terms):continue
             if offset<=total<offset+limit:
                 ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
                 if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
@@ -171,7 +180,7 @@ class XtreamDirect:
         Cursor encodes position only; all categories are checked against current credentials.
         """
         query=str(query).strip()
-        if not 2<=len(query)<=180:raise ValueError('Busca: informe de 2 a 180 caracteres')
+        if not 1<=len(query)<=180 or not search_terms(query):raise ValueError('Busca: informe de 1 a 180 caracteres')
         limit=max(1,min(100,int(limit)))
         cursor=cursor or {}
         if not isinstance(cursor,dict):raise ValueError('Posição inválida')
