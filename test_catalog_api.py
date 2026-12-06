@@ -51,6 +51,60 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_hierarchical_pix_recipient_and_reconciliation(self):
+        import time
+        from datetime import datetime
+        now=int(time.time());period=datetime.fromtimestamp(now,server.credits.BILLING_TZ).strftime('%Y-%m')
+        def login(email,password):
+            st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(st,200);return cookie.split(';')[0]
+        admin=login('admin@example.invalid',server.PASSWORD)
+        def create(name,parent):
+            email=name.lower()+'@example.invalid'
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':email,'password':'fixture-password-123','monthly':True},parent)
+            self.assertEqual(st,201)
+            return g['group_id'],login(email,'fixture-password-123')
+        a,ca=create('PixParent',admin)
+        b,cb=create('PixChild',ca)
+        c,cc=create('PixGrandchild',cb)
+        settings='/api/admin/pix-settings'
+        def config(cookie,key):
+            return self.post(settings,{'enabled':True,'key':key,'name':'Recebedor Teste','city':'Salvador'},cookie)[0]
+        self.assertEqual(config(admin,'root@example.invalid'),200)
+        self.assertEqual(config(ca,'parent@example.invalid'),200)
+        self.assertEqual(self.post(settings,{'enabled':True,'group_id':b,'key':'wrong@example.invalid','name':'Teste','city':'Salvador'},ca)[0],400)
+        ids={}
+        with server.connect() as db:
+            for g in (a,b,c):
+                ids[g]=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(g,period,'active_network',5,200,1000,period+'-26',now)).lastrowid
+        path='/api/admin/billing/pix'
+        def pix(g,cookie):return self.post(path,{'group_id':g,'invoice_id':ids[g]},cookie)
+        self.assertIn('root@example.invalid',pix(a,ca)[1]['payload'])
+        self.assertIn('parent@example.invalid',pix(b,cb)[1]['payload'])
+        self.assertEqual(pix(c,cc)[0],503)
+        self.assertEqual(config(cb,'child@example.invalid'),200)
+        self.assertIn('child@example.invalid',pix(c,cc)[1]['payload'])
+        self.assertEqual(pix(c,ca)[0],403)
+        self.assertEqual(self.post(settings,{'enabled':False},ca)[0],200)
+        self.assertEqual(pix(b,cb)[0],503)
+        self.assertIn('root@example.invalid',pix(a,ca)[1]['payload'])
+        path='/api/admin/billing'
+        body={'action':'pix_reconcile','group_id':b,'invoice_id':ids[b],'amount_cents':300,'bank_id':'E'+'1'*31,'confirmed':True}
+        self.assertEqual(self.post(path,body,cb)[0],403)
+        self.assertEqual(self.post(path,{**body,'confirmed':False},ca)[0],400)
+        self.assertEqual(self.post(path,body,ca)[0],200)
+        self.assertTrue(self.post(path,body,ca)[1]['replayed'])
+        self.assertEqual(self.post(path,{**body,'group_id':c,'invoice_id':ids[c]},ca)[0],403)
+        self.assertEqual(self.post(path,{**body,'group_id':c,'invoice_id':ids[c]},cb)[0],400)
+        self.assertEqual(self.post(path,{**body,'amount_cents':700,'bank_id':'E'+'2'*31},ca)[0],200)
+        with server.connect() as db:
+            self.assertEqual(server.credits.billing_snapshot(db,b,b,now)['invoices'][0]['status'],'paid')
+            self.assertEqual(db.execute('SELECT count(*) FROM pix_reconciliations').fetchone()[0],2)
+        st,_,cookie=self.post('/api/admin/delegation/start',{'group_id':a},admin)
+        self.assertEqual(st,200);delegated=cookie.split(';')[0]
+        self.assertEqual(config(delegated,'redirect@example.invalid'),403)
+        self.assertEqual(self.post(path,body,delegated)[0],403)
+
     def test_static_pix_invoice_scope_and_manual_confirmation(self):
         import os,time,binascii
         from unittest.mock import patch
