@@ -87,6 +87,42 @@ class ApiTests(unittest.TestCase):
         _,fallback,_=self.post('/api/device/catalog/summary',{'token':token})
         self.assertEqual(fallback['version'],one['version'])
         self.assertEqual(self.post('/api/device/status',{'token':token})[1]['status'],'active')
+    def test_explicit_removal_and_replacement(self):
+        _,a,_=self.post('/api/device/register',{})
+        _,b,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        jobs=server.CATALOG_V3
+        for d in (a,b):
+            self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'test','days':365},cookie)
+            self.assertEqual(self.post('/api/admin/catalog/import',{'code':d['code'],'url':'https://example.invalid/catalog'},cookie)[0],202)
+            self.assertTrue(jobs.process_one())
+        first=jobs.store.summary(a['code'])['version']
+        other=jobs.store.summary(b['code'])['version']
+        with jobs.store.connect() as db:
+            db.execute("UPDATE catalog_versions SET created=1")
+        self.assertEqual(jobs.store.collect_inactive(),0)
+        self.assertEqual(jobs.store.summary(a['code'])['version'],first)
+        self.assertEqual(jobs.store.summary(b['code'])['version'],other)
+        self.post('/api/admin/provider',{'action':'add','url':'http://example.invalid'},cookie)
+        provider=jobs.provider.config()['code']
+        self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':provider,'username':'u','password':'p'})[0],400)
+        self.assertEqual(jobs.store.summary(a['code'])['version'],first)
+        self.assertEqual(self.post('/api/admin/catalog/import',{'code':a['code'],'url':'https://example.invalid/catalog'},cookie)[0],202)
+        self.assertTrue(jobs.process_one())
+        new=jobs.store.summary(a['code'])['version']
+        self.assertNotEqual(first,new)
+        with jobs.store.connect() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM catalog_versions WHERE id=?',(first,)).fetchone())
+        self.assertEqual(self.post('/api/admin/playlists',{'code':a['code'],'action':'remove','playlist':a['code']},cookie)[0],200)
+        self.assertTrue(jobs.primary_removed(a['code']))
+        self.assertEqual(jobs.store.collect_inactive(),2)
+        self.assertEqual(jobs.store.summary(a['code'])['count'],0)
+        self.assertEqual(jobs.store.summary(b['code'])['version'],other)
+        with jobs.store.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM shared_metadata').fetchone()[0],2)
+        self.assertEqual(self.post('/api/device/status',{'token':a['token'],'catalog':True})[1]['items'],[])
+        self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
     def test_end_to_end(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
