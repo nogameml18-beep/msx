@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, poll, blocked=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+let handler, poll, blocked=false,statusOverride=null,searchBulk=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 class XHR {
   open(method,url){this.url=url;}
   setRequestHeader(){}
@@ -13,10 +13,10 @@ class XHR {
     const d=JSON.parse(body);requests.push([this.url,d]);let result;
     this.status=200;
     switch(this.url){
-      case '/api/device/status':result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,playlist_id:mode==='xtream'?'test-x':'test-m',code:deviceCode,mac:'02:00:00:00:00:01'};break;
+      case '/api/device/status':if(statusOverride){this.status=statusOverride.status;result=statusOverride.body;break}result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,playlist_id:mode==='xtream'?'test-x':'test-m',code:deviceCode,mac:'02:00:00:00:00:01'};break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
       case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',token:'private-ref'}]};if(recommendFixture&&d.kind==='movie'){result.items.push({kind:'movie',category:'7',id:'124',name:'Novo filme'},{kind:'movie',category:'99',id:'125',name:'Outra categoria'});result.count=3}break;
-      case '/api/device/xtream/search':lastQuery=d.query;result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
+      case '/api/device/xtream/search':lastQuery=d.query;if(searchBulk){const offset=Number(d.cursor||0);result={items:Array.from({length:60},(_,n)=>({kind:'movie',category:'7',id:String(offset+n+1000),name:'Ação '+(offset+n),category_name:'Filmes'})),next:String(offset+60)};break}result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
       case '/api/device/xtream/resolve':result={token:'private-ref'};break;
       case '/api/device/xtream/details':result={plot:'Sinopse real do provedor '+('aventura '.repeat(100))+'{untrusted}',genre:'Ação',duration:'90 min',rating:'8.0',cast:'Elenco teste'};break;
       case '/api/device/xtream/episodes':episodeGeneration++;result=[{id:'900',season:'2',episode:'1',name:'Final',token:'episode-'+episodeGeneration+'-900'},...Array.from({length:45},(_,i)=>({id:String(100+i),season:'1',episode:String(i+1),name:'Piloto '+(i+1),token:'episode-'+episodeGeneration+'-'+(100+i)})).reverse()];break;
@@ -89,6 +89,12 @@ function grid(data){
   xhr.ontimeout();xhr.onerror();xhr.onload();
   assert.ok((await failed).headline.includes('Conexão'));assert.equal(completions,1);
   assert.ok((await recovery).items.some(i=>i.title==='Minhas listas'));
+  // Malformed success and generic 401 must neither authorize a play nor erase the device token.
+  statusOverride={status:200,body:{status:'active'}};assert.ok((await call('home')).headline.includes('Conexão'));
+  statusOverride={status:401,body:{error:'Falha temporária'}};assert.ok((await call('home')).headline.includes('Conexão'));assert.equal(storage.wv_native_token,'device-token');
+  statusOverride=null;assert.ok((await call('home')).items.some(i=>i.title==='Pesquisar'));
+  // The MSX search keeps a bounded working set; users can refine a broad search.
+  await call('sclear');searchBulk=true;let broad=await call('sk0');for(let n=0;n<9;n++)broad=await call('snext');grid(broad);assert.ok(broad.pages[0].items.some(i=>i.title.includes('600 resultados · refine a busca')));assert.ok(!broad.pages[0].items.some(i=>i.title==='Continuar busca'));const beforeLimit=requests.filter(([u])=>u.endsWith('/xtream/search')).length;await call('snext');assert.equal(requests.filter(([u])=>u.endsWith('/xtream/search')).length,beforeLimit);searchBulk=false;await call('sclear');
   // Bound the waiting queue: no unbounded remote-key backlog.
   holdStatus=true;const active=call('home');const waiting=Array.from({length:4},()=>call('settings'));
   const overflow=await call('home');assert.ok(overflow.items[0].title.includes('solicitações em andamento'));
