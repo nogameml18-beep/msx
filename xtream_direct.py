@@ -89,6 +89,28 @@ class XtreamDirect:
                 if key[0]==owner:
                     _,raw=self.cache.pop(key);self.used-=len(raw)
 
+    def refresh(self,owner,revision,source):
+        # Fetch and validate all category responses before touching the working cache.
+        self.probe(source)
+        fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
+        staged=[]
+        for kind in KINDS:
+            action=KINDS[kind][0]
+            raw,parsed=self._request(source,action)
+            if not isinstance(parsed,list):raise ValueError('Categorias Xtream indisponíveis')
+            for row in parsed:identifier(row['category_id'])
+            staged.append(((owner,revision,fingerprint,action,()),raw))
+        if sum(len(raw) for _,raw in staged)>self.cache_bytes:raise ValueError('Categorias excedem o limite de cache')
+        with self.lock:
+            for key in list(self.cache):
+                if key[0]==owner:
+                    _,raw=self.cache.pop(key);self.used-=len(raw)
+            for key,raw in staged:
+                while self.cache and self.used+len(raw)>self.cache_bytes:
+                    _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted)
+                self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
+        return True
+
     def _cached(self,owner,revision,source,action,**params):
         # Cache contains only raw JSON, not large expanded Python objects.
         # Include a private keyed source fingerprint to prevent stale credentials
