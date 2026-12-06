@@ -134,6 +134,7 @@ class CatalogStore:
     def connect(self):
         db=sqlite3.connect(self.path,timeout=30)
         db.row_factory=sqlite3.Row
+        db.create_function('wv_normalize',1,normalize,deterministic=True)
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('PRAGMA cache_size=-8192')
         try:
@@ -247,7 +248,7 @@ class CatalogStore:
             if query:
                 terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
                 for term in terms:
-                    where.append('instr(m.search_name,?)>0');args.append(term)
+                    where.append('(instr(m.search_name,?)>0 OR instr(wv_normalize(i.category),?)>0)');args.extend([term,term])
             sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
