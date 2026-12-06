@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from catalog_store import CatalogStore, CatalogIntegrityError
 from xtream_direct import XtreamDirect, source_from_m3u
+from source_vault import SourceVault, PREFIX
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
@@ -74,6 +75,7 @@ def open_catalog(url):
 class CatalogJobs:
     def __init__(self,path,opener=open_catalog):
         self.store=CatalogStore(path)
+        self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)
         self.opener=opener
         self.direct=XtreamDirect(opener)
@@ -103,10 +105,24 @@ class CatalogJobs:
                     device TEXT PRIMARY KEY, playlist TEXT NOT NULL
                 );
             """)
+        self._protect_existing_sources()
+    def _protect_existing_sources(self):
+        # Validate the key for existing encrypted rows and upgrade older plaintext
+        # source records atomically. No active catalog is removed or reimported.
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for row in db.execute("SELECT id,owner,source FROM import_jobs WHERE source<>''").fetchall():
+                context='job:'+row['owner']+':'+row['id']
+                if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
+                else:db.execute('UPDATE import_jobs SET source=? WHERE id=?',(self.vault.seal(row['source'],context),row['id']))
+            for row in db.execute('SELECT owner,revision,source FROM direct_playlists').fetchall():
+                context='direct:'+row['owner']+':'+row['revision']
+                if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
+                else:db.execute('UPDATE direct_playlists SET source=? WHERE owner=?',(self.vault.seal(row['source'],context),row['owner']))
     def direct_source(self,owner):
         with self.store.connect() as db:
             row=db.execute('SELECT revision,source FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
-            return (row['revision'],json.loads(row['source'])) if row else None
+            return (row['revision'],json.loads(self.vault.open(row['source'],'direct:'+owner+':'+row['revision']))) if row else None
     def _active(self,db,owner):
         direct=db.execute('SELECT revision AS id FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
         if direct:return {'id':direct['id'],'count':None,'mode':'xtream','ready':True}
@@ -214,7 +230,7 @@ class CatalogJobs:
                 device,name=new_playlist
                 if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
                 db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
-            db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,url,now,now))
+            db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
         self.wake.set()
         return {'id':job,'state':'queued','playlist':owner}
     def status(self,owner,job):
@@ -239,7 +255,7 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
             try:
                 self.store.collect_inactive()
-                source=job['source']; matched=''
+                source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched=''
                 if source.startswith('{'):
                     request=json.loads(source)
                     if request.get('type')!='provider':raise ValueError('Origem inválida')
@@ -256,7 +272,7 @@ class CatalogJobs:
                         db.execute('BEGIN IMMEDIATE')
                         db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(job['owner'],))
                         db.execute('DELETE FROM catalog_active WHERE owner=?',(job['owner'],))
-                        db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,json.dumps(direct)))
+                        db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
                         db.execute("UPDATE import_jobs SET state='ready',source='',count=0,message='Xtream conectado; catálogo sob demanda',updated=? WHERE id=?",(int(time.time()),job['id']))
                     self.direct.invalidate(job['owner'])
                     self.store.collect_inactive()
