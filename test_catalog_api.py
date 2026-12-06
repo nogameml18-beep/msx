@@ -197,6 +197,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
 
+    def test_dns_connection_probe_is_scoped_and_read_only(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Probe reseller','email':'probe@example.invalid','password':'fixture-password-123'},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        _,_,reseller=self.post('/api/admin/login',{'email':'probe@example.invalid','password':'fixture-password-123'})
+        reseller=reseller.split(';')[0]
+        st,config,_=self.post('/api/admin/reseller-provider',{'group_id':group,'action':'add','url':'https://example.invalid'},reseller)
+        self.assertEqual(st,200);ident=config['servers'][0]['id']
+        payload={'group_id':group,'id':ident,'username':'alice','password':'fixture'}
+        path='/api/admin/provider-test'
+        self.assertEqual(self.post(path,payload)[0],401)
+        self.assertEqual(self.post(path,{**payload,'group_id':0},reseller)[0],403)
+        self.assertEqual(self.post(path,{**payload,'id':999999},reseller)[0],404)
+        st,result,_=self.post(path,payload,reseller)
+        self.assertEqual(st,200);self.assertTrue(result['accepted'])
+        self.assertNotIn('fixture',json.dumps(result))
+        self.assertFalse(self.post(path,{**payload,'username':'bad'},reseller)[1]['accepted'])
+        self.assertEqual(self.post(path,{**payload,'password':''},reseller)[0],400)
+        with server.CATALOG_V3.store.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM import_jobs').fetchone()[0],0)
+        with server.connect() as db:
+            self.assertEqual(server.credits.balance(db,group),0)
+            self.assertEqual(server.credits.provider_config(db,group)['servers'],config['servers'])
+
     def test_individual_provider_codes_at_creation(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]
