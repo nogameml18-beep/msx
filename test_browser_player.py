@@ -124,6 +124,8 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#content .tile').filter(has_text='Filme 63')).to_be_visible(timeout=15000)
                     page.locator('#content .tile').filter(has_text='Filme 63').first.click()
                     expect(page.locator('#detailSynopsis')).to_contain_text('Sinopse de teste realista')
+                    expect(page.locator('#detailFacts')).to_contain_text('Gênero')
+                    expect(page.locator('#detailFacts')).to_contain_text('00:45')
                     # D-pad and Tab stay in the dialog; remote Back restores the selected tile.
                     page.locator('#detailClose').focus()
                     page.keyboard.press('Tab')
