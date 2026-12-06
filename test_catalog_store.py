@@ -55,6 +55,45 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):self.db.import_stream('a',Broken(3000))
         self.assertEqual(self.db.collect_inactive(),2000)
         self.assertEqual(self.db.summary('a')['version'],old['version'])
+    def test_shared_metadata_private_permissions(self):
+        def stream(rows,client):
+            lines=['#EXTM3U']
+            for n,logo in rows:
+                lines.extend([f'#EXTINF:-1 group-title="Filmes" tvg-logo="{logo}",Filme {n}',f'https://origin.example/movie/{client}/secret/{n}.mp4'])
+            return io.BytesIO(('\n'.join(lines)+'\n').encode())
+        scope='https://origin.example:443'
+        public='https://covers.example/poster.jpg'
+        a=self.db.import_stream('a',stream([(1,public),(2,'https://origin.example/logo?token=a')],'alice'),scope=scope)
+        b=self.db.import_stream('b',stream([(2,'https://origin.example/logo?token=b'),(3,public)],'bob'),scope=scope)
+        self.assertEqual([i['name'] for i in self.db.page('a')['items']],['Filme 1','Filme 2'])
+        self.assertEqual([i['name'] for i in self.db.page('b')['items']],['Filme 2','Filme 3'])
+        self.assertEqual(self.db.page('a',query='filme 3')['items'],[])
+        self.assertEqual(self.db.page('b')['items'][0]['logo'],'https://origin.example/logo?token=b')
+        self.assertEqual(self.db.page('a')['items'][1]['logo'],'https://origin.example/logo?token=a')
+        self.assertIn('/alice/',self.db.playback_url('a',a['version'],2))
+        self.assertIn('/bob/',self.db.playback_url('b',b['version'],1))
+        self.assertIsNone(self.db.playback_url('b',a['version'],1))
+        with self.db.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM shared_metadata').fetchone()[0],3)
+            self.assertEqual(db.execute('SELECT count(*) FROM catalog_items').fetchone()[0],4)
+            self.assertEqual(db.execute("SELECT count(*) FROM shared_metadata WHERE logo LIKE '%token=%'").fetchone()[0],0)
+        self.db.import_stream('c',stream([(1,public)],'charlie'),scope='https://other.example:443')
+        with self.db.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM shared_metadata').fetchone()[0],4)
+        self.db.import_stream('a',stream([(3,public)],'alice2'),scope=scope)
+        self.db.collect_inactive()
+        self.assertEqual([i['name'] for i in self.db.page('b')['items']],['Filme 2','Filme 3'])
+        with self.db.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM shared_metadata').fetchone()[0],3)
+    def test_shared_repeated_catalog_storage(self):
+        n=5000
+        a=self.db.import_stream('a',Synthetic(n),scope='https://example.invalid:443')
+        b=self.db.import_stream('b',Synthetic(n),scope='https://example.invalid:443')
+        with self.db.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM shared_metadata').fetchone()[0],n)
+            self.assertEqual(db.execute('SELECT count(*) FROM catalog_items').fetchone()[0],2*n)
+        self.assertEqual(self.db.summary('a')['count'],n)
+        self.assertEqual(self.db.summary('b')['count'],n)
+        self.assertIsNone(self.db.playback_url('b',a['version'],1))
     def test_limit(self):
         with self.assertRaises(ValueError):list(iter_m3u(Synthetic(3),max_items=2))
     @unittest.skipUnless(os.getenv('WV_SCALE_TEST')=='1','opt-in scale benchmark')
