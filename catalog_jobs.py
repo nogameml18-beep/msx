@@ -301,7 +301,8 @@ class CatalogJobs:
                         db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
                         db.execute("UPDATE import_jobs SET state='ready',source='',count=0,message='Xtream conectado; catálogo sob demanda',updated=? WHERE id=?",(int(time.time()),job['id']))
                     self.direct.invalidate(job['owner'])
-                    self.store.collect_inactive()
+                    try:self.store.collect_inactive()
+                    except Exception:pass  # Published revision is already committed; maintenance cannot mark it failed.
                     return True
                 self.check_space()
                 # Scope is derived only from the actual validated import origin, never a client-supplied ID.
@@ -317,7 +318,7 @@ class CatalogJobs:
                 if isinstance(error,CatalogIntegrityError):message=str(error)
                 elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
                 with self.store.connect() as db:
-                    db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=?",(message,int(time.time()),job['id']))
+                    db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=? AND state='running'",(message,int(time.time()),job['id']))
             try:self.store.collect_inactive()
             except Exception:pass  # Retry maintenance on the next import/startup.
             return True
