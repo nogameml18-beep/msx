@@ -30,7 +30,7 @@ class BackupTests(unittest.TestCase):
                 form=urlencode({'admin':server.PASSWORD,'passphrase':'synthetic backup passphrase','confirmation':'synthetic backup passphrase'})
                 headers={'Origin':origin,'Content-Type':'application/x-www-form-urlencoded'}
                 self.assertEqual(req('POST','/api/admin/backup',form,headers)[0],401)
-                st,_,h=req('POST','/api/admin/login',json.dumps({'password':server.PASSWORD}),{'Content-Type':'application/json'})
+                st,_,h=req('POST','/api/admin/login',json.dumps({'email':'admin@example.invalid','password':server.PASSWORD}),{'Content-Type':'application/json'})
                 self.assertEqual(st,200);headers['Cookie']=h['Set-Cookie'].split(';')[0]
                 st,html,_=req('GET','/admin/backup',headers=headers);self.assertEqual(st,200)
                 csrf=re.search(rb'name="csrf" value="([0-9a-f]{64})"',html).group(1).decode()
