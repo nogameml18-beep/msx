@@ -51,6 +51,44 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_http_body_framing_rejects_truncated_and_ambiguous_requests(self):
+        import socket
+        def raw(headers,body):
+            with socket.create_connection(('127.0.0.1',self.http.server_port),timeout=5) as sock:
+                sock.sendall(b'POST /api/device/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n'+headers+b'\r\n'+body)
+                sock.shutdown(socket.SHUT_WR)
+                out=b''
+                while True:
+                    chunk=sock.recv(4096)
+                    if not chunk:break
+                    out+=chunk
+                return out
+        for headers,body in [(b'Content-Length: 2\r\nContent-Length: 2\r\n',b'{}'),
+                             (b'Content-Length: 2\r\nTransfer-Encoding: chunked\r\n',b'{}'),
+                             (b'Content-Length: 8\r\n',b'{}'),
+                             (b'Content-Length: +2\r\n',b'{}')]:
+            self.assertIn(b' 400 ',raw(headers,body).split(b'\r\n',1)[0])
+        with server.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM devices').fetchone()[0],0)
+        self.assertEqual(self.post('/api/device/register',{})[0],200)
+
+    def test_rate_registry_capacity_expiry_and_existing_keys(self):
+        from unittest.mock import patch
+        server.ATTEMPTS.clear()
+        handler=object.__new__(server.Handler)
+        with patch.object(server,'RATE_KEY_LIMIT',2),patch.object(server,'RATE_LAST_SWEEP',0),patch('server.time.time',return_value=10000) as clock:
+            self.assertTrue(handler.rate('first',2,3600))
+            self.assertTrue(handler.rate('second',1,600))
+            self.assertFalse(handler.rate('third',1,600))
+            self.assertTrue(handler.rate('first',2,3600))
+            self.assertFalse(handler.rate('first',2,3600))
+            self.assertEqual(len(server.ATTEMPTS),2)
+            clock.return_value=10061
+            self.assertFalse(handler.rate('first',2,3600))
+            self.assertFalse(handler.rate('third',1,600))
+            clock.return_value=13661
+            self.assertTrue(handler.rate('third',1,600))
+            self.assertEqual(set(server.ATTEMPTS),{'third'})
+
     def test_operational_diagnostics_access_and_degraded_state(self):
         def get(path,cookie=None):
             c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)

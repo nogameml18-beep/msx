@@ -20,6 +20,10 @@ PASSWORD=os.environ.get('WV_ADMIN_PASSWORD','')
 ADMIN_EMAIL=os.environ.get('WV_ADMIN_EMAIL','').strip().lower()
 PUBLIC=(os.environ.get('WV_PUBLIC_URL') or ('https://'+os.environ['RAILWAY_PUBLIC_DOMAIN'] if os.environ.get('RAILWAY_PUBLIC_DOMAIN') else '')).rstrip('/')
 SESSIONS={}; ATTEMPTS={}; LOCK=threading.Lock()
+RATE_KEY_LIMIT=20000
+RATE_MAX_WINDOW=3600
+RATE_LAST_SWEEP=0.0
+HTTP_SOCKET_TIMEOUT=20
 DAY=86400
 MAX_CATALOG_BYTES=80_000_000
 MAX_CATALOG_ITEMS=200_000
@@ -220,6 +224,7 @@ def parse_m3u(s):
     return items
 
 class Handler(BaseHTTPRequestHandler):
+    timeout=HTTP_SOCKET_TIMEOUT  # Socket inactivity timeout, not total request duration.
     def log_message(self,fmt,*args):
         # Never record credentials, tokens or request URLs.
         pass
@@ -234,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer')
         for k,v in (headers or {}).items():self.send_header(k,v)
         try:self.end_headers();self.wfile.write(body)
-        except (BrokenPipeError,ConnectionResetError):self.close_connection=True
+        except (BrokenPipeError,ConnectionResetError,TimeoutError):self.close_connection=True
     def origin(self):
         if PUBLIC: return PUBLIC
         if RAILWAY: raise ValueError('Configure o domínio HTTPS do Railway')
@@ -277,15 +282,38 @@ class Handler(BaseHTTPRequestHandler):
             v,p=validate_url(server['url'])
             if origin==(v.scheme,v.hostname.rstrip('.').lower(),p):return
         raise PermissionError('Cadastre e habilite este DNS na sua revenda antes de vincular a lista')
+    def read_body(self,limit):
+        lengths=self.headers.get_all('Content-Length',[])
+        if self.headers.get_all('Transfer-Encoding') or len(lengths)!=1 or not re.fullmatch(r'[0-9]{1,10}',lengths[0]):
+            self.close_connection=True
+            raise ValueError('Enquadramento HTTP inválido')
+        n=int(lengths[0])
+        if not 0<n<=limit:
+            self.close_connection=True
+            raise ValueError('Tamanho inválido')
+        try:body=self.rfile.read(n)
+        except (OSError,TimeoutError):
+            self.close_connection=True
+            raise ValueError('Leitura do corpo interrompida') from None
+        if len(body)!=n:
+            self.close_connection=True
+            raise ValueError('Corpo HTTP incompleto')
+        return body
     def read_json(self):
-        n=int(self.headers.get('Content-Length','0'))
-        if not 0<n<=21_000_000:raise ValueError('Tamanho inválido')
-        data=json.loads(self.rfile.read(n));
-        if not isinstance(data,dict): raise ValueError('JSON inválido')
+        data=json.loads(self.read_body(21_000_000))
+        if not isinstance(data,dict):raise ValueError('JSON inválido')
         return data
     def rate(self,key,maxn,seconds):
+        global RATE_LAST_SWEEP
         now=time.time()
         with LOCK:
+            # Keep the longest configured window; never evict live counters
+            # merely to admit a new key at capacity.
+            if now-RATE_LAST_SWEEP>=60 or now<RATE_LAST_SWEEP:
+                for k,attempts in list(ATTEMPTS.items()):
+                    if not attempts or attempts[-1]<=now-RATE_MAX_WINDOW:ATTEMPTS.pop(k,None)
+                RATE_LAST_SWEEP=now
+            if key not in ATTEMPTS and len(ATTEMPTS)>=RATE_KEY_LIMIT:return False
             arr=[x for x in ATTEMPTS.get(key,[]) if x>now-seconds]
             if len(arr)>=maxn:return False
             ATTEMPTS[key]=arr+[now];return True
@@ -562,9 +590,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('Origin') not in (None,'null',self.origin()) or self.headers.get('Sec-Fetch-Site')=='cross-site':return self.send(403,{'error':'Origem não autorizada'})
             if not self.headers.get('Content-Type','').startswith('application/x-www-form-urlencoded'):return self.send(415,{'error':'Use o formulário de backup'})
             if not self.rate(('backup',self.client_address[0]),3,600):return self.send(429,{'error':'Aguarde antes de tentar novamente'})
-            n=int(self.headers.get('Content-Length','0'))
-            if not 0<n<=8192:return self.send(400,{'error':'Formulário inválido'})
-            fields=parse_qs(self.rfile.read(n).decode('utf-8'),strict_parsing=True,max_num_fields=4)
+            fields=parse_qs(self.read_body(8192).decode('utf-8'),strict_parsing=True,max_num_fields=4)
             if not hmac.compare_digest(fields.get('csrf',[''])[0],self.backup_csrf()):return self.send(403,{'error':'Formulário expirado ou inválido. Abra novamente /admin/backup.'})
             admin=fields.get('admin',[''])[0];password=fields.get('passphrase',[''])[0]
             if not hmac.compare_digest(digest(admin),digest(PASSWORD)):return self.send(401,{'error':'Senha administrativa inválida'})
