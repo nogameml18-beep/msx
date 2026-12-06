@@ -100,6 +100,8 @@ class CatalogJobs:
                 );
                 CREATE INDEX IF NOT EXISTS device_playlist_owner ON device_playlists(device);
                 CREATE TABLE IF NOT EXISTS direct_playlists(owner TEXT PRIMARY KEY, revision TEXT NOT NULL, source TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS direct_views(owner TEXT NOT NULL,revision TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,item TEXT NOT NULL,day INTEGER NOT NULL,views INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(owner,revision,kind,category,item,day)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS view_receipts(nonce TEXT PRIMARY KEY,created INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS removed_primary (device TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS device_playlist_choice (
                     device TEXT PRIMARY KEY, playlist TEXT NOT NULL
@@ -128,6 +130,27 @@ class CatalogJobs:
         if direct:return {'id':direct['id'],'count':None,'mode':'xtream','ready':True}
         local=self.store._active(db,owner)
         return dict(local,mode='m3u',ready=True) if local else None
+    def record_view(self,owner,revision,ticket):
+        kind,cat,ident,nonce=self.direct.verify_view(owner,revision,ticket)
+        now=int(time.time());day=now//86400
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM direct_playlists WHERE owner=? AND revision=?',(owner,revision)).fetchone():raise ValueError('Lista alterada')
+            db.execute('DELETE FROM view_receipts WHERE created<?',(now-3600,))
+            added=db.execute('INSERT OR IGNORE INTO view_receipts VALUES (?,?)',(nonce,now)).rowcount
+            if added:db.execute('INSERT INTO direct_views VALUES (?,?,?,?,?,?,1) ON CONFLICT(owner,revision,kind,category,item,day) DO UPDATE SET views=views+1',(owner,revision,kind,cat,ident,day))
+            db.execute('DELETE FROM direct_views WHERE owner=? AND day<?',(owner,day-29))
+        return {'recorded':bool(added)}
+    def top_views(self,owner,revision,config,kind):
+        if kind not in ('movie','series'):raise ValueError('Tipo inválido')
+        with self.store.connect() as db:
+            rows=db.execute('SELECT category,item,SUM(views) AS views FROM direct_views WHERE owner=? AND revision=? AND kind=? AND day>=? GROUP BY category,item ORDER BY views DESC,item,category LIMIT 10',(owner,revision,kind,int(time.time())//86400-29)).fetchall()
+        items=[]
+        for row in rows:
+            try:item=self.direct.resolve_item(owner,revision,config,kind,row['category'],row['item'])
+            except ValueError:continue
+            item['views']=row['views'];items.append(item)
+        return items
     def playlist_rows(self,device):
         with self.store.connect() as db:
             db.execute('BEGIN')
@@ -183,6 +206,7 @@ class CatalogJobs:
             db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(ident,))
             db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
             db.execute('DELETE FROM direct_playlists WHERE owner=?',(ident,))
+            db.execute('DELETE FROM direct_views WHERE owner=?',(ident,))
             db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
             if ident==device:db.execute('INSERT OR IGNORE INTO removed_primary(device) VALUES (?)',(device,))
         self.direct.invalidate(ident)
@@ -272,6 +296,7 @@ class CatalogJobs:
                         db.execute('BEGIN IMMEDIATE')
                         db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(job['owner'],))
                         db.execute('DELETE FROM catalog_active WHERE owner=?',(job['owner'],))
+                        db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))
                         db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
                         db.execute("UPDATE import_jobs SET state='ready',source='',count=0,message='Xtream conectado; catálogo sob demanda',updated=? WHERE id=?",(int(time.time()),job['id']))
                     self.direct.invalidate(job['owner'])
