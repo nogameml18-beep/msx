@@ -65,17 +65,22 @@ class CatalogStore:
     def __init__(self, path):
         self.path=str(path)
         with self.connect() as db:
+            # V3 has not been deployed; reject an incompatible experimental DB rather than overwrite it.
+            cols={r['name'] for r in db.execute('PRAGMA table_info(catalog_versions)')}
+            if cols and 'storage_id' not in cols:
+                raise RuntimeError('Banco V3 experimental antigo: migração offline necessária')
+            db.execute('PRAGMA auto_vacuum=INCREMENTAL')
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS catalog_versions (
-                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, created INTEGER NOT NULL,
+                    storage_id INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, created INTEGER NOT NULL,
                     count INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS catalog_active (
-                    owner TEXT PRIMARY KEY, version TEXT NOT NULL REFERENCES catalog_versions(id)
+                    owner TEXT PRIMARY KEY, version INTEGER NOT NULL REFERENCES catalog_versions(storage_id)
                 );
                 CREATE TABLE IF NOT EXISTS catalog_items (
-                    version TEXT NOT NULL REFERENCES catalog_versions(id) ON DELETE CASCADE,
+                    version INTEGER NOT NULL REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
                     seq INTEGER NOT NULL, kind TEXT NOT NULL, category TEXT NOT NULL,
                     name TEXT NOT NULL, search_name TEXT NOT NULL, logo TEXT NOT NULL,
                     tvg_id TEXT NOT NULL, url TEXT NOT NULL,
@@ -85,7 +90,7 @@ class CatalogStore:
                 CREATE INDEX IF NOT EXISTS cat_group ON catalog_items(version,kind,category,seq);
                 CREATE INDEX IF NOT EXISTS cat_search ON catalog_items(version,search_name,seq);
                 CREATE TABLE IF NOT EXISTS catalog_groups (
-                    version TEXT NOT NULL REFERENCES catalog_versions(id) ON DELETE CASCADE,
+                    version INTEGER NOT NULL REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
                     kind TEXT NOT NULL, category TEXT NOT NULL, count INTEGER NOT NULL,
                     PRIMARY KEY(version,kind,category)
                 ) WITHOUT ROWID;
@@ -104,19 +109,19 @@ class CatalogStore:
         """Write batches to staging. Switch active version only after success."""
         ver=uuid.uuid4().hex
         with self.connect() as db:
-            db.execute("INSERT INTO catalog_versions VALUES (?,?,?,0,'loading')",(ver,owner,int(time.time())))
+            key=db.execute("INSERT INTO catalog_versions(id,owner,created,count,state) VALUES (?,?,?,0,'loading')",(ver,owner,int(time.time()))).lastrowid
         count=0; batch=[]
         try:
             with self.connect() as db:
                 for item in iter_m3u(stream):
-                    batch.append((ver,*item)); count+=1
+                    batch.append((key,*item)); count+=1
                     if len(batch)>=BATCH:
                         self._batch(db,batch); batch=[]
                         if progress: progress(count)
                 if batch: self._batch(db,batch)
                 with db:
                     db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
-                    db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,ver))
+                    db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
             return {'version':ver,'count':count}
         except BaseException:
             # Previous active version is not affected; failed staging can be garbage-collected.
@@ -132,13 +137,13 @@ class CatalogStore:
             db.executemany("INSERT INTO catalog_groups VALUES (?,?,?,?) ON CONFLICT(version,kind,category) DO UPDATE SET count=count+excluded.count",[(*k,n) for k,n in groups.items()])
     @staticmethod
     def _active(db,owner):
-        return db.execute("SELECT v.id,v.count FROM catalog_active a JOIN catalog_versions v ON v.id=a.version WHERE a.owner=?",(owner,)).fetchone()
+        return db.execute("SELECT v.id,v.storage_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
     def summary(self,owner):
         with self.connect() as db:
             db.execute('BEGIN')
             a=self._active(db,owner)
             if not a:return {'version':None,'count':0,'groups':[]}
-            return {'version':a['id'],'count':a['count'],'groups':[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['id'],))]}
+            return {'version':a['id'],'count':a['count'],'groups':[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]}
     def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None):
         """Page by cursor, not OFFSET. Search is normalized title prefix.
         The API must derive owner from an authenticated, active device, never client input.
@@ -150,7 +155,7 @@ class CatalogStore:
             if not a:return {'version':None,'items':[],'next':None}
             v=a['id']
             if version is not None and version!=v:raise ValueError('Catálogo atualizado; reinicie a navegação')
-            where=['version=?','seq>?']; args=[v,after]
+            where=['version=?','seq>?']; args=[a['storage_id'],after]
             if kind:
                 if kind not in ('live','movie','series'):raise ValueError('Tipo inválido')
                 where.append('kind=?');args.append(kind)
@@ -162,5 +167,27 @@ class CatalogStore:
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
     def playback_url(self,owner,version,seq):
         with self.connect() as db:
-            row=db.execute('SELECT i.url FROM catalog_active a JOIN catalog_items i ON i.version=a.version WHERE a.owner=? AND a.version=? AND i.seq=?',(owner,version,int(seq))).fetchone()
+            row=db.execute('SELECT i.url FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version WHERE a.owner=? AND v.id=? AND i.seq=?',(owner,version,int(seq))).fetchone()
             return row['url'] if row else None
+
+    def collect_inactive(self):
+        """Remove failed/superseded catalog rows in bounded transactions.
+        The active pointer is rechecked in each transaction. Never remove loading versions.
+        This is a single-worker maintenance operation; free pages can be reused by later imports.
+        """
+        with self.connect() as db:
+            keys=[r[0] for r in db.execute("SELECT storage_id FROM catalog_versions WHERE state IN ('ready','failed') AND storage_id NOT IN (SELECT version FROM catalog_active)")]
+        removed=0
+        for key in keys:
+            while True:
+                with self.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if db.execute('SELECT 1 FROM catalog_active WHERE version=?',(key,)).fetchone():break
+                    n=db.execute('DELETE FROM catalog_items WHERE version=? AND seq IN (SELECT seq FROM catalog_items WHERE version=? ORDER BY seq LIMIT 2000)',(key,key)).rowcount
+                    removed+=n
+                    if not n:
+                        db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND state IN ('ready','failed')",(key,))
+                        break
+        with self.connect() as db:
+            db.execute('PRAGMA incremental_vacuum(2048)')
+        return removed
