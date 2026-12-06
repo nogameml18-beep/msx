@@ -29,39 +29,53 @@ def classify(group, name, url):
         return 'movie'
     return 'live'
 
+class CatalogIntegrityError(ValueError):
+    def __init__(self,received,accepted,rejected):
+        self.received=received;self.accepted=accepted;self.rejected=rejected
+        super().__init__(f'Catálogo incompleto: {received} entradas, {accepted} válidas, {rejected} rejeitadas. A versão anterior foi preservada.')
+
 def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS):
-    """Read a binary file-like stream with bounded line sizes and total bytes."""
-    total=0; count=0; first=True; info=None
+    """Count every EXTINF record; never silently discard an invalid record."""
+    total=0; count=0; received=0; rejected=0; first=True; info=None
     while True:
         raw=stream.readline(MAX_LINE+1)
         if not raw: break
         total+=len(raw)
         if len(raw)>MAX_LINE or total>max_bytes: raise ValueError('Limite do catálogo excedido')
-        line=raw.decode('utf-8-sig' if first else 'utf-8',errors='replace').strip()
+        line=raw.decode('utf-8-sig' if first else 'utf-8',errors='strict').strip()
         if first:
             first=False
             if not line.startswith('#EXTM3U'): raise ValueError('Catálogo M3U inválido')
             continue
         if HLS.match(line): raise ValueError('Envie o catálogo, não um manifesto HLS individual')
         if line.startswith('#EXTINF:'):
+            if info is not None:rejected+=1
+            received+=1
+            if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
             parts=re.split(r',(?=(?:[^"]*"[^"]*")*[^"]*$)',line,maxsplit=1)
             attrs=dict(ATTR.findall(parts[0]))
             name=(parts[1].strip() if len(parts)>1 else '') or attrs.get('tvg-name') or 'Sem título'
             group=attrs.get('group-title') or 'Sem categoria'
-            info=(name[:180],group[:120],attrs.get('tvg-logo','')[:2000],attrs.get('tvg-id','')[:200])
+            info=(name,group,attrs.get('tvg-logo',''),attrs.get('tvg-id',''))
         elif line and not line.startswith('#'):
-            if info:
-                try:
-                    u=urlsplit(line)
-                    valid=u.scheme in ('http','https') and bool(u.hostname) and not u.username and not u.password and len(line)<=4000
-                except ValueError: valid=False
-                if valid:
-                    count+=1
-                    if count>max_items: raise ValueError('Catálogo excede 2 milhões de itens')
-                    name,group,logo,tvg=info
-                    yield (count,classify(group,name,line),group,name,normalize(name),logo,tvg,line)
+            if info is None:
+                received+=1;rejected+=1
+                if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
+                continue
+            try:
+                u=urlsplit(line)
+                valid=u.scheme in ('http','https') and bool(u.hostname) and not u.username and not u.password and not any(c.isspace() or ord(c)<32 for c in line)
+                _=u.port
+            except ValueError: valid=False
+            if valid:
+                count+=1
+                name,group,logo,tvg=info
+                yield (count,classify(group,name,line),group,name,normalize(name),logo,tvg,line)
+            else:rejected+=1
             info=None
-    if first or not count: raise ValueError('Catálogo vazio ou inválido')
+    if info is not None:rejected+=1
+    if rejected or received!=count:raise CatalogIntegrityError(received,count,rejected)
+    if first or not count:raise ValueError('Catálogo vazio ou inválido')
 
 class CatalogStore:
     def __init__(self, path):
@@ -148,6 +162,9 @@ class CatalogStore:
                     self._batch(db,batch,scope_id,scope_name)
                     if progress:progress(count)
                 with db:
+                    saved=db.execute('SELECT count(*) FROM catalog_items WHERE version=?',(key,)).fetchone()[0]
+                    grouped=db.execute('SELECT COALESCE(sum(count),0) FROM catalog_groups WHERE version=?',(key,)).fetchone()[0]
+                    if saved!=count or grouped!=count:raise CatalogIntegrityError(count,min(saved,grouped),abs(count-min(saved,grouped)))
                     db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
                     db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
             return {'version':ver,'count':count}
