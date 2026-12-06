@@ -138,6 +138,60 @@ class BrowserTests(unittest.TestCase):
                 http.shutdown();http.server_close();thread.join()
                 server.CATALOG_V3.close();server.CATALOG_V3=None
 
+    def test_monthly_finance_report_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server.DB=Path(temp)/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':1280,'height':800})
+                    def api(path,data):
+                        r=context.request.post(url+path,data=data)
+                        self.assertTrue(r.ok,f'{path}: {r.status}')
+                        return r.json()
+                    api('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+                    group=api('/api/admin/subresellers',{'name':'Finance fixture','email':'finance@example.invalid','password':'fixture-password-123','monthly':True})['group_id']
+                    device=api('/api/device/register',{})
+                    api('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Monthly fixture','group_id':group,'category':'unclassified'})
+                    for i in range(2):
+                        api('/api/admin/monthly',{'action':'activate','code':device['code'],'request_id':'finance-browser-'+str(i)+'-0000'})
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin')
+                    expect(page.locator('#app')).to_be_visible()
+                    page.locator('#nav button[data-page="finance"]').click()
+                    expect(page.locator('#status')).to_have_text('Extrato atualizado.')
+                    expect(page.locator('#totals .metric strong')).to_have_text(['2','1','1','1'])
+                    expect(page.locator('#active .metric strong')).to_have_text(['0','1','0','1'])
+                    expect(page.locator('#groups')).to_contain_text('Finance fixture')
+                    period=page.locator('#period').input_value()
+                    page.set_viewport_size({'width':390,'height':844})
+                    page.locator('#scope').select_option(str(group))
+                    page.locator('#apply').click()
+                    expect(page.locator('#status')).to_have_text('Extrato atualizado.')
+                    expect(page.locator('#scope')).to_have_value(str(group))
+                    page.locator('#period').fill('2000-01')
+                    page.locator('#apply').click()
+                    expect(page.locator('#totals .metric strong')).to_have_text(['0','0','0','0'])
+                    expect(page.locator('#history')).to_contain_text('Nenhuma movimentação registrada.')
+                    page.locator('#period').fill(period)
+                    page.locator('#apply').click()
+                    expect(page.locator('#totals .metric strong')).to_have_text(['2','1','1','1'])
+                    expect(page.locator('#prev')).to_be_disabled()
+                    expect(page.locator('#next')).to_be_disabled()
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+
     def test_delegated_modalities_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             server.DB=Path(temp)/'devices.sqlite3'
