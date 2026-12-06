@@ -65,9 +65,12 @@ def network(db, group=None):
         COALESCE(aa.enabled,0) AS annual_enabled,COALESCE(ma.enabled,0) AS monthly_enabled,
         COALESCE(n.annual_active,0) AS annual_active,COALESCE(n.monthly_active,0) AS monthly_active,
         COALESCE(n.other_active,0) AS other_active,
+        COALESCE(n2.total,0) AS total_clients,COALESCE(pf.phone,'') AS phone,
         COALESCE((SELECT balance_after FROM reseller_credit_ledger l WHERE l.group_id=a.group_id ORDER BY l.id DESC LIMIT 1),0) AS balance
         FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
         LEFT JOIN reseller_parents p ON p.group_id=a.group_id
+        LEFT JOIN reseller_profiles pf ON pf.group_id=a.group_id
+        LEFT JOIN (SELECT group_id,count(*) AS total FROM client_meta WHERE archived=0 GROUP BY group_id) n2 ON n2.group_id=a.group_id
         LEFT JOIN annual_access aa ON aa.group_id=a.group_id
         LEFT JOIN monthly_access ma ON ma.group_id=a.group_id
         LEFT JOIN (SELECT m.group_id,
@@ -85,7 +88,9 @@ def network(db, group=None):
     while stack:
         row=stack.pop();key=row["group_id"]
         if key in seen:continue
-        seen.add(key);result.append(dict(row));stack.extend(reversed(children.get(key,[])))
+        seen.add(key);item=dict(row)
+        if item["parent_id"]!=group:item["phone"]=""
+        result.append(item);stack.extend(reversed(children.get(key,[])))
     return result
 
 def balance(db, group):

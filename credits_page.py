@@ -1,13 +1,13 @@
 HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Créditos</title>
 <style>
-:root{color-scheme:dark;--bg:#0b0a0f;--panel:#15131b;--line:#2b2735;--accent:#b879ff;--muted:#a5a0ae}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f6f2fa;font:16px system-ui}main{max-width:950px;margin:auto;padding:20px}a{color:var(--accent)}h1{font-size:26px;margin:16px 0}h2{font-size:18px;margin:0 0 12px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px}.wallet{padding:14px;border:1px solid var(--line);border-radius:10px}.balance{font-size:26px;font-weight:700;color:var(--accent);margin-top:8px}label{display:block;margin:12px 0 5px}input,select,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:12px;background:#201b2a;width:100%}button{background:#7540ba;border:0;font-weight:600;margin-top:16px}button:disabled{opacity:.5}small{color:var(--muted)}.entry{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}.positive{color:#44d69c}.negative{color:#ff9baf}#status{min-height:24px} [hidden]{display:none!important}
-</style></head><body><main><a href="/admin">← Voltar ao painel</a><h1>Créditos e saldo</h1>
-<p><small>Créditos de licença WhoVision. Consulte os saldos e as últimas 100 movimentações.</small></p>
+:root{color-scheme:dark;--bg:#0b0a0f;--panel:#15131b;--line:#2b2735;--accent:#b879ff;--muted:#a5a0ae}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f6f2fa;font:16px system-ui}main{max-width:950px;margin:auto;padding:20px}a{color:var(--accent)}h1{font-size:26px;margin:16px 0}h2{font-size:18px;margin:0 0 12px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px}.wallet{padding:14px;border:1px solid var(--line);border-radius:10px}.balance{font-size:26px;font-weight:700;color:var(--accent);margin-top:8px}label{display:block;margin:12px 0 5px}input,select,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:12px;background:#201b2a;width:100%}button{background:#7540ba;border:0;font-weight:600;margin-top:16px}button:disabled{opacity:.5}small{color:var(--muted)}.entry{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}.positive{color:#44d69c}.negative{color:#ff9baf}#status{min-height:24px}.resellerCard{border:1px solid var(--line);border-left:4px solid #44d69c;border-radius:12px;padding:14px;margin:10px 0;background:#17151e;overflow-wrap:anywhere}.resellerCard.suspended{border-left-color:#ff687c}.resellerCard h3{margin:0 0 4px}.resellerStats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}.resellerStats>div{background:#231e2b;padding:10px;border-radius:8px;min-width:0}.resellerStats strong{display:block;font-size:22px}.resellerActions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.resellerActions a{font-weight:600}.resellerActions details a{display:block;margin:8px 0}.resellerActions summary{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap}.toolbar button,.toolbar a{width:auto;margin:0;padding:10px}.treeIndent{border-left:1px solid #423451;padding-left:10px}.statusActive{color:#44d69c}.statusSuspended{color:#ff687c}@media(min-width:680px){.resellerStats{grid-template-columns:repeat(4,minmax(0,1fr))}} [hidden]{display:none!important}
+</style></head><body><main><a href="/admin">← Voltar ao painel</a><h1 id="pageTitle">Créditos e saldo</h1>
+<p id="pageIntro"><small>Créditos de licença WhoVision. Consulte os saldos e as últimas 100 movimentações.</small></p>
 <div id="status" role="status" aria-live="polite"></div>
 <section class="panel" id="principal" hidden><h2>Seu saldo principal</h2><div class="balance" id="rootBalance"></div><p><small>1 crédito = 1 TV por 365 dias. O administrador tem créditos ilimitados. Revendas distribuem apenas créditos disponíveis.</small></p><div id="rootHistory"></div></section>
-<section class="panel"><h2>Carteiras</h2><div id="wallets" class="grid"></div></section>
-<section class="panel" id="network" hidden><h2>Minha rede de sub-revendas</h2><label for="searchNetwork">Buscar revenda</label><input id="searchNetwork" placeholder="Nome ou e-mail"><div id="tree"></div><form id="create"><label for="newName">Nome da sub-revenda</label><input id="newName" required maxlength="80"><label for="newEmail">E-mail</label><input id="newEmail" required type="email" maxlength="254"><label for="newPassword">Senha inicial (mínimo 12 caracteres)</label><input id="newPassword" required type="password" minlength="12" maxlength="256" autocomplete="new-password"><label for="newMode">Modalidades comerciais</label><select id="newMode"><option value="none">Sem modalidade — aguardar autorização</option></select><p><small>Somente modalidades autorizadas na sua conta podem ser liberadas.</small></p><button id="createButton">Criar sub-revenda</button></form></section>
+<section class="panel" id="walletPanel"><h2>Carteiras</h2><div id="wallets" class="grid"></div></section>
+<section class="panel" id="network" hidden><h2>Minha rede de sub-revendas</h2><div class="toolbar"><button id="newReseller" type="button">+ Nova sub-revenda</button><a id="legacyGroups" href="/admin?view=groups" hidden>Grupos antigos</a><a href="/admin/credits">Créditos e saldo</a></div><form id="searchForm"><label for="searchNetwork">Buscar revenda</label><input id="searchNetwork" placeholder="Nome, e-mail, telefone ou provedor"><label for="sortNetwork">Organização</label><select id="sortNetwork"><option value="tree">Por hierarquia</option><option value="name">Por nome</option><option value="active">Por total de ativos</option><option value="direct">Somente diretas</option></select><button type="submit">Buscar</button></form><p id="networkCount"></p><div id="tree"></div><form id="create"><label for="newName">Nome da sub-revenda</label><input id="newName" required maxlength="80"><label for="newEmail">E-mail</label><input id="newEmail" required type="email" maxlength="254"><label for="newPassword">Senha inicial (mínimo 12 caracteres)</label><input id="newPassword" required type="password" minlength="12" maxlength="256" autocomplete="new-password"><label for="newMode">Modalidades comerciais</label><select id="newMode"><option value="none">Sem modalidade — aguardar autorização</option></select><p><small>Somente modalidades autorizadas na sua conta podem ser liberadas.</small></p><button id="createButton">Criar sub-revenda</button><button type="button" id="cancelCreate" hidden>Cancelar</button></form></section>
 <section class="panel" id="adjust" hidden><h2>Movimentar créditos</h2><form id="form">
 <label for="group">Revenda</label><select id="group" required></select>
 <label for="kind">Operação</label><select id="kind"><option value="transfer">Passar créditos</option><option value="collect">Recolher créditos</option></select>
@@ -15,10 +15,14 @@ HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <label for="reason">Justificativa</label><input id="reason" minlength="3" maxlength="250" required>
 <button id="submit">Confirmar movimentação</button></form></section>
 <section class="panel" id="license" hidden><p><a href="/admin/monthly">Ativação mensal (30 dias, sem créditos anuais)</a></p><h2>Ativação / renovação anual</h2><p>1 crédito por TV. A validade ativa será prorrogada por 365 dias.</p><label for="device">Cliente atribuído</label><select id="device"></select><button id="activate">Ativar / renovar com 1 crédito</button></section>
-<section class="panel"><h2>Extrato recente</h2><div id="entries"></div></section>
+<section class="panel" id="entryPanel"><h2>Extrato recente</h2><div id="entries"></div></section>
 </main><script>
 const $=id=>document.getElementById(id);
-let role='', pending=null, licensePending=null, ownGroup=null;
+let role='', pending=null, licensePending=null, ownGroup=null,networkData=[];
+const networkOnly=location.pathname==='/admin/resellers';
+if(networkOnly){$('pageTitle').textContent='Sub-revendas';$('pageIntro').textContent='Gerencie sua rede, modalidades, clientes e créditos.';$('create').hidden=true;$('cancelCreate').hidden=false;$('walletPanel').hidden=true;$('entryPanel').hidden=true}
+$('newReseller').onclick=()=>{$('create').hidden=false;$('newName').focus();$('create').scrollIntoView({block:'start'})};
+$('cancelCreate').onclick=()=>{$('create').reset();$('create').hidden=true};
 const msg=s=>$('status').textContent=s;
 async function api(path,body){
  const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -43,24 +47,13 @@ async function load(){
  }
  ownGroup=role==='reseller'?data.wallets[0]?.group_id:null;
  $('network').hidden=false;$('tree').replaceChildren();
- const names=new Map(data.network.map(w=>[w.group_id,w.name]));
- for(const w of data.network){
-  const row=node('div','','entry');
-  row.append(node('strong',w.name+' · '+w.balance+' créditos'),node('div',w.email),node('small','Sub-revenda de '+(w.parent_id===ownGroup&&ownGroup!==null?'você':names.get(w.parent_id)||'WhoVision')+' · '+(w.enabled?'Ativa':'Suspensa')));
-  row.append(node('div','Modalidades: '+(w.annual_enabled&&w.monthly_enabled?'Anual e mensal':w.annual_enabled?'Anual':w.monthly_enabled?'Mensal':'Nenhuma')),node('div',w.annual_active+' ativas anuais · '+w.monthly_active+' ativas mensais'+(w.other_active?' · '+w.other_active+' sem plano':'')));
-  if(w.provider_identity)row.append(node('div','Provedor: '+(w.provider_identity.alias||'nome a definir')+' · Código: '+w.provider_identity.code));
-  const link=node('a','Abrir revenda');link.href='/admin/reseller?group_id='+encodeURIComponent(w.group_id);row.append(document.createElement('br'),link);
-  row.dataset.search=(w.name+' '+w.email).toLowerCase();
-  $('tree').append(row);
-  if(role==='admin'||w.parent_id===ownGroup){
-   const opt=node('option',w.name+' ('+w.balance+' créditos)');opt.value=w.group_id;$('group').append(opt);
-  }
- }
- if(!data.network.length)$('tree').append(node('p','Nenhuma sub-revenda cadastrada.'));
+ networkData=data.network;renderNetwork();
+ for(const w of data.network){if(role==='admin'||w.parent_id===ownGroup){const opt=node('option',w.name+' ('+w.balance+' créditos)');opt.value=w.group_id;$('group').append(opt)}}
+ $('legacyGroups').hidden=role!=='admin';
  if(selected)$('group').value=selected;
  if(!$('group').value&&$('group').options.length)$('group').selectedIndex=0;
- $('adjust').hidden=!$('group').options.length;
- $('principal').hidden=role!=='admin';
+ $('adjust').hidden=networkOnly||!$('group').options.length;
+ $('principal').hidden=networkOnly||role!=='admin';
  if(role==='admin'){
   $('rootBalance').textContent='∞ Créditos ilimitados';
   $('rootHistory').replaceChildren();
@@ -75,7 +68,7 @@ async function load(){
   }
   const requested=new URLSearchParams(location.search).get('code');
   if(requested&&Array.from($('device').options).some(o=>o.value===requested))$('device').value=requested;
-  $('license').hidden=!data.annual_enabled;$('activate').disabled=!data.annual_enabled||!$('device').value;
+  $('license').hidden=networkOnly||!data.annual_enabled;$('activate').disabled=!data.annual_enabled||!$('device').value;
  }
  if(!data.entries.length)$('entries').append(node('p','Nenhuma movimentação registrada.'));
  for(const e of data.entries){
@@ -86,12 +79,37 @@ async function load(){
   $('entries').append(row);
  }
 }
-$('searchNetwork').addEventListener('input',()=>{const q=$('searchNetwork').value.trim().toLowerCase();for(const row of $('tree').children)row.hidden=!!row.dataset.search&&!row.dataset.search.includes(q)});
+function renderNetwork(){
+ const names=new Map(networkData.map(w=>[w.group_id,w.name])),children=new Map();
+ for(const w of networkData){const key=w.parent_id; if(!children.has(key))children.set(key,[]);children.get(key).push(w)}
+ const cmp=(a,b)=>a.name.localeCompare(b.name,'pt-BR'),active=w=>w.annual_active+w.monthly_active+w.other_active,sort=$('sortNetwork').value;
+ const ordered=[],seen=new Set(),stack=(children.get(ownGroup)||[]).slice().sort(cmp).reverse().map(w=>[w,0]);
+ while(stack.length){const [w,depth]=stack.pop();if(seen.has(w.group_id))continue;seen.add(w.group_id);ordered.push([w,depth]);for(const x of (children.get(w.group_id)||[]).slice().sort(cmp).reverse())stack.push([x,depth+1])}
+ for(const w of networkData)if(!seen.has(w.group_id))ordered.push([w,0]);
+ if(sort==='name'||sort==='active')ordered.sort((a,b)=>sort==='active'?active(b[0])-active(a[0])||cmp(a[0],b[0]):cmp(a[0],b[0]));
+ const q=$('searchNetwork').value.trim().toLowerCase(),visible=ordered.filter(([w])=>(sort!=='direct'||w.parent_id===ownGroup)&&(!q||[w.name,w.email,w.phone,w.provider_identity?.alias,w.provider_identity?.code].join(' ').toLowerCase().includes(q)));
+ $('tree').replaceChildren();$('networkCount').textContent=visible.length+' de '+networkData.length+' revendas';
+ for(const [w,depth] of visible){
+  const row=node('article','','resellerCard'+(w.enabled?'':' suspended'));if(sort==='tree'&&depth){row.classList.add('treeIndent');row.style.marginLeft=Math.min(depth,4)*8+'px'}
+  row.append(node('h3',w.name),node('div',w.email),node('small','Sub-revenda de '+(w.parent_id===ownGroup&&ownGroup!==null?'você':names.get(w.parent_id)||'WhoVision')),node('p',w.enabled?'● Conta ativa':'● Suspensa',w.enabled?'statusActive':'statusSuspended'),node('div','Modalidades: '+(w.annual_enabled&&w.monthly_enabled?'Anual e mensal':w.annual_enabled?'Anual':w.monthly_enabled?'Mensal':'Nenhuma')));
+  if(w.provider_identity)row.append(node('div','Provedor: '+(w.provider_identity.alias||'nome a definir')+' · Código: '+w.provider_identity.code));
+  const stats=node('div','','resellerStats');for(const [label,val] of [['Anuais ativos',w.annual_active],['Mensais ativos',w.monthly_active],['Total ativo',active(w)],['Créditos anuais',w.balance]]){const m=node('div','');m.append(node('strong',String(val)),node('small',label));stats.append(m)}row.append(stats);
+  if(w.other_active)row.append(node('small',w.other_active+' ativos sem plano definido'));
+  row.append(node('p',w.total_clients+' TVs cadastradas · '+(children.get(w.group_id)||[]).length+' sub-revendas diretas'));
+  const actions=node('div','','resellerActions'),url='/admin/reseller?group_id='+encodeURIComponent(w.group_id);
+  const link=node('a','Abrir revenda');link.href=url;actions.append(link);
+  if((children.get(w.group_id)||[]).length){const tree=node('a','Ver árvore');tree.href=url+'&tab=Sub-revendas';actions.append(tree)}
+  const more=node('details','');more.append(node('summary','Mais opções'));for(const [label,tab] of [['Clientes','Clientes'],['Financeiro','Financeiro'],['Provedor e DNS','Provedor e DNS'],['Histórico','Histórico'],['Editar dados','Dados']]){const a=node('a',label);a.href=url+'&tab='+encodeURIComponent(tab);more.append(a)}actions.append(more);row.append(actions);$('tree').append(row);
+ }
+ if(!visible.length)$('tree').append(node('p','Nenhuma revenda encontrada.'));
+}
+$('searchForm').onsubmit=e=>{e.preventDefault();renderNetwork()};
+$('searchNetwork').oninput=renderNetwork;$('sortNetwork').onchange=renderNetwork;
 $('create').addEventListener('submit',async e=>{
  e.preventDefault();$('createButton').disabled=true;
  try{
   const created=await api('/api/admin/subresellers',{name:$('newName').value,email:$('newEmail').value,password:$('newPassword').value,annual:['annual','both'].includes($('newMode').value),monthly:['monthly','both'].includes($('newMode').value)});
-  $('create').reset();try{await load()}catch(e){}msg('Sub-revenda criada com saldo inicial zero.'+(created.provider_identity?' Código individual: '+created.provider_identity.code:''));
+  $('create').reset();if(networkOnly)$('create').hidden=true;try{await load()}catch(e){}msg('Sub-revenda criada com saldo inicial zero.'+(created.provider_identity?' Código individual: '+created.provider_identity.code:''));
  }catch(e){msg(e.message+' · Se o resultado for incerto, confira a rede antes de repetir.')}
  finally{$('newPassword').value='';$('createButton').disabled=false}
 });
@@ -136,14 +154,14 @@ $('form').addEventListener('submit',async event=>{
 DETAIL_HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Sub-revenda</title>
 <style>
 :root{color-scheme:dark;--bg:#0b0a0f;--panel:#15131b;--line:#2b2735;--accent:#b879ff;--muted:#a5a0ae}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f6f2fa;font:16px system-ui}main{max-width:1000px;margin:auto;padding:16px}a{color:var(--accent)}h1{font-size:26px;margin:8px 0}h2{font-size:18px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px}.metric{padding:10px;border:1px solid var(--line);border-radius:10px}.value{font-size:24px;font-weight:700;color:var(--accent)}small{color:var(--muted)}.tabs,.actions{display:flex;gap:8px;flex-wrap:wrap}.tabs button{flex:1 0 auto}.tabs button[aria-selected=true]{border-color:var(--accent);color:var(--accent)}button,input,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:11px;background:#201b2a}button{cursor:pointer}button.primary{background:#7540ba;border:0}button:disabled{opacity:.5}input,select{width:100%;margin:4px 0 12px}label{display:block}.entry{padding:12px 0;border-top:1px solid var(--line)}.good{color:#44d69c}.bad{color:#ff687c}dialog{background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:14px;width:min(440px,95vw)}dialog::backdrop{background:#000a}[hidden]{display:none!important}#status{min-height:24px}
-</style></head><body><main><a href="/admin/credits">← Sub-revendas e créditos</a><div id="status" role="status" aria-live="polite"></div><div id="content" hidden>
+</style></head><body><main><a href="/admin/resellers">← Sub-revendas</a><div id="status" role="status" aria-live="polite"></div><div id="content" hidden>
 <section class="panel"><h1 id="name"></h1><div id="email"></div><p><small id="providerIdentity"></small></p><p><small id="parent"></small></p><p id="state"></p><div class="actions" id="actions" hidden><button class="primary" id="transfer">Passar créditos</button><button id="collect">Recolher</button></div><div class="grid" id="metrics"></div></section>
 <nav class="tabs" aria-label="Seções" id="tabs"></nav>
 <section class="panel" id="body"></section></div>
 <dialog id="movement"><form id="move"><h2 id="moveTitle"></h2><p id="available"></p><label for="qty">Quantidade</label><input id="qty" type="number" min="1" max="1000000000" step="1" required><label for="reason">Justificativa</label><input id="reason" required minlength="3" maxlength="250"><div class="actions"><button class="primary" id="moveSubmit">Confirmar</button><button type="button" id="closeMove">Fechar</button></div><p id="moveStatus" role="status"></p></form></dialog>
 </main><script>
 const $=id=>document.getElementById(id),group=Number(new URLSearchParams(location.search).get('group_id'));
-let data,tab='Resumo',mode,pending=null,busy=false;
+let data,tab=new URLSearchParams(location.search).get('tab')||'Resumo',mode,pending=null,busy=false;if(!['Resumo','Clientes','Financeiro','Sub-revendas','Provedor e DNS','Histórico','Dados'].includes(tab))tab='Resumo';
 function node(tag,value,cls){const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;return e}
 function append(parent,...items){parent.append(...items)}
 function msg(s){$('status').textContent=s}
