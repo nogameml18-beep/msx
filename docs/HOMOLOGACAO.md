@@ -35,3 +35,10 @@ Teste API `test_consolidated_monthly_pix_manual_lifecycle`: cadastro com PIN, co
 - A rotina de fechamento respeita a mesma proteção de operações usada pelo backup criptografado. Se a captura estiver em andamento, o ciclo é pulado e a rotina normal reavalia no próximo ciclo. Se o fechamento perder sua janela segura, segue para revisão, sem estimar valores históricos.
 - Teste sintético de exportação e restauração: contas, hierarquia, configurações Pix/WhatsApp, faturas quitadas, pagamentos, bloqueio manual e auditoria devem permanecer íntegros após duas inicializações do banco restaurado. Remover o bloqueio na cópia não pode alterar a origem. Não substituir o volume de produção.
 - Favoritos, perfis e progresso armazenados localmente no aparelho não integram o backup de servidor; verificar a persistência local separadamente.
+
+## Verificação de backup real antes da liberação (offline)
+
+1. No painel administrativo de produção, exportar um novo `.wvbackup` para um computador confiável. Guardar a frase secreta separadamente; nunca enviar a senha, backup ou dados de clientes ao GitHub/CI ou ao chat.
+2. Em uma cópia local do código candidato, com Python e dependências instaladas, executar `python secure_backup.py --verify-only caminho-do-arquivo.wvbackup`. Digitar a frase secreta no prompt. O comando autentica AES-GCM e verifica a integridade dos dois bancos SQLite; não mantém uma cópia restaurada e não acessa o Railway. Usar armazenamento temporário local protegido e espaço suficiente para a descompactação; a remoção normal de temporários não equivale à eliminação forense.
+3. Registrar apenas o resultado, a data de exportação e a revisão candidata no relatório de homologação. A verificação de integridade não substitui o teste de migração com dados sintéticos nem prova que todos os recursos físicos funcionam.
+4. A produção deve continuar na revisão base `58e868f4978123ef3260d54f6c592ddfe060ca17` para o gate atual de migração. Se a revisão mudar, revalidar o gate com a base exata antes de publicar. Não acionar implantação sem autorização explícita e backup confirmado.

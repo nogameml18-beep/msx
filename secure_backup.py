@@ -78,9 +78,9 @@ def encrypt_archive(archive,password,out):
 
 def encrypted_size(archive):return len(MAGIC)+16+12+Path(archive).stat().st_size+16
 
-def restore_backup(source,password,destination):
-    dest=Path(destination)
-    if dest.exists():raise ValueError('O destino deve ser uma pasta nova.')
+@contextlib.contextmanager
+def verified_backup_contents(source,password):
+    # Authenticated plaintext is confined to a private temporary directory.
     with tempfile.TemporaryDirectory(prefix='wv-restore-') as temp:
         root=Path(temp);archive=root/'snapshot.zip'
         with open(source,'rb') as f:
@@ -105,13 +105,42 @@ def restore_backup(source,password,destination):
                 with z.open(name) as src,open(root/name,'wb') as out:shutil.copyfileobj(src,out,CHUNK)
                 with contextlib.closing(sqlite3.connect(root/name)) as db:
                     if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('Banco inválido')
+        yield root
+
+def restore_backup(source,password,destination):
+    dest=Path(destination)
+    if dest.exists():raise ValueError('O destino deve ser uma pasta nova.')
+    with verified_backup_contents(source,password) as root:
         dest.mkdir(mode=0o700)
-        for name in NAMES:shutil.copyfile(root/name,dest/name);os.chmod(dest/name,0o600)
+        try:
+            for name in NAMES:
+                shutil.copyfile(root/name,dest/name)
+                os.chmod(dest/name,0o600)
+        except Exception:
+            shutil.rmtree(dest)
+            raise
+
+def verify_backup(source,password):
+    """Authenticate and check both SQLite databases without retaining a restored copy."""
+    with verified_backup_contents(source,password) as root:
+        for name in NAMES:
+            with contextlib.closing(sqlite3.connect((root/name).resolve().as_uri()+'?mode=ro',uri=True)) as db:
+                if db.execute('PRAGMA integrity_check').fetchall()!=[('ok',)]:
+                    raise ValueError('Banco inválido: '+name)
+    return True
 
 if __name__=='__main__':
     import argparse,getpass
-    parser=argparse.ArgumentParser(description='Restauração offline de backup WhoVision')
-    parser.add_argument('backup');parser.add_argument('new_directory')
+    parser=argparse.ArgumentParser(description='Verificação e restauração offline de backup WhoVision')
+    parser.add_argument('backup');parser.add_argument('new_directory',nargs='?')
+    parser.add_argument('--verify-only',action='store_true',help='Verifica autenticação e integridade sem manter arquivos restaurados')
     args=parser.parse_args()
-    restore_backup(args.backup,getpass.getpass('Frase secreta: '),args.new_directory)
-    print('Backup validado e restaurado em pasta nova. Nenhum banco em produção foi substituído.')
+    if args.verify_only==bool(args.new_directory):
+        parser.error('Escolha --verify-only ou informe uma pasta nova de restauração.')
+    password=getpass.getpass('Frase secreta: ')
+    if args.verify_only:
+        verify_backup(args.backup,password)
+        print('Backup autenticado: integridade dos dois bancos SQLite aprovada. Nenhuma cópia restaurada foi mantida.')
+    else:
+        restore_backup(args.backup,password,args.new_directory)
+        print('Backup validado e restaurado em pasta nova. Nenhum banco em produção foi substituído.')

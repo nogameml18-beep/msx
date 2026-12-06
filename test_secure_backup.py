@@ -5,7 +5,7 @@ from http.server import ThreadingHTTPServer
 from cryptography.exceptions import InvalidTag
 import server
 from catalog_jobs import CatalogJobs
-from secure_backup import restore_backup
+from secure_backup import restore_backup, verify_backup
 
 class BackupTests(unittest.TestCase):
     def test_download_restore(self):
@@ -52,6 +52,17 @@ class BackupTests(unittest.TestCase):
                 damaged=root/'damaged';damaged.write_bytes(body[:-20]+bytes([body[-20]^1])+body[-19:])
                 with self.assertRaises(InvalidTag):restore_backup(damaged,'synthetic backup passphrase',root/'tampered')
                 self.assertFalse((root/'tampered').exists())
+                # Verification-only must leave the encrypted file untouched and no plaintext directory behind.
+                from unittest.mock import patch
+                verification_root=root/'verify-scratch';verification_root.mkdir()
+                with patch.object(tempfile,'tempdir',str(verification_root)):
+                    self.assertTrue(verify_backup(backup,'synthetic backup passphrase'))
+                    self.assertEqual(list(verification_root.iterdir()),[])
+                    with self.assertRaises(InvalidTag):verify_backup(backup,'wrong backup passphrase')
+                    self.assertEqual(list(verification_root.iterdir()),[])
+                    with self.assertRaises(InvalidTag):verify_backup(damaged,'synthetic backup passphrase')
+                    self.assertEqual(list(verification_root.iterdir()),[])
+                self.assertEqual(backup.read_bytes(),body)
                 dest=root/'restored';restore_backup(backup,'synthetic backup passphrase',dest)
                 with contextlib.closing(sqlite3.connect(dest/'whovision.sqlite3')) as db:
                     self.assertEqual(db.execute('SELECT name,expires FROM devices WHERE code=?',(owner,)).fetchone(),('Fixture',4000000000))
