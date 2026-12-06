@@ -138,6 +138,54 @@ class BrowserTests(unittest.TestCase):
                 http.shutdown();http.server_close();thread.join()
                 server.CATALOG_V3.close();server.CATALOG_V3=None
 
+    def test_provider_dns_probe_mobile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            server.DB=base/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            server.CATALOG_V3=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':390,'height':844})
+                    r=context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                    self.assertTrue(r.ok)
+                    r=context.request.post(url+'/api/admin/subresellers',data={'name':'Probe fixture','email':'probe@example.invalid','password':'fixture-password-123'})
+                    self.assertTrue(r.ok)
+                    group=r.json()['group_id']
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin/reseller-provider?group_id='+str(group))
+                    expect(page.locator('#content')).to_be_visible()
+                    page.locator('#url').fill('https://example.invalid')
+                    page.locator('#save').click()
+                    expect(page.locator('#rows')).to_contain_text('https://example.invalid')
+                    page.get_by_role('button',name='Testar',exact=True).click()
+                    expect(page.locator('#testPanel')).to_be_visible()
+                    page.locator('#testUser').fill('alice')
+                    page.locator('#testPassword').fill('fixture')
+                    page.locator('#testSubmit').click()
+                    expect(page.locator('#testStatus')).to_contain_text('Servidor aceitou as credenciais')
+                    expect(page.locator('#testPassword')).to_have_value('')
+                    page.locator('#testUser').fill('bad')
+                    page.locator('#testPassword').fill('fixture')
+                    page.locator('#testSubmit').click()
+                    expect(page.locator('#testStatus')).to_contain_text('Servidor indisponível ou credenciais não aceitas')
+                    page.locator('#testCancel').click()
+                    expect(page.locator('#testPanel')).to_be_hidden()
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+                server.CATALOG_V3.close();server.CATALOG_V3=None
+
     def test_monthly_finance_report_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             server.DB=Path(temp)/'devices.sqlite3'
