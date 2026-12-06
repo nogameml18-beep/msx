@@ -190,6 +190,23 @@ class ApiTests(unittest.TestCase):
         devices=admin_devices()
         self.assertEqual((devices[a['code']]['count'],devices[a['code']]['direct_lists'],devices[a['code']]['has_catalog']),(2,0,True))
         self.assertTrue(devices[b['code']]['has_catalog'])
+    def test_direct_publish_survives_maintenance_failure(self):
+        _,device,_=self.post('/api/device/register',{})
+        jobs=server.CATALOG_V3
+        job=jobs.enqueue(device['code'],'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
+        cleanup=jobs.store.collect_inactive
+        calls=[]
+        def fail_after_publish():
+            calls.append(True)
+            if len(calls)>1:raise OSError('Synthetic maintenance failure')
+            return cleanup()
+        jobs.store.collect_inactive=fail_after_publish
+        try:self.assertTrue(jobs.process_one())
+        finally:jobs.store.collect_inactive=cleanup
+        self.assertEqual(jobs.status(device['code'],job['id'])['state'],'ready')
+        self.assertIsNotNone(jobs.direct_source(device['code']))
+        self.assertEqual(len(calls),2)
+
     def test_rankings_and_receipts(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
