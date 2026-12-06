@@ -188,6 +188,72 @@ class DirectTests(unittest.TestCase):
         self.assertNotIn('private',json.dumps(final));self.assertNotIn('alice',json.dumps(final))
         self.assertNotIn('secret',json.dumps(final))
 
+    def test_burst_of_32_requests_bounds_waiters_and_preserves_cache_hits(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from unittest.mock import patch
+        d=self.direct;original=d._request;wait=d._wait_flight
+        d.categories('warm','v1',self.b,'movie')
+        release=threading.Event();entered=threading.Event();joined=threading.Event()
+        lock=threading.Lock();counts={'joined':0}
+        def slow(*args,**kwargs):
+            entered.set()
+            if not release.wait(10):raise AssertionError('fixture timeout')
+            return original(*args,**kwargs)
+        def follower(flight):
+            with lock:
+                counts['joined']+=1
+                if counts['joined']==12:joined.set()
+            return wait(flight)
+        with patch.object(d,'_request',side_effect=slow),patch.object(d,'_wait_flight',side_effect=follower),ThreadPoolExecutor(max_workers=32) as pool:
+            lead=pool.submit(d.categories,'a','v1',self.a,'movie')
+            try:
+                self.assertTrue(entered.wait(5))
+                followers=[pool.submit(d.categories,'a','v1',self.a,'movie') for _ in range(12)]
+                self.assertTrue(joined.wait(5))
+                excess=[pool.submit(d.categories,'a','v1',self.a,'movie') for _ in range(19)]
+                for f in excess:
+                    with self.assertRaisesRegex(ValueError,'espera'):f.result(5)
+                m=d.diagnostics()
+                self.assertEqual((m['active_waiters'],m['waiter_busy'],m['active_fetches']),(12,19,1))
+                self.assertEqual(d.categories('warm','v1',self.b,'movie')[0]['id'],'2')
+            finally:release.set()
+            for f in [lead]+followers:self.assertEqual(f.result(5)[0]['id'],'1')
+        self.assertEqual(d.diagnostics()['active_waiters'],0)
+        self.assertEqual(self.calls.count(('alice','get_vod_categories','')),1)
+        self.assertEqual(d.flights,{})
+        self.assertLessEqual(d.used,d.cache_bytes)
+
+    def test_global_waiter_limit_and_timeout_release(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from unittest.mock import patch
+        d=self.direct;original=d._request;wait=d._wait_flight
+        release=threading.Event();both=threading.Barrier(3);waiting=threading.Event()
+        def slow(*args,**kwargs):
+            both.wait(5)
+            if not release.wait(10):raise AssertionError('fixture timeout')
+            return original(*args,**kwargs)
+        def follower(flight):
+            waiting.set();return wait(flight)
+        with patch('xtream_direct.MAX_CACHE_WAITERS',1),patch('xtream_direct.CACHE_WAIT_SECONDS',1),patch.object(d,'_request',side_effect=slow),patch.object(d,'_wait_flight',side_effect=follower),ThreadPoolExecutor(max_workers=4) as pool:
+            a=pool.submit(d.categories,'a','v1',self.a,'movie')
+            b=pool.submit(d.categories,'b','v1',self.b,'movie')
+            try:
+                both.wait(5)
+                f=pool.submit(d.categories,'a','v1',self.a,'movie')
+                self.assertTrue(waiting.wait(5))
+                with self.assertRaisesRegex(ValueError,'espera'):d.categories('b','v1',self.b,'movie')
+                with self.assertRaisesRegex(ValueError,'andamento'):f.result(5)
+                self.assertEqual(d.diagnostics()['active_waiters'],0)
+                self.assertEqual(d.diagnostics()['timeouts'],1)
+            finally:release.set()
+            self.assertEqual(a.result(5)[0]['id'],'1')
+            self.assertEqual(b.result(5)[0]['id'],'2')
+        self.assertEqual(d.diagnostics()['active_waiters'],0)
+        self.assertEqual(d.diagnostics()['waiter_busy'],1)
+        self.assertEqual(d.flights,{})
+
     def test_recognize(self):
         self.assertIsNone(source_from_m3u('https://example.invalid/list.m3u'))
         self.assertTrue(self.direct.probe(self.a))

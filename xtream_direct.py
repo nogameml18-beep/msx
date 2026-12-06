@@ -26,6 +26,8 @@ CACHE_TTL = 120
 MAX_CACHE_FLIGHTS = 6
 MAX_REFRESH_FLIGHTS = 2
 CACHE_WAIT_SECONDS = 20
+MAX_CACHE_WAITERS = 24
+MAX_WAITERS_PER_FLIGHT = 12
 SAFE_ID = re.compile(r'^[0-9]{1,18}$')
 SAFE_EXT = re.compile(r'^[a-zA-Z0-9]{1,8}$')
 
@@ -71,21 +73,23 @@ class XtreamDirect:
         self.lock=threading.Lock()
         self.flights={}
         self.refreshes={}
+        self.waiters=0
         self.started=time.monotonic()
-        self.metrics=dict.fromkeys(('hits','misses','joined','busy','timeouts','evictions','invalidations','fetch_ok','fetch_error','refresh_ok','refresh_error','refresh_busy'),0)
+        self.metrics=dict.fromkeys(('hits','misses','joined','busy','timeouts','evictions','invalidations','fetch_ok','fetch_error','refresh_ok','refresh_error','refresh_busy','waiter_busy'),0)
         self.fetch_elapsed=0.0
 
     def diagnostics(self):
         """Aggregate process-local counters only: no keys, URLs or credentials."""
         with self.lock:
             m=dict(self.metrics)
-            requests=m['hits']+m['misses']+m['joined']+m['busy']
+            requests=m['hits']+m['misses']+m['joined']+m['busy']+m['waiter_busy']
             completed=m['fetch_ok']+m['fetch_error']
             return dict(m,uptime_seconds=int(time.monotonic()-self.started),
                         cache_bytes=self.used,cache_limit_bytes=self.cache_bytes,
                         cache_entries=len(self.cache),cache_ttl_seconds=self.ttl,
                         active_fetches=len(self.flights),fetch_limit=MAX_CACHE_FLIGHTS,
                         active_refreshes=len(self.refreshes),refresh_limit=MAX_REFRESH_FLIGHTS,
+                        active_waiters=self.waiters,waiter_limit=MAX_CACHE_WAITERS,waiter_limit_per_query=MAX_WAITERS_PER_FLIGHT,
                         hit_percent=round(100*m['hits']/requests,1) if requests else None,
                         fetch_mean_ms=round(1000*self.fetch_elapsed/completed,1) if completed else None)
 
@@ -201,11 +205,19 @@ class XtreamDirect:
                     if len(self.flights)>=MAX_CACHE_FLIGHTS:
                         self.metrics['busy']+=1
                         raise ValueError('Provedor ocupado; tente novamente')
-                    flight={'event':threading.Event(),'invalidated':False,'raw':None}
+                    flight={'event':threading.Event(),'invalidated':False,'raw':None,'waiters':0}
                     self.flights[key]=flight;self.metrics['misses']+=1
-                else:self.metrics['joined']+=1
+                else:
+                    if self.waiters>=MAX_CACHE_WAITERS or flight['waiters']>=MAX_WAITERS_PER_FLIGHT:
+                        self.metrics['waiter_busy']+=1
+                        raise ValueError('Muitas solicitações em espera; tente novamente')
+                    self.waiters+=1;flight['waiters']+=1;self.metrics['joined']+=1
         if raw is not None:return json.loads(raw)
-        if not leader:return self._wait_flight(flight)
+        if not leader:
+            try:return self._wait_flight(flight)
+            finally:
+                with self.lock:
+                    self.waiters-=1;flight['waiters']-=1
         started=time.monotonic();success=False
         try:
             raw,parsed=self._request(source,action,**params)
