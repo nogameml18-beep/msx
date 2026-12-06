@@ -32,6 +32,12 @@ class Tests(unittest.TestCase):
         self.assertIsNone(self.db.playback_url('b',a['version'],1))
         self.assertTrue(self.db.playback_url('a',a['version'],1).startswith('https://'))
         self.assertEqual(len(self.db.page('a',query='titulo 0000001')['items']),1)
+    def test_keyword_search(self):
+        self.db.import_stream('a',io.BytesIO('#EXTM3U\n#EXTINF:-1 group-title="Ação e aventura",O Herói\nhttps://example.invalid/movie/1.mp4\n'.encode()))
+        for q in ('heroi acao','aventura','ROI','ção herói'):
+            self.assertEqual(len(self.db.page('a',query=q)['items']),1,q)
+        self.assertEqual(self.db.page('a',query='heroi romance')['items'],[])
+        self.assertEqual(self.db.page('b',query='heroi')['items'],[])
     def test_failed_import_preserves_catalog(self):
         a=self.db.import_stream('a',Synthetic(4))
         with self.assertRaises(ValueError):self.db.import_stream('a',io.BytesIO(b'bad\n'))
