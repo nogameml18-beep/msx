@@ -77,6 +77,7 @@ class CatalogJobs:
         self.store=CatalogStore(path)
         self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)
+        self.scoped_provider_urls=None
         self.opener=opener
         self.direct=XtreamDirect(opener)
         self.wake=threading.Event()
@@ -240,6 +241,14 @@ class CatalogJobs:
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
+    def enqueue_scoped_provider(self,owner,group,user,password,output):
+        from provider_registry import credentials
+        auth,output=credentials(user,password,output)
+        if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
+        urls=self.scoped_provider_urls(owner,group)
+        if not urls:raise ValueError('Provedor sem DNS disponível')
+        request={'type':'provider','group':group,'auth':auth,'output':output,'urls':urls}
+        return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
     def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None):
         # Direct sources do not need a full catalog on disk.
         with self.store.connect() as db:
@@ -306,8 +315,14 @@ class CatalogJobs:
                 if source.startswith('{'):
                     request=json.loads(source)
                     if request.get('type')!='provider':raise ValueError('Origem inválida')
-                    enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
-                    request['urls']=[u for u in request['urls'] if u in enabled]
+                    if 'group' in request:
+                        if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
+                        current=self.scoped_provider_urls(job['owner'],request['group'])
+                        enabled=set(request['urls'])
+                        request['urls']=[u for u in current if u in enabled]
+                    else:
+                        enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
+                        request['urls']=[u for u in request['urls'] if u in enabled]
                     source,matched=resolve(request,self.opener)
                 origin,port=validate_url(source)
                 direct=source_from_m3u(source)
@@ -315,6 +330,8 @@ class CatalogJobs:
                     self.direct.probe(direct)
                     revision=uuid.uuid4().hex
                     for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
+                    if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'],request['group']):
+                        raise ValueError('Autorização do provedor alterada')
                     with self.store.connect() as db:
                         db.execute('BEGIN IMMEDIATE')
                         db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(job['owner'],))

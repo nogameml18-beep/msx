@@ -167,6 +167,32 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/reseller-accounts',{'action':'disable','group_id':groups[0]['id']},cookie)[0],200)
         self.assertEqual(get('/api/admin/credits',reseller)[0],401)
 
+    def test_authorized_provider_login_preserves_license_and_catalog(self):
+        _,device,_=self.post('/api/device/register',{})
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        provider=server.CATALOG_V3.provider.config()['code']
+        self.assertEqual(self.post('/api/admin/provider',{'action':'add','url':'https://example.invalid'},admin)[0],200)
+        auth={'action':'enable','code':device['code']}
+        payload={'token':device['token'],'provider':provider,'username':'alice','password':'fixture'}
+        self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
+        self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Fixture','days':365},admin)[0],200)
+        before=self.post('/api/device/status',{'token':device['token']})[1]['expires']
+        self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],200)
+        self.assertTrue(self.post('/api/device/status',{'token':device['token']})[1]['provider_login'])
+        self.assertEqual(self.post('/api/device/provider/connect',{**payload,'provider':'invalid'})[0],403)
+        st,job,_=self.post('/api/device/provider/connect',payload)
+        self.assertEqual(st,202)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual(self.post('/api/device/provider/status',{'token':device['token'],'id':job['id']})[1]['state'],'ready')
+        state=self.post('/api/device/status',{'token':device['token']})[1]
+        self.assertEqual(state['expires'],before)
+        self.assertEqual(state['catalog_mode'],'xtream')
+        self.assertNotIn('provider_login',state)
+        self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
+        self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
+
     def test_reseller_provider_dns_isolation(self):
         def login(email,password):
             st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
