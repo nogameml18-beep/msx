@@ -147,6 +147,11 @@ class Handler(BaseHTTPRequestHandler):
         # Never record credentials, tokens or request URLs.
         pass
     def send(self,status,body,kind='application/json; charset=utf-8',headers=None):
+        if isinstance(body,str) and kind.startswith('text/html') and urlsplit(self.path).path in ('/','/admin','/admin/credits','/admin/resellers','/admin/reseller','/admin/reseller-provider','/admin/monthly','/admin/finance'):
+            _,session=self.raw_session()
+            if session and session.get('delegated'):
+                banner="""<aside id="delegatedBanner" style="position:fixed;z-index:10000;left:8px;right:8px;bottom:76px;max-width:700px;margin:auto;background:#382154;border:1px solid #b879ff;border-radius:12px;padding:10px;color:white;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font:14px system-ui"><strong>Modo delegado · administrador</strong><button type="button" id="leaveDelegation" style="background:#7540ba;color:white;border:0;border-radius:8px;padding:10px;font:inherit">Voltar à minha conta</button><span id="delegationStatus" role="status"></span></aside><script>document.getElementById('leaveDelegation').onclick=async function(){this.disabled=true;try{const r=await fetch('/api/admin/delegation/return',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();if(!r.ok)throw Error(d.error||'Falha');location.replace('/admin/resellers')}catch(e){document.getElementById('delegationStatus').textContent=e.message;this.disabled=false}};</script>"""
+                body=body.replace('</body>',banner+'</body>',1)
         if isinstance(body,(dict,list)): body=json.dumps(body,ensure_ascii=False)
         if isinstance(body,str): body=body.encode()
         self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer')
@@ -159,10 +164,16 @@ class Handler(BaseHTTPRequestHandler):
         host=self.headers.get('Host','')
         if not re.fullmatch(r'[a-zA-Z0-9.\-]+(?::\d+)?',host): raise ValueError('Host inválido')
         return 'http://'+host
-    def identity(self):
+    def session_cookie(self,sid,seconds):
+        return 'wv_session='+sid+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+str(max(0,int(seconds)))+('; Secure' if self.origin().startswith('https:') else '')
+    def raw_session(self):
         try:
             sid=SimpleCookie(self.headers.get('Cookie',''))['wv_session'].value
-            with LOCK: session=SESSIONS.get(sid)
+            with LOCK:return sid,SESSIONS.get(sid)
+        except (KeyError,ValueError):return None,None
+    def identity(self):
+        try:
+            sid,session=self.raw_session()
             if not session or session['expires']<=time.time():return None
             if session['role']=='admin':return session
             with connect() as c:
@@ -293,6 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                     result['provider_identity']=CATALOG_V3.provider.identity(group,provider['alias'])
                 else:result['provider_identity']=None
                 result['dns_count']=len(provider['servers'])
+                result['can_delegate']=identity['role']=='admin' and bool(result['enabled'])
                 return self.send(200,result)
             if path=='/api/admin/credits':
                 identity=self.identity()
@@ -323,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
                 if identity['role']=='reseller':
                     with connect() as c:
                         annual=credits.annual_enabled(c,identity['group_id']);monthly=credits.monthly_enabled(c,identity['group_id'])
-                    return self.send(200,{'email':identity['email'],'role':'reseller','group_id':identity['group_id'],'annual_enabled':annual,'monthly_enabled':monthly})
+                    return self.send(200,{'email':identity['email'],'role':'reseller','group_id':identity['group_id'],'annual_enabled':annual,'monthly_enabled':monthly,'delegated':bool(identity.get('delegated'))})
                 with connect() as c: row=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
                 return self.send(200,{'email':row['email'] if row else '', 'role':'admin'})
             if path=='/api/admin/client-groups':
@@ -404,6 +416,49 @@ class Handler(BaseHTTPRequestHandler):
             if origin and origin!=self.origin():return self.send(403,{'error':'Origem não autorizada'})
             if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
             d=self.read_json(); now=int(time.time())
+            if path=='/api/admin/delegation/start':
+                sid,original=self.raw_session()
+                if not original or original.get('role')!='admin' or original.get('delegated') or original['expires']<=now:
+                    return self.send(403,{'error':'Somente o administrador geral pode entrar como revenda'})
+                group=d.get('group_id')
+                if type(group) is not int or not 1<=group<=2**63-1:raise ValueError('Revenda inválida')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    target=c.execute('SELECT id,group_id,generation,enabled FROM reseller_accounts WHERE group_id=?',(group,)).fetchone()
+                    if not target or not target['enabled']:return self.send(403,{'error':'Revenda indisponível'})
+                    c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin','Acesso delegado iniciado',now))
+                new_sid=secrets.token_urlsafe(32)
+                delegated={'role':'reseller','id':target['id'],'group_id':group,'generation':target['generation'],'expires':min(original['expires'],now+1800),'delegated':True,'original_expires':original['expires']}
+                with LOCK:
+                    if SESSIONS.get(sid) is not original:changed=True
+                    else:
+                        changed=False;SESSIONS.pop(sid,None);SESSIONS[new_sid]=delegated
+                if changed:return self.send(409,{'error':'Sessão alterada; entre novamente'})
+                # Keep the cookie until the original session expires, allowing return after delegation expires.
+                return self.send(200,{'ok':True},headers={'Set-Cookie':self.session_cookie(new_sid,original['expires']-now)})
+            if path=='/api/admin/delegation/return':
+                sid,session=self.raw_session()
+                if not session or not session.get('delegated') or session['original_expires']<=now:
+                    return self.send(403,{'error':'Sessão administrativa expirada. Faça login novamente.'})
+                with connect() as c:
+                    c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(session['group_id'],'admin','Acesso delegado encerrado',now))
+                new_sid=secrets.token_urlsafe(32)
+                with LOCK:
+                    if SESSIONS.get(sid) is not session:changed=True
+                    else:
+                        changed=False;SESSIONS.pop(sid,None);SESSIONS[new_sid]={'role':'admin','expires':session['original_expires']}
+                if changed:return self.send(409,{'error':'Sessão alterada; entre novamente'})
+                return self.send(200,{'ok':True},headers={'Set-Cookie':self.session_cookie(new_sid,session['original_expires']-now)})
+            _,delegated=self.raw_session()
+            if delegated and delegated.get('delegated') and path.startswith('/api/admin/') and path not in ('/api/admin/login','/api/admin/logout'):
+                if not self.identity():return self.send(401,{'error':'Acesso delegado expirado ou revogado'})
+                # Record attempts, not success; do not log credentials, URLs or request payloads.
+                operation=path.rsplit('/',1)[-1]
+                if not re.fullmatch(r'[a-z-]{1,40}',operation):operation='outra'
+                action=d.get('action','')
+                if action not in ('activate','transfer','collect','claim','block','unblock','edit','archive','restore','add','refresh','rename','remove','alias','code','toggle','move','permission','enable','disable','reset','list'):action=''
+                with connect() as c:
+                    c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(delegated['group_id'],'admin (delegado)','Solicitação delegada: '+operation+(' / '+action if action else ''),now))
             if path=='/api/admin/login':
                 if not self.rate(('login',self.client_address[0]),8,600):return self.send(429,{'error':'Muitas tentativas'})
                 email=str(d.get('email','')).strip().lower()
@@ -589,6 +644,9 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if viewer is None else 'reseller:'+str(viewer),event,now))
                 return self.send(200,{'ok':True})
             if path=='/api/admin/logout':
+                _,session=self.raw_session()
+                if session and session.get('delegated'):
+                    with connect() as c:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(session['group_id'],'admin','Acesso delegado encerrado por logout',now))
                 try:
                     cookies=SimpleCookie(self.headers.get('Cookie',''))
                     with LOCK:SESSIONS.pop(cookies['wv_session'].value,None)

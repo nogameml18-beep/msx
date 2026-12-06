@@ -51,6 +51,49 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_admin_delegation_scope_rotation_and_return(self):
+        def login(email,password):
+            status,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(status,200);return cookie.split(';')[0]
+        admin=login('admin@example.invalid',server.PASSWORD)
+        groups=[]
+        for name in ('DelegateA','DelegateB'):
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'fixture-password-123'},admin)
+            self.assertEqual(st,201);groups.append(g['group_id'])
+        a=login('delegatea@example.invalid','fixture-password-123')
+        path='/api/admin/delegation/start'
+        self.assertEqual(self.post(path,{'group_id':groups[1]},a)[0],403)
+        _,device,_=self.post('/api/device/register',{})
+        _,other,_=self.post('/api/device/register',{})
+        for g,d in zip(groups,(device,other)):
+            self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'group_id':g,'name':'Fixture','category':'annual'},admin)[0],200)
+        st,_,cookie=self.post(path,{'group_id':groups[0]},admin)
+        self.assertEqual(st,200);delegate=cookie.split(';')[0]
+        self.assertNotEqual(admin,delegate)
+        def get(path,cookie):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path,headers={'Cookie':cookie})
+                r=c.getresponse();return r.status,json.loads(r.read())
+            finally:c.close()
+        self.assertEqual(get('/api/admin/account',admin)[0],401)
+        self.assertTrue(get('/api/admin/account',delegate)[1]['delegated'])
+        self.assertEqual([d['code'] for d in get('/api/admin/devices',delegate)[1]],[device['code']])
+        self.assertEqual(self.post(path,{'group_id':groups[1]},delegate)[0],403)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'block','code':other['code']},delegate)[0],403)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'block','code':device['code']},delegate)[0],200)
+        self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':groups[1],'annual':True,'monthly':True},delegate)[0],403)
+        st,_,cookie=self.post('/api/admin/delegation/return',{},delegate)
+        self.assertEqual(st,200);restored=cookie.split(';')[0]
+        self.assertEqual(get('/api/admin/account',restored)[1]['role'],'admin')
+        self.assertEqual(get('/api/admin/account',delegate)[0],401)
+        self.assertEqual(len(get('/api/admin/devices',restored)[1]),2)
+        with server.connect() as db:
+            events=[r[0] for r in db.execute('SELECT action FROM reseller_audit WHERE group_id=?',(groups[0],))]
+            self.assertIn('Acesso delegado iniciado',events)
+            self.assertIn('Solicitação delegada: clients / block',events)
+            self.assertIn('Acesso delegado encerrado',events)
+
     def test_reseller_account_isolation_and_revocation(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
