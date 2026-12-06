@@ -138,6 +138,51 @@ class BrowserTests(unittest.TestCase):
                 http.shutdown();http.server_close();thread.join()
                 server.CATALOG_V3.close();server.CATALOG_V3=None
 
+    def test_annual_navigation_and_client_lists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            server.DB=base/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            server.CATALOG_V3=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':1280,'height':800})
+                    r=context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                    self.assertTrue(r.ok)
+                    device=context.request.post(url+'/api/device/register',data={}).json()
+                    page=context.new_page();errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(url+'/admin')
+                    expect(page.locator('#nav [data-page="lists"]')).to_have_count(0)
+                    expect(page.locator('#nav [data-page="activation"]')).to_contain_text('Ativação anual')
+                    page.locator('#nav [data-page="activation"]').click()
+                    expect(page.locator('#days')).to_have_value('365')
+                    self.assertTrue(page.locator('#days').evaluate('(e)=>e.readOnly'))
+                    page.locator('#activationCode').fill(device['code'])
+                    page.locator('#customer').fill('Annual fixture')
+                    page.once('dialog',lambda d:d.accept())
+                    with page.expect_response(lambda r:r.url.endswith('/api/admin/update')) as response:
+                        page.locator('#activateForm button').click()
+                    self.assertEqual(response.value.status,200)
+                    with server.connect() as db:
+                        self.assertEqual(db.execute('SELECT category FROM client_meta WHERE code=?',(device['code'],)).fetchone()[0],'annual')
+                    page.locator('#nav [data-page="clients"]').click()
+                    page.locator('.clientIdentity').click()
+                    page.locator('[data-action="list"]').click()
+                    expect(page.locator('#playlistForm')).to_be_visible()
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+                server.CATALOG_V3.close();server.CATALOG_V3=None
+
     def test_provider_dns_probe_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             base=Path(temp)
