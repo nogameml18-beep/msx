@@ -240,6 +240,68 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
 
+    def test_dns_migration_preview_and_preservation(self):
+        _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=admin.split(';')[0]
+        def create(name):
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'fixture-password-123','annual':True},admin)
+            self.assertEqual(st,201)
+            return g['group_id']
+        group=create('MigrationA');other=create('MigrationB')
+        _,_,r=self.post('/api/admin/login',{'email':'migrationa@example.invalid','password':'fixture-password-123'})
+        r=r.split(';')[0]
+        for url in ('https://old.example.invalid','https://new.example.invalid','https://bad.example.invalid'):
+            st,config,_=self.post('/api/admin/reseller-provider',{'group_id':group,'action':'add','url':url},r)
+            self.assertEqual(st,200)
+        old,new,bad=[x['id'] for x in config['servers']]
+        devices=[]
+        for g in (group,other):
+            _,d,_=self.post('/api/device/register',{})
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Migration fixture','days':365,'category':'annual'},admin)[0],200)
+            self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'group_id':g,'name':'Migration fixture','category':'annual'},admin)[0],200)
+            server.CATALOG_V3.enqueue(d['code'],'https://old.example.invalid/get.php?username=alice&password=fixture&type=m3u_plus&output=m3u8')
+            self.assertTrue(server.CATALOG_V3.process_one())
+            devices.append(d)
+        code=devices[0]['code']
+        path='/api/admin/dns-migration'
+        selection={'group_id':group,'old_id':old,'new_id':new}
+        st,preview,_=self.post(path,{'action':'preview',**selection},r)
+        self.assertEqual(st,200);self.assertEqual(preview['total'],1)
+        self.assertEqual(preview['eligible'],1)
+        self.assertNotIn('password',json.dumps(preview))
+        self.assertNotIn('alice',json.dumps(preview))
+        self.assertEqual(self.post(path,{'action':'preview',**selection,'group_id':other},r)[0],403)
+        row=preview['rows'][0]
+        selected=[{'owner':row['owner'],'revision':row['revision']}]
+        with server.connect() as db:
+            expires=db.execute('SELECT expires FROM devices WHERE code=?',(code,)).fetchone()[0]
+        st,batch,_=self.post(path,{'action':'enqueue',**selection,'selected':selected},r)
+        self.assertEqual(st,202)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        status=self.post(path,{'action':'status','group_id':group,'jobs':batch['jobs']},r)[1]
+        self.assertEqual(status['jobs'][0]['state'],'ready')
+        self.assertEqual(server.CATALOG_V3.direct_source(code)[1]['base'],'https://new.example.invalid')
+        self.assertEqual(server.CATALOG_V3.direct_source(devices[1]['code'])[1]['base'],'https://old.example.invalid')
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT expires FROM devices WHERE code=?',(code,)).fetchone()[0],expires)
+            self.assertEqual(server.credits.balance(db,group),0)
+        current=server.CATALOG_V3.direct_source(code)
+        @contextlib.contextmanager
+        def failing(url):
+            if urlsplit(url).hostname=='bad.example.invalid':raise ValueError('Fixture rejected')
+            with fake_open(url) as stream:yield stream
+        server.CATALOG_V3.opener=failing
+        server.CATALOG_V3.direct.opener=failing
+        selection={'group_id':group,'old_id':new,'new_id':bad}
+        st,p,_=self.post(path,{'action':'preview',**selection},r)
+        self.assertEqual(st,200)
+        selected=[{k:p['rows'][0][k] for k in ('owner','revision')}]
+        st,batch,_=self.post(path,{'action':'enqueue',**selection,'selected':selected},r)
+        self.assertEqual(st,202);self.assertTrue(server.CATALOG_V3.process_one())
+        status=self.post(path,{'action':'status','group_id':group,'jobs':batch['jobs']},r)[1]
+        self.assertEqual(status['jobs'][0]['state'],'failed')
+        self.assertEqual(server.CATALOG_V3.direct_source(code),current)
+
     def test_dns_connection_probe_is_scoped_and_read_only(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]
