@@ -29,6 +29,9 @@ class BrowserTests(unittest.TestCase):
             video=base/'sample.webm'
             subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=purple:s=160x90:r=10','-t','45','-c:v','libvpx','-b:v','50k','-g','10','-y',str(video)],check=True)
             media=video.read_bytes()
+            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=320x180:rate=25','-t','12','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-g','50','-sc_threshold','0','-f','mpegts','-y',str(base/'sample.ts')],check=True)
+            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-i',str(base/'sample.ts'),'-c','copy','-f','hls','-hls_time','2','-hls_playlist_type','vod','-hls_segment_filename',str(base/'segment%03d.ts'),str(base/'sample.m3u8')],check=True)
+            format_requests=[]
             transfers=[]
             class Origin(BaseHTTPRequestHandler):
                 def log_message(self,*args):pass
@@ -36,8 +39,20 @@ class BrowserTests(unittest.TestCase):
                     if self.path.startswith('/player_api.php'):
                         with fake_open('http://example.invalid'+self.path) as stream:body=stream.read()
                         self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+                    if self.path.startswith('/formats/'):
+                        name=self.path.split('?',1)[0].rsplit('/',1)[1]
+                        if not re.fullmatch(r'sample\.(ts|m3u8)|segment[0-9]{3}\.ts',name):self.send_error(404);return
+                        body=(base/name).read_bytes()
+                        format_requests.append(name)
+                        self.send_response(200)
+                        self.send_header('Access-Control-Allow-Origin','*')
+                        self.send_header('Content-Type','application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp2t')
+                        self.send_header('Content-Length',str(len(body)));self.end_headers()
+                        try:self.wfile.write(body)
+                        except (BrokenPipeError,ConnectionResetError):pass
+                        return
                     if self.path=='/catalog':
-                        body=('#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttp://127.0.0.1:25461/movie/1.webm\n#EXTINF:-1 group-title="TV",Example channel\nhttp://127.0.0.1:25461/live/2.ts\n').encode()
+                        body=('#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttp://127.0.0.1:25461/movie/1.webm\n#EXTINF:-1 group-title="Filmes",Format HLS\nhttp://127.0.0.1:25461/formats/sample.m3u8\n#EXTINF:-1 group-title="Filmes",Format MPEGTS\nhttp://127.0.0.1:25461/formats/sample.ts\n#EXTINF:-1 group-title="TV",Example channel\nhttp://127.0.0.1:25461/live/2.ts\n').encode()
                         self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
                     if not self.path.startswith(('/movie/','/series/')):
                         self.send_error(404);return
@@ -156,6 +171,20 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.continueSection')).to_have_count(0)
                     # Actual M3U media transfer and forced stop when an administrator changes selection.
                     page.locator('#topNav button').filter(has_text='Filmes').click()
+                    page.locator('.tile').filter(has_text='Example film').first.click()
+                    page.locator('#detailPlay').click()
+                    page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
+                    page.locator('#back').click()
+                    for title in ('Format HLS','Format MPEGTS'):
+                        page.locator('.tile').filter(has_text=title).first.click()
+                        page.locator('#detailPlay').click()
+                        page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
+                        page.locator('#back').click()
+                        self.assertTrue(page.evaluate("document.querySelector('#video')._wvMediaEngine == null"))
+                    self.assertIn('sample.m3u8',format_requests)
+                    self.assertIn('sample.ts',format_requests)
+                    self.assertTrue(any(x.startswith('segment') for x in format_requests))
+                    print('HLS and MPEG-TS requests:',len(format_requests))
                     page.locator('.tile').filter(has_text='Example film').first.click()
                     page.locator('#detailPlay').click()
                     page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
