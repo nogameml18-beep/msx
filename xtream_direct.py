@@ -46,6 +46,12 @@ def matches_title(title,terms):
     normalized=' '.join(search_terms(title))
     return all(term in normalized for term in terms)
 
+def added_timestamp(value,now):
+    # Xtream's added field is a Unix timestamp, not the release date or last_modified.
+    if isinstance(value,bool) or not re.fullmatch(r'[0-9]{1,10}',str(value)):return None
+    n=int(value)
+    return n if 946684800<=n<=now else None
+
 def identifier(value):
     s=str(value)
     if not SAFE_ID.fullmatch(s):raise ValueError('Identificador inválido na resposta do provedor')
@@ -156,7 +162,7 @@ class XtreamDirect:
             return (kind,identifier(ident),ext,parent) if with_parent else (kind,identifier(ident),ext)
         except Exception:raise ValueError('Item inválido, expirado ou não autorizado') from None
 
-    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query=''):
+    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider'):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         category=identifier(category)
         allowed={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
@@ -164,7 +170,14 @@ class XtreamDirect:
         result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
         if not isinstance(result,list):raise ValueError('Conteúdos Xtream indisponíveis')
         offset=max(0,int(offset));limit=max(1,min(100,int(limit)))
-        selected=[];total=0;terms=search_terms(str(query)[:180])
+        if order not in ('provider','az','za','recent'):raise ValueError('Ordenação inválida')
+        if order=='recent' and kind=='live':raise ValueError('Recém-adicionados disponível para filmes e séries')
+        selected=[];total=0;terms=search_terms(str(query)[:180]);now=int(time.time())
+        # Sort only this authorized category, before slicing; the response/cache size is already bounded.
+        if order in ('az','za'):
+            result=sorted(result,key=lambda r:(' '.join(search_terms(r.get('name') or '')),str(r.get(KINDS[kind][2],''))),reverse=order=='za')
+        elif order=='recent':
+            result=sorted((r for r in result if (added_timestamp(r.get('added'),now) or 0)>=now-30*86400),key=lambda r:(-int(r['added']),str(r.get(KINDS[kind][2],''))))
         for row in result:
             # Do not trust a provider that ignores the requested category filter.
             if str(row.get('category_id',''))!=category:continue
@@ -176,6 +189,7 @@ class XtreamDirect:
                 if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
                 selected.append({'id':ident,'kind':kind,'name':name,'category':category,
                     'logo':str(row.get('stream_icon') or row.get('cover') or ''),
+                    'added_at':added_timestamp(row.get('added'),now),
                     'token':self._token(owner,revision,kind,ident,ext)})
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}

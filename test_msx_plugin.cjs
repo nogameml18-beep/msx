@@ -91,6 +91,7 @@ function grid(data){
   const overflow=await call('home');assert.ok(overflow.items[0].title.includes('solicitações em andamento'));
   assert.equal(held.length,1);holdStatus=false;held.shift().onload();await active;await Promise.all(waiting);
   const seriesCats=await call('xseriesp0'),seriesPage=await call(action(seriesCats.items[1]));
+  await call(action(seriesPage.items.find(i=>i.title==='Recém-adicionados · 30 dias')));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/page')).at(-1)[1].order,'recent');
   const series=await call(action(seriesPage.items[1]));assert.equal(series.items[1].title,'Temporada 1 (45 episódios)');assert.equal(series.items[2].title,'Temporada 2 (1 episódios)');
   const season1=await call(action(series.items[1]));assert.equal(season1.items[1].title,'E1 | Piloto 1');assert.equal(season1.items.length,42);
   const season2page=await call(action(season1.items.find(i=>i.title==='Próximos episódios')));assert.equal(season2page.items[1].title,'E41 | Piloto 41');assert.equal(season2page.items.length,7);

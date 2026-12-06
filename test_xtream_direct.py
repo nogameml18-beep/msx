@@ -92,6 +92,28 @@ class DirectTests(unittest.TestCase):
         self.assertNotIn('secret',info)
         with self.assertRaises(ValueError):self.direct.details('b','v1',self.b,'movie','1','123')
         with self.assertRaises(ValueError):self.direct.details('a','v1',self.a,'movie','1','999999')
+    def test_category_order_and_real_recent(self):
+        import time
+        from unittest.mock import patch
+        now=int(time.time())
+        rows=[{'stream_id':1,'category_id':'1','name':'Zulu','added':str(now-10)},
+              {'stream_id':2,'category_id':'1','name':'Álfa','added':str(now-20)},
+              {'stream_id':3,'category_id':'1','name':'Beta','added':str(now-31*86400)},
+              {'stream_id':4,'category_id':'1','name':'Gama','added':str(now+1000)},
+              {'stream_id':5,'category_id':'1','name':'Delta','last_modified':str(now-1)},
+              {'stream_id':6,'category_id':'2','name':'Unauthorized','added':str(now-1)}]
+        def cached(owner,revision,source,action,**params):
+            return [{'category_id':'1','category_name':'Test'}] if action.endswith('_categories') else rows
+        with patch.object(self.direct,'_cached',side_effect=cached):
+            def page(order,**kw):return self.direct.page('a','v1',self.a,'movie','1',order=order,**kw)
+            self.assertEqual([r['id'] for r in page('provider')['items']],['1','2','3','4','5'])
+            self.assertEqual([r['id'] for r in page('az',limit=2)['items']],['2','3'])
+            self.assertEqual([r['id'] for r in page('az',offset=2,limit=2)['items']],['5','4'])
+            self.assertEqual([r['id'] for r in page('za')['items']],['1','4','5','3','2'])
+            recent=page('recent');self.assertEqual([r['id'] for r in recent['items']],['1','2'])
+            self.assertEqual(recent['count'],2);self.assertEqual(recent['items'][0]['added_at'],now-10)
+            self.assertIsNone(page('provider')['items'][3]['added_at'])
+            with self.assertRaises(ValueError):page('invalid')
     def test_episodes(self):
         d=self.direct
         item=d.page('a','v1',self.a,'series','1')['items'][0]
