@@ -1,0 +1,56 @@
+import contextlib
+import io
+import json
+import unittest
+from urllib.parse import parse_qs,urlsplit
+from xtream_direct import XtreamDirect,source_from_m3u
+
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        self.calls=[]
+        @contextlib.contextmanager
+        def opener(url):
+            q=parse_qs(urlsplit(url).query);user=q['username'][0]
+            action=q.get('action',['auth'])[0]
+            self.calls.append((user,action,q.get('category_id',[''])[0]))
+            category='1' if user=='alice' else '2'
+            if action=='auth':result={'user_info':{'auth':1,'status':'Active'}}
+            elif action.endswith('_categories'):result=[{'category_id':category,'category_name':'Categoria'}]
+            elif action=='get_series':result=[{'series_id':5,'category_id':category,'name':'Série'}]
+            elif action=='get_series_info':result={'episodes':{'1':[{'id':'99','title':'Piloto','episode_num':1,'container_extension':'mkv'}]}}
+            else:result=[{'stream_id':i,'category_id':category,'name':'Filme '+str(i),'container_extension':'mp4'} for i in range(1,124)]
+            yield io.BytesIO(json.dumps(result).encode())
+        self.direct=XtreamDirect(opener,cache_bytes=50000)
+        self.a=source_from_m3u('http://origin.example/get.php?username=alice&password=secret&type=m3u_plus&output=mpegts')
+        self.b=source_from_m3u('http://origin.example/get.php?username=bob&password=other&type=m3u_plus&output=mpegts')
+    def test_recognize(self):
+        self.assertIsNone(source_from_m3u('https://example.invalid/list.m3u'))
+        self.assertTrue(self.direct.probe(self.a))
+        self.assertEqual(self.calls,[('alice','auth','')])
+    def test_pagination_and_isolation(self):
+        d=self.direct
+        p=d.page('a','v1',self.a,'movie','1')
+        self.assertEqual((len(p['items']),p['count'],p['next']),(60,123,60))
+        q=d.page('a','v1',self.a,'movie','1',offset=p['next'])
+        r=d.page('a','v1',self.a,'movie','1',offset=q['next'])
+        self.assertEqual((len(r['items']),r['next']),(3,None))
+        self.assertEqual(len([c for c in self.calls if c[1]=='get_vod_streams']),1)
+        token=p['items'][0]['token']
+        self.assertEqual(d.playback('a','v1',self.a,token),'http://origin.example/movie/alice/secret/1.mp4')
+        with self.assertRaises(ValueError):d.playback('b','v1',self.b,token)
+        with self.assertRaises(ValueError):d.playback('a','v2',self.a,token)
+        with self.assertRaises(ValueError):d.page('b','v1',self.b,'movie','1')
+        b=d.page('b','v1',self.b,'movie','2')
+        self.assertIn('/bob/other/',d.playback('b','v1',self.b,b['items'][0]['token']))
+        self.assertLessEqual(d.used,d.cache_bytes)
+        d.invalidate('a')
+        self.assertFalse(any(k[0]=='a' for k in d.cache))
+    def test_episodes(self):
+        d=self.direct
+        item=d.page('a','v1',self.a,'series','1')['items'][0]
+        with self.assertRaises(ValueError):d.playback('a','v1',self.a,item['token'])
+        ep=d.episodes('a','v1',self.a,item['token'])[0]
+        self.assertEqual(ep['season'],'1')
+        self.assertEqual(d.playback('a','v1',self.a,ep['token']),'http://origin.example/series/alice/secret/99.mkv')
+        with self.assertRaises(ValueError):d.episodes('b','v1',self.b,item['token'])
+if __name__=='__main__':unittest.main()
