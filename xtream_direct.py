@@ -149,6 +149,44 @@ class XtreamDirect:
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
+    def resolve_item(self,owner,revision,source,kind,category,ident):
+        """Refresh a favorite from the current authorized category, never trust client URLs."""
+        ident=identifier(ident);category=identifier(category)
+        if kind not in KINDS:raise ValueError('Tipo inválido')
+        if category not in {c['id'] for c in self.categories(owner,revision,source,kind)}:
+            raise ValueError('Categoria não autorizada')
+        result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
+        if not isinstance(result,list):raise ValueError('Conteúdos Xtream indisponíveis')
+        for row in result:
+            if str(row.get('category_id',''))!=category or str(row.get(KINDS[kind][2],''))!=ident:continue
+            ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
+            if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
+            return {'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
+                    'logo':str(row.get('stream_icon') or row.get('cover') or ''),
+                    'token':self._token(owner,revision,kind,ident,ext)}
+        raise ValueError('Conteúdo não está mais disponível nesta lista')
+
+    def search(self,owner,revision,source,query,cursor=None,limit=60):
+        """Search every category progressively, at most one category per request.
+        Cursor encodes position only; all categories are checked against current credentials.
+        """
+        query=str(query).strip()
+        if not 2<=len(query)<=180:raise ValueError('Busca: informe de 2 a 180 caracteres')
+        limit=max(1,min(100,int(limit)))
+        cursor=cursor or {}
+        if not isinstance(cursor,dict):raise ValueError('Posição inválida')
+        kinds=list(KINDS);ki=int(cursor.get('kind',0));ci=int(cursor.get('category',0));offset=int(cursor.get('offset',0))
+        if not 0<=ki<len(kinds) or ci<0 or offset<0:raise ValueError('Posição inválida')
+        while ki<len(kinds):
+            kind=kinds[ki];cats=self.categories(owner,revision,source,kind)
+            if ci>=len(cats):ki+=1;ci=0;offset=0;continue
+            cat=cats[ci]
+            page=self.page(owner,revision,source,kind,cat['id'],offset=offset,limit=limit,query=query)
+            for item in page['items']:item['category_name']=cat['name']
+            nxt={'kind':ki,'category':ci,'offset':page['next']} if page['next'] is not None else {'kind':ki,'category':ci+1,'offset':0}
+            return {'version':revision,'items':page['items'],'next':nxt,'scanned':cat['name']}
+        return {'version':revision,'items':[],'next':None,'scanned':''}
+
     def episodes(self,owner,revision,source,token):
         kind,ident,_=self._verify(owner,revision,token)
         if kind!='series':raise ValueError('Item não é uma série')
