@@ -484,7 +484,12 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
                     action=d.get('action')
-                    if action=='permission':
+                    if action=='limit':
+                        if identity['role']!='admin':return self.send(403,{'error':'Somente o administrador define limites mensais'})
+                        group=d.get('group_id')
+                        if type(group) is not int or not 1<=group<=2**63-1 or 'limit' not in d:raise ValueError('Revenda ou limite inválido')
+                        result=credits.set_monthly_limit(c,group,d['limit'],now)
+                    elif action=='permission':
                         if identity['role']!='admin':return self.send(403,{'error':'Somente o administrador libera o plano mensal'})
                         group=d.get('group_id');enabled=d.get('enabled')
                         if type(group) is not int or not 1<=group<=2**63-1 or type(enabled) is not bool:raise ValueError('Revenda ou permissão inválida')
@@ -870,7 +875,9 @@ class Handler(BaseHTTPRequestHandler):
                         code=device_code(d.get('code',''))
                         if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
                         if c.execute('SELECT 1 FROM client_meta WHERE code=? AND archived=1',(code,)).fetchone():raise ValueError('Restaure o cliente da lixeira primeiro')
+                        before=credits.monthly_memberships(c,code,now)
                         if not c.execute('UPDATE devices SET blocked=? WHERE code=?',(int(action=='block'),code)).rowcount:return self.send(404,{'error':'TV não encontrada'})
+                        credits.check_monthly_capacity(c,code,before,now)
                         c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
                         result={'ok':True}
                     else:result=None
@@ -902,8 +909,11 @@ class Handler(BaseHTTPRequestHandler):
                             c.execute('DELETE FROM provider_login_allowed WHERE code=?',(code,))
                         contact=str(d.get('contact','')).strip();notes=str(d.get('notes','')).strip()
                         if len(contact)>100 or len(notes)>1000:raise ValueError('Dados do cliente excedem o limite')
+                        before=credits.monthly_memberships(c,code,now)
                         c.execute('UPDATE devices SET name=? WHERE code=?',(name,code))
                         c.execute('INSERT INTO client_meta(code,group_id,category,contact,notes) VALUES (?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET group_id=excluded.group_id,category=excluded.category,contact=excluded.contact,notes=excluded.notes',(code,group,category,contact,notes))
+                        credits.check_monthly_capacity(c,code,before,now)
+                        c.commit()
                         return self.send(200,{'ok':True})
                     if action not in ('archive','archive_expired','restore'):raise ValueError('Ação inválida')
                     if action=='archive_expired':
@@ -918,8 +928,10 @@ class Handler(BaseHTTPRequestHandler):
                         row=c.execute('SELECT d.blocked,COALESCE(m.archived,0) AS archived,COALESCE(m.was_blocked,0) AS was_blocked FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?',(code,)).fetchone()
                         if not row:raise ValueError('Dispositivo não encontrado')
                         if action=='restore' and row['archived']:
+                            before=credits.monthly_memberships(c,code,now)
                             c.execute('UPDATE client_meta SET archived=0 WHERE code=?',(code,))
                             c.execute('UPDATE devices SET blocked=? WHERE code=?',(row['was_blocked'],code));changed+=1
+                            credits.check_monthly_capacity(c,code,before,now)
                         elif action!='restore' and not row['archived']:
                             c.execute('INSERT INTO client_meta(code,archived,was_blocked) VALUES (?,1,?) ON CONFLICT(code) DO UPDATE SET archived=1,was_blocked=excluded.was_blocked',(code,row['blocked']))
                             c.execute('UPDATE devices SET blocked=1 WHERE code=?',(code,));changed+=1
@@ -953,7 +965,10 @@ class Handler(BaseHTTPRequestHandler):
                             if category not in ('unclassified','annual','monthly'):raise ValueError('Categoria inválida')
                             c.execute('INSERT INTO client_meta(code,category) VALUES (?,?) ON CONFLICT(code) DO UPDATE SET category=excluded.category',(code,category))
                     elif action=='block':c.execute('UPDATE devices SET blocked=1 WHERE code=?',(code,))
-                    elif action=='unblock':c.execute('UPDATE devices SET blocked=0 WHERE code=?',(code,))
+                    elif action=='unblock':
+                        before=credits.monthly_memberships(c,code,now)
+                        c.execute('UPDATE devices SET blocked=0 WHERE code=?',(code,))
+                        credits.check_monthly_capacity(c,code,before,now)
                     elif action=='playlist':
                         c.execute('UPDATE devices SET playlist=? WHERE code=?',(json.dumps(items,ensure_ascii=False),code))
                     else:raise ValueError('Ação inválida')

@@ -53,6 +53,8 @@ def init(db):
         previous_expires INTEGER NOT NULL,expires INTEGER NOT NULL,created_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_scope ON monthly_operations(group_id,id)")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_period ON monthly_operations(created_at,group_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS monthly_limits (
+        group_id INTEGER PRIMARY KEY,max_active INTEGER NOT NULL CHECK(max_active>=0 AND max_active<=1000000000))""")
     db.execute("""CREATE TABLE IF NOT EXISTS annual_access (
         group_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))""")
 
@@ -65,7 +67,7 @@ def network(db, group=None):
         COALESCE(aa.enabled,0) AS annual_enabled,COALESCE(ma.enabled,0) AS monthly_enabled,
         COALESCE(n.annual_active,0) AS annual_active,COALESCE(n.monthly_active,0) AS monthly_active,
         COALESCE(n.other_active,0) AS other_active,
-        COALESCE(n2.total,0) AS total_clients,COALESCE(pf.phone,'') AS phone,
+        COALESCE(n2.total,0) AS total_clients,COALESCE(pf.phone,'') AS phone,ml.max_active AS monthly_limit,
         COALESCE((SELECT balance_after FROM reseller_credit_ledger l WHERE l.group_id=a.group_id ORDER BY l.id DESC LIMIT 1),0) AS balance
         FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
         LEFT JOIN reseller_parents p ON p.group_id=a.group_id
@@ -73,6 +75,7 @@ def network(db, group=None):
         LEFT JOIN (SELECT group_id,count(*) AS total FROM client_meta WHERE archived=0 GROUP BY group_id) n2 ON n2.group_id=a.group_id
         LEFT JOIN annual_access aa ON aa.group_id=a.group_id
         LEFT JOIN monthly_access ma ON ma.group_id=a.group_id
+        LEFT JOIN monthly_limits ml ON ml.group_id=a.group_id
         LEFT JOIN (SELECT m.group_id,
             SUM(CASE WHEN m.category='annual' THEN 1 ELSE 0 END) AS annual_active,
             SUM(CASE WHEN m.category='monthly' THEN 1 ELSE 0 END) AS monthly_active,
@@ -228,7 +231,7 @@ def detail(db, target, viewer, now):
             WHERE group_id=? ORDER BY id DESC LIMIT 100""",(target,))]
     return dict(row,phone=profile["phone"] if profile and allowed else "",
         created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "WhoVision",
-        counts=counts,children=own,can_manage=allowed,clients=clients,entries=entries,history=history,monthly_history=monthly_history,
+        counts=counts,monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,clients=clients,entries=entries,history=history,monthly_history=monthly_history,
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,
         can_grant_annual=viewer is None or annual_enabled(db,viewer),
         can_grant_monthly=viewer is None or monthly_enabled(db,viewer))
@@ -317,12 +320,50 @@ def monthly_enabled(db,group):
     row=db.execute("SELECT a.enabled,m.enabled AS monthly FROM reseller_accounts a LEFT JOIN monthly_access m ON m.group_id=a.group_id WHERE a.group_id=?",(group,)).fetchone()
     return bool(row and row["enabled"] and row["monthly"])
 
+def monthly_ancestors(db,group):
+    if group is None:return set()
+    return {r[0] for r in db.execute("""WITH RECURSIVE lineage(id) AS (
+        SELECT ? UNION SELECT p.parent_id FROM reseller_parents p JOIN lineage l ON p.group_id=l.id WHERE p.parent_id IS NOT NULL
+        ) SELECT id FROM lineage""",(group,))}
+
+def monthly_usage(db,group,now):
+    if group is None:
+        return {"limit":None,"direct":0,"network":0}
+    limit=db.execute("SELECT max_active FROM monthly_limits WHERE group_id=?",(group,)).fetchone()
+    count=db.execute("""WITH RECURSIVE subtree(id) AS (
+        SELECT ? UNION SELECT p.group_id FROM reseller_parents p JOIN subtree s ON p.parent_id=s.id
+        ) SELECT count(*) AS total,COALESCE(sum(CASE WHEN m.group_id=? THEN 1 ELSE 0 END),0) AS direct
+        FROM client_meta m JOIN devices d ON d.code=m.code WHERE m.group_id IN (SELECT id FROM subtree)
+        AND m.category='monthly' AND m.archived=0 AND d.blocked=0 AND d.expires>?""",(group,group,now)).fetchone()
+    return {"limit":limit[0] if limit else None,"direct":count["direct"],"network":count["total"]}
+
+def monthly_memberships(db,code,now):
+    r=db.execute("""SELECT m.group_id FROM client_meta m JOIN devices d ON d.code=m.code
+        WHERE m.code=? AND m.category='monthly' AND m.archived=0 AND d.blocked=0 AND d.expires>?""",(code,now)).fetchone()
+    return monthly_ancestors(db,r[0]) if r else set()
+
+def check_monthly_capacity(db,code,before,now):
+    # Called after the tentative mutation, inside BEGIN IMMEDIATE. A raised error rolls it back.
+    for group in monthly_memberships(db,code,now)-before:
+        usage=monthly_usage(db,group,now)
+        if usage["limit"] is not None and usage["network"]>usage["limit"]:
+            raise ValueError("Limite mensal de TVs ativas atingido na revenda ou em uma superior")
+
+def set_monthly_limit(db,group,limit,now):
+    if limit is not None and (type(limit) is not int or not 0<=limit<=1000000000):raise ValueError("Limite deve ser um inteiro de 0 a 1 bilhão ou ilimitado")
+    if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")
+    if limit is None:db.execute("DELETE FROM monthly_limits WHERE group_id=?",(group,))
+    else:db.execute("INSERT INTO monthly_limits VALUES (?,?) ON CONFLICT(group_id) DO UPDATE SET max_active=excluded.max_active",(group,limit))
+    db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,"admin","Limite mensal: "+("ilimitado" if limit is None else str(limit)),now))
+    return monthly_usage(db,group,now)
+
 def monthly_snapshot(db,group=None):
     history=[dict(r) for r in db.execute("""SELECT o.code,o.group_id,o.previous_expires,o.expires,o.created_at,
         COALESCE(g.name,'WhoVision') AS reseller FROM monthly_operations o LEFT JOIN client_groups g ON g.id=o.group_id
         WHERE (? IS NULL OR o.group_id=?) ORDER BY o.id DESC LIMIT 100""",(group,group))]
     count=db.execute("SELECT count(*) FROM monthly_operations WHERE (? IS NULL OR group_id=?)",(group,group)).fetchone()[0]
     result={"enabled":group is None or monthly_enabled(db,group),"history":history,"total":count}
+    if group is not None:result["capacity"]=monthly_usage(db,group,int(datetime.now(timezone.utc).timestamp()))
     if group is None:
         result["accounts"]=[dict(r) for r in db.execute("""SELECT a.group_id,g.name,a.enabled AS account_enabled,COALESCE(m.enabled,0) AS enabled
             FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id LEFT JOIN monthly_access m ON m.group_id=a.group_id ORDER BY g.name""")]
@@ -343,10 +384,12 @@ def monthly_activate(db,data,actor,now,group=None):
         if previous["fingerprint"]!=fingerprint:raise ValueError("Identificador já utilizado")
         return {"ok":True,"expires":previous["expires"],"replayed":True}
     if row["blocked"] or row["archived"]:raise ValueError("Cliente bloqueado ou arquivado")
+    before=monthly_memberships(db,code,now)
     expires=max(now,row["expires"])+30*86400
     db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
     if name is not None:db.execute("UPDATE devices SET name=? WHERE code=?",(name.strip(),code))
     db.execute("INSERT INTO client_meta(code,category) VALUES (?,'monthly') ON CONFLICT(code) DO UPDATE SET category='monthly'",(code,))
+    check_monthly_capacity(db,code,before,now)
     db.execute("DELETE FROM claimable_devices WHERE code=?",(code,))
     db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at)
         VALUES (?,?,?,?,?,?,?,?)""",(request,fingerprint,row["group_id"],code,actor,row["expires"],expires,now))

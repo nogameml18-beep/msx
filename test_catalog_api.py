@@ -607,6 +607,50 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/monthly',{**monthly,'request_id':'modalities-monthly-002'},r)[0],403)
         self.assertEqual(self.post('/api/device/status',{'token':devices[1]['token']})[1]['status'],'active')
 
+    def test_monthly_capacity_hierarchy_and_reactivation(self):
+        def login(email,password):
+            st,_,cookie=self.post('/api/admin/login',{'email':email,'password':password})
+            self.assertEqual(st,200);return cookie.split(';')[0]
+        admin=login('admin@example.invalid',server.PASSWORD)
+        def create(name,cookie):
+            st,g,_=self.post('/api/admin/subresellers',{'name':name,'email':name.lower()+'@example.invalid','password':'fixture-password-123','monthly':True},cookie)
+            self.assertEqual(st,201);return g['group_id']
+        parent=create('CapacityParent',admin)
+        p=login('capacityparent@example.invalid','fixture-password-123')
+        child=create('CapacityChild',p)
+        r=login('capacitychild@example.invalid','fixture-password-123')
+        path='/api/admin/monthly'
+        limit={'action':'limit','group_id':parent,'limit':1}
+        self.assertEqual(self.post(path,limit,p)[0],403)
+        self.assertEqual(self.post(path,{**limit,'limit':True},admin)[0],400)
+        self.assertEqual(self.post(path,limit,admin)[0],200)
+        devices=[]
+        for g in (child,parent):
+            _,d,_=self.post('/api/device/register',{})
+            self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'group_id':g,'name':'Fixture','category':'unclassified'},admin)[0],200)
+            devices.append(d)
+        def activate(d,cookie,n):
+            return self.post(path,{'action':'activate','code':d['code'],'request_id':'capacity-test-000'+str(n)},cookie)
+        self.assertEqual(activate(devices[0],r,1)[0],200)
+        self.assertEqual(activate(devices[0],r,2)[0],200)
+        self.assertEqual(activate(devices[1],p,3)[0],400)
+        self.assertEqual(activate(devices[1],admin,4)[0],400)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'block','code':devices[0]['code']},r)[0],200)
+        self.assertEqual(activate(devices[1],p,5)[0],200)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'unblock','code':devices[0]['code']},r)[0],400)
+        self.assertEqual(self.post('/api/admin/update',{'action':'unblock','code':devices[0]['code']},admin)[0],400)
+        self.assertEqual(self.post(path,{**limit,'limit':0},admin)[0],200)
+        self.assertEqual(activate(devices[1],p,6)[0],200)
+        with server.connect() as db:
+            usage=server.credits.monthly_usage(db,parent,int(__import__('time').time()))
+            self.assertEqual(usage,{'limit':0,'direct':1,'network':1})
+            self.assertEqual(server.credits.balance(db,parent),0)
+        self.assertEqual(self.post(path,{**limit,'limit':None},admin)[0],200)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'unblock','code':devices[0]['code']},r)[0],200)
+        with server.connect() as db:
+            usage=server.credits.monthly_usage(db,parent,int(__import__('time').time()))
+            self.assertEqual(usage,{'limit':None,'direct':1,'network':2})
+
     def test_monthly_is_separate_from_annual_credits(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]
