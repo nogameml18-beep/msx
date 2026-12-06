@@ -1,5 +1,7 @@
 """Experimental persistent import queue for authorized M3U catalogs."""
 import contextlib
+import json
+from provider_registry import ProviderRegistry, resolve
 import http.client
 import ipaddress
 import shutil
@@ -64,6 +66,7 @@ def open_catalog(url):
 class CatalogJobs:
     def __init__(self,path,opener=open_catalog):
         self.store=CatalogStore(path)
+        self.provider=ProviderRegistry(self.store)
         self.opener=opener
         self.wake=threading.Event()
         self.stop=threading.Event()
@@ -91,6 +94,11 @@ class CatalogJobs:
             raise ValueError('Espaço de armazenamento insuficiente para importar')
     def enqueue(self,owner,url):
         validate_url(url)
+        return self._enqueue(owner,url)
+    def enqueue_provider(self,owner,code,user,password,output):
+        request=self.provider.request(code,user,password,output)
+        return self._enqueue(owner,json.dumps(request,ensure_ascii=False))
+    def _enqueue(self,owner,url):
         self.check_space()
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -124,10 +132,17 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
             try:
                 self.check_space()
-                with self.opener(job['source']) as stream:
+                source=job['source']; matched=''
+                if source.startswith('{'):
+                    request=json.loads(source)
+                    if request.get('type')!='provider':raise ValueError('Origem inválida')
+                    enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
+                    request['urls']=[u for u in request['urls'] if u in enabled]
+                    source,matched=resolve(request,self.opener)
+                with self.opener(source) as stream:
                     result=self.store.import_stream(job['owner'],stream,progress)
                 with self.store.connect() as db:
-                    db.execute("UPDATE import_jobs SET state='ready',source='',count=?,updated=? WHERE id=?",(result['count'],int(time.time()),job['id']))
+                    db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
             except Exception:
                 # Never persist raw exceptions, source URLs or credentials in public status.
                 with self.store.connect() as db:
