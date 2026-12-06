@@ -89,6 +89,7 @@ class CatalogJobs:
         with self.store.connect() as db:
             db.execute("UPDATE import_jobs SET state='failed',source='',message='Importação interrompida; envie novamente',updated=? WHERE state='running'",(int(time.time()),))
             db.execute("UPDATE catalog_versions SET state='failed' WHERE state='loading'")
+        self.store.collect_inactive()
     def check_space(self):
         if shutil.disk_usage(Path(self.store.path).parent).free<MIN_FREE_BYTES:
             raise ValueError('Espaço de armazenamento insuficiente para importar')
@@ -131,6 +132,7 @@ class CatalogJobs:
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
             try:
+                self.store.collect_inactive()
                 self.check_space()
                 source=job['source']; matched=''
                 if source.startswith('{'):
@@ -147,6 +149,8 @@ class CatalogJobs:
                 # Never persist raw exceptions, source URLs or credentials in public status.
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET state='failed',source='',message='Falha na importação. Confira catálogo, limites, conexão e espaço.',updated=? WHERE id=?",(int(time.time()),job['id']))
+            try:self.store.collect_inactive()
+            except Exception:pass  # Retry maintenance on the next import/startup.
             return True
         finally:
             self.guard.release()
