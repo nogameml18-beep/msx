@@ -104,7 +104,10 @@ class CatalogJobs:
         return {'id':job,'state':'queued'}
     def status(self,owner,job):
         with self.store.connect() as db:
-            r=db.execute('SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE id=? AND owner=?',(job,owner)).fetchone()
+            if job:
+                r=db.execute('SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE id=? AND owner=?',(job,owner)).fetchone()
+            else:
+                r=db.execute('SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE owner=? ORDER BY created DESC,rowid DESC LIMIT 1',(owner,)).fetchone()
             return dict(r) if r else None
     def process_one(self):
         # One import at a time per service. Single-process worker is required.
