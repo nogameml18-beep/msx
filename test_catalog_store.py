@@ -36,6 +36,25 @@ class Tests(unittest.TestCase):
         a=self.db.import_stream('a',Synthetic(4))
         with self.assertRaises(ValueError):self.db.import_stream('a',io.BytesIO(b'bad\n'))
         self.assertEqual(self.db.summary('a')['version'],a['version'])
+    def test_cleanup_preserves_active_devices(self):
+        old=self.db.import_stream('a',Synthetic(120))
+        other=self.db.import_stream('b',Synthetic(40))
+        new=self.db.import_stream('a',Synthetic(80))
+        self.assertEqual(self.db.collect_inactive(),120)
+        self.assertEqual(self.db.summary('a')['version'],new['version'])
+        self.assertEqual(self.db.summary('b')['version'],other['version'])
+        self.assertIsNone(self.db.playback_url('a',old['version'],1))
+        self.assertIsNotNone(self.db.playback_url('a',new['version'],1))
+        self.assertEqual(self.db.collect_inactive(),0)
+    def test_cleanup_partial_failure(self):
+        old=self.db.import_stream('a',Synthetic(3))
+        class Broken(Synthetic):
+            def readline(self,limit):
+                if self.index>2500:raise ValueError('broken')
+                return super().readline(limit)
+        with self.assertRaises(ValueError):self.db.import_stream('a',Broken(3000))
+        self.assertEqual(self.db.collect_inactive(),2000)
+        self.assertEqual(self.db.summary('a')['version'],old['version'])
     def test_limit(self):
         with self.assertRaises(ValueError):list(iter_m3u(Synthetic(3),max_items=2))
     @unittest.skipUnless(os.getenv('WV_SCALE_TEST')=='1','opt-in scale benchmark')
@@ -47,5 +66,6 @@ class Tests(unittest.TestCase):
         p=self.db.page('a',after=n-60,limit=60,version=a['version'])
         self.assertEqual(len(p['items']),60)
         self.assertIsNone(p['next'])
+        self.assertLess(os.path.getsize(self.db.path),300_000_000)
         print(f'Synthetic catalog: {n} entries; {time.monotonic()-t:.2f}s; DB bytes={os.path.getsize(self.db.path)}')
 if __name__=='__main__':unittest.main()
