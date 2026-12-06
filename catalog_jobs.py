@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from catalog_store import CatalogStore
+from catalog_store import CatalogStore, CatalogIntegrityError
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
@@ -37,10 +37,15 @@ class TimedReader:
     def __init__(self,response,seconds=600):
         self.response=response
         self.deadline=time.monotonic()+seconds
+        self.received=0
+        self.expected=response.length
     def readline(self,limit):
         if time.monotonic()>self.deadline:
             raise ValueError('Tempo limite de importação atingido')
-        return self.response.readline(limit)
+        data=self.response.readline(limit)
+        self.received+=len(data)
+        if not data and self.expected is not None and self.received!=self.expected:raise ValueError('Transferência HTTP incompleta')
+        return data
 
 @contextlib.contextmanager
 def open_catalog(url):
@@ -228,6 +233,8 @@ class CatalogJobs:
             except Exception as error:
                 # Never persist raw exceptions, source URLs or credentials in public status.
                 message='Limite de armazenamento atingido; catálogo anterior preservado.' if isinstance(error,ValueError) and str(error)=='Espaço de armazenamento insuficiente para importar' else 'Falha na importação. Confira catálogo, limites, conexão e espaço.'
+                if isinstance(error,CatalogIntegrityError):message=str(error)
+                elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=?",(message,int(time.time()),job['id']))
             try:self.store.collect_inactive()
