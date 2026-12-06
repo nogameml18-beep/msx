@@ -8,7 +8,6 @@ from catalog_jobs import CatalogJobs, validate_url
 import credits
 from provider_registry import credentials, resolve, base_url
 import pix_payload
-import pix_bank
 from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHLY_HTML, FINANCE_HTML, TRIAL_HTML, REQUESTS_HTML, SIGNUP_HTML, BILLING_HTML, STATEMENT_HTML
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
 CATALOG_V3=None
@@ -325,8 +324,8 @@ class Handler(BaseHTTPRequestHandler):
                     if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
                     cfg=pix_payload.own_configuration(c,viewer)
                     history=pix_payload.configuration_history(c,viewer)
-                    bank=pix_bank.status(c,viewer)
-                return self.send(200,{'enabled':bool(cfg),'configuration':cfg,'history':history,'bank':bank},headers={'Cache-Control':'no-store'})
+                    whatsapp=pix_payload.confirmation_contact(c,viewer)
+                return self.send(200,{'enabled':bool(cfg),'configuration':cfg,'history':history,'whatsapp':whatsapp},headers={'Cache-Control':'no-store'})
             if path=='/api/admin/billing-overview':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})

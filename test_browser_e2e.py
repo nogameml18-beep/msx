@@ -404,6 +404,9 @@ class BrowserTests(unittest.TestCase):
                         qr=page.get_by_role('img',name='QR Code Pix da fatura')
                         expect(qr).to_be_visible()
                         page.wait_for_function("Array.from(document.images).some(i=>i.alt==='QR Code Pix da fatura'&&i.complete&&i.naturalWidth>0)")
+                        self.assertIn('R$ 5,25',page.get_by_label('Mensagem de confirmação').input_value())
+                        expect(page.get_by_role('button',name='Copiar mensagem de confirmação',exact=True)).to_be_visible()
+
                         self.assertTrue(qr.get_attribute('src').startswith('data:image/svg+xml;base64,'))
                         self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
                         expect(page.locator('#invoices')).to_contain_text('A baixa é manual')
