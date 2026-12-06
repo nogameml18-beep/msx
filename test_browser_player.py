@@ -26,7 +26,7 @@ def provider(url):
     elif action=='get_series_info':result={'info':{'plot':'Uma aventura'},'episodes':{'1':[{'id':'9','title':'Piloto','episode_num':1,'container_extension':'webm'}]}}
     elif action=='get_vod_info':result={'info':{'plot':'Sinopse de teste realista','genre':'Ação','duration':'00:45'}}
     elif action=='get_short_epg':result={'epg_listings':[{'title':'Notícias','start_timestamp':'1700000000','stop_timestamp':'1700003600'}]}
-    elif action=='get_live_streams':result=[{'stream_id':2,'category_id':'1','name':'Canal teste'}]
+    elif action=='get_live_streams':result=[{'stream_id':n,'category_id':'1','name':'Canal teste '+str(n)} for n in (2,3,4)]
     elif action=='get_vod_streams':result=[{'stream_id':n,'category_id':'1','name':'Filme '+str(n),'genre':'Ação','container_extension':'webm'} for n in range(1,64)]
     else:raise AssertionError('Unexpected provider action: '+action)
     yield io.BytesIO(json.dumps(result).encode())
@@ -167,11 +167,36 @@ class BrowserTests(unittest.TestCase):
                     page.wait_for_function("document.getElementById('video').currentTime > 0.2")
                     page.locator('#back').click()
                     nav('Ao vivo')
-                    expect(page.locator('.channelButton')).to_have_count(1)
-                    page.locator('.channelButton').click()
+                    expect(page.locator('.channelButton')).to_have_count(3)
+                    channel_requests=[]
+                    def observe(req):
+                        if req.url.endswith('/api/device/xtream/resolve') and req.method=='POST':
+                            channel_requests.append(req.post_data_json)
+                    page.on('request',observe)
+                    # Fast selections must start only the final channel.
+                    page.evaluate("() => {const b=document.querySelectorAll('.channelButton');b[0].click();b[1].click();b[2].click()}")
+                    expect(page.locator('.livePreview h2')).to_have_text('Canal teste 4')
                     expect(page.locator('.epgGuide')).to_contain_text('Notícias')
                     page.wait_for_function("document.querySelector('.previewVideo') && document.querySelector('.previewVideo').currentTime > 0.2")
-                    nav('Início')
+                    self.assertEqual([str(r['id']) for r in channel_requests],['4'])
+                    page.evaluate("window.oldPreview=document.querySelector('.previewVideo')")
+                    page.locator('.channelButton').first.click()
+                    self.assertTrue(page.evaluate("window.oldPreview.paused && !window.oldPreview.hasAttribute('src')"))
+                    expect(page.locator('.livePreview h2')).to_have_text('Canal teste 2')
+                    page.wait_for_function("document.querySelector('.previewVideo') && document.querySelector('.previewVideo').currentTime > 0.2")
+                    page.evaluate("window.oldPreview=document.querySelector('.previewVideo')")
+                    page.get_by_role('button',name='▶ Tela cheia',exact=True).click()
+                    expect(page.locator('#play')).to_be_visible()
+                    self.assertTrue(page.evaluate("window.oldPreview.paused && !window.oldPreview.hasAttribute('src')"))
+                    page.wait_for_function("document.getElementById('video').currentTime > 0.2")
+                    page.locator('#back').click()
+                    expect(page.locator('.channelButton')).to_have_count(3)
+                    # Leaving during the debounce must not issue a late request.
+                    before=len(channel_requests)
+                    page.evaluate("() => {document.querySelector('.channelButton').click();Array.from(document.querySelectorAll('#topNav button')).find(b=>b.textContent.includes('Início')).click()}")
+                    expect(page.get_by_role('heading',name='Filmes em destaque')).to_be_visible()
+                    page.wait_for_timeout(300)
+                    self.assertEqual(len(channel_requests),before)
                     expect(page.locator('.previewVideo')).to_have_count(0)
                     page.set_viewport_size({'width':390,'height':844})
                     expect(page.locator('#mobileNav')).to_be_visible()
