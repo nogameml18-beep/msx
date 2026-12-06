@@ -251,7 +251,7 @@ class XtreamDirect:
             for row in rows:
                 episode=identifier(row['id']);ext=str(row.get('container_extension') or 'mp4')
                 if not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
-                items.append({'season':str(season),'episode':str(row.get('episode_num','')),
+                items.append({'id':episode,'series_id':ident,'season':str(season),'episode':str(row.get('episode_num','')),
                     'name':str(row.get('title') or 'Episódio'),'kind':'episode',
                     'token':self._token(owner,revision,'episode',episode,ext,parent=ident)})
         return items
