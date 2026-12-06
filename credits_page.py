@@ -67,6 +67,8 @@ async function load(){
   for(const d of devices.filter(d=>!d.archived&&!d.blocked)){
    const opt=node('option',(d.name||d.mac)+' · '+d.mac);opt.value=d.code;$('device').append(opt);
   }
+  const requested=new URLSearchParams(location.search).get('code');
+  if(requested&&Array.from($('device').options).some(o=>o.value===requested))$('device').value=requested;
   $('license').hidden=false;$('activate').disabled=!$('device').value;
  }
  if(!data.entries.length)$('entries').append(node('p','Nenhuma movimentação registrada.'));
