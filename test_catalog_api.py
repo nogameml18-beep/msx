@@ -80,7 +80,10 @@ class ApiTests(unittest.TestCase):
         path='/api/admin/billing/pix'
         def pix(g,cookie):return self.post(path,{'group_id':g,'invoice_id':ids[g]},cookie)
         self.assertIn('root@example.invalid',pix(a,ca)[1]['payload'])
-        self.assertIn('parent@example.invalid',pix(b,cb)[1]['payload'])
+        parent_pix=pix(b,cb)[1]
+        self.assertIn('parent@example.invalid',parent_pix['payload'])
+        self.assertEqual(parent_pix['qr_svg_base64'],server.pix_payload.qr_svg_base64(parent_pix['payload']))
+        self.assertNotEqual(pix(a,ca)[1]['qr_svg_base64'],parent_pix['qr_svg_base64'])
         self.assertEqual(pix(c,cc)[0],503)
         self.assertEqual(config(cb,'child@example.invalid'),200)
         self.assertIn('child@example.invalid',pix(c,cc)[1]['payload'])
@@ -128,12 +131,21 @@ class ApiTests(unittest.TestCase):
             st,p,_=self.post(path,{**data,'amount_cents':1},r)
             self.assertEqual(st,200);self.assertEqual(p['amount_cents'],1000);self.assertEqual(p['mode'],'manual')
             self.assertIn('540510.00',p['payload'])
+            import base64
+            from xml.etree import ElementTree
+            svg=ElementTree.fromstring(base64.b64decode(p['qr_svg_base64'],validate=True))
+            self.assertTrue(svg.tag.endswith('svg'))
+            self.assertIsNotNone(svg.find('{http://www.w3.org/2000/svg}path'))
+            self.assertEqual(p['qr_svg_base64'],pix_payload.qr_svg_base64(p['payload']))
             self.assertEqual(p['payload'][-4:],format(binascii.crc_hqx(p['payload'][:-4].encode('ascii'),0xffff),'04X'))
             with server.connect() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM invoice_payments').fetchone()[0],0)
             payment={'action':'payment','group_id':group,'invoice_id':ident,'amount_cents':300,'method':'pix','reference':'Conferido no banco','request_id':'pix-fixture-pay-0001'}
             self.assertEqual(self.post('/api/admin/billing',payment,admin)[0],200)
-            self.assertEqual(self.post(path,data,r)[1]['amount_cents'],700)
+            updated=self.post(path,data,r)[1]
+            self.assertEqual(updated['amount_cents'],700)
+            self.assertNotEqual(updated['qr_svg_base64'],p['qr_svg_base64'])
+            self.assertEqual(updated['qr_svg_base64'],pix_payload.qr_svg_base64(updated['payload']))
             self.assertEqual(self.post('/api/admin/billing',{**payment,'amount_cents':700,'request_id':'pix-fixture-pay-0002'},admin)[0],200)
             self.assertEqual(self.post(path,data,r)[0],400)
         with self.assertRaises(ValueError):

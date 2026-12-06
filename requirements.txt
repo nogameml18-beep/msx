@@ -1,1 +1,2 @@
 cryptography>=44,<50
+qrcode==8.2

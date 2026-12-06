@@ -670,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
                     if amount<=0:raise ValueError('Fatura já quitada')
                     txid='WV'+format(ident,'X')
                     code=pix_payload.build_payload(config,amount,txid)
-                return self.send(200,{'payload':code,'amount_cents':amount,'txid':txid,'recipient':config['name'],'mode':'manual'},headers={'Cache-Control':'no-store'})
+                return self.send(200,{'payload':code,'qr_svg_base64':pix_payload.qr_svg_base64(code),'amount_cents':amount,'txid':txid,'recipient':config['name'],'mode':'manual'},headers={'Cache-Control':'no-store'})
             if path=='/api/admin/billing':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})

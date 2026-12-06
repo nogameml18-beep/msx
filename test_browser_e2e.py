@@ -401,6 +401,11 @@ class BrowserTests(unittest.TestCase):
                         page.reload()
                         page.get_by_role('button',name='Pix Copia e Cola',exact=True).click()
                         expect(page.get_by_label('Código Pix')).to_have_value(re.compile('.*54045[.]25.*'))
+                        qr=page.get_by_role('img',name='QR Code Pix da fatura')
+                        expect(qr).to_be_visible()
+                        page.wait_for_function("Array.from(document.images).some(i=>i.alt==='QR Code Pix da fatura'&&i.complete&&i.naturalWidth>0)")
+                        self.assertTrue(qr.get_attribute('src').startswith('data:image/svg+xml;base64,'))
+                        self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
                         expect(page.locator('#invoices')).to_contain_text('A baixa é manual')
                         expect(page.get_by_role('button',name='Copiar código',exact=True)).to_be_visible()
 

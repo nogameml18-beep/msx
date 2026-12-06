@@ -1,5 +1,9 @@
 """Static Pix BR Code. No bank communication or automatic settlement."""
 import binascii
+import base64
+import io
+import qrcode
+from qrcode.image.svg import SvgPathFillImage
 import os
 import re
 import unicodedata
@@ -65,3 +69,13 @@ def build_payload(config,cents,txid):
         +_field("59",_label(config["name"],25))+_field("60",_label(config["city"],15))
         +_field("62",_field("05",txid))+"6304")
     return data+f"{binascii.crc_hqx(data.encode('ascii'),0xffff):04X}"
+
+def qr_svg_base64(payload):
+    """Render the exact server-generated BR Code locally, with a four-module quiet zone."""
+    qr=qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,box_size=10,border=4)
+    qr.add_data(payload)
+    qr.make(fit=True)
+    img=qr.make_image(image_factory=SvgPathFillImage)
+    out=io.BytesIO()
+    img.save(out)
+    return base64.b64encode(out.getvalue()).decode("ascii")
