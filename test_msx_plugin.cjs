@@ -40,24 +40,28 @@ vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},l
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve));}
 function action(item){return item.action.split(':interaction:')[1].split('@')[0];}
 function grid(data){
-  assert.equal(data.compress,true);
-  const seen=new Set();
-  for(const item of data.pages[0].items){
-    const [x,y,w,h]=item.layout.split(',').map(Number);
-    assert.ok(x>=0&&y>=0&&x+w<=16&&y+h<=8,item.title+' out of grid');
-    for(let a=x;a<x+w;a++)for(let b=y;b<y+h;b++){
-      const key=a+','+b;assert.ok(!seen.has(key),'overlap '+key);seen.add(key);
+  assert.equal(typeof data.compress,'boolean');
+  const width=data.compress?16:12,height=data.compress?8:6;
+  assert.ok(Array.isArray(data.pages)&&data.pages.length>0);
+  for(const page of data.pages){
+    const seen=new Set();
+    for(const item of page.items){
+      const [x,y,w,h]=item.layout.split(',').map(Number);
+      assert.ok([x,y,w,h].every(Number.isInteger)&&x>=0&&y>=0&&w>0&&h>0&&x+w<=width&&y+h<=height,item.title+' out of grid');
+      for(let a=x;a<x+w;a++)for(let b=y;b<y+h;b++){
+        const key=a+','+b;assert.ok(!seen.has(key),'overlap '+key);seen.add(key);
+      }
     }
   }
 }
 (async()=>{
   let home=await call('home');grid(home);const homeItems=home.pages[0].items;
-  assert.equal(homeItems.length,12);assert.deepEqual(Array.from(homeItems.slice(0,3),i=>i.title),['TV ao vivo','Filmes','Séries']);
+  assert.equal(home.compress,false);assert.equal(homeItems.length,11);assert.deepEqual(Array.from(homeItems.slice(0,3),i=>i.title),['TV ao vivo','Filmes','Séries']);
   assert.ok(homeItems.some(i=>i.title==='Pesquisar'));assert.ok(homeItems.some(i=>i.title==='Top 10 filmes'));assert.ok(home.pages.some(p=>p.items.some(i=>i.title==='Vistos por último')));
-  home.pages.forEach(p=>grid({compress:true,pages:[p]}));assert.ok(homeItems.every(i=>i.color&&i.color!=='msx-glass'));
+  grid(home);assert.ok(homeItems.every(i=>i.color&&i.color!=='msx-glass'));
   assert.ok(homeItems.every(i=>i.action.startsWith('content:request:interaction:')&&!i.action.includes('device-token')));
   assert.equal(requests.filter(([url])=>url.endsWith('/xtream/top')).length,2);assert.ok(!requests.some(([url])=>url.includes('/xtream/')&&!url.endsWith('/xtream/top')),'home only requests ranking endpoints');
-  rankFixture=true;const rankedHome=await call('home');rankedHome.pages.forEach(p=>grid({compress:true,pages:[p]}));assert.equal(rankedHome.pages.length,3);assert.ok(rankedHome.pages[0].items.some(i=>i.headline==='Em destaque'&&i.image));for(const kind of ['movie','series']){const rows=rankedHome.pages.flatMap(p=>p.items).filter(i=>i.badge&&i.title.startsWith(kind+' '));assert.equal(rows.length,10);assert.deepEqual(Array.from(rows,i=>i.badge),Array.from({length:10},(_,i)=>String(i+1)))}rankFixture=false;rankFail=true;const unavailable=await call('home');assert.equal(unavailable.pages[0].items.filter(i=>i.title==='Ranking indisponível').length,2);assert.ok(unavailable.pages[0].items.some(i=>i.title==='TV ao vivo'));rankFail=false;
+  rankFixture=true;const rankedHome=await call('home');grid(rankedHome);assert.equal(rankedHome.compress,false);assert.equal(rankedHome.pages.length,4);assert.ok(rankedHome.pages[0].items.some(i=>i.headline==='Em destaque'&&i.image));for(const kind of ['movie','series']){const rows=rankedHome.pages.flatMap(p=>p.items).filter(i=>i.badge&&i.title.startsWith(kind+' '));assert.equal(rows.length,10);assert.deepEqual(Array.from(rows,i=>i.badge),Array.from({length:10},(_,i)=>String(i+1)))}rankFixture=false;rankFail=true;const unavailable=await call('home');assert.equal(unavailable.pages[0].items.filter(i=>i.title==='Ranking indisponível').length,2);assert.ok(unavailable.pages[0].items.some(i=>i.title==='TV ao vivo'));rankFail=false;
   assert.ok((await call(action(homeItems[0]))).items.some(i=>i.title==='Ação'));
   assert.ok((await call(action(homeItems[1]))).items.some(i=>i.title==='Ação'));
   assert.ok((await call(action(homeItems[2]))).items.some(i=>i.title==='Ação'));
@@ -80,7 +84,7 @@ function grid(data){
   const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
-  const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedItems.length,10);indexedHome.pages.forEach(p=>grid({compress:true,pages:[p]}));assert.ok(!indexedItems.some(i=>i.title.startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
+  const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedItems.length,10);assert.equal(indexedHome.compress,false);grid(indexedHome);assert.ok(!indexedItems.some(i=>i.title.startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
   refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('12 itens')));assert.equal(mode,'m3u');
   refreshState='failed';refreshed=await call('refreshProgress');assert.ok(refreshed.items.some(i=>i.title.includes('preservado')));assert.equal(mode,'m3u');assert.equal(revM,'rev-m');
   refreshState='running';await call('refreshList');refreshState='ready';revM='rev-m-new';refreshed=await call('refreshProgress');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'m3u');
@@ -217,7 +221,7 @@ function grid(data){
   const secondSurprise=await call(action(firstSurprise.items.find(i=>i.title==='Outra sugestão')));
   assert.ok(secondSurprise.items.some(i=>i.title==='Ação'||i.title==='Novo filme'));assert.ok(!secondSurprise.items.some(i=>i.title===chosen.title));
   assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeSurprise);
-  const detail=await call(action(secondSurprise.items.find(i=>i.title==='Ação'||i.title==='Novo filme')));assert.ok(detail.pages.length>=2);detail.pages.forEach(p=>grid({compress:true,pages:[p]}));assert.ok(detail.pages[0].items.some(i=>String(i.text).includes('Sinopse real do provedor')));assert.ok(detail.pages[0].items.some(i=>String(i.text).includes('Duração: 90 min')));assert.ok(!JSON.stringify(detail).includes('{untrusted}'));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeSurprise);
+  const detail=await call(action(secondSurprise.items.find(i=>i.title==='Ação'||i.title==='Novo filme')));assert.ok(detail.pages.length>=2);grid(detail);assert.ok(detail.pages[0].items.some(i=>String(i.text).includes('Sinopse real do provedor')));assert.ok(detail.pages[0].items.some(i=>String(i.text).includes('Duração: 90 min')));assert.ok(!JSON.stringify(detail).includes('{untrusted}'));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeSurprise);
   const backSurprise=await call(action(detail.pages[0].items.find(i=>i.title==='Voltar')));assert.ok(backSurprise.items.some(i=>i.title!==chosen.title&&(i.title==='Ação'||i.title==='Novo filme')));
   const playDetail=await call(action(detail.pages[0].items.find(i=>i.title==='Assistir')));assert.ok(playDetail.items[0].action.startsWith('video:https://'));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeSurprise+1);
   const savedLater=await call(action(playDetail.items.find(i=>i.title==='＋ Assistir mais tarde')));assert.ok(savedLater.items.some(i=>i.title==='Título salvo para assistir mais tarde.'));assert.ok(!storage.wv_native_later_v1.includes('signed-view')&&!storage.wv_native_later_v1.includes('https://'));
