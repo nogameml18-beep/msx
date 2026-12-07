@@ -103,6 +103,16 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: python -m unittest -v test_browser_e2e test_browser_player
+        env:
+          WV_VISUAL_EVIDENCE_DIR: visual-evidence
+      - name: Preserve real browser screenshots (synthetic test catalog)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: whovision-web-visual-evidence
+          path: visual-evidence/*.png
+          if-no-files-found: warn
+          retention-days: 14
       - name: Web player recovery, stability and profiles
         run: node test_resume_player.cjs && node test_profiles_player.cjs
   msx-native:
