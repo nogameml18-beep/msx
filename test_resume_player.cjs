@@ -124,3 +124,18 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   assert.equal(created,200);assert.equal(destroyed,created);assert.equal(peakEngines,1);assert.equal(failures.length,0);
   console.log('300 simulated playback cycles: '+created+' engines created/destroyed; zero retained listeners/timers');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+/* A stalled engine download must not poison future playback attempts. */
+(async()=>{
+  const timers=new Map(),scripts=[];let id=0;
+  const head={appendChild(s){s.parentNode=this;scripts.push(s)},removeChild(s){s.parentNode=null}};
+  const c=vm.createContext({el:()=>({}),document:{head},setTimeout:(fn,ms)=>{assert.equal(ms,15000);timers.set(++id,fn);return id},clearTimeout:k=>timers.delete(k)});
+  vm.runInContext(js.slice(js.indexOf('var mediaLoads='),js.indexOf('function bufferProfile(')),c);
+  const first=c.loadMediaLibrary('hls');assert.equal(first,c.loadMediaLibrary('hls'));
+  const rejected=assert.rejects(first,/indisponível/);Array.from(timers.values())[0]();await rejected;
+  assert.equal(scripts[0].parentNode,null);assert.equal(timers.size,0);
+  const retry=c.loadMediaLibrary('hls');assert.notEqual(first,retry);scripts[1].onload();await retry;
+  assert.equal(c.loadMediaLibrary('hls'),retry);assert.equal(timers.size,0);
+  const second=c.loadMediaLibrary('mpegts');const failed=assert.rejects(second,/indisponível/);scripts[2].onerror();await failed;
+  assert.equal(scripts[2].parentNode,null);assert.equal(timers.size,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
