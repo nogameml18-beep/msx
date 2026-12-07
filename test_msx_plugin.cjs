@@ -39,7 +39,7 @@ class XHR {
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas'];
-  if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)||/^WhoVision \| (Filmes|Séries|TV ao vivo) · Catálogo$/.test(result.headline)){
+  if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)||/^WhoVision \| (Filmes|Séries|TV ao vivo) · Catálogo$/.test(result.headline)||/ \| Temporada(?:s| .+)$/.test(result.headline)){
     assert.ok(!result.template&&!result.items,'manual layout must use pages');
     grid(result);
     return {...result,items:result.pages[0].items};
@@ -161,12 +161,12 @@ function grid(data){
   const seriesCats=await call('xseriesp0'),seriesPage=await call(action(seriesCats.items[1]));
   await call(action(seriesPage.items.find(i=>i.title==='Recém-adicionados · 30 dias')));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/page')).at(-1)[1].order,'recent');
   const series=await call(action(seriesPage.items[1]));assert.equal(series.items[1].title,'Temporada 1 (45 episódios)');assert.equal(series.items[2].title,'Temporada 2 (1 episódios)');
-  const season1=await call(action(series.items[1]));assert.equal(season1.items[1].title,'E1 | Piloto 1');assert.equal(season1.items.length,42);
-  const season2page=await call(action(season1.items.find(i=>i.title==='Próximos episódios')));assert.equal(season2page.items[1].title,'E41 | Piloto 41');assert.equal(season2page.items.length,7);
+  const season1=await call(action(series.items[1]));assert.equal(season1.items[1].title,'E1 | Piloto 1');assert.equal(season1.items.filter(i=>/^E\d+ \|/.test(i.title)).length,12);
+  const season2page=await call(action(season1.items.find(i=>i.title==='Próximos episódios')));assert.equal(season2page.items[1].title,'E13 | Piloto 13');assert.equal(season2page.items.filter(i=>/^E\d+ \|/.test(i.title)).length,12);
   const oldEpisode=action(season2page.items[1]),generationBefore=episodeGeneration;
   const episodePlay=await call(oldEpisode);assert.ok(episodePlay.items[0].action.startsWith('video:https://'));assert.equal(episodeGeneration,generationBefore+1);
-  assert.equal(requests.filter(([u])=>u.endsWith('/play')).at(-1)[1].item_token,'episode-'+episodeGeneration+'-140');
-  const returned=await call(action(episodePlay.items[1]));assert.equal(returned.items[1].title,'E41 | Piloto 41');
+  assert.equal(requests.filter(([u])=>u.endsWith('/play')).at(-1)[1].item_token,'episode-'+episodeGeneration+'-112');
+  const returned=await call(action(episodePlay.items[1]));assert.equal(returned.items[1].title,'E13 | Piloto 13');
   await call(action(seriesPage.items[1]));const expiredEpisode=await call(oldEpisode);assert.ok(expiredEpisode.items.some(i=>i.title.includes('expirou')));
   // Local favorites store identifiers only; never playback URLs or bearer tokens.
   const movieList=await call('xmoviep0'),movies=await call(action(movieList.items[1]));
