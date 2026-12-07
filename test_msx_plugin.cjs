@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let historyWrites=0,rankFixture=false,rankFail=false;
+let historyWrites=0,rankFixture=false,rankFail=false,responseOverride=null;
 let handler, poll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 class XHR {
   open(method,url){if(setupFailure){setupFailure=false;throw Error('synthetic network setup failure')}this.url=url;}
@@ -16,7 +16,7 @@ class XHR {
     switch(this.url){
       case '/api/device/status':if(statusOverride){this.status=statusOverride.status;result=statusOverride.body;break}result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,playlist_id:mode==='xtream'?'test-x':'test-m',code:deviceCode,mac:'02:00:00:00:00:01'};break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
-      case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',logo:'https://example.invalid/cover.jpg',token:'private-ref'}]};if(recommendFixture&&d.kind==='movie'){result.items.push({kind:'movie',category:'7',id:'124',name:'Novo filme'},{kind:'movie',category:'99',id:'125',name:'Outra categoria'});result.count=3}break;
+      case '/api/device/xtream/page':result={version:'rev-x',count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',logo:'https://example.invalid/cover.jpg',token:'private-ref'}]};if(recommendFixture&&d.kind==='movie'){result.items.push({kind:'movie',category:'7',id:'124',name:'Novo filme'},{kind:'movie',category:'99',id:'125',name:'Outra categoria'});result.count=3}break;
       case '/api/device/xtream/search':lastQuery=d.query;if(searchOverride){result=searchOverride;break}if(searchBulk){const offset=d.cursor?d.cursor.offset:0;if(d.cursor)assert.deepEqual(d.cursor,{kind:1,category:0,offset});result={version:'rev-x',items:Array.from({length:60},(_,n)=>({kind:'movie',category:'7',id:String(offset+n+1000),name:'Ação '+(offset+n),category_name:'Filmes'})),next:{kind:1,category:0,offset:offset+60}};break}result={version:'rev-x',items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
       case '/api/device/xtream/resolve':result={token:'private-ref'};break;
       case '/api/device/xtream/details':result={plot:'Sinopse real do provedor '+('aventura '.repeat(100))+'{untrusted}',genre:'Ação',duration:'90 min',rating:'8.0',cast:'Elenco teste'};break;
@@ -33,7 +33,7 @@ class XHR {
       case '/api/device/catalog/play':result={url:'https://example.invalid/movie/m3u/1.mp4'};break;
       default:throw Error(this.url);
     }
-    this.responseText=JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
+    if(responseOverride&&this.url===responseOverride.path)result=responseOverride.body;this.responseText=JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
@@ -68,6 +68,14 @@ function grid(data){
   assert.ok((await call(action(homeItems[1]))).items.some(i=>i.title==='Ação'));
   assert.ok((await call(action(homeItems[2]))).items.some(i=>i.title==='Ação'));
   assert.ok((await call('topmovie')).items.some(i=>i.title.includes('Ainda não há reproduções')));
+  // Invalid provider fields and stale revisions fail closed and leave navigation available.
+  responseOverride={path:'/api/device/xtream/categories',body:[{id:'7@invalid',name:'Inválida'}]};assert.ok((await call('xlivep0')).headline.includes('Conexão'));responseOverride=null;
+  const validCats=await call('xmoviep0'),moviePath=action(validCats.items[1]);
+  responseOverride={path:'/api/device/xtream/page',body:{version:'old',count:1,next:null,items:[{kind:'movie',id:'123',category:'7',name:'Antigo'}]}};assert.ok((await call(moviePath)).headline.includes('Conexão'));responseOverride=null;
+  const validMovie=await call(moviePath),movieAction=action(validMovie.items.find(i=>i.title==='Ação'));
+  const priorRequests=requests.filter(([u])=>u.endsWith('/xtream/play')).length;
+  responseOverride={path:'/api/device/xtream/resolve',body:{token:''}};assert.ok((await call(movieAction)).headline.includes('Conexão'));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/play')).length,priorRequests);responseOverride=null;
+  assert.ok((await call(moviePath)).items.some(i=>i.title==='Ação'));
   let search=await call('search');grid(search);
   search=await call('sk0');grid(search);assert.equal(lastQuery,'A');
   assert.ok(search.pages[0].items.some(i=>i.title==='Ação'));
