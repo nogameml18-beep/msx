@@ -139,3 +139,25 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const second=c.loadMediaLibrary('mpegts');const failed=assert.rejects(second,/indisponível/);scripts[2].onerror();await failed;
   assert.equal(scripts[2].parentNode,null);assert.equal(timers.size,0);
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+/* HLS fatal decode errors get one bounded engine-level recovery per attachment. */
+(async()=>{
+  const timers=new Map(),listeners=new Map(),failures=[];let timerId=0,recoveries=0,engine;
+  const v={paused:false,ended:false,seeking:false,readyState:2,currentTime:20,videoWidth:1280,videoHeight:720,buffered:{length:0},classList:{toggle(){}},addEventListener(n,fn){if(!listeners.has(n))listeners.set(n,new Set());listeners.get(n).add(fn)},removeEventListener(n,fn){listeners.get(n)?.delete(fn)},pause(){this.paused=true},play(){this.paused=false;return Promise.resolve()},removeAttribute(){},load(){},canPlayType(){return ''}};
+  function Hls(config){this.config=config;this.events={};engine=this}
+  Hls.isSupported=()=>true;Hls.Events={ERROR:'error',MANIFEST_PARSED:'manifest'};Hls.ErrorTypes={NETWORK_ERROR:'network',MEDIA_ERROR:'media'};
+  Hls.prototype.on=function(n,fn){this.events[n]=fn};Hls.prototype.attachMedia=Hls.prototype.loadSource=Hls.prototype.destroy=function(){};
+  Hls.prototype.recoverMediaError=function(){recoveries++};
+  const m=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),lastMedia:null,loadMediaLibrary:()=>Promise.resolve(),Hls,window:{Hls}});
+  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),m);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  function emit(n){for(const fn of Array.from(listeners.get(n)||[]))fn()}
+  function timer(ms){return Array.from(timers.values()).find(t=>t.ms===ms)}
+  function error(){engine.events.error(null,{fatal:true,type:'media'})}
+  async function open(live){m.attachMedia(v,'https://example.invalid/video.m3u8',live,()=>{},(...args)=>failures.push(args));await flush();engine.events.manifest();emit('playing');assert.equal(engine.config.lowLatencyMode,live);assert.equal(engine.config.capLevelToPlayerSize,true)}
+  await open(true);error();assert.equal(recoveries,1);assert.ok(timer(8000));emit('playing');assert.equal(timer(8000),undefined);assert.equal(failures.length,0);
+  error();assert.equal(recoveries,1);assert.equal(failures.length,1);
+  await open(false);error();assert.equal(recoveries,2);timer(8000).fn();assert.equal(failures.length,2);assert.equal(failures[1][1],true);assert.equal(timer(8000),undefined);
+  await open(true);error();m.detachMedia(v);assert.equal(timer(8000),undefined);
+  console.log('HLS bounded recovery and live/VOD configuration passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
