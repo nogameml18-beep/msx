@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import contextmanager
 import tempfile
 import threading
 import unittest
@@ -18,17 +19,17 @@ class CreditTests(unittest.TestCase):
             credits.init(c)
     def tearDown(self):
         self.tmp.cleanup()
+    @contextmanager
     def connection(self):
         c=sqlite3.connect(self.path,timeout=5)
-        c.row_factory=sqlite3.Row
-        return c
-    def adjust(self,delta,request="request-00000001",group=1,reason="Manual adjustment"):
-        c=self.connection()
         try:
-            with c:
-                c.execute("BEGIN IMMEDIATE")
-                return credits.adjust(c,dict(group_id=group,delta=delta,request_id=request,reason=reason),"admin",100)
+            c.row_factory=sqlite3.Row
+            with c:yield c
         finally:c.close()
+    def adjust(self,delta,request="request-00000001",group=1,reason="Manual adjustment"):
+        with self.connection() as c:
+            c.execute("BEGIN IMMEDIATE")
+            return credits.adjust(c,dict(group_id=group,delta=delta,request_id=request,reason=reason),"admin",100)
     def test_balance_and_replay(self):
         self.assertEqual(self.adjust(10)["balance"],10)
         self.assertTrue(self.adjust(10)["replayed"])

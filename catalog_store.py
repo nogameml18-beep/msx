@@ -133,11 +133,11 @@ class CatalogStore:
     @contextmanager
     def connect(self):
         db=sqlite3.connect(self.path,timeout=30)
-        db.row_factory=sqlite3.Row
-        db.create_function('wv_normalize',1,normalize,deterministic=True)
-        db.execute('PRAGMA foreign_keys=ON')
-        db.execute('PRAGMA cache_size=-8192')
         try:
+            db.row_factory=sqlite3.Row
+            db.create_function('wv_normalize',1,normalize,deterministic=True)
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('PRAGMA cache_size=-8192')
             with db:
                 yield db
         finally:

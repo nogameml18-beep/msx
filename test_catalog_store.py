@@ -21,6 +21,20 @@ class Tests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.db=CatalogStore(os.path.join(self.tmp.name,'test.sqlite3'))
     def tearDown(self):self.tmp.cleanup()
+    def test_connection_closed_if_initialization_fails(self):
+        from unittest.mock import MagicMock,patch
+        import sqlite3
+        db=MagicMock()
+        for failing in ('create_function','execute'):
+            db.reset_mock()
+            db.create_function.side_effect=None;db.execute.side_effect=None
+            getattr(db,failing).side_effect=sqlite3.OperationalError('synthetic initialization failure')
+            with patch('catalog_store.sqlite3.connect',return_value=db):
+                with self.assertRaises(sqlite3.OperationalError):
+                    with self.db.connect():
+                        self.fail('connection must not be yielded')
+            db.close.assert_called_once_with()
+
     def test_import_page_and_isolation(self):
         a=self.db.import_stream('a',Synthetic(121))
         p=self.db.page('a',limit=60)

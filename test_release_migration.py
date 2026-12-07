@@ -3,6 +3,7 @@ All records and credentials are synthetic; no production DB is opened.
 """
 import base64,io,json,os,secrets,sqlite3,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 import server
 from catalog_jobs import CatalogJobs
@@ -52,7 +53,7 @@ jobs.close()
                         self.assertTrue(row['source'].startswith('enc:v1:'))
                         self.assertEqual(jobs.vault.open(row['source'],'job:'+pending['playlist']+':'+pending['id']),'http://example.invalid/catalog')
                     self.assertEqual(jobs.status(pending['playlist'],pending['id'])['state'],'queued')
-                    with sqlite3.connect(root/'whovision.sqlite3') as db:
+                    with closing(sqlite3.connect(root/'whovision.sqlite3')) as db:
                         row=db.execute('SELECT name,tokenhash,expires FROM devices WHERE code=?',(owner,)).fetchone()
                     self.assertEqual(row[0],'Migration fixture')
                     self.assertEqual(row[1],server.digest('synthetic-device-token'))
