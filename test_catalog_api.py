@@ -198,11 +198,13 @@ class ApiTests(unittest.TestCase):
         allowed=server.public_origins('https://'+app+', https://'+panel+'/')
         for invalid in ('http://app.example.invalid','https://*.example.invalid','https://app.example.invalid/path','https://app.example.invalid:443','https://app.example.invalid@evil.invalid'):
             with self.assertRaises(ValueError):server.public_origins(invalid)
-        def request(method,path,host,origin=None,body=None,forwarded=None):
+        def request(method,path,host,origin=None,body=None,forwarded=None,cookie=None,site=None):
             c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
             headers={'Host':host}
             if origin:headers['Origin']=origin
             if forwarded:headers['X-Forwarded-Host']=forwarded
+            if cookie:headers['Cookie']=cookie
+            if site:headers['Sec-Fetch-Site']=site
             if body is not None:headers['Content-Type']='application/json'
             try:
                 c.request(method,path,body=json.dumps(body) if body is not None else None,headers=headers)
@@ -222,6 +224,21 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(request('POST','/api/admin/login','evil.invalid','https://'+panel,login,forwarded=panel)[0],403)
             status,_,cookie=request('POST','/api/admin/login',panel,'https://'+panel,login)
             self.assertEqual(status,200);self.assertIn('; Secure',cookie);self.assertNotIn('Domain=',cookie)
+            session=cookie.split(';')[0]
+            # Browser cross-site signals must not authorize a logout even without Origin.
+            self.assertEqual(request('POST','/api/admin/logout',panel,body={},cookie=session,site='cross-site')[0],403)
+            self.assertIn(session.split('=',1)[1],server.SESSIONS)
+            # Ambiguous Origin headers must fail, even when the first value is valid.
+            conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                conn.putrequest('POST','/api/admin/logout',skip_host=True)
+                conn.putheader('Host',panel);conn.putheader('Origin','https://'+panel);conn.putheader('Origin','https://evil.invalid')
+                conn.putheader('Cookie',session);conn.putheader('Content-Type','application/json');conn.putheader('Content-Length','2')
+                conn.endheaders(b'{}');response=conn.getresponse();self.assertEqual(response.status,403);response.read()
+            finally:conn.close()
+            self.assertIn(session.split('=',1)[1],server.SESSIONS)
+            st,_,cleared=request('POST','/api/admin/logout',panel,'https://'+panel,{},cookie=session,site='same-origin')
+            self.assertEqual(st,200);self.assertIn('Max-Age=0',cleared);self.assertIn('; Secure',cleared);self.assertNotIn(session.split('=',1)[1],server.SESSIONS)
             self.assertEqual(request('POST','/api/device/register',app,'https://'+app,{})[0],200)
             self.assertEqual(request('POST','/api/admin/backup','evil.invalid')[0],403)
 
