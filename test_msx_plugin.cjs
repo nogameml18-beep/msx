@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let historyWrites=0;
+let historyWrites=0,rankFixture=false;
 let handler, poll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 class XHR {
   open(method,url){if(setupFailure){setupFailure=false;throw Error('synthetic network setup failure')}this.url=url;}
@@ -23,7 +23,7 @@ class XHR {
       case '/api/device/xtream/episodes':episodeGeneration++;result=[{id:'900',season:'2',episode:'1',name:'Final',token:'episode-'+episodeGeneration+'-900'},...Array.from({length:45},(_,i)=>({id:String(100+i),season:'1',episode:String(i+1),name:'Piloto '+(i+1),token:'episode-'+episodeGeneration+'-'+(100+i)})).reverse()];break;
       case '/api/device/xtream/play':result={url:'https://example.invalid/movie/test/123.mp4',view_ticket:'signed-view-'+requests.length};break;
       case '/api/device/xtream/view':viewCalls++;viewCount++;result={recorded:true};break;
-      case '/api/device/xtream/top':result=viewCount&&d.kind==='movie'?[{kind:'movie',category:'7',id:'123',name:'Ação',views:viewCount}]:[];break;
+      case '/api/device/xtream/top':if(rankFixture){result=Array.from({length:10},(_,j)=>({kind:d.kind,category:'7',id:String(j+1),name:d.kind+' '+(j+1),logo:'https://example.invalid/cover.jpg'}));break}result=viewCount&&d.kind==='movie'?[{kind:'movie',category:'7',id:'123',name:'Ação',views:viewCount}]:[];break;
       case '/api/device/playlists':result=[{id:'test-x',name:'Xtream',ready:true,selected:mode==='xtream'},{id:'test-m',name:'M3U',ready:true,selected:mode==='m3u'}];break;
       case '/api/device/playlists/refresh':result=mode==='xtream'?{state:'ready',mode:'xtream'}:{state:'queued',id:'job-1',playlist:'test-m'};break;
       case '/api/device/playlists/refresh-status':result={state:refreshState,count:refreshState==='running'?12:1};break;
@@ -52,11 +52,12 @@ function grid(data){
 }
 (async()=>{
   let home=await call('home');grid(home);const homeItems=home.pages[0].items;
-  assert.equal(homeItems.length,18);assert.deepEqual(Array.from(homeItems.slice(0,3),i=>i.title),['TV ao vivo','Filmes','Séries']);
-  assert.ok(homeItems.some(i=>i.title==='Pesquisar'));assert.ok(homeItems.some(i=>i.title==='Top 10 filmes'));assert.ok(homeItems.some(i=>i.title==='Vistos por último'));
-  assert.equal(new Set(homeItems.map(action)).size,18);
+  assert.equal(homeItems.length,12);assert.deepEqual(Array.from(homeItems.slice(0,3),i=>i.title),['TV ao vivo','Filmes','Séries']);
+  assert.ok(homeItems.some(i=>i.title==='Pesquisar'));assert.ok(homeItems.some(i=>i.title==='Top 10 filmes'));assert.ok(home.pages.some(p=>p.items.some(i=>i.title==='Vistos por último')));
+  home.pages.forEach(p=>grid({compress:true,pages:[p]}));assert.ok(homeItems.every(i=>i.color&&i.color!=='msx-glass'));
   assert.ok(homeItems.every(i=>i.action.startsWith('content:request:interaction:')&&!i.action.includes('device-token')));
-  assert.ok(!requests.some(([url])=>url.includes('/xtream/')),'home must not call the provider');
+  assert.equal(requests.filter(([url])=>url.endsWith('/xtream/top')).length,2);assert.ok(!requests.some(([url])=>url.includes('/xtream/')&&!url.endsWith('/xtream/top')),'home only loads local rankings');
+  rankFixture=true;const rankedHome=await call('home');rankedHome.pages.forEach(p=>grid({compress:true,pages:[p]}));assert.equal(rankedHome.pages.length,3);assert.ok(rankedHome.pages[0].items.some(i=>i.headline==='Em destaque'&&i.image));for(const kind of ['movie','series']){const rows=rankedHome.pages.flatMap(p=>p.items).filter(i=>i.badge&&i.title.startsWith(kind+' '));assert.equal(rows.length,10);assert.deepEqual(Array.from(rows,i=>i.badge),Array.from({length:10},(_,i)=>String(i+1)))}rankFixture=false;
   assert.ok((await call(action(homeItems[0]))).items.some(i=>i.title==='Ação'));
   assert.ok((await call(action(homeItems[1]))).items.some(i=>i.title==='Ação'));
   assert.ok((await call(action(homeItems[2]))).items.some(i=>i.title==='Ação'));
@@ -79,7 +80,7 @@ function grid(data){
   const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
-  const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedItems.length,11);assert.ok(!indexedItems.some(i=>i.title.startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
+  const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedItems.length,10);indexedHome.pages.forEach(p=>grid({compress:true,pages:[p]}));assert.ok(!indexedItems.some(i=>i.title.startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
   refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('12 itens')));assert.equal(mode,'m3u');
   refreshState='failed';refreshed=await call('refreshProgress');assert.ok(refreshed.items.some(i=>i.title.includes('preservado')));assert.equal(mode,'m3u');assert.equal(revM,'rev-m');
   refreshState='running';await call('refreshList');refreshState='ready';revM='rev-m-new';refreshed=await call('refreshProgress');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'m3u');
