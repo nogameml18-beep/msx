@@ -1,4 +1,6 @@
 # Teste isolado da RC4 no Windows. Execute no PowerShell com Git e Docker Desktop ativos.
+[CmdletBinding()]
+param([switch]$SmokeOnly, [ValidateRange(1024,65535)][int]$Port=18080)
 $ErrorActionPreference = 'Stop'
 $sha = '341c6c8c75175a8a56808ad63256fe0260c5aec6'
 $runId = [Guid]::NewGuid().ToString('N').Substring(0,12)
@@ -6,7 +8,6 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) "whovision-rc4-$runId"
 $image = "whovision-rc4:$runId"
 $container = "whovision-rc4-$runId"
 $volume = "whovision-rc4-data-$runId"
-$port = 18080
 function Assert-Exit($step) { if ($LASTEXITCODE -ne 0) { throw "$step falhou ($LASTEXITCODE)." } }
 Get-Command git,docker -ErrorAction Stop | Out-Null
 docker info --format '{{.ServerVersion}}'
@@ -37,6 +38,7 @@ try {
   if ($start.parameter -ne "content:request:interaction:home@$base/msx/plugin.html") { throw 'Parametro MSX inesperado.' }
   $login = Invoke-RestMethod "$base/api/admin/login" -Method Post -ContentType 'application/json' -Body (@{email=$email;password=$password}|ConvertTo-Json -Compress) -SessionVariable session
   if ($login.ok -ne $true) { throw 'Login local falhou.' }
+  if ($SmokeOnly) { Write-Host 'SMOKE OK: health, start.json, login'; return }
   Write-Host "RC4 local: $base/admin"
   Write-Host "Player web: $base/tv"
   Write-Host "Email de teste: $email"
@@ -47,5 +49,8 @@ try {
   Read-Host 'Pressione Enter para parar o servidor local' | Out-Null
 } finally {
   docker stop $container 2>$null | Out-Null
-  Write-Host "Container parado. Volume mantido: $volume. Nenhum dado de producao foi usado."
+  if ($SmokeOnly) {
+    docker rm $container 2>$null | Out-Null
+    docker volume rm $volume | Out-Null
+  } else { Write-Host "Container parado. Volume mantido: $volume. Nenhum dado de producao foi usado." }
 }
