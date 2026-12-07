@@ -243,7 +243,7 @@ function grid(data){
   assert.ok(actions.some(a=>a.startsWith('resume:clear:context:wv:')));
   assert.ok((await call('hist0')).items.some(i=>i.title.includes('Nenhuma reprodução')));
   // Profile isolation: same device, list, revision and movie, different favorites and resume keys.
-  let pm=await call('profiles');assert.ok(pm.items.some(i=>i.title==='Principal | Em uso'));
+  let pm=await call('profiles');assert.ok(pm.items.some(i=>i.title==='Principal | Em uso'));grid(pm);assert.equal(action(named(pm.items,'♡ Favoritos')),'fav0');assert.equal(action(named(pm.items,'Vistos por último')),'recent0');assert.ok(!homeItems.some(i=>i.title==='Favoritos'||i.title==='Vistos por último'));
   let form=await call(action(pm.items.find(i=>i.title==='Adicionar perfil')));grid(form);
   form=await call('pk0');form=await call('pk13');form=await call('pk0');grid(form);
   pm=await call('pksave');assert.ok(pm.items.some(i=>i.title==='ANA'));
