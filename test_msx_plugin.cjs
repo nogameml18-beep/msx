@@ -122,6 +122,14 @@ function grid(data){
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
   const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedHome.compress,true);grid(indexedHome);assert.ok(!indexedItems.some(i=>String(i.title||'').startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
+  // M3U Home samples real items with one bounded query, and caches the same list while browsing highlights.
+  responseOverride={path:'/api/device/catalog/page',body:{version:revM,items:[{kind:'movie',category:'Filmes',seq:1,name:'Ação'},{kind:'movie',category:'Filmes',seq:2,name:'Comédia',logo:'https://example.invalid/m3u.jpg'},{kind:'movie',category:'Outra',seq:3,name:'Fora da categoria'}],next:null}};
+  const beforeM3UHighlights=requests.filter(([u])=>u.endsWith('/catalog/page')).length;
+  const multiM3U=await call('home');grid(multiM3U);assert.equal(multiM3U.pages[0].items.find(i=>i.headline==='Em destaque').title,'Comédia');assert.ok(multiM3U.pages[0].items.some(i=>i.title==='Ação'&&i.layout==='2,5,2,3'));assert.ok(!JSON.stringify(multiM3U).includes('Fora da categoria'));
+  const nextM3U=await call(action(named(multiM3U.pages[0].items,'›')));grid(nextM3U);assert.equal(nextM3U.pages[0].items.find(i=>i.headline==='Em destaque').title,'Ação');assert.equal(requests.filter(([u])=>u.endsWith('/catalog/page')).length,beforeM3UHighlights+1);
+  responseOverride=null;
+  // Restore initial Home so remaining checks use the original sample.
+  await call('home');
   const indexedHero=indexedItems.find(i=>i.headline==='Em destaque');assert.equal(indexedHero.title,'Ação');assert.ok(action(named(indexedItems,'▶ Assistir')).startsWith('lp'));const indexedPlayback=await call(action(named(indexedItems,'▶ Assistir')));assert.ok(indexedPlayback.items[0].action.startsWith('video:https://'));responseOverride={path:'/api/device/catalog/page',body:{version:'old',items:[{kind:'movie',category:'Filmes',seq:1,name:'Antigo'}],next:null}};const fallbackHome=await call('home');grid(fallbackHome);assert.ok(fallbackHome.pages[0].items.some(i=>i.title==='Filmes em destaque'));assert.ok(!JSON.stringify(fallbackHome).includes('Antigo'));responseOverride=null;
   // Switch catalog revision to force a fresh summary; verify channel-only lists still have a real hero.
   revM='rev-m-live';responseOverride={path:'/api/device/catalog/summary',body:{version:revM,groups:[{kind:'live',category:'Canais',count:1}]}};
