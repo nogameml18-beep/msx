@@ -1141,7 +1141,19 @@ class ApiTests(unittest.TestCase):
         st,_,reseller=self.post('/api/admin/login',credentials)
         self.assertEqual(st,200);reseller=reseller.split(';')[0]
         self.assertEqual(get('/api/admin/account',reseller)[1]['role'],'reseller')
-        self.assertEqual([d['code'] for d in get('/api/admin/devices',reseller)[1]],[a['code']])
+        # A large unrelated tenant must not be materialized by the scoped query.
+        with server.connect() as db:
+            others=[(format(0xA000000000+i,'010X'),'scope-fixture-'+str(i),'Other tenant',i) for i in range(2000)]
+            db.executemany('INSERT INTO devices(code,tokenhash,name,seen) VALUES (?,?,?,?)',others)
+            db.executemany('INSERT INTO client_meta(code,group_id) VALUES (?,?)',[(r[0],gb) for r in others])
+            plan=db.execute('EXPLAIN QUERY PLAN SELECT d.code FROM client_meta m JOIN devices d ON d.code=m.code WHERE m.group_id=? ORDER BY d.seen DESC',(ga,)).fetchall()
+            self.assertTrue(any('client_meta_group_code' in r[3] for r in plan),[tuple(r) for r in plan])
+        status,scoped=get('/api/admin/devices',reseller)
+        self.assertEqual(status,200)
+        self.assertEqual([d['code'] for d in scoped],[a['code']])
+        status,all_devices=get('/api/admin/devices',cookie)
+        self.assertEqual(status,200)
+        self.assertEqual(len(all_devices),2002)
         self.assertEqual([g['id'] for g in get('/api/admin/client-groups',reseller)[1]],[ga])
         self.assertEqual(get('/api/admin/reseller-accounts',reseller)[0],401)
         self.assertEqual(get('/api/admin/provider',reseller)[0],401)
