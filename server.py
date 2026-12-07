@@ -38,6 +38,7 @@ RATE_KEY_LIMIT=20000
 RATE_MAX_WINDOW=3600
 RATE_LAST_SWEEP=0.0
 HTTP_SOCKET_TIMEOUT=20
+HTTP_CONNECTION_LIMIT=64
 DAY=86400
 MAX_CATALOG_BYTES=80_000_000
 MAX_CATALOG_ITEMS=200_000
@@ -237,6 +238,55 @@ def parse_m3u(s):
             if len(items)>MAX_CATALOG_ITEMS: raise ValueError('Catálogo excede 200 mil itens')
     return items
 
+class BoundedHTTPServer(ThreadingHTTPServer):
+    """Bound connection-handler threads; overload replies are best effort."""
+    request_queue_size=64
+    def __init__(self,address,handler,max_connections=HTTP_CONNECTION_LIMIT):
+        if type(max_connections) is not int or not 1<=max_connections<=256:
+            raise ValueError('Limite HTTP inválido')
+        self.connection_limit=max_connections
+        self.connection_lock=threading.Lock()
+        self.connection_slots=threading.BoundedSemaphore(max_connections)
+        self.connection_active=0
+        self.connection_peak=0
+        self.connection_rejected=0
+        super().__init__(address,handler)
+
+    def connection_stats(self):
+        with self.connection_lock:
+            return {'limit':self.connection_limit,'active':self.connection_active,
+                    'peak':self.connection_peak,'rejected':self.connection_rejected}
+
+    def process_request(self,request,client_address):
+        with self.connection_lock:
+            admitted=self.connection_slots.acquire(blocking=False)
+            if admitted:
+                self.connection_active+=1
+                self.connection_peak=max(self.connection_peak,self.connection_active)
+            else:
+                self.connection_rejected+=1
+        if not admitted:
+            try:
+                request.setblocking(False)
+                request.send(b'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 2\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n')
+            except OSError:pass
+            finally:self.shutdown_request(request)
+            return
+        try:super().process_request(request,client_address)
+        except BaseException:
+            self.release_connection()
+            raise
+
+    def release_connection(self):
+        with self.connection_lock:
+            self.connection_active-=1
+            self.connection_slots.release()
+
+    def process_request_thread(self,request,client_address):
+        try:super().process_request_thread(request,client_address)
+        finally:self.release_connection()
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout=HTTP_SOCKET_TIMEOUT  # Socket inactivity timeout, not total request duration.
     def log_message(self,fmt,*args):
@@ -367,7 +417,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 if identity['role']!='admin' or identity.get('delegated'):return self.send(403,{'error':'Diagnóstico exclusivo do administrador'})
                 if not self.rate('operational-diagnostics',30,60):return self.send(429,{'error':'Aguarde antes de atualizar o diagnóstico'})
-                result=operational_diagnostics.snapshot(DB,CATALOG_V3,BACKUP_GATE)
+                result=operational_diagnostics.snapshot(DB,CATALOG_V3,BACKUP_GATE,self.server)
                 if path.startswith('/api/'):return self.send(200,result)
                 return self.send(200,operational_diagnostics.render(result),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"})
             if path=='/health':return self.send(200,{'ok':True})
@@ -1490,4 +1540,4 @@ if __name__=='__main__':
     init()
     CATALOG_V3=CatalogJobs(DB.parent/'catalog-v3.sqlite3'); CATALOG_V3.scoped_provider_urls=scoped_provider_urls; CATALOG_V3.migration_allowed=migration_allowed; provision_provider_identities(); CATALOG_V3.start()
     threading.Thread(target=billing_worker,daemon=True,name='billing-closure').start()
-    host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);ThreadingHTTPServer((host,port),Handler).serve_forever()
+    host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);BoundedHTTPServer((host,port),Handler).serve_forever()

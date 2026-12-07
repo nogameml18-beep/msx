@@ -37,7 +37,7 @@ class ApiTests(unittest.TestCase):
         server.SESSIONS.clear();server.ATTEMPTS.clear()
         server.init()
         server.CATALOG_V3=CatalogJobs(Path(self.tmp.name)/'catalog.sqlite3',opener=fake_open)
-        self.http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+        self.http=server.BoundedHTTPServer(('127.0.0.1',0),server.Handler)
         self.thread=threading.Thread(target=self.http.serve_forever,daemon=True);self.thread.start()
     def tearDown(self):
         self.http.shutdown();self.http.server_close();self.thread.join()
@@ -51,6 +51,54 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def test_bounded_http_connections_overload_and_recovery(self):
+        import socket,time
+        from http.server import BaseHTTPRequestHandler
+        entered=threading.Event()
+        release=threading.Event()
+        class Fixture(BaseHTTPRequestHandler):
+            timeout=0.2
+            def do_GET(self):
+                if self.path=='/hold':
+                    entered.set()
+                    release.wait(3)
+                if self.path=='/fail':raise RuntimeError('synthetic handler failure')
+                self.send_response(200);self.send_header('Content-Length','0');self.end_headers()
+        class QuietServer(server.BoundedHTTPServer):
+            def handle_error(self,request,client_address):pass
+        http=QuietServer(('127.0.0.1',0),Fixture,max_connections=1)
+        thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+        def get(path):
+            c=http.client.HTTPConnection('127.0.0.1',http.server_port,timeout=3)
+            try:
+                c.request('GET',path);r=c.getresponse();r.read();return r.status,r.getheader('Retry-After')
+            finally:c.close()
+        def idle():
+            deadline=time.monotonic()+3
+            while http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.01)
+            self.assertEqual(http.connection_stats()['active'],0)
+        first=socket.create_connection(('127.0.0.1',http.server_port),timeout=3)
+        try:
+            first.sendall(b'GET /hold HTTP/1.0\r\nHost: localhost\r\n\r\n')
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(get('/health'),(503,'2'))
+            self.assertEqual(http.connection_stats(),{'limit':1,'active':1,'peak':1,'rejected':1})
+            release.set()
+            self.assertIn(b' 200 ',first.recv(4096).split(b'\r\n',1)[0])
+            idle()
+            with self.assertRaises(http.client.RemoteDisconnected):get('/fail')
+            idle()
+            self.assertEqual(get('/health')[0],200);idle()
+            with socket.create_connection(('127.0.0.1',http.server_port),timeout=3) as stalled:
+                stalled.sendall(b'GET / HTTP/1.0\r\n')
+                deadline=time.monotonic()+2
+                while not http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.005)
+                self.assertEqual(http.connection_stats()['active'],1)
+                idle()
+            self.assertEqual(get('/health')[0],200);idle()
+        finally:
+            release.set();first.close();http.shutdown();http.server_close();thread.join()
+
     def test_explicit_https_domains_and_same_origin_requests(self):
         from unittest.mock import patch
         app='app.example.invalid';panel='painel.example.invalid'
@@ -189,6 +237,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(data['queued'],1);self.assertEqual(data['running'],0)
         self.assertEqual(data['import_worker'],'not_running')
         self.assertEqual(data['xtream_cache']['hits'],0)
+        self.assertEqual(data['http_connections']['limit'],64)
+        self.assertGreaterEqual(data['http_connections']['active'],1)
+        self.assertIn(b'Conex\xc3\xb5es HTTP',get('/admin/diagnostics',admin)[1])
         self.assertIsNone(data['xtream_cache']['hit_percent'])
         self.assertIsNone(data['xtream_cache']['fetch_mean_ms'])
         self.assertNotIn(b'example.invalid',body);self.assertNotIn(b'AABBCCDDEE',body)
