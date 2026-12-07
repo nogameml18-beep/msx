@@ -39,7 +39,7 @@ class XHR {
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas'];
-  if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)){
+  if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)||/^WhoVision \| (Filmes|Séries) · Catálogo$/.test(result.headline)){
     assert.ok(!result.template&&!result.items,'manual layout must use pages');
     grid(result);
     return {...result,items:result.pages[0].items};
@@ -85,7 +85,7 @@ function grid(data){
   responseOverride={path:'/api/device/xtream/categories',body:[{id:'7@invalid',name:'Inválida'}]};assert.ok((await call('xlivep0')).headline.includes('Conexão'));responseOverride=null;
   const validCats=await call('xmoviep0'),moviePath=action(validCats.items[1]);
   responseOverride={path:'/api/device/xtream/page',body:{version:'old',count:1,next:null,items:[{kind:'movie',id:'123',category:'7',name:'Antigo'}]}};assert.ok((await call(moviePath)).headline.includes('Conexão'));responseOverride=null;
-  const validMovie=await call(moviePath),movieAction=action(validMovie.items.find(i=>i.title==='Ação'));
+  const validMovie=await call(moviePath),movieAction=action(validMovie.items.find(i=>i.title==='Ação'));assert.equal(validMovie.pages[0].items.find(i=>i.title==='Ação').layout,'0,1,2,3');assert.equal(validMovie.pages[0].items.find(i=>i.title==='Ação').type,'separate');
   const priorRequests=requests.filter(([u])=>u.endsWith('/xtream/play')).length;
   responseOverride={path:'/api/device/xtream/resolve',body:{token:''}};assert.ok((await call(movieAction)).headline.includes('Conexão'));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/play')).length,priorRequests);responseOverride=null;
   assert.ok((await call(moviePath)).items.some(i=>i.title==='Ação'));
