@@ -38,7 +38,7 @@ class XHR {
 }
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
-  const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas'];
+  const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas','Catálogo M3U'];
   if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)||/^WhoVision \| (Filmes|Séries|TV ao vivo) · Catálogo$/.test(result.headline)||/ \| Temporada(?:s| .+)$/.test(result.headline)){
     assert.ok(!result.template&&!result.items,'manual layout must use pages');
     grid(result);
@@ -191,7 +191,7 @@ function grid(data){
   deviceCode='OTHER';favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title.includes('Nenhum favorito')));
   deviceCode='TEST';favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title==='Ação'));
   let listMenu=await call('lists');await call(action(listMenu.items.find(i=>i.title==='M3U | Disponível')));favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title.includes('Nenhum favorito')));
-  let local=await call('kindmoviep0'),localPage=await call(action(local.items.find(i=>i.title.includes('Filmes')))),localMovie=await call(action(localPage.items.find(i=>i.title==='Ação')));await call(action(localMovie.items.find(i=>i.title==='♡ Favoritar')));
+  let local=await call('kindmoviep0'),localPage=await call(action(local.items.find(i=>i.title.includes('Filmes')))),localMovie=await call(action(localPage.items.find(i=>i.title==='Ação')));grid(localPage);assert.equal(localPage.pages[0].items.find(i=>i.title==='Ação').layout,'0,1,2,3');await call(action(localMovie.items.find(i=>i.title==='♡ Favoritar')));
   favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title==='Ação'));revM='new-favorites-revision';favorites=await call('fav0');assert.ok(favorites.items.some(i=>i.title.includes('Nenhum favorito')));
   listMenu=await call('lists');await call(action(listMenu.items.find(i=>i.title==='Xtream | Disponível')));favorites=await call('fav0');const favoritePlay=await call(action(favorites.items.find(i=>i.title==='Ação')));await call(action(favoritePlay.items.find(i=>i.title==='♥ Remover favorito')));assert.ok((await call('fav0')).items.some(i=>i.title.includes('Nenhum favorito')));
   // MSX owns the actual resume position; history requires an attached playback observation.
