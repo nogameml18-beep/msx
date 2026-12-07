@@ -61,6 +61,30 @@ jobs:
           for path in ('/admin','/tv','/msx/plugin.html'):
               with opener.open(base+path,timeout=5) as r:
                   assert r.status==200 and len(r.read())>0
+          # Exercise a real device lifecycle on the disposable database.
+          def post(path, payload, authenticated=False):
+              client=opener if authenticated else urllib.request
+              req=urllib.request.Request(base+path,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
+              with client.open(req,timeout=5) if authenticated else client.urlopen(req,timeout=5) as response:
+                  return json.load(response)
+          device=post('/api/device/register',{})
+          def status():
+              return post('/api/device/status',{'token':device['token']})
+          assert status()['status']=='pending'
+          try:
+              post('/api/admin/update',{'action':'activate','code':device['code'],'days':7})
+          except urllib.error.HTTPError as e:
+              assert e.code in (401,403)
+          else:
+              raise AssertionError('Unauthenticated activation accepted')
+          assert status()['status']=='pending'
+          post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Disposable smoke device','days':7},True)
+          assert status()['status']=='active'
+          post('/api/admin/update',{'action':'block','code':device['code']},True)
+          assert status()['status']=='blocked'
+          post('/api/admin/update',{'action':'unblock','code':device['code']},True)
+          assert status()['status']=='active'
+          print('Disposable device lifecycle: PASS')
           print('Isolated container smoke: PASS')
           PY
   browser:
