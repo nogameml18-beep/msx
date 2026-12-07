@@ -114,6 +114,7 @@ class BrowserTests(unittest.TestCase):
                         output=Path(evidence);output.mkdir(parents=True,exist_ok=True)
                         page.screenshot(path=str(output/'web-home-1080p.png'),animations='disabled')
                     page.set_viewport_size({'width':1280,'height':720})
+                    self.assertTrue(page.evaluate("""() => {const nav=document.querySelector('#topNav'), bounds=nav.getBoundingClientRect();return Array.from(nav.querySelectorAll('button')).every(b=>{const r=b.getBoundingClientRect();return r.left>=bounds.left-1&&r.right<=bounds.right+1})}"""),'TV menu labels must all fit at 1280x720')
                     if evidence:page.screenshot(path=str(output/'web-home-720p.png'),animations='disabled')
                     page.get_by_role('button',name='🎲 Escolher por mim').click()
                     expect(page.get_by_role('heading',name='Sessão Surpresa')).to_be_visible()
