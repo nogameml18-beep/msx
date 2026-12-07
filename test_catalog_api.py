@@ -99,6 +99,41 @@ class ApiTests(unittest.TestCase):
         finally:
             release.set();first.close();fixture_server.shutdown();fixture_server.server_close();thread.join()
 
+    def test_http_body_budget_and_device_limit(self):
+        import socket,time
+        fixture_server=server.BoundedHTTPServer(('127.0.0.1',0),server.Handler,body_budget=256)
+        thread=threading.Thread(target=fixture_server.serve_forever,daemon=True);thread.start()
+        def post(body,path='/api/device/register'):
+            c=http.client.HTTPConnection('127.0.0.1',fixture_server.server_port,timeout=3)
+            try:
+                c.request('POST',path,body=body,headers={'Content-Type':'application/json'})
+                r=c.getresponse();r.read();return r.status,r.getheader('Retry-After')
+            finally:c.close()
+        def reserved(value):
+            deadline=time.monotonic()+3
+            while fixture_server.body_stats()['reserved_bytes']!=value and time.monotonic()<deadline:time.sleep(.01)
+            self.assertEqual(fixture_server.body_stats()['reserved_bytes'],value)
+        try:
+            with socket.create_connection(('127.0.0.1',fixture_server.server_port),timeout=3) as first:
+                first.sendall(b'POST /api/device/register HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{')
+                reserved(200)
+                self.assertEqual(post(b'{}'+b' '*98),(503,'2'))
+                self.assertEqual(fixture_server.body_stats()['rejected'],1)
+                self.assertEqual(post(b'{}')[0],200)
+                reserved(200)
+            reserved(0)
+            self.assertEqual(post(b'{invalid')[0],400);reserved(0)
+            self.assertEqual(post(b'{}'+b' '*98)[0],200);reserved(0)
+            self.assertGreaterEqual(fixture_server.body_stats()['peak_bytes'],202)
+        finally:fixture_server.shutdown();fixture_server.server_close();thread.join()
+        c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=3)
+        try:
+            c.request('POST','/api/device/register',body=b'{}'+b' '*65535,headers={'Content-Type':'application/json'})
+            r=c.getresponse();self.assertEqual(r.status,400);r.read()
+        finally:c.close()
+        self.assertEqual(self.http.body_stats()['reserved_bytes'],0)
+        self.assertEqual(self.post('/api/device/register',{})[0],200)
+
     def test_explicit_https_domains_and_same_origin_requests(self):
         from unittest.mock import patch
         app='app.example.invalid';panel='painel.example.invalid'
@@ -238,6 +273,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(data['import_worker'],'not_running')
         self.assertEqual(data['xtream_cache']['hits'],0)
         self.assertEqual(data['http_connections']['limit'],64)
+        self.assertEqual(data['http_bodies']['limit_bytes'],32*1024*1024)
+        self.assertIn(b'Corpos HTTP',get('/admin/diagnostics',admin)[1])
         self.assertGreaterEqual(data['http_connections']['active'],1)
         self.assertIn(b'Conex\xc3\xb5es HTTP',get('/admin/diagnostics',admin)[1])
         self.assertIsNone(data['xtream_cache']['hit_percent'])

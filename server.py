@@ -39,6 +39,8 @@ RATE_MAX_WINDOW=3600
 RATE_LAST_SWEEP=0.0
 HTTP_SOCKET_TIMEOUT=20
 HTTP_CONNECTION_LIMIT=64
+HTTP_BODY_BUDGET=32*1024*1024
+HTTP_DEVICE_BODY_LIMIT=64*1024
 DAY=86400
 MAX_CATALOG_BYTES=80_000_000
 MAX_CATALOG_ITEMS=200_000
@@ -238,12 +240,19 @@ def parse_m3u(s):
             if len(items)>MAX_CATALOG_ITEMS: raise ValueError('Catálogo excede 200 mil itens')
     return items
 
+class HTTPBodyBusy(Exception):pass
+
 class BoundedHTTPServer(ThreadingHTTPServer):
     """Bound connection-handler threads; overload replies are best effort."""
     request_queue_size=64
-    def __init__(self,address,handler,max_connections=HTTP_CONNECTION_LIMIT):
+    def __init__(self,address,handler,max_connections=HTTP_CONNECTION_LIMIT,body_budget=HTTP_BODY_BUDGET):
         if type(max_connections) is not int or not 1<=max_connections<=256:
             raise ValueError('Limite HTTP inválido')
+        if type(body_budget) is not int or body_budget<1:raise ValueError('Orçamento HTTP inválido')
+        self.body_budget=body_budget
+        self.body_reserved=0
+        self.body_peak=0
+        self.body_rejected=0
         self.connection_limit=max_connections
         self.connection_lock=threading.Lock()
         self.connection_slots=threading.BoundedSemaphore(max_connections)
@@ -256,6 +265,23 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         with self.connection_lock:
             return {'limit':self.connection_limit,'active':self.connection_active,
                     'peak':self.connection_peak,'rejected':self.connection_rejected}
+
+    def reserve_body(self,size):
+        with self.connection_lock:
+            if size>self.body_budget-self.body_reserved:
+                self.body_rejected+=1
+                return False
+            self.body_reserved+=size
+            self.body_peak=max(self.body_peak,self.body_reserved)
+            return True
+
+    def release_body(self,size):
+        with self.connection_lock:self.body_reserved-=size
+
+    def body_stats(self):
+        with self.connection_lock:
+            return {'limit_bytes':self.body_budget,'reserved_bytes':self.body_reserved,
+                    'peak_bytes':self.body_peak,'rejected':self.body_rejected}
 
     def process_request(self,request,client_address):
         with self.connection_lock:
@@ -379,6 +405,12 @@ class Handler(BaseHTTPRequestHandler):
         if not 0<n<=limit:
             self.close_connection=True
             raise ValueError('Tamanho inválido')
+        reserve=getattr(self.server,'reserve_body',None)
+        if reserve:
+            if not reserve(n):
+                self.close_connection=True
+                raise HTTPBodyBusy('Servidor ocupado; tente novamente')
+            self.body_reservation=getattr(self,'body_reservation',0)+n
         try:body=self.rfile.read(n)
         except (OSError,TimeoutError):
             self.close_connection=True
@@ -387,8 +419,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection=True
             raise ValueError('Corpo HTTP incompleto')
         return body
-    def read_json(self):
-        data=json.loads(self.read_body(21_000_000))
+    def read_json(self,limit=21_000_000):
+        data=json.loads(self.read_body(limit))
         if not isinstance(data,dict):raise ValueError('JSON inválido')
         return data
     def rate(self,key,maxn,seconds):
@@ -700,6 +732,15 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection=True
         finally:BACKUP_LOCK.release()
     def do_POST(self):
+        self.body_reservation=0
+        try:return self._dispatch_post()
+        except HTTPBodyBusy:return self.send(503,{'error':'Servidor ocupado; tente novamente'},headers={'Retry-After':'2','Connection':'close'})
+        finally:
+            if self.body_reservation:
+                self.server.release_body(self.body_reservation)
+                self.body_reservation=0
+
+    def _dispatch_post(self):
         if PUBLIC_ORIGINS:
             try:self.origin()
             except PermissionError:return self.send(403,{'error':'Domínio não autorizado'})
@@ -713,7 +754,8 @@ class Handler(BaseHTTPRequestHandler):
             origin=self.headers.get('Origin')
             if origin and origin!=self.origin():return self.send(403,{'error':'Origem não autorizada'})
             if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
-            d=self.read_json(); now=int(time.time())
+            limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
+            d=self.read_json(limit); now=int(time.time())
             if path=='/api/admin/delegation/start':
                 sid,original=self.raw_session()
                 if not original or original.get('role')!='admin' or original.get('delegated') or original['expires']<=now:
@@ -1529,6 +1571,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:raise ValueError('Ação inválida')
                 return self.send(200,{'ok':True})
             return self.send(404,{'error':'Não encontrado'})
+        except HTTPBodyBusy:raise
         except PermissionError as e:return self.send(403,{'error':str(e)[:150]})
         except (ValueError,TypeError,OverflowError) as e:return self.send(400,{'error':str(e)[:150]})
         except Exception:return self.send(500,{'error':'Erro interno'})
