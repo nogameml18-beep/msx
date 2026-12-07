@@ -695,10 +695,7 @@ class Handler(BaseHTTPRequestHandler):
                         rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,d.playlist,d.seen,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
                 counts={};direct={};removed=set()
                 if CATALOG_V3 is not None:
-                    with CATALOG_V3.store.connect() as c:
-                        counts={r['owner']:r['count'] for r in c.execute("SELECT substr(a.owner,1,10) AS owner,sum(v.count) AS count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version GROUP BY substr(a.owner,1,10)")}
-                        direct={r['owner']:r['n'] for r in c.execute("SELECT substr(owner,1,10) AS owner,count(*) AS n FROM direct_playlists GROUP BY substr(owner,1,10)")}
-                        removed={r['device'] for r in c.execute("SELECT device FROM removed_primary")}
+                    counts,direct,removed=CATALOG_V3.dashboard_counts([r['code'] for r in rows] if identity['role']=='reseller' else None)
                 result=[]
                 for r in rows:
                     code=r['code'];n=counts[code] if code in counts else 0 if code in removed or code in direct else len(json.loads(r['playlist']))
