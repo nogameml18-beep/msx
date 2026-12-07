@@ -5,9 +5,9 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, poll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+let handler, poll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 class XHR {
-  open(method,url){this.url=url;}
+  open(method,url){if(setupFailure){setupFailure=false;throw Error('synthetic network setup failure')}this.url=url;}
   setRequestHeader(){}
   send(body){
     const d=JSON.parse(body);requests.push([this.url,d]);let result;
@@ -110,6 +110,7 @@ function grid(data){
   statusOverride={status:200,body:{status:'active'}};assert.ok((await call('home')).headline.includes('Conexão'));
   statusOverride={status:401,body:{error:'Falha temporária'}};assert.ok((await call('home')).headline.includes('Conexão'));assert.equal(storage.wv_native_token,'device-token');
   statusOverride=null;assert.ok((await call('home')).pages[0].items.some(i=>i.title==='Pesquisar'));
+  setupFailure=true;assert.ok((await call('home')).headline.includes('Conexão'));assert.ok((await call('home')).pages[0].items.some(i=>i.title==='Pesquisar'));assert.equal(storage.wv_native_token,'device-token');
   // The MSX search keeps a bounded working set; users can refine a broad search.
   await call('sclear');searchBulk=true;let broad=await call('sk0');for(let n=0;n<9;n++)broad=await call('snext');grid(broad);assert.ok(broad.pages[0].items.some(i=>i.title.includes('600 resultados · refine a busca')));assert.ok(!broad.pages[0].items.some(i=>i.title==='Continuar busca'));const beforeLimit=requests.filter(([u])=>u.endsWith('/xtream/search')).length;await call('snext');assert.equal(requests.filter(([u])=>u.endsWith('/xtream/search')).length,beforeLimit);searchBulk=false;await call('sclear');
   // Bound the waiting queue: no unbounded remote-key backlog.
