@@ -39,7 +39,7 @@ class XHR {
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas'];
-  if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)||/^WhoVision \| (Filmes|Séries) · Catálogo$/.test(result.headline)){
+  if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)||/^WhoVision \| (Filmes|Séries|TV ao vivo) · Catálogo$/.test(result.headline)){
     assert.ok(!result.template&&!result.items,'manual layout must use pages');
     grid(result);
     return {...result,items:result.pages[0].items};
@@ -77,7 +77,7 @@ function grid(data){
   responseOverride={path:'/api/device/xtream/categories',body:[{id:'7',name:'Futebol ao vivo'},{id:'8',name:'Filmes'},{id:'9',name:'Esportes HD'}]};const football=await call('football0');assert.equal(action(named(football.items,'Futebol ao vivo')),'xclivec7p0');assert.equal(action(named(football.items,'Esportes HD')),'xclivec9p0');assert.ok(!named(football.items,'Filmes'));responseOverride=null;
   const banner=named(homeItems,'Detalhes');assert.ok(action(banner).startsWith('xd'));const bannerDetails=await call(action(banner));grid(bannerDetails);assert.ok(bannerDetails.pages[0].items.some(i=>i.title==='Assistir'));assert.equal(action(bannerDetails.pages[0].items.find(i=>i.title==='Voltar')),'home');
   assert.ok((await call(action(named(homeItems,'TV ao vivo')))).items.some(i=>i.title==='Ação'));
-  const liveCats=await call('xlivep0'),livePage=await call(action(liveCats.items[1]));assert.equal(livePage.template.layout,'0,0,4,1');const liveTile=livePage.items.find(i=>i.title==='Ação');assert.equal(liveTile.imageWidth,1);assert.equal(liveTile.imageFiller,'fit');const livePlay=await call(action(liveTile));assert.equal(livePlay.template.layout,'0,0,4,1');assert.ok(livePlay.items[0].action.startsWith('video:https://'));
+  const liveCats=await call('xlivep0'),livePage=await call(action(liveCats.items[1]));assert.equal(livePage.pages[0].items.find(i=>i.title==='Ação').layout,'0,1,4,1');const liveTile=livePage.items.find(i=>i.title==='Ação');assert.equal(liveTile.imageWidth,1);assert.equal(liveTile.imageFiller,'fit');assert.equal(liveTile.imageOverlay,0);const livePlay=await call(action(liveTile));assert.equal(livePlay.template.layout,'0,0,4,1');assert.ok(livePlay.items[0].action.startsWith('video:https://'));
   assert.ok((await call(action(named(homeItems,'Filmes')))).items.some(i=>i.title==='Ação'));
   assert.ok((await call(action(named(homeItems,'Séries')))).items.some(i=>i.title==='Ação'));
   assert.ok((await call('topmovie')).items.some(i=>i.title.includes('Ainda não há reproduções')));
