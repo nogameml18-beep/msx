@@ -2198,6 +2198,75 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/xtream/top',{'token':b['token'],'version':other_rev,'kind':'movie'})[1],[])
         self.assertEqual(self.post('/api/admin/playlists',{'action':'remove','code':a['code'],'playlist':owner},cookie)[0],200)
         with jobs.store.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM direct_views WHERE owner=?',(owner,)).fetchone()[0],0)
+    def test_parallel_device_catalog_and_license_isolation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        status,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(status,200);cookie=cookie.split(';')[0]
+        jobs=server.CATALOG_V3
+        devices=[]
+        # 16 synthetic devices, six per active catalog mode and four blocked.
+        # Provider and DB are local fixtures: no traffic to real IPTV providers.
+        for n in range(16):
+            status,device,_=self.post('/api/device/register',{})
+            self.assertEqual(status,200)
+            direct=n%2==1
+            user='alice' if n%4==1 else 'bob'
+            blocked=n>=12
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Load fixture '+str(n),'days':365},cookie)[0],200)
+            url='http://example.invalid/get.php?username='+user+'&password=fake&type=m3u_plus&output=mpegts' if direct else 'https://example.invalid/catalog'
+            status,job,_=self.post('/api/admin/playlists',{'action':'add','code':device['code'],'name':'Synthetic list','url':url},cookie)
+            self.assertEqual(status,202)
+            self.assertTrue(jobs.process_one())
+            self.assertEqual(jobs.status(job['playlist'],job['id'])['state'],'ready')
+            status,info,_=self.post('/api/device/status',{'token':device['token'],'supports_v3':True,'supports_xtream':True})
+            self.assertEqual((status,info['status'],info['playlist_id']),(200,'active',job['playlist']))
+            if blocked:self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
+            devices.append((device,info,direct,user,blocked))
+        barrier=threading.Barrier(len(devices),timeout=15)
+        def visit(entry):
+            device,info,direct,user,blocked=entry
+            args={'token':device['token'],'version':info['revision']}
+            barrier.wait()
+            status,state,_=self.post('/api/device/status',{'token':device['token'],'supports_v3':True,'supports_xtream':True})
+            self.assertEqual((status,state['code'],state['status']),(200,device['code'],'blocked' if blocked else 'active'))
+            mode='/api/device/xtream/' if direct else '/api/device/catalog/'
+            category='1' if user=='alice' else '2'
+            page_args=dict(args,kind='movie',category=category) if direct else dict(args,kind='movie')
+            status,page,_=self.post(mode+'page',page_args)
+            if blocked:
+                self.assertEqual(status,403);self.assertNotIn('items',page)
+                status,denial,_=self.post(mode+'play',dict(args,item_token='invalid') if direct else dict(args,seq=1))
+                self.assertEqual(status,403);self.assertNotIn('url',denial)
+                return
+            self.assertEqual(status,200)
+            self.assertEqual(state['playlist_id'],info['playlist_id'])
+            self.assertEqual(page['version'],info['revision'])
+            self.assertTrue(page['items'])
+            self.assertTrue(all('url' not in item for item in page['items']))
+            if direct:
+                self.assertEqual((page['count'],len(page['items']),page['next']),(62,60,60))
+                item=page['items'][0]
+                self.assertEqual(str(item['category']),category)
+                status,play,_=self.post(mode+'play',dict(args,item_token=item['token'],category=category))
+                self.assertEqual((status,play['url']),(200,'http://example.invalid/movie/'+user+'/fake/1.mp4'))
+            else:
+                self.assertEqual(page['items'][0]['name'],'Example film')
+                status,play,_=self.post(mode+'play',dict(args,seq=page['items'][0]['seq']))
+                self.assertEqual((status,play['url']),(200,'https://example.invalid/movie/1.mp4'))
+        with ThreadPoolExecutor(max_workers=len(devices)) as pool:
+            futures=[pool.submit(visit,entry) for entry in devices]
+            for future in futures:future.result(timeout=30)
+        deadline=time.monotonic()+3
+        while self.http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.01)
+        self.assertEqual(self.http.connection_stats()['active'],0)
+        self.assertEqual(self.http.body_stats()['reserved_bytes'],0)
+        self.assertEqual(self.http.connection_stats()['rejected'],0)
+        self.assertEqual(self.http.body_stats()['rejected'],0)
+        # A fresh request must work after the concurrent burst.
+        device,info,_,_,_=devices[0]
+        self.assertEqual(self.post('/api/device/catalog/page',{'token':device['token'],'version':info['revision']})[0],200)
+
     def test_end_to_end(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
