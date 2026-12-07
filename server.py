@@ -73,6 +73,7 @@ def init():
         c.execute('CREATE TABLE IF NOT EXISTS admin_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), email TEXT NOT NULL)')
         c.execute('CREATE TABLE IF NOT EXISTS client_groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)')
         c.execute("CREATE TABLE IF NOT EXISTS client_meta(code TEXT PRIMARY KEY, group_id INTEGER, category TEXT NOT NULL DEFAULT 'unclassified', contact TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0, was_blocked INTEGER NOT NULL DEFAULT 0)")
+        c.execute('CREATE INDEX IF NOT EXISTS client_meta_group_code ON client_meta(group_id,code)')
         if ADMIN_EMAIL:
             c.execute('INSERT INTO admin_identity(singleton,email) VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET email=excluded.email',(ADMIN_EMAIL,))
 
@@ -684,7 +685,14 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/devices':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
-                with connect() as c: rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,d.playlist,d.seen,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
+                with connect() as c:
+                    c.execute('BEGIN')
+                    if identity['role']=='reseller':
+                        active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not active:return self.send(401,{'error':'Sessão inválida'})
+                        rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,d.playlist,d.seen,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login FROM client_meta m JOIN devices d ON d.code=m.code LEFT JOIN client_groups g ON g.id=m.group_id WHERE m.group_id=? ORDER BY d.seen DESC",(active['group_id'],)).fetchall()
+                    else:
+                        rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,d.playlist,d.seen,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
                 counts={};direct={};removed=set()
                 if CATALOG_V3 is not None:
                     with CATALOG_V3.store.connect() as c:
@@ -693,8 +701,7 @@ class Handler(BaseHTTPRequestHandler):
                         removed={r['device'] for r in c.execute("SELECT device FROM removed_primary")}
                 result=[]
                 for r in rows:
-                    if identity['role']=='reseller' and r['group_id']!=identity['group_id']:continue
-                    code=r['code'];n=counts.get(code,0 if code in removed or code in direct else len(json.loads(r['playlist'])))
+                    code=r['code'];n=counts[code] if code in counts else 0 if code in removed or code in direct else len(json.loads(r['playlist']))
                     x=direct.get(code,0)
                     result.append(dict(code=code,mac=device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login'])))
                 return self.send(200,result)
