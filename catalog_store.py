@@ -9,6 +9,7 @@ import time
 import uuid
 import unicodedata
 from contextlib import contextmanager
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 MAX_ITEMS = 2_000_000
@@ -135,7 +136,12 @@ class CatalogStore:
         db=sqlite3.connect(self.path,timeout=30)
         try:
             db.row_factory=sqlite3.Row
-            db.create_function('wv_normalize',1,normalize,deterministic=True)
+            # Category names repeat across large catalogs. Cache only short
+            # names, per connection: bounded memory, no cross-client state.
+            cached_normalize=lru_cache(maxsize=256)(normalize)
+            def normalize_category(value):
+                return cached_normalize(value) if len(value)<=256 else normalize(value)
+            db.create_function('wv_normalize',1,normalize_category,deterministic=True)
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA cache_size=-8192')
             with db:

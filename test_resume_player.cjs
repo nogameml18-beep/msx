@@ -31,3 +31,64 @@ ctx.chosen={kind:'live',direct:true,version:'a',id:'1',category:'7'};video.curre
 ctx.chosen={kind:'episode',direct:true,version:'a',id:'22',series_id:'8',category:'7',seriesName:'Series',season:'1',episode:'2',name:'Episode',token:'old-secret'};ctx.saveResume(true);
 saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(saved[key].series_id,'8');assert.ok(!storage.wv_resume_v1.includes('old-secret'));
 (async()=>{ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Actual attachMedia implementation, with a deterministic fake video and timer. */
+{
+  let nextTimer=0;const timers=new Map(),listeners=new Map(),failures=[];
+  const v={paused:true,ended:false,seeking:false,readyState:2,currentTime:10,videoWidth:1280,videoHeight:720,buffered:{length:0},classList:{toggle(){}},addEventListener(name,fn,options){if(!listeners.has(name))listeners.set(name,new Map());listeners.get(name).set(fn,options&&options.once)},removeEventListener(name,fn){if(listeners.has(name))listeners.get(name).delete(fn)},pause(){this.paused=true},play(){this.paused=false;return Promise.resolve()},removeAttribute(){},load(){},canPlayType(){return ''}};
+  function emit(name){for(const [fn,once] of Array.from(listeners.get(name)||[])){if(once)listeners.get(name).delete(fn);fn()}}
+  function tick(ms){for(const [id,timer] of Array.from(timers)){if(timer.ms===ms){timers.delete(id);timer.fn()}}}
+  function count(ms){return Array.from(timers.values()).filter(t=>t.ms===ms).length}
+  const media=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++nextTimer,{fn,ms});return nextTimer},clearTimeout:id=>timers.delete(id),lastMedia:null});
+  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),media);
+  function open(){media.attachMedia(v,'https://example.invalid/video.mp4',false,()=>{},(message,transient)=>failures.push({message,transient}));emit('playing')}
+  open();assert.equal(count(25000),0);
+  v.onwaiting();v.onwaiting();assert.equal(count(20000),1);
+  tick(20000);assert.equal(failures.length,1);assert.equal(failures[0].transient,true);assert.equal(v._wvMetric.failure,'STALL');assert.equal(count(20000),0);
+  v.onwaiting();assert.equal(count(20000),0);
+  open();v.onwaiting();emit('playing');tick(20000);assert.equal(failures.length,1);
+  v.onwaiting();v.paused=true;emit('pause');tick(20000);assert.equal(failures.length,1);
+  v.paused=false;v.onwaiting();v.seeking=true;emit('seeking');tick(20000);assert.equal(failures.length,1);v.seeking=false;
+  v.onwaiting();v.readyState=3;tick(20000);assert.equal(failures.length,1);v.readyState=2;
+  v.onwaiting();v.currentTime+=1;tick(20000);assert.equal(failures.length,1);
+  v.onwaiting();media.detachMedia(v);assert.equal(count(20000),0);assert.equal(v.onwaiting,null);for(const event of ['progress','playing','pause','seeking','ended','error'])assert.equal((listeners.get(event)||new Map()).size,0);
+  open();v.onwaiting();v.ended=true;emit('ended');tick(20000);assert.equal(failures.length,1);v.ended=false;media.detachMedia(v);
+  assert.ok(diagnostic.diagnosticReport({format:'HTML5',failure:'STALL'}).includes('WV-STALL'));
+  console.log('Playback stall detection, cancellation and cleanup passed');
+}
+
+/* Search must never paint a response from an obsolete profile, device or catalog. */
+(async()=>{
+  function element(tag,cls,text){return {tag,cls,textContent:text||'',children:[],hidden:false,appendChild(child){this.children.push(child);return child},get firstElementChild(){return this.children[0]},focus(){}}}
+  const pending=[];
+  const scope=vm.createContext({query:'filme',v3:{direct:true,version:'r1'},token:'device-token',profileDevice:'device1',profileId:'principal',el:element,btn:(text,fn,cls)=>Object.assign(element('button',cls,text),{onclick:fn}),tile:i=>element('tile','tile',i.name),setTimeout:()=>{},boundedCheck:(path,data,ms)=>new Promise(resolve=>pending.push({path,data,ms,resolve})),console});
+  vm.runInContext(js.slice(js.indexOf('function searchWords('),js.indexOf('function directEpisodes(')),scope);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  function reply(name,version='r1'){return {version,items:[{id:'1',kind:'movie',category:'1',name,category_name:'Filmes'}],next:null}}
+  async function begin(){const root=element('root');scope.renderDirectSearch(root,()=>true);await flush();return root}
+  function grid(root){return root.children.find(x=>x.cls==='grid')}
+  let root=await begin();assert.equal(pending.length,1);assert.equal(pending[0].ms,30000);
+  pending.shift().resolve(reply('Antigo'));await flush();assert.equal(grid(root).children.length,1);
+  root=await begin();assert.equal(grid(root).children.length,0);pending.shift().resolve(reply('Atual'));await flush();assert.equal(grid(root).children[0].textContent,'Atual');
+  root=await begin();scope.profileId='second';pending.shift().resolve(reply('Perfil anterior'));await flush();assert.equal(grid(root).children.length,0);
+  root=await begin();scope.token='new-token';scope.profileDevice='device2';pending.shift().resolve(reply('Dispositivo anterior'));await flush();assert.equal(grid(root).children.length,0);
+  root=await begin();scope.v3={direct:true,version:'r2'};pending.shift().resolve(reply('Lista anterior'));await flush();assert.equal(grid(root).children.length,0);
+  root=await begin();pending.shift().resolve(reply('Versão errada','r1'));await flush();assert.equal(grid(root).children.length,0);assert.ok(root.children.some(x=>x.textContent.includes('Busca interrompida')));
+  root=await begin();scope.query='outra busca';pending.shift().resolve(reply('Consulta antiga','r2'));await flush();assert.equal(grid(root).children.length,0);
+  console.log('Search response isolation across query, device, profile and revision passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Recovery must not wait forever for authorization or use an obsolete session. */
+(async()=>{
+  const pending=[],started=[],nodes={video:{currentTime:120},playRetry:{disabled:false},playMsg:{textContent:''}};
+  const r=vm.createContext({active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'t1',rev:'r1',playSerial:0,resumeReady:true,retryPosition:0,retryBusy:false,playbackRetryTimer:null,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(){},saveResume(){},detachMedia(){},show(){},stop(){r.playing=false},sync(){},startFullMedia:url=>started.push(url),boundedCheck:(path,data,timeout)=>new Promise((resolve,reject)=>pending.push({path,data,timeout,resolve,reject}))});
+  vm.runInContext(js.slice(js.indexOf('function retryPlayback()'),js.indexOf('var marathonSession=')),r);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  r.retryPlayback();assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
+  pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(r.retryBusy,false);assert.equal(nodes.playRetry.disabled,false);assert.equal(r.lastMedia.failure,'SERVICE');
+  r.retryPlayback();pending.shift().resolve({status:'active',revision:'r1'});await flush();assert.equal(pending[0].path,'catalog/play');assert.equal(pending[0].timeout,30000);
+  pending.shift().resolve({url:'https://example.invalid/movie.mp4'});await flush();assert.equal(started.length,1);assert.equal(r.resumeSeek,120);
+  r.chosen={kind:'episode',direct:true,series_id:'9',id:'10',category:'1'};r.retryPlayback();pending.shift().resolve({status:'active',revision:'r1'});await flush();assert.equal(pending[0].path,'xtream/resolve');
+  r.token='t2';pending.shift().resolve({token:'series-ref'});await flush();assert.equal(pending.length,0);assert.equal(started.length,1);
+  console.log('Recovery authorization timeout, resume and stale-session guards passed');
+})().catch(e=>{console.error(e);process.exitCode=1});

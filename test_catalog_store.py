@@ -52,6 +52,24 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(self.db.page('a',query=q)['items']),1,q)
         self.assertEqual(self.db.page('a',query='heroi romance')['items'],[])
         self.assertEqual(self.db.page('b',query='heroi')['items'],[])
+    def test_search_category_normalization_bounded_per_connection(self):
+        from unittest.mock import patch
+        from catalog_store import normalize
+        self.db.import_stream('a',Synthetic(900))
+        # A missing search term forces a scan across all rows. Only the
+        # three distinct short categories should need normalization.
+        with patch('catalog_store.normalize',wraps=normalize) as spy:
+            self.assertEqual(self.db.page('a',query='zzzz')['items'],[])
+            self.assertEqual(spy.call_count,4)
+            self.assertEqual(self.db.page('a',query='zzzz')['items'],[])
+            self.assertEqual(spy.call_count,8)
+        # Ensure large categories bypass the cache without changing results.
+        category='Ação '+('x'*300)
+        raw=('#EXTM3U\n#EXTINF:-1 group-title="'+category+'",Primeiro\nhttps://example.invalid/movie/1.mp4\n#EXTINF:-1 group-title="'+category+'",Segundo\nhttps://example.invalid/movie/2.mp4\n').encode()
+        self.db.import_stream('b',io.BytesIO(raw))
+        self.assertEqual([i['name'] for i in self.db.page('b',query='acao')['items']],['Primeiro','Segundo'])
+        self.assertEqual(self.db.page('a',query='acao')['items'],[])
+
     def test_failed_import_preserves_catalog(self):
         a=self.db.import_stream('a',Synthetic(4))
         with self.assertRaises(ValueError):self.db.import_stream('a',io.BytesIO(b'bad\n'))

@@ -1,7 +1,7 @@
 name: Consolidated release gate
 on:
   push:
-    branches: [creditos-revendas-v1]
+    branches: [creditos-revendas-v1, performance-carga-recorrente]
   workflow_dispatch:
 permissions:
   contents: read
