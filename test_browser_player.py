@@ -27,7 +27,7 @@ def provider(url):
     elif action=='get_vod_info':result={'info':{'plot':'Sinopse de teste realista','genre':'Ação','duration':'00:45'}}
     elif action=='get_short_epg':result={'epg_listings':[{'title':'Notícias','start_timestamp':'1700000000','stop_timestamp':'1700003600'}]}
     elif action=='get_live_streams':result=[{'stream_id':n,'category_id':'1','name':'Canal teste '+str(n)} for n in (2,3,4)]
-    elif action=='get_vod_streams':result=[{'stream_id':n,'category_id':'1','name':'Filme '+str(n),'genre':'Ação','container_extension':'webm'} for n in range(1,64)]
+    elif action=='get_vod_streams':result=[{'stream_id':n,'category_id':'1','name':'Filme '+str(n),'genre':'Ação','container_extension':'webm','stream_icon':('https://covers.example.invalid/ok.svg' if n==1 else 'https://covers.example.invalid/missing.svg' if n==2 else '')} for n in range(1,64)]
     else:raise AssertionError('Unexpected provider action: '+action)
     yield io.BytesIO(json.dumps(result).encode())
 
@@ -70,6 +70,8 @@ class BrowserTests(unittest.TestCase):
                     browser=pw.chromium.launch()
                     ctx=browser.new_context(viewport={'width':1280,'height':720})
                     page=ctx.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+                    page.route('https://covers.example.invalid/ok.svg',lambda route:route.fulfill(status=200,content_type='image/svg+xml',body='<svg xmlns="http://www.w3.org/2000/svg" width="80" height="120"><rect width="80" height="120" fill="purple"/></svg>'))
+                    page.route('https://covers.example.invalid/missing.svg',lambda route:route.fulfill(status=404,body=''))
                     page.goto(base+'/tv')
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                     mac=page.locator('#code').inner_text()
@@ -119,6 +121,19 @@ class BrowserTests(unittest.TestCase):
                     nav('Filmes')
                     expect(page.locator('.vodGrid .tile')).to_have_count(60)
                     expect(page.locator('.vodCount')).to_have_text('1–60 de 63 títulos')
+                    # Successful covers use lazy loading and async decoding;
+                    # unavailable covers preserve the selectable title and fallback.
+                    good=page.locator('.vodGrid .tile').filter(has=page.locator('.name').get_by_text('Filme 1',exact=True))
+                    bad=page.locator('.vodGrid .tile').filter(has=page.locator('.name').get_by_text('Filme 2',exact=True))
+                    expect(good.locator('img')).to_have_attribute('loading','lazy')
+                    expect(good.locator('img')).to_have_attribute('decoding','async')
+                    expect(good.locator('img')).to_have_attribute('referrerpolicy','no-referrer')
+                    good.scroll_into_view_if_needed()
+                    page.wait_for_function("Array.from(document.querySelectorAll('.vodGrid img')).some(i=>i.src.endsWith('/ok.svg')&&i.complete&&i.naturalWidth>0)")
+                    bad.scroll_into_view_if_needed()
+                    expect(bad.locator('img')).to_have_count(0)
+                    expect(bad.locator('.poster')).to_be_visible()
+                    expect(bad.locator('.name')).to_have_text('Filme 2')
                     expect(page.locator('.vodCategories .selected')).to_have_attribute('aria-pressed','true')
                     page.get_by_role('textbox',name='Filtrar categorias').fill('aventura')
                     expect(page.locator('.vodCategories .categoryButton')).to_have_count(1)
