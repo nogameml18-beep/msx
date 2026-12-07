@@ -31,3 +31,28 @@ ctx.chosen={kind:'live',direct:true,version:'a',id:'1',category:'7'};video.curre
 ctx.chosen={kind:'episode',direct:true,version:'a',id:'22',series_id:'8',category:'7',seriesName:'Series',season:'1',episode:'2',name:'Episode',token:'old-secret'};ctx.saveResume(true);
 saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(saved[key].series_id,'8');assert.ok(!storage.wv_resume_v1.includes('old-secret'));
 (async()=>{ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Actual attachMedia implementation, with a deterministic fake video and timer. */
+{
+  let nextTimer=0;const timers=new Map(),listeners=new Map(),failures=[];
+  const v={paused:true,ended:false,seeking:false,readyState:2,currentTime:10,videoWidth:1280,videoHeight:720,buffered:{length:0},classList:{toggle(){}},addEventListener(name,fn,options){if(!listeners.has(name))listeners.set(name,new Map());listeners.get(name).set(fn,options&&options.once)},removeEventListener(name,fn){if(listeners.has(name))listeners.get(name).delete(fn)},pause(){this.paused=true},play(){this.paused=false;return Promise.resolve()},removeAttribute(){},load(){},canPlayType(){return ''}};
+  function emit(name){for(const [fn,once] of Array.from(listeners.get(name)||[])){if(once)listeners.get(name).delete(fn);fn()}}
+  function tick(ms){for(const [id,timer] of Array.from(timers)){if(timer.ms===ms){timers.delete(id);timer.fn()}}}
+  function count(ms){return Array.from(timers.values()).filter(t=>t.ms===ms).length}
+  const media=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++nextTimer,{fn,ms});return nextTimer},clearTimeout:id=>timers.delete(id),lastMedia:null});
+  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),media);
+  function open(){media.attachMedia(v,'https://example.invalid/video.mp4',false,()=>{},(message,transient)=>failures.push({message,transient}));emit('playing')}
+  open();assert.equal(count(25000),0);
+  v.onwaiting();v.onwaiting();assert.equal(count(20000),1);
+  tick(20000);assert.equal(failures.length,1);assert.equal(failures[0].transient,true);assert.equal(v._wvMetric.failure,'STALL');assert.equal(count(20000),0);
+  v.onwaiting();assert.equal(count(20000),0);
+  open();v.onwaiting();emit('playing');tick(20000);assert.equal(failures.length,1);
+  v.onwaiting();v.paused=true;emit('pause');tick(20000);assert.equal(failures.length,1);
+  v.paused=false;v.onwaiting();v.seeking=true;emit('seeking');tick(20000);assert.equal(failures.length,1);v.seeking=false;
+  v.onwaiting();v.readyState=3;tick(20000);assert.equal(failures.length,1);v.readyState=2;
+  v.onwaiting();v.currentTime+=1;tick(20000);assert.equal(failures.length,1);
+  v.onwaiting();media.detachMedia(v);assert.equal(count(20000),0);assert.equal(v.onwaiting,null);for(const event of ['progress','playing','pause','seeking','ended','error'])assert.equal((listeners.get(event)||new Map()).size,0);
+  open();v.onwaiting();v.ended=true;emit('ended');tick(20000);assert.equal(failures.length,1);v.ended=false;media.detachMedia(v);
+  assert.ok(diagnostic.diagnosticReport({format:'HTML5',failure:'STALL'}).includes('WV-STALL'));
+  console.log('Playback stall detection, cancellation and cleanup passed');
+}
