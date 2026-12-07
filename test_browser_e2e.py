@@ -814,7 +814,15 @@ class BrowserTests(unittest.TestCase):
                     admin.locator('#toggleTrash').click()
                     expect(admin.locator('.clientRow')).to_contain_text('Cliente mobile')
                     self.assertTrue(admin.evaluate('document.documentElement.scrollWidth <= innerWidth+1'))
-                    print('Admin mobile: email login, search, groups, category, bulk archive and restore verified')
+                    # The same authenticated client view must survive resizing in place.
+                    for width,height in ((360,800),(390,844),(768,1024),(1280,720),(1920,1080)):
+                        with self.subTest(admin_viewport=(width,height)):
+                            admin.set_viewport_size({'width':width,'height':height})
+                            expect(admin.locator('.clientRow')).to_contain_text('Cliente mobile')
+                            self.assertTrue(admin.evaluate('document.documentElement.scrollWidth <= innerWidth+1'),f'Admin horizontal overflow at {width}x{height}')
+                            expect(admin.locator('.clientIdentity')).to_be_visible()
+                    admin.set_viewport_size({'width':390,'height':844})
+                    print('Admin mobile/tablet/desktop: email login, search, groups, category, bulk archive and restore verified')
 
                     playlists={}
                     for name,source in [('Direct','http://127.0.0.1:25461/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','http://127.0.0.1:25461/catalog')]:
