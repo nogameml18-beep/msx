@@ -1,7 +1,7 @@
 name: Admin verification
 on:
   push:
-    branches: [painel-admin-v2, creditos-revendas-v1]
+    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente]
   workflow_dispatch:
 permissions:
   contents: read
