@@ -115,6 +115,17 @@ class BrowserTests(unittest.TestCase):
                         page.screenshot(path=str(output/'web-home-1080p.png'),animations='disabled')
                     page.set_viewport_size({'width':1280,'height':720})
                     self.assertTrue(page.evaluate("""() => {const nav=document.querySelector('#topNav'), bounds=nav.getBoundingClientRect();return Array.from(nav.querySelectorAll('button')).every(b=>{const r=b.getBoundingClientRect();return r.left>=bounds.left-1&&r.right<=bounds.right+1})}"""),'TV menu labels must all fit at 1280x720')
+                    # Keep the initial film rail useful without requiring vertical scrolling at HD.
+                    self.assertGreaterEqual(page.evaluate("""() => {
+                        const rail=document.querySelector('#content .rail');
+                        if(!rail)return 0;
+                        const bounds=rail.getBoundingClientRect();
+                        return Array.from(rail.querySelectorAll('.tile')).filter(tile=>{
+                            const r=tile.getBoundingClientRect(),name=tile.querySelector('.name');
+                            return name&&r.left>=bounds.left-1&&r.right<=bounds.right+1&&
+                                name.getBoundingClientRect().bottom<=innerHeight+1;
+                        }).length;
+                    }"""),8,'HD Home must show at least eight full film cards with readable titles')
                     if evidence:page.screenshot(path=str(output/'web-home-720p.png'),animations='disabled')
                     page.get_by_role('button',name='🎲 Escolher por mim').click()
                     expect(page.get_by_role('heading',name='Sessão Surpresa')).to_be_visible()
