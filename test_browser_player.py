@@ -123,8 +123,8 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.vodCount')).to_have_text('1–60 de 63 títulos')
                     # Successful covers use lazy loading and async decoding;
                     # unavailable covers preserve the selectable title and fallback.
-                    good=page.locator('.vodGrid .tile').filter(has=page.locator('.name').get_by_text('Filme 1',exact=True))
-                    bad=page.locator('.vodGrid .tile').filter(has=page.locator('.name').get_by_text('Filme 2',exact=True))
+                    good=page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 1',exact=True))
+                    bad=page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 2',exact=True))
                     expect(good.locator('img')).to_have_attribute('loading','lazy')
                     expect(good.locator('img')).to_have_attribute('decoding','async')
                     expect(good.locator('img')).to_have_attribute('referrerpolicy','no-referrer')
