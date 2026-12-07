@@ -19,6 +19,50 @@ jobs:
       - run: python -m unittest -v test_credits test_catalog_api test_provider_registry test_xtream_direct test_source_vault test_secure_backup
       - run: docker build -t whovision:admin-test .
       - run: docker run --rm whovision:admin-test python -c 'import server, pix_payload; assert pix_payload.qr_svg_base64("container-smoke")'
+      - name: Fresh isolated container — health, native MSX and admin login
+        shell: bash
+        run: |
+          set -euo pipefail
+          password="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::$password"
+          cid="$(docker run -d --rm -p 127.0.0.1::8080 -e WV_ADMIN_EMAIL=teste@whovision.invalid -e WV_ADMIN_PASSWORD="$password" -e WV_DB=/tmp/whovision.sqlite3 whovision:admin-test)"
+          trap 'docker stop "$cid" >/dev/null 2>&1 || true' EXIT
+          endpoint="$(docker port "$cid" 8080/tcp)"
+          export WV_SMOKE_BASE="http://$endpoint" WV_SMOKE_PASSWORD="$password"
+          python - <<'PY'
+          import os, time, json, urllib.request, urllib.error, http.cookiejar
+          base=os.environ['WV_SMOKE_BASE']
+          for i in range(40):
+              try:
+                  with urllib.request.urlopen(base+'/health',timeout=2) as r:
+                      assert json.load(r)['ok'] is True
+                  break
+              except OSError:
+                  time.sleep(0.75)
+          else:
+              raise AssertionError('Container health unavailable')
+          with urllib.request.urlopen(base+'/msx/start.json',timeout=5) as r:
+              start=json.load(r)
+          assert start['parameter']=='content:request:interaction:home@'+base+'/msx/plugin.html'
+          jar=http.cookiejar.CookieJar()
+          opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+          def login(password):
+              data=json.dumps({'email':'teste@whovision.invalid','password':password}).encode()
+              return opener.open(urllib.request.Request(base+'/api/admin/login',data=data,headers={'Content-Type':'application/json'}),timeout=5)
+          try:
+              login('invalid-password')
+          except urllib.error.HTTPError as e:
+              assert e.code==401
+          else:
+              raise AssertionError('Invalid password accepted')
+          with login(os.environ['WV_SMOKE_PASSWORD']) as r:
+              assert json.load(r)['ok'] is True
+          assert any(c.name=='wv_session' for c in jar)
+          for path in ('/admin','/tv','/msx/plugin.html'):
+              with opener.open(base+path,timeout=5) as r:
+                  assert r.status==200 and len(r.read())>0
+          print('Isolated container smoke: PASS')
+          PY
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 10
