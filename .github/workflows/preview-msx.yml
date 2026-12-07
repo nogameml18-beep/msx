@@ -1,0 +1,53 @@
+name: Preview MSX isolado
+on:
+  push:
+    branches: [preview-msx-isolado]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Test preview with synthetic data
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              page=browser.new_page(viewport={'width':1280,'height':720})
+              errors=[]
+              page.on('pageerror',lambda e:errors.append(str(e)))
+              page.route('http**://**/*',lambda route:route.abort())
+              page.goto(Path('preview-msx.html').resolve().as_uri())
+              page.get_by_text('Aguardando liberação pelo painel',exact=True).wait_for()
+              page.get_by_role('button',name='Simular ativação').click()
+              page.get_by_role('button',name='TV ao vivo',exact=True).wait_for()
+              page.screenshot(path='preview-msx-home.png')
+              page.get_by_role('button',name='Próxima página',exact=True).click()
+              page.get_by_text('Top 10 filmes',exact=True).wait_for()
+              page.screenshot(path='preview-msx-ranking.png')
+              page.get_by_role('button',name='Início',exact=True).first.click()
+              page.get_by_role('button',name='TV ao vivo',exact=True).click()
+              page.get_by_text('Catálogo demonstrativo',exact=True).click()
+              page.get_by_text('Canal demonstrativo 1',exact=True).click()
+              page.get_by_role('button',name='Assistir',exact=True).wait_for()
+              assert not errors,errors
+              browser.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-msx-offline
+          path: |
+            preview-msx.html
+            preview-msx-home.png
+            preview-msx-ranking.png
+          retention-days: 14
