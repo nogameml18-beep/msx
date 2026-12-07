@@ -1,7 +1,7 @@
 name: Admin verification
 on:
   push:
-    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente]
+    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente, estabilidade-player-soak-v1]
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,4 +35,16 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: python -m unittest -v test_browser_e2e test_browser_player
-      - run: node test_msx_plugin.cjs && node test_resume_player.cjs && node test_profiles_player.cjs
+      - name: Web player recovery, stability and profiles
+        run: node test_resume_player.cjs && node test_profiles_player.cjs
+  msx-native:
+    name: Media Station X native protocol
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Native MSX interaction, layout, playback and isolation
+        run: node test_msx_plugin.cjs

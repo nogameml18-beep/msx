@@ -107,6 +107,8 @@ class CatalogJobs:
                 CREATE TABLE IF NOT EXISTS view_receipts(nonce TEXT PRIMARY KEY,created INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS view_receipts_created ON view_receipts(created);
                 CREATE TABLE IF NOT EXISTS removed_primary (device TEXT PRIMARY KEY);
+                CREATE INDEX IF NOT EXISTS catalog_active_device ON catalog_active(substr(owner,1,10));
+                CREATE INDEX IF NOT EXISTS direct_playlists_device ON direct_playlists(substr(owner,1,10));
                 CREATE TABLE IF NOT EXISTS device_playlist_choice (
                     device TEXT PRIMARY KEY, playlist TEXT NOT NULL
                 );
@@ -171,6 +173,22 @@ class CatalogJobs:
             available=[r['id'] for r in rows if r['ready']]
             selected=choice[0] if choice and choice[0] in available else available[0] if available else None
             return [dict(r,selected=r['id']==selected) for r in rows]
+    def dashboard_counts(self,devices=None):
+        """One read snapshot, optionally limited to authorized device codes."""
+        counts={};direct={};removed=set()
+        if devices is not None:
+            devices=list(dict.fromkeys(devices))
+            if not devices:return counts,direct,removed
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            batches=[None] if devices is None else (devices[i:i+300] for i in range(0,len(devices),300))
+            for batch in batches:
+                params=() if batch is None else tuple(batch)
+                suffix='' if batch is None else ' IN ('+','.join('?' for _ in batch)+')'
+                counts.update((r['owner'],r['count']) for r in db.execute("SELECT substr(a.owner,1,10) AS owner,sum(v.count) AS count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version"+(" WHERE substr(a.owner,1,10)"+suffix if suffix else "")+" GROUP BY substr(a.owner,1,10)",params))
+                direct.update((r['owner'],r['n']) for r in db.execute("SELECT substr(owner,1,10) AS owner,count(*) AS n FROM direct_playlists"+(" WHERE substr(owner,1,10)"+suffix if suffix else "")+" GROUP BY substr(owner,1,10)",params))
+                removed.update(r['device'] for r in db.execute("SELECT device FROM removed_primary"+(" WHERE device"+suffix if suffix else ""),params))
+        return counts,direct,removed
     def selected_owner(self,device):
         # Hot path for every status/catalog/media request. Resolve the choice
         # in one SQLite snapshot, without reading import jobs or list details.

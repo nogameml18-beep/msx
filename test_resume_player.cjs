@@ -18,7 +18,7 @@ const sleepNodes={sleepSelect:{value:'0'},back:{click(){sleepStops++}}};let slee
 const marathon=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function nextSeriesEpisode('),js.indexOf('function updateMarathonToggle(')),marathon);const eps=[{id:'3',series_id:'8',season:'2',episode:'1'},{id:'2',series_id:'8',season:'1',episode:'2'},{id:'1',series_id:'8',season:'1',episode:'1'},{id:'4',series_id:'99',season:'1',episode:'3'}];assert.equal(marathon.nextSeriesEpisode(eps,eps[2]).id,'2');assert.equal(marathon.nextSeriesEpisode(eps,eps[1]).id,'3');assert.equal(marathon.nextSeriesEpisode(eps,eps[0]),null);assert.equal(marathon.nextSeriesEpisode(eps,{id:'missing',series_id:'8'}),null);
 const source=js.slice(js.indexOf('var resumeSeek='),js.indexOf('function stop()'));
 let storage={},video={currentTime:120,duration:3600,ended:false},plays=[],called=[];
-const ctx={profileKey:k=>k,playing:true,chosen:{direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'Test movie',url:'http://private.invalid/user/password',token:'secret-token'},active:true,v3:{version:'a',direct:true},playSerial:0,localStorage:{getItem:k=>storage[k],setItem:(k,v)=>storage[k]=v},$:()=>video,play:i=>plays.push(i),directPost:(path,args)=>{called.push(path);return Promise.resolve(path==='resolve'?{token:'fresh-series'}:[{id:'22',series_id:'8',kind:'episode',token:'fresh-episode'}])},details:()=>{},console,setTimeout};
+const ctx={profileKey:k=>k,playing:true,chosen:{direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'Test movie',url:'http://private.invalid/user/password',token:'secret-token'},active:true,v3:{version:'a',direct:true},playSerial:0,token:'fixture-device',profileId:'principal',profileDevice:'device',localStorage:{getItem:k=>storage[k],setItem:(k,v)=>storage[k]=v},$:()=>video,play:i=>plays.push(i),boundedCheck:(path,args,ms)=>{assert.equal(ms,30000);assert.equal(args.token,'fixture-device');path=path.replace('xtream/','');called.push(path);return Promise.resolve(path==='resolve'?{token:'fresh-series'}:[{id:'22',series_id:'8',kind:'episode',token:'fresh-episode'}])},details:()=>{},console,setTimeout};
 vm.createContext(ctx);vm.runInContext(source,ctx);
 ctx.resumeReady=true;ctx.saveResume(true);
 let saved=JSON.parse(storage.wv_resume_v1),key=Object.keys(saved)[0];
@@ -30,7 +30,7 @@ ctx.v3.version='a';video.currentTime=3599;ctx.saveResume(true);assert.equal(Obje
 ctx.chosen={kind:'live',direct:true,version:'a',id:'1',category:'7'};video.currentTime=150;ctx.saveResume(true);assert.equal(Object.keys(JSON.parse(storage.wv_resume_v1)).length,0);
 ctx.chosen={kind:'episode',direct:true,version:'a',id:'22',series_id:'8',category:'7',seriesName:'Series',season:'1',episode:'2',name:'Episode',token:'old-secret'};ctx.saveResume(true);
 saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(saved[key].series_id,'8');assert.ok(!storage.wv_resume_v1.includes('old-secret'));
-(async()=>{ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);let release;ctx.boundedCheck=()=>new Promise(r=>{release=r});ctx.resumeItem(saved[key]);ctx.profileId='other';release({token:'stale'});await new Promise(r=>setImmediate(r));assert.equal(plays.length,2);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
 
 /* Actual attachMedia implementation, with a deterministic fake video and timer. */
 {
@@ -91,4 +91,118 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   r.chosen={kind:'episode',direct:true,series_id:'9',id:'10',category:'1'};r.retryPlayback();pending.shift().resolve({status:'active',revision:'r1'});await flush();assert.equal(pending[0].path,'xtream/resolve');
   r.token='t2';pending.shift().resolve({token:'series-ref'});await flush();assert.equal(pending.length,0);assert.equal(started.length,1);
   console.log('Recovery authorization timeout, resume and stale-session guards passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Repeat actual attach/detach paths with fake engines, including obsolete events. */
+(async()=>{
+  const timers=new Map(),listeners=new Map(),engines=[],failures=[];
+  let timerId=0,created=0,destroyed=0,activeEngines=0,peakEngines=0,plays=0;
+  const v={paused:true,ended:false,seeking:false,readyState:2,currentTime:10,videoWidth:1280,videoHeight:720,buffered:{length:0},classList:{toggle(){}},addEventListener(n,fn,o){if(!listeners.has(n))listeners.set(n,new Map());listeners.get(n).set(fn,!!(o&&o.once))},removeEventListener(n,fn){listeners.get(n)?.delete(fn)},pause(){this.paused=true},play(){this.paused=false;plays++;return Promise.resolve()},removeAttribute(n){if(n==='src')delete this.src},load(){},canPlayType(){return ''}};
+  function emit(n){for(const [fn,once] of Array.from(listeners.get(n)||[])){if(once)listeners.get(n).delete(fn);fn()}}
+  function Engine(){this.events=new Map();this.dead=false;created++;activeEngines++;peakEngines=Math.max(peakEngines,activeEngines);engines.push(this)}
+  Engine.prototype.on=function(n,fn){this.events.set(n,fn)};
+  Engine.prototype.destroy=function(){assert.equal(this.dead,false,'double destroy');this.dead=true;destroyed++;activeEngines--};
+  Engine.prototype.attachMedia=Engine.prototype.attachMediaElement=Engine.prototype.loadSource=Engine.prototype.load=function(){};
+  Engine.isSupported=()=>true;Engine.Events={ERROR:'error',MANIFEST_PARSED:'manifest'};Engine.ErrorTypes={NETWORK_ERROR:'net'};
+  const mpegts={isSupported:()=>true,getFeatureList:()=>({mseLivePlayback:true}),createPlayer:()=>new Engine(),Events:{ERROR:'error'},ErrorTypes:{NETWORK_ERROR:'net'}};
+  const m=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),lastMedia:null,loadMediaLibrary:()=>Promise.resolve(),Hls:Engine,mpegts,window:{Hls:Engine,mpegts}});
+  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),m);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  function attach(ext){m.attachMedia(v,'https://example.invalid/media.'+ext,ext==='ts',()=>{},(...args)=>failures.push(args))}
+  function assertClean(){assert.equal(timers.size,0);assert.equal(activeEngines,0);assert.equal(v._wvMediaEngine,null);assert.equal(v._wvBufferCleanup,null);assert.equal(v.onwaiting,null);assert.equal(v.src,undefined);for(const l of listeners.values())assert.equal(l.size,0)}
+  for(let cycle=0;cycle<300;cycle++){
+    const ext=['m3u8','ts','mp4'][cycle%3];attach(ext);await flush();
+    const engine=v._wvMediaEngine;if(ext==='m3u8')engine.events.get('manifest')();
+    emit('playing');v.onwaiting();assert.equal(timers.size,1);
+    const stale=Array.from(timers.values())[0].fn;
+    m.detachMedia(v);assertClean();
+    stale();if(engine){const before=plays;if(ext==='m3u8')engine.events.get('manifest')();engine.events.get('error')('net',{fatal:true,type:'net'});assert.equal(plays,before)}
+    assert.equal(failures.length,0);
+    // Leave a pending engine initialization, then detach before its microtask.
+    if(cycle%10===0){attach('m3u8');m.detachMedia(v);await flush();assertClean()}
+  }
+  assert.equal(created,200);assert.equal(destroyed,created);assert.equal(peakEngines,1);assert.equal(failures.length,0);
+  console.log('300 simulated playback cycles: '+created+' engines created/destroyed; zero retained listeners/timers');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* A stalled engine download must not poison future playback attempts. */
+(async()=>{
+  const timers=new Map(),scripts=[];let id=0;
+  const head={appendChild(s){s.parentNode=this;scripts.push(s)},removeChild(s){s.parentNode=null}};
+  const c=vm.createContext({el:()=>({}),document:{head},setTimeout:(fn,ms)=>{assert.equal(ms,15000);timers.set(++id,fn);return id},clearTimeout:k=>timers.delete(k)});
+  vm.runInContext(js.slice(js.indexOf('var mediaLoads='),js.indexOf('function bufferProfile(')),c);
+  const first=c.loadMediaLibrary('hls');assert.equal(first,c.loadMediaLibrary('hls'));
+  const rejected=assert.rejects(first,/indisponível/);Array.from(timers.values())[0]();await rejected;
+  assert.equal(scripts[0].parentNode,null);assert.equal(timers.size,0);
+  const retry=c.loadMediaLibrary('hls');assert.notEqual(first,retry);scripts[1].onload();await retry;
+  assert.equal(c.loadMediaLibrary('hls'),retry);assert.equal(timers.size,0);
+  const second=c.loadMediaLibrary('mpegts');const failed=assert.rejects(second,/indisponível/);scripts[2].onerror();await failed;
+  assert.equal(scripts[2].parentNode,null);assert.equal(timers.size,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* HLS fatal decode errors get one bounded engine-level recovery per attachment. */
+(async()=>{
+  const timers=new Map(),listeners=new Map(),failures=[];let timerId=0,recoveries=0,engine;
+  const v={paused:false,ended:false,seeking:false,readyState:2,currentTime:20,videoWidth:1280,videoHeight:720,buffered:{length:0},classList:{toggle(){}},addEventListener(n,fn){if(!listeners.has(n))listeners.set(n,new Set());listeners.get(n).add(fn)},removeEventListener(n,fn){listeners.get(n)?.delete(fn)},pause(){this.paused=true},play(){this.paused=false;return Promise.resolve()},removeAttribute(){},load(){},canPlayType(){return ''}};
+  function Hls(config){this.config=config;this.events={};engine=this}
+  Hls.isSupported=()=>true;Hls.Events={ERROR:'error',MANIFEST_PARSED:'manifest'};Hls.ErrorTypes={NETWORK_ERROR:'network',MEDIA_ERROR:'media'};
+  Hls.prototype.on=function(n,fn){this.events[n]=fn};Hls.prototype.attachMedia=Hls.prototype.loadSource=Hls.prototype.destroy=function(){};
+  Hls.prototype.recoverMediaError=function(){recoveries++};
+  const m=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),lastMedia:null,loadMediaLibrary:()=>Promise.resolve(),Hls,window:{Hls}});
+  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),m);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  function emit(n){for(const fn of Array.from(listeners.get(n)||[]))fn()}
+  function timer(ms){return Array.from(timers.values()).find(t=>t.ms===ms)}
+  function error(){engine.events.error(null,{fatal:true,type:'media'})}
+  async function open(live){m.attachMedia(v,'https://example.invalid/video.m3u8',live,()=>{},(...args)=>failures.push(args));await flush();engine.events.manifest();emit('playing');assert.equal(engine.config.lowLatencyMode,live);assert.equal(engine.config.capLevelToPlayerSize,true)}
+  await open(true);error();assert.equal(recoveries,1);assert.ok(timer(8000));emit('playing');assert.equal(timer(8000),undefined);assert.equal(failures.length,0);
+  error();assert.equal(recoveries,1);assert.equal(failures.length,1);
+  await open(false);error();assert.equal(recoveries,2);timer(8000).fn();assert.equal(failures.length,2);assert.equal(failures[1][1],true);assert.equal(timer(8000),undefined);
+  await open(true);error();m.detachMedia(v);assert.equal(timer(8000),undefined);
+  console.log('HLS bounded recovery and live/VOD configuration passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Initial playback authorization must also be bounded and scoped. */
+(async()=>{
+ const pending=[],nodes={detailType:{textContent:''}},shown=[];
+ const c=vm.createContext({active:true,v3:{version:'r1'},rev:'r1',token:'t1',profileId:'p1',profileDevice:'d1',playSerial:0,$:id=>nodes[id],show:(...a)=>shown.push(a),boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,data,ms,resolve,reject}))});
+ vm.runInContext(js.slice(js.indexOf('function play(i)'),js.indexOf('function pageV3(')),c);
+ const flush=()=>new Promise(r=>setImmediate(r)), item={direct:true,kind:'movie',id:'1',category:'7',version:'r1'};
+ c.play(item);assert.equal(pending[0].path,'xtream/resolve');assert.equal(pending[0].ms,30000);
+ c.profileId='p2';pending.shift().resolve({token:'old'});await flush();assert.equal(pending.length,0);
+ c.play(item);pending.shift().resolve({token:'fresh'});await flush();assert.equal(pending[0].path,'xtream/play');assert.equal(pending[0].data.token,'t1');
+ pending.shift().reject(Error('timeout'));await flush();assert.ok(nodes.detailType.textContent.includes('timeout'));
+ c.play({seq:1,version:'r1'});assert.equal(pending[0].path,'catalog/play');c.token='t2';pending.shift().reject(Error('obsolete'));await flush();assert.ok(!nodes.detailType.textContent.includes('obsolete'));
+ console.log('Initial playback timeout and profile/device/session isolation passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Registration cannot hold startup forever; stale summary cannot be rendered. */
+(async()=>{
+ const nodes={},pending=[],rendered=[];const c=vm.createContext({busy:false,token:'',active:false,v3:null,rev:'',licenseInfo:{},items:[],playing:false,localStorage:{setItem(){},removeItem(){}},$:id=>nodes[id]||(nodes[id]={textContent:''}),show(){},stop(){},initProfiles(){},applyScreen(){},resetPage(){},render(){rendered.push(1)},boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,ms,resolve,reject})),licenseCheck:()=>Promise.resolve({status:'active',code:'device',revision:'r1',catalog_v3:true,catalog_mode:'m3u'})});
+ vm.runInContext(js.slice(js.indexOf('var pendingSync=false;'),js.indexOf("\n\n\n$('search').oninput")),c);
+ const flush=()=>new Promise(r=>setImmediate(r));
+ c.sync(true);assert.equal(pending[0].path,'register');assert.equal(pending[0].ms,8000);pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(c.busy,false);
+ c.sync(true);pending.shift().resolve({token:'fresh'});await flush();assert.equal(pending[0].path,'catalog/summary');pending.shift().resolve({version:'old'});await flush();assert.equal(c.busy,false);assert.equal(c.v3,null);assert.equal(rendered.length,0);
+ c.sync(true);await flush();pending.shift().resolve({version:'r1',groups:[]});await flush();assert.equal(c.rev,'r1');assert.equal(rendered.length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Live preview requests have deadlines and cannot follow an obsolete selection. */
+{
+ const start=js.indexOf('function preview(i,b)'),end=js.indexOf("\\ndirectPost('categories',{kind:'live'})",start);
+ const preview=js.slice(start,end<0?js.indexOf('function recommendationPlan(',start):end);
+ assert.ok(preview.includes("request('epg',{category:i.category,id:i.id},8000)"));
+ assert.ok(preview.includes("request('play',{item_token:d.token},15000)"));
+ assert.ok(preview.includes('token===deviceToken&&v3.version===version&&profileId===profile&&profileDevice===device'));
+ assert.ok(preview.includes('if(!selected())return null;return request('));
+}
+
+/* Automatic episode transitions must preserve authorization and bounded requests. */
+(async()=>{
+ const item={kind:'episode'},m={item,profile:'p',device:'d',token:'t',version:'r',serial:1},calls=[];
+ const c=vm.createContext({marathonSession:m,active:true,playing:true,$:()=>({ended:true}),chosen:item,profileId:'p',profileDevice:'d',token:'t',v3:{direct:true,version:'r'},playSerial:1,preferences:()=>({marathon:true}),boundedCheck:(...args)=>{calls.push(args);return Promise.resolve({})}});
+ vm.runInContext(js.slice(js.indexOf('function validMarathon('),js.indexOf('function stop()',js.indexOf('function validMarathon('))),c);
+ await c.marathonRequest(m,'episodes',{item_token:'fixture'});
+ assert.equal(calls[0][0],'xtream/episodes');assert.equal(calls[0][1].token,'t');assert.equal(calls[0][2],30000);
+ c.token='new';await assert.rejects(c.marathonRequest(m,'play',{}),/alterada/);assert.equal(calls.length,1);
+ c.token='t';c.profileDevice='other';assert.equal(c.validMarathon(m),false);
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,7 +1,7 @@
 name: Consolidated release gate
 on:
   push:
-    branches: [creditos-revendas-v1, performance-carga-recorrente]
+    branches: [creditos-revendas-v1, performance-carga-recorrente, estabilidade-player-soak-v1]
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,11 +9,20 @@ jobs:
   migration:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - environment: production
+            previous: 58e868f4978123ef3260d54f6c592ddfe060ca17
+          - environment: homologation
+            previous: e5b3bf8fa25681d933a1a02f8ce3790d71ba18b8
+    name: migration (${{ matrix.environment }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: 58e868f4978123ef3260d54f6c592ddfe060ca17
+          ref: ${{ matrix.previous }}
           path: previous-production
       - uses: actions/setup-python@v5
         with:

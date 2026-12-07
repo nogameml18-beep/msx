@@ -198,11 +198,13 @@ class ApiTests(unittest.TestCase):
         allowed=server.public_origins('https://'+app+', https://'+panel+'/')
         for invalid in ('http://app.example.invalid','https://*.example.invalid','https://app.example.invalid/path','https://app.example.invalid:443','https://app.example.invalid@evil.invalid'):
             with self.assertRaises(ValueError):server.public_origins(invalid)
-        def request(method,path,host,origin=None,body=None,forwarded=None):
+        def request(method,path,host,origin=None,body=None,forwarded=None,cookie=None,site=None):
             c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
             headers={'Host':host}
             if origin:headers['Origin']=origin
             if forwarded:headers['X-Forwarded-Host']=forwarded
+            if cookie:headers['Cookie']=cookie
+            if site:headers['Sec-Fetch-Site']=site
             if body is not None:headers['Content-Type']='application/json'
             try:
                 c.request(method,path,body=json.dumps(body) if body is not None else None,headers=headers)
@@ -222,6 +224,21 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(request('POST','/api/admin/login','evil.invalid','https://'+panel,login,forwarded=panel)[0],403)
             status,_,cookie=request('POST','/api/admin/login',panel,'https://'+panel,login)
             self.assertEqual(status,200);self.assertIn('; Secure',cookie);self.assertNotIn('Domain=',cookie)
+            session=cookie.split(';')[0]
+            # Browser cross-site signals must not authorize a logout even without Origin.
+            self.assertEqual(request('POST','/api/admin/logout',panel,body={},cookie=session,site='cross-site')[0],403)
+            self.assertIn(session.split('=',1)[1],server.SESSIONS)
+            # Ambiguous Origin headers must fail, even when the first value is valid.
+            conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                conn.putrequest('POST','/api/admin/logout',skip_host=True)
+                conn.putheader('Host',panel);conn.putheader('Origin','https://'+panel);conn.putheader('Origin','https://evil.invalid')
+                conn.putheader('Cookie',session);conn.putheader('Content-Type','application/json');conn.putheader('Content-Length','2')
+                conn.endheaders(b'{}');response=conn.getresponse();self.assertEqual(response.status,403);response.read()
+            finally:conn.close()
+            self.assertIn(session.split('=',1)[1],server.SESSIONS)
+            st,_,cleared=request('POST','/api/admin/logout',panel,'https://'+panel,{},cookie=session,site='same-origin')
+            self.assertEqual(st,200);self.assertIn('Max-Age=0',cleared);self.assertIn('; Secure',cleared);self.assertNotIn(session.split('=',1)[1],server.SESSIONS)
             self.assertEqual(request('POST','/api/device/register',app,'https://'+app,{})[0],200)
             self.assertEqual(request('POST','/api/admin/backup','evil.invalid')[0],403)
 
@@ -976,8 +993,19 @@ class ApiTests(unittest.TestCase):
         payment={'action':'payment','group_id':group,'invoice_id':ident,'amount_cents':1000,'method':'pix','reference':'Recebimento conferido','request_id':'billing-payment-0001'}
         self.assertEqual(self.post(path,payment,reseller)[0],403)
         self.assertEqual(self.post(path,{**payment,'group_id':groups[1]},admin)[0],403)
-        self.assertEqual(self.post(path,payment,admin)[0],200)
-        self.assertTrue(self.post(path,payment,admin)[1]['replayed'])
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        gate=threading.Barrier(8)
+        def concurrent_payment(_):
+            gate.wait(timeout=5)
+            return self.post(path,payment,admin)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            receipts=list(pool.map(concurrent_payment,range(8)))
+        self.assertTrue(all(r[0]==200 for r in receipts),receipts)
+        self.assertEqual(sum(not r[1]['replayed'] for r in receipts),1)
+        self.assertEqual(self.post(path,{**payment,'amount_cents':1100},admin)[0],400)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*),sum(amount_cents) FROM invoice_payments WHERE invoice_id=?',(ident,)).fetchone()[:],(1,1000))
         self.assertEqual(self.post(path,{**payment,'amount_cents':2751,'request_id':'billing-payment-0002'},admin)[0],400)
         self.assertEqual(self.post(path,{**payment,'amount_cents':2750,'request_id':'billing-payment-0003'},admin)[0],200)
         def get(cookie,group):
@@ -1090,6 +1118,24 @@ class ApiTests(unittest.TestCase):
             self.assertIn('Solicitação delegada: clients / block',events)
             self.assertIn('Acesso delegado encerrado',events)
 
+    def test_dashboard_catalog_counts_scoped_and_batched(self):
+        jobs=server.CATALOG_V3
+        codes=[format(0xB000000000+i,'010X') for i in range(302)]
+        first,last,external=codes[0],codes[300],codes[301]
+        with jobs.store.connect() as db:
+            scope=db.execute("INSERT INTO metadata_scopes(name) VALUES ('dashboard-fixture')").lastrowid
+            for i,(owner,count) in enumerate(((first,5),(first+':extra',7),(last,0),(external,99))):
+                key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state) VALUES (?,?,?,?,?,'active')",('dashboard-'+str(i),owner,0,scope,count)).lastrowid
+                db.execute('INSERT INTO catalog_active(owner,version) VALUES (?,?)',(owner,key))
+            db.executemany('INSERT INTO direct_playlists(owner,revision,source) VALUES (?, ?, ?)',[(first+':direct','r','fixture'),(last,'r','fixture'),(external,'r','fixture')])
+            db.executemany('INSERT INTO removed_primary(device) VALUES (?)',[(first,),(external,)])
+            for table,index in (('catalog_active','catalog_active_device'),('direct_playlists','direct_playlists_device')):
+                plan=db.execute('EXPLAIN QUERY PLAN SELECT owner FROM '+table+' WHERE substr(owner,1,10) IN (?)',(first,)).fetchall()
+                self.assertTrue(any(index in r[3] for r in plan),[tuple(r) for r in plan])
+        self.assertEqual(jobs.dashboard_counts([]),({},{},set()))
+        self.assertEqual(jobs.dashboard_counts(codes[:301]+[first]),({first:12,last:0},{first:1,last:1},{first}))
+        self.assertEqual(jobs.dashboard_counts(),({first:12,last:0,external:99},{first:1,last:1,external:1},{first,external}))
+
     def test_reseller_account_isolation_and_revocation(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
@@ -1113,7 +1159,19 @@ class ApiTests(unittest.TestCase):
         st,_,reseller=self.post('/api/admin/login',credentials)
         self.assertEqual(st,200);reseller=reseller.split(';')[0]
         self.assertEqual(get('/api/admin/account',reseller)[1]['role'],'reseller')
-        self.assertEqual([d['code'] for d in get('/api/admin/devices',reseller)[1]],[a['code']])
+        # A large unrelated tenant must not be materialized by the scoped query.
+        with server.connect() as db:
+            others=[(format(0xA000000000+i,'010X'),'scope-fixture-'+str(i),'Other tenant',i) for i in range(2000)]
+            db.executemany('INSERT INTO devices(code,tokenhash,name,seen) VALUES (?,?,?,?)',others)
+            db.executemany('INSERT INTO client_meta(code,group_id) VALUES (?,?)',[(r[0],gb) for r in others])
+            plan=db.execute('EXPLAIN QUERY PLAN SELECT d.code FROM client_meta m JOIN devices d ON d.code=m.code WHERE m.group_id=? ORDER BY d.seen DESC',(ga,)).fetchall()
+            self.assertTrue(any('client_meta_group_code' in r[3] for r in plan),[tuple(r) for r in plan])
+        status,scoped=get('/api/admin/devices',reseller)
+        self.assertEqual(status,200)
+        self.assertEqual([d['code'] for d in scoped],[a['code']])
+        status,all_devices=get('/api/admin/devices',cookie)
+        self.assertEqual(status,200)
+        self.assertEqual(len(all_devices),2002)
         self.assertEqual([g['id'] for g in get('/api/admin/client-groups',reseller)[1]],[ga])
         self.assertEqual(get('/api/admin/reseller-accounts',reseller)[0],401)
         self.assertEqual(get('/api/admin/provider',reseller)[0],401)
@@ -1188,10 +1246,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':True},reseller)[0],403)
         self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':False},cookie)[0],200)
         move={'action':'transfer','group_id':child['group_id'],'quantity':5,'request_id':'nested-transfer-01','reason':'Child purchase'}
-        status,movement,_=self.post('/api/admin/credits',move,reseller)
-        self.assertEqual(status,200)
-        self.assertEqual(movement['own_balance'],3)
-        self.assertTrue(self.post('/api/admin/credits',move,reseller)[1]['replayed'])
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        gate=threading.Barrier(8)
+        def concurrent_transfer(_):
+            gate.wait(timeout=5)
+            return self.post('/api/admin/credits',move,reseller)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            receipts=list(pool.map(concurrent_transfer,range(8)))
+        self.assertTrue(all(r[0]==200 for r in receipts),receipts)
+        self.assertEqual(sum(not r[1]['replayed'] for r in receipts),1)
+        self.assertTrue(all(r[1]['own_balance']==3 for r in receipts))
+        self.assertEqual(self.post('/api/admin/credits',{**move,'quantity':4},reseller)[0],400)
+        with server.connect() as db:
+            self.assertEqual(server.credits.balance(db,groups[0]['id']),3)
+            self.assertEqual(server.credits.balance(db,child['group_id']),5)
         self.assertEqual(self.post('/api/admin/credits',{**move,'quantity':4,'request_id':'nested-transfer-02'},reseller)[0],400)
         _,_,child_cookie=self.post('/api/admin/login',{'email':'child@example.invalid','password':'child-password-123'})
         child_cookie=child_cookie.split(';')[0]

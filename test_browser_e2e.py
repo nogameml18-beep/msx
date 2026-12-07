@@ -24,6 +24,64 @@ from catalog_jobs import CatalogJobs
 from test_catalog_api import fake_open
 
 class BrowserTests(unittest.TestCase):
+    def test_admin_logout_discards_delayed_refresh(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            server.DB=base/'devices.sqlite3'
+            server.PASSWORD='synthetic-admin-password'
+            server.PUBLIC='';server.RAILWAY=False
+            server.SESSIONS.clear();server.ATTEMPTS.clear()
+            server.init()
+            server.CATALOG_V3=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
+            http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            url='http://127.0.0.1:'+str(http.server_port)
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    context=browser.new_context(viewport={'width':1280,'height':800})
+                    def post(path,data):
+                        r=context.request.post(url+path,data=data)
+                        self.assertTrue(r.ok,f'{path}: {r.status}')
+                        return r.json()
+                    post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+                    device=post('/api/device/register',{})
+                    post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Private client fixture','days':365})
+                    page=context.new_page();page.goto(url+'/admin')
+                    expect(page.locator('#app')).to_be_visible()
+                    expect(page.locator('#page')).to_contain_text('Private client fixture')
+                    # Delay an already-authorized response until after successful logout.
+                    page.evaluate("""() => {
+                        const original=window.fetch.bind(window);
+                        window.fixtureHeld=false;
+                        window.fetch=async (...args)=>{
+                            const response=await original(...args);
+                            if(args[0]==='/api/admin/devices'&&!window.fixtureHeld){
+                                window.fixtureHeld=true;
+                                await new Promise(resolve=>{window.fixtureRelease=resolve});
+                            }
+                            return response;
+                        };
+                    }""")
+                    page.locator('#refresh').click()
+                    page.wait_for_function('window.fixtureHeld && typeof window.fixtureRelease==="function"')
+                    page.locator('#logout').click()
+                    expect(page.locator('#login')).to_be_visible()
+                    expect(page.locator('#page')).to_be_empty()
+                    page.evaluate('window.fixtureRelease()')
+                    page.wait_for_function("document.querySelector('#message').textContent.includes('Sessão alterada.')")
+                    expect(page.locator('#app')).to_be_hidden()
+                    expect(page.locator('#page')).to_be_empty()
+                    page.locator('#email').fill('admin@example.invalid')
+                    page.locator('#password').fill(server.PASSWORD)
+                    page.locator('#loginForm button').click()
+                    expect(page.locator('#app')).to_be_visible()
+                    expect(page.locator('#page')).to_contain_text('Private client fixture')
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+                server.CATALOG_V3.close();server.CATALOG_V3=None
+
     def test_reseller_manage_lists_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
             base=Path(temp)
@@ -814,7 +872,15 @@ class BrowserTests(unittest.TestCase):
                     admin.locator('#toggleTrash').click()
                     expect(admin.locator('.clientRow')).to_contain_text('Cliente mobile')
                     self.assertTrue(admin.evaluate('document.documentElement.scrollWidth <= innerWidth+1'))
-                    print('Admin mobile: email login, search, groups, category, bulk archive and restore verified')
+                    # The same authenticated client view must survive resizing in place.
+                    for width,height in ((360,800),(390,844),(768,1024),(1280,720),(1920,1080)):
+                        with self.subTest(admin_viewport=(width,height)):
+                            admin.set_viewport_size({'width':width,'height':height})
+                            expect(admin.locator('.clientRow')).to_contain_text('Cliente mobile')
+                            self.assertTrue(admin.evaluate('document.documentElement.scrollWidth <= innerWidth+1'),f'Admin horizontal overflow at {width}x{height}')
+                            expect(admin.locator('.clientIdentity')).to_be_visible()
+                    admin.set_viewport_size({'width':390,'height':844})
+                    print('Admin mobile/tablet/desktop: email login, search, groups, category, bulk archive and restore verified')
 
                     playlists={}
                     for name,source in [('Direct','http://127.0.0.1:25461/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','http://127.0.0.1:25461/catalog')]:
