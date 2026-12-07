@@ -109,7 +109,12 @@ class BrowserTests(unittest.TestCase):
                     page.set_viewport_size({'width':1920,'height':1080})
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth+1"))
                     self.assertTrue(page.evaluate("parseFloat(getComputedStyle(document.querySelector('.homeHero h1')).fontSize)>=40"))
+                    evidence=os.environ.get('WV_VISUAL_EVIDENCE_DIR')
+                    if evidence:
+                        output=Path(evidence);output.mkdir(parents=True,exist_ok=True)
+                        page.screenshot(path=str(output/'web-home-1080p.png'),animations='disabled')
                     page.set_viewport_size({'width':1280,'height':720})
+                    if evidence:page.screenshot(path=str(output/'web-home-720p.png'),animations='disabled')
                     page.get_by_role('button',name='🎲 Escolher por mim').click()
                     expect(page.get_by_role('heading',name='Sessão Surpresa')).to_be_visible()
                     page.get_by_role('button',name='Escolher um filme').click()
