@@ -85,6 +85,20 @@ function grid(data){
   responseOverride={path:'/api/device/xtream/categories',body:[{id:'7@invalid',name:'Inválida'}]};assert.ok((await call('xlivep0')).headline.includes('Conexão'));responseOverride=null;
   const validCats=await call('xmoviep0'),moviePath=action(validCats.items[1]);
   responseOverride={path:'/api/device/xtream/page',body:{version:'old',count:1,next:null,items:[{kind:'movie',id:'123',category:'7',name:'Antigo'}]}};assert.ok((await call(moviePath)).headline.includes('Conexão'));responseOverride=null;
+  // Full provider pages: every item remains reachable, with bounded layout and explicit next request.
+  for(const kind of ['movie','series','live']){
+    const route='xc'+kind+'c7p0',largeRows=Array.from({length:60},(_,j)=>({kind,category:'7',id:String(1000+j),name:'Carga '+kind+' '+j,logo:'https://example.invalid/cover.jpg'}));
+    responseOverride={path:'/api/device/xtream/page',body:{version:'rev-x',count:1000000,next:60,items:largeRows}};
+    const full=await call(route);grid(full);assert.equal(full.pages.length,kind==='live'?3:4);
+    const cards=full.pages.flatMap(p=>p.items).filter(i=>i.title&&i.title.startsWith('Carga '));
+    assert.equal(cards.length,60);assert.equal(new Set(cards.map(i=>i.action)).size,60);
+    const next=full.pages.at(-1).items.find(i=>i.title==='Próxima página');assert.ok(next);
+    responseOverride={path:'/api/device/xtream/page',body:{version:'rev-x',count:1000000,next:null,items:[{...largeRows[0],id:'1060',name:'Carga final'}]}};
+    const after=await call(action(next));grid(after);assert.ok(after.pages[0].items.some(i=>i.title==='Carga final'));
+    assert.equal(requests.filter(([u])=>u.endsWith('/xtream/page')).at(-1)[1].after,60);
+    assert.equal(requests.filter(([u])=>u.endsWith('/xtream/page')).at(-1)[1].limit,60);
+  }
+  responseOverride=null;
   const validMovie=await call(moviePath),movieAction=action(validMovie.items.find(i=>i.title==='Ação'));assert.equal(validMovie.pages[0].items.find(i=>i.title==='Ação').layout,'0,1,2,3');assert.equal(validMovie.pages[0].items.find(i=>i.title==='Ação').type,'separate');
   const priorRequests=requests.filter(([u])=>u.endsWith('/xtream/play')).length;
   responseOverride={path:'/api/device/xtream/resolve',body:{token:''}};assert.ok((await call(movieAction)).headline.includes('Conexão'));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/play')).length,priorRequests);responseOverride=null;
