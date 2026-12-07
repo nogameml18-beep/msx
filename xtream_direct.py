@@ -347,6 +347,18 @@ class XtreamDirect:
                 value=info.get(alias)
                 if isinstance(value,(str,int,float)) and str(value).strip():
                     result[key]=str(value)[:4000 if key=='plot' else 400];break
+        # Artwork is optional, provider-supplied and never fetched by this server.
+        for field in ('backdrop_path','backdrop','cover_big'):
+            candidates=info.get(field)
+            if isinstance(candidates,str):candidates=[candidates]
+            if not isinstance(candidates,list):continue
+            for image in candidates[:10]:
+                if not isinstance(image,str) or len(image)>2048 or re.search(r'[\s{}\\]',image):continue
+                try:parsed=urlsplit(image)
+                except ValueError:continue
+                if parsed.scheme=='https' and parsed.hostname and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment and parsed.path:
+                    result['backdrop']=image;break
+            if 'backdrop' in result:break
         return result
 
     def epg(self,owner,revision,source,category,ident):
