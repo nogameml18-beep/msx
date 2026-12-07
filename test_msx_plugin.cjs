@@ -37,7 +37,15 @@ class XHR {
   }
 }
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
-function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve));}
+function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
+  const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas'];
+  if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)){
+    assert.ok(!result.template&&!result.items,'manual layout must use pages');
+    grid(result);
+    return {...result,items:result.pages[0].items};
+  }
+  return result;
+});}
 function action(item){return item.action.split(':interaction:')[1].split('@')[0];}
 function grid(data){
   assert.equal(typeof data.compress,'boolean');
