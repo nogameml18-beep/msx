@@ -297,11 +297,12 @@ function grid(data){
   handler.handleData({video:{info:{properties:badgeProps},data:{position:185,duration:2400}}});
   badgeEpisodes=await call(action(badgePlayer.items[1]));assert.equal(firstEpisode().badge,'3 min');
   rankFixture=true;const episodeHome=await call('home');grid(episodeHome);rankFixture=false;
-  const personalEpisode=episodeHome.pages.flatMap(p=>p.items).find(i=>i.title==='Piloto 1');
-  assert.ok(personalEpisode);assert.equal(personalEpisode.image,'https://example.invalid/cover.jpg');assert.equal(personalEpisode.text,'Série teste · 3 min');assert.equal(personalEpisode.badge,'7%');
+  const personalRail=episodeHome.pages.find(p=>p.items.some(i=>i.headline==='Visto por último'));assert.ok(personalRail);assert.ok(personalRail.items.some(i=>i.headline==='Meus favoritos'));const personalEpisode=personalRail.items.find(i=>i.title==='Série teste'&&i.text.includes('T1 · E1'));
+  assert.ok(personalEpisode);assert.equal(personalEpisode.image,'https://example.invalid/cover.jpg');assert.equal(personalEpisode.text,'T1 · E1 · Parou em 3 min');assert.equal(personalEpisode.badge,'7%');assert.equal(personalEpisode.progress,7);
   assert.ok(!storage.wv_native_history_v1.includes('https://')&&!storage.wv_native_history_v1.includes('private-ref'));
   handler.handleData({video:{info:{properties:badgeProps},data:{position:2399,duration:2400,ended:true}}});
   badgeEpisodes=await call(action(badgePlayer.items[1]));assert.equal(firstEpisode().badge,'Visto');
+  rankFixture=true;const completedHome=await call('home');grid(completedHome);const completedCard=completedHome.pages.flatMap(p=>p.items).find(i=>i.title==='Série teste'&&i.text==='T1 · E1 · Concluído');assert.ok(completedCard);assert.equal(completedCard.progress,100);rankFixture=false;
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='ANA')));
   const otherCats=await call('xseriesp0'),otherCatalog=await call(action(otherCats.items[1])),otherSeasons=await call(action(otherCatalog.items[1]));
   badgeEpisodes=await call(action(otherSeasons.items[1]));assert.equal(firstEpisode().badge,undefined);
