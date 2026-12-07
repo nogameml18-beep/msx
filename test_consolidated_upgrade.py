@@ -31,6 +31,10 @@ with server.connect() as db:
         db.execute('INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?)',(group,'reseller'+str(group)+'@example.invalid',salt,server.reseller_hash('fixture-password',salt)))
         db.execute('INSERT INTO reseller_profiles(group_id,phone,created_at) VALUES (?,?,?)',(group,'',now))
     db.execute('INSERT INTO reseller_parents VALUES (2,1)')
+    # Newer source revisions enforce explicit annual access before a transfer.
+    if hasattr(credits,'set_modalities'):
+        credits.set_modalities(db,1,True,False,now)
+        credits.set_modalities(db,2,True,True,now)
     db.execute('INSERT INTO reseller_provider VALUES (?,?)',(2,'fixturechild'))
     db.execute('INSERT INTO reseller_dns(group_id,url,label,position,enabled) VALUES (?,?,?,?,?)',(2,'https://example.invalid','Original DNS',0,1))
     credits.operation(db,{'action':'transfer','group_id':1,'quantity':12,'reason':'Fixture credits','request_id':'upgrade-transfer-0001'},'admin',now)
@@ -48,7 +52,9 @@ jobs.store.import_stream(second,io.BytesIO(content),scope='https://example.inval
 jobs.select_playlist(owner,second)
 pending=jobs.add_playlist(owner,'Fixture pending','https://example.invalid/pending')
 with server.connect() as db:
-    expected={table:[list(r) for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')] for table in ('devices','reseller_accounts','reseller_parents','reseller_credit_ledger','annual_credit_operations','reseller_provider','reseller_dns','provider_login_allowed','admin_identity')}
+    tables=['devices','reseller_accounts','reseller_parents','reseller_credit_ledger','annual_credit_operations','reseller_provider','reseller_dns','provider_login_allowed','admin_identity']
+    if hasattr(credits,'set_modalities'):tables.extend(['annual_access','monthly_access'])
+    expected={table:[list(r) for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')] for table in tables
 (root/'expected.json').write_text(json.dumps({'rows':expected,'selected':second,'summary':jobs.store.summary(second),'pending':pending}))
 jobs.close()
 """
@@ -68,6 +74,11 @@ jobs.close()
                     self.assertEqual(credits.balance(db,1),7)
                     self.assertEqual(credits.balance(db,2),5)
                     self.assertEqual(credits.parent_of(db,2),1)
+                    if 'annual_access' in expected['rows']:
+                        self.assertTrue(credits.annual_enabled(db,1))
+                        self.assertTrue(credits.annual_enabled(db,2))
+                        self.assertFalse(credits.monthly_enabled(db,1))
+                        self.assertTrue(credits.monthly_enabled(db,2))
                     self.assertEqual(db.execute("SELECT count(*) FROM billing_device_usage").fetchone()[0],3)
                     self.assertEqual(db.execute("SELECT count(*) FROM billing_device_usage WHERE first_used_at IS NOT NULL").fetchone()[0],0)
                     for table in ("monthly_invoices","invoice_payments","monthly_operations","billing_automation","reseller_pix","billing_manual_blocks","pix_confirmation_contacts"):
