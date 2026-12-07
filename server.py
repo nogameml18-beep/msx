@@ -342,6 +342,11 @@ class Handler(BaseHTTPRequestHandler):
         host=self.headers.get('Host','')
         if not re.fullmatch(r'[a-zA-Z0-9.\-]+(?::\d+)?',host): raise ValueError('Host inválido')
         return 'http://'+host
+    def admin_post_origin_allowed(self,allow_null=False):
+        origins=self.headers.get_all('Origin',[])
+        sites=self.headers.get_all('Sec-Fetch-Site',[])
+        if len(origins)>1 or len(sites)>1 or any(site.lower()=='cross-site' for site in sites):return False
+        return not origins or origins[0]==self.origin() or (allow_null and origins[0]=='null')
     def session_cookie(self,sid,seconds):
         return 'wv_session='+sid+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+str(max(0,int(seconds)))+('; Secure' if self.origin().startswith('https:') else '')
     @staticmethod
@@ -709,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
     def backup_download(self):
         try:
             if not self.auth():return self.send(401,{'error':'Entre no painel'})
-            if self.headers.get('Origin') not in (None,'null',self.origin()) or self.headers.get('Sec-Fetch-Site')=='cross-site':return self.send(403,{'error':'Origem não autorizada'})
+            if not self.admin_post_origin_allowed(allow_null=True):return self.send(403,{'error':'Origem não autorizada'})
             if not self.headers.get('Content-Type','').startswith('application/x-www-form-urlencoded'):return self.send(415,{'error':'Use o formulário de backup'})
             if not self.rate(('backup',self.client_address[0]),3,600):return self.send(429,{'error':'Aguarde antes de tentar novamente'})
             fields=parse_qs(self.read_body(8192).decode('utf-8'),strict_parsing=True,max_num_fields=4)
@@ -751,8 +756,9 @@ class Handler(BaseHTTPRequestHandler):
     def _do_POST(self):
         try:
             path=urlsplit(self.path).path
-            origin=self.headers.get('Origin')
-            if origin and origin!=self.origin():return self.send(403,{'error':'Origem não autorizada'})
+            origins=self.headers.get_all('Origin',[])
+            if len(origins)>1 or (origins and origins[0]!=self.origin()):return self.send(403,{'error':'Origem não autorizada'})
+            if path.startswith('/api/admin/') and not self.admin_post_origin_allowed():return self.send(403,{'error':'Origem não autorizada'})
             if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
             d=self.read_json(limit); now=int(time.time())
@@ -824,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
                         # A successful re-login replaces only the session in this browser.
                         SESSIONS.pop(previous,None);SESSIONS[sid]=session;admitted=True
                 if not admitted:return self.send(503,{'error':'Limite temporário de sessões; tente novamente'})
-                cookie='wv_session='+sid+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800'+('; Secure' if self.origin().startswith('https:') else '')
+                cookie=self.session_cookie(sid,28800)
                 return self.send(200,{'ok':True},headers={'Set-Cookie':cookie})
             if path=='/api/admin/trial':
                 identity=self.identity()
@@ -1204,7 +1210,7 @@ class Handler(BaseHTTPRequestHandler):
                     cookies=SimpleCookie(self.headers.get('Cookie',''))
                     with LOCK:SESSIONS.pop(cookies['wv_session'].value,None)
                 except KeyError:pass
-                return self.send(200,{'ok':True},headers={'Set-Cookie':'wv_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'})
+                return self.send(200,{'ok':True},headers={'Set-Cookie':self.session_cookie('',0)})
             if path=='/api/admin/provider':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
                 if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
