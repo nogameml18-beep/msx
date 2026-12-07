@@ -2254,17 +2254,28 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(page['items'][0]['name'],'Example film')
                 status,play,_=self.post(mode+'play',dict(args,seq=page['items'][0]['seq']))
                 self.assertEqual((status,play['url']),(200,'https://example.invalid/movie/1.mp4'))
-        with ThreadPoolExecutor(max_workers=len(devices)) as pool:
-            futures=[pool.submit(visit,entry) for entry in devices]
-            for future in futures:future.result(timeout=30)
-        deadline=time.monotonic()+3
-        while self.http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.01)
-        self.assertEqual(self.http.connection_stats()['active'],0)
-        self.assertEqual(self.http.body_stats()['reserved_bytes'],0)
-        self.assertEqual(self.http.connection_stats()['rejected'],0)
-        self.assertEqual(self.http.body_stats()['rejected'],0)
-        # A fresh request must work after the concurrent burst.
-        device,info,_,_,_=devices[0]
+        # Three consecutive waves exercise warm caches and resource recovery.
+        # Revoke one previously active M3U and one Xtream license between waves.
+        # Other clients must remain active, and old revisions must not authorize
+        # playback for the newly blocked devices.
+        for wave in range(3):
+            if wave:
+                n=wave-1
+                device,info,direct,user,blocked=devices[n]
+                self.assertFalse(blocked)
+                self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
+                devices[n]=(device,info,direct,user,True)
+            with ThreadPoolExecutor(max_workers=len(devices)) as pool:
+                futures=[pool.submit(visit,entry) for entry in devices]
+                for future in futures:future.result(timeout=30)
+            deadline=time.monotonic()+3
+            while self.http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.01)
+            self.assertEqual(self.http.connection_stats()['active'],0,('wave',wave))
+            self.assertEqual(self.http.body_stats()['reserved_bytes'],0,('wave',wave))
+            self.assertEqual(self.http.connection_stats()['rejected'],0,('wave',wave))
+            self.assertEqual(self.http.body_stats()['rejected'],0,('wave',wave))
+        # A fresh request must work after the concurrent bursts.
+        device,info,_,_,_=devices[2]
         self.assertEqual(self.post('/api/device/catalog/page',{'token':device['token'],'version':info['revision']})[0],200)
 
     def test_end_to_end(self):
