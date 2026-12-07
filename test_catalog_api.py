@@ -246,6 +246,16 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.post('/api/admin/delegation/return',{},'wv_session='+current)[0],403)
             self.assertEqual(self.post('/api/admin/login',login)[0],200)
 
+    def test_process_memory_parser_and_unavailable(self):
+        from operational_diagnostics import process_memory
+        path=Path(self.tmp.name)/'proc-status'
+        path.write_text('Name:\tsecret-fixture\nVmRSS:\t12345 kB\nVmHWM:\t23456 kB\nThreads:\t7\n',encoding='ascii')
+        self.assertEqual(process_memory(path),{'rss_bytes':12345*1024,'peak_rss_bytes':23456*1024,'threads':7})
+        path.write_text('VmRSS: 123 MB\nVmHWM: -1 kB\nThreads: not-a-number\n',encoding='ascii')
+        self.assertEqual(process_memory(path),{'rss_bytes':None,'peak_rss_bytes':None,'threads':None})
+        path.unlink()
+        self.assertEqual(process_memory(path),{'rss_bytes':None,'peak_rss_bytes':None,'threads':None})
+
     def test_operational_diagnostics_access_and_degraded_state(self):
         def get(path,cookie=None):
             c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
@@ -274,6 +284,12 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(data['xtream_cache']['hits'],0)
         self.assertEqual(data['http_connections']['limit'],64)
         self.assertEqual(data['http_bodies']['limit_bytes'],32*1024*1024)
+        self.assertEqual(set(data['process_memory']),{'rss_bytes','peak_rss_bytes','threads'})
+        if Path('/proc/self/status').is_file():
+            self.assertGreater(data['process_memory']['rss_bytes'],0)
+            self.assertGreaterEqual(data['process_memory']['peak_rss_bytes'],data['process_memory']['rss_bytes'])
+            self.assertGreater(data['process_memory']['threads'],0)
+        self.assertIn('Memória do processo'.encode(),get('/admin/diagnostics',admin)[1])
         self.assertIn(b'Corpos HTTP',get('/admin/diagnostics',admin)[1])
         self.assertGreaterEqual(data['http_connections']['active'],1)
         self.assertIn(b'Conex\xc3\xb5es HTTP',get('/admin/diagnostics',admin)[1])
