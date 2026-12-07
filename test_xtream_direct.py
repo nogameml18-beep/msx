@@ -18,7 +18,7 @@ class DirectTests(unittest.TestCase):
             elif action.endswith('_categories'):result=[{'category_id':category,'category_name':'Categoria'}]
             elif action=='get_series':result=[{'series_id':5,'category_id':category,'name':'Série'}]
             elif action=='get_short_epg':result={'epg_listings':[{'title':'Tm90w61jaWFz','description':'VGVzdGU=','start_timestamp':'1700000000','stop_timestamp':'1700003600','secret':'private'}]}
-            elif action=='get_vod_info':result={'info':{'plot':'História de ação','genre':'Ação','cast':'João Silva','rating':'8.5','secret':'do not expose'}}
+            elif action=='get_vod_info':result={'info':{'plot':'História de ação','genre':'Ação','cast':'João Silva','rating':'8.5','backdrop_path':['http://example.invalid/insecure.jpg','https://user:pass@example.invalid/private.jpg','https://example.invalid/token.jpg?secret=private','https://example.invalid/backdrop.jpg'],'secret':'do not expose'}}
             elif action=='get_series_info':result={'episodes':{'1':[{'id':'99','title':'Piloto','episode_num':1,'container_extension':'mkv'}]}}
             else:result=[{'stream_id':i,'category_id':category,'name':'Filme '+str(i),'container_extension':'mp4','genre':'Ação','plot':'Aventura espacial','cast':'João Silva'} for i in range(1,124)]
             yield io.BytesIO(json.dumps(result).encode())
@@ -317,6 +317,9 @@ class DirectTests(unittest.TestCase):
     def test_details_authorized(self):
         info=self.direct.details('a','v1',self.a,'movie','1','123')
         self.assertEqual(info['plot'],'História de ação')
+        self.assertEqual(info['backdrop'],'https://example.invalid/backdrop.jpg')
+        self.assertNotIn('secret',info)
+        self.assertNotIn('private',str(info))
         self.assertEqual(info['rating'],'8.5')
         self.assertNotIn('secret',info)
         with self.assertRaises(ValueError):self.direct.details('b','v1',self.b,'movie','1','123')
