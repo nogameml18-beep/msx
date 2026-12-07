@@ -128,6 +128,13 @@ function grid(data){
   const multiM3U=await call('home');grid(multiM3U);assert.equal(multiM3U.pages[0].items.find(i=>i.headline==='Em destaque').title,'Comédia');assert.ok(multiM3U.pages[0].items.some(i=>i.title==='Ação'&&i.layout==='2,5,2,3'));assert.ok(!JSON.stringify(multiM3U).includes('Fora da categoria'));
   const nextM3U=await call(action(named(multiM3U.pages[0].items,'›')));grid(nextM3U);assert.equal(nextM3U.pages[0].items.find(i=>i.headline==='Em destaque').title,'Ação');assert.equal(requests.filter(([u])=>u.endsWith('/catalog/page')).length,beforeM3UHighlights+1);
   responseOverride=null;
+  // M3U automatic highlights reuse the same bounded catalog snapshot.
+  assert.ok(named(multiM3U.pages[0].items,'▶ Destaques automáticos'));
+  const m3uAuto=await call(action(named(multiM3U.pages[0].items,'▶ Destaques automáticos')));grid(m3uAuto);
+  const m3uBanner=m3uAuto.pages[0].items.find(i=>i.id==='wv_auto_banner');assert.equal(m3uBanner.title,'Comédia');assert.equal(m3uBanner.live.duration,12000);
+  const m3uAutoNext=await call(action({action:m3uBanner.live.over.action}));grid(m3uAutoNext);assert.equal(m3uAutoNext.pages[0].items.find(i=>i.id==='wv_auto_banner').title,'Ação');
+  const m3uAutoExit=await call(action(named(m3uAutoNext.pages[0].items,'Voltar à navegação')));grid(m3uAutoExit);assert.ok(!m3uAutoExit.pages.some(p=>p.items.some(i=>i.live&&i.live.type==='airtime')));
+  assert.equal(requests.filter(([u])=>u.endsWith('/catalog/page')).length,beforeM3UHighlights+1);
   // Restore initial Home so remaining checks use the original sample.
   await call('home');
   const indexedHero=indexedItems.find(i=>i.headline==='Em destaque');assert.equal(indexedHero.title,'Ação');assert.ok(action(named(indexedItems,'▶ Assistir')).startsWith('lp'));const indexedPlayback=await call(action(named(indexedItems,'▶ Assistir')));assert.ok(indexedPlayback.items[0].action.startsWith('video:https://'));responseOverride={path:'/api/device/catalog/page',body:{version:'old',items:[{kind:'movie',category:'Filmes',seq:1,name:'Antigo'}],next:null}};const fallbackHome=await call('home');grid(fallbackHome);assert.ok(fallbackHome.pages[0].items.some(i=>i.title==='Filmes em destaque'));assert.ok(!JSON.stringify(fallbackHome).includes('Antigo'));responseOverride=null;
