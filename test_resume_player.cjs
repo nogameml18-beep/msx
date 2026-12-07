@@ -175,3 +175,13 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  c.play({seq:1,version:'r1'});assert.equal(pending[0].path,'catalog/play');c.token='t2';pending.shift().reject(Error('obsolete'));await flush();assert.ok(!nodes.detailType.textContent.includes('obsolete'));
  console.log('Initial playback timeout and profile/device/session isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Registration cannot hold startup forever; stale summary cannot be rendered. */
+(async()=>{
+ const nodes={},pending=[],rendered=[];const c=vm.createContext({busy:false,token:'',active:false,v3:null,rev:'',licenseInfo:{},items:[],playing:false,localStorage:{setItem(){},removeItem(){}},$:id=>nodes[id]||(nodes[id]={textContent:''}),show(){},stop(){},initProfiles(){},applyScreen(){},resetPage(){},render(){rendered.push(1)},boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,ms,resolve,reject})),licenseCheck:()=>Promise.resolve({status:'active',code:'device',revision:'r1',catalog_v3:true,catalog_mode:'m3u'})});
+ vm.runInContext(js.slice(js.indexOf('var pendingSync=false;'),js.indexOf("\n\n\n$('search').oninput")),c);
+ const flush=()=>new Promise(r=>setImmediate(r));
+ c.sync(true);assert.equal(pending[0].path,'register');assert.equal(pending[0].ms,8000);pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(c.busy,false);
+ c.sync(true);pending.shift().resolve({token:'fresh'});await flush();assert.equal(pending[0].path,'catalog/summary');pending.shift().resolve({version:'old'});await flush();assert.equal(c.busy,false);assert.equal(c.v3,null);assert.equal(rendered.length,0);
+ c.sync(true);await flush();pending.shift().resolve({version:'r1',groups:[]});await flush();assert.equal(c.rev,'r1');assert.equal(rendered.length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
