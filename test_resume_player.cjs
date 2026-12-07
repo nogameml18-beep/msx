@@ -77,3 +77,18 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   root=await begin();scope.query='outra busca';pending.shift().resolve(reply('Consulta antiga','r2'));await flush();assert.equal(grid(root).children.length,0);
   console.log('Search response isolation across query, device, profile and revision passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Recovery must not wait forever for authorization or use an obsolete session. */
+(async()=>{
+  const pending=[],started=[],nodes={video:{currentTime:120},playRetry:{disabled:false},playMsg:{textContent:''}};
+  const r=vm.createContext({active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'t1',rev:'r1',playSerial:0,resumeReady:true,retryPosition:0,retryBusy:false,playbackRetryTimer:null,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(){},saveResume(){},detachMedia(){},show(){},stop(){r.playing=false},sync(){},startFullMedia:url=>started.push(url),boundedCheck:(path,data,timeout)=>new Promise((resolve,reject)=>pending.push({path,data,timeout,resolve,reject}))});
+  vm.runInContext(js.slice(js.indexOf('function retryPlayback()'),js.indexOf('var marathonSession=')),r);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  r.retryPlayback();assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
+  pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(r.retryBusy,false);assert.equal(nodes.playRetry.disabled,false);assert.equal(r.lastMedia.failure,'SERVICE');
+  r.retryPlayback();pending.shift().resolve({status:'active',revision:'r1'});await flush();assert.equal(pending[0].path,'catalog/play');assert.equal(pending[0].timeout,30000);
+  pending.shift().resolve({url:'https://example.invalid/movie.mp4'});await flush();assert.equal(started.length,1);assert.equal(r.resumeSeek,120);
+  r.chosen={kind:'episode',direct:true,series_id:'9',id:'10',category:'1'};r.retryPlayback();pending.shift().resolve({status:'active',revision:'r1'});await flush();assert.equal(pending[0].path,'xtream/resolve');
+  r.token='t2';pending.shift().resolve({token:'series-ref'});await flush();assert.equal(pending.length,0);assert.equal(started.length,1);
+  console.log('Recovery authorization timeout, resume and stale-session guards passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
