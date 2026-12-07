@@ -112,6 +112,11 @@ function grid(data){
   statusOverride={status:200,body:{status:'active'}};assert.ok((await call('home')).headline.includes('Conexão'));
   statusOverride={status:401,body:{error:'Falha temporária'}};assert.ok((await call('home')).headline.includes('Conexão'));assert.equal(storage.wv_native_token,'device-token');
   statusOverride=null;assert.ok((await call('home')).pages[0].items.some(i=>i.title==='Pesquisar'));
+  // A pending device must be able to enter after release without cached content or token loss.
+  statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
+  const awaiting=await call('home');assert.equal(awaiting.cache,false);assert.equal(awaiting.reuse,false);assert.ok(awaiting.items.some(i=>i.title==='Identificação: TEST'));assert.ok(awaiting.items.some(i=>i.title==='Verificar ativação'));
+  handler.ready();const priorActions=actions.length;statusOverride=null;poll();assert.ok(actions.length>priorActions);assert.ok(actions[actions.length-1].includes('interaction:home@'));
+  const released=await call('home');assert.equal(released.cache,false);assert.equal(released.reuse,false);assert.ok(released.pages[0].items.some(i=>i.title==='TV ao vivo'));assert.equal(storage.wv_native_token,'device-token');
   setupFailure=true;assert.ok((await call('home')).headline.includes('Conexão'));assert.ok((await call('home')).pages[0].items.some(i=>i.title==='Pesquisar'));assert.equal(storage.wv_native_token,'device-token');
   // The MSX search keeps a bounded working set; users can refine a broad search.
   await call('sclear');searchBulk=true;let broad=await call('sk0');for(let n=0;n<9;n++)broad=await call('snext');grid(broad);assert.ok(broad.pages[0].items.some(i=>i.title.includes('600 resultados · refine a busca')));assert.ok(!broad.pages[0].items.some(i=>i.title==='Continuar busca'));const beforeLimit=requests.filter(([u])=>u.endsWith('/xtream/search')).length;await call('snext');assert.equal(requests.filter(([u])=>u.endsWith('/xtream/search')).length,beforeLimit);searchBulk=false;await call('sclear');
