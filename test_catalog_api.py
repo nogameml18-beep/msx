@@ -134,6 +134,64 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.http.body_stats()['reserved_bytes'],0)
         self.assertEqual(self.post('/api/device/register',{})[0],200)
 
+    def test_concurrent_device_catalog_isolation_and_license(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        import math
+        workers=12
+        st,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(st,200);cookie=cookie.split(';')[0]
+        devices=[]
+        for n in range(workers):
+            st,device,_=self.post('/api/device/register',{})
+            self.assertEqual(st,200)
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Load fixture','days':365},cookie)[0],200)
+            rows=['#EXTM3U']
+            for item in range(125):
+                rows.extend([f'#EXTINF:-1 group-title="Filmes",Cliente {n:02d} Filme {item:03d}',f'https://example.invalid/movie/{n}/{item}.mp4'])
+            imported=server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(('\n'.join(rows)+'\n').encode()))
+            devices.append((device,imported['version']))
+        barrier=threading.Barrier(workers,timeout=10)
+        def simulate(n):
+            device,version=devices[n]
+            token=device['token']
+            elapsed=[]
+            def call(endpoint,data,status=200):
+                started=time.monotonic()
+                result,body,_=self.post('/api/device/'+endpoint,{'token':token,**data})
+                elapsed.append((time.monotonic()-started)*1000)
+                self.assertEqual(result,status,(n,endpoint,result))
+                return body
+            barrier.wait()
+            self.assertEqual(call('status',{'supports_v3':True})['status'],'active')
+            self.assertEqual(call('catalog/summary',{})['version'],version)
+            page=call('catalog/page',{'version':version,'kind':'movie','limit':60})
+            self.assertEqual(len(page['items']),60)
+            self.assertTrue(all(row['name'].startswith(f'Cliente {n:02d} ') for row in page['items']))
+            second=call('catalog/page',{'version':version,'kind':'movie','limit':60,'after':page['next']})
+            self.assertEqual(len(second['items']),60)
+            self.assertEqual(second['items'][0]['seq'],61)
+            result=call('catalog/play',{'version':version,'seq':1})
+            self.assertEqual(result['url'],f'https://example.invalid/movie/{n}/0.mp4')
+            foreign=devices[(n+1)%workers][1]
+            denied=call('catalog/play',{'version':foreign,'seq':1},404)
+            self.assertNotIn('url',denied)
+            return elapsed
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            measurements=[ms for batch in pool.map(simulate,range(workers)) for ms in batch]
+        self.assertEqual(len(measurements),72)
+        self.assertEqual(self.post('/api/admin/update',{'action':'block','code':devices[0][0]['code']},cookie)[0],200)
+        denied,body,_=self.post('/api/device/catalog/play',{'token':devices[0][0]['token'],'version':devices[0][1],'seq':1})
+        self.assertEqual(denied,403);self.assertNotIn('url',body)
+        self.assertEqual(self.post('/api/device/catalog/play',{'token':devices[1][0]['token'],'version':devices[1][1],'seq':1})[0],200)
+        deadline=time.monotonic()+3
+        while self.http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.01)
+        self.assertEqual(self.http.connection_stats()['active'],0)
+        self.assertEqual(self.http.connection_stats()['rejected'],0)
+        self.assertEqual(self.http.body_stats()['reserved_bytes'],0)
+        ordered=sorted(measurements)
+        print(f'HTTP catalog concurrency: {workers} synthetic devices, {len(ordered)} requests, p50={ordered[math.ceil(len(ordered)*.50)-1]:.1f} ms, p95={ordered[math.ceil(len(ordered)*.95)-1]:.1f} ms, max={ordered[-1]:.1f} ms, peak connections={self.http.connection_stats()["peak"]}',flush=True)
+
     def test_explicit_https_domains_and_same_origin_requests(self):
         from unittest.mock import patch
         app='app.example.invalid';panel='painel.example.invalid'
