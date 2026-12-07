@@ -266,6 +266,10 @@ function grid(data){
   const badgePlayer=await call(action(firstEpisode())),badgeProps=badgePlayer.items[0].properties;
   handler.handleData({video:{info:{properties:badgeProps},data:{position:185,duration:2400}}});
   badgeEpisodes=await call(action(badgePlayer.items[1]));assert.equal(firstEpisode().badge,'3 min');
+  rankFixture=true;const episodeHome=await call('home');grid(episodeHome);rankFixture=false;
+  const personalEpisode=episodeHome.pages.flatMap(p=>p.items).find(i=>i.title==='Piloto 1');
+  assert.ok(personalEpisode);assert.equal(personalEpisode.image,'https://example.invalid/cover.jpg');assert.equal(personalEpisode.text,'Série teste · 3 min');assert.equal(personalEpisode.badge,'7%');
+  assert.ok(!storage.wv_native_history_v1.includes('https://')&&!storage.wv_native_history_v1.includes('private-ref'));
   handler.handleData({video:{info:{properties:badgeProps},data:{position:2399,duration:2400,ended:true}}});
   badgeEpisodes=await call(action(badgePlayer.items[1]));assert.equal(firstEpisode().badge,'Visto');
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='ANA')));
