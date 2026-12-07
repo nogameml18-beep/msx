@@ -54,11 +54,12 @@ pending=jobs.add_playlist(owner,'Fixture pending','https://example.invalid/pendi
 with server.connect() as db:
     tables=['devices','reseller_accounts','reseller_parents','reseller_credit_ledger','annual_credit_operations','reseller_provider','reseller_dns','provider_login_allowed','admin_identity']
     if hasattr(credits,'set_modalities'):tables.extend(['annual_access','monthly_access'])
-    expected={table:[list(r) for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')] for table in tables
+    expected={table:[list(r) for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')] for table in tables}
 (root/'expected.json').write_text(json.dumps({'rows':expected,'selected':second,'summary':jobs.store.summary(second),'pending':pending}))
 jobs.close()
 """
             env={**os.environ,"WV_FIXTURE_DIR":tmp,"WV_SOURCE_KEY":key}
+            compile(fixture, "<migration-fixture>", "exec")
             subprocess.run([sys.executable,"-c",fixture],cwd=previous,env=env,check=True)
             expected=json.loads((root/"expected.json").read_text())
             with patch.object(server,"DB",root/"whovision.sqlite3"),patch.object(server,"ADMIN_EMAIL",""),patch.dict(os.environ,{"WV_SOURCE_KEY":key}):
