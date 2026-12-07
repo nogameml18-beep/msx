@@ -15,6 +15,28 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install -r requirements.txt
+      - name: Validate RC6 local PowerShell launcher without touching network or Docker
+        if: github.ref_name == 'whovision-cinema-v1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = Join-Path $PWD 'testar-rc6-local.ps1'
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw ($errors | Out-String) }
+          function Assert-Rejected($argsMap, $expected) {
+            $message = $null
+            try { & $script @argsMap } catch { $message = $_.Exception.Message }
+            if (-not $message -or -not $message.Contains($expected)) {
+              throw "Unexpected validation result: $message"
+            }
+          }
+          Assert-Rejected @{LanAddress='8.8.8.8'} 'IPv4 privado'
+          Assert-Rejected @{LanAddress='::1'} 'formato decimal'
+          Assert-Rejected @{LanAddress='invalid-address'} 'IPv4 invalido'
+          Assert-Rejected @{LanAddress='192.168.1.2';SmokeOnly=$true} 'somente loopback'
+          Write-Host 'RC6 PowerShell syntax and early input rejection: PASS'
       - run: python -m py_compile server.py catalog_jobs.py credits.py credits_page.py operational_diagnostics.py
       - run: python -m unittest -v test_credits test_catalog_api test_provider_registry test_xtream_direct test_source_vault test_secure_backup
       - run: docker build -t whovision:admin-test .
