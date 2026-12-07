@@ -56,3 +56,24 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   assert.ok(diagnostic.diagnosticReport({format:'HTML5',failure:'STALL'}).includes('WV-STALL'));
   console.log('Playback stall detection, cancellation and cleanup passed');
 }
+
+/* Search must never paint a response from an obsolete profile, device or catalog. */
+(async()=>{
+  function element(tag,cls,text){return {tag,cls,textContent:text||'',children:[],hidden:false,appendChild(child){this.children.push(child);return child},get firstElementChild(){return this.children[0]},focus(){}}}
+  const pending=[];
+  const scope=vm.createContext({query:'filme',v3:{direct:true,version:'r1'},token:'device-token',profileDevice:'device1',profileId:'principal',el:element,btn:(text,fn,cls)=>Object.assign(element('button',cls,text),{onclick:fn}),tile:i=>element('tile','tile',i.name),setTimeout:()=>{},boundedCheck:(path,data,ms)=>new Promise(resolve=>pending.push({path,data,ms,resolve})),console});
+  vm.runInContext(js.slice(js.indexOf('function searchWords('),js.indexOf('function directEpisodes(')),scope);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  function reply(name,version='r1'){return {version,items:[{id:'1',kind:'movie',category:'1',name,category_name:'Filmes'}],next:null}}
+  async function begin(){const root=element('root');scope.renderDirectSearch(root,()=>true);await flush();return root}
+  function grid(root){return root.children.find(x=>x.cls==='grid')}
+  let root=await begin();assert.equal(pending.length,1);assert.equal(pending[0].ms,30000);
+  pending.shift().resolve(reply('Antigo'));await flush();assert.equal(grid(root).children.length,1);
+  root=await begin();assert.equal(grid(root).children.length,0);pending.shift().resolve(reply('Atual'));await flush();assert.equal(grid(root).children[0].textContent,'Atual');
+  root=await begin();scope.profileId='second';pending.shift().resolve(reply('Perfil anterior'));await flush();assert.equal(grid(root).children.length,0);
+  root=await begin();scope.token='new-token';scope.profileDevice='device2';pending.shift().resolve(reply('Dispositivo anterior'));await flush();assert.equal(grid(root).children.length,0);
+  root=await begin();scope.v3={direct:true,version:'r2'};pending.shift().resolve(reply('Lista anterior'));await flush();assert.equal(grid(root).children.length,0);
+  root=await begin();pending.shift().resolve(reply('Versão errada','r1'));await flush();assert.equal(grid(root).children.length,0);assert.ok(root.children.some(x=>x.textContent.includes('Busca interrompida')));
+  root=await begin();scope.query='outra busca';pending.shift().resolve(reply('Consulta antiga','r2'));await flush();assert.equal(grid(root).children.length,0);
+  console.log('Search response isolation across query, device, profile and revision passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
