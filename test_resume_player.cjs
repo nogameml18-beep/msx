@@ -92,3 +92,35 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   r.token='t2';pending.shift().resolve({token:'series-ref'});await flush();assert.equal(pending.length,0);assert.equal(started.length,1);
   console.log('Recovery authorization timeout, resume and stale-session guards passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Repeat actual attach/detach paths with fake engines, including obsolete events. */
+(async()=>{
+  const timers=new Map(),listeners=new Map(),engines=[],failures=[];
+  let timerId=0,created=0,destroyed=0,activeEngines=0,peakEngines=0,plays=0;
+  const v={paused:true,ended:false,seeking:false,readyState:2,currentTime:10,videoWidth:1280,videoHeight:720,buffered:{length:0},classList:{toggle(){}},addEventListener(n,fn,o){if(!listeners.has(n))listeners.set(n,new Map());listeners.get(n).set(fn,!!(o&&o.once))},removeEventListener(n,fn){listeners.get(n)?.delete(fn)},pause(){this.paused=true},play(){this.paused=false;plays++;return Promise.resolve()},removeAttribute(n){if(n==='src')delete this.src},load(){},canPlayType(){return ''}};
+  function emit(n){for(const [fn,once] of Array.from(listeners.get(n)||[])){if(once)listeners.get(n).delete(fn);fn()}}
+  function Engine(){this.events=new Map();this.dead=false;created++;activeEngines++;peakEngines=Math.max(peakEngines,activeEngines);engines.push(this)}
+  Engine.prototype.on=function(n,fn){this.events.set(n,fn)};
+  Engine.prototype.destroy=function(){assert.equal(this.dead,false,'double destroy');this.dead=true;destroyed++;activeEngines--};
+  Engine.prototype.attachMedia=Engine.prototype.attachMediaElement=Engine.prototype.loadSource=Engine.prototype.load=function(){};
+  Engine.isSupported=()=>true;Engine.Events={ERROR:'error',MANIFEST_PARSED:'manifest'};Engine.ErrorTypes={NETWORK_ERROR:'net'};
+  const mpegts={isSupported:()=>true,getFeatureList:()=>({mseLivePlayback:true}),createPlayer:()=>new Engine(),Events:{ERROR:'error'},ErrorTypes:{NETWORK_ERROR:'net'}};
+  const m=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),lastMedia:null,loadMediaLibrary:()=>Promise.resolve(),Hls:Engine,mpegts,window:{Hls:Engine,mpegts}});
+  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),m);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  function attach(ext){m.attachMedia(v,'https://example.invalid/media.'+ext,ext==='ts',()=>{},(...args)=>failures.push(args))}
+  function assertClean(){assert.equal(timers.size,0);assert.equal(activeEngines,0);assert.equal(v._wvMediaEngine,null);assert.equal(v._wvBufferCleanup,null);assert.equal(v.onwaiting,null);assert.equal(v.src,undefined);for(const l of listeners.values())assert.equal(l.size,0)}
+  for(let cycle=0;cycle<300;cycle++){
+    const ext=['m3u8','ts','mp4'][cycle%3];attach(ext);await flush();
+    const engine=v._wvMediaEngine;if(ext==='m3u8')engine.events.get('manifest')();
+    emit('playing');v.onwaiting();assert.equal(timers.size,1);
+    const stale=Array.from(timers.values())[0].fn;
+    m.detachMedia(v);assertClean();
+    stale();if(engine){const before=plays;if(ext==='m3u8')engine.events.get('manifest')();engine.events.get('error')('net',{fatal:true,type:'net'});assert.equal(plays,before)}
+    assert.equal(failures.length,0);
+    // Leave a pending engine initialization, then detach before its microtask.
+    if(cycle%10===0){attach('m3u8');m.detachMedia(v);await flush();assertClean()}
+  }
+  assert.equal(created,200);assert.equal(destroyed,created);assert.equal(peakEngines,1);assert.equal(failures.length,0);
+  console.log('300 simulated playback cycles: '+created+' engines created/destroyed; zero retained listeners/timers');
+})().catch(e=>{console.error(e);process.exitCode=1});
