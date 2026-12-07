@@ -993,8 +993,19 @@ class ApiTests(unittest.TestCase):
         payment={'action':'payment','group_id':group,'invoice_id':ident,'amount_cents':1000,'method':'pix','reference':'Recebimento conferido','request_id':'billing-payment-0001'}
         self.assertEqual(self.post(path,payment,reseller)[0],403)
         self.assertEqual(self.post(path,{**payment,'group_id':groups[1]},admin)[0],403)
-        self.assertEqual(self.post(path,payment,admin)[0],200)
-        self.assertTrue(self.post(path,payment,admin)[1]['replayed'])
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        gate=threading.Barrier(8)
+        def concurrent_payment(_):
+            gate.wait(timeout=5)
+            return self.post(path,payment,admin)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            receipts=list(pool.map(concurrent_payment,range(8)))
+        self.assertTrue(all(r[0]==200 for r in receipts),receipts)
+        self.assertEqual(sum(not r[1]['replayed'] for r in receipts),1)
+        self.assertEqual(self.post(path,{**payment,'amount_cents':1100},admin)[0],400)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*),sum(amount_cents) FROM invoice_payments WHERE invoice_id=?',(ident,)).fetchone()[:],(1,1000))
         self.assertEqual(self.post(path,{**payment,'amount_cents':2751,'request_id':'billing-payment-0002'},admin)[0],400)
         self.assertEqual(self.post(path,{**payment,'amount_cents':2750,'request_id':'billing-payment-0003'},admin)[0],200)
         def get(cookie,group):
@@ -1205,10 +1216,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':True},reseller)[0],403)
         self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':child['group_id'],'annual':True,'monthly':False},cookie)[0],200)
         move={'action':'transfer','group_id':child['group_id'],'quantity':5,'request_id':'nested-transfer-01','reason':'Child purchase'}
-        status,movement,_=self.post('/api/admin/credits',move,reseller)
-        self.assertEqual(status,200)
-        self.assertEqual(movement['own_balance'],3)
-        self.assertTrue(self.post('/api/admin/credits',move,reseller)[1]['replayed'])
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        gate=threading.Barrier(8)
+        def concurrent_transfer(_):
+            gate.wait(timeout=5)
+            return self.post('/api/admin/credits',move,reseller)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            receipts=list(pool.map(concurrent_transfer,range(8)))
+        self.assertTrue(all(r[0]==200 for r in receipts),receipts)
+        self.assertEqual(sum(not r[1]['replayed'] for r in receipts),1)
+        self.assertTrue(all(r[1]['own_balance']==3 for r in receipts))
+        self.assertEqual(self.post('/api/admin/credits',{**move,'quantity':4},reseller)[0],400)
+        with server.connect() as db:
+            self.assertEqual(server.credits.balance(db,groups[0]['id']),3)
+            self.assertEqual(server.credits.balance(db,child['group_id']),5)
         self.assertEqual(self.post('/api/admin/credits',{**move,'quantity':4,'request_id':'nested-transfer-02'},reseller)[0],400)
         _,_,child_cookie=self.post('/api/admin/login',{'email':'child@example.invalid','password':'child-password-123'})
         child_cookie=child_cookie.split(';')[0]
