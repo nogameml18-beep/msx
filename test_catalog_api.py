@@ -66,38 +66,38 @@ class ApiTests(unittest.TestCase):
                 self.send_response(200);self.send_header('Content-Length','0');self.end_headers()
         class QuietServer(server.BoundedHTTPServer):
             def handle_error(self,request,client_address):pass
-        http=QuietServer(('127.0.0.1',0),Fixture,max_connections=1)
-        thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+        fixture_server=QuietServer(('127.0.0.1',0),Fixture,max_connections=1)
+        thread=threading.Thread(target=fixture_server.serve_forever,daemon=True);thread.start()
         def get(path):
-            c=http.client.HTTPConnection('127.0.0.1',http.server_port,timeout=3)
+            c=http.client.HTTPConnection('127.0.0.1',fixture_server.server_port,timeout=3)
             try:
                 c.request('GET',path);r=c.getresponse();r.read();return r.status,r.getheader('Retry-After')
             finally:c.close()
         def idle():
             deadline=time.monotonic()+3
-            while http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.01)
-            self.assertEqual(http.connection_stats()['active'],0)
-        first=socket.create_connection(('127.0.0.1',http.server_port),timeout=3)
+            while fixture_server.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.01)
+            self.assertEqual(fixture_server.connection_stats()['active'],0)
+        first=socket.create_connection(('127.0.0.1',fixture_server.server_port),timeout=3)
         try:
             first.sendall(b'GET /hold HTTP/1.0\r\nHost: localhost\r\n\r\n')
             self.assertTrue(entered.wait(2))
             self.assertEqual(get('/health'),(503,'2'))
-            self.assertEqual(http.connection_stats(),{'limit':1,'active':1,'peak':1,'rejected':1})
+            self.assertEqual(fixture_server.connection_stats(),{'limit':1,'active':1,'peak':1,'rejected':1})
             release.set()
             self.assertIn(b' 200 ',first.recv(4096).split(b'\r\n',1)[0])
             idle()
             with self.assertRaises(http.client.RemoteDisconnected):get('/fail')
             idle()
             self.assertEqual(get('/health')[0],200);idle()
-            with socket.create_connection(('127.0.0.1',http.server_port),timeout=3) as stalled:
+            with socket.create_connection(('127.0.0.1',fixture_server.server_port),timeout=3) as stalled:
                 stalled.sendall(b'GET / HTTP/1.0\r\n')
                 deadline=time.monotonic()+2
-                while not http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.005)
-                self.assertEqual(http.connection_stats()['active'],1)
+                while not fixture_server.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.005)
+                self.assertEqual(fixture_server.connection_stats()['active'],1)
                 idle()
             self.assertEqual(get('/health')[0],200);idle()
         finally:
-            release.set();first.close();http.shutdown();http.server_close();thread.join()
+            release.set();first.close();fixture_server.shutdown();fixture_server.server_close();thread.join()
 
     def test_explicit_https_domains_and_same_origin_requests(self):
         from unittest.mock import patch
