@@ -258,6 +258,22 @@ function grid(data){
   assert.ok((await call('fav0')).items.some(i=>i.title.includes('Nenhum favorito')));
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='Principal')));assert.ok((await call('later0')).items.some(i=>i.title.includes('Nenhum título salvo')));
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='B')));let later=await call('later0');assert.ok(later.items.some(i=>i.title.startsWith('Remover: ')));await call(action(later.items.find(i=>i.title.startsWith('Remover: '))));assert.ok((await call('later0')).items.some(i=>i.title.includes('Nenhum título salvo')));
+  // Episode badges are scoped to the active profile and reflect real playback events.
+  const badgeCats=await call('xseriesp0'),badgeCatalog=await call(action(badgeCats.items[1])),badgeSeasons=await call(action(badgeCatalog.items[1]));
+  let badgeEpisodes=await call(action(badgeSeasons.items[1]));
+  const firstEpisode=()=>badgeEpisodes.items.find(i=>i.title==='E1 | Piloto 1');
+  assert.equal(firstEpisode().badge,undefined);
+  const badgePlayer=await call(action(firstEpisode())),badgeProps=badgePlayer.items[0].properties;
+  handler.handleData({video:{info:{properties:badgeProps},data:{position:185,duration:2400}}});
+  badgeEpisodes=await call(action(badgePlayer.items[1]));assert.equal(firstEpisode().badge,'3 min');
+  handler.handleData({video:{info:{properties:badgeProps},data:{position:2399,duration:2400,ended:true}}});
+  badgeEpisodes=await call(action(badgePlayer.items[1]));assert.equal(firstEpisode().badge,'Visto');
+  pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='ANA')));
+  const otherCats=await call('xseriesp0'),otherCatalog=await call(action(otherCats.items[1])),otherSeasons=await call(action(otherCatalog.items[1]));
+  badgeEpisodes=await call(action(otherSeasons.items[1]));assert.equal(firstEpisode().badge,undefined);
+  pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='B')));
+  const ownCats=await call('xseriesp0'),ownCatalog=await call(action(ownCats.items[1])),ownSeasons=await call(action(ownCatalog.items[1]));
+  badgeEpisodes=await call(action(ownSeasons.items[1]));assert.equal(firstEpisode().badge,'Visto');
   blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
