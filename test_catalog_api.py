@@ -2224,6 +2224,7 @@ class ApiTests(unittest.TestCase):
             if blocked:self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
             devices.append((device,info,direct,user,blocked))
         barrier=threading.Barrier(len(devices),timeout=15)
+        previously_authorized={}
         def visit(entry):
             device,info,direct,user,blocked=entry
             args={'token':device['token'],'version':info['revision']}
@@ -2236,7 +2237,10 @@ class ApiTests(unittest.TestCase):
             status,page,_=self.post(mode+'page',page_args)
             if blocked:
                 self.assertEqual(status,403);self.assertNotIn('items',page)
-                status,denial,_=self.post(mode+'play',dict(args,item_token='invalid') if direct else dict(args,seq=1))
+                # A newly blocked Xtream client must be denied even with a
+                # previously issued valid playback token, not just a fake one.
+                old_token=previously_authorized.get(device['code'])
+                status,denial,_=self.post(mode+'play',dict(args,item_token=old_token or 'invalid',category=category) if direct else dict(args,seq=1))
                 self.assertEqual(status,403);self.assertNotIn('url',denial)
                 return
             self.assertEqual(status,200)
@@ -2250,6 +2254,7 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(str(item['category']),category)
                 status,play,_=self.post(mode+'play',dict(args,item_token=item['token'],category=category))
                 self.assertEqual((status,play['url']),(200,'http://example.invalid/movie/'+user+'/fake/1.mp4'))
+                return device['code'],item['token']
             else:
                 self.assertEqual(page['items'][0]['name'],'Example film')
                 status,play,_=self.post(mode+'play',dict(args,seq=page['items'][0]['seq']))
@@ -2264,10 +2269,12 @@ class ApiTests(unittest.TestCase):
                 device,info,direct,user,blocked=devices[n]
                 self.assertFalse(blocked)
                 self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
+                if direct:self.assertTrue(previously_authorized.get(device['code']))
                 devices[n]=(device,info,direct,user,True)
             with ThreadPoolExecutor(max_workers=len(devices)) as pool:
                 futures=[pool.submit(visit,entry) for entry in devices]
-                for future in futures:future.result(timeout=30)
+                results=[future.result(timeout=30) for future in futures]
+            previously_authorized.update(result for result in results if result)
             deadline=time.monotonic()+3
             while self.http.connection_stats()['active'] and time.monotonic()<deadline:time.sleep(.01)
             self.assertEqual(self.http.connection_stats()['active'],0,('wave',wave))
