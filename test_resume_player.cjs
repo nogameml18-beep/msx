@@ -185,3 +185,13 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  c.sync(true);pending.shift().resolve({token:'fresh'});await flush();assert.equal(pending[0].path,'catalog/summary');pending.shift().resolve({version:'old'});await flush();assert.equal(c.busy,false);assert.equal(c.v3,null);assert.equal(rendered.length,0);
  c.sync(true);await flush();pending.shift().resolve({version:'r1',groups:[]});await flush();assert.equal(c.rev,'r1');assert.equal(rendered.length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Live preview requests have deadlines and cannot follow an obsolete selection. */
+{
+ const start=js.indexOf('function preview(i,b)'),end=js.indexOf("\\ndirectPost('categories',{kind:'live'})",start);
+ const preview=js.slice(start,end<0?js.indexOf('function recommendationPlan(',start):end);
+ assert.ok(preview.includes("request('epg',{category:i.category,id:i.id},8000)"));
+ assert.ok(preview.includes("request('play',{item_token:d.token},15000)"));
+ assert.ok(preview.includes('token===deviceToken&&v3.version===version&&profileId===profile&&profileDevice===device'));
+ assert.ok(preview.includes('if(!selected())return null;return request('));
+}
