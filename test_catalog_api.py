@@ -1118,6 +1118,24 @@ class ApiTests(unittest.TestCase):
             self.assertIn('Solicitação delegada: clients / block',events)
             self.assertIn('Acesso delegado encerrado',events)
 
+    def test_dashboard_catalog_counts_scoped_and_batched(self):
+        jobs=server.CATALOG_V3
+        codes=[format(0xB000000000+i,'010X') for i in range(302)]
+        first,last,external=codes[0],codes[300],codes[301]
+        with jobs.store.connect() as db:
+            scope=db.execute("INSERT INTO metadata_scopes(name) VALUES ('dashboard-fixture')").lastrowid
+            for i,(owner,count) in enumerate(((first,5),(first+':extra',7),(last,0),(external,99))):
+                key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state) VALUES (?,?,?,?,?,'active')",('dashboard-'+str(i),owner,0,scope,count)).lastrowid
+                db.execute('INSERT INTO catalog_active(owner,version) VALUES (?,?)',(owner,key))
+            db.executemany('INSERT INTO direct_playlists(owner,revision,source) VALUES (?, ?, ?)',[(first+':direct','r','fixture'),(last,'r','fixture'),(external,'r','fixture')])
+            db.executemany('INSERT INTO removed_primary(device) VALUES (?)',[(first,),(external,)])
+            for table,index in (('catalog_active','catalog_active_device'),('direct_playlists','direct_playlists_device')):
+                plan=db.execute('EXPLAIN QUERY PLAN SELECT owner FROM '+table+' WHERE substr(owner,1,10) IN (?)',(first,)).fetchall()
+                self.assertTrue(any(index in r[3] for r in plan),[tuple(r) for r in plan])
+        self.assertEqual(jobs.dashboard_counts([]),({},{},set()))
+        self.assertEqual(jobs.dashboard_counts(codes[:301]+[first]),({first:12,last:0},{first:1,last:1},{first}))
+        self.assertEqual(jobs.dashboard_counts(),({first:12,last:0,external:99},{first:1,last:1,external:1},{first,external}))
+
     def test_reseller_account_isolation_and_revocation(self):
         _,a,_=self.post('/api/device/register',{})
         _,b,_=self.post('/api/device/register',{})
