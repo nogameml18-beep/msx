@@ -102,5 +102,22 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
             return out
         },dispose:()=>{controller.abort();blocks.clear();seen.clear();cachedBytes=0}
     });
-    return {source,received,readPrefix:async()=>{await size();return (await block(0)).slice()}};
+    // Nonblocking cache-only reader for subtitle analysis. Never requests bytes,
+    // changes eviction order, or waits for in-flight network operations.
+    function readCached(start,end){
+        if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end-start>1048576)throw Error('Invalid cached read');
+        if(controller.signal.aborted||total===null||end>total)return null;
+        const slices=[];
+        for(let offset=start;offset<end;){
+            const aligned=Math.floor(offset/blockLimit)*blockLimit,bytes=blocks.get(aligned);
+            if(!bytes)return null;
+            const begin=offset-aligned,count=Math.min(bytes.length-begin,end-offset);
+            if(count<=0)return null;
+            slices.push(bytes.subarray(begin,begin+count));offset+=count;
+        }
+        const out=new Uint8Array(end-start);let offset=0;
+        for(const slice of slices){out.set(slice,offset);offset+=slice.length}
+        return out;
+    }
+    return {source,received,readCached,readPrefix:async()=>{await size();return (await block(0)).slice()}};
 }
