@@ -148,8 +148,19 @@ jobs:
           path: visual-evidence/*.png
           if-no-files-found: warn
           retention-days: 14
-      - name: Web player recovery, stability and profiles
-        run: node test_resume_player.cjs && node test_profiles_player.cjs
+  web-player-unit:
+    name: Web player recovery, stability and profiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node test_resume_player.cjs
+      - name: Profile isolation
+        if: success() || failure()
+        run: node test_profiles_player.cjs
   msx-native:
     name: Media Station X native protocol
     runs-on: ubuntu-latest
