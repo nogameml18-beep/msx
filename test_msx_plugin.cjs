@@ -227,6 +227,21 @@ function grid(data){
   handler.handleEvent({event:'app:result',id:vlc.data.id,code:-2});assert.equal(actions.length,actionCount+1);
   responseOverride=null;
   assert.ok(!selectedMovie.items.some(i=>i.title.startsWith('Abrir VLC')));
+  // Same native MSX control contract, original URL, no format substitution.
+  for(const ext of ['m3u8','ts','mp4']){
+    const original='https://example.invalid/movie/test/123.'+ext;
+    responseOverride={path:'/api/device/xtream/play',body:{url:original,view_ticket:'fixture-ticket'}};
+    storage[selectionKey]=JSON.stringify({...selection,created:Date.now()});
+    const view=await call('cinemaselection');
+    const play=view.items.find(i=>i.title==='Assistir');
+    assert.equal(play.action,'video:'+original);
+    for(const name of ['control:type','control:timeout','button:rewind:action','button:forward:action','resume:key','resume:context']){
+      assert.equal(play.properties[name],controls[name]);
+    }
+    assert.equal(view.items.some(i=>i.title.startsWith('Abrir VLC')),ext==='ts');
+  }
+  responseOverride=null;
+
 
 }
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
