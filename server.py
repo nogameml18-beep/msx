@@ -5,6 +5,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs
 from http.cookies import SimpleCookie
 from catalog_jobs import CatalogJobs, validate_url
+from xtream_direct import ProviderBusy
 import credits
 from provider_registry import credentials, resolve, base_url
 import pix_payload
@@ -1672,6 +1673,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,{'ok':True})
             return self.send(404,{'error':'Não encontrado'})
         except HTTPBodyBusy:raise
+        except ProviderBusy:return self.send(503,{'error':'Provedor temporariamente ocupado; tente novamente'},headers={'Retry-After':'2'})
         except PermissionError as e:return self.send(403,{'error':str(e)[:150]})
         except (ValueError,TypeError,OverflowError) as e:return self.send(400,{'error':str(e)[:150]})
         except Exception:return self.send(500,{'error':'Erro interno'})
