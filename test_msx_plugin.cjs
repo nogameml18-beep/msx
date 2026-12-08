@@ -239,6 +239,32 @@ function grid(data){
       assert.equal(play.properties[name],controls[name]);
     }
     assert.equal(view.items.some(i=>i.title.startsWith('Abrir VLC')),ext==='ts');
+    assert.equal(view.items.some(i=>i.title.startsWith('Compatibilidade TS')),ext==='ts');
+    if(ext==='ts'){
+      const mpv=view.items.find(i=>i.title.startsWith('Compatibilidade TS'));
+      assert.equal(mpv.action,'system:tvx:launch:is.xyz.mpv');
+      assert.equal(mpv.data.uri,original);assert.equal(mpv.data.type,'video/any');
+      const keys=['wv_native_history_v1','wv_native_recent_v1'];
+      const previous=keys.map(k=>storage[k]);
+      const before=historyWrites;
+      handler.handleEvent({event:'app:result',id:'wrong',code:-1,extra:{position:30000,duration:75000}});
+      assert.equal(historyWrites,before);
+      handler.handleEvent({event:'app:result',id:mpv.data.id,code:-1,extra:{position:45000,duration:75000}});
+      assert.ok(historyWrites>before);
+      const records=JSON.parse(storage.wv_native_history_v1).flatMap(b=>b.rows);
+      assert.ok(records.some(r=>r.key==='movie|7|123'&&r.position===45&&r.duration===75));
+      assert.ok(!storage.wv_native_history_v1.includes(original));
+      const written=historyWrites;
+      handler.handleEvent({event:'app:result',id:mpv.data.id,code:-1,extra:{position:60000,duration:75000}});
+      assert.equal(historyWrites,written);
+      storage[selectionKey]=JSON.stringify({...selection,created:Date.now()});
+      const resumedView=await call('cinemaselection');
+      const resumed=resumedView.items.find(i=>i.title.startsWith('Compatibilidade TS'));
+      assert.equal(resumed.data.extra.position.type,'int');assert.equal(resumed.data.extra.position.value,45000);
+      handler.handleEvent({event:'app:result',id:resumed.data.id,code:-1,extra:{}});
+      assert.equal(historyWrites,written);
+      keys.forEach((k,j)=>{if(previous[j]===undefined)delete storage[k];else storage[k]=previous[j]});
+    }
   }
   responseOverride=null;
 
