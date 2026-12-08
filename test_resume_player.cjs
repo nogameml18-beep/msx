@@ -60,6 +60,10 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   v.onwaiting();v.currentTime+=1;tick(20000);assert.equal(failures.length,1);
   v.onwaiting();media.detachMedia(v);assert.equal(count(20000),0);assert.equal(v.onwaiting,null);for(const event of ['progress','playing','pause','seeking','ended','error'])assert.equal((listeners.get(event)||new Map()).size,0);
   open();v.onwaiting();v.ended=true;emit('ended');tick(20000);assert.equal(failures.length,1);v.ended=false;media.detachMedia(v);
+  let attempts=0;v.play=function(){attempts++;return Promise.resolve()};
+  media.attachMedia(v,'http://example.invalid/fixture.mp4',false,()=>{},(message,transient)=>failures.push({message,transient}));
+  assert.equal(v._wvMetric.failure,'HTTP');assert.equal(failures.at(-1).transient,false);assert.equal(attempts,0);assert.equal(count(25000),0);
+  media.detachMedia(v);
   assert.ok(diagnostic.diagnosticReport({format:'HTML5',failure:'STALL'}).includes('WV-STALL'));
   console.log('Playback stall detection, cancellation and cleanup passed');
 }
