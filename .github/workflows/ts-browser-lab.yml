@@ -51,4 +51,4 @@ jobs:
       - name: Isolated Cinema TS with bounded range source
         run: |
           export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/node_modules/mediabunny/dist/bundles/mediabunny.mjs"
-          WV_TS_E2E=1 WV_TS_BOUNDED=1 WV_TS_SEEK_CHUNK=524288 python -m unittest -v test_vod_formats.VODFormats.test_real_formats
+          WV_TS_E2E=1 WV_TS_BOUNDED=1 WV_TS_SEEK_CHUNK=524288 WV_TS_DVB_MENU=1 python -m unittest -v test_vod_formats.VODFormats.test_real_formats
