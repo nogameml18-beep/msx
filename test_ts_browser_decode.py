@@ -358,6 +358,64 @@ async () => {
 """
 
 
+CONTROLS_SCRIPT = """
+async () => {
+    const library=await import('/mediabunny.mjs');
+    const {TsTransport}=await import('/ts_transport.mjs');
+    const {bindTsControls}=await import('/ts_controls.mjs');
+    const html=await (await fetch('/cinema-controls')).text();
+    const host=document.createElement('div');host.innerHTML=html;document.body.append(host);
+    const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;host.append(canvas);
+    const audio=new AudioContext(),silent=audio.createGain();silent.gain.value=0;silent.connect(audio.destination);
+    const engine=new TsTransport(library,canvas,audio,silent);
+    const scope=Object.freeze({profile:'fixture-A',title:'fixture-movie'}),writes=[],errors=[];
+    let current=scope,binding;
+    const get=id=>host.querySelector('#'+id);
+    const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+    async function until(test){
+        const end=performance.now()+10000;
+        while(!test()){
+            if(errors.length)throw errors[0];
+            if(performance.now()>end)throw Error('Control deadline');
+            await sleep(20);
+        }
+    }
+    try{
+        await engine.open(location.origin+'/original.ts');
+        await engine.seek(15);
+        binding=bindTsControls({engine,root:host,scope,isCurrent:s=>s===current,
+            onCheckpoint:(s,row)=>writes.push({profile:s.profile,title:s.title,...row}),onError:e=>errors.push(e)});
+        const ids=['mediaSeek','mediaBack10','mediaForward10','mediaToggle'];
+        if(ids.some(id=>get(id).disabled))throw Error('Original controls not enabled');
+        get('mediaToggle').click();
+        await until(()=>!engine.paused&&engine.confirmedPosition>=17);
+        get('mediaToggle').click();await until(()=>engine.paused&&!get('mediaToggle').disabled);
+        const paused=engine.currentTime;await sleep(200);const pauseDelta=engine.currentTime-paused;
+        get('mediaForward10').click();await until(()=>!get('mediaForward10').disabled&&Math.abs(engine.currentTime-paused-10)<.15);
+        const forward=engine.currentTime;
+        get('mediaBack10').click();await until(()=>!get('mediaBack10').disabled&&Math.abs(engine.currentTime-paused)<.15);
+        const backward=engine.currentTime;
+        get('mediaSeek').value='45';get('mediaSeek').dispatchEvent(new Event('change',{bubbles:true}));
+        await until(()=>!get('mediaSeek').disabled&&Math.abs(engine.currentTime-45)<.1);
+        const barSeek=engine.currentTime;
+        await binding.selectAudio(1);
+        get('mediaToggle').click();await until(()=>engine.confirmedPosition>=46);
+        await until(()=>writes.some(row=>row.position>=45));
+        binding.dispose(true);const saved=writes[writes.length-1].position;
+        const count=writes.length;
+        current={profile:'fixture-B',title:'fixture-movie'};
+        // Old binding no longer handles commands or writes across profile scope.
+        get('mediaForward10').click();await sleep(250);
+        const isolated=writes.length===count&&writes.every(row=>row.profile==='fixture-A'&&row.title==='fixture-movie');
+        const disabled=ids.every(id=>get(id).disabled);
+        return {paused,pauseDelta,forward,backward,barSeek,saved,isolated,disabled,track:engine.track,
+            durationLabel:get('mediaDuration').textContent,positionLabel:get('mediaElapsed').textContent,
+            frames:engine.drawn,writes:writes.length};
+    }finally{if(binding)binding.dispose(false);await engine.close();host.remove()}
+}
+"""
+
+
 class BrowserTSRandomAccess(unittest.TestCase):
     def test_original_ts_random_access(self):
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
@@ -400,6 +458,15 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=bundle.read_bytes();mime='text/javascript'
                     elif route=='/ts_transport.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_transport.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/cinema-controls':
+                        server_text=(Path(__file__).resolve().parent/'server.py').read_text()
+                        prefix="ASSETS['tv.html'] = "
+                        page=next(json.loads(line[len(prefix):]) for line in server_text.splitlines() if line.startswith(prefix))
+                        start=page.index('<div id="premiumTransport"')
+                        end=page.index('<p id="playMsg"',start)
+                        content=page[start:end].encode();mime='text/html'
+                    elif route=='/ts_controls.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_controls.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_recovery.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_recovery.mjs').read_bytes();mime='text/javascript'
                     elif route in ('/original.ts','/reference.ts','/bounded.ts','/recovery.ts'):
@@ -509,6 +576,19 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertTrue(result['deniedRejected'])
                         self.assertTrue(result['deniedClosed'])
                         self.assertTrue(result['scopeRejected'])
+                    with self.subTest(mode='original-cinema-controls'):
+                        result=page.evaluate("()=>Promise.race([("+CONTROLS_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Cinema controls timeout')),45000))])")
+                        print('WV_TS_CONTROLS '+json.dumps(result),flush=True)
+                        self.assertLessEqual(abs(result['pauseDelta']),.05)
+                        self.assertAlmostEqual(result['forward']-result['paused'],10,delta=.15)
+                        self.assertAlmostEqual(result['backward'],result['paused'],delta=.15)
+                        self.assertAlmostEqual(result['barSeek'],45,delta=.1)
+                        self.assertGreaterEqual(result['saved'],46)
+                        self.assertTrue(result['isolated'])
+                        self.assertTrue(result['disabled'])
+                        self.assertEqual(result['track'],1)
+                        self.assertEqual(result['durationLabel'],'1:30')
+                        self.assertGreater(result['frames'],15)
                     browser.close()
             finally:
                 http.shutdown();http.server_close();thread.join()
