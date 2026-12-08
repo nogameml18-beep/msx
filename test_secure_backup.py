@@ -35,6 +35,12 @@ class BackupTests(unittest.TestCase):
                 st,html,_=req('GET','/admin/backup',headers=headers);self.assertEqual(st,200)
                 csrf=re.search(rb'name="csrf" value="([0-9a-f]{64})"',html).group(1).decode()
                 self.assertEqual(req('POST','/api/admin/backup',form,headers)[0],403)
+                self.assertEqual(req('POST','/api/admin/backup',form+'&csrf='+urlencode({'x':'é'}).split('=',1)[1],headers)[0],403)
+                server.ATTEMPTS.clear()
+                duplicate=urlencode([('admin',server.PASSWORD),('passphrase','synthetic backup passphrase'),('passphrase','other'),('csrf',csrf)])
+                self.assertEqual(req('POST','/api/admin/backup',duplicate,headers)[0],400)
+                self.assertEqual(req('POST','/api/admin/backup',form+'&csrf='+csrf,{**headers,'Content-Type':'application/x-www-form-urlencodedx'})[0],415)
+                server.ATTEMPTS.clear()
                 form+='&csrf='+csrf
                 self.assertEqual(req('POST','/api/admin/backup',form,{**headers,'Origin':'https://invalid.example'})[0],403)
                 self.assertEqual(req('POST','/api/admin/backup',form,{**headers,'Origin':'null','Sec-Fetch-Site':'cross-site'})[0],403)
