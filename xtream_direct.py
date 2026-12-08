@@ -436,6 +436,34 @@ class XtreamDirect:
             return kind,identifier(cat),identifier(ident),nonce
         except Exception:raise ValueError('Comprovante de reprodução inválido') from None
 
+    def vod_alternatives(self,owner,revision,source,token,category):
+        """Only formats actually listed for the same signed VOD identity.
+        Never guess an extension, follow a supplied URL, or match by title alone."""
+        kind,ident,ext,parent=self._verify(owner,revision,token,with_parent=True)
+        if kind not in ('movie','episode'):
+            return []
+        category=identifier(category)
+        if kind=='movie':
+            original=self.resolve_item(owner,revision,source,kind,category,ident)
+            rows=self._cached(owner,revision,source,'get_vod_streams',category_id=category)
+            matches=[r for r in rows if isinstance(r,dict) and str(r.get('stream_id'))==ident and str(r.get('category_id'))==category and str(r.get('name') or 'Sem título')==original['name']]
+        else:
+            series=self.resolve_item(owner,revision,source,'series',category,identifier(parent))
+            rows=self.episodes(owner,revision,source,series['token'])
+            same=[r for r in rows if r['id']==ident]
+            if not same or len({(r['season'],r['episode'],r['name']) for r in same})!=1:
+                return []
+            matches=[{'container_extension':self._verify(owner,revision,r['token'])[2]} for r in same]
+        formats={str(r.get('container_extension') or '').lower() for r in matches}
+        if ext.lower() not in formats:
+            return []
+        result=[]
+        for extension in ('m3u8','mp4'):
+            if extension in formats and extension!=ext.lower():
+                fresh=self._token(owner,revision,kind,ident,extension,parent=parent)
+                result.append({'format':'hls' if extension=='m3u8' else 'mp4','url':self.playback(owner,revision,source,fresh)})
+        return result
+
     def playback(self,owner,revision,source,token):
         kind,ident,ext=self._verify(owner,revision,token)
         if kind=='series':raise ValueError('Selecione um episódio')
