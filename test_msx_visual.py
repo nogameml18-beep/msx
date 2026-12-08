@@ -15,8 +15,8 @@ ROOT = pathlib.Path("msx-visual-json")
 OUT = pathlib.Path("msx-visual-evidence")
 OUT.mkdir(exist_ok=True)
 EXPECTED = {
-    "home-empty-ranking": "Buscar",
-    "home-ranked": "Buscar",
+    "home-empty-ranking": "Futebol",
+    "home-ranked": "Futebol",
     "home-recent": "Adicionados recentemente",
     "home-long-title": "Cinematográfica",
     "top-filmes": "Top 10 filmes",
