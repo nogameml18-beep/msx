@@ -16,6 +16,13 @@ const rp=rc.recommendationPlan([{kind:'movie',category:'7',id:'12'}],[{kind:'epi
 vm.runInContext(js.slice(js.indexOf('function surpriseShuffle('),js.indexOf('function surpriseScreen(')),rc);const sg=rc.surpriseGroups('movie',[{id:'7',name:'Ação'},{id:'9',name:'Comédia'},{id:'10',name:'Drama'}],rp);assert.equal(sg[0].category,'7');assert.equal(sg[0].personal,true);assert.equal(sg.length,3);assert.equal(rc.surpriseGroups('series',[],rp).length,0);
 const sleepNodes={sleepSelect:{value:'0'},back:{click(){sleepStops++}}};let sleepStops=0,scheduled=null;const sleepCtx=vm.createContext({playing:true,profileId:'principal',$:id=>sleepNodes[id],setTimeout:(fn,ms)=>{scheduled={fn,ms};return 1},clearTimeout:()=>{scheduled=null}});vm.runInContext("var sleepTimer=null,sleepDeadline=0;"+js.slice(js.indexOf('function clearSleep('),js.indexOf('function clearCinema(')),sleepCtx);assert.equal(sleepCtx.setSleep(1),false);assert.equal(sleepCtx.setSleep(15),true);assert.equal(scheduled.ms,900000);scheduled.fn();assert.equal(sleepStops,1);assert.equal(sleepNodes.sleepSelect.value,'0');sleepCtx.setSleep(30);const oldTimer=scheduled.fn;sleepCtx.clearSleep();oldTimer();assert.equal(sleepStops,1);sleepCtx.setSleep(60);const otherProfileTimer=scheduled.fn;sleepCtx.profileId='other';otherProfileTimer();assert.equal(sleepStops,1);
 const marathon=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function nextSeriesEpisode('),js.indexOf('function updateMarathonToggle(')),marathon);const eps=[{id:'3',series_id:'8',season:'2',episode:'1'},{id:'2',series_id:'8',season:'1',episode:'2'},{id:'1',series_id:'8',season:'1',episode:'1'},{id:'4',series_id:'99',season:'1',episode:'3'}];assert.equal(marathon.nextSeriesEpisode(eps,eps[2]).id,'2');assert.equal(marathon.nextSeriesEpisode(eps,eps[1]).id,'3');assert.equal(marathon.nextSeriesEpisode(eps,eps[0]),null);assert.equal(marathon.nextSeriesEpisode(eps,{id:'missing',series_id:'8'}),null);
+assert.equal(marathon.nextSeriesEpisode(eps.concat({...eps[1],id:'different-id'}),eps[2]),null,'ambiguous next slot');
+assert.equal(marathon.nextSeriesEpisode(eps.concat({...eps[2],id:'different-id'}),eps[2]),null,'ambiguous current slot');
+assert.equal(marathon.nextSeriesEpisode(eps.concat({...eps[1],season:'4'}),eps[2]),null,'conflicting repeated ID');
+assert.equal(marathon.nextSeriesEpisode(eps.concat({...eps[1]}),eps[2]).id,'2','identical duplicate is harmless');
+assert.equal(marathon.nextSeriesEpisode(eps,{...eps[2],episode:'9'}),null,'stale current episode coordinates');
+assert.equal(marathon.nextSeriesEpisode(eps.slice().reverse(),eps[2]).id,'2','provider order does not matter');
+
 const source=js.slice(js.indexOf('var resumeSeek='),js.indexOf('function stop()'));
 let storage={},video={currentTime:120,duration:3600,ended:false},plays=[],called=[];
 const ctx={profileKey:k=>k,playing:true,chosen:{direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'Test movie',url:'http://private.invalid/user/password',token:'secret-token'},active:true,v3:{version:'a',direct:true},playSerial:0,token:'fixture-device',profileId:'principal',profileDevice:'device',localStorage:{getItem:k=>storage[k],setItem:(k,v)=>storage[k]=v},$:()=>video,play:i=>plays.push(i),boundedCheck:(path,args,ms)=>{assert.equal(ms,30000);assert.equal(args.token,'fixture-device');path=path.replace('xtream/','');called.push(path);return Promise.resolve(path==='resolve'?{token:'fresh-series'}:[{id:'22',series_id:'8',kind:'episode',token:'fresh-episode'}])},details:()=>{},console,setTimeout};
@@ -207,4 +214,8 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  assert.equal(calls[0][0],'xtream/episodes');assert.equal(calls[0][1].token,'t');assert.equal(calls[0][2],30000);
  c.token='new';await assert.rejects(c.marathonRequest(m,'play',{}),/alterada/);assert.equal(calls.length,1);
  c.token='t';c.profileDevice='other';assert.equal(c.validMarathon(m),false);
+ c.profileDevice='d';c.marathonSession=null;await assert.rejects(c.marathonRequest(m,'play',{}),/alterada/);assert.equal(calls.length,1);
+ c.marathonSession=m;c.playSerial=2;assert.equal(c.validMarathon(m),false);
+ c.playSerial=1;c.v3.version='new';assert.equal(c.validMarathon(m),false);
+
 })().catch(e=>{console.error(e);process.exitCode=1});
