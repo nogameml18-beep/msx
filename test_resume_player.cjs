@@ -92,15 +92,28 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 /* Recovery must not wait forever for authorization or use an obsolete session. */
 (async()=>{
   const pending=[],started=[],nodes={video:{currentTime:120},playRetry:{disabled:false},playMsg:{textContent:''}};
-  const r=vm.createContext({active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'t1',rev:'r1',playSerial:0,resumeReady:true,retryPosition:0,retryBusy:false,playbackRetryTimer:null,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(){},saveResume(){},detachMedia(){},show(){},stop(){r.playing=false},sync(){},startFullMedia:url=>started.push(url),boundedCheck:(path,data,timeout)=>new Promise((resolve,reject)=>pending.push({path,data,timeout,resolve,reject}))});
+  const timers=new Map();let timerId=0;
+  const r=vm.createContext({active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'t1',rev:'r1',playSerial:0,resumeReady:true,retryPosition:0,retryBusy:false,playbackRetryTimer:null,autoRetryCount:0,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(id){timers.delete(id)},setTimeout(fn,ms){timers.set(++timerId,{fn,ms});return timerId},saveResume(){},detachMedia(){},show(){},stop(){r.playing=false},sync(){},startFullMedia:url=>started.push(url),boundedCheck:(path,data,timeout)=>new Promise((resolve,reject)=>pending.push({path,data,timeout,resolve,reject}))});
   vm.runInContext(js.slice(js.indexOf('function retryPlayback()'),js.indexOf('var marathonSession=')),r);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   r.retryPlayback();assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
   pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(r.retryBusy,false);assert.equal(nodes.playRetry.disabled,false);assert.equal(r.lastMedia.failure,'SERVICE');
+  assert.equal(r.autoRetryCount,1);assert.equal(timers.size,1);
+  let scheduled=timers.get(r.playbackRetryTimer);assert.equal(scheduled.ms,1500);timers.delete(r.playbackRetryTimer);scheduled.fn();
+  pending.shift().reject(Object.assign(Error('temporary'),{code:503}));await flush();
+  assert.equal(r.autoRetryCount,2);assert.equal(timers.size,1);
+  scheduled=timers.get(r.playbackRetryTimer);assert.equal(scheduled.ms,3000);timers.delete(r.playbackRetryTimer);scheduled.fn();
+  pending.shift().reject(Object.assign(Error('temporary'),{code:503}));await flush();
+  assert.equal(timers.size,0);assert.equal(r.autoRetryCount,2);
   r.retryPlayback();pending.shift().resolve({status:'active',revision:'r1'});await flush();assert.equal(pending[0].path,'catalog/play');assert.equal(pending[0].timeout,30000);
   pending.shift().resolve({url:'https://example.invalid/movie.mp4'});await flush();assert.equal(started.length,1);assert.equal(r.resumeSeek,120);
   r.chosen={kind:'episode',direct:true,series_id:'9',id:'10',category:'1'};r.retryPlayback();pending.shift().resolve({status:'active',revision:'r1'});await flush();assert.equal(pending[0].path,'xtream/resolve');
   r.token='t2';pending.shift().resolve({token:'series-ref'});await flush();assert.equal(pending.length,0);assert.equal(started.length,1);
+  r.token='t1';r.chosen={kind:'movie',seq:1,version:'r1'};r.autoRetryCount=0;
+  r.retryPlayback();pending.shift().reject(Object.assign(Error('denied'),{code:403}));await flush();
+  assert.equal(timers.size,0);assert.equal(r.autoRetryCount,0);assert.equal(r.lastMedia.failure,'AUTH');
+  r.retryPlayback();pending.shift().reject(Object.assign(Error('offline'),{name:'TypeError'}));await flush();
+  scheduled=timers.get(r.playbackRetryTimer);assert.ok(scheduled);r.playing=false;timers.delete(r.playbackRetryTimer);scheduled.fn();assert.equal(pending.length,0);
   console.log('Recovery authorization timeout, resume and stale-session guards passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
