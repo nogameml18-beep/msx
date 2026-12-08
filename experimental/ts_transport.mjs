@@ -6,11 +6,19 @@
  */
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export class TsTransport {
-    constructor(library,canvas,audio,destination=audio.destination,sourceFactory=null,configureTrack=null){
+    constructor(library,canvas,audio,destination=audio.destination,sourceFactory=null,configureTrack=null,subtitleObserver=null){
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
-        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.configureTrack=configureTrack;this.rangeMetrics=null;this.readPrefix=null;this.epoch=0;this.session=null;
+        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.configureTrack=configureTrack;this.rangeMetrics=null;this.readPrefix=null;this.readCached=null;this.subtitleObserver=subtitleObserver;this.subtitleErrors=0;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
         this.track=0;this.trackCount=0;this.audioTracks=[];this.subtitleTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;this.sourceGeneration=0;this.backgroundErrors=0;
+    }
+    // Optional lab-only observer. Subtitle failures must not interrupt video or audio.
+    notifySubtitle(event,payload,s){
+        if(!this.subtitleObserver||s?.subtitleFailed&&event!=='stop')return;
+        try{this.subtitleObserver[event]?.(payload);}
+        catch(e){this.subtitleErrors++;if(s)s.subtitleFailed=true;
+            if(event!=='stop')try{this.subtitleObserver.stop?.({epoch:s?.epoch,reason:'subtitle-error'})}catch{}
+        }
     }
     get currentTime(){
         const s=this.session;
@@ -69,7 +77,7 @@ export class TsTransport {
             };
             const custom=this.sourceFactory?this.sourceFactory(this.lib,this.url,{onSourceError}):null;
             this.rangeMetrics=custom?custom.received:null;
-            this.readPrefix=custom?.readPrefix||null;
+            this.readPrefix=custom?.readPrefix||null;this.readCached=custom?.readCached||null;
             const source=custom?custom.source:new UrlSource(this.url,{
                 maxCacheSize:4*1024*1024,maxParallelRequests:2,
                 requestInit:{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'},
@@ -81,7 +89,7 @@ export class TsTransport {
     }
     releaseSource(){
         this.sourceGeneration++;
-        const lease=this.sourceLease;this.sourceLease=null;this.readPrefix=null;
+        const lease=this.sourceLease;this.sourceLease=null;this.readPrefix=null;this.readCached=null;
         if(lease&&!lease.freed)lease.free();
     }
     failSource(e){
@@ -95,6 +103,7 @@ export class TsTransport {
         if(this.probe){const input=this.probe;this.probe=null;input.dispose()}
         const s=this.session;this.session=null;
         if(!s)return;
+        this.notifySubtitle('stop',{epoch:s.epoch,reason:'session-end'},s);
         cancelAnimationFrame(s.raf);
         for(const frame of s.frames)frame.frame.close();
         s.frames.length=0;
@@ -123,6 +132,8 @@ export class TsTransport {
             if(this.configureTrack)this.configureTrack(video);
             const first=await video.getFirstTimestamp();
             const start=first+target;
+            const stream=video?._backing?.elementaryStream;
+            this.notifySubtitle('start',{epoch:s.epoch,target,first,videoPid:stream?.pid??null,packetStride:stream?.demuxer?.packetStride??null,readCached:this.readCached,tracks:this.subtitleTracks.slice()},s);
             const {VideoSampleSink,AudioBufferSink}=this.lib;
             // Continuous iterators: no per-window seeking. Backpressure bounds retained samples.
             const videoTask=(async()=>{
@@ -173,8 +184,10 @@ export class TsTransport {
                     if(last){
                         try{this.ctx.drawImage(last.frame,0,0,this.canvas.width,this.canvas.height);
                             this.drawn++;s.lastFrame=last.t;this.confirmedPosition=Math.max(0,Math.min(this.duration,last.t));
+                            this.notifySubtitle('frame',{epoch:s.epoch,mediaSeconds:this.confirmedPosition,videoTimestamp:first+last.t,sourceWidth:last.frame.displayWidth,sourceHeight:last.frame.displayHeight},s);
                         }finally{last.frame.close()}
                     }
+                    this.notifySubtitle('clock',{epoch:s.epoch,mediaSeconds:now,paused:this.paused},s);
                     if(!this.paused&&now>target+.25&&(
                         (!s.audioDone&&now>s.audioUntil+.1)||
                         (!s.videoDone&&!s.frames.length&&now>s.lastFrame+.35))){
