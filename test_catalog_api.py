@@ -450,6 +450,64 @@ class ApiTests(unittest.TestCase):
             self.assertTrue(handler.rate('third',1,600))
             self.assertEqual(set(server.ATTEMPTS),{'third'})
 
+    def test_ambiguous_session_cookie_rejected_without_revoking_other_sessions(self):
+        login={'email':'admin@example.invalid','password':server.PASSWORD}
+        _,_,cookie=self.post('/api/admin/login',login)
+        admin=cookie.split(';')[0];sid=admin.split('=',1)[1]
+        def get(cookies):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.putrequest('GET','/api/admin/account')
+                for value in cookies:c.putheader('Cookie',value)
+                c.endheaders();response=c.getresponse();response.read();return response.status
+            finally:c.close()
+        self.assertEqual(get([admin]),200)
+        self.assertEqual(get(['theme=dark; '+admin]),200)
+        for raw in (admin+'; '+admin,admin+'; wv_session=invalid','wv_session=invalid; '+admin):
+            self.assertEqual(get([raw]),401)
+            self.assertEqual(self.post('/api/admin/logout',{},raw)[0],200)
+            self.assertIn(sid,server.SESSIONS)
+        self.assertEqual(get([admin,admin]),401)
+        self.assertEqual(get([admin]),200)
+        self.assertEqual(self.post('/api/admin/logout',{},admin)[0],200)
+        self.assertNotIn(sid,server.SESSIONS)
+        self.assertEqual(get([admin]),401)
+
+    def test_reseller_revocation_reclaims_sessions_but_preserves_admin_return(self):
+        from unittest.mock import patch
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        admin=cookie.split(';')[0]
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Revocation fixture','email':'revoke@example.invalid','password':'fixture-password-123'},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        credentials={'email':'revoke@example.invalid','password':'fixture-password-123'}
+        sessions=[]
+        for _ in range(2):
+            st,_,cookie=self.post('/api/admin/login',credentials)
+            self.assertEqual(st,200);sessions.append(cookie.split(';')[0])
+        # Independent administrator starts delegation, so main admin can revoke.
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        other=cookie.split(';')[0]
+        st,_,cookie=self.post('/api/admin/delegation/start',{'group_id':group},other)
+        self.assertEqual(st,200);delegate=cookie.split(';')[0]
+        self.assertEqual(self.post('/api/admin/reseller-detail',{'group_id':group,'action':'disable'},admin)[0],200)
+        for old in sessions:
+            self.assertNotIn(old.split('=',1)[1],server.SESSIONS)
+            self.assertEqual(self.post('/api/admin/pix-settings',{},old)[0],401)
+        self.assertIn(delegate.split('=',1)[1],server.SESSIONS)
+        self.assertEqual(self.post('/api/admin/pix-settings',{},delegate)[0],401)
+        st,_,cookie=self.post('/api/admin/delegation/return',{},delegate)
+        self.assertEqual(st,200);restored=cookie.split(';')[0]
+        self.assertNotIn(delegate.split('=',1)[1],server.SESSIONS)
+        self.assertEqual(self.post('/api/admin/reseller-accounts',{'group_id':group,'action':'enable'},restored)[0],200)
+        with server.connect() as db:
+            generation=db.execute('SELECT generation FROM reseller_accounts WHERE group_id=?',(group,)).fetchone()[0]
+        with patch.object(server,'SESSION_LIMIT',3):
+            st,_,cookie=self.post('/api/admin/login',credentials)
+            self.assertEqual(st,200);fresh=cookie.split(';')[0]
+        # Late cleanup of an older generation cannot remove a newer login.
+        server.Handler.revoke_reseller_sessions(group,generation)
+        self.assertIn(fresh.split('=',1)[1],server.SESSIONS)
+
     def test_session_cleanup_capacity_rotation_and_expired_delegation(self):
         import time
         from unittest.mock import patch
