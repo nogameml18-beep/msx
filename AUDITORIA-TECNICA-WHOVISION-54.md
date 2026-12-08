@@ -1,0 +1,10 @@
+# WhoVision Cinema — revisão 54
+
+## Resultado confirmado da revisão 53
+Run 48156361132, job browser 147796709608: 15 testes Python/Chromium em 77,303 s, OK, e testes Node subsequentes aprovados. HLS nativo 55 ms; TS direto mpegts.js 80 ms (linear); MP4 27 ms; variante TS/MP4 automaticamente escolhida 25 ms; HLS.js adaptativo 263 ms; recuperação HLS nativo -> HLS.js após perda inicial 248 ms (tempo de abertura do motor, não recuperação total). Escala/migrações aprovadas no run 48156361068, renderizador oficial no 48156155375 e dependências no 48156155297 (revisão funcional de servidor 2b08665). São arquivos locais FFmpeg, não provedor ou hardware real.
+
+## Implementação
+ed1be25 em server.py: durante nova autorização para VOD, preservar URL que já reproduziu com sucesso e motor HLS.js anteriormente escolhido somente se a URL exata ainda pertencer às opções autorizadas recém-retornadas. Preferência em memória da sessão do título, sem novas persistências nem URLs em logs. Não reutilizar URL retirada; não aplicar à TV ao vivo. Mantém limite de reconexão, autorização e recuperação do ponto anterior. 831b604 em test_resume_player.cjs: testes de preferência e rejeição de URL retirada. a150fc6 em test_vod_formats.py: cenário HLS.js após início real, buffer rápido, busca a 26 segundos, interrupção real de uma requisição de segmento e medição da recuperação, mais MP4 após recarregar e retomar aos 17 segundos. Suíte nova pendente; não confundir recuperação interna de segmento do HLS.js com reconexão completa e nova autorização.
+
+## Pendências
+Confirmar CI exato da nova revisão, corrigir eventuais falhas e conferir limites em interrupção prolongada. Validação de fontes autorizadas e aparelho físico MSX pendente. TS linear sem busca arbitrária e HTTP sob HTTPS permanecem limitações. Nenhum deploy, mudança de produção ou contratação. Homologação permanece na versão anteriormente publicada; preparar nova candidata apenas após gates e verificar ambiente antes da publicação autorizada.
