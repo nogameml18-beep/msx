@@ -1,6 +1,8 @@
 """Real media-format browser tests against an isolated WhoVision backend.
 No provider accounts, public URLs, production or physical-device claims.
 """
+import contextlib
+import io
 import json
 import re
 import subprocess
@@ -10,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,parse_qs
 from playwright.sync_api import sync_playwright, expect
 from catalog_jobs import CatalogJobs
 from test_browser_player import provider
@@ -66,14 +68,25 @@ class VODFormats(unittest.TestCase):
                     except (BrokenPipeError,ConnectionResetError):pass
             server.DB=folder/'legacy.sqlite3';server.PASSWORD='vod-fixture-only'
             server.PUBLIC='';server.RAILWAY=False;server.SESSIONS.clear();server.ATTEMPTS.clear();server.init()
-            jobs=CatalogJobs(folder/'catalog.sqlite3',opener=provider);server.CATALOG_V3=jobs
+            @contextlib.contextmanager
+            def variants(url):
+                with provider(url) as stream:
+                    data=json.load(stream)
+                if parse_qs(urlsplit(url).query).get('action')==['get_vod_streams']:
+                    data=[row for row in data if row['stream_id']!=4]+[
+                        {'stream_id':4,'category_id':'1','name':'Filme 4','container_extension':'ts'},
+                        {'stream_id':4,'category_id':'1','name':'Filme 4','container_extension':'mp4'}]
+                    data.sort(key=lambda row:row['stream_id'])
+                yield io.BytesIO(json.dumps(data).encode())
+            jobs=CatalogJobs(folder/'catalog.sqlite3',opener=variants);server.CATALOG_V3=jobs
             http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
             thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
             base=f'http://127.0.0.1:{http.server_port}'
             original=jobs.direct.playback
             def fixture(owner,revision,source,token):
                 original(owner,revision,source,token)
-                kind,ident,_=jobs.direct._verify(owner,revision,token)
+                kind,ident,ext=jobs.direct._verify(owner,revision,token)
+                if ident=='4':return base+'/vod-fixture/'+('direct.ts' if ext=='ts' else 'high.mp4')
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
             jobs.direct.playback=fixture
             try:
@@ -99,7 +112,7 @@ class VODFormats(unittest.TestCase):
                     def start(n):
                         page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
                         tile=page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme '+str(n),exact=True))
-                        tile.click()
+                        tile.first.click()
                         page.locator('#detailPlay').click()
                         expect(page.locator('#play')).to_be_visible()
                     def opened(fmt):
@@ -159,6 +172,13 @@ class VODFormats(unittest.TestCase):
                     seek_and_pause()
                     page.keyboard.press('Escape')
                     expect(page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 3',exact=True))).to_be_focused()
+                    # Same ID explicitly advertised in TS and MP4: prefer seekable MP4
+                    # when native TS is unavailable. No manual format selection.
+                    if not page.locator('#video').evaluate("v=>!!v.canPlayType('video/mp2t')"):
+                        start(4)
+                        opened(('HTML5',))
+                        seek_and_pause()
+                        page.keyboard.press('Escape')
                     self.assertEqual(errors,[])
                     ctx.close();browser.close()
             finally:
