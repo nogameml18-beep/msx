@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import threading
@@ -42,6 +43,11 @@ class VODFormats(unittest.TestCase):
             generate(folder)
             experimental=os.environ.get('WV_TS_E2E')=='1'
             bounded=experimental and os.environ.get('WV_TS_BOUNDED')=='1'
+            if bounded:
+                subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
+                self.assertGreater((folder/'active.ts').stat().st_size,8*1024*1024)
+            active_fault={'offline':False,'blocked':0,'authorizations':0}
+            active_lock=threading.Lock()
             if experimental:
                 bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
                 self.assertTrue(bundle.is_file())
@@ -61,8 +67,17 @@ class VODFormats(unittest.TestCase):
                     if not path.startswith('/vod-fixture/'):
                         return super().do_GET()
                     name=path.split('/')[-1]
-                    if not re.fullmatch(r'(?:master|low|high|direct)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
+                    if not re.fullmatch(r'(?:master|low|high|direct|active)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
                         self.send_error(404);return
+                    if bounded and name=='active.ts':
+                        with active_lock:
+                            offline=active_fault['offline']
+                            if offline:active_fault['blocked']+=1
+                        if offline:
+                            self.close_connection=True
+                            try:self.connection.shutdown(socket.SHUT_RDWR)
+                            except OSError:pass
+                            return
                     p=folder/name
                     if not p.is_file():
                         self.send_error(404);return
@@ -105,6 +120,12 @@ class VODFormats(unittest.TestCase):
             def fixture(owner,revision,source,token):
                 original(owner,revision,source,token)
                 kind,ident,ext=jobs.direct._verify(owner,revision,token)
+                if bounded and kind=='movie' and ident=='5':
+                    with active_lock:
+                        if active_fault['offline']:
+                            active_fault['authorizations']+=1
+                            active_fault['offline']=False
+                    return base+'/vod-fixture/active.ts'
                 if experimental and kind=='episode':return base+'/vod-fixture/direct.ts'
                 if ident=='4':return base+'/vod-fixture/'+('direct.ts' if ext=='ts' else 'high.mp4')
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
@@ -282,6 +303,27 @@ class VODFormats(unittest.TestCase):
                         nextPosition=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
                         self.assertLess(nextPosition,5)
                         page.keyboard.press('Escape')
+                        if bounded:
+                            start(5)
+                            page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>=12",timeout=40000)
+                            page.evaluate("window.__wvPreviousEngine=document.querySelector('#experimentalTsCanvas')._wvTs")
+                            before=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
+                            with active_lock:active_fault['offline']=True
+                            # No transport commands. The origin drops actual sockets
+                            # on the next range read; the normal authorized retry restores it.
+                            page.wait_for_function("""()=>{
+                                const old=window.__wvPreviousEngine,e=document.querySelector('#experimentalTsCanvas')?._wvTs;
+                                return old&&old.closed&&e&&e!==old&&e.drawn>3&&e.confirmedPosition>=old.confirmedPosition+.5
+                            }""",timeout=60000)
+                            result=page.evaluate("""()=>({checkpoint:window.__wvPreviousEngine.confirmedPosition,
+                                resumed:document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition})""")
+                            self.assertGreaterEqual(result['checkpoint'],before)
+                            self.assertLess(result['resumed'],result['checkpoint']+3)
+                            self.assertGreater(active_fault['blocked'],0)
+                            self.assertEqual(active_fault['authorizations'],1)
+                            print('WV_TS_CINEMA_ACTIVE '+json.dumps({**result,'before':before,'blockedRequests':active_fault['blocked'],'freshAuthorizations':active_fault['authorizations']}),flush=True)
+                            page.evaluate("delete window.__wvPreviousEngine")
+                            page.keyboard.press('Escape')
                         self.assertTrue(any(p=='/vod-fixture/direct.ts' for p,status in evidence))
                         self.assertFalse(any(p.endswith('.mp4') or p.endswith('.m3u8') for p,status in evidence))
                         self.assertEqual(errors,[])
