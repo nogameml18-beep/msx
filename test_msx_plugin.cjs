@@ -214,6 +214,20 @@ function grid(data){
   storage[selectionKey]=JSON.stringify({...selection,kind:'episode',id:'900',series:'8',created:Date.now()});
   const ep=await call('cinemaselection');assert.ok(ep.items.some(i=>i.title==='Assistir'&&i.playerLabel==='Final'));assert.equal(storage[selectionKey],undefined);
   const lastPlay=requests.filter(([url])=>url.endsWith('/xtream/play')).at(-1)[1];assert.match(lastPlay.item_token,/^episode-\d+-900$/);
+  const httpMedia='http://example.invalid/movie/fixture/test/123.mp4';
+  responseOverride={path:'/api/device/xtream/play',body:{url:httpMedia,view_ticket:'fixture-ticket'}};
+  storage[selectionKey]=JSON.stringify({...selection,created:Date.now()});
+  const httpMovie=await call('cinemaselection');
+  const vlc=httpMovie.items.find(i=>i.title.startsWith('Abrir VLC'));
+  assert.ok(vlc);assert.equal(vlc.action,'system:tvx:launch:org.videolan.vlc');assert.equal(vlc.data.uri,httpMedia);assert.equal(vlc.data.type,'video/*');assert.ok(!vlc.action.includes(httpMedia));
+  assert.ok(httpMovie.items.some(i=>i.action==='video:'+httpMedia));
+  const actionCount=actions.length;
+  handler.handleEvent({event:'app:result',id:'unrelated',code:-2});assert.equal(actions.length,actionCount);
+  handler.handleEvent({event:'app:result',id:vlc.data.id,code:-2});assert.equal(actions.length,actionCount+1);assert.match(actions.at(-1),/^error:Não foi possível abrir o VLC/);
+  handler.handleEvent({event:'app:result',id:vlc.data.id,code:-2});assert.equal(actions.length,actionCount+1);
+  responseOverride=null;
+  assert.ok(!selectedMovie.items.some(i=>i.title.startsWith('Abrir VLC')));
+
 }
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
