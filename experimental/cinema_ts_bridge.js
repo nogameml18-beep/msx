@@ -20,7 +20,7 @@
     }
     detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
     stop=function(){expectedRetry=null;dispose(true);return originalStop()};
-    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope))expectedRetry=session.scope.item;return originalRetry()};
+    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope)){expectedRetry=session.scope.item;if(session.engine&&session.engine.confirmedPosition>=10){retryPosition=session.engine.confirmedPosition;saveConfirmedVodCheckpoint(session.scope,{position:retryPosition,duration:session.engine.duration,completed:false})}}return originalRetry()};
     refreshTransport=function(){if(session){if(session.binding)session.binding.refresh();return}return originalRefresh()};
     ['loadedmetadata','durationchange','timeupdate','playing','pause','ended','error','progress','emptied'].forEach(function(event){$('video').removeEventListener(event,originalRefresh);$('video').addEventListener(event,refreshTransport)});
     applyTransportFit=function(){originalFit();if(session)session.canvas.style.objectFit=['contain','cover','fill'][transportFit]};
@@ -33,6 +33,7 @@
         }
         if(s.binding){s.binding.dispose(false);s.binding=null}
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
+        else if(s.audio)Promise.resolve(s.audio.close()).catch(function(){});
         show('playRetry',true);
         // Reuse the existing bounded retry and real licensing path. The same
         // budget is shared by decoder and authorization transport failures.
@@ -71,7 +72,7 @@
         var s={scope:scope,canvas:canvas,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false};
         session=s;
         ids.forEach(function(id){var n=$(id);s.handlers[id]={click:n.onclick,change:n.onchange};n.onclick=null;n.onchange=null});
-        var valid=function(){return session===s&&validVodCheckpointScope(scope)};
+        var valid=function(){return session===s&&!s.failed&&validVodCheckpointScope(scope)};
         var requested=Number(resumeSeek||retryPosition||0);
         $('playMsg').textContent='Preparando TS experimental…';
         try{s.audio=new AudioContext()}catch(e){error(s);return}
