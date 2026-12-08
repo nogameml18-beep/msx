@@ -195,6 +195,7 @@ function grid(data){
   searchOverride=null;await call('sclear');
   const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));const cinema=settings.items.find(i=>i.title==='Interface Cinema (experimental)');assert.equal(cinema.action,'link:https://example.invalid/tv?from=msx');assert.ok(!cinema.action.includes('token'));grid(settings);
   assert.ok(settings.items.some(i=>i.title==='Seleção do Cinema'));
+{
   const selectionKey='wv_cinema_native_selection_v1';
   const selection={device:'TEST',list:'test-x',revision:'rev-x',profile:'principal',kind:'movie',id:'123',category:'7',series:'',created:Date.now()};
   const beforePlay=()=>requests.filter(([url])=>url.endsWith('/xtream/play')).length;
@@ -205,10 +206,15 @@ function grid(data){
   const before=beforePlay(),selectedMovie=await call('cinemaselection');
   assert.equal(beforePlay(),before+1);assert.equal(storage[selectionKey],undefined);
   assert.ok(JSON.stringify(selectedMovie).includes('video:https://example.invalid/movie/test/123.mp4'));
+  const controls=selectedMovie.items.find(i=>String(i.action).startsWith('video:')).properties;
+  assert.equal(controls['control:type'],'extended');assert.equal(controls['button:rewind:action'],'player:seek:-10');assert.equal(controls['button:forward:action'],'player:seek:+10');
+  assert.equal(controls['control:timeout'],'5');assert.ok(controls['resume:key'].startsWith('wv:'));
+
   const replay=await call('cinemaselection');assert.ok(replay.items.some(i=>i.title.includes('Nenhuma seleção válida')));assert.equal(beforePlay(),before+1);
   storage[selectionKey]=JSON.stringify({...selection,kind:'episode',id:'900',series:'8',created:Date.now()});
   const ep=await call('cinemaselection');assert.ok(ep.items.some(i=>i.title==='Assistir'&&i.playerLabel==='Final'));assert.equal(storage[selectionKey],undefined);
   const lastPlay=requests.filter(([url])=>url.endsWith('/xtream/play')).at(-1)[1];assert.match(lastPlay.item_token,/^episode-\d+-900$/);
+}
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
   const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedHome.compress,true);grid(indexedHome);assert.ok(!indexedItems.some(i=>String(i.title||'').startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
