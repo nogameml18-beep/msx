@@ -227,6 +227,19 @@ class VODFormats(unittest.TestCase):
                         if candidate:
                             audit_geometry('direct-ts-player',['#experimentalTsCanvas','#mediaSeek','#mediaBack10','#mediaForward10','#mediaToggle','#mediaTracks'])
                             self.assertEqual(ctx.request.get(base+'/lab-ts/unknown.mjs').status,404)
+                            # Cinema mode must consult the TS engine, not the hidden HTML video.
+                            cinema=page.locator('#cinemaToggle')
+                            if cinema.get_attribute('aria-pressed')!='true':
+                                cinema.click()
+                            page.wait_for_function("document.querySelector('#play').classList.contains('cinemaIdle')",timeout=8000)
+                            expect(canvas).to_be_focused()
+                            page.keyboard.press('ArrowRight')
+                            expect(page.locator('#play')).not_to_have_class(re.compile(r'\bcinemaIdle\b'))
+                            expect(page.locator('#back')).to_be_focused()
+                            # Disable Cinema mode for the other transport checks.
+                            cinema.click()
+                            expect(cinema).to_have_attribute('aria-pressed','false')
+                            print('WV_TS_CINEMA_IDLE '+json.dumps({'autoHide':True,'visibleCanvasFocus':True,'remoteWake':True}),flush=True)
                         page.locator('#mediaToggle').click()
                         page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused")
                         page.locator('#mediaSeek').evaluate("(e)=>{e.value='17';e.dispatchEvent(new Event('change',{bubbles:true}))}")
