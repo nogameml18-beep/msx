@@ -7,9 +7,17 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
     const controller=new AbortController(), blockLimit=blockSize, cacheLimit=8*1024*1024-innerCache, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0};
     const blocks=new Map(),pending=new Map(),seen=new Set();let cachedBytes=0,queue=Promise.resolve();
-    let total=null;
+    let total=null,strongEtag=null;
     async function range(start,end){
-        const response=await fetch(url,{...options,signal:controller.signal,headers:{Range:'bytes='+start+'-'+(end-1)}});
+        if(controller.signal.aborted)throw Error('Source disposed');
+        const request=new AbortController();
+        const abort=()=>request.abort();
+        controller.signal.addEventListener('abort',abort,{once:true});
+        const timer=setTimeout(()=>request.abort(),8000);
+        try{return await readRange(start,end,request.signal)}finally{clearTimeout(timer);controller.signal.removeEventListener('abort',abort)}
+    }
+    async function readRange(start,end,signal){
+        const response=await fetch(url,{...options,signal,headers:{Range:'bytes='+start+'-'+(end-1)}});
         const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range')||'');
         if(response.status!==206||!match||Number(match[1])!==start||Number(match[2])!==end-1||
            !Number.isSafeInteger(Number(match[3]))||Number(match[3])<end||
@@ -17,6 +25,10 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
             if(response.body)await response.body.cancel();
             throw Error('Origin did not provide the exact bounded range');
         }
+        const etag=response.headers.get('ETag');
+        const strong=etag&&/^"[^"\\r\\n]*"$/.test(etag)?etag:null;
+        if(strongEtag!==null&&strong!==strongEtag){if(response.body)await response.body.cancel();throw Error('TS source changed during ranged playback')}
+        if(total===null)strongEtag=strong;
         total=Number(match[3]);
         const bytes=new Uint8Array(end-start);
         if(!response.body)throw Error('Missing range body');
@@ -82,7 +94,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
                 out.set(bytes.subarray(begin,begin+count),offset-start);offset+=count;
             }
             return out
-        },dispose:()=>{controller.abort();blocks.clear();cachedBytes=0}
+        },dispose:()=>{controller.abort();blocks.clear();seen.clear();cachedBytes=0}
     });
     return {source,received};
 }
