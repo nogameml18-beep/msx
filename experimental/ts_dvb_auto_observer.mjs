@@ -13,17 +13,36 @@ export class AutomaticDvbObserver {
   this.metrics={discoveries:0,acquisitions:0,frames:0,cacheGaps:0};this.status='off';
  }
  start(s){
-  this.stop();const track=this.selectTrack(s.tracks);
-  if(!track){this.status='off';return;}
-  if(track.kind!=='dvb'||s.packetStride!==188||!Number.isInteger(s.videoPid)||typeof s.readCached!=='function'||typeof s.cachedRanges!=='function'){this.status='unsupported';return;}
-  this.session={...s,track,lastProbe:-Infinity,latest:null,end:0};this.status='waiting';
+  this.stop();
+  this.session={...s,tracks:s.tracks.slice(),track:null,selected:null,lastProbe:-Infinity,latest:null,end:0};
+  const track=this.selectTrack(this.session.tracks);
+  if(track){
+   const index=this.session.tracks.indexOf(track);
+   if(index<0||!this.supports(index)){this.status='unsupported';return;}
+   this.select(index,s.epoch);
+  }
  }
+ supports(index){
+  const s=this.session;
+  return !!(s&&Number.isInteger(index)&&s.tracks[index]?.kind==='dvb'&&s.packetStride===188&&Number.isInteger(s.videoPid)&&typeof s.readCached==='function'&&typeof s.cachedRanges==='function');
+ }
+ select(index,epoch){
+  const s=this.session;
+  if(!s||s.epoch!==epoch)return false;
+  if(index!==null&&!this.supports(index))return false;
+  if(s.selected===index)return true;
+  this.drop(index===null?'off':'waiting');
+  s.selected=index;s.track=index===null?null:s.tracks[index];
+  s.lastProbe=-Infinity;s.end=0;s.readerEpoch=null;s.anchorTime=null;
+  return true;
+ }
+ get selected(){return this.session?.selected??null;}
  frame(f){
   const s=this.session;if(!s||f.epoch!==s.epoch)return;
   s.latest=f;
  }
  clock(c){
-  const s=this.session;if(!s||c.epoch!==s.epoch||!s.latest)return;
+  const s=this.session;if(!s||c.epoch!==s.epoch||!s.latest||!s.track)return;
   const f=s.latest,now=performance.now();
   if(now-s.lastProbe>=500&&(!this.reader||this.reader.session.offset>=s.end-188*64)){
    s.lastProbe=now;this.metrics.discoveries++;
