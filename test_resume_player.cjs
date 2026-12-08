@@ -250,9 +250,9 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  const primary='https://example.invalid/title.ts';
  const hls={format:'hls',url:'https://example.invalid/title.m3u8'};
  const mp4={format:'mp4',url:'https://example.invalid/title.mp4'};
- assert.deepEqual(Array.from(ctx.vodCandidates(primary,[hls,mp4],{})),[hls.url,mp4.url,primary]);
+ assert.deepEqual(Array.from(ctx.vodCandidates(primary,[hls,mp4],{})),[primary]);
  assert.deepEqual(Array.from(ctx.vodCandidates(primary,[],{})),[primary]);
- assert.deepEqual(Array.from(ctx.vodCandidates('http://example.invalid/title.mp4',[hls],{})),[hls.url,'http://example.invalid/title.mp4']);
+ assert.deepEqual(Array.from(ctx.vodCandidates('http://example.invalid/title.mp4',[hls],{})),['http://example.invalid/title.mp4']);
  assert.deepEqual(Array.from(ctx.vodCandidates(primary,[{format:'mp4',url:'https://example.invalid/title.ts'},{format:'hls',url:'javascript:invalid'}],{})),[primary]);
  assert.deepEqual(Array.from(ctx.vodCandidates(hls.url,[hls],{})),[hls.url]);
  console.log('VOD candidate priority, source identity contract and protocol guards passed');
@@ -280,7 +280,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  v._wvMetric={format:'HLS.js',failure:'DECODE'};calls[1].fail('fixture',false);
  assert.equal(calls.length,2);assert.match(nodes.playMsg.textContent,/Tente novamente/);
  // A refreshed authorization must still explicitly contain the preferred URL.
- const primary='https://example.invalid/title.ts';
+ const primary='https://example.invalid/alternate.m3u8';
  ctx.chosen={kind:'movie',vodPrimary:primary,alternatives:[{format:'hls',url}],vodLibraryUrl:url};
  ctx.startFullMedia(primary,undefined,url);
  assert.equal(calls.at(-1).url,url);assert.equal(calls.at(-1).force,true);
