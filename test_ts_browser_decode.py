@@ -448,6 +448,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=page[start:end].encode();mime='text/html'
                     elif route=='/ts_seek_probe.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_languages.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_range_source.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_range_source.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_controls.mjs':
@@ -552,6 +554,33 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         # >4 MiB reads. Reject it explicitly, not as an eligible option.
                         with self.assertRaisesRegex(Exception,'Invalid or oversized read'):
                             page.evaluate("(config)=>("+SCRIPT+")(config)",{'bounded':True,'blockSize':131072,'prefetch':'network'})
+                    with self.subTest(mode='pmt-language-descriptors'):
+                        result=page.evaluate("""async ()=>{
+                            const {parseTsLanguages}=await import('/ts_languages.mjs');
+                            const r=await fetch('/reference.ts',{headers:{Range:'bytes=0-131071'}});
+                            const bytes=new Uint8Array(await r.arrayBuffer());
+                            const languages=[...parseTsLanguages(bytes).values()].sort();
+                            // Corrupt the CRC of every PMT section in the prefix.
+                            const corrupted=bytes.slice();
+                            for(let p=0;p+188<=corrupted.length;p+=188){
+                                if(!(corrupted[p+1]&64))continue;
+                                let i=p+4;
+                                const afc=(corrupted[p+3]>>4)&3;
+                                if(!(afc&1))continue;
+                                if(afc&2)i+=1+corrupted[i];
+                                if(i>=p+188)continue;
+                                i+=1+corrupted[i];
+                                if(i+3>=p+188||corrupted[i]!==2)continue;
+                                const n=3+((corrupted[i+1]&15)<<8)+corrupted[i+2];
+                                if(i+n<=p+188)corrupted[i+n-1]^=1;
+                            }
+                            return {languages,corruptRejected:parseTsLanguages(corrupted).size===0,
+                                truncatedRejected:parseTsLanguages(bytes.subarray(0,100)).size===0};
+                        }""")
+                        print('WV_TS_PMT_LANGUAGES '+json.dumps(result),flush=True)
+                        self.assertEqual(result['languages'],['eng','por'])
+                        self.assertTrue(result['corruptRejected'])
+                        self.assertTrue(result['truncatedRejected'])
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
