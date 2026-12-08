@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_video_pts.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_video_pts.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_cache_reader.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_cache_reader.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_pipeline.mjs':
@@ -970,6 +972,47 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_PIPELINE '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],12)
+                    with self.subTest(mode='subtitle-video-pts'):
+                        result=page.evaluate("""async ()=>{
+                            const {scanVideoPts,matchVideoAnchor}=await import('/ts_video_pts.mjs');
+                            function probeSelfTest(scan,match){
+ let cases=0;const check=x=>{if(!x)throw Error('PTS probe '+cases);cases++};const period=8589934592;
+ const stamp=(pts,prefix)=>[prefix*16|1|((Math.floor(pts/1073741824)&7)<<1),Math.floor(pts/4194304)&255,((Math.floor(pts/32768)&127)<<1)|1,Math.floor(pts/128)&255,((pts&127)<<1)|1];
+ const pes=(pts,dts=null)=>[0,0,1,224,0,0,128,dts===null?128:192,dts===null?5:10,...stamp(pts,dts===null?2:3),...(dts===null?[]:stamp(dts,1))];
+ function packet(data,cc,start=true,pid=256){
+  const p=new Uint8Array(188).fill(255),n=183-data.length;
+  p.set([71,(start?64:0)|(pid>>8),pid&255,48|cc,n]);if(n)p[5]=0;p.set(data,5+n);return p;
+ }
+ const concat=(...ps)=>Uint8Array.from(ps.flatMap(p=>[...p]));
+ const first=packet(pes(period-45000,period-90000),15),second=packet(pes(45000),0);
+ const result=scan(concat(first,second),188,256);
+ check(result.length===2&&result[0].pts90k===period-45000&&result[0].offset===188&&result[1].offset===376);
+ check(match(result,(period+45000)/90000,10).rawVideoPts===45000);
+ check(match(result,12,10)===null);
+ check(match([...result,result[1]],.5,10)===null);
+ const bytes=pes(90000);check(scan(concat(packet(bytes.slice(0,7),4),packet(bytes.slice(7),5,false)),0,256)[0].pts90k===90000);
+ check(scan(concat(first,first,second),0,256).length===2);
+ check(scan(packet(pes(123),0,true,300),0,256).length===0);
+ const bad=pes(90000);bad[11]&=254;check(scan(packet(bad,0),0,256).length===0);
+ let rejected=false;try{scan(concat(first,packet(pes(45000),1)),0,256)}catch{rejected=true}check(rejected);
+ rejected=false;try{scan(first,1,256)}catch{rejected=true}check(rejected);
+ return {cases};
+}
+                            return probeSelfTest(scanVideoPts,matchVideoAnchor);
+                        }""")
+                        self.assertEqual(result['cases'],10)
+                        reference=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-read_intervals','%+#20','-show_packets','-show_entries','packet=pts,pos','-of','json',str(path)],timeout=15))['packets']
+                        actual=page.evaluate("""async ()=>{
+                            const {scanVideoPts,matchVideoAnchor}=await import('/ts_video_pts.mjs');
+                            const r=await fetch('/reference.ts',{headers:{Range:'bytes=0-131071'}});
+                            const b=new Uint8Array(await r.arrayBuffer()),a=b.subarray(0,Math.floor(b.length/188)*188);
+                            const matches=scanVideoPts(a,0,256);
+                            return {matches,anchor:matches.length?matchVideoAnchor(matches,matches[0].pts90k/90000,0):null};
+                        }""")
+                        self.assertGreater(len(actual['matches']),0)
+                        self.assertEqual(actual['matches'][0],{'offset':int(reference[0]['pos']),'pts90k':int(reference[0]['pts'])})
+                        self.assertEqual(actual['anchor']['rawVideoPts'],int(reference[0]['pts']))
+                        print('WV_TS_VIDEO_PTS '+json.dumps({'synthetic':result,'first':actual['matches'][0]}),flush=True)
                     with self.subTest(mode='subtitle-cache-cursor'):
                         result=page.evaluate("""async ()=>{
                             const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
