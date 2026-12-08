@@ -172,13 +172,12 @@ class VODFormats(unittest.TestCase):
                     seek_and_pause()
                     page.keyboard.press('Escape')
                     expect(page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 3',exact=True))).to_be_focused()
-                    # Same ID explicitly advertised in TS and MP4: prefer seekable MP4
-                    # when native TS is unavailable. No manual format selection.
-                    if not page.locator('#video').evaluate("v=>!!v.canPlayType('video/mp2t')"):
-                        start(4)
-                        opened(('HTML5',))
-                        seek_and_pause()
-                        page.keyboard.press('Escape')
+                    # Same ID explicitly advertised in TS and MP4: prioritize MP4
+                    # until direct TS random seek is demonstrated on the platform.
+                    start(4)
+                    opened(('HTML5',))
+                    seek_and_pause()
+                    page.keyboard.press('Escape')
                     self.assertEqual(errors,[])
                     ctx.close();browser.close()
             finally:
