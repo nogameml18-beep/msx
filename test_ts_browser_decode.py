@@ -25,85 +25,10 @@ async (config) => {
     const reference = await (await fetch('/reference.ts')).blob();
     const local = new Input({formats:[MPEG_TS],source:new BlobSource(reference)});
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
-    const controller=new AbortController(), blockLimit=blockSize, cacheLimit=8*1024*1024-innerCache, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0};
-    const blocks=new Map(),pending=new Map(),seen=new Set();let cachedBytes=0,queue=Promise.resolve();
-    let total=null;
-    async function range(start,end){
-        const response=await fetch('/bounded.ts',{...options,signal:controller.signal,headers:{Range:'bytes='+start+'-'+(end-1)}});
-        const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range')||'');
-        if(response.status!==206||!match||Number(match[1])!==start||Number(match[2])!==end-1||
-           !Number.isSafeInteger(Number(match[3]))||Number(match[3])<end||
-           (total!==null&&Number(match[3])!==total)||Number(response.headers.get('Content-Length'))!==end-start){
-            if(response.body)await response.body.cancel();
-            throw Error('Origin did not provide the exact bounded range');
-        }
-        total=Number(match[3]);
-        const bytes=new Uint8Array(end-start);
-        if(!response.body)throw Error('Missing range body');
-        const reader=response.body.getReader();let offset=0;
-        try{
-            for(;;){
-                const {done,value}=await reader.read();if(done)break;
-                received.bytes+=value.byteLength;
-                if(offset+value.byteLength>bytes.length)throw Error('Oversized range body');
-                bytes.set(value,offset);offset+=value.byteLength;
-            }
-        }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
-        if(offset!==bytes.length)throw Error('Truncated range');
-        received.calls++;
-        return bytes;
-    }
-    async function block(start){
-        if(blocks.has(start)){
-            const bytes=blocks.get(start);blocks.delete(start);blocks.set(start,bytes);received.hits++;return bytes;
-        }
-        if(pending.has(start)){received.hits++;return pending.get(start)}
-        // Serialize network reads and coalesce overlapping requests.
-        const job=queue.then(async()=>{
-            if(controller.signal.aborted)throw Error('Source disposed');
-            const bytes=await range(start,Math.min(total,start+blockLimit));
-            if(seen.has(start)){received.repeatedBytes=(received.repeatedBytes||0)+bytes.length;(received.repeatedBlocks||(received.repeatedBlocks=[])).push(start/blockLimit);}
-            else{seen.add(start);received.uniqueBytes=(received.uniqueBytes||0)+bytes.length;}
-            if(controller.signal.aborted)throw Error('Source disposed');
-            while(cachedBytes+bytes.length>cacheLimit&&blocks.size){
-                // Protect the initial program/track metadata and the tail duration probe
-                // from eviction by a sequential read, without increasing combined cache budget.
-                let oldest;
-                for(const key of blocks.keys()){
-                    if(key>=512*1024&&key<total-512*1024){oldest=key;break}
-                }
-                if(oldest===undefined)oldest=blocks.keys().next().value;
-                cachedBytes-=blocks.get(oldest).length;blocks.delete(oldest);received.evictions++;
-            }
-            blocks.set(start,bytes);cachedBytes+=bytes.length;
-            received.peakCacheBytes=Math.max(received.peakCacheBytes,cachedBytes);
-            return bytes;
-        });
-        pending.set(start,job);queue=job.catch(()=>{});
-        try{return await job}finally{pending.delete(start)}
-    }
-    let sizeRequest=null;
-    function size(){
-        if(total!==null)return Promise.resolve(total);
-        if(!sizeRequest)sizeRequest=range(0,1).then(()=>total);
-        return sizeRequest;
-    }
-    const source=bounded?new CustomSource({
-        maxCacheSize:innerCache,prefetchProfile:prefetch,
-        getSize:size,
-        read:async(start,end)=>{
-            const length=await size();
-            if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>length||end-start>4*1024*1024)throw Error('Invalid or oversized read');
-            const out=new Uint8Array(end-start);
-            for(let offset=start;offset<end;){
-                const aligned=Math.floor(offset/blockLimit)*blockLimit, bytes=await block(aligned);
-                const begin=offset-aligned,count=Math.min(bytes.length-begin,end-offset);
-                if(count<=0)throw Error('Empty block');
-                out.set(bytes.subarray(begin,begin+count),offset-start);offset+=count;
-            }
-            return out
-        },dispose:()=>{controller.abort();blocks.clear();cachedBytes=0}
-    }):new UrlSource(location.origin+'/original.ts',{
+    const {createTsRangeSource}=await import('/ts_range_source.mjs');
+    const custom=bounded?createTsRangeSource({CustomSource},location.origin+'/bounded.ts',{blockSize,innerCache,prefetch}):null;
+    const received=custom?custom.received:null;
+    const source=custom?custom.source:new UrlSource(location.origin+'/original.ts',{
         maxCacheSize:4*1024*1024,maxParallelRequests:2,requestInit:options,getRetryDelay:()=>null
     });
     const remote=new Input({formats:[MPEG_TS],source});
@@ -466,6 +391,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         start=page.index('<div id="premiumTransport"')
                         end=page.index('<p id="playMsg"',start)
                         content=page[start:end].encode();mime='text/html'
+                    elif route=='/ts_range_source.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_range_source.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_controls.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_controls.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_recovery.mjs':
