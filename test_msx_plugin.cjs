@@ -99,6 +99,17 @@ function grid(data){
   responseOverride={path:'/api/device/xtream/categories',body:[]};const emptyCategories=await call('xseriesp0');grid(emptyCategories);assert.ok(named(emptyCategories.items,'Nenhuma categoria disponível'));assert.equal(emptyCategories.items[0].focus,true);responseOverride=null;
   const validCats=await call('xmoviep0'),moviePath=action(validCats.items[1]);
   responseOverride={path:'/api/device/xtream/page',body:{version:'old',count:1,next:null,items:[{kind:'movie',id:'123',category:'7',name:'Antigo'}]}};assert.ok((await call(moviePath)).headline.includes('Conexão'));responseOverride=null;
+  // Unsafe artwork does not remove the content or its playback action.
+  const artUrls=['https://example.invalid/cover.jpg','https://example.invalid/{col:msx-red}.jpg','https://user@example.invalid/cover.jpg','https://example.invalid/a b.jpg','http://example.invalid/cover.jpg','https://example.invalid/'+ 'x'.repeat(2050),''];
+  responseOverride={path:'/api/device/xtream/page',body:{version:'rev-x',count:artUrls.length,next:null,items:artUrls.map((logo,n)=>({kind:'movie',category:'7',id:String(700+n),name:'Arte '+n,logo}))}};
+  const artGrid=await call(moviePath);grid(artGrid);
+  const artCards=artGrid.pages.flatMap(p=>p.items).filter(i=>/^Arte [0-9]+$/.test(i.title||''));
+  assert.equal(artCards.length,artUrls.length);assert.equal(artCards[0].image,artUrls[0]);assert.ok(artCards.slice(1).every(i=>!i.image&&i.action));
+  for(const kind of ['movie','series','live']){
+    responseOverride={path:'/api/device/xtream/page',body:{version:'rev-x',count:0,next:null,items:[]}};
+    const empty=await call('xc'+kind+'c7p0');grid(empty);assert.deepEqual(Array.from(empty.pages.flatMap(p=>p.items).filter(i=>i.focus===true),i=>i.title),['Categorias']);
+  }
+  responseOverride=null;
   // Full provider pages: every item remains reachable, with bounded layout and explicit next request.
   for(const kind of ['movie','series','live']){
     const route='xc'+kind+'c7p0',largeRows=Array.from({length:60},(_,j)=>({kind,category:'7',id:String(1000+j),name:'Carga '+kind+' '+j,logo:'https://example.invalid/cover.jpg'}));
@@ -237,6 +248,13 @@ function grid(data){
   assert.equal(requests.filter(([u])=>u.endsWith('/play')).at(-1)[1].item_token,'episode-'+episodeGeneration+'-117');
   const renewedEpisode=await call(action(named(episodePlay.items,'Reconectar vídeo')));assert.equal(renewedEpisode.items[0].properties['resume:key'],episodePlay.items[0].properties['resume:key']);assert.notEqual(renewedEpisode.items[0].properties['wv:playback'],episodePlay.items[0].properties['wv:playback']);const returned=await call(action(renewedEpisode.items[1]));assert.equal(returned.items[1].title,'E13 | Piloto 13');assert.deepEqual(Array.from(returned.items.filter(i=>i.focus===true),i=>i.title),['E18 | Piloto 18']);const invalidFocus=await call(failedEpisodeBack.replace(/f17$/,'f99999'));assert.deepEqual(Array.from(invalidFocus.items.filter(i=>i.focus===true),i=>i.title),['E13 | Piloto 13']);
   await call(action(seriesPage.items[1]));const expiredEpisode=await call(oldEpisode);assert.ok(expiredEpisode.items.some(i=>i.title.includes('expirou')));assert.ok((await call(failedEpisodeBack)).items.some(i=>i.title.includes('expirou')));
+  responseOverride={path:'/api/device/xtream/episodes',body:Array.from({length:25},(_,n)=>({id:String(2000+n),season:String(n+1),episode:'1',name:'Capítulo '+(n+1),token:'fixture-token-'+n}))};
+  const manySeasons=await call(action(seriesPage.items[1]));grid(manySeasons);
+  const seasonsPageTwo=await call(action(named(manySeasons.items,'Próximas temporadas')));grid(seasonsPageTwo);
+  const season18=await call(action(named(seasonsPageTwo.items,'Temporada 18 (1 episódios)')));grid(season18);
+  const seasonsRestored=await call(action(named(season18.items,'Voltar às temporadas')));grid(seasonsRestored);
+  assert.deepEqual(Array.from(seasonsRestored.items.filter(i=>i.focus===true),i=>i.title),['Temporada 18 (1 episódios)']);
+  responseOverride={path:'/api/device/xtream/episodes',body:[]};const noSeasons=await call(action(seriesPage.items[1]));grid(noSeasons);assert.deepEqual(Array.from(noSeasons.items.filter(i=>i.focus===true),i=>i.title),['Voltar ao catálogo']);responseOverride=null;
   // Local favorites store identifiers only; never playback URLs or bearer tokens.
   const movieList=await call('xmoviep0'),movies=await call(action(movieList.items[1]));
   const movie=await call(action(movies.items[1]));const added=await call(action(movie.items.find(i=>i.title==='♡ Favoritar')));
