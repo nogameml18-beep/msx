@@ -168,10 +168,31 @@ class VODFormats(unittest.TestCase):
                     self.assertTrue(jobs.process_one())
                     page.locator('#check').click()
                     expect(page.locator('#catalog')).to_be_visible()
+                    audited_details=set()
+                    def audit_geometry(label,selectors):
+                        for width,height in ((854,400),(1280,720),(1920,1080)):
+                            page.set_viewport_size({'width':width,'height':height})
+                            result=page.evaluate("""selectors=>{
+                                const rects=selectors.map(selector=>{
+                                    const e=document.querySelector(selector),r=e?.getBoundingClientRect();
+                                    return {selector,visible:!!r&&r.width>0&&r.height>0,left:r?.left,right:r?.right};
+                                });
+                                return {width:innerWidth,overflow:document.documentElement.scrollWidth-innerWidth,rects};
+                            }""",selectors)
+                            print('WV_CINEMA_GEOMETRY '+json.dumps({'screen':label,'height':height,**result}),flush=True)
+                            self.assertLessEqual(result['overflow'],1,label)
+                            for rect in result['rects']:
+                                self.assertTrue(rect['visible'],f"{label} {rect}")
+                                self.assertGreaterEqual(rect['left'],-1,f"{label} {rect}")
+                                self.assertLessEqual(rect['right'],width+1,f"{label} {rect}")
+                        page.set_viewport_size({'width':1280,'height':720})
                     def start(n):
                         page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
                         tile=page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme '+str(n),exact=True))
                         tile.first.click()
+                        if candidate and n in (1,2,3) and n not in audited_details:
+                            audit_geometry('details-'+str(n),['.detailCinema','#detailTitle','#detailPlay','#detailClose'])
+                            audited_details.add(n)
                         page.locator('#detailPlay').click()
                         expect(page.locator('#play')).to_be_visible()
                     def opened(fmt):
@@ -203,6 +224,9 @@ class VODFormats(unittest.TestCase):
                         expect(canvas).to_be_visible(timeout=35000)
                         page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs?.confirmedPosition>1",timeout=35000)
                         expect(page.locator('#mediaSeek')).to_be_enabled()
+                        if candidate:
+                            audit_geometry('direct-ts-player',['#experimentalTsCanvas','#mediaSeek','#mediaBack10','#mediaForward10','#mediaToggle','#mediaTracks'])
+                            self.assertEqual(ctx.request.get(base+'/lab-ts/unknown.mjs').status,404)
                         page.locator('#mediaToggle').click()
                         page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused")
                         page.locator('#mediaSeek').evaluate("(e)=>{e.value='17';e.dispatchEvent(new Event('change',{bubbles:true}))}")
@@ -430,6 +454,7 @@ class VODFormats(unittest.TestCase):
                             for ident,formats in ((1,('HLS.js','HLS nativo')),(3,('HTML5',))):
                                 start(ident)
                                 opened(formats)
+                                audit_geometry('player-'+str(ident),['#video','#mediaSeek','#mediaBack10','#mediaForward10','#mediaToggle','#mediaTracks'])
                                 for control in ('#mediaSeek','#mediaBack10','#mediaForward10','#mediaToggle','#mediaTracks'):
                                     expect(page.locator(control)).to_be_visible()
                                     expect(page.locator(control)).to_be_enabled()
