@@ -136,12 +136,62 @@ class BrowserTests(unittest.TestCase):
                     pilot.locator('#exitMsx').click()
                     expect(pilot).to_have_url(base+'/health')
                     pilot.close()
+                    # Intercept an HTTPS origin entirely inside the test browser.
+                    # Forward only requests to the disposable local HTTP fixture.
+                    # The genuine production client code must reject HTTP media.
+                    secure=ctx.new_page()
+                    secure.on('pageerror',lambda error:errors.append(str(error)))
+                    fake_origin='https://cinema-fixture.invalid'
+                    def secure_fixture(route):
+                        req=route.request
+                        path=urlsplit(req.url).path
+                        if path not in ('/health','/tv') and not path.startswith('/api/device/'):
+                            route.abort()
+                            return
+                        options={'method':req.method,'headers':{'Content-Type':'application/json'},'max_redirects':0}
+                        if req.post_data is not None:options['data']=req.post_data
+                        response=ctx.request.fetch(base+path,**options)
+                        route.fulfill(response=response)
+                    secure.route(fake_origin+'/**',secure_fixture)
+                    secure.route('https://covers.example.invalid/**',lambda route:route.fulfill(status=404,body=''))
+                    secure.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(web_token)+")")
+                    media_requests=[]
+                    secure.route(base+'/fixture.webm',lambda route:(media_requests.append(1),route.abort()))
+                    secure.goto(fake_origin+'/health')
+                    secure.goto(fake_origin+'/tv?from=msx')
+                    expect(secure.locator('#catalog')).to_be_visible()
+                    secure.locator('.homeHero .primary').click()
+                    expect(secure.locator('#playBlocked')).to_be_visible()
+                    expect(secure.locator('#video')).to_be_hidden()
+                    expect(secure.locator('#playRetry')).to_be_hidden()
+                    expect(secure.locator('#playNativeReturn')).to_be_focused()
+                    expect(secure.locator('#playBlocked')).to_contain_text('HTTP')
+                    self.assertEqual(media_requests,[])
+                    secure.locator('#back').click()
+                    secure.locator('#topNav').get_by_role('button',name='Ao vivo').click()
+                    secure.locator('.channelButton').first.click()
+                    expect(secure.locator('.previewBlocked')).to_be_visible()
+                    expect(secure.locator('.previewVideo')).to_be_hidden()
+                    expect(secure.locator('.previewControls')).to_be_disabled()
+                    self.assertEqual(media_requests,[])
+                    secure.get_by_role('button',name='Voltar ao MSX',exact=True).click()
+                    expect(secure).to_have_url(fake_origin+'/health')
+                    secure.close()
                     page.evaluate("localStorage.removeItem('wv_native_token')")
                     expect(page.locator('#exitMsx')).to_be_hidden()
                     def nav(name):
                         page.locator('#topNav').get_by_role('button',name=name,exact=False).click()
                     # 720p and 1080p TV layout: no horizontal page overflow, usable rails and remote focus.
                     expect(page.locator('.homeHero')).to_be_visible()
+                    # Wide landscape device from the physical test: header and hero
+                    # must not overlap at the top of the catalogue.
+                    page.set_viewport_size({'width':1356,'height':610})
+                    self.assertTrue(page.evaluate("""() => {
+                        const hero=document.querySelector('.homeHero'), header=document.querySelector('.top');
+                        return hero.getBoundingClientRect().top>=header.getBoundingClientRect().bottom-1 &&
+                          document.documentElement.scrollWidth<=innerWidth+1;
+                    }"""))
+                    page.set_viewport_size({'width':1280,'height':720})
                     expect(page.locator('#searchShortcut')).to_be_visible()
                     expect(page.locator('#search')).to_be_hidden()
                     page.locator('#searchShortcut').click()
