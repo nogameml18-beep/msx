@@ -355,7 +355,7 @@ function grid(data){
   {
     const keys=['wv_native_favorites_v1','wv_native_later_v1','wv_native_history_v1','wv_native_recent_v1'];
     const saved=Object.fromEntries(keys.map(k=>[k,storage[k]]));
-    const personalScope=JSON.parse(saved.wv_native_history_v1).find(b=>JSON.parse(b.scope).length===5&&JSON.parse(b.scope)[0]==='TEST').scope;
+    const activeProfile=JSON.parse(storage['wv_native_profiles_v1:TEST']).selected;assert.notEqual(activeProfile,'principal');const personalScope=JSON.stringify(['TEST','test-x','rev-x','xtream',activeProfile]);
     const rows=Array.from({length:41},(_,j)=>({key:'movie|7|'+(1000+j),kind:'movie',category:'7',id:String(1000+j),name:'Título pessoal '+j}));
     const observed=rows.map(r=>({...r,position:120,duration:3600,completed:false}));
     const focusNames=result=>Array.from(result.items.filter(i=>i.focus===true),i=>i.title);
