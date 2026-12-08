@@ -260,6 +260,7 @@ async () => {
     try{
         await engine.open(location.origin+'/original.ts');
         if(engine.trackCount!==2)throw Error('Missing audio tracks');
+        const sourceLease=engine.sourceLease;if(!sourceLease||sourceLease.freed)throw Error('Missing source lease');
         await engine.seek(15);await engine.play();
         await until(()=>engine.currentTime>=19&&engine.drawn>=32);
         const toneA=tone(),first=engine.currentTime,firstDrawn=engine.drawn,peakFrames=engine.session.peakFrames;
@@ -275,12 +276,14 @@ async () => {
         const toneB=tone(),second=engine.currentTime,secondDrawn=engine.drawn-before;
         const mediaFrame=engine.session.lastFrame,peakNodes=engine.session.peakNodes;
         const checkpoint=engine.currentTime;
-        await engine.close();
+        const reusedSource=engine.sourceLease===sourceLease&&!sourceLease.freed;
+        await engine.close();const releasedSource=sourceLease.freed&&engine.sourceLease===null;
         const reopenedAudio=new AudioContext(),silent=reopenedAudio.createGain();silent.gain.value=0;silent.connect(reopenedAudio.destination);
         const reopened=new TsTransport(library,canvas,reopenedAudio,silent);
         let resumed,resumedFrame,latestSeek,staleRejected,closedDuringSeek;
         try{
             await reopened.open(location.origin+'/original.ts');
+            if(reopened.sourceLease===sourceLease||reopened.sourceLease.freed)throw Error('Source leaked across instances');
             await reopened.seek(checkpoint);await reopened.play();
             const untilTime=performance.now()+8000;
             while(reopened.currentTime<checkpoint+.5||reopened.drawn<5){
@@ -297,7 +300,7 @@ async () => {
             await reopened.close();closedDuringSeek=await outstanding;
         }finally{await reopened.close()}
         return {first,firstDrawn,paused,pausedDelta,forward,backward,toneA,toneB,second,secondDrawn,
-                mediaFrame,checkpoint,peakFrames,peakNodes,resumed,resumedFrame,latestSeek,staleRejected,closedDuringSeek,
+                mediaFrame,checkpoint,peakFrames,peakNodes,resumed,resumedFrame,latestSeek,staleRejected,closedDuringSeek,reusedSource,releasedSource,
                 closed:engine.closed&&engine.session===null&&audio.state==='closed'&&reopened.session===null&&reopenedAudio.state==='closed'};
     }finally{await engine.close();canvas.remove()}
 }
@@ -417,6 +420,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertAlmostEqual(result['latestSeek'],60,delta=.1)
                         self.assertTrue(result['staleRejected'])
                         self.assertTrue(result['closedDuringSeek'])
+                        self.assertTrue(result['reusedSource'])
+                        self.assertTrue(result['releasedSource'])
                         self.assertTrue(result['closed'])
                     browser.close()
             finally:
