@@ -369,7 +369,7 @@ function grid(data){
       const watchRail=personalHome.pages.find(p=>p.items.some(i=>i.headline==='Continuar assistindo'));
       assert.ok(watchRail);assert.ok(watchRail.items.some(i=>i.headline==='Assistir mais tarde'));
       assert.equal(watchRail.items.filter(i=>i.title==='Ver todos').length,2);
-      assert.deepEqual(watchRail.items.filter(i=>i.title==='Ver todos').map(action),['hist0','later0']);
+      assert.deepEqual(Array.from(watchRail.items.filter(i=>i.title==='Ver todos'),action),['hist0','later0']);
       assert.equal(watchRail.items.filter(i=>i.title==='Título pessoal 0').length,2);
       assert.ok(requests.filter(([u])=>u.endsWith('/resolve')).length-homeBefore<=16);
       const laterSecond=await call('later1');
