@@ -105,7 +105,7 @@ function grid(data){
   const validMovie=await call(moviePath),movieAction=action(validMovie.items.find(i=>i.title==='Ação'));assert.equal(validMovie.pages[0].items.find(i=>i.title==='Ação').layout,'0,1,2,3');assert.equal(validMovie.pages[0].items.find(i=>i.title==='Ação').type,'separate');
   const priorRequests=requests.filter(([u])=>u.endsWith('/xtream/play')).length;
   responseOverride={path:'/api/device/xtream/resolve',body:{token:''}};const resolutionError=await call(movieAction);grid(resolutionError);assert.ok(resolutionError.headline.includes('Conexão'));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/play')).length,priorRequests);assert.equal(resolutionError.pages[0].items[0].headline,'Ação');assert.ok(named(resolutionError.pages[0].items,'Tentar novamente').focus);assert.equal(action(named(resolutionError.pages[0].items,'Voltar')),moviePath);responseOverride=null;
-  const recoveredMovie=await call(action(named(resolutionError.pages[0].items,'Tentar novamente')));assert.ok(recoveredMovie.items[0].action.startsWith('video:https://'));
+  const recoveredMovie=await call(action(named(resolutionError.pages[0].items,'Tentar novamente')));assert.ok(recoveredMovie.items[0].action.startsWith('video:https://'));assert.equal(recoveredMovie.items[0].focus,true);
   responseOverride={path:'/api/device/xtream/play',status:403,body:{error:'fixture-secret'}};const deniedMovie=await call(movieAction);grid(deniedMovie);assert.ok(!named(deniedMovie.pages[0].items,'Tentar novamente'));assert.ok(named(deniedMovie.pages[0].items,'Voltar').focus);assert.ok(!JSON.stringify(deniedMovie).includes('fixture-secret'));responseOverride=null;
   assert.ok((await call(moviePath)).items.some(i=>i.title==='Ação'));
   let search=await call('search');grid(search);
@@ -323,6 +323,16 @@ function grid(data){
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='B')));
   const ownCats=await call('xseriesp0'),ownCatalog=await call(action(ownCats.items[1])),ownSeasons=await call(action(ownCatalog.items[1]));
   badgeEpisodes=await call(action(ownSeasons.items[1]));assert.equal(firstEpisode().badge,'Visto');
-  blocked=true;const denial=await call('search');assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));
+  // Retry is bound to the original profile, playlist and licensed device.
+  const retryCats=await call('xmoviep0'),retryGrid=await call(action(retryCats.items[1])),retryMovie=action(retryGrid.items.find(i=>i.title==='Ação'));
+  responseOverride={path:'/api/device/xtream/play',status:503,body:{error:'fixture failure'}};const retryScreen=await call(retryMovie);grid(retryScreen);const staleRetry=action(named(retryScreen.pages[0].items,'Tentar novamente'));responseOverride=null;
+  pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='ANA')));
+  const beforeStaleRetry=requests.filter(([u])=>u.endsWith('/play')).length;
+  assert.ok((await call(staleRetry)).items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeStaleRetry);
+  pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='B')));
+  const finalCats=await call('xmoviep0'),finalGrid=await call(action(finalCats.items[1]));
+  responseOverride={path:'/api/device/xtream/play',status:503,body:{error:'fixture failure'}};const finalError=await call(action(finalGrid.items.find(i=>i.title==='Ação')));responseOverride=null;
+  const blockedRetry=action(named(finalError.pages[0].items,'Tentar novamente')),beforeBlocked=requests.filter(([u])=>u.endsWith('/play')).length;
+  blocked=true;const denial=await call(blockedRetry);assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeBlocked);
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
