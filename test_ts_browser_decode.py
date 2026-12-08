@@ -23,7 +23,8 @@ async (bounded) => {
     const reference = await (await fetch('/reference.ts')).blob();
     const local = new Input({formats:[MPEG_TS],source:new BlobSource(reference)});
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
-    const controller=new AbortController(), blockLimit=512*1024, received={bytes:0,calls:0};
+    const controller=new AbortController(), blockLimit=128*1024, cacheLimit=4*1024*1024, received={bytes:0,calls:0,hits:0,peakCacheBytes:0};
+    const blocks=new Map(),pending=new Map();let cachedBytes=0,queue=Promise.resolve();
     let total=null;
     async function range(start,end){
         const response=await fetch('/bounded.ts',{...options,signal:controller.signal,headers:{Range:'bytes='+start+'-'+(end-1)}});
@@ -35,22 +36,63 @@ async (bounded) => {
             throw Error('Origin did not provide the exact bounded range');
         }
         total=Number(match[3]);
-        const bytes=new Uint8Array(await response.arrayBuffer());
-        if(bytes.length!==end-start)throw Error('Truncated range');
-        received.bytes+=bytes.length;received.calls++;
+        const bytes=new Uint8Array(end-start);
+        if(!response.body)throw Error('Missing range body');
+        const reader=response.body.getReader();let offset=0;
+        try{
+            for(;;){
+                const {done,value}=await reader.read();if(done)break;
+                received.bytes+=value.byteLength;
+                if(offset+value.byteLength>bytes.length)throw Error('Oversized range body');
+                bytes.set(value,offset);offset+=value.byteLength;
+            }
+        }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+        if(offset!==bytes.length)throw Error('Truncated range');
+        received.calls++;
         return bytes;
+    }
+    async function block(start){
+        if(blocks.has(start)){
+            const bytes=blocks.get(start);blocks.delete(start);blocks.set(start,bytes);received.hits++;return bytes;
+        }
+        if(pending.has(start)){received.hits++;return pending.get(start)}
+        // Serialize network reads and coalesce overlapping requests.
+        const job=queue.then(async()=>{
+            if(controller.signal.aborted)throw Error('Source disposed');
+            const bytes=await range(start,Math.min(total,start+blockLimit));
+            if(controller.signal.aborted)throw Error('Source disposed');
+            while(cachedBytes+bytes.length>cacheLimit&&blocks.size){
+                const oldest=blocks.keys().next().value;
+                cachedBytes-=blocks.get(oldest).length;blocks.delete(oldest);
+            }
+            blocks.set(start,bytes);cachedBytes+=bytes.length;
+            received.peakCacheBytes=Math.max(received.peakCacheBytes,cachedBytes);
+            return bytes;
+        });
+        pending.set(start,job);queue=job.catch(()=>{});
+        try{return await job}finally{pending.delete(start)}
+    }
+    let sizeRequest=null;
+    function size(){
+        if(total!==null)return Promise.resolve(total);
+        if(!sizeRequest)sizeRequest=range(0,1).then(()=>total);
+        return sizeRequest;
     }
     const source=bounded?new CustomSource({
         maxCacheSize:4*1024*1024,prefetchProfile:'fileSystem',
-        getSize:async()=>{if(total===null)await range(0,1);return total},
+        getSize:size,
         read:async(start,end)=>{
-            if(end-start>4*1024*1024)throw Error('Read exceeded laboratory memory budget');
+            const length=await size();
+            if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>length||end-start>4*1024*1024)throw Error('Invalid or oversized read');
             const out=new Uint8Array(end-start);
-            for(let offset=start;offset<end;offset+=blockLimit){
-                out.set(await range(offset,Math.min(end,offset+blockLimit)),offset-start);
+            for(let offset=start;offset<end;){
+                const aligned=Math.floor(offset/blockLimit)*blockLimit, bytes=await block(aligned);
+                const begin=offset-aligned,count=Math.min(bytes.length-begin,end-offset);
+                if(count<=0)throw Error('Empty block');
+                out.set(bytes.subarray(begin,begin+count),offset-start);offset+=count;
             }
             return out
-        },dispose:()=>controller.abort()
+        },dispose:()=>{controller.abort();blocks.clear();cachedBytes=0}
     }):new UrlSource(location.origin+'/original.ts',{
         maxCacheSize:4*1024*1024,maxParallelRequests:2,requestInit:options,getRetryDelay:()=>null
     });
@@ -161,8 +203,9 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             selected=[(start,end) for route,start,end in requests if route==('/bounded.ts' if bounded else '/original.ts')]
                             self.assertTrue(any(start>0 for start,end in selected))
                             if bounded:
-                                self.assertTrue(all(end-start+1<=512*1024 for start,end in selected))
-                                self.assertLessEqual(result['received']['bytes'],len(data))
+                                self.assertTrue(all(end-start+1<=128*1024 for start,end in selected))
+                                self.assertGreater(result['received']['hits'],0)
+                                self.assertLessEqual(result['received']['peakCacheBytes'],4*1024*1024)
                                 self.assertEqual(result['received']['bytes'],sum(end-start+1 for start,end in selected))
                             result['mode']='bounded' if bounded else 'default'
                             result['nonzeroRangeRequests']=sum(start>0 for start,end in selected)
@@ -170,6 +213,7 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             result['sourceBytes']=len(data)
                             for row in result['results']:del row['hash']
                             print('WV_TS_BROWSER_DECODE '+json.dumps(result),flush=True)
+                            if bounded:self.assertLessEqual(result['received']['bytes'],len(data))
                     browser.close()
             finally:
                 http.shutdown();http.server_close();thread.join()
