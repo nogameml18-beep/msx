@@ -60,7 +60,11 @@ export class AutomaticDvbObserver {
   if(!this.reader)return;
   const p=this.reader.pump(s.end,s.readerEpoch);this.metrics.frames+=p.frames;
   if(p.status==='cache-miss'||p.status==='stale'){this.drop('cache-gap');this.metrics.cacheGaps++;return;}
-  if(c.mediaSeconds>=s.anchorTime)this.reader.render(c.mediaSeconds,s.readerEpoch,this.viewport());
+  // A decoded sample can differ from the paused target by floating-point
+  // rounding (e.g. 1.5000000000000002 versus 1.5). Do not wait forever for
+  // a suspended audio clock to reach that representational difference.
+  const epsilon=0.000001;
+  if(c.mediaSeconds+epsilon>=s.anchorTime)this.reader.render(Math.max(c.mediaSeconds,s.anchorTime),s.readerEpoch,this.viewport());
  }
  drop(status){
   if(this.reader)this.reader.stop();
