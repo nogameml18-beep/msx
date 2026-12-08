@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_subtitle_pes.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_pes.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_range_source.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_range_source.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_controls.mjs':
@@ -645,6 +647,41 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             {'pid':300,'language':'por','kind':'dvb','type':16,'compositionPage':1,'ancillaryPage':2},
                             {'pid':301,'language':'eng','kind':'teletext','type':2,'magazine':8,'page':136}])
                         self.assertTrue(result['corruptRejected'])
+                    with self.subTest(mode='subtitle-pes-reassembly'):
+                        result=page.evaluate("""async ()=>{
+                            const {TsSubtitlePes}=await import('/ts_subtitle_pes.mjs');
+                            function subtitlePesSelfTest(TsSubtitlePes) {
+  function assert(x,m){if(!x)throw Error(m);}
+  function makePes(pts,data){
+    const p=[0x21|((Math.floor(pts/1073741824)&7)<<1),Math.floor(pts/4194304)&255,((Math.floor(pts/32768)&127)<<1)|1,Math.floor(pts/128)&255,((pts&127)<<1)|1];
+    const length=8+data.length;
+    return Uint8Array.from([0,0,1,189,length>>8,length&255,128,128,5,...p,...data]);
+  }
+  function packet(bytes,cc,start,pid=300,discontinuity=false) {
+    const p=new Uint8Array(188).fill(255),n=183-bytes.length;
+    p.set([71,(start?64:0)|(pid>>8),pid&255,48|cc,n]);
+    if(n)p[5]=discontinuity?128:0;
+    p.set(bytes,5+n);return p;
+  }
+  const pts=8589934592-12345, data=Uint8Array.from({length:280},(_,i)=>i&255);
+  const pes=makePes(pts,data),a=packet(pes.slice(0,170),15,true),b=packet(pes.slice(170),0,false);
+  const d=new TsSubtitlePes(300);
+  assert(d.push(a)===null,'partial'); assert(d.push(a)===null,'duplicate');assert(d.push(packet(Uint8Array.of(1),1,true,301))===null,'other PID');
+  const r=d.push(b);assert(r&&r.pts90k===pts&&r.payload.every((v,i)=>v===data[i])&&r.payload.length===data.length,'reassembly or PTS');
+  assert(d.push(b)===null,'duplicate completion');
+  d.reset();d.push(a);assert(d.push(packet(pes.slice(170),1,false))===null,'continuity loss');
+  d.reset();d.push(a);assert(d.push(packet(pes.slice(170),0,false,300,true))===null,'discontinuity');
+  d.reset();d.push(a);d.reset();assert(d.push(b)===null,'seek reset');
+  const short=makePes(90000,Uint8Array.of(32,0,255));short[11]&=254;
+  assert(d.push(packet(short,2,true))===null,'invalid PTS marker');
+  const good=makePes(90000,Uint8Array.of(32,0,255));
+  assert(d.push(packet(good,3,true))?.pts90k===90000,'recovery');
+  return {cases:9,pts90k:pts,payloadBytes:data.length};
+}
+                            return subtitlePesSelfTest(TsSubtitlePes);
+                        }""")
+                        print('WV_TS_SUBTITLE_PES '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],9)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
