@@ -25,6 +25,32 @@ class DirectTests(unittest.TestCase):
         self.direct=XtreamDirect(opener,cache_bytes=50000)
         self.a=source_from_m3u('http://origin.example/get.php?username=alice&password=secret&type=m3u_plus&output=mpegts')
         self.b=source_from_m3u('http://origin.example/get.php?username=bob&password=other&type=m3u_plus&output=mpegts')
+    def test_vod_alternatives_require_explicit_same_identity(self):
+        from unittest.mock import patch
+        d=self.direct
+        rows=[
+            {'stream_id':7,'category_id':'1','name':'Filme 7','container_extension':'ts'},
+            {'stream_id':7,'category_id':'1','name':'Filme 7','container_extension':'mp4'},
+            {'stream_id':7,'category_id':'2','name':'Filme 7','container_extension':'m3u8'},
+            {'stream_id':8,'category_id':'1','name':'Filme 7','container_extension':'m3u8'},
+        ]
+        def cached(owner,revision,source,action,**kwargs):
+            if action=='get_vod_categories':return [{'category_id':'1','category_name':'Categoria'}]
+            if action=='get_vod_streams':return rows
+            raise AssertionError(action)
+        with patch.object(d,'_cached',side_effect=cached):
+            token=d._token('a','v1','movie','7','ts')
+            result=d.vod_alternatives('a','v1',self.a,token,'1')
+            self.assertEqual([r['format'] for r in result],['mp4'])
+            self.assertTrue(result[0]['url'].endswith('/7.mp4'))
+            with self.assertRaises(ValueError):
+                d.vod_alternatives('b','v1',self.b,token,'1')
+            with self.assertRaises(ValueError):
+                d.vod_alternatives('a','v1',self.a,token,'2')
+            self.assertEqual(d.vod_alternatives('a','v1',self.a,d._token('a','v1','live','7'),'1'),[])
+            rows[1]['name']='Título diferente'
+            self.assertEqual(d.vod_alternatives('a','v1',self.a,token,'1'),[])
+
     def test_cache_entry_cap_and_lru(self):
         from unittest.mock import patch
         d=self.direct
