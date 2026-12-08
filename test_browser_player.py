@@ -230,6 +230,16 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#detailLater').click()
                     expect(page.locator('#detailLater')).to_have_text('Remover de Assistir mais tarde')
                     page.locator('#detailFav').click()
+                    # Failed preparation keeps the same title, hides raw provider errors,
+                    # and allows a new authorized attempt from the focused button.
+                    page.route('**/api/device/xtream/play',lambda route:route.fulfill(status=503,content_type='application/json',body='{"error":"fixture-sensitive-provider-error"}'))
+                    page.locator('#detailPlay').click()
+                    expect(page.locator('#detailPlaybackStatus')).to_contain_text('Não foi possível abrir a reprodução')
+                    expect(page.locator('#detailTitle')).to_contain_text('Filme 63')
+                    expect(page.locator('#detailPlay')).to_be_focused()
+                    expect(page.locator('#play')).to_be_hidden()
+                    self.assertNotIn('fixture-sensitive-provider-error',page.locator('#detail').inner_text())
+                    page.unroute('**/api/device/xtream/play')
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
                     page.wait_for_function("document.getElementById('video').currentTime > 0.2")
