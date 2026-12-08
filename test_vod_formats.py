@@ -61,7 +61,7 @@ class VODFormats(unittest.TestCase):
                     path=urlsplit(self.path).path
                     if experimental and path=='/tv':
                         return self.send(200,lab_html,'text/html; charset=utf-8')
-                    if experimental and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs','/lab-ts/ts_range_source.mjs'):
+                    if experimental and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs','/lab-ts/ts_range_source.mjs','/lab-ts/ts_languages.mjs'):
                         file=bundle if path.endswith('mediabunny.mjs') else lab/path.rsplit('/',1)[1]
                         return self.send(200,file.read_bytes(),'application/javascript; charset=utf-8')
                     if not path.startswith('/vod-fixture/'):
@@ -310,12 +310,14 @@ class VODFormats(unittest.TestCase):
                             start(5)
                             page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
                             page.locator('#mediaTracks').click()
-                            # Mediabunny 1.66.5 TS demuxer returns und even for ISO-639 descriptors.
-                            # Keep real audio selection distinct from the outstanding language metadata gate.
+                            # ISO-639 must come from the actual PMT/PID mapping, not track order.
                             audio_tracks=canvas.evaluate('(c)=>c._wvTs.audioTracks')
                             self.assertEqual(len(audio_tracks),2)
+                            self.assertEqual([t['language'] for t in audio_tracks],['por','eng'])
+                            self.assertEqual(len({t['pid'] for t in audio_tracks}),2)
+                            self.assertTrue(all(isinstance(t['pid'],int) for t in audio_tracks))
                             print('WV_TS_AUDIO_METADATA '+json.dumps({'tracks':audio_tracks,'languageMetadataSupported':audio_tracks[1]['language']=='eng'}),flush=True)
-                            english=page.get_by_role('button',name=re.compile('Faixa 2'))
+                            english=page.get_by_role('button',name=re.compile('Faixa 2.*Inglês'))
                             expect(english).to_be_enabled()
                             english.click()
                             page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.track===1")
@@ -338,7 +340,7 @@ class VODFormats(unittest.TestCase):
                             self.assertGreater(active_fault['blocked'],0)
                             self.assertEqual(active_fault['authorizations'],1)
                             self.assertEqual(canvas.evaluate('(c)=>c._wvTs.track'),1)
-                            self.assertEqual(canvas.evaluate('(c)=>c._wvTs.audioTracks[1].language'),audio_tracks[1]['language'])
+                            self.assertEqual(canvas.evaluate('(c)=>c._wvTs.audioTracks[1].language'),'eng')
                             print('WV_TS_CINEMA_ACTIVE '+json.dumps({**result,'before':before,'blockedRequests':active_fault['blocked'],'freshAuthorizations':active_fault['authorizations'],'restoredAudioTrack':1,'language':audio_tracks[1]['language']}),flush=True)
                             page.evaluate("delete window.__wvPreviousEngine")
                             page.keyboard.press('Escape')
