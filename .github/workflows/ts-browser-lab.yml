@@ -2,7 +2,7 @@ name: Browser TS random access laboratory
 on:
   push:
     branches: [whovision-cinema-v1]
-    paths: [test_ts_browser_decode.py, .github/workflows/ts-browser-lab.yml]
+    paths: [test_ts_browser_decode.py, 'experimental/ts_transport.mjs', .github/workflows/ts-browser-lab.yml]
   workflow_dispatch:
 permissions:
   contents: read
