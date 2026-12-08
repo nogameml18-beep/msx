@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/dvb_subtitle_segments.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_segments.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_pes.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_pes.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_range_source.mjs':
@@ -682,6 +684,35 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_TS_SUBTITLE_PES '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],9)
+                    with self.subTest(mode='dvb-subtitle-segments'):
+                        result=page.evaluate("""async ()=>{
+                            const {parseDvbPayload,decodeDvb8BitField}=await import('/dvb_subtitle_segments.mjs');
+                            function dvbSelfTest(parse,decode){
+  const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  let cases=0;function check(x){if(!x)throw Error('DVB assertion '+cases);cases++}
+  function rejects(fn){try{fn()}catch{return true}return false}
+  const seg=(type,page,b)=>[15,type,page>>8,page&255,b.length>>8,b.length&255,...b];
+  const field=[0x12,7,0,0x83,9,0,2,0,0,0xf0];
+  const payload=Uint8Array.from([32,0,...seg(16,1,[5,0x14,3,0,0,20,0,30]),...seg(19,2,[0,42,0,0,field.length,0,0,...field]),...seg(19,3,[0,1,4]),...seg(128,1,[]),255]);
+  const r=parse(payload,1,2);
+  check(r.length===3&&r[0].kind==='page'&&r[0].timeout===5&&eq(r[0].regions,[{id:3,x:20,y:30}]));
+  check(r[1].kind==='bitmap'&&r[1].id===42&&eq([...r[1].top],field)&&r[2].kind==='end');
+  const d=decode(r[1].top,8,2);
+  check(eq([...d.pixels.slice(0,8)],[7,9,9,9,0,0,0,0]));
+  check(eq([...d.coverage.slice(0,8)],[1,1,1,1,1,1,0,0])&&d.lines===1);
+  check(rejects(()=>parse(payload.slice(0,-2),1,2)));
+  check(rejects(()=>parse(payload.slice(0,-1),1,2)));
+  check(rejects(()=>decode(Uint8Array.of(18,0,135,2,0,0),4,1)));
+  check(rejects(()=>decode(Uint8Array.of(18,0,129),4,1)));
+  check(rejects(()=>decode(Uint8Array.of(16,0),4,1)));
+  check(rejects(()=>decode(Uint8Array.of(240,240),4,1)));
+  check(rejects(()=>decode(Uint8Array.of(),4096,2160)));
+  return {cases,decodedPixels:6};
+}
+                            return dvbSelfTest(parseDvbPayload,decodeDvb8BitField);
+                        }""")
+                        print('WV_DVB_SUBTITLE_SEGMENTS '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],11)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
