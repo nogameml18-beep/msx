@@ -181,10 +181,34 @@ class VODFormats(unittest.TestCase):
                         page.reload()
                         resume=page.locator('.continueTile').filter(has_text='Filme 2')
                         expect(resume).to_be_visible()
+                        media_faults=[];status_faults=[];authorized=[]
+                        def drop_ts(route):
+                            if not status_faults:
+                                media_faults.append(time.monotonic());route.abort('connectionreset')
+                            else:route.continue_()
+                        def fail_status_once(route):
+                            if media_faults and not status_faults:
+                                status_faults.append(time.monotonic())
+                                route.fulfill(status=503,content_type='application/json',body='{"error":"fixture unavailable"}')
+                            else:route.continue_()
+                        def watch_authorization(route):
+                            if media_faults:authorized.append(time.monotonic())
+                            route.continue_()
+                        page.route('**/vod-fixture/direct.ts',drop_ts)
+                        page.route('**/api/device/status',fail_status_once)
+                        page.route('**/api/device/xtream/play',watch_authorization)
                         resume.click()
                         if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
-                        page.wait_for_function("(p)=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs;return e&&e.drawn>3&&e.confirmedPosition>=p-.3&&e.confirmedPosition<p+3}",arg=checkpoint,timeout=35000)
+                        page.wait_for_function("(p)=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs;return e&&e.drawn>3&&e.confirmedPosition>=p-.3&&e.confirmedPosition<p+3}",arg=checkpoint,timeout=45000)
                         resumed=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
+                        self.assertGreater(len(media_faults),0)
+                        self.assertEqual(len(status_faults),1)
+                        self.assertGreater(len(authorized),0)
+                        recovery_ms=round((time.monotonic()-media_faults[0])*1000)
+                        print('WV_TS_CINEMA_RECONNECT '+json.dumps({'mode':'automatic-reopen-after-initial-media-reset-and-status-503','checkpoint':checkpoint,'resumed':resumed,'elapsedMs':recovery_ms,'mediaFaults':len(media_faults),'freshPlayAuthorizations':len(authorized)}),flush=True)
+                        page.unroute('**/vod-fixture/direct.ts')
+                        page.unroute('**/api/device/status')
+                        page.unroute('**/api/device/xtream/play')
                         page.keyboard.press('Escape')
                         page.locator('#profileShortcut').click()
                         page.get_by_role('button',name=re.compile('Adicionar perfil')).click()
