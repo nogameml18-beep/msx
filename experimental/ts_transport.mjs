@@ -23,15 +23,17 @@ export class TsTransport {
            (location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Unsupported original TS URL');
         if(this.closed)throw Error('Transport closed');
         this.stopSession();this.url=parsed.href;this.position=0;this.track=0;this.paused=true;
-        const input=this.makeInput();
+        const input=this.makeInput(),epoch=this.epoch;this.probe=input;
         try{
             const video=await input.getPrimaryVideoTrack(),tracks=await input.getAudioTracks();
             if(!video||!(await video.canDecode())||!tracks.length)throw Error('Required TS decoders unavailable');
             const first=await video.getFirstTimestamp();
-            this.duration=await video.computeDuration()-first;
-            if(!Number.isFinite(this.duration)||this.duration<=0)throw Error('Unknown TS duration');
+            const duration=await video.computeDuration()-first;
+            if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
+            if(!Number.isFinite(duration)||duration<=0)throw Error('Unknown TS duration');
+            this.duration=duration;
             this.trackCount=tracks.length;
-        }finally{input.dispose()}
+        }finally{if(this.probe===input){this.probe=null;input.dispose()}}
     }
     makeInput(){
         const {Input,MPEG_TS,UrlSource}=this.lib;
@@ -43,6 +45,7 @@ export class TsTransport {
     }
     stopSession(){
         this.position=this.currentTime;this.epoch++;
+        if(this.probe){const input=this.probe;this.probe=null;input.dispose()}
         const s=this.session;this.session=null;
         if(!s)return;
         cancelAnimationFrame(s.raf);
@@ -53,8 +56,9 @@ export class TsTransport {
     }
     async startAt(target){
         this.stopSession();this.position=target;this.error=null;
+        const epoch=this.epoch;
         await this.audio.suspend();
-        if(this.closed)throw Error('Transport closed');
+        if(this.closed||epoch!==this.epoch)throw Error('TS start canceled');
         const s={epoch:this.epoch,target,input:this.makeInput(),frames:[],nodes:new Set(),
             base:this.audio.currentTime+.1,audioUntil:target,lastFrame:target,videoDone:false,
             audioDone:false,started:false,raf:0,peakFrames:0,peakNodes:0};
@@ -129,7 +133,7 @@ export class TsTransport {
                         (!s.videoDone&&!s.frames.length&&now>s.lastFrame+.35))){
                         fail(Error('TS buffer underrun'));return;
                     }
-                    if(now>=this.duration-.03){this.position=this.duration;this.pause().catch(fail);return}
+                    if(now>=this.duration-.03){this.paused=true;this.stopSession();this.position=this.duration;this.audio.suspend().catch(()=>{});return}
                     s.raf=requestAnimationFrame(render);
                 }catch(e){fail(e)}
             };
