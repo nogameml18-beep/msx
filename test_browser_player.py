@@ -224,6 +224,25 @@ class BrowserTests(unittest.TestCase):
                     nav('Filmes')
                     expect(page.locator('.vodGrid .tile')).to_have_count(60)
                     expect(page.locator('.vodCount')).to_have_text('1–60 de 63 títulos')
+                    expect(page.locator('.vodCategoryCount')).to_have_text('1 categoria')
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        self.assertTrue(page.evaluate("""() => {
+                            const grid=document.querySelector('.vodGrid'), cards=Array.from(grid.querySelectorAll('.tile')), poster=cards[0].querySelector('.poster').getBoundingClientRect();
+                            return getComputedStyle(grid).gridTemplateColumns.split(' ').length===6 &&
+                              Math.abs(poster.width/poster.height-2/3)<0.025 &&
+                              document.documentElement.scrollWidth<=innerWidth+1;
+                        }"""),f'VOD poster proportions and columns at {width}x{height}')
+                        if evidence:page.screenshot(path=str(output/f'web-movies-{height}p.png'),animations='disabled')
+                    page.set_viewport_size({'width':1280,'height':720})
+                    page.get_by_role('textbox',name='Filtrar categorias').fill('categoria inexistente')
+                    expect(page.locator('.vodCategoryCount')).to_have_text('0 de 1 categorias')
+                    expect(page.locator('.vodCategories .categoryButton')).to_have_count(0)
+                    expect(page.locator('.vodGrid .tile')).to_have_count(60)
+                    page.get_by_role('button',name='Limpar filtro de categorias').click()
+                    expect(page.get_by_role('textbox',name='Filtrar categorias')).to_be_focused()
+                    expect(page.locator('.vodCategoryCount')).to_have_text('1 categoria')
+                    expect(page.locator('.vodCategories .categoryButton')).to_have_count(1)
                     # Successful covers use lazy loading and async decoding;
                     # unavailable covers preserve the selectable title and fallback.
                     good=page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 1',exact=True))
@@ -395,6 +414,9 @@ class BrowserTests(unittest.TestCase):
                     page.locator('.profilePersonal').get_by_role('button',name='♡ Favoritos').click()
                     expect(page.locator('#content .tile').filter(has_text='Filme 63')).to_be_visible()
                     nav('Séries')
+                    expect(page.locator('.vodGrid .tile')).to_have_count(1)
+                    expect(page.locator('.vodGrid .tile').first).to_have_attribute('aria-label','Série de ação')
+                    if evidence:page.screenshot(path=str(output/'web-series-720p.png'),animations='disabled')
                     page.locator('.vodGrid .tile').first.click()
                     page.locator('#detailPlay').click()
                     expect(page.get_by_role('button',name='Temporada 1',exact=True)).to_be_visible()
