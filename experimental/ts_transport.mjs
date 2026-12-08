@@ -8,7 +8,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export class TsTransport {
     constructor(library,canvas,audio,destination=audio.destination,sourceFactory=null,configureTrack=null,subtitleObserver=null){
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
-        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.configureTrack=configureTrack;this.rangeMetrics=null;this.readPrefix=null;this.readCached=null;this.subtitleObserver=subtitleObserver;this.subtitleErrors=0;this.epoch=0;this.session=null;
+        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.configureTrack=configureTrack;this.rangeMetrics=null;this.readPrefix=null;this.readCached=null;this.cachedRanges=null;this.subtitleObserver=subtitleObserver;this.subtitleErrors=0;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
         this.track=0;this.trackCount=0;this.audioTracks=[];this.subtitleTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;this.sourceGeneration=0;this.backgroundErrors=0;
     }
@@ -77,7 +77,7 @@ export class TsTransport {
             };
             const custom=this.sourceFactory?this.sourceFactory(this.lib,this.url,{onSourceError}):null;
             this.rangeMetrics=custom?custom.received:null;
-            this.readPrefix=custom?.readPrefix||null;this.readCached=custom?.readCached||null;
+            this.readPrefix=custom?.readPrefix||null;this.readCached=custom?.readCached||null;this.cachedRanges=custom?.cachedRanges||null;
             const source=custom?custom.source:new UrlSource(this.url,{
                 maxCacheSize:4*1024*1024,maxParallelRequests:2,
                 requestInit:{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'},
@@ -89,7 +89,7 @@ export class TsTransport {
     }
     releaseSource(){
         this.sourceGeneration++;
-        const lease=this.sourceLease;this.sourceLease=null;this.readPrefix=null;this.readCached=null;
+        const lease=this.sourceLease;this.sourceLease=null;this.readPrefix=null;this.readCached=null;this.cachedRanges=null;
         if(lease&&!lease.freed)lease.free();
     }
     failSource(e){
@@ -133,7 +133,7 @@ export class TsTransport {
             const first=await video.getFirstTimestamp();
             const start=first+target;
             const stream=video?._backing?.elementaryStream;
-            this.notifySubtitle('start',{epoch:s.epoch,target,first,videoPid:stream?.pid??null,packetStride:stream?.demuxer?.packetStride??null,readCached:this.readCached,tracks:this.subtitleTracks.slice()},s);
+            this.notifySubtitle('start',{epoch:s.epoch,target,first,videoPid:stream?.pid??null,packetStride:stream?.demuxer?.packetStride??null,readCached:this.readCached,cachedRanges:this.cachedRanges,tracks:this.subtitleTracks.slice()},s);
             const {VideoSampleSink,AudioBufferSink}=this.lib;
             // Continuous iterators: no per-window seeking. Backpressure bounds retained samples.
             const videoTask=(async()=>{
