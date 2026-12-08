@@ -1,0 +1,29 @@
+name: Browser TS random access laboratory
+on:
+  push:
+    branches: [whovision-cinema-v1]
+    paths: [test_ts_browser_decode.py, .github/workflows/ts-browser-lab.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ts-decode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned test-only dependency
+        run: npm install --prefix "$RUNNER_TEMP/wv-ts-lab" --ignore-scripts --no-audit --no-fund --save-exact mediabunny@1.66.5
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Decode and compare exact TS frames at nonsequential positions
+        run: |
+          export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/node_modules/mediabunny/dist/bundles/mediabunny.mjs"
+          python test_ts_browser_decode.py
