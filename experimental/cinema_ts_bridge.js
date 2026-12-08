@@ -80,15 +80,16 @@
         // The real title authorization has already completed in play()/retryPlayback().
         Promise.all([import('/lab-ts/mediabunny.mjs'),import('/lab-ts/ts_transport.mjs'),import('/lab-ts/ts_controls.mjs')]).then(async function(parts){
             if(!valid())return;
-            var factory=null;
+            var factory=null,configureTrack=null;
             if(window.__wvLabBoundedSource){
                 var rangeModule=await import('/lab-ts/ts_range_source.mjs');if(!valid())return;
                 factory=rangeModule.createTsRangeSource;
+                if(window.__wvLabSeekChunk){var probe=await import('/lab-ts/ts_seek_probe.mjs');if(!valid())return;configureTrack=function(track){probe.configureTsSeekChunk(track,window.__wvLabSeekChunk)}}
             }
-            var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory);
+            var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory,configureTrack);
             canvas._wvTs=engine; // lab assertion only; never persisted
             await engine.open(url);if(!valid())return;
-            if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;else s.audioUnavailable=true;}
+            if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&Number.isInteger(audioPreference.pid)&&t.pid===audioPreference.pid&&t.language===audioPreference.language});if(!match)match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;else s.audioUnavailable=true;}
             if(requested>0&&requested<engine.duration-.5)await engine.seek(requested);
             if(!valid())return;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
