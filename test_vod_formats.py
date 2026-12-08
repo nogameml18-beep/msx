@@ -216,7 +216,29 @@ class VODFormats(unittest.TestCase):
                         page.unroute('**/api/device/status')
                         page.unroute('**/api/device/xtream/play')
                         page.keyboard.press('Escape')
+                        # A failed open schedules recovery; leaving before the
+                        # delay must cancel it, not reopen a title in another profile.
+                        canceled_faults=[];late_authorizations=[]
+                        def cancel_media(route):
+                            canceled_faults.append(time.monotonic());route.abort('connectionreset')
+                        def cancel_authorization(route):
+                            if canceled_faults:late_authorizations.append(time.monotonic())
+                            route.continue_()
+                        page.route('**/vod-fixture/direct.ts',cancel_media)
+                        page.route('**/api/device/xtream/play',cancel_authorization)
+                        page.locator('.continueTile').filter(has_text='Filme 2').click()
+                        if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                        expect(page.locator('#playMsg')).to_contain_text('Reconectando',timeout=15000)
+                        page.keyboard.press('Escape')
+                        expect(canvas).to_have_count(0)
                         page.locator('#profileShortcut').click()
+                        page.wait_for_timeout(3400)
+                        self.assertTrue(canceled_faults)
+                        self.assertEqual(late_authorizations,[])
+                        expect(canvas).to_have_count(0)
+                        page.unroute('**/vod-fixture/direct.ts')
+                        page.unroute('**/api/device/xtream/play')
+                        print('WV_TS_CANCEL_RETRY '+json.dumps({'mediaFaults':len(canceled_faults),'lateAuthorizations':len(late_authorizations),'playerClosed':True}),flush=True)
                         page.get_by_role('button',name=re.compile('Adicionar perfil')).click()
                         page.locator('.profileForm input').fill('Perfil fixture B')
                         page.get_by_role('button',name='Salvar',exact=True).click()
