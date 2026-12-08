@@ -28,9 +28,9 @@ export function composeDvbRegion(region,objects,clut,decode,defaultColor,previou
  const {width:w,height:h,depth:d}=region;
  if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||w>4096||h>2160||w*h>4194304||![2,4,8].includes(d)||!Array.isArray(region.objects)||region.objects.length>256||!(objects instanceof Map))throw Error('Invalid composition bounds');
  const color=i=>clut?.entries?.get(d+':'+i)||defaultColor(d,i);
- const rgba=new Uint8ClampedArray(w*h*4);
- if(region.fill){const bg=color(region.background);for(let i=0;i<rgba.length;i+=4)rgba.set(bg,i);}
- else if(previous){if(previous.width!==w||previous.height!==h||previous.depth!==d||previous.rgba.length!==rgba.length)throw Error('Incompatible previous region');rgba.set(previous.rgba);}
+ const rgba=new Uint8ClampedArray(w*h*4),indices=new Uint16Array(w*h).fill(256);
+ if(region.fill)indices.fill(region.background);
+ else if(previous){if(previous.width!==w||previous.height!==h||previous.depth!==d||!(previous.indices instanceof Uint16Array)||previous.indices.length!==indices.length)throw Error('Incompatible previous region');indices.set(previous.indices);}
  let work=0;
  for(const pos of region.objects){
   const o=objects.get(pos.id);
@@ -44,8 +44,9 @@ export function composeDvbRegion(region,objects,clut,decode,defaultColor,previou
   const odd=oh>1?(o.bottom.length?decode(o.bottom,ow,Math.floor(oh/2),d,opt):even):null;
   for(let y=0;y<oh;y++){
    const f=y%2?odd:even,base=Math.floor(y/2)*ow;
-   for(let x=0;x<ow;x++)if(f.coverage[base+x])rgba.set(color(f.pixels[base+x]),((pos.y+y)*w+pos.x+x)*4);
+   for(let x=0;x<ow;x++)if(f.coverage[base+x])indices[(pos.y+y)*w+pos.x+x]=f.pixels[base+x];
   }
  }
- return {width:w,height:h,depth:d,rgba};
+ for(let i=0;i<indices.length;i++)if(indices[i]!==256)rgba.set(color(indices[i]),i*4);
+ return {width:w,height:h,depth:d,indices,rgba};
 }
