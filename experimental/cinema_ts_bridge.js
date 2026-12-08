@@ -1,0 +1,85 @@
+/*
+ * Isolated Cinema integration candidate. Injected inside the Cinema closure
+ * only by the laboratory HTTP handler; never served by the normal backend.
+ * No global feature flag, no provider proxy, no silent format substitution.
+ */
+(function(){
+    var originalStart=startFullMedia,originalDetach=detachMedia,originalStop=stop,
+        originalRefresh=refreshTransport,originalFit=applyTransportFit,session=null;
+    var ids=['mediaBack10','mediaForward10','mediaSeek','mediaToggle','mediaTracks'];
+    function dispose(save){
+        var s=session;session=null;
+        if(!s)return;
+        if(save&&s.engine&&s.engine.ready&&s.engine.confirmedPosition>=10)
+            saveConfirmedVodCheckpoint(s.scope,{position:s.engine.confirmedPosition,duration:s.engine.duration,completed:false});
+        if(s.binding)s.binding.dispose(false);
+        ids.forEach(function(id){var n=$(id);n.onclick=s.handlers[id].click;n.onchange=s.handlers[id].change});
+        if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
+        else if(s.audio)Promise.resolve(s.audio.close()).catch(function(){});
+        s.canvas.remove();$('video').classList.remove('hidden');
+    }
+    detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
+    stop=function(){dispose(true);return originalStop()};
+    refreshTransport=function(){if(session){if(session.binding)session.binding.refresh();return}return originalRefresh()};
+    applyTransportFit=function(){originalFit();if(session)session.canvas.style.objectFit=['contain','cover','fill'][transportFit]};
+    function error(s){
+        if(session!==s||!validVodCheckpointScope(s.scope))return;
+        if(s.engine&&s.engine.confirmedPosition>=10){
+            retryPosition=s.engine.confirmedPosition;
+            saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:s.engine.duration,completed:false});
+        }
+        if(s.binding){s.binding.dispose(false);s.binding=null}
+        if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
+        $('playMsg').textContent='Falha no motor TS experimental. Tente novamente ou volte ao catálogo.';
+        show('playRetry',true);
+    }
+    startFullMedia=function(url,forceLibrary,preferredUrl){
+        var parsed;try{parsed=new URL(url,location.href)}catch(e){}
+        if(!chosen||chosen.kind==='live'||!parsed||!/\.ts$/i.test(parsed.pathname)||
+           !['http:','https:'].includes(parsed.protocol)||(location.protocol==='https:'&&parsed.protocol!=='https:'))
+            return originalStart(url,forceLibrary,preferredUrl);
+        dispose(true);originalDetach($('video'));resumeReady=false;
+        resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
+        var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
+        var v=$('video'),canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';
+        canvas.width=1280;canvas.height=720;canvas.tabIndex=0;canvas.setAttribute('aria-label','Vídeo');
+        canvas.style.cssText='display:block;width:100%;max-height:70vh;background:black;object-fit:contain;';
+        v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
+        var s={scope:scope,canvas:canvas,handlers:{},engine:null,binding:null,audio:null};
+        session=s;
+        ids.forEach(function(id){var n=$(id);s.handlers[id]={click:n.onclick,change:n.onchange};n.onclick=null;n.onchange=null});
+        var valid=function(){return session===s&&validVodCheckpointScope(scope)};
+        var requested=Number(resumeSeek||retryPosition||0);
+        $('playMsg').textContent='Preparando TS experimental…';
+        try{s.audio=new AudioContext()}catch(e){error(s);return}
+        // The real title authorization has already completed in play()/retryPlayback().
+        Promise.all([import('/lab-ts/mediabunny.mjs'),import('/lab-ts/ts_transport.mjs'),import('/lab-ts/ts_controls.mjs')]).then(async function(parts){
+            if(!valid())return;
+            var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio);
+            canvas._wvTs=engine; // lab assertion only; never persisted
+            await engine.open(url);if(!valid())return;
+            if(requested>0&&requested<engine.duration-.5)await engine.seek(requested);
+            if(!valid())return;
+            s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
+                onCheckpoint:function(k,row){saveConfirmedVodCheckpoint(k,row)},
+                onError:function(){error(s)},
+                onEnded:function(){$('playMsg').textContent='Fim do vídeo.'}});
+            $('mediaTracks').onclick=function(){
+                settingsModal('Áudio e legendas',function(c){
+                    c.appendChild(el('h3','','Áudio'));
+                    for(var n=0;n<engine.trackCount;n++)(function(index){
+                        c.appendChild(btn((engine.track===index?'✓ ':'')+'Faixa '+(index+1),function(){if(valid())s.binding.selectAudio(index)}))
+                    })(n);
+                    c.appendChild(el('p','caption','Legendas TS ainda não validadas neste motor.'))
+                })
+            };
+            await engine.play();if(!valid())return;
+            resumeSeek=0;retryPosition=requested;
+            $('playMsg').textContent='';
+            if(chosen&&chosen.viewTicket&&v3&&v3.direct&&chosen.version===v3.version){
+                var ticket=chosen.viewTicket;chosen.viewTicket=null;directPost('view',{ticket:ticket}).catch(function(){});
+            }
+        }).catch(function(){error(s)});
+    };
+    window.addEventListener('pagehide',function(){dispose(true)});
+})();
