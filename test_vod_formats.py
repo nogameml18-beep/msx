@@ -91,9 +91,15 @@ class VODFormats(unittest.TestCase):
             jobs.direct.playback=fixture
             try:
                 with sync_playwright() as pw:
-                    browser=pw.chromium.launch()
+                    browser=pw.chromium.launch(channel='chromium')
                     ctx=browser.new_context(viewport={'width':1280,'height':720})
                     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+                    evidence=[]
+                    def record(response):
+                        path=urlsplit(response.url).path
+                        if path.startswith('/vod-fixture/') or path in ('/media/hls.min.js','/media/mpegts.min.js'):
+                            evidence.append((path,response.status))
+                    page.on('response',record)
                     page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
                     page.goto(base+'/tv')
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
@@ -116,7 +122,12 @@ class VODFormats(unittest.TestCase):
                         page.locator('#detailPlay').click()
                         expect(page.locator('#play')).to_be_visible()
                     def opened(fmt):
-                        page.wait_for_function("document.getElementById('video').currentTime>0.3 && !document.getElementById('video').paused",timeout=35000)
+                        try:
+                            page.wait_for_function("document.getElementById('video').currentTime>0.3 && !document.getElementById('video').paused",timeout=35000)
+                        except Exception:
+                            state=page.locator('#video').evaluate("""v=>({metric:v._wvMetric?{format:v._wvMetric.format,failure:v._wvMetric.failure,openMs:v._wvMetric.openMs}:null,ready:v.readyState,paused:v.paused,error:v.error&&v.error.code,position:v.currentTime,h264:v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'),hls:!!window.Hls&&Hls.isSupported(),ts:!!window.mpegts&&mpegts.isSupported(),message:document.getElementById('playMsg').textContent})""")
+                            print('WV_VOD_FAILURE '+json.dumps({'state':state,'requests':evidence[-30:]}),flush=True)
+                            raise
                         metric=page.locator('#video').evaluate('(v)=>({format:v._wvMetric.format,openMs:v._wvMetric.openMs,linear:!!v._wvMetric.linearOnly})')
                         self.assertIn(metric['format'],fmt)
                         self.assertIsInstance(metric['openMs'],(int,float))
@@ -133,51 +144,56 @@ class VODFormats(unittest.TestCase):
                         page.wait_for_function("(old)=>Math.abs(document.getElementById('video').currentTime-(old-10))<1",arg=old,timeout=15000)
                         page.locator('#mediaForward10').click()
                         page.wait_for_function("document.getElementById('video').currentTime>=10 && !document.getElementById('video').seeking",timeout=15000)
-                    # HLS contains MPEG-TS segments but must be handled by HLS engine.
-                    interrupted=[]
-                    def interrupt_once(route):
-                        if not interrupted:
-                            interrupted.append(True);route.abort('connectionreset')
-                        else:route.continue_()
-                    page.route(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'),interrupt_once)
-                    start(1)
-                    hls=opened(('HLS.js','HLS nativo'))
-                    self.assertTrue(interrupted)
-                    if hls['format']=='HLS.js':
-                        self.assertTrue(page.locator('#video').evaluate('(v)=>v._wvMediaEngine.autoLevelEnabled && v._wvMediaEngine.levels.length===2'))
-                    seek_and_pause()
-                    position=page.locator('#video').evaluate('(v)=>v.currentTime')
-                    page.keyboard.press('Escape')
-                    page.reload()
-                    expect(page.locator('.continueTile').filter(has_text='Filme 1')).to_be_visible()
-                    page.locator('.continueTile').filter(has_text='Filme 1').click()
-                    # Continue tile may open the details dialog before playback.
-                    if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
-                    page.wait_for_function("(p)=>document.getElementById('video').currentTime>=p-1 && !document.getElementById('video').seeking",arg=position,timeout=35000)
-                    page.keyboard.press('Escape')
-                    page.unroute(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'))
-                    # Independent direct TS test: do not confuse decoding with random seek.
-                    start(2)
-                    ts=opened(('mpegts.js','TS nativo'))
-                    if ts['linear']:
-                        expect(page.locator('#mediaSeek')).to_be_disabled()
-                        expect(page.locator('#mediaForward10')).to_be_disabled()
-                        expect(page.locator('#playMsg')).to_contain_text('reprodução linear')
-                    else:
+                    # Independently test each format even if one scenario fails.
+                    with self.subTest(format='HLS'):
+                        start(1)
+                        hls=opened(('HLS.js','HLS nativo'))
+                        if hls['format']=='HLS.js':
+                            self.assertTrue(page.locator('#video').evaluate('(v)=>v._wvMediaEngine.autoLevelEnabled && v._wvMediaEngine.levels.length===2'))
                         seek_and_pause()
-                    page.keyboard.press('Escape')
-                    # Independent progressive MP4 fixture.
-                    start(3)
-                    opened(('HTML5',))
-                    seek_and_pause()
-                    page.keyboard.press('Escape')
-                    expect(page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 3',exact=True))).to_be_focused()
-                    # Same ID explicitly advertised in TS and MP4: prioritize MP4
-                    # until direct TS random seek is demonstrated on the platform.
-                    start(4)
-                    opened(('HTML5',))
-                    seek_and_pause()
-                    page.keyboard.press('Escape')
+                        position=page.locator('#video').evaluate('(v)=>v.currentTime')
+                        page.keyboard.press('Escape')
+                        page.reload()
+                        expect(page.locator('.continueTile').filter(has_text='Filme 1')).to_be_visible()
+                        page.locator('.continueTile').filter(has_text='Filme 1').click()
+                        if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                        page.wait_for_function("(p)=>document.getElementById('video').currentTime>=p-1 && !document.getElementById('video').seeking",arg=position,timeout=35000)
+                    page.reload();expect(page.locator('#catalog')).to_be_visible()
+                    with self.subTest(format='direct TS'):
+                        start(2)
+                        ts=opened(('mpegts.js','TS nativo'))
+                        if ts['linear']:
+                            expect(page.locator('#mediaSeek')).to_be_disabled()
+                            expect(page.locator('#mediaForward10')).to_be_disabled()
+                            expect(page.locator('#playMsg')).to_contain_text('reprodução linear')
+                        else:
+                            seek_and_pause()
+                    page.reload();expect(page.locator('#catalog')).to_be_visible()
+                    with self.subTest(format='MP4'):
+                        start(3)
+                        opened(('HTML5',))
+                        seek_and_pause()
+                        page.keyboard.press('Escape')
+                        expect(page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 3',exact=True))).to_be_focused()
+                    page.reload();expect(page.locator('#catalog')).to_be_visible()
+                    with self.subTest(format='explicit TS/MP4 variants'):
+                        start(4)
+                        opened(('HTML5',))
+                        seek_and_pause()
+                    page.reload();expect(page.locator('#catalog')).to_be_visible()
+                    # A separate fault-injection run: one segment connection reset.
+                    with self.subTest(format='HLS connection loss'):
+                        interrupted=[]
+                        def interrupt_once(route):
+                            if not interrupted:
+                                interrupted.append(True);route.abort('connectionreset')
+                            else:route.continue_()
+                        page.route(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'),interrupt_once)
+                        start(1)
+                        opened(('HLS.js','HLS nativo'))
+                        self.assertTrue(interrupted)
+                        page.unroute(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'))
+                        page.keyboard.press('Escape')
                     self.assertEqual(errors,[])
                     ctx.close();browser.close()
             finally:
