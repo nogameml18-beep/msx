@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer
@@ -25,7 +26,11 @@ def provider(url):
     elif action=='get_series':result=[{'series_id':8,'category_id':'1','name':'Série de ação'}]
     elif action=='get_series_info':result={'info':{'plot':'Uma aventura'},'episodes':{'2':[{'id':'11','title':'Final da temporada seguinte','episode_num':1,'container_extension':'webm'}],'1':[{'id':'10','title':'Segundo episódio','episode_num':2,'container_extension':'webm'},{'id':'9','title':'Piloto','episode_num':1,'container_extension':'webm'}]}}
     elif action=='get_vod_info':result={'info':{'plot':'Sinopse de teste realista','genre':'Ação','duration':'00:45'}}
-    elif action=='get_short_epg':result={'epg_listings':[{'title':'Notícias','start_timestamp':'1700000000','stop_timestamp':'1700003600'}]}
+    elif action=='get_short_epg':
+        now=int(time.time())
+        result={'epg_listings':[
+            {'title':'Notícias','start_timestamp':str(now-900),'stop_timestamp':str(now+900)},
+            {'title':'Documentário','start_timestamp':str(now+900),'stop_timestamp':str(now+2700)}]}
     elif action=='get_live_streams':result=[{'stream_id':n,'category_id':'1','name':'Canal teste '+str(n)} for n in (2,3,4)]
     elif action=='get_vod_streams':result=[{'stream_id':n,'category_id':'1','name':'Filme '+str(n),'genre':'Ação','container_extension':'webm','stream_icon':('https://covers.example.invalid/ok.svg' if n==1 else 'https://covers.example.invalid/missing.svg' if n==2 else '')} for n in range(1,64)]
     else:raise AssertionError('Unexpected provider action: '+action)
@@ -389,9 +394,22 @@ class BrowserTests(unittest.TestCase):
                     # Fast selections must start only the final channel.
                     page.evaluate("() => {const b=document.querySelectorAll('.channelButton');b[0].click();b[1].click();b[2].click()}")
                     expect(page.locator('.livePreview h2')).to_have_text('Canal teste 4')
-                    expect(page.locator('.epgGuide')).to_contain_text('Notícias')
-                    if evidence:page.screenshot(path=str(output/'web-live-epg-720p.png'),animations='disabled')
+                    expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
+                    expect(page.locator('.epgGuide .onAir')).to_contain_text('AGORA')
+                    expect(page.locator('.epgGuide .epgEntry:not(.onAir)')).to_contain_text('Documentário')
+                    expect(page.locator('.epgProgress span')).to_be_visible()
+                    self.assertTrue(page.evaluate("parseFloat(document.querySelector('.epgProgress span').style.width)>45 && parseFloat(document.querySelector('.epgProgress span').style.width)<55"))
                     page.wait_for_function("document.querySelector('.previewVideo') && document.querySelector('.previewVideo').currentTime > 0.2")
+                    # Verify the actual three-column layout and capture live playback,
+                    # rather than just the loading placeholder, in both TV resolutions.
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        self.assertTrue(page.evaluate("""() => {
+                            const [a,b,c]=Array.from(document.querySelector('.liveCinema').children).map(el=>el.getBoundingClientRect());
+                            return a.right<=b.left && b.right<=c.left && c.right<=innerWidth+1 && document.documentElement.scrollWidth<=innerWidth+1;
+                        }"""),f'Live TV columns must fit at {width}x{height}')
+                        if evidence:page.screenshot(path=str(output/f'web-live-epg-{height}p.png'),animations='disabled')
+                    page.set_viewport_size({'width':1280,'height':720})
                     self.assertEqual([str(r['id']) for r in channel_requests],['4'])
                     page.evaluate("window.oldPreview=document.querySelector('.previewVideo')")
                     page.locator('.channelButton').first.click()
