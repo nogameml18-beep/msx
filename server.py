@@ -3,7 +3,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs
-from http.cookies import SimpleCookie
+from http.cookies import SimpleCookie, CookieError
 from catalog_jobs import CatalogJobs, validate_url
 from xtream_direct import ProviderBusy
 import credits
@@ -363,9 +363,30 @@ class Handler(BaseHTTPRequestHandler):
             for sid,session in list(SESSIONS.items()):
                 if cls.session_deadline(session)<=now:SESSIONS.pop(sid,None)
             SESSION_LAST_SWEEP=now
+    def session_id(self):
+        # Reject ambiguous credentials rather than letting SimpleCookie pick the last.
+        headers=self.headers.get_all('Cookie',[])
+        if len(headers)!=1 or len(headers[0])>8192:return None
+        raw=headers[0]
+        if len(re.findall(r'(?:^|;)\s*wv_session\s*=',raw))!=1:return None
+        try:
+            sid=SimpleCookie(raw)['wv_session'].value
+            return sid if re.fullmatch(r'[A-Za-z0-9_-]{43}',sid) else None
+        except (KeyError,ValueError,CookieError):return None
+
+    @staticmethod
+    def revoke_reseller_sessions(group,generation):
+        # Called only after the database transaction commits. Keep newer logins
+        # and delegated admin return credentials; their reseller access is denied by generation.
+        with LOCK:
+            for sid,session in list(SESSIONS.items()):
+                if session.get('role')=='reseller' and not session.get('delegated') and session.get('group_id')==group and session.get('generation',0)<generation:
+                    SESSIONS.pop(sid,None)
+
     def raw_session(self):
         try:
-            sid=SimpleCookie(self.headers.get('Cookie',''))['wv_session'].value
+            sid=self.session_id()
+            if not sid:return None,None
             with LOCK:
                 now=time.time()
                 self.prune_sessions_locked(now)
@@ -381,7 +402,12 @@ class Handler(BaseHTTPRequestHandler):
             if session['role']=='admin':return session
             with connect() as c:
                 row=c.execute('SELECT id,group_id,email,enabled,generation FROM reseller_accounts WHERE id=?',(session['id'],)).fetchone()
-            if not row or not row['enabled'] or row['generation']!=session['generation']:return None
+            if not row or not row['enabled'] or row['generation']!=session['generation'] or row['group_id']!=session['group_id']:
+                with LOCK:
+                    if not session.get('delegated') and SESSIONS.get(sid) is session:SESSIONS.pop(sid,None)
+                return None
+            with LOCK:
+                if SESSIONS.get(sid) is not session or session['expires']<=time.time():return None
             return dict(session,email=row['email'],group_id=row['group_id'])
         except (KeyError,ValueError):return None
     def auth(self):
@@ -1292,15 +1318,14 @@ class Handler(BaseHTTPRequestHandler):
                         event='Conta reativada' if action=='enable' else 'Conta suspensa'
                     else:raise ValueError('Ação inválida')
                     if event is not None:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if viewer is None else 'reseller:'+str(viewer),event,now))
+                    generation=c.execute('SELECT generation FROM reseller_accounts WHERE group_id=?',(group,)).fetchone()[0] if action in ('reset','enable','disable') else None
+                if generation is not None:self.revoke_reseller_sessions(group,generation)
                 return self.send(200,{'ok':True})
             if path=='/api/admin/logout':
-                _,session=self.raw_session()
+                sid=self.session_id()
+                with LOCK:session=SESSIONS.pop(sid,None) if sid else None
                 if session and session.get('delegated'):
                     with connect() as c:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(session['group_id'],'admin','Acesso delegado encerrado por logout',now))
-                try:
-                    cookies=SimpleCookie(self.headers.get('Cookie',''))
-                    with LOCK:SESSIONS.pop(cookies['wv_session'].value,None)
-                except KeyError:pass
                 return self.send(200,{'ok':True},headers={'Set-Cookie':self.session_cookie('',0)})
             if path=='/api/admin/provider':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
@@ -1532,6 +1557,8 @@ class Handler(BaseHTTPRequestHandler):
                     elif action in ('enable','disable'):
                         if not c.execute('UPDATE reseller_accounts SET enabled=?,generation=generation+1 WHERE group_id=?',(int(action=='enable'),group)).rowcount:raise ValueError('Conta não encontrada')
                     else:raise ValueError('Ação inválida')
+                    generation=c.execute('SELECT generation FROM reseller_accounts WHERE group_id=?',(group,)).fetchone()[0]
+                self.revoke_reseller_sessions(group,generation)
                 return self.send(200,{'ok':True})
             if path=='/api/admin/clients':
                 identity=self.identity()
