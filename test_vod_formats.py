@@ -166,8 +166,20 @@ class VODFormats(unittest.TestCase):
                             expect(page.locator('#mediaSeek')).to_be_disabled()
                             expect(page.locator('#mediaForward10')).to_be_disabled()
                             expect(page.locator('#playMsg')).to_contain_text('reprodução linear')
+                            for control in ('#mediaSeek','#mediaBack10','#mediaForward10'):
+                                expect(page.locator(control)).to_be_visible()
+                            print('WV_VOD_PARITY '+json.dumps({'format':'TS direto','play':True,'seek':False,'resume':False,'releaseGate':'FAIL'}),flush=True)
+                            self.fail('TS direct parity gate: decoded video is not enough; random seek and resume are required')
                         else:
                             seek_and_pause()
+                            position=page.locator('#video').evaluate('(v)=>v.currentTime')
+                            page.keyboard.press('Escape')
+                            page.reload()
+                            resume=page.locator('.continueTile').filter(has_text='Filme 2')
+                            expect(resume).to_be_visible()
+                            resume.click()
+                            if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                            page.wait_for_function("(p)=>document.getElementById('video').currentTime>=p-1 && !document.getElementById('video').seeking",arg=position,timeout=35000)
                     page.reload();expect(page.locator('#catalog')).to_be_visible()
                     with self.subTest(format='MP4'):
                         start(3)
@@ -219,6 +231,14 @@ class VODFormats(unittest.TestCase):
                     page.reload();expect(page.locator('#catalog')).to_be_visible()
                     # A loss after playback has started, not just on initial open.
                     with self.subTest(format='HLS.js mid-playback network loss'):
+                        page.locator('#settingsShortcut').click()
+                        page.get_by_role('button',name=re.compile('Player e buffer')).click()
+                        buffer=page.locator('#settingsModal .settingsButton').filter(has=page.get_by_text('Buffer',exact=True))
+                        for _ in range(3):
+                            if 'Rápido' in buffer.inner_text():break
+                            buffer.click()
+                        expect(buffer).to_contain_text('Rápido')
+                        page.get_by_role('button',name='Fechar',exact=True).click()
                         page.evaluate("""() => {
                             
                             const original=HTMLMediaElement.prototype.canPlayType;
