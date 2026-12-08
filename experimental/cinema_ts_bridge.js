@@ -69,6 +69,7 @@
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
                 onCheckpoint:function(k,row){if(s.ended&&!row.completed&&engine.currentTime<engine.duration-.5){s.ended=false;clearMarathon()}if(!s.ended)saveConfirmedVodCheckpoint(k,row)},
                 onError:function(){error(s)},
+                onCommand:function(){if(valid())clearMarathon()},
                 onEnded:function(){if(!valid()||s.ended)return;s.ended=true;$('playMsg').textContent='Fim do vídeo.';beginMarathon()}});
             $('mediaTracks').onclick=function(){
                 settingsModal('Áudio e legendas',function(c){
