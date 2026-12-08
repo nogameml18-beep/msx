@@ -134,6 +134,56 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.http.body_stats()['reserved_bytes'],0)
         self.assertEqual(self.post('/api/device/register',{})[0],200)
 
+    def test_archived_device_cannot_access_catalog_even_if_block_flag_inconsistent(self):
+        status,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(status,200);cookie=cookie.split(';')[0]
+        status,device,_=self.post('/api/device/register',{})
+        self.assertEqual(status,200)
+        code,token=device['code'],device['token']
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':code,'name':'Archive fixture','days':365},cookie)[0],200)
+        version=server.CATALOG_V3.store.import_stream(code,io.BytesIO(M3U))['version']
+        self.assertEqual(self.post('/api/device/catalog/play',{'token':token,'version':version,'seq':1})[0],200)
+        # Deliberately inconsistent legacy metadata: archived, but not blocked.
+        with server.connect() as db:
+            db.execute('INSERT INTO client_meta(code,archived) VALUES (?,1) ON CONFLICT(code) DO UPDATE SET archived=1',(code,))
+            db.execute('UPDATE devices SET blocked=0 WHERE code=?',(code,))
+        status,body,_=self.post('/api/device/status',{'token':token,'catalog':True})
+        self.assertEqual(status,200);self.assertEqual(body['status'],'blocked')
+        self.assertNotIn('items',body);self.assertNotIn('catalog_v3',body)
+        for endpoint in ('catalog/summary','catalog/page','catalog/play','playlists','playlists/select','playlists/refresh','playlists/refresh-status','xtream/resolve','xtream/play','xtream/search'):
+            status,body,_=self.post('/api/device/'+endpoint,{'token':token,'version':version,'seq':1})
+            self.assertEqual(status,403,endpoint);self.assertNotIn('url',body)
+        for bad in (None,123,{},[], 'x'*257):
+            for endpoint in ('status','catalog/summary','provider/status'):
+                self.assertEqual(self.post('/api/device/'+endpoint,{'token':bad})[0],401,(endpoint,bad))
+
+    def test_device_seen_and_first_use_avoid_redundant_writes(self):
+        from unittest.mock import patch
+        status,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(status,200);cookie=cookie.split(';')[0]
+        status,device,_=self.post('/api/device/register',{})
+        self.assertEqual(status,200)
+        code,token=device['code'],device['token']
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':code,'name':'Usage fixture','days':365},cookie)[0],200)
+        import time
+        now=int(time.time())+2
+        with server.connect() as db:
+            db.execute('CREATE TABLE test_writes (kind TEXT)')
+            db.execute("CREATE TRIGGER test_seen AFTER UPDATE OF seen ON devices BEGIN INSERT INTO test_writes VALUES ('seen'); END")
+            db.execute("CREATE TRIGGER test_used AFTER UPDATE OF first_used_at ON billing_device_usage BEGIN INSERT INTO test_writes VALUES ('used'); END")
+        with patch.object(server.time,'time',return_value=now):
+            for _ in range(3):
+                self.assertEqual(self.post('/api/device/status',{'token':token})[1]['status'],'active')
+        with server.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM test_writes WHERE kind='seen'").fetchone()[0],1)
+            self.assertLessEqual(db.execute("SELECT count(*) FROM test_writes WHERE kind='used'").fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT first_used_at FROM billing_device_usage WHERE code=?',(code,)).fetchone()[0],now)
+        with patch.object(server.time,'time',return_value=now+1):
+            self.assertEqual(self.post('/api/device/status',{'token':token})[1]['status'],'active')
+        with server.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM test_writes WHERE kind='seen'").fetchone()[0],2)
+            self.assertEqual(db.execute('SELECT first_used_at FROM billing_device_usage WHERE code=?',(code,)).fetchone()[0],now)
+
     def test_concurrent_device_catalog_isolation_and_license(self):
         from concurrent.futures import ThreadPoolExecutor
         import time
