@@ -1116,6 +1116,70 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertEqual([r['visible'] for r in result['rows']],[False,True,False,True,False])
                         self.assertEqual([r['alpha'] for r in result['rows']],[0,255,0,255,0])
                         print('WV_TS_DVB_MULTIPLEX '+json.dumps(result),flush=True)
+                    with self.subTest(mode='continuous-dvb-observer'):
+                        result=page.evaluate("""async manifest=>{
+                            const library=await import('/mediabunny.mjs');
+                            const {TsTransport}=await import('/ts_transport.mjs');
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            const {scanVideoPts,matchVideoAnchor}=await import('/ts_video_pts.mjs');
+                            const {DvbSubtitlePipeline}=await import('/dvb_subtitle_pipeline.mjs');
+                            const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
+                            const video=document.createElement('canvas'),overlay=document.createElement('canvas');
+                            video.width=160;video.height=90;overlay.width=720;overlay.height=576;
+                            const alpha=()=>overlay.getContext('2d').getImageData(21,30,1,1).data[3];
+                            const audio=new AudioContext(),mute=audio.createGain();mute.gain.value=0;mute.connect(audio.destination);
+                            let reader=null,epoch=null,boundary=0,sessionEpoch=null,starts=0,stops=0,frames=0,source=null;
+                            const observer={
+                                start(s){
+                                    starts++;sessionEpoch=s.epoch;
+                                    const track=s.tracks.find(t=>t.kind==='dvb'&&t.pid===300);
+                                    if(!track||s.videoPid!==256||s.packetStride!==188||!s.readCached)throw Error('Missing observer metadata');
+                                    const prefix=s.readCached(0,188*600);
+                                    if(!prefix)throw Error('Missing verified prefix');
+                                    const raw=scanVideoPts(prefix,0,s.videoPid),anchor=matchVideoAnchor(raw,s.first,0);
+                                    if(!anchor||anchor.rawVideoPts!==manifest.firstPts)throw Error('Invalid observer anchor');
+                                    reader=new CachedSubtitleReader(s.readCached,new DvbSubtitlePipeline(overlay,track));
+                                    // Fixture-known restart offsets only: no production seek locator is implied.
+                                    const later=s.target>=14;
+                                    const offset=later?manifest.cues[2].offset-188*8:0;
+                                    boundary=manifest.cues[later?3:1].offset+188;
+                                    epoch=reader.start({...anchor,offset});
+                                },
+                                frame(f){if(f.epoch!==sessionEpoch||!Number.isFinite(f.videoTimestamp))throw Error('Stale video frame');frames++;},
+                                clock(c){
+                                    if(c.epoch!==sessionEpoch||!reader)return;
+                                    const calls=source.received.calls,bytes=source.received.bytes;
+                                    reader.pump(boundary,epoch);
+                                    reader.render(c.mediaSeconds,epoch);
+                                    if(calls!==source.received.calls||bytes!==source.received.bytes)throw Error('Observer initiated extra network reads');
+                                },
+                                stop(){stops++;if(reader)reader.stop();reader=null;epoch=null;}
+                            };
+                            const engine=new TsTransport(library,video,audio,mute,(lib,url,opts)=>(source=createTsRangeSource(lib,url,opts)),null,observer);
+                            const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+                            async function until(fn){const deadline=performance.now()+10000;while(!fn()){if(engine.error||engine.subtitleErrors||performance.now()>deadline)throw Error('Continuous subtitle deadline');await sleep(20)}}
+                            try{
+                                await engine.open(location.origin+'/dvb.ts');await engine.play();
+                                await until(()=>engine.confirmedPosition>=1.4&&alpha()===255);
+                                await engine.pause();const paused=engine.currentTime;
+                                await sleep(250);
+                                const held=alpha()===255&&Math.abs(engine.currentTime-paused)<.05;
+                                await engine.play();await until(()=>engine.confirmedPosition>=3.2&&alpha()===0);
+                                await engine.pause();await engine.seek(15.5);
+                                await until(()=>engine.confirmedPosition>=15.4&&alpha()===255);
+                                const afterSeek=alpha()===255;
+                                await engine.play();await until(()=>engine.confirmedPosition>=17.2&&alpha()===0);
+                                const errors=engine.subtitleErrors;
+                                await engine.close();
+                                return {held,afterSeek,cleared:alpha()===0,starts,stops,frames,errors};
+                            }finally{await engine.close();}
+                        }""",arg=dvb_manifest)
+                        self.assertTrue(result['held'] and result['afterSeek'] and result['cleared'])
+                        self.assertEqual(result['errors'],0)
+                        self.assertGreaterEqual(result['starts'],2)
+                        self.assertGreaterEqual(result['stops'],2)
+                        self.assertGreater(result['frames'],20)
+                        print('WV_TS_DVB_CONTINUOUS '+json.dumps(result),flush=True)
                     with self.subTest(mode='subtitle-cache-cursor'):
                         result=page.evaluate("""async ()=>{
                             const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
