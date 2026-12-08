@@ -449,6 +449,17 @@ class Handler(BaseHTTPRequestHandler):
             data=json.loads(body.decode('utf-8'),object_pairs_hook=unique_object,
                             parse_constant=reject_constant,parse_float=finite_float)
             if not isinstance(data,dict):raise ValueError('JSON inválido')
+            def validate(value,depth=0):
+                if depth>64:raise ValueError('JSON inválido')
+                if isinstance(value,dict):
+                    for key,item in value.items():
+                        validate(key,depth+1)
+                        validate(item,depth+1)
+                elif isinstance(value,list):
+                    for item in value:validate(item,depth+1)
+                elif isinstance(value,str) and re.search(r'[\ud800-\udfff]',value):
+                    raise ValueError('JSON inválido')
+            validate(data)
             return data
         except (ValueError,UnicodeError,RecursionError,OverflowError):
             # Never return request fragments or user-controlled key names.
@@ -746,8 +757,9 @@ class Handler(BaseHTTPRequestHandler):
             if not self.has_media_type('application/x-www-form-urlencoded'):return self.send(415,{'error':'Use o formulário de backup'})
             if not self.rate(('backup',self.client_address[0]),3,600):return self.send(429,{'error':'Aguarde antes de tentar novamente'})
             fields=parse_qs(self.read_body(8192).decode('utf-8'),strict_parsing=True,max_num_fields=4,errors='strict')
+            csrf=fields.get('csrf',[])
+            if len(csrf)!=1 or not re.fullmatch(r'[0-9a-f]{64}',csrf[0]) or not hmac.compare_digest(csrf[0],self.backup_csrf()):return self.send(403,{'error':'Formulário expirado ou inválido. Abra novamente /admin/backup.'})
             if set(fields)!={'csrf','admin','passphrase','confirmation'} or any(len(v)!=1 for v in fields.values()):return self.send(400,{'error':'Formulário inválido'})
-            if not hmac.compare_digest(fields.get('csrf',[''])[0],self.backup_csrf()):return self.send(403,{'error':'Formulário expirado ou inválido. Abra novamente /admin/backup.'})
             admin=fields.get('admin',[''])[0];password=fields.get('passphrase',[''])[0]
             if not hmac.compare_digest(digest(admin),digest(PASSWORD)):return self.send(401,{'error':'Senha administrativa inválida'})
             if not 16<=len(password)<=256 or password!=fields.get('confirmation',[''])[0] or password==admin:return self.send(400,{'error':'Informe e confirme uma frase secreta diferente da senha administrativa'})
