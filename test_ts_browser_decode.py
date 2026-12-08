@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_dvb_cache_discovery.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_dvb_cache_discovery.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_dvb_seek_locator.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_dvb_seek_locator.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_video_pts.mjs':
@@ -1170,6 +1172,54 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertEqual([r['alpha'] for r in result['rows']],[255,0,255,0,0])
                         self.assertEqual([r['status'] for r in result['rows']],['candidate','candidate','candidate','candidate','no-acquisition'])
                         print('WV_TS_DVB_SEEK_LOCATOR '+json.dumps(result),flush=True)
+                    with self.subTest(mode='dvb-cache-discovery'):
+                        result=page.evaluate("""async ()=>{
+                            const lib=await import('/mediabunny.mjs');
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            const {parseTsMetadata}=await import('/ts_languages.mjs');
+                            const {discoverCachedDvbStart}=await import('/ts_dvb_cache_discovery.mjs');
+                            const {DvbSubtitlePipeline}=await import('/dvb_subtitle_pipeline.mjs');
+                            const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
+                            class Contract{constructor(options){this.options=options}}
+                            const source=createTsRangeSource({CustomSource:Contract},location.origin+'/dvb.ts');
+                            const blob=await (await fetch('/dvb.ts')).blob(),input=new lib.Input({formats:[lib.MPEG_TS],source:new lib.BlobSource(blob)});
+                            const canvas=document.createElement('canvas');canvas.width=720;canvas.height=576;
+                            try{
+                                if(source.cachedRanges().length)throw Error('Unexpected initial cache');
+                                const prefix=await source.source.options.read(0,131072);
+                                const track=parseTsMetadata(prefix).subtitles.find(t=>t.kind==='dvb');
+                                const video=await input.getPrimaryVideoTrack(),first=await video.getFirstTimestamp(),sink=new lib.VideoSampleSink(video);
+                                const videoPid=video._backing?.elementaryStream?.pid;
+                                // Deterministic cache population, independent of subtitle and video byte positions.
+                                await source.source.options.read(131072,3*1024*1024);
+                                await source.source.options.read(5*1024*1024,5*1024*1024+131072);
+                                const ranges=source.cachedRanges();
+                                if(ranges.length!==2||ranges[0].start!==0||ranges[0].end!==3*1024*1024||ranges[1].start!==5*1024*1024)throw Error('Cache range merge failed');
+                                const calls=source.received.calls,bytes=source.received.bytes,hits=source.received.hits;
+                                const rows=[];
+                                for(const target of [15.5,17.5,1.5,3.5,.5]){
+                                    const sample=await sink.getSample(first+target);
+                                    try{
+                                        const args={videoPid,videoTimestamp:sample.timestamp,mediaSeconds:sample.timestamp-first,track};
+                                        const located=discoverCachedDvbStart(source.readCached,source.cachedRanges,args);
+                                        let visible=false;
+                                        if(located.status==='candidate'){
+                                            const reader=new CachedSubtitleReader(source.readCached,new DvbSubtitlePipeline(canvas,track));
+                                            const epoch=reader.start(located.anchor);let p;
+                                            do{p=reader.pump(located.end,epoch)}while(p.status==='budget');
+                                            if(p.status!=='caught-up')throw Error('Cache gap');
+                                            visible=reader.render(args.mediaSeconds,epoch);
+                                            reader.stop();
+                                        }else if(located.status!=='no-acquisition')throw Error('Unexpected discovery status '+located.status);
+                                        rows.push({target,status:located.status,visible});
+                                    }finally{sample.close()}
+                                }
+                                if(source.received.calls!==calls||source.received.bytes!==bytes||source.received.hits!==hits)throw Error('Discovery changed network or cache access metrics');
+                                return {rows,ranges};
+                            }finally{input.dispose();source.source.options.dispose();if(source.cachedRanges().length)throw Error('Disposed cache retained ranges')}
+                        }""")
+                        self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
+                        print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
                     with self.subTest(mode='continuous-dvb-observer'):
                         result=page.evaluate("""async manifest=>{
                             const library=await import('/mediabunny.mjs');
