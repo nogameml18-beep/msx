@@ -146,13 +146,13 @@ function grid(data){
   responseOverride={path:'/api/device/xtream/play',status:403,body:{error:'fixture-secret'}};const deniedMovie=await call(movieAction);grid(deniedMovie);assert.ok(!named(deniedMovie.pages[0].items,'Tentar novamente'));assert.ok(named(deniedMovie.pages[0].items,'Voltar').focus);assert.ok(!JSON.stringify(deniedMovie).includes('fixture-secret'));responseOverride=null;
   assert.ok((await call(moviePath)).items.some(i=>i.title==='Ação'));
   let search=await call('search');grid(search);
-  search=await call('sk0');grid(search);assert.equal(lastQuery,'A');
+  search=await call('sk0');grid(search);assert.equal(lastQuery,'A');assert.deepEqual(Array.from(search.pages[0].items.filter(i=>i.focus===true),i=>i.title),['A']);
   assert.ok(search.pages[0].items.some(i=>i.title==='Ação'));
   search=await call('sk2');grid(search);assert.equal(lastQuery,'AC');
   let result=search.pages[0].items.find(i=>i.title==='Ação');
   assert.ok(!result.action.includes('device-token'));
-  const oldDirect=action(result);const play=await call(oldDirect);assert.ok(play.items[0].action.startsWith('video:https://'));
-  search=await call('sback');assert.equal(lastQuery,'A');
+  const oldDirect=action(result);const play=await call(oldDirect);assert.ok(play.items[0].action.startsWith('video:https://'));const oldSearchBack=action(named(play.items,'Voltar'));const restoredSearch=await call(oldSearchBack);grid(restoredSearch);assert.deepEqual(Array.from(restoredSearch.pages[0].items.filter(i=>i.focus===true),i=>i.title),['Ação']);
+  search=await call('sback');assert.equal(lastQuery,'A');assert.deepEqual(Array.from(search.pages[0].items.filter(i=>i.focus===true),i=>i.title),['Apagar']);assert.ok((await call(oldSearchBack)).items.some(i=>i.title.includes('expirou')));
   search=await call('sclear');grid(search);assert.ok(!search.pages[0].items.some(i=>i.title==='Ação'));
   // A new search must not display results from previous keywords or a wrong revision.
   await call('sk0');searchOverride={version:'rev-x',items:[],next:null};
@@ -192,7 +192,7 @@ function grid(data){
   assert.ok(!requests.some(([url])=>url.includes('provider/connect')));
 
   search=await call('sk0');grid(search);assert.ok(requests.some(([url,d])=>url.endsWith('catalog/page')&&d.query==='A'));
-  const oldLocal=action(search.pages[0].items.find(i=>i.title==='Ação'));assert.ok((await call(oldLocal)).items[0].action.startsWith('video:https://'));
+  const oldLocal=action(search.pages[0].items.find(i=>i.title==='Ação'));const localSearchPlay=await call(oldLocal);assert.ok(localSearchPlay.items[0].action.startsWith('video:https://'));const localSearchBack=action(named(localSearchPlay.items,'Voltar'));const localSearchReturn=await call(localSearchBack);grid(localSearchReturn);assert.deepEqual(Array.from(localSearchReturn.pages[0].items.filter(i=>i.focus===true),i=>i.title),['Ação']);
   const mFirst=await call(oldLocal),mSecond=await call(oldLocal);assert.notEqual(mFirst.items[0].properties['wv:playback'],mSecond.items[0].properties['wv:playback']);handler.handleData({video:{info:{properties:mSecond.items[0].properties},data:{position:180,duration:3600}}});handler.handleData({video:{info:{properties:mFirst.items[0].properties},data:{position:3599,duration:3600,ended:true}}});assert.ok((await call('hist0')).items.some(i=>i.title==='Ação · 3 min'));
   const priorPlays=requests.filter(([u])=>u.endsWith('/play')).length;revM='rev-m-next';let stale=await call(oldLocal);assert.ok(stale.items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,priorPlays);
   const switchBack=await call('lists');await call(action(switchBack.items.find(i=>i.title==='Xtream | Disponível')));assert.equal(mode,'xtream');
@@ -232,7 +232,7 @@ function grid(data){
   const released=await call('home');assert.equal(released.cache,false);assert.equal(released.reuse,false);assert.ok(released.pages[0].items.some(i=>i.title==='TV ao vivo'));assert.equal(storage.wv_native_token,'device-token');
   setupFailure=true;assert.ok((await call('home')).headline.includes('Conexão'));assert.ok((await call('home')).pages[0].items.some(i=>i.title==='Pesquisar'));assert.equal(storage.wv_native_token,'device-token');
   // The MSX search keeps a bounded working set; users can refine a broad search.
-  await call('sclear');searchBulk=true;let broad=await call('sk0');for(let n=0;n<9;n++)broad=await call('snext');grid(broad);assert.ok(broad.pages[0].items.some(i=>i.title.includes('600 resultados · refine a busca')));assert.ok(!broad.pages[0].items.some(i=>i.title==='Continuar busca'));const beforeLimit=requests.filter(([u])=>u.endsWith('/xtream/search')).length;await call('snext');assert.equal(requests.filter(([u])=>u.endsWith('/xtream/search')).length,beforeLimit);searchBulk=false;await call('sclear');
+  await call('sclear');searchBulk=true;let broad=await call('sk0');const secondResults=await call('sr1');grid(secondResults);assert.deepEqual(Array.from(secondResults.pages[0].items.filter(i=>i.focus===true),i=>i.title),['Ação 5']);const selectedResult=await call(action(named(secondResults.pages[0].items,'Ação 8')));const selectedBack=action(named(selectedResult.items,'Voltar'));const beforeReturnSearch=requests.filter(([u])=>u.endsWith('/xtream/search')).length;const secondReturn=await call(selectedBack);assert.deepEqual(Array.from(secondReturn.pages[0].items.filter(i=>i.focus===true),i=>i.title),['Ação 8']);assert.equal(requests.filter(([u])=>u.endsWith('/xtream/search')).length,beforeReturnSearch);responseOverride={path:'/api/device/xtream/search',status:503,body:{error:'fixture offline'}};const searchFailure=await call('snext');grid(searchFailure);assert.ok(named(searchFailure.pages[0].items,'Ação 8'));assert.deepEqual(Array.from(searchFailure.pages[0].items.filter(i=>i.focus===true),i=>i.title),['Continuar busca']);responseOverride=null;broad=await call('snext');grid(broad);assert.deepEqual(Array.from(broad.pages[0].items.filter(i=>i.focus===true),i=>i.title),['Ação 60']);for(let n=1;n<9;n++)broad=await call('snext');grid(broad);assert.ok(broad.pages[0].items.some(i=>i.title.includes('600 resultados · refine a busca')));assert.ok(!broad.pages[0].items.some(i=>i.title==='Continuar busca'));const beforeLimit=requests.filter(([u])=>u.endsWith('/xtream/search')).length;await call('snext');assert.equal(requests.filter(([u])=>u.endsWith('/xtream/search')).length,beforeLimit);searchBulk=false;await call('sclear');
   // Bound the waiting queue: no unbounded remote-key backlog.
   holdStatus=true;const active=call('home');const waiting=Array.from({length:4},()=>call('settings'));
   const overflow=await call('home');assert.ok(overflow.items[0].title.includes('solicitações em andamento'));
