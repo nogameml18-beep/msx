@@ -16,7 +16,7 @@
         ids.forEach(function(id){var n=$(id);n.onclick=s.handlers[id].click;n.onchange=s.handlers[id].change});
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
         else if(s.audio)Promise.resolve(s.audio.close()).catch(function(){});
-        s.canvas.remove();$('video').classList.remove('hidden');
+        if(s.subtitleWrap)s.subtitleWrap.remove();else s.canvas.remove();$('video').classList.remove('hidden');
     }
     detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
     stop=function(){expectedRetry=null;expectedAudio=null;dispose(true);return originalStop()};
@@ -86,7 +86,34 @@
                 factory=rangeModule.createTsRangeSource;
                 if(window.__wvLabSeekChunk){var probe=await import('/lab-ts/ts_seek_probe.mjs');if(!valid())return;configureTrack=function(track){probe.configureTsSeekChunk(track,window.__wvLabSeekChunk)}}
             }
-            var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory,configureTrack);
+            var observer=null;
+            // Explicit test harness opt-in. Default playback remains unchanged.
+            if(factory&&window.__wvLabDvbMenu===true){
+                var modules=await Promise.all([import('/lab-ts/ts_dvb_auto_observer.mjs'),import('/lab-ts/ts_subtitle_preferences.mjs'),import('/lab-ts/ts_subtitle_menu.mjs')]);
+                if(!valid())return;
+                var wrap=document.createElement('div'),overlay=document.createElement('canvas');
+                wrap.style.cssText='position:relative;width:100%;';
+                canvas.insertAdjacentElement('beforebegin',wrap);wrap.appendChild(canvas);
+                overlay.id='experimentalTsSubtitleCanvas';overlay.width=canvas.width;overlay.height=canvas.height;
+                overlay.setAttribute('aria-hidden','true');
+                overlay.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;object-fit:fill;';
+                wrap.appendChild(overlay);s.subtitleWrap=wrap;
+                var store={getItem:function(k){return localStorage.getItem(k)},setItem:function(k,v){localStorage.setItem(k,v)}};
+                var prefs=new modules[1].SubtitlePreferences(store,function(k){return valid()&&k===scope});
+                observer=new modules[0].AutomaticDvbObserver(overlay,function(tracks){return prefs.choose(scope,tracks)},function(){
+                    // Use the same intrinsic canvas ratio and object-fit as the video.
+                    var box=canvas.getBoundingClientRect(),w=box.width,h=box.height;
+                    if(w<=0||h<=0)return null;
+                    var sx=w/canvas.width,sy=h/canvas.height,fit=['contain','cover','fill'][transportFit]||'contain';
+                    if(fit==='fill')return null;
+                    var scale=fit==='cover'?Math.max(sx,sy):Math.min(sx,sy);
+                    var dw=canvas.width*scale/sx,dh=canvas.height*scale/sy;
+                    return {x:(overlay.width-dw)/2,y:(overlay.height-dh)/2,width:dw,height:dh};
+                });
+                s.subtitleObserver=observer;
+                s.subtitleMenu=modules[2].bindSubtitleMenu({observer:observer,preferences:prefs,scope:scope,isCurrent:valid});
+            }
+            var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory,configureTrack,observer);
             canvas._wvTs=engine; // lab assertion only; never persisted
             await engine.open(url);if(!valid())return;
             if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&Number.isInteger(audioPreference.pid)&&t.pid===audioPreference.pid&&t.language===audioPreference.language});if(!match)match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;else s.audioUnavailable=true;}
@@ -102,6 +129,20 @@
                     c.appendChild(el('h3','','Áudio'));
                     engine.audioTracks.forEach(function(track){var lang=({por:'Português',eng:'Inglês',spa:'Espanhol',fra:'Francês',deu:'Alemão',jpn:'Japonês'})[track.language]||((track.language&&track.language!=='und')?track.language:'');var label='Faixa '+(track.index+1)+(lang?' · '+lang:'');var b=btn((engine.track===track.index?'✓ ':'')+label+(track.supported?'':' · incompatível'),function(){if(valid())s.binding.selectAudio(track.index).then(function(){if(valid())$('mediaTracks').click()})});b.disabled=!track.supported;b.setAttribute('aria-pressed',engine.track===track.index?'true':'false');c.appendChild(b)});
                     c.appendChild(el('h3','','Legendas'));
+                    if(s.subtitleMenu&&s.subtitleObserver.session){
+                        var epoch=s.subtitleObserver.session.epoch;
+                        s.subtitleMenu.rows(engine.subtitleTracks).forEach(function(row){
+                            var b=btn((row.selected?'✓ ':'')+row.label,function(){
+                                if(!valid())return;
+                                var result=s.subtitleMenu.select(row.index,epoch);
+                                if(result.accepted){if(!result.saved)$('playMsg').textContent='Preferência de legenda não foi salva.';$('mediaTracks').click()}
+                            });
+                            b.disabled=row.disabled;b.setAttribute('aria-pressed',row.selected?'true':'false');c.appendChild(b);
+                        });
+                        if(!engine.subtitleTracks.length)c.appendChild(el('p','caption','Nenhuma faixa de legenda identificada na análise inicial.'));
+                        c.appendChild(el('p','caption','Legendas DVB experimentais; disponibilidade depende da fonte e do cache.'));
+                        return;
+                    }
                     if(!engine.subtitleTracks.length)c.appendChild(el('p','caption','Nenhuma faixa de legenda identificada na análise inicial.'));
                     else engine.subtitleTracks.forEach(function(track){
                         var language=({por:'Português',eng:'Inglês',spa:'Espanhol',fra:'Francês',deu:'Alemão',jpn:'Japonês'})[track.language]||track.language;
