@@ -93,6 +93,6 @@ export function parseTsMetadata(bytes){
             state.buf=[];state.length=0;consume(pid,state,bytes.subarray(start+pointer,p+188),true)
         }else if(state.buf.length)consume(pid,state,bytes.subarray(start,p+188),false);
     }
-    return completed&&!invalid?{languages:result,subtitles}:empty();
+    return completed&&!invalid?{languages:result,subtitles:[...new Map(subtitles.map(track=>[JSON.stringify(track),track])).values()]}:empty();
 }
 export function parseTsLanguages(bytes){return parseTsMetadata(bytes).languages;}
