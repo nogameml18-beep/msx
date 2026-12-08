@@ -109,6 +109,11 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   pending.shift().resolve({url:'https://example.invalid/movie.mp4'});await flush();assert.equal(started.length,1);assert.equal(r.resumeSeek,120);
   r.chosen={kind:'episode',direct:true,series_id:'9',id:'10',category:'1'};r.retryPlayback();pending.shift().resolve({status:'active',revision:'r1'});await flush();assert.equal(pending[0].path,'xtream/resolve');
   r.token='t2';pending.shift().resolve({token:'series-ref'});await flush();assert.equal(pending.length,0);assert.equal(started.length,1);
+  // In the real UI, stopping playback clears the old retry state before a
+  // different session can start. Exercise the production cleanup function.
+  vm.runInContext(js.slice(js.indexOf('function clearPlaybackRetry()'),js.indexOf('function vodCandidates(')),r);
+  r.clearPlaybackRetry();
+  assert.equal(r.retryBusy,false);assert.equal(timers.size,0);
   r.token='t1';r.chosen={kind:'movie',seq:1,version:'r1'};r.autoRetryCount=0;
   r.retryPlayback();pending.shift().reject(Object.assign(Error('denied'),{code:403}));await flush();
   assert.equal(timers.size,0);assert.equal(r.autoRetryCount,0);assert.equal(r.lastMedia.failure,'AUTH');
