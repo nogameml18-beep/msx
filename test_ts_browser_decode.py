@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_subtitle_preferences.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_preferences.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_dvb_auto_observer.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_dvb_auto_observer.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_dvb_cache_discovery.mjs':
@@ -1222,6 +1224,34 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='subtitle-profile-preferences'):
+                        result=page.evaluate("""async ()=>{
+                            const {SubtitlePreferences}=await import('/ts_subtitle_preferences.mjs');
+                            function prefsTest(Prefs){
+ const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
+ const a={device:'dev:1',profile:'principal',serial:1},b={device:'dev:1',profile:'outro',serial:2},c={device:'dev:2',profile:'principal',serial:3};
+ let active=a,cases=0;const check=x=>{if(!x)throw Error('Preference '+cases);cases++};
+ const p=new Prefs(storage,s=>s===active),por={kind:'dvb',language:'por',pid:300},eng={kind:'dvb',language:'eng',pid:301};
+ check(p.read(a)===null);
+ check(p.write(a,por)&&p.choose(a,[por,eng])===por);
+ check(p.choose(a,[eng])===null);
+ check(p.choose(a,[por,{...por,pid:500}])===null);
+ check(!p.write(b,eng));
+ active=b;check(p.read(b)===null&&p.write(b,eng)&&p.choose(b,[por,eng])===eng);
+ active=c;check(p.read(c)===null&&p.write(c,null)&&p.read(c).mode==='off');
+ active=a;check(p.choose(a,[{...por,pid:999}]).pid===999);
+ check(p.write(a,null)&&p.choose(a,[por])===null);
+ check(!p.write(a,{kind:'teletext',language:'por'}));
+ check(!p.write(a,{kind:'dvb',language:'und'}));
+ active=b;check(p.choose(b,[eng])===eng);
+ map.set(p.key(b),'{bad');check(p.read(b)===null);
+ const broken=new Prefs({getItem(){throw Error()},setItem(){throw Error()}},()=>true);check(broken.read(b)===null&&!broken.write(b,eng));
+ return {cases};
+}
+                            return prefsTest(SubtitlePreferences);
+                        }""")
+                        print('WV_TS_SUBTITLE_PREFS '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],14)
                     with self.subTest(mode='automatic-continuous-dvb'):
                         result=page.evaluate("""async ()=>{
                             const lib=await import('/mediabunny.mjs');
