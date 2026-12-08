@@ -267,3 +267,17 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  ctx.resumeReady=false;ctx.resumeSeek=50;v._wvMetric={format:'mpegts.js',linearOnly:true};ctx.applyVodResume(v);assert.equal(ctx.resumeSeek,50);assert.equal(ctx.resumeReady,false);assert.equal(v.currentTime,45);
  console.log('Deferred VOD resume and linear TS progress protection passed');
 }
+
+/* Same authorized HLS source: one native-to-MSE retry, then normal fallback. */
+{
+ const nodes={},calls=[],v={currentTime:15,classList:{remove(){}},controls:false};
+ const ctx=vm.createContext({URL,location:{protocol:'https:'},$:id=>id==='video'?v:(nodes[id]||(nodes[id]={classList:{contains:()=>false},focus(){}})),playing:true,active:true,chosen:{kind:'movie'},resumeReady:true,retryPosition:0,autoRetryCount:2,msxCinema:false,resetTransport(){},show(){},clearCinemaIdle(){},clearMarathon(){},saveResume(){},attachMedia:(video,url,live,msg,fail,force)=>calls.push({url,live,fail,force})});
+ vm.runInContext(js.slice(js.indexOf('function vodCandidates('),js.indexOf('function retryPlayback(')),ctx);
+ const url='https://example.invalid/title.m3u8';
+ ctx.startFullMedia(url);assert.equal(calls.length,1);assert.equal(calls[0].force,undefined);
+ v._wvMetric={format:'HLS nativo',failure:'DECODE'};calls[0].fail('fixture',false);
+ assert.equal(calls.length,2);assert.equal(calls[1].url,url);assert.equal(calls[1].force,true);assert.equal(ctx.resumeSeek,15);
+ v._wvMetric={format:'HLS.js',failure:'DECODE'};calls[1].fail('fixture',false);
+ assert.equal(calls.length,2);assert.match(nodes.playMsg.textContent,/Tente novamente/);
+ console.log('Same-source native HLS fallback is bounded and preserves position');
+}
