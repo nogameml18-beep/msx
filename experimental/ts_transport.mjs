@@ -10,7 +10,7 @@ export class TsTransport {
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
         this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.configureTrack=configureTrack;this.rangeMetrics=null;this.readPrefix=null;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
-        this.track=0;this.trackCount=0;this.audioTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;this.sourceGeneration=0;this.backgroundErrors=0;
+        this.track=0;this.trackCount=0;this.audioTracks=[];this.subtitleTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;this.sourceGeneration=0;this.backgroundErrors=0;
     }
     get currentTime(){
         const s=this.session;
@@ -22,7 +22,7 @@ export class TsTransport {
         if(!['http:','https:'].includes(parsed.protocol)||!/\.ts$/i.test(parsed.pathname)||
            (location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Unsupported original TS URL');
         if(this.closed)throw Error('Transport closed');
-        this.intent++;this.stopSession();this.releaseSource();this.ready=false;this.url=parsed.href;this.position=0;this.confirmedPosition=0;this.track=0;this.trackCount=0;this.audioTracks=[];this.duration=0;this.error=null;this.paused=true;
+        this.intent++;this.stopSession();this.releaseSource();this.ready=false;this.url=parsed.href;this.position=0;this.confirmedPosition=0;this.track=0;this.trackCount=0;this.audioTracks=[];this.subtitleTracks=[];this.duration=0;this.error=null;this.paused=true;
         const openingEpoch=this.epoch;await this.audio.suspend();
         if(this.closed||openingEpoch!==this.epoch)throw Error('TS open canceled');
         const input=this.makeInput(),epoch=this.epoch;this.probe=input;
@@ -35,12 +35,14 @@ export class TsTransport {
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             if(!Number.isFinite(duration)||duration<=0)throw Error('Unknown TS duration');
             this.duration=duration;
-            let languages=new Map();
+            let metadata={languages:new Map(),subtitles:[]};
             if(this.readPrefix){
-                const {parseTsLanguages}=await import('./ts_languages.mjs');
-                languages=parseTsLanguages(await this.readPrefix());
+                const {parseTsMetadata}=await import('./ts_languages.mjs');
+                metadata=parseTsMetadata(await this.readPrefix());
             }
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
+            const languages=metadata.languages;
+            this.subtitleTracks=metadata.subtitles;
             const audioTracks=await Promise.all(tracks.map(async (track,index)=>{
                 const native=await track.getLanguageCode();
                 // Guarded private PID access for this pinned laboratory version.
