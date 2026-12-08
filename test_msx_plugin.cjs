@@ -33,7 +33,7 @@ class XHR {
       case '/api/device/catalog/play':result={url:'https://example.invalid/movie/m3u/1.mp4'};break;
       default:throw Error(this.url);
     }
-    if(responseOverride&&this.url===responseOverride.path)result=responseOverride.body;this.responseText=JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
+    if(responseOverride&&this.url===responseOverride.path){result=responseOverride.body;if(responseOverride.status)this.status=responseOverride.status;}this.responseText=JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
@@ -104,7 +104,9 @@ function grid(data){
   responseOverride=null;
   const validMovie=await call(moviePath),movieAction=action(validMovie.items.find(i=>i.title==='Ação'));assert.equal(validMovie.pages[0].items.find(i=>i.title==='Ação').layout,'0,1,2,3');assert.equal(validMovie.pages[0].items.find(i=>i.title==='Ação').type,'separate');
   const priorRequests=requests.filter(([u])=>u.endsWith('/xtream/play')).length;
-  responseOverride={path:'/api/device/xtream/resolve',body:{token:''}};assert.ok((await call(movieAction)).headline.includes('Conexão'));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/play')).length,priorRequests);responseOverride=null;
+  responseOverride={path:'/api/device/xtream/resolve',body:{token:''}};const resolutionError=await call(movieAction);grid(resolutionError);assert.ok(resolutionError.headline.includes('Conexão'));assert.equal(requests.filter(([u])=>u.endsWith('/xtream/play')).length,priorRequests);assert.equal(resolutionError.pages[0].items[0].headline,'Ação');assert.ok(named(resolutionError.pages[0].items,'Tentar novamente').focus);assert.equal(action(named(resolutionError.pages[0].items,'Voltar')),moviePath);responseOverride=null;
+  const recoveredMovie=await call(action(named(resolutionError.pages[0].items,'Tentar novamente')));assert.ok(recoveredMovie.items[0].action.startsWith('video:https://'));
+  responseOverride={path:'/api/device/xtream/play',status:403,body:{error:'fixture-secret'}};const deniedMovie=await call(movieAction);grid(deniedMovie);assert.ok(!named(deniedMovie.pages[0].items,'Tentar novamente'));assert.ok(named(deniedMovie.pages[0].items,'Voltar').focus);assert.ok(!JSON.stringify(deniedMovie).includes('fixture-secret'));responseOverride=null;
   assert.ok((await call(moviePath)).items.some(i=>i.title==='Ação'));
   let search=await call('search');grid(search);
   search=await call('sk0');grid(search);assert.equal(lastQuery,'A');
@@ -140,7 +142,7 @@ function grid(data){
   assert.equal(requests.filter(([u])=>u.endsWith('/catalog/page')).length,beforeM3UHighlights+1);
   // Restore initial Home so remaining checks use the original sample.
   await call('home');
-  const indexedHero=indexedItems.find(i=>i.headline==='Em destaque');assert.equal(indexedHero.title,'Ação');assert.ok(action(named(indexedItems,'▶ Assistir')).startsWith('lp'));const indexedPlayback=await call(action(named(indexedItems,'▶ Assistir')));assert.ok(indexedPlayback.items[0].action.startsWith('video:https://'));responseOverride={path:'/api/device/catalog/page',body:{version:'old',items:[{kind:'movie',category:'Filmes',seq:1,name:'Antigo'}],next:null}};const fallbackHome=await call('home');grid(fallbackHome);assert.ok(fallbackHome.pages[0].items.some(i=>i.title==='Filmes em destaque'));assert.ok(!JSON.stringify(fallbackHome).includes('Antigo'));responseOverride=null;
+  const indexedHero=indexedItems.find(i=>i.headline==='Em destaque');assert.equal(indexedHero.title,'Ação');assert.ok(action(named(indexedItems,'▶ Assistir')).startsWith('lp'));responseOverride={path:'/api/device/catalog/play',status:503,body:{error:'fixture failure'}};const indexedError=await call(action(named(indexedItems,'▶ Assistir')));grid(indexedError);const indexedRetry=action(named(indexedError.pages[0].items,'Tentar novamente'));responseOverride=null;const indexedPlayback=await call(indexedRetry);assert.ok(indexedPlayback.items[0].action.startsWith('video:https://'));responseOverride={path:'/api/device/catalog/page',body:{version:'old',items:[{kind:'movie',category:'Filmes',seq:1,name:'Antigo'}],next:null}};const fallbackHome=await call('home');grid(fallbackHome);assert.ok(fallbackHome.pages[0].items.some(i=>i.title==='Filmes em destaque'));assert.ok(!JSON.stringify(fallbackHome).includes('Antigo'));responseOverride=null;
   // Switch catalog revision to force a fresh summary; verify channel-only lists still have a real hero.
   revM='rev-m-live';responseOverride={path:'/api/device/catalog/summary',body:{version:revM,groups:[{kind:'live',category:'Canais',count:1}]}};
   await call('home');responseOverride={path:'/api/device/catalog/page',body:{version:revM,items:[{kind:'live',category:'Canais',seq:2,name:'Canal teste'}],next:null}};
@@ -204,7 +206,8 @@ function grid(data){
   const season1=await call(action(series.items[1]));assert.equal(season1.items[1].title,'E1 | Piloto 1');assert.equal(season1.items.filter(i=>/^E\d+ \|/.test(i.title)).length,12);
   const season2page=await call(action(season1.items.find(i=>i.title==='Próximos episódios')));assert.equal(season2page.items[1].title,'E13 | Piloto 13');assert.equal(season2page.items.filter(i=>/^E\d+ \|/.test(i.title)).length,12);
   const oldEpisode=action(season2page.items[1]),generationBefore=episodeGeneration;
-  const episodePlay=await call(oldEpisode);assert.ok(episodePlay.items[0].action.startsWith('video:https://'));assert.equal(episodeGeneration,generationBefore+1);
+  responseOverride={path:'/api/device/xtream/play',status:503,body:{error:'fixture failure'}};const episodeError=await call(oldEpisode);grid(episodeError);assert.equal(episodeError.pages[0].items[0].headline,'Piloto 13');assert.equal(action(named(episodeError.pages[0].items,'Voltar')),action(season1.items.find(i=>i.title==='Próximos episódios')));responseOverride=null;
+  const episodePlay=await call(action(named(episodeError.pages[0].items,'Tentar novamente')));assert.ok(episodePlay.items[0].action.startsWith('video:https://'));assert.equal(episodeGeneration,generationBefore+2);
   assert.equal(requests.filter(([u])=>u.endsWith('/play')).at(-1)[1].item_token,'episode-'+episodeGeneration+'-112');
   const returned=await call(action(episodePlay.items[1]));assert.equal(returned.items[1].title,'E13 | Piloto 13');
   await call(action(seriesPage.items[1]));const expiredEpisode=await call(oldEpisode);assert.ok(expiredEpisode.items.some(i=>i.title.includes('expirou')));
