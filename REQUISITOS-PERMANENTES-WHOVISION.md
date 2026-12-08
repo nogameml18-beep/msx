@@ -37,3 +37,12 @@ Este documento registra as definições do projeto para evitar regressões nas p
 
 ## Ponto de continuidade
 Priorizar acabamento cinematográfico, estabilidade de reprodução e navegação; em paralelo, aprimorar o painel móvel e validar hierarquia e Pix. Não reintroduzir dependência de Windows nem abandonar requisitos aprovados a cada nova etapa.
+
+## Processo de engenharia obrigatório (07/12/2026)
+- Em cada ciclo: inspecionar o estado real do Git e CI; identificar riscos e necessidades; comparar alternativas; implementar com escopo controlado; revisar; executar testes; corrigir regressões; validar; documentar; priorizar a próxima tarefa. Registrar o SHA efetivamente testado.
+- Ao receber "Continue", retomar o último estado documentado, verificar resultados pendentes e executar trabalho concreto, sem repetir etapas concluídas.
+- Decisões técnicas reversíveis podem ser executadas autonomamente. Alterações críticas em produção, operações destrutivas, gastos adicionais e ações irreversíveis exigem autorização.
+- Preservar as referências visuais e regras de negócio aprovadas. Não substituir funcionalidades reais por mockups ou dados fictícios. Dados sintéticos são permitidos exclusivamente em testes isolados.
+- Priorizar segurança, desempenho, UX, manutenção e modularidade; não reescrever a aplicação sem necessidade. Revisar autenticação, autorização, isolamento, XSS, CSRF, injeções, segredos, dependências, limites de recursos, falhas e recuperação.
+- Relatar cada ciclo com funcionalidades, correções, arquivos, testes e resultados comprovados, limitações e próxima prioridade. Distinguir implementação, aprovação automatizada, homologação física e implantação.
+- Consultar o relatório técnico mais recente antes de avançar. Não afirmar conformidade, segurança absoluta ou desempenho universal sem evidências.
