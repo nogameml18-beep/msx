@@ -262,6 +262,40 @@ class ApiTests(unittest.TestCase):
         with server.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM devices').fetchone()[0],0)
         self.assertEqual(self.post('/api/device/register',{})[0],200)
 
+    def test_strict_json_and_media_type_reject_ambiguous_input(self):
+        def raw(body,media='application/json'):
+            conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                conn.request('POST','/api/device/register',body=body,headers={'Content-Type':media})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+            finally:conn.close()
+        invalid=[
+            b'{"name":"private-marker","name":"other"}',
+            b'{"nested":{"field":1,"field":2}}',
+            b'{"number":NaN}', b'{"number":Infinity}', b'{"number":-Infinity}',
+            b'{"number":1e999}', b'{"number":-1e999}',
+            b'{"broken":"\xff"}', b'{"secret-marker":}',
+            b'{"nested":'+b'['*1500+b'0'+b']'*1500+b'}',
+            b'[]',b'null'
+        ]
+        for body in invalid:
+            with self.subTest(body=body[:30]):
+                self.assertEqual(raw(body),(400,{'error':'JSON inválido'}))
+        self.assertEqual(raw(b'{}','application/jsonp'),(415,{'error':'Use JSON'}))
+        conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+        try:
+            conn.putrequest('POST','/api/device/register')
+            conn.putheader('Content-Type','application/json')
+            conn.putheader('Content-Type','application/json')
+            conn.putheader('Content-Length','2')
+            conn.endheaders(b'{}')
+            response=conn.getresponse();self.assertEqual(response.status,415);response.read()
+        finally:conn.close()
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM devices').fetchone()[0],0)
+        self.assertEqual(raw(b'{}','Application/JSON; charset=UTF-8')[0],200)
+
     def test_rate_registry_capacity_expiry_and_existing_keys(self):
         from unittest.mock import patch
         server.ATTEMPTS.clear()
