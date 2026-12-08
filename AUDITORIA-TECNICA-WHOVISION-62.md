@@ -1,0 +1,11 @@
+# WhoVision Cinema — revisão 62
+
+## Evidência da revisão 61
+Run 48164481353/job 147825524187: subteste continuous-transport passou. TS original 90 s; reprodução desde 15 s até 19,009932 s com 41 quadros renderizados; pausa delta zero; avanço 29,009932 s e retrocesso 19,009932 s; seleção segunda faixa e busca 45 s, reprodução até 47,001406 s com último quadro 47 s e 21 quadros renderizados. Frequências medidas 430,664/882,861 Hz (alvos 440/880); pico de fila 8 quadros e 55 nós de áudio; encerramento aprovado. Saída de áudio silenciada pelo teste. Não equivale a player integrado, histórico por perfil ou validação física. Mesmo job reprovou no gate de banda: 20.180.253 bytes recebidos contra 13.495.580 bytes de fonte (7.340.032 repetidos); não houve flexibilização do requisito.
+
+## Alterações da revisão 62
+91bdbc8 experimental/ts_transport.mjs: estado ready após metadados válidos, suspende relógio ao abrir nova fonte, geração de intenção para invalidar comandos obsoletos, rejeição explícita de seek/play cancelados, checkpoint limitado ao último quadro confirmado em caso de erro do decoder. Não é implementação de reconexão automática.
+407ee45 test_ts_browser_decode.py: adiciona reabertura de nova instância no checkpoint, confirmação de quadros realmente renderizados após retomada, duas buscas concorrentes e fechamento durante busca; não representa persistência por perfil. CI 48165003786 em andamento na consulta. f9113e7 altera gatilho de ts-browser-lab.yml para incluir mudanças do módulo experimental. O leitor limitado permanece reprovado; novo motor usa UrlSource padrão. Não introduzir o módulo no player distribuído antes de verificar tráfego, recursos e cancelamento.
+
+## Release
+RC2 bloqueada por paridade TS no player integrado e banda. Próximo: verificar o CI novo; investigar indexação e reutilização de leituras sem aumentar indiscriminadamente RAM; incorporar transporte somente após gates e testar interface, perfil, reconexão, legendas e episódio. Nenhum acesso a TV/projetor físico, nenhum deploy em homologação ou produção, TV ao vivo intacta, nenhuma contratação.
