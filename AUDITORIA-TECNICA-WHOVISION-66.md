@@ -1,0 +1,14 @@
+# WhoVision Cinema — revisão 66: controles originais e histórico compartilhado
+
+## Evidência confirmada
+Revisão 65, run 48167259400/job 147835352398: TS experimental recuperou após conexão HTTP interrompida durante busca e autorização de fixture 503, checkpoint 17 s preservado, quadro 17,5 s após recuperação, 5164 ms, duas tentativas; recusa 403 encerrou motor. Não equivale a reconexão integral automática no aplicativo.
+
+883f07c: experimental/ts_controls.mjs conecta transporte ao contrato dos IDs mediaSeek, mediaBack10, mediaForward10, mediaToggle, mediaElapsed, mediaDuration. Usa relógio real, checkpoint do último quadro renderizado, bloqueio de comandos durante operação e callbacks de escopo, erro e fim. Não conecta ainda a página distribuída, CSS, seletor de áudio, maratona nem autorização real. 6192a42 acrescenta teste com markup original extraído de server.py e transporte real; 93c199b inclui mudanças no gatilho CI.
+Run 48167803682/job 147837306706: subteste original-cinema-controls aprovado: pausa 17,001406 s, delta 0, avanço 27,001406 s, retrocesso 17,001406 s, seek 45 s, checkpoint 46 s, 37 quadros, faixa 1, duração 1:30, oito callbacks, comandos removidos e nenhum callback no novo escopo. Perfil do teste é fixture, não armazenamento real. Transporte contínuo e recuperação também passaram (5160 ms). Gate de banda falhou: 15.068.445 bytes versus fonte 13.495.580 bytes; não aprovado integralmente.
+
+## Código principal
+c83f7fd server.py: extrai persistVodCheckpoint compartilhado, mantendo comportamento existente de saveResume para HLS/MP4/TS linear; acrescenta captura e validação de escopo com identidade do item, dispositivo, perfil, token, revisão e serial da reprodução, e saveConfirmedVodCheckpoint para aceitar posição confirmada sem depender do elemento video. Valida posição, duração e fim real antes de gravação. Novo callback ainda não conectado ao transporte distribuído. Não grava credenciais/URL.
+99df654 test_resume_player.cjs: testa o armazenamento real do Cinema em VM com dois perfis, progresso independente, rejeição de escopo antigo e posição inválida, conclusão do título sem apagar progresso do outro perfil, TV ao vivo excluída. Run 48168088857/job 147838318160 aprovado, incluindo testes existentes de recuperação, estabilidade e perfis. Outros jobs em andamento na consulta.
+
+## Release
+Gate integrado TS ainda vermelho; consumo de banda ainda reprovado. Próximo: preparar integração experimental ponta a ponta em ambiente isolado com o overlay, autorizações e histórico reais; só disponibilizar em homologação após condições de segurança e teste. Falta legenda, próximo episódio, reconexão durante reprodução ativa, formatos sem extensão e teste MSX em hardware. Não houve publicação, mudança na TV ao vivo, produção ou infraestrutura, nem contratação.
