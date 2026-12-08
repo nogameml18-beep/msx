@@ -446,7 +446,9 @@ class XtreamDirect:
         if kind=='movie':
             original=self.resolve_item(owner,revision,source,kind,category,ident)
             rows=self._cached(owner,revision,source,'get_vod_streams',category_id=category)
-            matches=[r for r in rows if isinstance(r,dict) and str(r.get('stream_id'))==ident and str(r.get('category_id'))==category and str(r.get('name') or 'Sem título')==original['name']]
+            matches=[r for r in rows if isinstance(r,dict) and str(r.get('stream_id'))==ident and str(r.get('category_id'))==category]
+            if any(str(r.get('name') or 'Sem título')!=original['name'] for r in matches):
+                return []
         else:
             series=self.resolve_item(owner,revision,source,'series',category,identifier(parent))
             rows=self.episodes(owner,revision,source,series['token'])
@@ -454,12 +456,12 @@ class XtreamDirect:
             if not same or len({(r['season'],r['episode'],r['name']) for r in same})!=1:
                 return []
             matches=[{'container_extension':self._verify(owner,revision,r['token'])[2]} for r in same]
-        formats={str(r.get('container_extension') or '').lower() for r in matches}
-        if ext.lower() not in formats:
+        formats={str(r.get('container_extension') or '') for r in matches}
+        if ext not in formats:
             return []
         result=[]
         for extension in ('m3u8','mp4'):
-            if extension in formats and extension!=ext.lower():
+            if extension in formats and extension!=ext:
                 fresh=self._token(owner,revision,kind,ident,extension,parent=parent)
                 result.append({'format':'hls' if extension=='m3u8' else 'mp4','url':self.playback(owner,revision,source,fresh)})
         return result
