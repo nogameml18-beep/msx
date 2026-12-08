@@ -1,4 +1,4 @@
-import os, json, sqlite3, secrets, hashlib, hmac, re, time, threading, socket, ipaddress, http.client, ssl
+import os, json, sqlite3, secrets, hashlib, hmac, re, time, threading, socket, ipaddress, http.client, ssl, math
 from pathlib import Path
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -425,10 +425,34 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection=True
             raise ValueError('Corpo HTTP incompleto')
         return body
+    def has_media_type(self,expected):
+        values=self.headers.get_all('Content-Type',[])
+        return len(values)==1 and values[0].split(';',1)[0].strip().lower()==expected
+
     def read_json(self,limit=21_000_000):
-        data=json.loads(self.read_body(limit))
-        if not isinstance(data,dict):raise ValueError('JSON inválido')
-        return data
+        # Reject ambiguous keys and non-standard/non-finite numbers before
+        # any authorization or business operation consumes the payload.
+        def unique_object(pairs):
+            result={}
+            for key,value in pairs:
+                if key in result:raise ValueError('JSON inválido')
+                result[key]=value
+            return result
+        def reject_constant(_):
+            raise ValueError('JSON inválido')
+        def finite_float(value):
+            number=float(value)
+            if not math.isfinite(number):raise ValueError('JSON inválido')
+            return number
+        body=self.read_body(limit)
+        try:
+            data=json.loads(body.decode('utf-8'),object_pairs_hook=unique_object,
+                            parse_constant=reject_constant,parse_float=finite_float)
+            if not isinstance(data,dict):raise ValueError('JSON inválido')
+            return data
+        except (ValueError,UnicodeError,RecursionError,OverflowError):
+            # Never return request fragments or user-controlled key names.
+            raise ValueError('JSON inválido') from None
     def rate(self,key,maxn,seconds):
         global RATE_LAST_SWEEP
         now=time.time()
@@ -719,9 +743,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self.auth():return self.send(401,{'error':'Entre no painel'})
             if not self.admin_post_origin_allowed(allow_null=True):return self.send(403,{'error':'Origem não autorizada'})
-            if not self.headers.get('Content-Type','').startswith('application/x-www-form-urlencoded'):return self.send(415,{'error':'Use o formulário de backup'})
+            if not self.has_media_type('application/x-www-form-urlencoded'):return self.send(415,{'error':'Use o formulário de backup'})
             if not self.rate(('backup',self.client_address[0]),3,600):return self.send(429,{'error':'Aguarde antes de tentar novamente'})
-            fields=parse_qs(self.read_body(8192).decode('utf-8'),strict_parsing=True,max_num_fields=4)
+            fields=parse_qs(self.read_body(8192).decode('utf-8'),strict_parsing=True,max_num_fields=4,errors='strict')
+            if set(fields)!={'csrf','admin','passphrase','confirmation'} or any(len(v)!=1 for v in fields.values()):return self.send(400,{'error':'Formulário inválido'})
             if not hmac.compare_digest(fields.get('csrf',[''])[0],self.backup_csrf()):return self.send(403,{'error':'Formulário expirado ou inválido. Abra novamente /admin/backup.'})
             admin=fields.get('admin',[''])[0];password=fields.get('passphrase',[''])[0]
             if not hmac.compare_digest(digest(admin),digest(PASSWORD)):return self.send(401,{'error':'Senha administrativa inválida'})
@@ -763,7 +788,7 @@ class Handler(BaseHTTPRequestHandler):
             origins=self.headers.get_all('Origin',[])
             if len(origins)>1 or (origins and origins[0]!=self.origin()):return self.send(403,{'error':'Origem não autorizada'})
             if path.startswith('/api/admin/') and not self.admin_post_origin_allowed():return self.send(403,{'error':'Origem não autorizada'})
-            if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
+            if not self.has_media_type('application/json'):return self.send(415,{'error':'Use JSON'})
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
             d=self.read_json(limit); now=int(time.time())
             if path=='/api/admin/delegation/start':
