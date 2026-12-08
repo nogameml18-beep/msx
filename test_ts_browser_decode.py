@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -342,6 +343,51 @@ async () => {
 """
 
 
+ACTIVE_RECOVERY_SCRIPT = """
+async () => {
+    const library=await import('/mediabunny.mjs');
+    const {TsTransport}=await import('/ts_transport.mjs');
+    const {TsRecovery}=await import('/ts_recovery.mjs');
+    const {createTsRangeSource}=await import('/ts_range_source.mjs');
+    const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;document.body.append(canvas);
+    const audio=new AudioContext(),silent=audio.createGain();silent.gain.value=0;silent.connect(audio.destination);
+    const engine=new TsTransport(library,canvas,audio,silent,createTsRangeSource);
+    let active=true,attempts=0;
+    const recovery=new TsRecovery({engine,isCurrent:()=>active,authorize:async({signal})=>{
+        attempts++;const r=await fetch('/active-authorize',{signal,cache:'no-store'});
+        if(!r.ok)throw Object.assign(Error('Authorization failed'),{status:r.status});
+        return r.json();
+    }});
+    const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+    async function until(test,ms){
+        const end=performance.now()+ms;
+        while(!test()){
+            if(performance.now()>end)throw Error('Active TS deadline at '+engine.confirmedPosition);
+            await sleep(25);
+        }
+    }
+    try{
+        await engine.open(location.origin+'/active.ts');
+        await engine.play();
+        await until(()=>engine.confirmedPosition>=12||engine.error,20000);
+        if(engine.error)throw engine.error;
+        const before=engine.confirmedPosition,drawn=engine.drawn;
+        await fetch('/active-outage',{cache:'no-store'});
+        // No seek, pause, or reopen: wait for actual playback to exhaust its buffer.
+        await until(()=>!!engine.error,45000);
+        const checkpoint=engine.confirmedPosition;
+        if(checkpoint<before||!engine.paused)throw Error('Invalid failure checkpoint');
+        const start=performance.now();
+        await recovery.recover({position:checkpoint,track:0,autoplay:true});
+        await until(()=>engine.confirmedPosition>=checkpoint+.5||engine.error,12000);
+        if(engine.error)throw engine.error;
+        return {before,checkpoint,resumed:engine.confirmedPosition,elapsedMs:Math.round(performance.now()-start),
+            framesAfterOutage:engine.drawn-drawn,attempts,rangeBytes:engine.rangeMetrics.bytes};
+    }finally{active=false;await recovery.close();canvas.remove()}
+}
+"""
+
+
 class BrowserTSRandomAccess(unittest.TestCase):
     def test_original_ts_random_access(self):
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
@@ -358,7 +404,7 @@ class BrowserTSRandomAccess(unittest.TestCase):
             data=path.read_bytes()
             requests=[]
             lock=threading.Lock()
-            fault={'offline':False,'blocked':0,'authorizations':0}
+            fault={'offline':False,'blocked':0,'authorizations':0,'activeOffline':False,'activeBlocked':0,'activeAuthorizations':0}
             class Handler(BaseHTTPRequestHandler):
                 protocol_version='HTTP/1.1'
                 def log_message(self,*args):pass
@@ -369,6 +415,14 @@ class BrowserTSRandomAccess(unittest.TestCase):
                     if route=='/fixture-outage':
                         with lock:fault['offline']=True
                         content=b'{}';mime='application/json'
+                    elif route=='/active-outage':
+                        with lock:fault['activeOffline']=True
+                        content=b'{}';mime='application/json'
+                    elif route=='/active-authorize':
+                        with lock:
+                            fault['activeAuthorizations']+=1
+                            fault['activeOffline']=False
+                        content=json.dumps({'url':f'http://127.0.0.1:{self.server.server_port}/active.ts'}).encode();mime='application/json'
                     elif route=='/fixture-authorize':
                         with lock:
                             fault['authorizations']+=1
@@ -397,11 +451,20 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_controls.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_recovery.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_recovery.mjs').read_bytes();mime='text/javascript'
-                    elif route in ('/original.ts','/reference.ts','/bounded.ts','/recovery.ts'):
+                    elif route in ('/original.ts','/reference.ts','/bounded.ts','/recovery.ts','/active.ts'):
                         if route=='/recovery.ts':
                             with lock:
                                 offline=fault['offline']
                                 if offline:fault['blocked']+=1
+                            if offline:
+                                self.close_connection=True
+                                try:self.connection.shutdown(socket.SHUT_RDWR)
+                                except OSError:pass
+                                return
+                        if route=='/active.ts':
+                            with lock:
+                                offline=fault['activeOffline']
+                                if offline:fault['activeBlocked']+=1
                             if offline:
                                 self.close_connection=True
                                 try:self.connection.shutdown(socket.SHUT_RDWR)
@@ -532,6 +595,15 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertEqual(result['track'],1)
                         self.assertEqual(result['durationLabel'],'1:30')
                         self.assertGreater(result['frames'],15)
+                    with self.subTest(mode='active-playback-transport-loss'):
+                        result=page.evaluate("()=>Promise.race([("+ACTIVE_RECOVERY_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Active TS recovery test timeout')),100000))])")
+                        print('WV_TS_ACTIVE_RECOVERY '+json.dumps({**result,'blockedRequests':fault['activeBlocked']}),flush=True)
+                        self.assertGreater(fault['activeBlocked'],0)
+                        self.assertGreaterEqual(result['checkpoint'],result['before'])
+                        self.assertGreaterEqual(result['resumed'],result['checkpoint']+.5)
+                        self.assertLess(result['resumed'],result['checkpoint']+2)
+                        self.assertGreater(result['framesAfterOutage'],0)
+                        self.assertEqual(result['attempts'],1)
                     browser.close()
             finally:
                 http.shutdown();http.server_close();thread.join()
