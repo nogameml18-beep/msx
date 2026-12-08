@@ -1,0 +1,14 @@
+# WhoVision Cinema — revisão 61: transporte TS audiovisual experimental
+
+## Evidências verificadas
+Run 48163396707/job 147821637300: acesso aleatório TS original 90 s e 2 faixas; posições 65/15/45 s exatas, hashes iguais ao arquivo local. Subteste audiovisual WebCodecs/Canvas/Web Audio aprovado: duas janelas de 1,5 s, 15 quadros decodificados e 13 renderizados por janela, frequências PCM 440,452 e 880,251 Hz, maior desvio observado 11,791 ms, pausa do relógio com delta zero; saída silenciada. Leitor limitado recebeu 21.359.901 bytes para fonte 13.495.580 bytes; gate de banda reprovado. Run 48163396751: servidor, protocolo MSX e testes Node de recuperação/estabilidade/perfis aprovados; browser reprovado no requisito obrigatório de seek/retomada TS. HLS recuperou um segmento em 591 ms; MP4 retomou aos 17,012529 s após reabertura manual e retry de autorização em 1590 ms. Não são testes físicos ou de desconexão integral automática.
+
+## Mudanças
+e577421: desabilita prefetch especulativo do CustomSource no laboratório e mede bytes únicos/repetidos, mantém gate original. Run 48164222943/job 147824586190: precisão de busca preservada, 20.180.253 bytes recebidos (12.840.220 únicos e 7.340.032 repetidos, mais 1 byte de sonda), 155 leituras, pico de cache próprio 4 MiB, 9562 ms em metadados+buscas contra 334 ms do leitor padrão. Gate continua vermelho. Desativar prefetch não é solução definitiva. Telemetria não mede RAM total nem latência de Internet.
+
+491e2df + 34a1873: experimental/ts_transport.mjs implementa protótipo de transporte WebCodecs a partir do TS original, iteradores contínuos de áudio/vídeo, AudioContext como relógio, canvas, seek, pausa, seleção de faixa e descarte de recursos; fila explícita de até 8 quadros e até 96 nós de áudio, backpressure, falha explícita por underrun, epochs para cancelar sessões obsoletas. Utiliza UrlSource padrão; não incorpora o leitor de banda reprovado. Limites de filas não equivalem ao consumo total de RAM; recria Input ao buscar, sem integração de autorização, persistência de perfil, reconexão automática, legendas, episódio ou interface do produto. b4f7f18 adiciona teste real de reprodução contínua, pausa, seek ±10, troca de áudio com frequência PCM distinta, avanço de quadros, limites e encerramento. Run 48164481353 em andamento na última consulta; não declarar aprovação.
+
+Documentação de referência: https://mediabunny.dev/guide/media-sinks e https://mediabunny.dev/guide/reading-media-files.html.
+
+## Próximo gate
+Confirmar CI do transporte, corrigir falhas; resolver repetição de leituras/latência sem elevar indiscriminadamente memória, validar codecs e áudio/legendas disponíveis, recuperação por autorização e posição, controles e perfis no overlay existente. WebCodecs/CORS/Range dependem de fonte e aparelho. RC2 permanece bloqueada. Nenhum código distribuído alterado, nenhum deploy em homologação ou produção, TV ao vivo e infraestrutura preservadas, sem serviço adicional.
