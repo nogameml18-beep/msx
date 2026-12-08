@@ -2,7 +2,7 @@ name: Native TS capability laboratory
 on:
   push:
     branches: [whovision-cinema-v1]
-    paths: [test_native_ts_vlc.py, test_native_ts_mpv.py, .github/workflows/native-ts-lab.yml]
+    paths: [test_native_ts_vlc.py, test_native_ts_mpv.py, test_ts_range_decode.py, .github/workflows/native-ts-lab.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,5 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install mpv and FFmpeg in disposable runner
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg mpv
+      - name: Verify TS frame identity with FFmpeg before native player test
+        run: python3 test_ts_range_decode.py
       - name: Original TS over HTTP range — duration, seek and reopen
         run: python3 test_native_ts_mpv.py
