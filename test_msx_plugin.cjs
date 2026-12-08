@@ -193,7 +193,7 @@ function grid(data){
   searchOverride={version:'stale-revision',items:[{kind:'movie',category:'7',id:'999',name:'Obsoleto',category_name:'Filmes'}],next:null};
   search=await call('sk0');grid(search);assert.ok(!search.pages[0].items.some(i=>i.title==='Obsoleto'));assert.ok(search.pages[0].items.some(i=>i.title.includes('Falha ao buscar')));
   searchOverride=null;await call('sclear');
-  const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));
+  const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));const cinema=settings.items.find(i=>i.title==='Interface Cinema (experimental)');assert.equal(cinema.action,'link:https://example.invalid/tv?from=msx');assert.ok(!cinema.action.includes('token'));grid(settings);
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
   const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedHome.compress,true);grid(indexedHome);assert.ok(!indexedItems.some(i=>String(i.title||'').startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
