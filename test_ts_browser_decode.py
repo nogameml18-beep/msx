@@ -23,7 +23,7 @@ async (bounded) => {
     const reference = await (await fetch('/reference.ts')).blob();
     const local = new Input({formats:[MPEG_TS],source:new BlobSource(reference)});
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
-    const controller=new AbortController(), blockLimit=128*1024, cacheLimit=4*1024*1024, received={bytes:0,calls:0,hits:0,peakCacheBytes:0};
+    const controller=new AbortController(), blockLimit=128*1024, cacheLimit=7*1024*1024, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0};
     const blocks=new Map(),pending=new Map(),seen=new Set();let cachedBytes=0,queue=Promise.resolve();
     let total=null;
     async function range(start,end){
@@ -64,8 +64,14 @@ async (bounded) => {
             else{seen.add(start);received.uniqueBytes=(received.uniqueBytes||0)+bytes.length;}
             if(controller.signal.aborted)throw Error('Source disposed');
             while(cachedBytes+bytes.length>cacheLimit&&blocks.size){
-                const oldest=blocks.keys().next().value;
-                cachedBytes-=blocks.get(oldest).length;blocks.delete(oldest);
+                // Protect the initial program/track metadata and the tail duration probe
+                // from eviction by a sequential read, without increasing combined cache budget.
+                let oldest;
+                for(const key of blocks.keys()){
+                    if(key>=512*1024&&key<total-512*1024){oldest=key;break}
+                }
+                if(oldest===undefined)oldest=blocks.keys().next().value;
+                cachedBytes-=blocks.get(oldest).length;blocks.delete(oldest);received.evictions++;
             }
             blocks.set(start,bytes);cachedBytes+=bytes.length;
             received.peakCacheBytes=Math.max(received.peakCacheBytes,cachedBytes);
@@ -81,7 +87,7 @@ async (bounded) => {
         return sizeRequest;
     }
     const source=bounded?new CustomSource({
-        maxCacheSize:4*1024*1024,prefetchProfile:'none',
+        maxCacheSize:1*1024*1024,prefetchProfile:'fileSystem',
         getSize:size,
         read:async(start,end)=>{
             const length=await size();
@@ -372,7 +378,7 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             if bounded:
                                 self.assertTrue(all(end-start+1<=128*1024 for start,end in selected))
                                 self.assertGreater(result['received']['hits'],0)
-                                self.assertLessEqual(result['received']['peakCacheBytes'],4*1024*1024)
+                                self.assertLessEqual(result['received']['peakCacheBytes'],7*1024*1024)
                                 self.assertEqual(result['received']['bytes'],sum(end-start+1 for start,end in selected))
                             result['mode']='bounded' if bounded else 'default'
                             result['nonzeroRangeRequests']=sum(start>0 for start,end in selected)
