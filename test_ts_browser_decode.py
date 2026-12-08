@@ -23,11 +23,11 @@ SCRIPT = """
 async (config) => {
     const {bounded,blockSize=131072,prefetch='fileSystem',innerCache=1048576}=config;
     const {Input, MPEG_TS, BlobSource, UrlSource, CustomSource, VideoSampleSink} = await import('/mediabunny.mjs');
-    const reference = await (await fetch('/reference.ts')).blob();
+    const reference = await (await fetch(config.reference||'/reference.ts')).blob();
     const local = new Input({formats:[MPEG_TS],source:new BlobSource(reference)});
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
     const {createTsRangeSource}=await import('/ts_range_source.mjs');
-    const custom=bounded?createTsRangeSource({CustomSource},location.origin+'/bounded.ts',{blockSize,innerCache,prefetch}):null;
+    const custom=bounded?createTsRangeSource({CustomSource},location.origin+(config.remote||'/bounded.ts'),{blockSize,innerCache,prefetch}):null;
     const received=custom?custom.received:null;
     const source=custom?custom.source:new UrlSource(location.origin+'/original.ts',{
         maxCacheSize:4*1024*1024,maxParallelRequests:2,requestInit:options,getRetryDelay:()=>null
@@ -58,7 +58,7 @@ async (config) => {
             }finally{if(f)f.close();sample.close()}
         }
         const results=[];
-        for(const target of [65,15,45]){
+        for(const target of (config.targets||[65,15,45])){
             const before=performance.now(), actual=await frame(sink,target,first);
             const expected=await frame(localSink,target,localFirst);
             results.push({target,actual:actual.time,match:actual.hash===expected.hash,hash:actual.hash,
@@ -403,6 +403,17 @@ class BrowserTSRandomAccess(unittest.TestCase):
               '-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p',
               '-c:a','aac','-muxrate','1200k','-f','mpegts',str(path)],check=True,timeout=45)
             data=path.read_bytes()
+            # Qualify a materially different stream: high bitrate, long GOP and reordered frames.
+            stress_path=Path(tmp)/'stress.ts'
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=480x270:rate=24',
+              '-f','lavfi','-i','sine=frequency=440:sample_rate=44100',
+              '-f','lavfi','-i','sine=frequency=880:sample_rate=44100',
+              '-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por',
+              '-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','main',
+              '-preset','veryfast','-g','192','-keyint_min','192','-sc_threshold','0','-bf','2',
+              '-pix_fmt','yuv420p','-c:a','aac','-muxrate','4000k','-f','mpegts',str(stress_path)],check=True,timeout=90)
+            stress_data=stress_path.read_bytes()
+            self.assertGreater(len(stress_data),8*1024*1024)
             requests=[]
             lock=threading.Lock()
             fault={'offline':False,'blocked':0,'authorizations':0,'activeOffline':False,'activeBlocked':0,'activeAuthorizations':0,'etagRequests':0}
@@ -456,6 +467,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_controls.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_recovery.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_recovery.mjs').read_bytes();mime='text/javascript'
+                    elif route in ('/stress.ts','/stress-reference.ts'):
+                        content=stress_data;mime='video/mp2t'
                     elif route in ('/original.ts','/reference.ts','/bounded.ts','/recovery.ts','/active.ts','/etag.ts','/stalled.ts'):
                         if route=='/recovery.ts':
                             with lock:
@@ -484,7 +497,7 @@ class BrowserTSRandomAccess(unittest.TestCase):
                     end=min(len(content)-1,int(match[2])) if match and match[2] else len(content)-1
                     if start>end:
                         self.send_response(416);self.send_header('Content-Range',f'bytes */{len(content)}');self.send_header('Content-Length','0');self.end_headers();return
-                    if body and route in ('/original.ts','/bounded.ts'):
+                    if body and route in ('/original.ts','/bounded.ts','/stress.ts'):
                         with lock:requests.append((route,start,end))
                     self.send_response(206 if match else 200)
                     self.send_header('Content-Type',mime)
@@ -549,6 +562,28 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         print('WV_TS_RANGE_COMPARISON '+json.dumps(measurements),flush=True)
                         self.assertEqual(len(measurements),4)
                         self.assertLessEqual(min(m['bytes'] for m in measurements),len(data))
+                    with self.subTest(mode='long-gop-high-bitrate'):
+                        measurements_stress=[]
+                        for chunk in (None,524288):
+                            config={'bounded':True,'blockSize':131072,'remote':'/stress.ts','reference':'/stress-reference.ts','targets':[81,4,47,18]}
+                            if chunk:config['seekChunk']=chunk
+                            before=len(requests)
+                            result=page.evaluate("(config)=>Promise.race([("+SCRIPT+")(config),new Promise((_,reject)=>setTimeout(()=>reject(Error('Long GOP probe timeout')),90000))])",config)
+                            self.assertAlmostEqual(result['duration'],90,delta=.5)
+                            self.assertEqual(result['tracks'],2)
+                            self.assertEqual(len(result['results']),4)
+                            self.assertEqual(len({r['hash'] for r in result['results']}),4)
+                            for row in result['results']:
+                                self.assertTrue(row['match'],str(row['target']))
+                                self.assertLessEqual(abs(row['actual']-row['target']),.15)
+                            selected=[(start,end) for route,start,end in requests[before:] if route=='/stress.ts']
+                            self.assertTrue(all(end-start+1<=131072 for start,end in selected))
+                            self.assertLessEqual(result['received']['peakCacheBytes'],7*1024*1024)
+                            self.assertEqual(result['received']['bytes'],sum(end-start+1 for start,end in selected))
+                            measurements_stress.append({'seekChunk':chunk or 5242880,'bytes':result['received']['bytes'],'ms':result['metadataAndSeekMs'],'sourceBytes':len(stress_data),'framesMatched':4})
+                        print('WV_TS_LONG_GOP '+json.dumps(measurements_stress),flush=True)
+                        self.assertLessEqual(measurements_stress[1]['bytes'],len(stress_data))
+                        self.assertLess(measurements_stress[1]['bytes'],measurements_stress[0]['bytes'])
                     with self.subTest(mode='range-policy-rejection'):
                         # The previously measured aggressive policy asks for
                         # >4 MiB reads. Reject it explicitly, not as an eligible option.
