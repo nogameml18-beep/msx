@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/dvb_subtitle_region.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_region.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_pixels.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_pixels.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_clut.mjs':
@@ -789,6 +791,39 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_PIXELS '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],18)
+                    with self.subTest(mode='dvb-subtitle-region'):
+                        result=page.evaluate("""async ()=>{
+                            const {defaultDvbColor,parseDvbRegion,composeDvbRegion}=await import('/dvb_subtitle_region.mjs');
+                            const {decodeDvbField}=await import('/dvb_subtitle_pixels.mjs');
+                            function regionSelfTest(color,parse,compose,decode){
+ let cases=0;const check=x=>{if(!x)throw Error('Region assertion '+cases);cases++;};const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const reject=f=>{try{f();return false}catch{return true}};
+ check(eq([0,1,2,3].map(i=>color(2,i)),[[0,0,0,0],[255,255,255,255],[0,0,0,255],[128,128,128,255]]));
+ check(eq(color(4,7),[255,255,255,255])&&eq(color(4,9),[128,0,0,255]));
+ check(eq(color(8,1),[255,0,0,64])&&eq(color(8,8),[0,0,0,128]));
+ check(eq(color(8,0x77),[255,255,255,255])&&eq(color(8,0x80),[128,128,128,255]));
+ check(eq(color(8,0x88),[0,0,0,255])&&eq(color(8,0xff),[128,128,128,255]));
+ check(reject(()=>color(2,4)));
+ const r=parse(Uint8Array.of(5,0x18,0,4,0,2,4,3,0,8,0,42,0,1,0,0));
+ check(r.id===5&&r.width===4&&r.height===2&&r.depth===2&&r.fill&&r.background===2&&eq(r.objects,[{id:42,provider:0,x:1,y:0}]));
+ const o={kind:'bitmap',top:Uint8Array.of(16,0x60,0,240),bottom:new Uint8Array(),nonModifying:false};
+ const objs=new Map([[42,o]]);
+ const pic=compose(r,objs,null,decode,color);
+ const black=[0,0,0,255],white=[255,255,255,255];
+ check(eq([...pic.rgba],[...black,...white,...black,...black,...black,...white,...black,...black]));
+ const custom={entries:new Map([['2:1',[255,0,0,128]]])};
+ check(eq([...compose(r,objs,custom,decode,color).rgba.slice(4,8)],[255,0,0,128]));
+ check(eq([...compose({...r,fill:false,objects:[]},objs,null,decode,color,pic).rgba],[...pic.rgba]));
+ check(eq([...compose({...r,fill:false},new Map([[42,{...o,nonModifying:true}]]),null,decode,color,pic).rgba],[...pic.rgba]));
+ check(reject(()=>compose(r,new Map(),null,decode,color)));
+ check(reject(()=>parse(Uint8Array.of(1,0,0,0,0,1,4,0,0,0))));
+ check(reject(()=>parse(Uint8Array.of(1,0,0,1,0,1,4,0,0,0,0))));
+ return {cases};
+}
+                            return regionSelfTest(defaultDvbColor,parseDvbRegion,composeDvbRegion,decodeDvbField);
+                        }""")
+                        print('WV_DVB_SUBTITLE_REGION '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],14)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
