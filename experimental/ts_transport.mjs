@@ -10,7 +10,7 @@ export class TsTransport {
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
         this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.rangeMetrics=null;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
-        this.track=0;this.trackCount=0;this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;
+        this.track=0;this.trackCount=0;this.audioTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;
     }
     get currentTime(){
         const s=this.session;
@@ -22,7 +22,7 @@ export class TsTransport {
         if(!['http:','https:'].includes(parsed.protocol)||!/\.ts$/i.test(parsed.pathname)||
            (location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Unsupported original TS URL');
         if(this.closed)throw Error('Transport closed');
-        this.intent++;this.stopSession();this.releaseSource();this.ready=false;this.url=parsed.href;this.position=0;this.confirmedPosition=0;this.track=0;this.trackCount=0;this.duration=0;this.error=null;this.paused=true;
+        this.intent++;this.stopSession();this.releaseSource();this.ready=false;this.url=parsed.href;this.position=0;this.confirmedPosition=0;this.track=0;this.trackCount=0;this.audioTracks=[];this.duration=0;this.error=null;this.paused=true;
         const openingEpoch=this.epoch;await this.audio.suspend();
         if(this.closed||openingEpoch!==this.epoch)throw Error('TS open canceled');
         const input=this.makeInput(),epoch=this.epoch;this.probe=input;
@@ -34,7 +34,10 @@ export class TsTransport {
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             if(!Number.isFinite(duration)||duration<=0)throw Error('Unknown TS duration');
             this.duration=duration;
-            this.trackCount=tracks.length;this.ready=true;
+            const audioTracks=await Promise.all(tracks.map(async (track,index)=>({index,language:await track.getLanguageCode(),supported:await track.canDecode()})));
+            if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
+            const preferred=audioTracks.find(t=>t.supported);if(!preferred)throw Error('No supported TS audio track');
+            this.audioTracks=audioTracks;this.track=preferred.index;this.trackCount=tracks.length;this.ready=true;
         }finally{if(this.probe===input){this.probe=null;input.dispose();if(!this.ready)this.releaseSource()}}
     }
     makeInput(){
@@ -172,7 +175,7 @@ export class TsTransport {
         if(!wasPaused){this.paused=false;await this.audio.resume()}
     }
     async selectAudio(index){
-        if(!Number.isInteger(index)||index<0||index>=this.trackCount)throw Error('Invalid audio track');
+        if(!Number.isInteger(index)||index<0||index>=this.trackCount||!this.audioTracks[index]?.supported)throw Error('Invalid or unsupported audio track');
         const position=this.currentTime;this.track=index;await this.seek(position);
     }
     close(){
