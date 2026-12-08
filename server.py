@@ -393,6 +393,22 @@ class Handler(BaseHTTPRequestHandler):
         if identity['role']=='admin':return True
         return bool(db.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',
                                (identity['id'],identity['generation'],identity['group_id'])).fetchone())
+    @staticmethod
+    def device_identity(db,token):
+        # A token is an opaque credential, never a JSON value coerced to text.
+        if not isinstance(token,str) or not 1<=len(token)<=256:return None
+        return db.execute("""SELECT d.*,COALESCE(m.archived,0) AS archived
+            FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+            WHERE d.tokenhash=?""",(digest(token),)).fetchone()
+    @staticmethod
+    def device_denied(db,device,now):
+        return bool(device['blocked'] or device['archived'] or
+                    device['expires']<=now or credits.device_financial_blocked(db,device['code'],now))
+    @staticmethod
+    def touch_device(db,device,now):
+        # Requests in the same second must not contend for redundant writes.
+        if device['seen']!=now:
+            db.execute('UPDATE devices SET seen=? WHERE code=? AND seen!=?',(now,device['code'],now))
     def client_access(self,identity,code,db):
         if not identity:return False
         if identity['role']=='admin':return True
@@ -1317,7 +1333,7 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/api/device/provider/connect','/api/device/provider/status'):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
                 token=d.get('token','')
-                if not isinstance(token,str):raise ValueError('Token inválido')
+                if not isinstance(token,str) or not 1<=len(token)<=256:return self.send(401,{'error':'Dispositivo não registrado'})
                 with connect() as c:
                     r=c.execute("""SELECT d.code,d.expires,d.blocked,d.playlist,COALESCE(m.archived,0) AS archived,
                         COALESCE(m.group_id,0) AS owner,a.group_id AS allowed
@@ -1371,12 +1387,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(status,result)
             if path in ('/api/device/catalog/summary','/api/device/catalog/page','/api/device/catalog/play','/api/device/playlists','/api/device/playlists/select','/api/device/playlists/refresh','/api/device/playlists/refresh-status','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top'):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
-                token=str(d.get('token',''))
+                token=d.get('token')
                 with connect() as c:
-                    device=c.execute('SELECT code,expires,blocked FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
+                    device=self.device_identity(c,token)
                     if not device:return self.send(401,{'error':'Dispositivo não registrado'})
-                    if device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,device['code'],now):return self.send(403,{'error':'Dispositivo sem licença ativa'})
-                    c.execute('UPDATE devices SET seen=? WHERE code=?',(now,device['code']))
+                    if self.device_denied(c,device,now):return self.send(403,{'error':'Dispositivo sem licença ativa'})
+                    self.touch_device(c,device,now)
                 if path=='/api/device/playlists':return self.send(200,[row for row in CATALOG_V3.playlist_rows(device['code']) if row['ready']])
                 if path=='/api/device/playlists/select':return self.send(200,CATALOG_V3.select_playlist(device['code'],str(d.get('playlist',''))))
                 if path=='/api/device/playlists/refresh':
@@ -1393,10 +1409,10 @@ class Handler(BaseHTTPRequestHandler):
                     # return newly resolved media after a known revocation.
                     checked=int(time.time())
                     with connect() as c:
-                        current=c.execute('SELECT code,expires,blocked FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
+                        current=self.device_identity(c,token)
                         if not current or current['code']!=device['code']:
                             return 401,{'error':'Dispositivo não registrado'}
-                        if current['blocked'] or current['expires']<=checked or credits.device_financial_blocked(c,current['code'],checked):
+                        if self.device_denied(c,current,checked):
                             return 403,{'error':'Dispositivo sem licença ativa'}
                     return None
                 if path.startswith('/api/device/xtream/'):
@@ -1451,18 +1467,20 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('INSERT INTO claimable_devices(code) VALUES (?)',(code,))
                 return self.send(200,{'code':code,'mac':device_mac(code),'token':token})
             if path=='/api/device/status':
-                token=str(d.get('token',''))
+                token=d.get('token')
                 with connect() as c:
-                    r=c.execute('SELECT * FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
+                    r=self.device_identity(c,token)
                     if not r:return self.send(401,{'error':'Dispositivo não registrado'})
-                    c.execute('UPDATE devices SET seen=? WHERE code=?',(now,r['code']))
+                    self.touch_device(c,r,now)
                     financial=credits.device_financial_blocked(c,r['code'],now)
-                    if r['expires']>now and not r['blocked'] and not financial:
-                        c.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=COALESCE(first_used_at,excluded.first_used_at)",(r['code'],now,now))
+                    if r['expires']>now and not r['blocked'] and not r['archived'] and not financial:
+                        used=c.execute('SELECT first_used_at FROM billing_device_usage WHERE code=?',(r['code'],)).fetchone()
+                        if not used or used['first_used_at'] is None:
+                            c.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=excluded.first_used_at WHERE billing_device_usage.first_used_at IS NULL",(r['code'],now,now))
                     claimable=c.execute('SELECT 1 FROM claimable_devices WHERE code=? AND NOT EXISTS(SELECT 1 FROM client_meta WHERE code=?)',(r['code'],r['code'])).fetchone()
                     allowed=c.execute("""SELECT 1 FROM provider_login_allowed a LEFT JOIN client_meta m ON m.code=a.code
                         WHERE a.code=? AND a.group_id=COALESCE(m.group_id,0) AND COALESCE(m.archived,0)=0""",(r['code'],)).fetchone()
-                status='blocked' if r['blocked'] or financial else ('pending' if not r['expires'] else ('expired' if r['expires']<=now else 'active'))
+                status='blocked' if r['blocked'] or r['archived'] or financial else ('pending' if not r['expires'] else ('expired' if r['expires']<=now else 'active'))
                 legacy_playlist='[]' if CATALOG_V3 is not None and CATALOG_V3.primary_removed(r['code']) else r['playlist']
                 result={'code':r['code'],'mac':device_mac(r['code']),'status':status,'expires':r['expires'],'revision':digest(legacy_playlist) if status=='active' else ''}
                 if status=='pending' and claimable and not r['name'] and r['playlist']=='[]':
