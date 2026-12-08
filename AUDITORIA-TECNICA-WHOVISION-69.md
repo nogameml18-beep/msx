@@ -1,0 +1,10 @@
+# WhoVision Cinema — revisão 69: maratona TS comprovada e recuperação integrada
+
+## Evidência confirmada
+Run 48169835100/job 147844492459: cinema-ts-e2e success. Fluxo Cinema completo em backend descartável: checkpoint 18 s, retomada 18,3 s, segundo perfil 0,6 s, isolamento confirmado, próximo episódio em TS reproduziu quadros em 0,6 s após término natural do anterior e seleção do botão próximo. Não comprova temporizador automático sem interação, nem hardware. Run 48169834452: servidor, protocolo MSX e testes unitários web aprovados; browser job 147844489566 reprovado somente pelo gate de seek TS no player distribuído; HLS recuperação de segmento 594 ms, MP4 reabertura/retry autorização 1566 ms, 17,004335 s. Job 147844491829: transporte, recuperação e controles experimentais passaram; banda continua 15.068.445 vs 13.495.580 bytes (não flexibilizada).
+
+## Alterações
+7c63f16 experimental/cinema_ts_bridge.js: erro do motor de laboratório entra no retryPlayback existente, compartilha orçamento de até duas tentativas 1,5/3 s entre mídia e autorização, preserva checkpoint confirmado, cancela maratona e evita agendamento duplicado. Não distingue todas as falhas permanentes do decoder de falha de rede; todas podem consumir o orçamento limitado. f0146f7: preserva identidade TS no retry da mesma mídia e recusa formato diferente retornado pelo provedor, sem fallback silencioso. 1f3e2e2 test_vod_formats.py: no cenário Cinema experimental injeta reset HTTP na reabertura de filme salvo, primeira consulta real de status retorna 503, exige nova autorização Xtream e quadros reais na posição previamente persistida, sem clique de retry. Não equivale a queda de rede durante reprodução contínua. Run 48171065585 em fila na consulta, sem resultado conclusivo.
+
+## Release
+RC2 bloqueada por consumo de banda e paridade no player normal. Próximo: verificar o CI de reconexão, testar perda de rede durante reprodução ativa e recusa de licença/formato no candidato, cancelamento de maratona, legendas e otimização de leitura. Validação física MSX e homologação hospedada pendentes. Nenhum deploy, contratação, alteração da TV ao vivo ou produção.
