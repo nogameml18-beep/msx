@@ -1,0 +1,163 @@
+/**
+ * Experimental TS transport; not wired into the shipped player.
+ * Uses original TS bytes, WebCodecs decoding and Web Audio clock.
+ * No source substitution. Exposes real position, seek, pause and audio selection.
+ * A stalled decoder fails closed; network recovery is not implemented here.
+ */
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+export class TsTransport {
+    constructor(library,canvas,audio,destination=audio.destination){
+        this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
+        this.audio=audio;this.destination=destination;this.epoch=0;this.session=null;
+        this.duration=0;this.position=0;this.paused=true;this.closed=false;
+        this.track=0;this.trackCount=0;this.error=null;this.drawn=0;
+    }
+    get currentTime(){
+        const s=this.session;
+        if(!s||!s.started)return this.position;
+        return Math.min(this.duration,Math.max(s.target,s.target+this.audio.currentTime-s.base));
+    }
+    async open(url){
+        const parsed=new URL(url,location.href);
+        if(!['http:','https:'].includes(parsed.protocol)||!/\.ts$/i.test(parsed.pathname)||
+           (location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Unsupported original TS URL');
+        if(this.closed)throw Error('Transport closed');
+        this.stopSession();this.url=parsed.href;this.position=0;this.track=0;this.paused=true;
+        const input=this.makeInput();
+        try{
+            const video=await input.getPrimaryVideoTrack(),tracks=await input.getAudioTracks();
+            if(!video||!(await video.canDecode())||!tracks.length)throw Error('Required TS decoders unavailable');
+            const first=await video.getFirstTimestamp();
+            this.duration=await video.computeDuration()-first;
+            if(!Number.isFinite(this.duration)||this.duration<=0)throw Error('Unknown TS duration');
+            this.trackCount=tracks.length;
+        }finally{input.dispose()}
+    }
+    makeInput(){
+        const {Input,MPEG_TS,UrlSource}=this.lib;
+        return new Input({formats:[MPEG_TS],source:new UrlSource(this.url,{
+            maxCacheSize:4*1024*1024,maxParallelRequests:2,
+            requestInit:{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'},
+            getRetryDelay:()=>null
+        })});
+    }
+    stopSession(){
+        this.position=this.currentTime;this.epoch++;
+        const s=this.session;this.session=null;
+        if(!s)return;
+        cancelAnimationFrame(s.raf);
+        for(const frame of s.frames)frame.frame.close();
+        s.frames.length=0;
+        for(const node of s.nodes){try{node.stop()}catch{}node.disconnect()}
+        s.nodes.clear();s.input.dispose();
+    }
+    async startAt(target){
+        this.stopSession();this.position=target;this.error=null;
+        await this.audio.suspend();
+        if(this.closed)throw Error('Transport closed');
+        const s={epoch:this.epoch,target,input:this.makeInput(),frames:[],nodes:new Set(),
+            base:this.audio.currentTime+.1,audioUntil:target,lastFrame:target,videoDone:false,
+            audioDone:false,started:false,raf:0,peakFrames:0,peakNodes:0};
+        this.session=s;
+        const valid=()=>!this.closed&&this.session===s&&s.epoch===this.epoch;
+        const fail=e=>{
+            if(!valid())return;
+            this.error=e instanceof Error?e:Error('TS decode failed');
+            this.paused=true;this.stopSession();this.audio.suspend().catch(()=>{});
+        };
+        try{
+            const video=await s.input.getPrimaryVideoTrack(),tracks=await s.input.getAudioTracks();
+            if(!valid())return;
+            const track=tracks[this.track];
+            if(!video||!track||!(await track.canDecode()))throw Error('Selected audio cannot decode');
+            const first=await video.getFirstTimestamp();
+            const start=first+target;
+            const {VideoSampleSink,AudioBufferSink}=this.lib;
+            // Continuous iterators: no per-window seeking. Backpressure bounds retained samples.
+            const videoTask=(async()=>{
+                for await(const sample of new VideoSampleSink(video).samples(start)){
+                    try{
+                        if(!valid())return;
+                        while(valid()&&s.frames.length>=8)await wait(12);
+                        if(!valid())return;
+                        s.frames.push({frame:sample.toVideoFrame(),t:sample.timestamp-first});
+                        s.peakFrames=Math.max(s.peakFrames,s.frames.length);
+                    }finally{sample.close()}
+                }
+                s.videoDone=true;
+            })().catch(fail);
+            const audioTask=(async()=>{
+                for await(const item of new AudioBufferSink(track).buffers(start)){
+                    if(!valid())return;
+                    const t=item.timestamp-first,skip=Math.max(0,target-t);
+                    if(skip>=item.buffer.duration)continue;
+                    while(valid()&&(s.nodes.size>=96||s.audioUntil>this.currentTime+1.25))await wait(12);
+                    if(!valid())return;
+                    const when=s.base+Math.max(0,t-target);
+                    if(s.started&&when<this.audio.currentTime-.08)throw Error('TS audio buffer underrun');
+                    const node=this.audio.createBufferSource();node.buffer=item.buffer;node.connect(this.destination);
+                    s.nodes.add(node);node.onended=()=>{s.nodes.delete(node);node.disconnect()};
+                    try{node.start(when,skip)}catch(e){s.nodes.delete(node);node.disconnect();throw e}
+                    s.audioUntil=Math.max(s.audioUntil,t+item.buffer.duration);
+                    s.peakNodes=Math.max(s.peakNodes,s.nodes.size);
+                }
+                s.audioDone=true;
+            })().catch(fail);
+            s.tasks=[videoTask,audioTask];
+            const deadline=performance.now()+8000;
+            while(valid()&&(!s.frames.length||s.audioUntil<Math.min(this.duration,target+.25))){
+                if(performance.now()>deadline)throw Error('TS startup timeout');
+                await wait(12);
+            }
+            if(!valid())return;
+            s.started=true;
+            const render=()=>{
+                if(!valid())return;
+                try{
+                    const now=this.currentTime;
+                    let last=null;
+                    while(s.frames.length&&s.frames[0].t<=now+.015){
+                        if(last)last.frame.close();last=s.frames.shift();
+                    }
+                    if(last){
+                        try{this.ctx.drawImage(last.frame,0,0,this.canvas.width,this.canvas.height);
+                            this.drawn++;s.lastFrame=last.t;
+                        }finally{last.frame.close()}
+                    }
+                    if(!this.paused&&now>target+.25&&(
+                        (!s.audioDone&&now>s.audioUntil+.1)||
+                        (!s.videoDone&&!s.frames.length&&now>s.lastFrame+.35))){
+                        fail(Error('TS buffer underrun'));return;
+                    }
+                    if(now>=this.duration-.03){this.position=this.duration;this.pause().catch(fail);return}
+                    s.raf=requestAnimationFrame(render);
+                }catch(e){fail(e)}
+            };
+            s.raf=requestAnimationFrame(render);
+        }catch(e){fail(e);throw e}
+    }
+    async play(){
+        if(this.closed||!this.url)throw Error('Transport unavailable');
+        if(this.position>=this.duration)this.position=0;
+        if(!this.session)await this.startAt(this.position);
+        if(!this.session||this.error)throw this.error||Error('TS startup canceled');
+        this.paused=false;await this.audio.resume();
+    }
+    async pause(){this.paused=true;await this.audio.suspend();this.position=this.currentTime}
+    async seek(seconds){
+        if(!Number.isFinite(seconds)||!this.url||this.closed)throw Error('Invalid seek');
+        const wasPaused=this.paused;
+        this.paused=true;await this.startAt(Math.max(0,Math.min(this.duration-.1,seconds)));
+        if(!this.session||this.error)throw this.error||Error('TS seek canceled');
+        if(!wasPaused)await this.play();
+    }
+    async selectAudio(index){
+        if(!Number.isInteger(index)||index<0||index>=this.trackCount)throw Error('Invalid audio track');
+        const position=this.currentTime;this.track=index;await this.seek(position);
+    }
+    close(){
+        if(this.closed)return;
+        this.stopSession();this.closed=true;this.paused=true;
+        return this.audio.close();
+    }
+}
