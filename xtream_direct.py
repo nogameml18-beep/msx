@@ -64,6 +64,10 @@ def identifier(value):
     if not SAFE_ID.fullmatch(s):raise ValueError('Identificador inválido na resposta do provedor')
     return s
 
+class ProviderBusy(ValueError):
+    """Temporary local admission or wait limit, not invalid client input."""
+
+
 class XtreamDirect:
     def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL):
         self.opener=opener
@@ -147,10 +151,10 @@ class XtreamDirect:
         with self.lock:
             if owner in self.refreshes:
                 self.metrics['refresh_busy']+=1
-                raise ValueError('Atualização desta lista em andamento')
+                raise ProviderBusy('Atualização desta lista em andamento')
             if len(self.refreshes)>=MAX_REFRESH_FLIGHTS:
                 self.metrics['refresh_busy']+=1
-                raise ValueError('Atualizações ocupadas; tente novamente')
+                raise ProviderBusy('Atualizações ocupadas; tente novamente')
             ticket={'invalidated':False}
             self.refreshes[owner]=ticket
         success=False
@@ -187,7 +191,7 @@ class XtreamDirect:
     def _wait_flight(self,flight):
         if not flight['event'].wait(CACHE_WAIT_SECONDS):
             with self.lock:self.metrics['timeouts']+=1
-            raise ValueError('Consulta em andamento; tente novamente')
+            raise ProviderBusy('Consulta em andamento; tente novamente')
         with self.lock:
             if flight['invalidated']:
                 raise ValueError('Lista atualizada; tente novamente')
@@ -214,13 +218,13 @@ class XtreamDirect:
                 if leader:
                     if len(self.flights)>=MAX_CACHE_FLIGHTS or sum(k[0]==owner for k in self.flights)>=MAX_OWNER_CACHE_FLIGHTS:
                         self.metrics['busy']+=1
-                        raise ValueError('Provedor ocupado; tente novamente')
+                        raise ProviderBusy('Provedor ocupado; tente novamente')
                     flight={'event':threading.Event(),'invalidated':False,'raw':None,'waiters':0}
                     self.flights[key]=flight;self.metrics['misses']+=1
                 else:
                     if self.waiters>=MAX_CACHE_WAITERS or flight['waiters']>=MAX_WAITERS_PER_FLIGHT:
                         self.metrics['waiter_busy']+=1
-                        raise ValueError('Muitas solicitações em espera; tente novamente')
+                        raise ProviderBusy('Muitas solicitações em espera; tente novamente')
                     self.waiters+=1;flight['waiters']+=1;self.metrics['joined']+=1
         if raw is not None:return json.loads(raw)
         if not leader:
