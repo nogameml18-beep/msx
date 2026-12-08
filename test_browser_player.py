@@ -193,6 +193,8 @@ class BrowserTests(unittest.TestCase):
                     # Wide landscape device from the physical test: header and hero
                     # must not overlap at the top of the catalogue.
                     page.set_viewport_size({'width':1356,'height':610})
+                    page.evaluate('window.scrollTo(0,0)')
+                    page.wait_for_function("window.scrollY===0")
                     self.assertTrue(page.evaluate("""() => {
                         const hero=document.querySelector('.homeHero'), header=document.querySelector('.top');
                         return hero.getBoundingClientRect().top>=header.getBoundingClientRect().bottom-1 &&
@@ -398,8 +400,29 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
                     page.wait_for_function("document.getElementById('video').currentTime > 0.2")
+                    expect(page.locator('#mediaSeek')).to_be_enabled()
+                    expect(page.locator('#mediaDuration')).to_have_text('0:45')
+                    page.locator('#mediaToggle').click()
+                    page.wait_for_function("document.getElementById('video').paused")
+                    expect(page.locator('#mediaToggle')).to_have_attribute('aria-label','Reproduzir')
+                    page.evaluate("document.getElementById('video').currentTime=15")
+                    page.wait_for_function("!document.getElementById('video').seeking")
+                    page.locator('#mediaForward10').click()
+                    page.wait_for_function("Math.abs(document.getElementById('video').currentTime-25)<0.5 && !document.getElementById('video').seeking")
+                    page.locator('#mediaBack10').click()
+                    page.wait_for_function("Math.abs(document.getElementById('video').currentTime-15)<0.5 && !document.getElementById('video').seeking")
+                    for label,fit in (('Preencher','cover'),('Esticar','fill'),('Original','contain')):
+                        page.locator('#mediaFit').click()
+                        expect(page.locator('#mediaFit')).to_have_attribute('aria-label','Tela: '+label)
+                        self.assertEqual(page.locator('#video').evaluate('(v)=>getComputedStyle(v).objectFit'),fit)
+                    page.locator('#mediaTracks').click()
+                    expect(page.locator('#settingsModal')).to_contain_text('Nenhuma faixa adicional')
+                    page.get_by_role('button',name='Fechar',exact=True).click()
+                    page.locator('#mediaToggle').click()
+                    page.wait_for_function("!document.getElementById('video').paused")
                     page.locator('#cinemaToggle').click()
                     expect(page.locator('#play')).to_have_class(re.compile('cinemaMode'))
+                    if evidence:page.screenshot(path=str(output/'web-premium-player-720p.png'),animations='disabled')
                     page.wait_for_function("document.getElementById('play').classList.contains('cinemaIdle')",timeout=10000)
                     page.keyboard.press('ArrowRight')
                     expect(page.locator('#back')).to_be_focused()
@@ -419,7 +442,7 @@ class BrowserTests(unittest.TestCase):
                     page.keyboard.press('Tab')
                     expect(page.locator('#playDiagnostics')).to_be_focused()
                     page.keyboard.press('Tab')
-                    expect(page.locator('#video')).to_be_focused()
+                    expect(page.locator('#mediaSeek')).to_be_focused()
                     page.locator('#back').focus()
                     page.keyboard.press('ArrowUp')
                     self.assertTrue(page.evaluate("document.getElementById('play').contains(document.activeElement)"))
