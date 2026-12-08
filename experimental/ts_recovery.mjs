@@ -61,7 +61,7 @@ export class TsRecovery {
             throw lastError;
         })().catch(async e=>{
             // A stale scope must never leave a newly authorized decoder running.
-            if(!valid())await this.engine.close();
+            if(!valid()||e.permanent||[401,403,409].includes(e.status||e.code))await this.engine.close();
             throw e;
         });
         this.pending=job;
