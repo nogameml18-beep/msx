@@ -97,6 +97,33 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#settingsShortcut')).to_be_visible()
                     expect(page.locator('#settingsShortcut + #profileShortcut')).to_have_count(1)
                     expect(page.locator('.side')).to_be_hidden()
+                    # The optional MSX link must never silently register a second
+                    # device or use an unrelated browser device token.
+                    web_token=page.evaluate("localStorage.getItem('wv_device_token')")
+                    pilot=ctx.new_page()
+                    duplicate=[]
+                    pilot.on('request',lambda req:duplicate.append(req.url) if req.url.endswith('/api/device/register') else None)
+                    pilot.goto(base+'/health')
+                    pilot.goto(base+'/tv?from=msx')
+                    expect(pilot.locator('#state')).to_contain_text('não compartilha o registro nativo')
+                    expect(pilot.locator('#entryExitMsx')).to_be_visible()
+                    self.assertEqual(duplicate,[])
+                    pilot.locator('#entryExitMsx').click()
+                    expect(pilot).to_have_url(base+'/health')
+                    # A fixture simulates the shared native registration storage.
+                    # The browser must verify that existing device through the API.
+                    page.evaluate("(token)=>localStorage.setItem('wv_native_token',token)",web_token)
+                    pilot.goto(base+'/tv?from=msx')
+                    expect(pilot.locator('#catalog')).to_be_visible()
+                    expect(pilot.locator('#code')).to_have_text(mac)
+                    expect(pilot.locator('#exitMsx')).to_be_visible()
+                    self.assertEqual(duplicate,[])
+                    self.assertEqual(pilot.evaluate("localStorage.getItem('wv_device_token')"),web_token)
+                    pilot.locator('#exitMsx').click()
+                    expect(pilot).to_have_url(base+'/health')
+                    pilot.close()
+                    page.evaluate("localStorage.removeItem('wv_native_token')")
+                    expect(page.locator('#exitMsx')).to_be_hidden()
                     def nav(name):
                         page.locator('#topNav').get_by_role('button',name=name,exact=False).click()
                     # 720p and 1080p TV layout: no horizontal page overflow, usable rails and remote focus.
