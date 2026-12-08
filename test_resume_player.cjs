@@ -239,3 +239,31 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  }
  scope.v3={direct:false,version:'r'};assert.equal(scope.episodeReturnMatches(origin,ep),false);
 }
+
+
+/* VOD format choice: source ordering is bounded, never rewrites an extension. */
+{
+ const ctx=vm.createContext({URL,location:{protocol:'https:'}});
+ const start=js.indexOf('function vodCandidates('),end=js.indexOf('function startFullMedia(',start);
+ assert.ok(start>=0&&end>start);
+ vm.runInContext(js.slice(start,end),ctx);
+ const primary='https://example.invalid/title.ts';
+ const hls={format:'hls',url:'https://example.invalid/title.m3u8'};
+ const mp4={format:'mp4',url:'https://example.invalid/title.mp4'};
+ assert.deepEqual(Array.from(ctx.vodCandidates(primary,[hls,mp4],{})),[hls.url,mp4.url,primary]);
+ assert.deepEqual(Array.from(ctx.vodCandidates(primary,[],{})),[primary]);
+ assert.deepEqual(Array.from(ctx.vodCandidates('http://example.invalid/title.mp4',[hls],{})),[hls.url,'http://example.invalid/title.mp4']);
+ assert.deepEqual(Array.from(ctx.vodCandidates(primary,[{format:'mp4',url:'https://example.invalid/title.ts'},{format:'hls',url:'javascript:invalid'}],{})),[primary]);
+ assert.deepEqual(Array.from(ctx.vodCandidates(hls.url,[hls],{})),[hls.url]);
+ console.log('VOD candidate priority, source identity contract and protocol guards passed');
+}
+/* Resume waits for a real range; linear direct TS never replaces saved progress. */
+{
+ const v={readyState:1,duration:90,currentTime:0,seekable:{length:0},_wvMetric:{format:'HLS.js'}};
+ const ctx=vm.createContext({playing:true,chosen:{kind:'movie'},resumeReady:false,resumeSeek:45});
+ vm.runInContext(js.slice(js.indexOf('function applyVodResume('),js.indexOf("$('video').onloadedmetadata=function(){applyVodResume",js.indexOf('function applyVodResume('))),ctx);
+ ctx.applyVodResume(v);assert.equal(ctx.resumeSeek,45);assert.equal(ctx.resumeReady,false);
+ v.seekable={length:1,start:()=>0,end:()=>90};ctx.applyVodResume(v);assert.equal(v.currentTime,45);assert.equal(ctx.resumeReady,true);
+ ctx.resumeReady=false;ctx.resumeSeek=50;v._wvMetric={format:'mpegts.js',linearOnly:true};ctx.applyVodResume(v);assert.equal(ctx.resumeSeek,50);assert.equal(ctx.resumeReady,false);assert.equal(v.currentTime,45);
+ console.log('Deferred VOD resume and linear TS progress protection passed');
+}
