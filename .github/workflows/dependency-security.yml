@@ -38,6 +38,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Verify integrity guard against offline fixtures
+        run: python3 -m unittest -v test_media_integrity
+      - name: Verify real media tarballs and record digests
+        run: sh build_media_assets.sh "$RUNNER_TEMP/wv-verified-media"
       - name: Extract exact player package versions from the build
         run: |
           python3 - <<'PY'
