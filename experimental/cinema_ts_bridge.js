@@ -78,7 +78,12 @@
         // The real title authorization has already completed in play()/retryPlayback().
         Promise.all([import('/lab-ts/mediabunny.mjs'),import('/lab-ts/ts_transport.mjs'),import('/lab-ts/ts_controls.mjs')]).then(async function(parts){
             if(!valid())return;
-            var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio);
+            var factory=null;
+            if(window.__wvLabBoundedSource){
+                var rangeModule=await import('/lab-ts/ts_range_source.mjs');if(!valid())return;
+                factory=rangeModule.createTsRangeSource;
+            }
+            var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory);
             canvas._wvTs=engine; // lab assertion only; never persisted
             await engine.open(url);if(!valid())return;
             if(requested>0&&requested<engine.duration-.5)await engine.seek(requested);
