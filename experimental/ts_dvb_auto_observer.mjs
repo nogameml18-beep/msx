@@ -52,9 +52,9 @@ export class AutomaticDvbObserver {
     if(!this.reader){
      this.reader=new CachedSubtitleReader(s.readCached,new DvbSubtitlePipeline(this.canvas,s.track));
      s.readerEpoch=this.reader.start(r.status==='candidate'?r.anchor:{...r.anchor,offset:r.windowStart});
-     s.anchorTime=f.mediaSeconds;this.metrics.acquisitions++;
+     s.anchorTime=f.mediaSeconds;s.initializing=true;this.status='reconstructing';this.metrics.acquisitions++;
     }
-    s.end=Math.max(this.reader.session.offset,r.windowEnd);this.status='ready';
+    s.end=Math.max(this.reader.session.offset,r.windowEnd);
    }else if(!this.reader)this.status=r.status;
   }
   if(!this.reader)return;
@@ -64,7 +64,12 @@ export class AutomaticDvbObserver {
   // rounding (e.g. 1.5000000000000002 versus 1.5). Do not wait forever for
   // a suspended audio clock to reach that representational difference.
   const epsilon=0.000001;
-  if(c.mediaSeconds+epsilon>=s.anchorTime)this.reader.render(Math.max(c.mediaSeconds,s.anchorTime),s.readerEpoch,this.viewport());
+  // Do not publish intermediate historical pages before initial replay completes.
+  if(s.initializing&&p.status!=='caught-up')return;
+  if(c.mediaSeconds+epsilon>=s.anchorTime){
+   this.reader.render(Math.max(c.mediaSeconds,s.anchorTime),s.readerEpoch,this.viewport());
+   s.initializing=false;this.status='ready';
+  }
  }
  drop(status){
   if(this.reader)this.reader.stop();
