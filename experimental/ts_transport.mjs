@@ -10,7 +10,7 @@ export class TsTransport {
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
         this.audio=audio;this.destination=destination;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.paused=true;this.closed=false;
-        this.track=0;this.trackCount=0;this.error=null;this.drawn=0;this.intent=0;this.ready=false;
+        this.track=0;this.trackCount=0;this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;
     }
     get currentTime(){
         const s=this.session;
@@ -22,7 +22,7 @@ export class TsTransport {
         if(!['http:','https:'].includes(parsed.protocol)||!/\.ts$/i.test(parsed.pathname)||
            (location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Unsupported original TS URL');
         if(this.closed)throw Error('Transport closed');
-        this.intent++;this.stopSession();this.ready=false;this.url=parsed.href;this.position=0;this.track=0;this.trackCount=0;this.duration=0;this.error=null;this.paused=true;
+        this.intent++;this.stopSession();this.releaseSource();this.ready=false;this.url=parsed.href;this.position=0;this.track=0;this.trackCount=0;this.duration=0;this.error=null;this.paused=true;
         const openingEpoch=this.epoch;await this.audio.suspend();
         if(this.closed||openingEpoch!==this.epoch)throw Error('TS open canceled');
         const input=this.makeInput(),epoch=this.epoch;this.probe=input;
@@ -35,15 +35,25 @@ export class TsTransport {
             if(!Number.isFinite(duration)||duration<=0)throw Error('Unknown TS duration');
             this.duration=duration;
             this.trackCount=tracks.length;this.ready=true;
-        }finally{if(this.probe===input){this.probe=null;input.dispose()}}
+        }finally{if(this.probe===input){this.probe=null;input.dispose();if(!this.ready)this.releaseSource()}}
     }
     makeInput(){
         const {Input,MPEG_TS,UrlSource}=this.lib;
-        return new Input({formats:[MPEG_TS],source:new UrlSource(this.url,{
-            maxCacheSize:4*1024*1024,maxParallelRequests:2,
-            requestInit:{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'},
-            getRetryDelay:()=>null
-        })});
+        // Keep a single source reference for this open title. Disposing an Input
+        // closes its decoders; the source cache survives only within this title.
+        if(!this.sourceLease){
+            const source=new UrlSource(this.url,{
+                maxCacheSize:4*1024*1024,maxParallelRequests:2,
+                requestInit:{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'},
+                getRetryDelay:()=>null
+            });
+            this.sourceLease=source.ref();
+        }
+        return new Input({formats:[MPEG_TS],source:this.sourceLease.source});
+    }
+    releaseSource(){
+        const lease=this.sourceLease;this.sourceLease=null;
+        if(lease&&!lease.freed)lease.free();
     }
     stopSession(){
         this.position=this.currentTime;this.epoch++;
@@ -70,7 +80,7 @@ export class TsTransport {
             if(!valid())return;
             this.error=e instanceof Error?e:Error('TS decode failed');
             const confirmed=s.started?Math.min(this.currentTime,Math.max(s.target,s.lastFrame)):s.target;
-            this.intent++;this.paused=true;this.stopSession();this.position=confirmed;this.audio.suspend().catch(()=>{});
+            this.intent++;this.paused=true;this.stopSession();this.position=confirmed;this.releaseSource();this.audio.suspend().catch(()=>{});
         };
         try{
             const video=await s.input.getPrimaryVideoTrack(),tracks=await s.input.getAudioTracks();
@@ -165,7 +175,7 @@ export class TsTransport {
     }
     close(){
         if(this.closed)return;
-        this.intent++;this.stopSession();this.closed=true;this.ready=false;this.paused=true;
+        this.intent++;this.stopSession();this.releaseSource();this.closed=true;this.ready=false;this.paused=true;
         return this.audio.close();
     }
 }
