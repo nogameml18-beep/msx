@@ -1307,6 +1307,26 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertTrue(result['rejectedEarly'] and result['acceptedEqual'])
                         print('WV_TS_DVB_CLOCK_ROUNDING '+json.dumps(result),flush=True)
+                    with self.subTest(mode='dvb-initial-replay-atomic'):
+                        result=page.evaluate("""async ()=>{
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+                            const observer=new AutomaticDvbObserver(canvas,()=>null);
+                            observer.start({epoch:1,tracks:[{kind:'dvb',pid:300,language:'por'}],packetStride:188,videoPid:256,readCached:()=>null,cachedRanges:()=>[]});
+                            observer.select(0,1);observer.frame({epoch:1,mediaSeconds:3.5,videoTimestamp:5});
+                            const s=observer.session;s.anchorTime=3.5;s.end=188*200;s.readerEpoch=7;s.lastProbe=performance.now();s.initializing=true;
+                            observer.status='reconstructing';
+                            let calls=0,renders=0;
+                            observer.reader={session:{offset:0},pump:()=>({status:++calls===1?'budget':'caught-up',frames:1}),render:()=>{renders++},stop:()=>{}};
+                            observer.clock({epoch:1,mediaSeconds:3.5,paused:true});
+                            const intermediateHidden=renders===0&&observer.status==='reconstructing';
+                            observer.clock({epoch:1,mediaSeconds:3.5,paused:true});
+                            const readyAfterReplay=renders===1&&observer.status==='ready'&&!s.initializing;
+                            observer.stop();
+                            return {intermediateHidden,readyAfterReplay};
+                        }""")
+                        self.assertTrue(result['intermediateHidden'] and result['readyAfterReplay'])
+                        print('WV_TS_DVB_ATOMIC_REPLAY '+json.dumps(result),flush=True)
                     with self.subTest(mode='automatic-continuous-dvb'):
                         result=page.evaluate("""async ()=>{
                             const lib=await import('/mediabunny.mjs');
@@ -1356,10 +1376,11 @@ class BrowserTSRandomAccess(unittest.TestCase):
                                 return {held,forward,cleared,backward,closed:alpha()===0,errors,metrics,rejected,off,stayedOff,reenabled,sameSession};
                             }finally{await engine.close()}
                         }""")
-                        self.assertTrue(all(result[k] for k in ('held','forward','cleared','backward','closed','rejected','off','stayedOff','reenabled','sameSession')))
+                        print('WV_TS_DVB_AUTO_CONTINUOUS '+json.dumps(result),flush=True)
+                        for key in ('held','forward','cleared','backward','closed','rejected','off','stayedOff','reenabled','sameSession'):
+                            self.assertTrue(result[key],f'Automatic DVB failed: {key}; {result}')
                         self.assertEqual(result['errors'],0)
                         self.assertGreaterEqual(result['metrics']['acquisitions'],4)
-                        print('WV_TS_DVB_AUTO_CONTINUOUS '+json.dumps(result),flush=True)
                     with self.subTest(mode='continuous-dvb-observer'):
                         result=page.evaluate("""async manifest=>{
                             const library=await import('/mediabunny.mjs');
