@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/dvb_subtitle_page.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_page.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_region.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_region.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_pixels.mjs':
@@ -824,6 +826,41 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_REGION '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],14)
+                    with self.subTest(mode='dvb-subtitle-page'):
+                        result=page.evaluate("""async ()=>{
+                            const {DvbPageDecoder}=await import('/dvb_subtitle_page.mjs');
+                            const {parseDvbPayload}=await import('/dvb_subtitle_segments.mjs');
+                            const {parseDvbClut}=await import('/dvb_subtitle_clut.mjs');
+                            const {decodeDvbField}=await import('/dvb_subtitle_pixels.mjs');
+                            const {parseDvbRegion,composeDvbRegion,defaultDvbColor}=await import('/dvb_subtitle_region.mjs');
+                            function pageSelfTest(Decoder,api){
+ let cases=0;const check=x=>{if(!x)throw Error('DVB page assertion '+cases);cases++;};
+ const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b),seg=(type,page,b)=>[15,type,page>>8,page&255,b.length>>8,b.length&255,...b];
+ const payload=(...s)=>Uint8Array.of(32,0,...s.flat(),255);
+ const page=(state=1,regions=[5,0,0,20,0,30])=>seg(16,1,[5,0x10|(state<<2),...regions]);
+ const region=seg(17,1,[5,0x18,0,4,0,2,4,3,0,8,0,42,0,1,0,0]);
+ const field=[16,0x60,0,240],object=seg(19,2,[0,42,0,0,field.length,0,0,...field]);
+ const end=seg(128,1,[]),clut=seg(18,2,[3,0,1,0x81,81,240,90,0]),d=new Decoder(1,2,api);
+ check(d.push(payload(page(),region),90000).length===0);
+ const f=d.push(payload(object,end),90000)[0];
+ check(f.acquired&&f.pts90k===90000&&f.timeout===5&&f.width===720&&f.height===576);
+ check(f.regions.length===1&&f.regions[0].x===20&&f.regions[0].y===30);
+ check(eq([...f.regions[0].rgba.slice(4,8)],[255,255,255,255]));
+ const recolor=d.push(payload(clut,end),180000)[0].regions[0].rgba;
+ check(recolor[4]>=253&&recolor[5]<=2&&recolor[6]<=2&&recolor[7]===255);
+ check(eq([...f.regions[0].rgba.slice(4,8)],[255,255,255,255]));
+ const moved=d.push(payload(page(0,[5,0,0,40,0,50]),end),270000)[0];
+ check(moved.regions[0].x===40&&moved.regions[0].y===50);
+ check(d.push(payload(page(0,[]),end),360000)[0].regions.length===0);
+ d.reset();check(!d.push(payload(page(0),end),450000)[0].acquired);
+ let rejected=false;try{d.push(payload(page(),region,end),540000)}catch{rejected=true}check(rejected);
+ check(!d.push(payload(page(0),end),630000)[0].acquired);
+ return {cases};
+}
+                            return pageSelfTest(DvbPageDecoder,{parse:parseDvbPayload,clut:parseDvbClut,decode:decodeDvbField,region:parseDvbRegion,compose:composeDvbRegion,defaultColor:defaultDvbColor});
+                        }""")
+                        print('WV_DVB_SUBTITLE_PAGE '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],11)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
