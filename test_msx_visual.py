@@ -47,6 +47,14 @@ def run():
                     loaded.append(True)
                     route.fulfill(status=200, content_type="application/json", body=json.dumps(payload), headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
                 def art_route(route):
+                    if route.request.url.endswith("/msx/cinema-bg.png"):
+                        import re
+                        source = pathlib.Path("server.py").read_text()
+                        match = re.search(r"base64\.b64decode\('([A-Za-z0-9+/=]+)'\),'image/png'", source)
+                        if not match:
+                            raise AssertionError("Actual cinema background not found")
+                        route.fulfill(status=200, content_type="image/png", body=base64.b64decode(match.group(1)), headers={"Access-Control-Allow-Origin": "*"})
+                        return
                     route.fulfill(status=200, content_type="image/svg+xml", body=BACKDROP if "backdrop" in route.request.url else ART, headers={"Access-Control-Allow-Origin": "*"})
                 page.route("**/__wv_visual_fixture__*", json_route)
                 page.route("https://example.invalid/**", art_route)
