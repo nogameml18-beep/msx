@@ -127,6 +127,17 @@ jobs:
       - run: python -m unittest -v test_browser_e2e test_browser_player
         env:
           WV_VISUAL_EVIDENCE_DIR: visual-evidence
+      - name: Print compact previews of actual fixture screenshots
+        if: always()
+        run: |
+          python - <<'PY'
+          import base64, pathlib, subprocess
+          for path in sorted(pathlib.Path('visual-evidence').glob('web-*.png')):
+              if path.name not in {'web-home-720p.png','web-home-1080p.png','web-live-720p.png','web-live-epg-720p.png','web-live-epg-1080p.png'}:
+                  continue
+              preview = subprocess.run(['ffmpeg','-v','error','-i',str(path),'-vf','scale=640:-2','-frames:v','1','-f','image2pipe','-vcodec','mjpeg','-q:v','7','pipe:1'],check=True,capture_output=True).stdout
+              print('WV_WEB_JPEG '+path.stem+' '+base64.b64encode(preview).decode(),flush=True)
+          PY
       - name: Preserve real browser screenshots (synthetic test catalog)
         if: always()
         uses: actions/upload-artifact@v4
