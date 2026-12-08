@@ -1,0 +1,12 @@
+# WhoVision Cinema — revisão 71: maratona automática e leitor de faixas reutilizável
+
+## Resultados confirmados
+Run 48171551084/job 147850553694: comparação 128 KiB (15.068.445 bytes, 312 ms, 116 chamadas), 64 KiB (15.002.909 bytes, 521 ms, 230 chamadas), 32 KiB (15.002.909 bytes, 19389 ms, 459 chamadas). Todas as buscas com quadros exatos; nenhuma dentro do limite de 13.495.580 bytes. Mantida referência 128 KiB por menor latência e menos chamadas.
+Run 48171727190/job 147851148635: E2E Cinema TS aprovado, reconexão automática de abertura 4972 ms, 18 s -> 18,3 s, segundo perfil 0,6 s, cancelamento de contagem regressiva por busca, próxima reprodução automática sem clique após 9840 ms, próximo episódio 0,6 s. Run 48172117366/job 147852508717 confirmou (4973 ms/9828 ms).
+06f698d: comparação de prefetch e repartição do mesmo orçamento de 8 MiB. Run 48172117366/job 147852509227: fileSystem 15.068.445 bytes/238 ms; none 14.937.373 bytes/4536 ms; fileSystem com 512 KiB internos 15.068.445 bytes/280 ms; network rejeitado por leitura acima do limite de 4 MiB. Gate reprovado, sem flexibilização.
+
+## Implementação
+7543d6b: experimental/ts_range_source.mjs extrai leitor HTTP Range com validação estrita de resposta 206, limites de bloco/cache, coalescência, cancelamento, telemetria limitada e sem persistência de URL. 491b275: laboratório usa módulo real em vez de código duplicado. 2dbaa60: transport aceita sourceFactory opcional e expõe contadores, padrão UrlSource preservado. 406a6c4 + c49c253: ponte e backend descartável permitem optar pelo leitor via modo exclusivo de teste, mede bytes efetivamente recebidos na primeira abertura e busca. 3b493d6: CI testa Cinema com leitor padrão e limitado. Run 48172457161 em fila na consulta. A implementação limitada ainda não está qualificada, nem é padrão do candidato; orçamento de cache não equivale a RAM total. Referência: https://mediabunny.dev/api/CustomSourceOptions.
+
+## Release
+Sem alteração do player distribuído, TV ao vivo, homologação hospedada, produção ou infraestrutura; sem contratação. RC2 bloqueada. Próximo: confirmar testes do módulo extraído e medir consumo integrado, investigar prefetch/indexação sem ampliar memória, validar perda durante reprodução ativa, legendas/codecs e MSX físico.
