@@ -1,0 +1,48 @@
+"""Release candidate guard regressions: no network or public deployment."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import cinema_candidate as candidate
+
+class CandidateGuard(unittest.TestCase):
+    def test_fail_closed_environment(self):
+        def handler(bind='127.0.0.1',client='127.0.0.1'):
+            return SimpleNamespace(server=SimpleNamespace(server_address=(bind,8080)),client_address=(client,10000))
+        with patch.dict(os.environ,{'WV_CINEMA_TS_CANDIDATE':'1'}):
+            self.assertTrue(candidate.allowed(handler(),False,'',{}))
+            self.assertTrue(candidate.allowed(handler('::1','::1'),False,'',{}))
+            self.assertFalse(candidate.allowed(handler('0.0.0.0'),False,'',{}))
+            self.assertFalse(candidate.allowed(handler(client='192.168.1.10'),False,'',{}))
+            self.assertFalse(candidate.allowed(handler(),True,'',{}))
+            self.assertFalse(candidate.allowed(handler(),False,'https://example.invalid',{}))
+            self.assertFalse(candidate.allowed(handler(),False,'',{'example.invalid':'https://example.invalid'}))
+            self.assertFalse(candidate.allowed(handler('invalid'),False,'',{}))
+        with patch.dict(os.environ,{'WV_CINEMA_TS_CANDIDATE':'0'}):
+            self.assertFalse(candidate.allowed(handler(),False,'',{}))
+
+    def test_asset_and_html_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);lab=root/'experimental';lab.mkdir()
+            bundle=root/'mediabunny.mjs';bundle.write_text('export {};')
+            (lab/'cinema_ts_bridge.js').write_text('/* BRIDGE */')
+            (lab/'ts_controls.mjs').write_text('export {};')
+            (lab/'private.mjs').write_text('secret')
+            with patch.dict(os.environ,{'WV_MEDIABUNNY_BUNDLE':str(bundle)}):
+                html=candidate.MARKER
+                self.assertEqual(candidate.response('/tv',html,root)[0],200)
+                self.assertIn('/* BRIDGE */',candidate.response('/tv',html,root)[1])
+                self.assertEqual(candidate.response('/tv','missing',root)[0],503)
+                self.assertEqual(candidate.response('/tv',html+html,root)[0],503)
+                self.assertEqual(candidate.response('/lab-ts/mediabunny.mjs',html,root)[1],b'export {};')
+                self.assertEqual(candidate.response('/lab-ts/ts_controls.mjs',html,root)[0],200)
+                self.assertEqual(candidate.response('/lab-ts/ts_transport.mjs',html,root)[0],503)
+                for path in ('/lab-ts/private.mjs','/lab-ts/../private.mjs','/lab-ts/%2e%2e/private.mjs','/lab-ts//ts_controls.mjs','/admin'):
+                    self.assertIsNone(candidate.response(path,html,root))
+            with patch.dict(os.environ,{'WV_MEDIABUNNY_BUNDLE':str(root/'absent')}):
+                self.assertEqual(candidate.response('/tv',html,root)[0],503)
+
+if __name__=='__main__':
+    unittest.main()
