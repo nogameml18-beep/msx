@@ -1,0 +1,18 @@
+name: Native TS capability laboratory
+on:
+  push:
+    branches: [whovision-cinema-v1]
+    paths: [test_native_ts_vlc.py, .github/workflows/native-ts-lab.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  libvlc-ts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native engine only on disposable runner
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg libvlc5 vlc-plugin-base vlc-plugin-video-output
+      - name: Direct TS seek and resume over local HTTP
+        run: python3 test_native_ts_vlc.py
