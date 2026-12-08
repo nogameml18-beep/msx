@@ -1,0 +1,9 @@
+# WhoVision Cinema — revisão 81
+
+## Resultados confirmados
+Run 48176236669/job 147866876256 Cinema E2E success: duas faixas reais identificadas por PID 257/por e 258/eng, escolha em inglês preservada após interrupção ativa de sockets; antes 12,2 s, checkpoint 12,3 s, retomada 12,8 s, uma autorização, zero erros de página conforme gate. Run 48176836295/job 147869008275 ts-decode success: fonte de 44.985.204 bytes, H.264 Main com B-frames, GOP de 8 s, 4 Mbps de muxrate. Janela 5 MiB recebeu 23.751.541 bytes em 783 ms; janela 512 KiB recebeu 15.625.077 em 619 ms, quatro quadros idênticos à referência local e cache dentro do limite. Redução de 34,2%. Teste de banda integrada ao Cinema ainda em andamento (48176540657 e 48176836295).
+
+## Legendas — inventário experimental
+367ea8c: parseTsMetadata preserva API anterior de idiomas, lê descritores DVB 0x59 e teletexto 0x56 em PMT válida com CRC, PIDs e páginas; exclui teletexto que não sinaliza subtítulo. 0f1344f: transporte expõe serviços detectados no prefixo de fonte limitada. 24ae7b9: diálogo de faixas informa a indisponibilidade do decoder, não simula seleção ou reprodução. 6842b6f: fixture PSI sintética verifica inventário DVB por/teletexto eng, exclusão de página não legenda e rejeição de CRC inválido; não contém imagens de legendas nem demonstra decodificação. Run 48177357195 em fila na consulta. Referência técnica: https://ffmpeg.org/doxygen/7.1/mpegts_8c_source.html .
+## Release
+RC2 bloqueada. Falta decoder e sincronização reais de legendas incorporadas, qualificação de banda integrada, ajuste de seek sustentável e hardware MSX. A dependência Mediabunny 1.66.5 usa MPL-2.0; antes de distribuir qualquer versão modificada, preservar avisos e cumprir disponibilização do código abrangido pela licença (https://raw.githubusercontent.com/Vanilagy/mediabunny/v1.66.5/LICENSE). Nenhum deploy, contratação, alteração de TV ao vivo ou produção.
