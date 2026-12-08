@@ -1,0 +1,76 @@
+/**
+ * Experimental adapter for the existing WhoVision Cinema transport controls.
+ * Host provides the authorized engine and an opaque profile/title scope.
+ * No URL is persisted. Not yet loaded by the distributed Cinema page.
+ */
+export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoint=()=>{},onEnded=()=>{},onError=()=>{}}){
+    const get=id=>{const n=root.querySelector('#'+id);if(!n)throw Error('Missing Cinema control '+id);return n};
+    const bar=get('mediaSeek'),back=get('mediaBack10'),forward=get('mediaForward10'),toggle=get('mediaToggle'),
+        elapsed=get('mediaElapsed'),duration=get('mediaDuration');
+    let disposed=false,busy=false,serial=0,lastSaved=null,ended=false,raf=0,lastUpdate=0;
+    const valid=()=>!disposed&&isCurrent(scope);
+    const clock=n=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'—';
+    function checkpoint(force=false){
+        if(!valid()||!engine.ready||!Number.isFinite(engine.confirmedPosition)||engine.confirmedPosition<10)return;
+        const position=engine.confirmedPosition;
+        if(force||lastSaved===null||Math.abs(lastSaved-position)>=5){
+            lastSaved=position;onCheckpoint(scope,{position,duration:engine.duration,completed:ended});
+        }
+    }
+    function refresh(){
+        const ready=valid()&&engine.ready&&!engine.closed&&!engine.error&&Number.isFinite(engine.duration)&&engine.duration>0;
+        const usable=ready&&!busy;
+        bar.disabled=back.disabled=forward.disabled=toggle.disabled=!usable;
+        bar.max=String(ready?Math.floor(engine.duration):0);
+        if(root.activeElement!==bar||!usable)bar.value=String(ready?Math.floor(engine.currentTime):0);
+        elapsed.textContent=clock(engine.currentTime);
+        duration.textContent=ready?clock(engine.duration):'—';
+        toggle.setAttribute('aria-label',engine.paused?'Reproduzir':'Pausar');
+        toggle.firstElementChild.textContent=engine.paused?'▶':'Ⅱ';
+        toggle.lastElementChild.textContent=engine.paused?'Reproduzir':'Pausar';
+    }
+    function loop(now){
+        if(!valid()){dispose(false);return}
+        if(now-lastUpdate>=150){
+            lastUpdate=now;
+            if(engine.error){checkpoint(true);const error=engine.error;dispose(false);onError(error);return}
+            if(engine.ready&&engine.currentTime>=engine.duration-.03&&engine.paused&&engine.confirmedPosition>=engine.duration-.5&&!ended){
+                ended=true;checkpoint(true);onEnded(scope);
+                if(!valid())return;
+            }else if(!busy)checkpoint();
+            refresh();
+        }
+        raf=requestAnimationFrame(loop);
+    }
+    async function command(fn){
+        if(!valid()||busy||!engine.ready||engine.closed||engine.error)return;
+        busy=true;const id=++serial;refresh();
+        try{
+            await fn();
+            if(valid()&&id===serial){ended=false;checkpoint(true)}
+        }catch(e){
+            if(valid()&&id===serial)onError(e);
+        }finally{
+            if(valid()&&id===serial){busy=false;refresh()}
+        }
+    }
+    function seek(seconds){return command(()=>engine.seek(Math.max(0,Math.min(engine.duration-.1,seconds))))}
+    const handlers=[
+        [back,'click',()=>seek(engine.currentTime-10)],
+        [forward,'click',()=>seek(engine.currentTime+10)],
+        [bar,'change',()=>seek(Number(bar.value))],
+        [toggle,'click',()=>command(()=>engine.paused?engine.play():engine.pause())]
+    ];
+    function dispose(save=true){
+        if(disposed)return;
+        if(save)checkpoint(true);
+        disposed=true;serial++;cancelAnimationFrame(raf);
+        for(const [node,event,fn] of handlers)node.removeEventListener(event,fn);
+        bar.disabled=back.disabled=forward.disabled=toggle.disabled=true;
+        // The host owns and closes the engine, so it can decide whether a
+        // recoverable transport error should reopen the same authorized title.
+    }
+    for(const [node,event,fn] of handlers)node.addEventListener(event,fn);
+    refresh();raf=requestAnimationFrame(loop);
+    return {dispose,refresh,seek,selectAudio:index=>command(()=>engine.selectAudio(index))};
+}
