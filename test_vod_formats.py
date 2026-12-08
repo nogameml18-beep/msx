@@ -4,6 +4,7 @@ No provider accounts, public URLs, production or physical-device claims.
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -39,9 +40,23 @@ class VODFormats(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)
             generate(folder)
+            experimental=os.environ.get('WV_TS_E2E')=='1'
+            if experimental:
+                bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
+                self.assertTrue(bundle.is_file())
+                lab=Path(__file__).resolve().parent/'experimental'
+                html=server.ASSETS['tv.html']
+                marker="nav();sync(true);setInterval(function(){sync(false)},15000)"
+                self.assertEqual(html.count(marker),1)
+                lab_html=html.replace(marker,(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
             class Handler(server.Handler):
                 def do_GET(self):
                     path=urlsplit(self.path).path
+                    if experimental and path=='/tv':
+                        return self.send(200,lab_html,'text/html; charset=utf-8')
+                    if experimental and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs'):
+                        file=bundle if path.endswith('mediabunny.mjs') else lab/path.rsplit('/',1)[1]
+                        return self.send(200,file.read_bytes(),'application/javascript; charset=utf-8')
                     if not path.startswith('/vod-fixture/'):
                         return super().do_GET()
                     name=path.split('/')[-1]
@@ -144,6 +159,48 @@ class VODFormats(unittest.TestCase):
                         page.wait_for_function("(old)=>Math.abs(document.getElementById('video').currentTime-(old-10))<1",arg=old,timeout=15000)
                         page.locator('#mediaForward10').click()
                         page.wait_for_function("document.getElementById('video').currentTime>=10 && !document.getElementById('video').seeking",timeout=15000)
+                    if experimental:
+                        start(2)
+                        canvas=page.locator('#experimentalTsCanvas')
+                        expect(canvas).to_be_visible(timeout=35000)
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs?.confirmedPosition>1",timeout=35000)
+                        expect(page.locator('#mediaSeek')).to_be_enabled()
+                        page.locator('#mediaToggle').click()
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused")
+                        page.locator('#mediaSeek').evaluate("(e)=>{e.value='17';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                        page.wait_for_function("Math.abs(document.querySelector('#experimentalTsCanvas')._wvTs.currentTime-17)<.15 && !document.getElementById('mediaSeek').disabled")
+                        page.locator('#mediaToggle').click()
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition>=18",timeout=15000)
+                        checkpoint=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
+                        page.keyboard.press('Escape')
+                        expect(canvas).to_have_count(0)
+                        page.reload()
+                        resume=page.locator('.continueTile').filter(has_text='Filme 2')
+                        expect(resume).to_be_visible()
+                        resume.click()
+                        if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                        page.wait_for_function("(p)=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs;return e&&e.drawn>3&&e.confirmedPosition>=p-.3&&e.confirmedPosition<p+3}",arg=checkpoint,timeout=35000)
+                        resumed=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
+                        page.keyboard.press('Escape')
+                        page.locator('#profileShortcut').click()
+                        page.get_by_role('button',name=re.compile('Adicionar perfil')).click()
+                        page.locator('.profileForm input').fill('Perfil fixture B')
+                        page.get_by_role('button',name='Salvar',exact=True).click()
+                        page.get_by_role('button',name=re.compile('Perfil fixture B')).click()
+                        expect(page.locator('.continueTile').filter(has_text='Filme 2')).to_have_count(0)
+                        start(2)
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
+                        second=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
+                        self.assertLess(second,5)
+                        page.keyboard.press('Escape')
+                        page.locator('#profileShortcut').click()
+                        page.get_by_role('button',name=re.compile('Principal')).click()
+                        expect(page.locator('.continueTile').filter(has_text='Filme 2')).to_be_visible()
+                        self.assertTrue(any(p=='/vod-fixture/direct.ts' for p,status in evidence))
+                        self.assertFalse(any(p.endswith('.mp4') or p.endswith('.m3u8') for p,status in evidence))
+                        self.assertEqual(errors,[])
+                        print('WV_TS_CINEMA_E2E '+json.dumps({'checkpoint':checkpoint,'resumed':resumed,'secondProfilePosition':second,'originalFormat':'MPEG-TS','profileIsolation':True}),flush=True)
+                        ctx.close();browser.close();return
                     # Independently test each format even if one scenario fails.
                     with self.subTest(format='HLS'):
                         start(1)
