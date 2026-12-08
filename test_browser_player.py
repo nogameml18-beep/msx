@@ -476,6 +476,17 @@ class BrowserTests(unittest.TestCase):
                     page.evaluate("document.getElementById('video').currentTime=document.getElementById('video').duration-0.15")
                     expect(page.locator('#marathonPanel')).to_be_visible(timeout=10000)
                     expect(page.locator('#marathonTitle')).to_contain_text('Segundo episódio')
+                    # Seeking back into the finished episode must cancel the old
+                    # countdown and any outstanding transition authorization.
+                    page.evaluate("() => {const v=document.getElementById('video');v.pause();v.currentTime=0.5}")
+                    expect(page.locator('#marathonPanel')).to_be_hidden()
+                    page.wait_for_function("!document.getElementById('video').seeking && !document.getElementById('video').ended")
+                    expect(page.locator('#playTitle')).to_have_text('Piloto')
+                    page.evaluate("() => document.getElementById('video').play()")
+                    page.wait_for_function("!document.getElementById('video').paused && document.getElementById('video').currentTime>0.5")
+                    page.evaluate("document.getElementById('video').currentTime=document.getElementById('video').duration-0.15")
+                    expect(page.locator('#marathonPanel')).to_be_visible(timeout=10000)
+                    expect(page.locator('#marathonTitle')).to_contain_text('Segundo episódio')
                     page.locator('#marathonCancel').click()
                     expect(page.locator('#marathonPanel')).to_be_hidden()
                     expect(page.locator('#playTitle')).to_have_text('Piloto')
