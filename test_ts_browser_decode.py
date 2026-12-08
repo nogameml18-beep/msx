@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/dvb_subtitle_clut.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_clut.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_segments.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_segments.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_pes.mjs':
@@ -713,6 +715,39 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_SEGMENTS '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],11)
+                    with self.subTest(mode='dvb-subtitle-clut'):
+                        result=page.evaluate("""async ()=>{
+                            const {parseDvbClut,composeDvb8BitObject}=await import('/dvb_subtitle_clut.mjs');
+                            const {decodeDvb8BitField}=await import('/dvb_subtitle_segments.mjs');
+                            function clutSelfTest(parse,compose,decode){
+  let cases=0;function check(x){if(!x)throw Error('CLUT assertion '+cases);cases++}
+  const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  function rejects(fn){try{fn()}catch{return true}return false}
+  const clut=parse(Uint8Array.of(7,0x20,0,0x21,0,128,128,0,1,0x21,235,128,128,0,2,0x21,16,128,128,128,3,0x20,0xea,0x22,1,0x41,16,128,128,0));
+  check(clut.id===7&&clut.version===2);
+  check(eq(clut.entries.get('8:0'),[0,0,0,0]));
+  check(eq(clut.entries.get('8:1'),[255,255,255,255]));
+  check(eq(clut.entries.get('8:2'),[0,0,0,127]));
+  check(eq(clut.entries.get('8:3'),[252,252,252,127]));
+  check(eq(clut.entries.get('4:1'),[0,0,0,255])&&clut.entries.get('8:1')[0]===255);
+  const o={kind:'bitmap',top:Uint8Array.of(18,1,2,0,0,240),bottom:Uint8Array.of(18,2,1,0,0,240),nonModifying:false};
+  const d=compose(o,2,2,clut,decode);
+  check(eq([...d.rgba],[255,255,255,255,0,0,0,127,0,0,0,127,255,255,255,255]));
+  check(eq([...compose({...o,bottom:new Uint8Array()},2,2,clut,decode).rgba],[255,255,255,255,0,0,0,127,255,255,255,255,0,0,0,127]));
+  check(eq([...compose({...o,nonModifying:true},2,2,clut,decode).coverage],[0,1,1,0]));
+  check(rejects(()=>parse(Uint8Array.of(0,0,1,0x21,16))));
+  check(rejects(()=>parse(Uint8Array.of(0,0,1,0x20,16))));
+  check(rejects(()=>parse(Uint8Array.of(0,0,4,0x81,16,128,128,0))));
+  check(rejects(()=>compose({...o,top:Uint8Array.of(18,9,0,0)},2,2,clut,decode)));
+  check(rejects(()=>compose(o,2,1,clut,decode)));
+  const red=parse(Uint8Array.of(0,0,1,0x21,81,240,90,0)).entries.get('8:1');
+  check(red[0]>=253&&red[1]<=2&&red[2]<=2&&red[3]===255);
+  return {cases};
+}
+                            return clutSelfTest(parseDvbClut,composeDvb8BitObject,decodeDvb8BitField);
+                        }""")
+                        print('WV_DVB_SUBTITLE_CLUT '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],15)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
