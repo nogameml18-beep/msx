@@ -10,7 +10,7 @@ export class TsTransport {
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
         this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.rangeMetrics=null;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
-        this.track=0;this.trackCount=0;this.audioTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;
+        this.track=0;this.trackCount=0;this.audioTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;this.sourceGeneration=0;this.backgroundErrors=0;
     }
     get currentTime(){
         const s=this.session;
@@ -45,20 +45,33 @@ export class TsTransport {
         // Keep a single source reference for this open title. Disposing an Input
         // closes its decoders; the source cache survives only within this title.
         if(!this.sourceLease){
-            const custom=this.sourceFactory?this.sourceFactory(this.lib,this.url):null;
+            const generation=++this.sourceGeneration;
+            const onSourceError=error=>{
+                if(this.closed||generation!==this.sourceGeneration)return;
+                this.backgroundErrors++;
+                this.failSource(error);
+            };
+            const custom=this.sourceFactory?this.sourceFactory(this.lib,this.url,{onSourceError}):null;
             this.rangeMetrics=custom?custom.received:null;
             const source=custom?custom.source:new UrlSource(this.url,{
                 maxCacheSize:4*1024*1024,maxParallelRequests:2,
                 requestInit:{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'},
-                getRetryDelay:()=>null
+                getRetryDelay:()=>null,handleUnhandledError:onSourceError
             });
             this.sourceLease=source.ref();
         }
         return new Input({formats:[MPEG_TS],source:this.sourceLease.source});
     }
     releaseSource(){
+        this.sourceGeneration++;
         const lease=this.sourceLease;this.sourceLease=null;
         if(lease&&!lease.freed)lease.free();
+    }
+    failSource(e){
+        if(this.closed||this.error)return;
+        this.error=e instanceof Error?e:Error('TS source failed');
+        const confirmed=this.confirmedPosition;
+        this.intent++;this.paused=true;this.stopSession();this.position=confirmed;this.releaseSource();this.audio.suspend().catch(()=>{});
     }
     stopSession(){
         this.position=this.currentTime;this.epoch++;
@@ -83,9 +96,7 @@ export class TsTransport {
         const valid=()=>!this.closed&&this.session===s&&s.epoch===this.epoch;
         const fail=e=>{
             if(!valid())return;
-            this.error=e instanceof Error?e:Error('TS decode failed');
-            const confirmed=this.confirmedPosition;
-            this.intent++;this.paused=true;this.stopSession();this.position=confirmed;this.releaseSource();this.audio.suspend().catch(()=>{});
+            this.failSource(e);
         };
         try{
             const video=await s.input.getPrimaryVideoTrack(),tracks=await s.input.getAudioTracks();
