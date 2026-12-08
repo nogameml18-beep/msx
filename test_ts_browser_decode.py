@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_teletext_units.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_units.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_menu.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_menu.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_preferences.mjs':
@@ -1226,6 +1228,30 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='teletext-units'):
+                        result=page.evaluate("""async ()=>{
+                            const {parseTeletextUnits,decodeHamming84,reverseTeletextByte,decodeTeletextParity}=await import('/ts_teletext_units.mjs');
+                            let cases=0;const check=x=>{if(!x)throw Error('Teletext case '+cases);cases++};
+                            const codes=[0x15,0x02,0x49,0x5e,0x64,0x73,0x38,0x2f,0xd0,0xc7,0x8c,0x9b,0xa1,0xb6,0xfd,0xea];
+                            for(let i=0;i<16;i++){
+                                check(decodeHamming84(codes[i]).value===i&&!decodeHamming84(codes[i]).corrected);
+                                for(let bit=0;bit<8;bit++)check(decodeHamming84(codes[i]^(1<<bit)).value===i&&decodeHamming84(codes[i]^(1<<bit)).corrected);
+                                for(let x=0;x<8;x++)for(let y=x+1;y<8;y++)check(decodeHamming84(codes[i]^(1<<x)^(1<<y))===null);
+                            }
+                            for(let i=0;i<256;i++)check(reverseTeletextByte(reverseTeletextByte(i))===i);
+                            check(decodeTeletextParity(0xc1)===65);check(decodeTeletextParity(0x41)===null);
+                            const unit=(id,mag,row,damage=0)=>{const address=(mag%8)|(row<<3),data=[codes[address&15]^damage,codes[address>>4],...Array(40).fill(0x20)];return [id,44,0xe7,0xe4,...data.map(reverseTeletextByte)]};
+                            let r=parseTeletextUnits(Uint8Array.from([0x10,...unit(3,8,23),...unit(2,1,0,1),255,2,255,255,...unit(3,2,1,3)]));
+                            check(r.packets.length===2&&r.rejected===1);
+                            check(r.packets[0].magazine===8&&r.packets[0].row===23&&r.packets[0].subtitle&&r.packets[0].line===7&&r.packets[0].firstField);
+                            check(r.packets[1].magazine===1&&r.packets[1].row===0&&!r.packets[1].subtitle&&r.packets[1].correctedAddress);
+                            check(r.packets[0].data.length===40&&r.packets[0].data[0]===0x20);
+                            const malformed=unit(3,1,0);malformed[3]=0;check(parseTeletextUnits(Uint8Array.from([0x10,...malformed])).rejected===1);
+                            for(const input of [[0x20],[0x10,3],[0x10,3,44,0]]){let rejected=false;try{parseTeletextUnits(Uint8Array.from(input))}catch{rejected=true}check(rejected)}
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],858)
+                        print('WV_TS_TELETEXT_UNITS '+json.dumps(result),flush=True)
                     with self.subTest(mode='subtitle-menu-binding'):
                         result=page.evaluate("""async ()=>{
                             const {bindSubtitleMenu}=await import('/ts_subtitle_menu.mjs');
