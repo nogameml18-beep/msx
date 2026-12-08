@@ -133,6 +133,98 @@ async (bounded) => {
 """
 
 
+AV_SCRIPT = """
+async () => {
+    const {Input,MPEG_TS,UrlSource,VideoSampleSink,AudioBufferSink} = await import('/mediabunny.mjs');
+    const input=new Input({formats:[MPEG_TS],source:new UrlSource(location.origin+'/original.ts',{
+        maxCacheSize:4*1024*1024,maxParallelRequests:2,
+        requestInit:{credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'},getRetryDelay:()=>null
+    })});
+    const audio=new AudioContext();
+    const analyser=audio.createAnalyser(),mute=audio.createGain();
+    mute.gain.value=0;analyser.connect(mute);mute.connect(audio.destination);
+    const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;document.body.append(canvas);
+    const ctx=canvas.getContext('2d'),wave=new Float32Array(analyser.fftSize);
+    const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+    async function until(test,ms=5000){
+        const end=performance.now()+ms;
+        while(!test()){if(performance.now()>end)throw Error('Audio clock deadline');await sleep(12)}
+    }
+    async function windowAt(video,track,first,target,checkPause){
+        const frames=[],buffers=[],nodes=[];let raf=0;
+        try{
+            const start=first+target,end=start+1.5;
+            for await(const sample of new VideoSampleSink(video).samples(start,end)){
+                try{
+                    if(frames.length>=30)throw Error('Frame window exceeds budget');
+                    frames.push({frame:sample.toVideoFrame(),t:sample.timestamp-start});
+                }finally{sample.close()}
+            }
+            let sampleCount=0,crossings=0,previous=0;
+            for await(const item of new AudioBufferSink(track).buffers(start,end)){
+                if(buffers.length>=100)throw Error('Audio window exceeds budget');
+                const pcm=item.buffer.getChannelData(0);
+                for(const value of pcm){if(previous<=0&&value>0)crossings++;previous=value}
+                sampleCount+=pcm.length;
+                buffers.push({buffer:item.buffer,t:item.timestamp-start});
+            }
+            if(frames.length<10||buffers.length<20||!sampleCount)throw Error('Insufficient decoded media');
+            await audio.resume();
+            const clockStart=audio.currentTime+.12;
+            for(const item of buffers){
+                const node=audio.createBufferSource();node.buffer=item.buffer;node.connect(analyser);
+                const skip=Math.max(0,-item.t);
+                if(skip<item.buffer.duration){nodes.push(node);node.start(clockStart+Math.max(0,item.t),skip)}
+                else node.disconnect();
+            }
+            let index=0,drawn=0,maxDrift=0,peakRms=0,last=-Infinity,drawError=null;
+            function render(){
+                try{
+                    const now=audio.currentTime-clockStart;
+                    if(now>=0){
+                        let next=-1;
+                        while(index<frames.length&&frames[index].t<=now+.015)next=index++;
+                        if(next>=0){
+                            const f=frames[next];ctx.drawImage(f.frame,0,0,canvas.width,canvas.height);
+                            last=f.t;drawn++;maxDrift=Math.max(maxDrift,Math.abs(now-last));
+                        }
+                        analyser.getFloatTimeDomainData(wave);
+                        peakRms=Math.max(peakRms,Math.sqrt(wave.reduce((a,b)=>a+b*b,0)/wave.length));
+                    }
+                    if(now<1.4)raf=requestAnimationFrame(render);
+                }catch(e){drawError=e}
+            }
+            raf=requestAnimationFrame(render);
+            let pausedDelta=null;
+            if(checkPause){
+                await until(()=>audio.currentTime-clockStart>.35);
+                await audio.suspend();const stopped=audio.currentTime;
+                await sleep(250);pausedDelta=Math.abs(audio.currentTime-stopped);
+                await audio.resume();
+            }
+            await until(()=>audio.currentTime-clockStart>=1.25);
+            if(drawError)throw drawError;
+            return {target,decodedFrames:frames.length,decodedBuffers:buffers.length,drawn,
+                lastMediaSeconds:target+last,maxDrift,peakRms,pausedDelta,
+                estimatedHz:crossings/(sampleCount/buffers[0].buffer.sampleRate)};
+        }finally{
+            cancelAnimationFrame(raf);
+            for(const node of nodes){try{node.stop()}catch(e){}node.disconnect()}
+            for(const item of frames)item.frame.close();
+        }
+    }
+    try{
+        const video=await input.getPrimaryVideoTrack(),tracks=await input.getAudioTracks();
+        if(!video||tracks.length!==2||!(await video.canDecode()))throw Error('Missing tracks or decoder');
+        const first=await video.getFirstTimestamp();
+        const a=await windowAt(video,tracks[0],first,15,true);
+        const b=await windowAt(video,tracks[1],first,45,false);
+        return {a,b};
+    }finally{await audio.close();input.dispose();canvas.remove()}
+}
+"""
+
+
 class BrowserTSRandomAccess(unittest.TestCase):
     def test_original_ts_random_access(self):
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
@@ -214,6 +306,18 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             for row in result['results']:del row['hash']
                             print('WV_TS_BROWSER_DECODE '+json.dumps(result),flush=True)
                             if bounded:self.assertLessEqual(result['received']['bytes'],len(data))
+                    with self.subTest(mode='audio-clock-rendering'):
+                        result=page.evaluate("()=>Promise.race([("+AV_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('TS audiovisual test timeout')),30000))])")
+                        print('WV_TS_AV '+json.dumps(result),flush=True)
+                        for row in (result['a'],result['b']):
+                            self.assertGreaterEqual(row['drawn'],8)
+                            self.assertGreater(row['peakRms'],.005)
+                            self.assertLessEqual(row['maxDrift'],.2)
+                            self.assertGreater(row['lastMediaSeconds'],row['target']+.8)
+                        self.assertLessEqual(result['a']['pausedDelta'],.05)
+                        tones=sorted([result['a']['estimatedHz'],result['b']['estimatedHz']])
+                        self.assertAlmostEqual(tones[0],440,delta=35)
+                        self.assertAlmostEqual(tones[1],880,delta=35)
                     browser.close()
             finally:
                 http.shutdown();http.server_close();thread.join()
