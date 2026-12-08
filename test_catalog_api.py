@@ -2164,6 +2164,36 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(status,403);self.assertNotIn('url',data)
         block(False);self.assertEqual(self.post('/api/device/xtream/play',body)[0],200)
 
+    def test_xtream_busy_is_retryable_not_invalid_input(self):
+        from unittest.mock import patch
+        from xtream_direct import ProviderBusy
+        status,device,_=self.post('/api/device/register',{})
+        self.assertEqual(status,200)
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        code,token=device['code'],device['token']
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':code,'name':'Busy fixture','days':365},cookie)[0],200)
+        jobs=server.CATALOG_V3
+        status,job,_=self.post('/api/admin/playlists',{'action':'add','code':code,'name':'Direct','url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'},cookie)
+        self.assertEqual(status,202);self.assertTrue(jobs.process_one())
+        owner=job['playlist'];jobs.select_playlist(code,owner)
+        revision=jobs.direct_source(owner)[0]
+        path='/api/device/xtream/categories'
+        payload={'token':token,'version':revision,'kind':'movie'}
+        with patch.object(jobs.direct,'categories',side_effect=ProviderBusy('private fixture')):
+            conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                conn.request('POST',path,body=json.dumps(payload),headers={'Content-Type':'application/json'})
+                response=conn.getresponse()
+                self.assertEqual(response.status,503)
+                self.assertEqual(response.getheader('Retry-After'),'2')
+                self.assertNotIn('private fixture',response.read().decode())
+            finally:conn.close()
+        self.assertEqual(self.post(path,payload)[0],200)
+        self.assertEqual(self.post(path,dict(payload,kind='invalid'))[0],400)
+        self.assertEqual(self.post(path,dict(payload,token='invalid'))[0],401)
+        self.assertEqual(self.post(path,dict(payload,version='stale'))[0],409)
+
     def test_selected_owner_fast_path_matches_playlist_rows(self):
         from unittest.mock import patch
         jobs=server.CATALOG_V3
