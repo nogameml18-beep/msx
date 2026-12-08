@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_dvb_auto_observer.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_dvb_auto_observer.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_dvb_cache_discovery.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_dvb_cache_discovery.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_dvb_seek_locator.mjs':
@@ -1220,6 +1222,50 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='automatic-continuous-dvb'):
+                        result=page.evaluate("""async ()=>{
+                            const lib=await import('/mediabunny.mjs');
+                            const {TsTransport}=await import('/ts_transport.mjs');
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const video=document.createElement('canvas'),overlay=document.createElement('canvas');
+                            video.width=160;video.height=90;overlay.width=720;overlay.height=576;
+                            const alpha=()=>overlay.getContext('2d').getImageData(21,30,1,1).data[3];
+                            const audio=new AudioContext(),mute=audio.createGain();mute.gain.value=0;mute.connect(audio.destination);
+                            let source=null;
+                            const observer=new AutomaticDvbObserver(overlay,tracks=>tracks.find(t=>t.kind==='dvb'&&t.language==='por'));
+                            const clock=observer.clock.bind(observer);
+                            observer.clock=c=>{
+                                const calls=source.received.calls,bytes=source.received.bytes;
+                                clock(c);
+                                if(calls!==source.received.calls||bytes!==source.received.bytes)throw Error('Subtitle generated network I/O');
+                            };
+                            const engine=new TsTransport(lib,video,audio,mute,(lib,url,opts)=>(source=createTsRangeSource(lib,url,opts)),null,observer);
+                            const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+                            async function until(fn){const deadline=performance.now()+12000;while(!fn()){if(engine.error||engine.subtitleErrors||performance.now()>deadline)throw Error('Automatic DVB deadline: '+observer.status);await sleep(20)}}
+                            try{
+                                await engine.open(location.origin+'/dvb.ts');await engine.play();
+                                await until(()=>engine.confirmedPosition>=1.4&&alpha()===255);
+                                await engine.pause();const paused=engine.currentTime;await sleep(300);
+                                const held=alpha()===255&&Math.abs(engine.currentTime-paused)<.05;
+                                await engine.seek(15.5);
+                                await until(()=>engine.confirmedPosition>=15.4&&alpha()===255);
+                                const forward=alpha()===255;
+                                await engine.seek(3.5);
+                                await until(()=>engine.confirmedPosition>=3.4&&observer.status==='ready');
+                                const cleared=alpha()===0;
+                                await engine.seek(1.5);
+                                await until(()=>engine.confirmedPosition>=1.4&&alpha()===255);
+                                const backward=alpha()===255;
+                                const errors=engine.subtitleErrors,metrics={...observer.metrics};
+                                await engine.close();
+                                return {held,forward,cleared,backward,closed:alpha()===0,errors,metrics};
+                            }finally{await engine.close()}
+                        }""")
+                        self.assertTrue(all(result[k] for k in ('held','forward','cleared','backward','closed')))
+                        self.assertEqual(result['errors'],0)
+                        self.assertGreaterEqual(result['metrics']['acquisitions'],4)
+                        print('WV_TS_DVB_AUTO_CONTINUOUS '+json.dumps(result),flush=True)
                     with self.subTest(mode='continuous-dvb-observer'):
                         result=page.evaluate("""async manifest=>{
                             const library=await import('/mediabunny.mjs');
