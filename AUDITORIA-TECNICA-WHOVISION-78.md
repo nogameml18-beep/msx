@@ -1,0 +1,11 @@
+# WhoVision Cinema — revisão 78: recuperação ativa aprovada e primeira qualificação de banda
+
+## Evidências confirmadas
+Run 48175315872/job 147863656286: Cinema E2E success nos dois leitores; no limitado, perda de conexão durante reprodução contínua, 12,2 s antes da interrupção, checkpoint 13,2 s, retomada 13,7 s, uma requisição bloqueada, nova autorização única, segunda faixa de áudio preservada (idioma indeterminado), zero erros de página conforme asserção final. Reconexão de abertura 5025 ms, isolamento de perfis, maratona 10331 ms.
+Run 48175643642/job 147864811624: ts-decode success. Janela original 5 MiB: 15.068.445 bytes/250 ms. 1 MiB: 8.645.917 bytes/210 ms. 512 KiB: 7.597.341 bytes/178 ms. 256 KiB: 7.073.053 bytes/194 ms. Todos preservam precisão de quadros. Redução máxima de 53,1%, limite original 13.495.580 bytes cumprido pelas três janelas menores. Não equivale a aprovação de consumo no Cinema integrado; alteração de propriedade privada em versão fixada exige solução sustentável e qualificação com GOP/bitrate/codecs variados.
+
+## Implementação desta revisão
+5028d63: parser experimental ts_languages.mjs lê PAT/PMT de prefixo limitado, verifica CRC MPEG-2, continuidade, limites, programa único e descritores ISO-639, retorna idioma por PID, sem inferir idioma ausente. 52c4f48: prefixo recuperado pelo cache existente da fonte limitada. 858c795: associação a PID do decoder via estrutura privada guardada (track.id público é ordinal, não PID); somente leitor limitado no laboratório. 6087c45: teste E2E volta a exigir por/eng reais, dois PIDs, escolha de Inglês e preservação após reconexão. 75d295a: teste parser contra TS sintético real e CRC corrompido/truncamento. 3b0235c: gatilho CI. Resultados novos ainda pendentes. Referências do código: https://raw.githubusercontent.com/Vanilagy/mediabunny/v1.66.5/src/mpeg-ts/mpeg-ts-demuxer.ts e https://raw.githubusercontent.com/Vanilagy/mediabunny/v1.66.5/src/input-track.ts .
+
+## Release
+RC2 bloqueada: integração sustentável e teste de banda no player completo, idioma ainda não comprovado, legendas e codecs, MSX físico e homologação hospedada. Nenhum deploy, alteração de TV ao vivo, produção ou contratação.
