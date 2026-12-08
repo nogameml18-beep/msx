@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/dvb_subtitle_pipeline.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_pipeline.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_overlay.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_overlay.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_timeline.mjs':
@@ -925,6 +927,47 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_OVERLAY '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],9)
+                    with self.subTest(mode='dvb-subtitle-pipeline'):
+                        result=page.evaluate("""async ()=>{
+                            const {DvbSubtitlePipeline}=await import('/dvb_subtitle_pipeline.mjs');
+                            let cases=0;const check=x=>{if(!x)throw Error('Pipeline assertion '+cases);cases++};
+                            const seg=(type,page,b)=>[15,type,page>>8,page&255,b.length>>8,b.length&255,...b];
+                            const payload=(...s)=>[32,0,...s.flat(),255];
+                            const page=(state,regions)=>seg(16,1,[3,0x10|(state<<2),...regions]);
+                            const region=seg(17,1,[5,0x18,0,4,0,2,4,3,0,8,0,42,0,1,0,0]);
+                            const field=[16,0x60,0,240],object=seg(19,2,[0,42,0,0,field.length,0,0,...field]),end=seg(128,1,[]);
+                            function packet(data,pts,cc){
+                                const stamp=[0x21|((Math.floor(pts/1073741824)&7)<<1),Math.floor(pts/4194304)&255,((Math.floor(pts/32768)&127)<<1)|1,Math.floor(pts/128)&255,((pts&127)<<1)|1];
+                                const len=8+data.length,pes=[0,0,1,189,len>>8,len&255,128,128,5,...stamp,...data];
+                                const p=new Uint8Array(188).fill(255),n=183-pes.length;
+                                p.set([71,65,44,48|cc,n]);if(n)p[5]=0;p.set(pes,5+n);return p;
+                            }
+                            const canvas=document.createElement('canvas');canvas.width=720;canvas.height=576;
+                            const ctx=canvas.getContext('2d'),alpha=()=>ctx.getImageData(21,30,1,1).data[3];
+                            const pipe=new DvbSubtitlePipeline(canvas,{kind:'dvb',pid:300,compositionPage:1,ancillaryPage:2});
+                            const epoch=pipe.start(90000,0);
+                            const first=packet(payload(page(1,[5,0,0,20,0,30]),region,object,end),180000,0);
+                            const clear=packet(payload(page(0,[]),end),270000,1);
+                            check(pipe.feed(first,0,epoch).frames===1);
+                            check(!pipe.render(.9,epoch)&&alpha()===0);
+                            check(pipe.render(1,epoch)&&alpha()===255);
+                            check(pipe.render(1,epoch)&&alpha()===255);
+                            check(pipe.feed(clear,188,epoch).frames===1);
+                            check(!pipe.render(2,epoch)&&alpha()===0);
+                            const next=pipe.start(90000,0);
+                            check(!pipe.feed(first,0,epoch).accepted);
+                            check(pipe.feed(first,0,next).frames===1&&pipe.render(1,next));
+                            let failed=false;try{pipe.feed(clear,376,next)}catch{failed=true}
+                            check(failed&&pipe.failed&&alpha()===0);
+                            check(!pipe.render(1,next));
+                            const third=pipe.start(90000,0);
+                            check(pipe.feed(first,0,third).frames===1);
+                            failed=false;try{pipe.feed(packet(payload(page(0,[]),end),270000,3),188,third)}catch{failed=true}
+                            check(failed&&pipe.failed&&alpha()===0);
+                            return {cases};
+                        }""")
+                        print('WV_DVB_SUBTITLE_PIPELINE '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],12)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
