@@ -377,10 +377,10 @@ function grid(data){
       const watchingPrepared=await call(action(watchingCard));
       const watchingBack=action(named(watchingPrepared.items,'Voltar'));
       assert.ok(watchingBack.startsWith('homeback'));
-      const beforeHomeReturn=requests.filter(([u])=>u.endsWith('/rankings')).length;
+      const beforeHomeReturn=requests.filter(([u])=>u.endsWith('/top')).length;
       const watchingReturn=await call(watchingBack);grid(watchingReturn);
       assert.deepEqual(focusedHome(watchingReturn),['Título pessoal 3']);
-      assert.equal(requests.filter(([u])=>u.endsWith('/rankings')).length,beforeHomeReturn);
+      assert.equal(requests.filter(([u])=>u.endsWith('/top')).length,beforeHomeReturn);
       storage[keys[2]]=JSON.stringify([{scope:personalScope,rows:[observed[3],...observed.filter((_,j)=>j!==3)]}]);
       const movedHome=await call(watchingBack);assert.deepEqual(focusedHome(movedHome),['Título pessoal 3']);
       assert.equal(movedHome.pages.flatMap(p=>p.items).find(i=>i.focus===true).layout,'0,1,2,3');
