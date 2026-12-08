@@ -3,7 +3,7 @@
  * Host provides the authorized engine and an opaque profile/title scope.
  * No URL is persisted. Not yet loaded by the distributed Cinema page.
  */
-export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoint=()=>{},onEnded=()=>{},onError=()=>{}}){
+export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoint=()=>{},onEnded=()=>{},onError=()=>{},onCommand=()=>{}}){
     const get=id=>{const n=root.querySelector('#'+id);if(!n)throw Error('Missing Cinema control '+id);return n};
     const bar=get('mediaSeek'),back=get('mediaBack10'),forward=get('mediaForward10'),toggle=get('mediaToggle'),
         elapsed=get('mediaElapsed'),duration=get('mediaDuration');
@@ -46,7 +46,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
         if(!valid()||busy||!engine.ready||engine.closed||engine.error)return;
         busy=true;const id=++serial;refresh();
         try{
-            await fn();
+            onCommand(scope);await fn();
             if(valid()&&id===serial){ended=false;checkpoint(true)}
         }catch(e){
             if(valid()&&id===serial)onError(e);
