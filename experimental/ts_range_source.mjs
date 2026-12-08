@@ -26,7 +26,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
             throw Error('Origin did not provide the exact bounded range');
         }
         const etag=response.headers.get('ETag');
-        const strong=etag&&/^"[^"\\r\\n]*"$/.test(etag)?etag:null;
+        const strong=etag&&/^"[^"\r\n]*"$/.test(etag)?etag:null;
         if(strongEtag!==null&&strong!==strongEtag){if(response.body)await response.body.cancel();throw Error('TS source changed during ranged playback')}
         if(total===null)strongEtag=strong;
         total=Number(match[3]);
