@@ -616,6 +616,35 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertEqual(result['languages'],['eng','por'])
                         self.assertTrue(result['corruptRejected'])
                         self.assertTrue(result['truncatedRejected'])
+                    with self.subTest(mode='pmt-subtitle-inventory'):
+                        result=page.evaluate("""async ()=>{
+                            const {parseTsMetadata}=await import('/ts_languages.mjs');
+                            function section(id,body){
+                                const length=body.length+4,b=[id,0xb0|(length>>8),length&255,...body];
+                                let crc=0xffffffff;
+                                for(const v of b){crc=(crc^(v<<24))>>>0;for(let i=0;i<8;i++)crc=((crc<<1)^((crc&0x80000000)?0x04c11db7:0))>>>0}
+                                return [...b,crc>>>24,(crc>>>16)&255,(crc>>>8)&255,crc&255];
+                            }
+                            function packet(pid,data){
+                                const p=new Uint8Array(188).fill(255);p.set([0x47,0x40|(pid>>8),pid&255,0x10,0,...data]);return p;
+                            }
+                            const pat=section(0,[0,1,0xc1,0,0,0,1,0xe0,0x64]);
+                            const es=(pid,descriptors)=>[6,0xe0|(pid>>8),pid&255,0xf0,descriptors.length,...descriptors];
+                            const pmt=section(2,[0,1,0xc1,0,0,0xe1,0,0xf0,0,
+                                ...es(300,[0x59,8,112,111,114,0x10,0,1,0,2]),
+                                ...es(301,[0x56,10,101,110,103,0x10,0x88,102,114,97,0x08,0x01])]);
+                            const bytes=new Uint8Array(188*4);
+                            bytes.set(packet(0,pat));bytes.set(packet(100,pmt),188);
+                            bytes.set(packet(8191,[]),376);bytes.set(packet(8191,[]),564);
+                            const actual=parseTsMetadata(bytes).subtitles;
+                            const corrupted=bytes.slice();corrupted[188+5+pmt.length-1]^=1;
+                            return {actual,corruptRejected:parseTsMetadata(corrupted).subtitles.length===0};
+                        }""")
+                        print('WV_TS_SUBTITLE_INVENTORY '+json.dumps(result),flush=True)
+                        self.assertEqual(result['actual'],[
+                            {'pid':300,'language':'por','kind':'dvb','type':16,'compositionPage':1,'ancillaryPage':2},
+                            {'pid':301,'language':'eng','kind':'teletext','type':2,'magazine':8,'page':136}])
+                        self.assertTrue(result['corruptRejected'])
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
