@@ -20,7 +20,7 @@
     }
     detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
     stop=function(){expectedRetry=null;expectedAudio=null;dispose(true);return originalStop()};
-    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope)){expectedRetry=session.scope.item;expectedAudio=session.engine&&session.engine.audioTracks[session.engine.track]||null;if(session.engine&&session.engine.confirmedPosition>=10){retryPosition=session.engine.confirmedPosition;saveConfirmedVodCheckpoint(session.scope,{position:retryPosition,duration:session.engine.duration,completed:false})}}return originalRetry()};
+    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope)){expectedRetry=session.scope.item;expectedAudio=session.engine&&session.engine.audioTracks[session.engine.track]||session.audioPreference||null;if(session.engine&&session.engine.confirmedPosition>=10){retryPosition=session.engine.confirmedPosition;saveConfirmedVodCheckpoint(session.scope,{position:retryPosition,duration:session.engine.duration,completed:false})}}return originalRetry()};
     refreshTransport=function(){if(session){if(session.binding)session.binding.refresh();return}return originalRefresh()};
     ['loadedmetadata','durationchange','timeupdate','playing','pause','ended','error','progress','emptied'].forEach(function(event){$('video').removeEventListener(event,originalRefresh);$('video').addEventListener(event,refreshTransport)});
     applyTransportFit=function(){originalFit();if(session)session.canvas.style.objectFit=['contain','cover','fill'][transportFit]};
@@ -70,7 +70,7 @@
         canvas.width=1280;canvas.height=720;canvas.tabIndex=0;canvas.setAttribute('aria-label','Vídeo');
         canvas.style.cssText='display:block;width:100%;max-height:70vh;background:black;object-fit:contain;';
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
-        var s={scope:scope,canvas:canvas,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false};
+        var s={scope:scope,canvas:canvas,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false,audioPreference:audioPreference};
         session=s;
         ids.forEach(function(id){var n=$(id);s.handlers[id]={click:n.onclick,change:n.onchange};n.onclick=null;n.onchange=null});
         var valid=function(){return session===s&&!s.failed&&validVodCheckpointScope(scope)};
@@ -88,7 +88,7 @@
             var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory);
             canvas._wvTs=engine; // lab assertion only; never persisted
             await engine.open(url);if(!valid())return;
-            if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;}
+            if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;else s.audioUnavailable=true;}
             if(requested>0&&requested<engine.duration-.5)await engine.seek(requested);
             if(!valid())return;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
@@ -105,7 +105,7 @@
             };
             await engine.play();if(!valid())return;
             resumeSeek=0;retryPosition=requested;
-            $('playMsg').textContent='';
+            $('playMsg').textContent=s.audioUnavailable?'Faixa de áudio anterior indisponível; usando faixa compatível.':'';
             if(chosen&&chosen.viewTicket&&v3&&v3.direct&&chosen.version===v3.version){
                 var ticket=chosen.viewTicket;chosen.viewTicket=null;directPost('view',{ticket:ticket}).catch(function(){});
             }
