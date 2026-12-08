@@ -263,7 +263,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 (async()=>{
  const item={kind:'episode'},m={item,profile:'p',device:'d',token:'t',version:'r',serial:1},calls=[];
  const c=vm.createContext({marathonSession:m,active:true,playing:true,$:()=>({ended:true}),chosen:item,profileId:'p',profileDevice:'d',token:'t',v3:{direct:true,version:'r'},playSerial:1,preferences:()=>({marathon:true}),boundedCheck:(...args)=>{calls.push(args);return Promise.resolve({})}});
- vm.runInContext(js.slice(js.indexOf('function validMarathon('),js.indexOf('function stop()',js.indexOf('function validMarathon('))),c);
+ vm.runInContext(js.slice(js.indexOf('function vodMediaEnded('),js.indexOf('function stop()',js.indexOf('function validMarathon('))),c);
  await c.marathonRequest(m,'episodes',{item_token:'fixture'});
  assert.equal(calls[0][0],'xtream/episodes');assert.equal(calls[0][1].token,'t');assert.equal(calls[0][2],30000);
  c.token='new';await assert.rejects(c.marathonRequest(m,'play',{}),/alterada/);assert.equal(calls.length,1);
