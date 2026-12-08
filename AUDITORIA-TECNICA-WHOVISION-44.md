@@ -1,0 +1,7 @@
+# WhoVision Cinema — engenharia 44: refinamento visual e EPG
+
+Revisão funcional 98124d7862e45b8f3b78b83466981ef9ea3b40b0. Revisão 42: 8/8 jobs aprovados e renderizador nativo separado aprovado; logs 147747137119 confirmam 14 testes Chromium. Inspecionadas miniaturas reais home, TV ao vivo e filmes Full HD. Catálogo de teste, não acervo do cliente. Observadas linhas de canais muito baixas e indicadores do banner desproporcionais. Revisão 43: servidor, navegador, protocolo nativo, auditorias e migrações aprovados; renderizador oficial aprovado; escala em execução na consulta.
+
+Implementação: server.py (ece75a2) ajusta controles de indicadores, densidade dos canais, logotipo com fallback textual TV, nome truncado de modo seguro, estado aria-pressed, exibe programa atual e progresso exclusivamente no canal selecionado, reutilizando a resposta EPG da prévia; limpa estado ao trocar de canal. Não inventa programação nem consulta todos os canais. test_browser_player.py (98124d7) verifica EPG e progresso equivalentes, estado selecionado e somente uma consulta durante navegação rápida. Novos testes ainda sem conclusão. Não adicionada numeração fictícia: a ordem e os nomes vêm do provedor.
+
+Sem deploy ou mudanças de produção, banco, credenciais ou custos. Limites: sem teste físico, sem teste com acervo real, sincronização web/nativo pendente. Próxima tarefa: finalizar CI e revisão visual da versão candidata, validar homologação e rollback; evitar novas funcionalidades antes da entrega.
