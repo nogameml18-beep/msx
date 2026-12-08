@@ -6,9 +6,9 @@
  */
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export class TsTransport {
-    constructor(library,canvas,audio,destination=audio.destination,sourceFactory=null){
+    constructor(library,canvas,audio,destination=audio.destination,sourceFactory=null,configureTrack=null){
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
-        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.rangeMetrics=null;this.readPrefix=null;this.epoch=0;this.session=null;
+        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.configureTrack=configureTrack;this.rangeMetrics=null;this.readPrefix=null;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
         this.track=0;this.trackCount=0;this.audioTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;this.sourceGeneration=0;this.backgroundErrors=0;
     }
@@ -29,6 +29,7 @@ export class TsTransport {
         try{
             const video=await input.getPrimaryVideoTrack(),tracks=await input.getAudioTracks();
             if(!video||!(await video.canDecode())||!tracks.length)throw Error('Required TS decoders unavailable');
+            if(this.configureTrack)this.configureTrack(video);
             const first=await video.getFirstTimestamp();
             const duration=await video.computeDuration()-first;
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
@@ -117,6 +118,7 @@ export class TsTransport {
             if(!valid())throw Error('TS start canceled');
             const track=tracks[this.track];
             if(!video||!track||!(await track.canDecode()))throw Error('Selected audio cannot decode');
+            if(this.configureTrack)this.configureTrack(video);
             const first=await video.getFirstTimestamp();
             const start=first+target;
             const {VideoSampleSink,AudioBufferSink}=this.lib;
