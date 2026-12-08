@@ -24,15 +24,26 @@
     ['loadedmetadata','durationchange','timeupdate','playing','pause','ended','error','progress','emptied'].forEach(function(event){$('video').removeEventListener(event,originalRefresh);$('video').addEventListener(event,refreshTransport)});
     applyTransportFit=function(){originalFit();if(session)session.canvas.style.objectFit=['contain','cover','fill'][transportFit]};
     function error(s){
-        if(session!==s||!validVodCheckpointScope(s.scope))return;
+        if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
+        s.failed=true;clearCinemaIdle();clearMarathon();
         if(s.engine&&s.engine.confirmedPosition>=10){
             retryPosition=s.engine.confirmedPosition;
             saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:s.engine.duration,completed:false});
         }
         if(s.binding){s.binding.dispose(false);s.binding=null}
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
-        $('playMsg').textContent='Falha no motor TS experimental. Tente novamente ou volte ao catálogo.';
         show('playRetry',true);
+        // Reuse the existing bounded retry and real licensing path. The same
+        // budget is shared by decoder and authorization transport failures.
+        if(autoRetryCount<2){
+            autoRetryCount++;
+            $('playMsg').textContent='Falha no motor TS experimental. Reconectando ('+autoRetryCount+'/2)…';
+            clearTimeout(playbackRetryTimer);
+            playbackRetryTimer=setTimeout(function(){
+                playbackRetryTimer=null;
+                if(session===s&&validVodCheckpointScope(s.scope))retryPlayback();
+            },autoRetryCount*1500);
+        }else $('playMsg').textContent='Falha no motor TS experimental. Tente novamente ou volte ao catálogo.';
     }
     var originalMediaEnded=vodMediaEnded;
     // Use the same series identity, licensing and countdown. No synthetic video ended event.
@@ -51,7 +62,7 @@
         canvas.width=1280;canvas.height=720;canvas.tabIndex=0;canvas.setAttribute('aria-label','Vídeo');
         canvas.style.cssText='display:block;width:100%;max-height:70vh;background:black;object-fit:contain;';
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
-        var s={scope:scope,canvas:canvas,handlers:{},engine:null,binding:null,audio:null,ended:false};
+        var s={scope:scope,canvas:canvas,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false};
         session=s;
         ids.forEach(function(id){var n=$(id);s.handlers[id]={click:n.onclick,change:n.onchange};n.onclick=null;n.onchange=null});
         var valid=function(){return session===s&&validVodCheckpointScope(scope)};
