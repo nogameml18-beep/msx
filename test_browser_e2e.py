@@ -949,6 +949,7 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#profileShortcut').click()
                     page.locator('.profileChoice').filter(has_text='Principal').click()
                     expect(page.locator('.continueSection')).to_be_visible()
+                    if not page.locator('#search').is_visible():page.locator('#searchShortcut').click()
                     page.locator('#search').fill('62 item')
                     expect(page.locator('#content')).to_contain_text('Item 62')
                     page.set_viewport_size({'width':800,'height':375})
