@@ -219,3 +219,19 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  c.playSerial=1;c.v3.version='new';assert.equal(c.validMarathon(m),false);
 
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+
+/* Playback return is scoped to the same device, profile, source and catalogue. */
+{
+ const scope=vm.createContext({profileDevice:'d',profileId:'p',token:'t',rev:'r',current:'series',group:'g',query:'',active:true,v3:{direct:true,version:'r'}});
+ vm.runInContext(js.slice(js.indexOf('function episodeScope('),js.indexOf('function restoreEpisodeOrigin(')),scope);
+ const origin={scope:scope.episodeScope(),series:{id:'8',category:'g'}};
+ const ep={direct:true,kind:'episode',version:'r',series_id:'8',category:'g'};
+ assert.equal(scope.episodeReturnMatches(origin,ep),true);
+ assert.equal(scope.episodeReturnMatches(origin,{...ep,series_id:'other'}),false);
+ assert.equal(scope.episodeReturnMatches(origin,{...ep,category:'other'}),false);
+ for(const [key,value] of [['profileId','other'],['profileDevice','other'],['token','other'],['rev','other'],['query','search'],['group','other'],['current','movie'],['active',false]]){
+  const old=scope[key];scope[key]=value;assert.equal(scope.episodeReturnMatches(origin,ep),false,key);scope[key]=old;
+ }
+ scope.v3={direct:false,version:'r'};assert.equal(scope.episodeReturnMatches(origin,ep),false);
+}
