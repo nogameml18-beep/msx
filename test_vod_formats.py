@@ -210,6 +210,54 @@ class VODFormats(unittest.TestCase):
                         seek_and_pause()
                         page.unroute(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'))
                         page.keyboard.press('Escape')
+                    page.reload();expect(page.locator('#catalog')).to_be_visible()
+                    # A loss after playback has started, not just on initial open.
+                    with self.subTest(format='HLS.js mid-playback network loss'):
+                        page.evaluate("""() => {
+                            setPreference('buffer','fast');
+                            const original=HTMLMediaElement.prototype.canPlayType;
+                            HTMLMediaElement.prototype.canPlayType=function(type){
+                                return /mpegurl/i.test(type)?'':original.call(this,type);
+                            };
+                        }""")
+                        start(1)
+                        opened(('HLS.js',))
+                        page.wait_for_function("document.getElementById('video').currentTime>1.0")
+                        interrupted=[]
+                        def drop_next_segment(route):
+                            if not interrupted:
+                                interrupted.append(time.monotonic())
+                                route.abort('connectionreset')
+                            else:route.continue_()
+                        page.route(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'),drop_next_segment)
+                        page.locator('#mediaSeek').evaluate("(e)=>{e.value='26';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                        page.wait_for_function("""() => {
+                            const v=document.getElementById('video');
+                            return v.currentTime>26.5 && !v.seeking && !v.paused;
+                        }""",timeout=35000)
+                        self.assertTrue(interrupted,'Fault must hit an actual segment request after playback started')
+                        print('WV_VOD_RECOVERY '+json.dumps({'format':'HLS.js','targetSeconds':26,'elapsedMs':round((time.monotonic()-interrupted[0])*1000),'position':page.locator('#video').evaluate('(v)=>v.currentTime')}),flush=True)
+                        page.unroute(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'))
+                        page.keyboard.press('Escape')
+                    page.reload();expect(page.locator('#catalog')).to_be_visible()
+                    with self.subTest(format='MP4 resume after reload'):
+                        start(3)
+                        opened(('HTML5',))
+                        page.locator('#mediaToggle').click()
+                        page.wait_for_function("document.getElementById('video').paused")
+                        page.locator('#mediaSeek').evaluate("(e)=>{e.value='17';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                        page.wait_for_function("Math.abs(document.getElementById('video').currentTime-17)<0.5 && !document.getElementById('video').seeking")
+                        page.keyboard.press('Escape')
+                        page.reload()
+                        resume=page.locator('.continueTile').filter(has_text='Filme 3')
+                        expect(resume).to_be_visible()
+                        resume.click()
+                        if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                        page.wait_for_function("""() => {
+                            const v=document.getElementById('video');
+                            return v.currentTime>=16.5 && v.currentTime<22 && !v.seeking && !v.paused;
+                        }""",timeout=35000)
+                        page.keyboard.press('Escape')
                     self.assertEqual(errors,[])
                     ctx.close();browser.close()
             finally:
