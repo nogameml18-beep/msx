@@ -1252,6 +1252,26 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_TS_SUBTITLE_PREFS '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],14)
+                    with self.subTest(mode='dvb-paused-clock-rounding'):
+                        result=page.evaluate("""async ()=>{
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+                            const observer=new AutomaticDvbObserver(canvas,()=>null);
+                            const track={kind:'dvb',pid:300,language:'por'};
+                            observer.start({epoch:1,tracks:[track],packetStride:188,videoPid:256,readCached:()=>null,cachedRanges:()=>[]});
+                            observer.select(0,1);observer.frame({epoch:1,mediaSeconds:1.5000000000000002,videoTimestamp:3});
+                            const s=observer.session;s.anchorTime=1.5000000000000002;s.end=188*200;s.readerEpoch=7;s.lastProbe=performance.now();
+                            const rendered=[];
+                            observer.reader={session:{offset:0},pump:()=>({status:'caught-up',frames:0}),render:(t,e)=>rendered.push([t,e]),stop:()=>{}};
+                            observer.clock({epoch:1,mediaSeconds:1.499,paused:true});
+                            const rejectedEarly=rendered.length===0;
+                            observer.clock({epoch:1,mediaSeconds:1.5,paused:true});
+                            const acceptedEqual=rendered.length===1&&rendered[0][0]===s.anchorTime&&rendered[0][1]===7;
+                            observer.stop();
+                            return {rejectedEarly,acceptedEqual};
+                        }""")
+                        self.assertTrue(result['rejectedEarly'] and result['acceptedEqual'])
+                        print('WV_TS_DVB_CLOCK_ROUNDING '+json.dumps(result),flush=True)
                     with self.subTest(mode='automatic-continuous-dvb'):
                         result=page.evaluate("""async ()=>{
                             const lib=await import('/mediabunny.mjs');
@@ -1272,7 +1292,7 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             };
                             const engine=new TsTransport(lib,video,audio,mute,(lib,url,opts)=>(source=createTsRangeSource(lib,url,opts)),null,observer);
                             const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-                            async function until(fn){const deadline=performance.now()+12000;while(!fn()){if(engine.error||engine.subtitleErrors||performance.now()>deadline)throw Error('Automatic DVB deadline: '+observer.status);await sleep(20)}}
+                            async function until(fn){const deadline=performance.now()+12000;while(!fn()){if(engine.error||engine.subtitleErrors||performance.now()>deadline)throw Error('Automatic DVB deadline: '+JSON.stringify({status:observer.status,time:engine.currentTime,confirmed:engine.confirmedPosition,anchor:observer.session?.anchorTime,latest:observer.session?.latest?.mediaSeconds,alpha:alpha(),metrics:observer.metrics,subtitleErrors:engine.subtitleErrors}));await sleep(20)}}
                             try{
                                 await engine.open(location.origin+'/dvb.ts');await engine.play();
                                 await until(()=>engine.confirmedPosition>=1.4&&alpha()===255);
