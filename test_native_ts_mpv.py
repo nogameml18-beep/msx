@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class MPV:
     def __init__(self, path):
         self.process=subprocess.Popen(['mpv','--no-config','--idle=yes','--vo=null','--ao=null',
-            '--cache=no','--hr-seek=yes','--input-ipc-server='+str(path),'--no-terminal'],
+            '--cache=no','--hr-seek=yes','--hr-seek-demuxer-offset=3','--input-ipc-server='+str(path),'--no-terminal'],
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
         try:
@@ -95,7 +95,9 @@ class MPVTS(unittest.TestCase):
             def seek(target):
                 p.command('seek',target,'absolute+exact')
                 p.wait(lambda: p.get('seeking') is False and abs((p.get('time-pos') or 0)-target)<1)
-                return p.get('time-pos')
+                actual=p.get('time-pos')
+                print('WV_MPV_SEEK '+json.dumps({'target':target,'actual':actual,'absoluteError':abs(actual-target)}),flush=True)
+                return actual
             try:
                 p=MPV(root/'mpv.sock')
                 started=time.monotonic();p.command('loadfile',url,'replace')
