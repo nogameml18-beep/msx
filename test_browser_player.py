@@ -402,6 +402,15 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.epgProgress span')).to_be_visible()
                     self.assertTrue(page.evaluate("parseFloat(document.querySelector('.epgProgress span').style.width)>45 && parseFloat(document.querySelector('.epgProgress span').style.width)<55"))
                     page.wait_for_function("document.querySelector('.previewVideo') && document.querySelector('.previewVideo').currentTime > 0.2")
+                    # Keep the preview clean without removing accessible playback controls.
+                    expect(page.locator('.previewControls')).to_have_attribute('aria-pressed','false')
+                    self.assertFalse(page.evaluate("document.querySelector('.previewVideo').controls"))
+                    page.locator('.previewControls').click()
+                    expect(page.locator('.previewControls')).to_have_attribute('aria-pressed','true')
+                    self.assertTrue(page.evaluate("document.querySelector('.previewVideo').controls"))
+                    page.locator('.previewControls').click()
+                    expect(page.locator('.previewControls')).to_have_attribute('aria-pressed','false')
+                    self.assertFalse(page.evaluate("document.querySelector('.previewVideo').controls"))
                     # Verify the actual three-column layout and capture live playback,
                     # rather than just the loading placeholder, in both TV resolutions.
                     for width,height in ((1280,720),(1920,1080)):
