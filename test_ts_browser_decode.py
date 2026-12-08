@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_subtitle_menu.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_menu.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_preferences.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_preferences.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_dvb_auto_observer.mjs':
@@ -1224,6 +1226,39 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='subtitle-menu-binding'):
+                        result=page.evaluate("""async ()=>{
+                            const {bindSubtitleMenu}=await import('/ts_subtitle_menu.mjs');
+                            const {SubtitlePreferences}=await import('/ts_subtitle_preferences.mjs');
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+                            const tracks=[{kind:'dvb',pid:300,compositionPage:1,ancillaryPage:1,language:'por'},{kind:'teletext',pid:301,language:'eng'}];
+                            const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
+                            const a={device:'tv',profile:'principal'},b={device:'tv',profile:'outro'};
+                            let active=a,cases=0;const check=x=>{if(!x)throw Error('Menu assertion '+cases);cases++};
+                            const pref=new SubtitlePreferences(storage,s=>s===active),observer=new AutomaticDvbObserver(canvas,t=>pref.choose(active,t));
+                            const start=epoch=>observer.start({epoch,tracks,videoPid:256,packetStride:188,readCached:()=>null,cachedRanges:()=>[]});
+                            start(1);
+                            const menu=bindSubtitleMenu({observer,preferences:pref,scope:a,isCurrent:()=>active===a});
+                            check(menu.rows(tracks)[0].selected);
+                            check(!menu.rows(tracks)[1].disabled&&menu.rows(tracks)[2].disabled);
+                            check(menu.select(0,1).saved&&observer.selected===0);
+                            check(menu.rows(tracks)[1].selected&&!menu.rows(tracks)[0].selected);
+                            check(!menu.select(1,1).accepted&&observer.selected===0);
+                            check(!menu.select(null,0).accepted);
+                            check(menu.select(null,1).saved&&observer.selected===null);
+                            check(menu.select(0,1).accepted);
+                            active=b;start(2);
+                            check(observer.selected===null&&menu.rows(tracks).length===0&&!menu.select(0,2).accepted);
+                            const other=bindSubtitleMenu({observer,preferences:pref,scope:b,isCurrent:()=>active===b});
+                            check(other.select(null,2).saved);
+                            active=a;start(3);check(observer.selected===0);
+                            active=b;start(4);check(observer.selected===null);
+                            observer.stop();check(other.rows(tracks).length===0);
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],13)
+                        print('WV_TS_SUBTITLE_MENU '+json.dumps(result),flush=True)
                     with self.subTest(mode='subtitle-profile-preferences'):
                         result=page.evaluate("""async ()=>{
                             const {SubtitlePreferences}=await import('/ts_subtitle_preferences.mjs');
