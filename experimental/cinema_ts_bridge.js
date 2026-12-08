@@ -101,7 +101,14 @@
                 settingsModal('Áudio e legendas',function(c){
                     c.appendChild(el('h3','','Áudio'));
                     engine.audioTracks.forEach(function(track){var lang=({por:'Português',eng:'Inglês',spa:'Espanhol',fra:'Francês',deu:'Alemão',jpn:'Japonês'})[track.language]||((track.language&&track.language!=='und')?track.language:'');var label='Faixa '+(track.index+1)+(lang?' · '+lang:'');var b=btn((engine.track===track.index?'✓ ':'')+label+(track.supported?'':' · incompatível'),function(){if(valid())s.binding.selectAudio(track.index).then(function(){if(valid())$('mediaTracks').click()})});b.disabled=!track.supported;b.setAttribute('aria-pressed',engine.track===track.index?'true':'false');c.appendChild(b)});
-                    c.appendChild(el('p','caption','Legendas TS ainda não validadas neste motor.'))
+                    c.appendChild(el('h3','','Legendas'));
+                    if(!engine.subtitleTracks.length)c.appendChild(el('p','caption','Nenhuma faixa de legenda identificada na análise inicial.'));
+                    else engine.subtitleTracks.forEach(function(track){
+                        var language=({por:'Português',eng:'Inglês',spa:'Espanhol',fra:'Francês',deu:'Alemão',jpn:'Japonês'})[track.language]||track.language;
+                        var b=btn(language+' · '+(track.kind==='dvb'?'DVB':'Teletexto')+' · decodificação indisponível',function(){});
+                        b.disabled=true;c.appendChild(b)
+                    });
+                    c.appendChild(el('p','caption','A reprodução de legendas incorporadas em TS ainda não está disponível neste motor experimental.'))
                 })
             };
             await engine.play();if(!valid())return;
