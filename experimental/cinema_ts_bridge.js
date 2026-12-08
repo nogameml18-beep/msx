@@ -7,6 +7,27 @@
     var originalStart=startFullMedia,originalDetach=detachMedia,originalStop=stop,
         originalRefresh=refreshTransport,originalFit=applyTransportFit,originalRetry=retryPlayback,session=null,expectedRetry=null,expectedAudio=null;
     var ids=['mediaBack10','mediaForward10','mediaSeek','mediaToggle','mediaTracks'];
+    var originalCanHide=cinemaCanHide,originalWake=wakeCinema;
+    cinemaCanHide=function(){
+        if(!session)return originalCanHide();
+        var e=session.engine;
+        return !!(e&&e.ready&&!e.closed&&!e.error&&!e.paused&&!session.ended&&!session.failed&&playing&&preferences().cinema&&$('settingsModal').classList.contains('hidden')&&$('playRetry').classList.contains('hidden')&&$('marathonPanel').classList.contains('hidden')&&!retryBusy);
+    };
+    wakeCinema=function(){
+        if(!session)return originalWake();
+        clearCinemaIdle();
+        if(!cinemaCanHide())return;
+        var s=session;
+        cinemaIdleTimer=setTimeout(function(){
+            cinemaIdleTimer=null;
+            if(session!==s||!cinemaCanHide())return;
+            var root=$('play');
+            if(root.contains(document.activeElement)&&document.activeElement!==s.canvas)s.canvas.focus();
+            // focusin may have scheduled another timer; don't let it undo idle.
+            clearTimeout(cinemaIdleTimer);cinemaIdleTimer=null;
+            root.classList.add('cinemaIdle');
+        },4000);
+    };
     function dispose(save){
         var s=session;session=null;
         if(!s)return;
@@ -122,7 +143,8 @@
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
                 onCheckpoint:function(k,row){if(s.ended&&!row.completed&&engine.currentTime<engine.duration-.5){s.ended=false;clearMarathon()}if(!s.ended)saveConfirmedVodCheckpoint(k,row)},
                 onError:function(){error(s)},
-                onCommand:function(){if(valid())clearMarathon()},
+                onCommand:function(){if(valid()){clearMarathon();clearCinemaIdle()}},
+                onCommandComplete:function(){if(valid())wakeCinema()},
                 onEnded:function(){if(!valid()||s.ended)return;s.ended=true;$('playMsg').textContent='Fim do vídeo.';beginMarathon()}});
             $('mediaTracks').onclick=function(){
                 settingsModal('Áudio e legendas',function(c){
@@ -153,6 +175,7 @@
                 })
             };
             await engine.play();if(!valid())return;
+            wakeCinema();
             resumeSeek=0;retryPosition=requested;
             $('playMsg').textContent=s.audioUnavailable?'Faixa de áudio anterior indisponível; usando faixa compatível.':'';
             if(chosen&&chosen.viewTicket&&v3&&v3.direct&&chosen.version===v3.version){
