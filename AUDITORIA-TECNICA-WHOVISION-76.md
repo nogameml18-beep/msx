@@ -1,0 +1,9 @@
+# WhoVision Cinema — revisão 76
+
+## Resultados confirmados
+Run 48174226351/job 147859858751: Cinema TS ativo recuperou após falha de sockets: 12,2 s antes da perda, 13 s confirmados, 13,5 s na retomada, 11 requisições bloqueadas, uma autorização. O job E2E falhou por nove erros de página "Failed to fetch". Não considerar recuperação ativa integrada aprovada. Job 147859858307: integridade HTTP e recuperação ativa isolada aprovadas; banda 14.937.373 > 13.495.580 bytes. Run 48174651402/job 147861335187 falhou no seletor por não encontrar Faixa 2 · Inglês. 
+## Correções experimentais
+c2fb64d + 0dcfdb9: callbacks handleUnhandledError documentados em CustomSource/UrlSource encaminham falhas de prefetch ao transporte proprietário, incrementam contador de erros de fundo, preservam último quadro confirmado, invalidam geração e encerram fonte/sessão; callbacks de fonte descartada não podem afetar nova sessão. Sem manipulador global que esconda erros de página. Run 48175149389 iniciado, sem conclusão verificada.
+52f1564: código-fonte oficial da versão v1.66.5, src/mpeg-ts/mpeg-ts-demuxer.ts, MpegTsTrackBacking.getLanguageCode retorna UNDETERMINED_LANGUAGE, mesmo com metadados no arquivo. Teste seleciona efetivamente a segunda faixa e exige preservar o índice e o idioma reportado na reconexão; registra separadamente languageMetadataSupported. Não comprova leitura do idioma real; requisito de metadados permanece aberto. Não removida asserção de zero erros de página. Referências: https://mediabunny.dev/api/CustomSourceOptions ; https://mediabunny.dev/api/UrlSourceOptions ; https://raw.githubusercontent.com/Vanilagy/mediabunny/v1.66.5/src/mpeg-ts/mpeg-ts-demuxer.ts .
+## Release
+RC2 bloqueada. Nenhum deploy, nenhuma alteração da produção/TV ao vivo, nenhuma contratação. Próximo: confirmar E2E sem erros, desenvolver leitura de descritores PMT de idioma com associação segura por PID, investigar legendas, otimização de banda e hardware físico.
