@@ -297,6 +297,53 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM devices').fetchone()[0],0)
         self.assertEqual(raw(b'{}','Application/JSON; charset=UTF-8')[0],200)
 
+    def test_login_strict_types_and_bootstrap_collision(self):
+        from unittest.mock import patch
+        with patch.object(server,'PASSWORD','123456789012'):
+            self.assertEqual(self.post('/api/admin/login',{'email':'admin@example.invalid','password':123456789012})[0],401)
+            self.assertEqual(self.post('/api/admin/login',{'email':['admin@example.invalid'],'password':'123456789012'})[0],401)
+            self.assertFalse(server.SESSIONS)
+            st,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':'123456789012'})
+            self.assertEqual(st,200)
+            admin=cookie.split(';')[0]
+            self.assertEqual(self.post('/api/admin/client-groups',{'action':'add','name':'Typed account'},admin)[0],200)
+            with server.connect() as db:
+                group=db.execute("SELECT id FROM client_groups WHERE name='Typed account'").fetchone()[0]
+            account={'action':'save','group_id':group,'email':'reseller@example.invalid'}
+            self.assertEqual(self.post('/api/admin/reseller-accounts',{**account,'password':123456789012},admin)[0],400)
+            self.assertEqual(self.post('/api/admin/reseller-accounts',{**account,'password':'fixture-password-123'},admin)[0],200)
+            with server.connect() as db:
+                db.execute('DELETE FROM admin_identity')
+            self.assertEqual(self.post('/api/admin/login',{'email':'reseller@example.invalid','password':'123456789012'})[0],401)
+            with server.connect() as db:
+                self.assertIsNone(db.execute('SELECT email FROM admin_identity').fetchone())
+            self.assertEqual(self.post('/api/admin/login',{'email':'admin@example.invalid','password':'123456789012'})[0],200)
+
+    def test_reseller_login_does_not_block_writer_and_rechecks_revocation(self):
+        from unittest.mock import patch
+        from concurrent.futures import ThreadPoolExecutor
+        st,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(st,200);admin=cookie.split(';')[0]
+        login={'email':'concurrent@example.invalid','password':'fixture-password-123'}
+        st,group,_=self.post('/api/admin/subresellers',{'name':'Concurrent login',**login},admin)
+        self.assertEqual(st,201)
+        entered=threading.Event();release=threading.Event()
+        original=server.reseller_hash
+        def delayed(password,salt):
+            entered.set()
+            if not release.wait(10):raise RuntimeError('Fixture release timeout')
+            return original(password,salt)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with patch.object(server,'reseller_hash',side_effect=delayed):
+                pending=pool.submit(self.post,'/api/admin/login',login)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    writer=pool.submit(self.post,'/api/admin/reseller-detail',{'group_id':group['group_id'],'action':'disable'},admin)
+                    self.assertEqual(writer.result(timeout=3)[0],200)
+                finally:release.set()
+                self.assertEqual(pending.result(timeout=5)[0],401)
+        self.assertFalse(any(s['role']=='reseller' for s in server.SESSIONS.values()))
+
     def test_rate_registry_capacity_expiry_and_existing_keys(self):
         from unittest.mock import patch
         server.ATTEMPTS.clear()
