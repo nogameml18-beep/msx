@@ -235,8 +235,21 @@ class VODFormats(unittest.TestCase):
                         page.locator('#mediaSeek').evaluate("(e)=>{e.value='34';e.dispatchEvent(new Event('change',{bubbles:true}))}")
                         expect(page.locator('#marathonPanel')).to_be_visible(timeout=15000)
                         expect(page.locator('#marathonTitle')).to_contain_text('Segundo episódio')
-                        page.locator('#marathonNext').click()
+                        # A real seek while the countdown is visible must cancel it.
+                        page.locator('#mediaSeek').evaluate("(e)=>{e.value='28';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                        expect(page.locator('#marathonPanel')).to_be_hidden()
+                        page.wait_for_function("Math.abs(document.querySelector('#experimentalTsCanvas')._wvTs.currentTime-28)<.15 && !document.getElementById('mediaSeek').disabled")
+                        expect(page.locator('#playTitle')).to_contain_text('Piloto')
+                        page.locator('#mediaToggle').click()
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition>=28 && document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition<32")
+                        page.locator('#mediaSeek').evaluate("(e)=>{e.value='34';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                        expect(page.locator('#marathonPanel')).to_be_visible(timeout=15000)
+                        expect(page.locator('#marathonTitle')).to_contain_text('Segundo episódio')
+                        countdown_start=time.monotonic()
+                        # No click: exercise the existing ten-second countdown.
                         expect(page.locator('#playTitle')).to_contain_text('Segundo episódio',timeout=35000)
+                        countdown_ms=round((time.monotonic()-countdown_start)*1000)
+                        self.assertGreaterEqual(countdown_ms,8500)
                         page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
                         nextPosition=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
                         self.assertLess(nextPosition,5)
@@ -244,7 +257,7 @@ class VODFormats(unittest.TestCase):
                         self.assertTrue(any(p=='/vod-fixture/direct.ts' for p,status in evidence))
                         self.assertFalse(any(p.endswith('.mp4') or p.endswith('.m3u8') for p,status in evidence))
                         self.assertEqual(errors,[])
-                        print('WV_TS_CINEMA_E2E '+json.dumps({'checkpoint':checkpoint,'resumed':resumed,'secondProfilePosition':second,'originalFormat':'MPEG-TS','profileIsolation':True,'nextEpisodePosition':nextPosition}),flush=True)
+                        print('WV_TS_CINEMA_E2E '+json.dumps({'checkpoint':checkpoint,'resumed':resumed,'secondProfilePosition':second,'originalFormat':'MPEG-TS','profileIsolation':True,'nextEpisodePosition':nextPosition,'countdownMs':countdown_ms,'seekCanceledCountdown':True}),flush=True)
                         ctx.close();browser.close();return
                     # Independently test each format even if one scenario fails.
                     with self.subTest(format='HLS'):
