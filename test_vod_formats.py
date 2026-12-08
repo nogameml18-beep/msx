@@ -92,6 +92,9 @@ class VODFormats(unittest.TestCase):
                         {'stream_id':4,'category_id':'1','name':'Filme 4','container_extension':'ts'},
                         {'stream_id':4,'category_id':'1','name':'Filme 4','container_extension':'mp4'}]
                     data.sort(key=lambda row:row['stream_id'])
+                if experimental and parse_qs(urlsplit(url).query).get('action')==['get_series_info']:
+                    for episodes in data['episodes'].values():
+                        for ep in episodes:ep['container_extension']='ts'
                 yield io.BytesIO(json.dumps(data).encode())
             jobs=CatalogJobs(folder/'catalog.sqlite3',opener=variants);server.CATALOG_V3=jobs
             http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
@@ -101,6 +104,7 @@ class VODFormats(unittest.TestCase):
             def fixture(owner,revision,source,token):
                 original(owner,revision,source,token)
                 kind,ident,ext=jobs.direct._verify(owner,revision,token)
+                if experimental and kind=='episode':return base+'/vod-fixture/direct.ts'
                 if ident=='4':return base+'/vod-fixture/'+('direct.ts' if ext=='ts' else 'high.mp4')
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
             jobs.direct.playback=fixture
@@ -196,10 +200,27 @@ class VODFormats(unittest.TestCase):
                         page.locator('#profileShortcut').click()
                         page.get_by_role('button',name=re.compile('Principal')).click()
                         expect(page.locator('.continueTile').filter(has_text='Filme 2')).to_be_visible()
+                        page.locator('#topNav').get_by_role('button',name='Séries',exact=True).click()
+                        page.locator('.vodGrid .tile').first.click()
+                        page.locator('#detailPlay').click()
+                        page.get_by_role('button',name=re.compile('Piloto')).click()
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
+                        if page.locator('#marathonToggle').get_attribute('aria-pressed')!='true':
+                            page.locator('#marathonToggle').click()
+                        # Real seek then natural end; do not manufacture a media ended event.
+                        page.locator('#mediaSeek').evaluate("(e)=>{e.value='34';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                        expect(page.locator('#marathonPanel')).to_be_visible(timeout=15000)
+                        expect(page.locator('#marathonTitle')).to_contain_text('Segundo episódio')
+                        page.locator('#marathonNext').click()
+                        expect(page.locator('#playTitle')).to_contain_text('Segundo episódio',timeout=35000)
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
+                        nextPosition=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
+                        self.assertLess(nextPosition,5)
+                        page.keyboard.press('Escape')
                         self.assertTrue(any(p=='/vod-fixture/direct.ts' for p,status in evidence))
                         self.assertFalse(any(p.endswith('.mp4') or p.endswith('.m3u8') for p,status in evidence))
                         self.assertEqual(errors,[])
-                        print('WV_TS_CINEMA_E2E '+json.dumps({'checkpoint':checkpoint,'resumed':resumed,'secondProfilePosition':second,'originalFormat':'MPEG-TS','profileIsolation':True}),flush=True)
+                        print('WV_TS_CINEMA_E2E '+json.dumps({'checkpoint':checkpoint,'resumed':resumed,'secondProfilePosition':second,'originalFormat':'MPEG-TS','profileIsolation':True,'nextEpisodePosition':nextPosition}),flush=True)
                         ctx.close();browser.close();return
                     # Independently test each format even if one scenario fails.
                     with self.subTest(format='HLS'):
