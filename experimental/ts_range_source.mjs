@@ -119,5 +119,16 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
         for(const slice of slices){out.set(slice,offset);offset+=slice.length}
         return out;
     }
-    return {source,received,readCached,readPrefix:async()=>{await size();return (await block(0)).slice()}};
+    // Snapshot only: no network requests, no LRU changes, no retained byte copies.
+    function cachedRanges(){
+        if(controller.signal.aborted)return [];
+        const ranges=[];
+        for(const [start,bytes] of [...blocks.entries()].sort((a,b)=>a[0]-b[0])){
+            const end=start+bytes.length,previous=ranges[ranges.length-1];
+            if(previous&&previous.end===start)previous.end=end;
+            else ranges.push({start,end});
+        }
+        return ranges;
+    }
+    return {source,received,readCached,cachedRanges,readPrefix:async()=>{await size();return (await block(0)).slice()}};
 }
