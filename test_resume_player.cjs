@@ -28,6 +28,38 @@ let storage={},video={currentTime:120,duration:3600,ended:false},plays=[],called
 const ctx={profileKey:k=>k,playing:true,chosen:{direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'Test movie',url:'http://private.invalid/user/password',token:'secret-token'},active:true,v3:{version:'a',direct:true},playSerial:0,token:'fixture-device',profileId:'principal',profileDevice:'device',localStorage:{getItem:k=>storage[k],setItem:(k,v)=>storage[k]=v},$:()=>video,play:i=>plays.push(i),boundedCheck:(path,args,ms)=>{assert.equal(ms,30000);assert.equal(args.token,'fixture-device');path=path.replace('xtream/','');called.push(path);return Promise.resolve(path==='resolve'?{token:'fresh-series'}:[{id:'22',series_id:'8',kind:'episode',token:'fresh-episode'}])},details:()=>{},console,setTimeout};
 vm.createContext(ctx);vm.runInContext(source,ctx);
 ctx.resumeReady=true;ctx.saveResume(true);
+
+{
+ const shared={},v={currentTime:15,duration:90,ended:false};
+ const c=vm.createContext({profileKey:k=>k+':'+c.profileDevice+':'+c.profileId,active:true,playing:true,chosen:{direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'TS title',url:'https://private.invalid/title.ts',token:'private-item'},profileDevice:'dev',profileId:'A',token:'fixture-token',playSerial:10,v3:{version:'a'},$:()=>v,localStorage:{getItem:k=>shared[k],setItem:(k,val)=>shared[k]=val}});
+ vm.runInContext(source,c);
+ const scope=c.captureVodCheckpointScope();
+ assert.ok(scope);
+ assert.equal(c.saveConfirmedVodCheckpoint(scope,{position:45,duration:90,completed:false}),true);
+ const key='x|a|movie|7|12',aKey='wv_resume_v1:dev:A',bKey='wv_resume_v1:dev:B';
+ assert.equal(JSON.parse(shared[aKey])[key].position,45);
+ assert.ok(!JSON.stringify(shared).includes('private'));
+ assert.equal(c.saveConfirmedVodCheckpoint(scope,{position:20,duration:90,completed:true}),false);
+ assert.equal(c.saveConfirmedVodCheckpoint(scope,{position:100,duration:90,completed:false}),false);
+ c.profileId='B';
+ assert.equal(c.saveConfirmedVodCheckpoint(scope,{position:60,duration:90,completed:false}),false);
+ assert.equal(shared[bKey],undefined);
+ const bScope=c.captureVodCheckpointScope();
+ assert.equal(c.saveConfirmedVodCheckpoint(bScope,{position:30,duration:90,completed:false}),true);
+ assert.equal(JSON.parse(shared[aKey])[key].position,45);
+ assert.equal(JSON.parse(shared[bKey])[key].position,30);
+ c.playSerial++;
+ assert.equal(c.saveConfirmedVodCheckpoint(bScope,{position:80,duration:90,completed:false}),false);
+ const fresh=c.captureVodCheckpointScope();
+ assert.equal(c.saveConfirmedVodCheckpoint(fresh,{position:89.8,duration:90,completed:true}),true);
+ assert.equal(JSON.parse(shared[bKey])[key],undefined);
+ assert.equal(JSON.parse(shared['wv_recent_v1:dev:B'])[key].completed,true);
+ assert.equal(JSON.parse(shared[aKey])[key].position,45);
+ c.chosen={kind:'live',version:'a',seq:1};
+ assert.equal(c.captureVodCheckpointScope(),null);
+ console.log('Confirmed-frame history boundary: isolated profiles, stale scope, completion and no persisted credentials');
+}
+
 let saved=JSON.parse(storage.wv_resume_v1),key=Object.keys(saved)[0];
 assert.equal(saved[key].position,120);assert.equal(saved[key].duration,3600);
 assert.ok(!storage.wv_resume_v1.includes('private.invalid')&&!storage.wv_resume_v1.includes('secret-token'));
