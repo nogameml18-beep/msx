@@ -43,6 +43,7 @@ class VODFormats(unittest.TestCase):
             generate(folder)
             experimental=os.environ.get('WV_TS_E2E')=='1'
             bounded=experimental and os.environ.get('WV_TS_BOUNDED')=='1'
+            seek_chunk=int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0
             if bounded:
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
                 self.assertGreater((folder/'active.ts').stat().st_size,8*1024*1024)
@@ -55,13 +56,13 @@ class VODFormats(unittest.TestCase):
                 html=server.ASSETS['tv.html']
                 marker="nav();sync(true);setInterval(function(){sync(false)},15000)"
                 self.assertEqual(html.count(marker),1)
-                lab_html=html.replace(marker,('window.__wvLabBoundedSource=true;\n' if bounded else '')+(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
+                lab_html=html.replace(marker,(f'window.__wvLabBoundedSource=true;window.__wvLabSeekChunk={seek_chunk};\n' if bounded else '')+(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
             class Handler(server.Handler):
                 def do_GET(self):
                     path=urlsplit(self.path).path
                     if experimental and path=='/tv':
                         return self.send(200,lab_html,'text/html; charset=utf-8')
-                    if experimental and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs','/lab-ts/ts_range_source.mjs','/lab-ts/ts_languages.mjs'):
+                    if experimental and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs','/lab-ts/ts_range_source.mjs','/lab-ts/ts_languages.mjs','/lab-ts/ts_seek_probe.mjs'):
                         file=bundle if path.endswith('mediabunny.mjs') else lab/path.rsplit('/',1)[1]
                         return self.send(200,file.read_bytes(),'application/javascript; charset=utf-8')
                     if not path.startswith('/vod-fixture/'):
@@ -343,6 +344,20 @@ class VODFormats(unittest.TestCase):
                             self.assertEqual(canvas.evaluate('(c)=>c._wvTs.audioTracks[1].language'),'eng')
                             print('WV_TS_CINEMA_ACTIVE '+json.dumps({**result,'before':before,'blockedRequests':active_fault['blocked'],'freshAuthorizations':active_fault['authorizations'],'restoredAudioTrack':1,'language':audio_tracks[1]['language']}),flush=True)
                             page.evaluate("delete window.__wvPreviousEngine")
+                            page.keyboard.press('Escape')
+                        if bounded and seek_chunk:
+                            start(5)
+                            page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
+                            page.locator('#mediaToggle').click()
+                            page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused")
+                            for target in (65,15,45):
+                                page.locator('#mediaSeek').evaluate("(e,t)=>{e.value=String(t);e.dispatchEvent(new Event('change',{bubbles:true}))}",target)
+                                page.wait_for_function("t=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return Math.abs(e.confirmedPosition-t)<.2&&!document.getElementById('mediaSeek').disabled}",arg=target,timeout=20000)
+                            traffic=canvas.evaluate('(c)=>c._wvTs.rangeMetrics')
+                            size=(folder/'active.ts').stat().st_size
+                            print('WV_TS_CINEMA_SEEK_BANDWIDTH '+json.dumps({'seekChunk':seek_chunk,'bytes':traffic['bytes'],'sourceBytes':size,'calls':traffic['calls'],'peakCacheBytes':traffic['peakCacheBytes']}),flush=True)
+                            self.assertLessEqual(traffic['bytes'],size)
+                            self.assertLessEqual(traffic['peakCacheBytes'],7*1024*1024)
                             page.keyboard.press('Escape')
                         self.assertTrue(any(p=='/vod-fixture/direct.ts' for p,status in evidence))
                         self.assertFalse(any(p.endswith('.mp4') or p.endswith('.m3u8') for p,status in evidence))
