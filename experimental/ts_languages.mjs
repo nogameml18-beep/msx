@@ -6,11 +6,12 @@ function crcValid(bytes){
     for(const byte of bytes){crc=(crc^(byte<<24))>>>0;for(let i=0;i<8;i++)crc=((crc<<1)^((crc&0x80000000)?0x04c11db7:0))>>>0}
     return crc===0;
 }
-export function parseTsLanguages(bytes){
-    const result=new Map();
-    if(!(bytes instanceof Uint8Array)||bytes.length>256*1024)return result;
+export function parseTsMetadata(bytes){
+    const result=new Map(),subtitles=[];
+    const empty=()=>({languages:new Map(),subtitles:[]});
+    if(!(bytes instanceof Uint8Array)||bytes.length>256*1024)return empty();
     const layout=[[188,0],[192,4],[204,0]].find(([stride,offset])=>[0,1,2,3].every(i=>bytes[offset+i*stride]===0x47));
-    if(!layout)return result;
+    if(!layout)return empty();
     const [stride,offset]=layout,states=new Map();
     let program=null,pmtPid=null,completed=false,invalid=false;
     function section(pid,s){
@@ -29,7 +30,7 @@ export function parseTsLanguages(bytes){
             if(i+5>end){invalid=true;return}
             const streamPid=((s[i+1]&31)<<8)|s[i+2],limit=i+5+(((s[i+3]&15)<<8)|s[i+4]);
             if(limit>end||map.has(streamPid)){invalid=true;return}
-            let langs=new Set();
+            const streamType=s[i];let langs=new Set();
             for(let j=i+5;j<limit;){
                 if(j+2>limit||j+2+s[j+1]>limit){invalid=true;return}
                 const tag=s[j],len=s[j+1];
@@ -37,6 +38,20 @@ export function parseTsLanguages(bytes){
                     for(let k=j+2;k<j+2+len;k+=4){
                         const lang=String.fromCharCode(s[k],s[k+1],s[k+2]);
                         if(/^[a-z]{3}$/.test(lang)&&lang!=='und')langs.add(lang)
+                    }
+                }
+                // DVB subtitles and subtitle teletext pages are signalled by PMT
+                // descriptors. Inventory only: no subtitle decoder is implied.
+                if(streamType===6&&tag===0x59&&len>0&&len%8===0){
+                    for(let k=j+2;k<j+2+len;k+=8){
+                        const language=String.fromCharCode(s[k],s[k+1],s[k+2]);
+                        if(/^[a-z]{3}$/.test(language))subtitles.push({pid:streamPid,language,kind:'dvb',type:s[k+3],compositionPage:(s[k+4]<<8)|s[k+5],ancillaryPage:(s[k+6]<<8)|s[k+7]});
+                    }
+                }else if(streamType===6&&tag===0x56&&len>0&&len%5===0){
+                    for(let k=j+2;k<j+2+len;k+=5){
+                        const language=String.fromCharCode(s[k],s[k+1],s[k+2]),type=s[k+3]>>3,magazine=(s[k+3]&7)||8,page=s[k+4];
+                        if(/^[a-z]{3}$/.test(language)&&(type===2||type===5)&&(page>>4)<=9&&(page&15)<=9)
+                            subtitles.push({pid:streamPid,language,kind:'teletext',type,magazine,page});
                     }
                 }
                 j+=2+len;
@@ -78,5 +93,6 @@ export function parseTsLanguages(bytes){
             state.buf=[];state.length=0;consume(pid,state,bytes.subarray(start+pointer,p+188),true)
         }else if(state.buf.length)consume(pid,state,bytes.subarray(start,p+188),false);
     }
-    return completed&&!invalid?result:new Map();
+    return completed&&!invalid?{languages:result,subtitles}:empty();
 }
+export function parseTsLanguages(bytes){return parseTsMetadata(bytes).languages;}
