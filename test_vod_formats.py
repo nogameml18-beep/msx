@@ -43,6 +43,7 @@ class VODFormats(unittest.TestCase):
             generate(folder)
             experimental=os.environ.get('WV_TS_E2E')=='1'
             bounded=experimental and os.environ.get('WV_TS_BOUNDED')=='1'
+            dvb_menu=bounded and os.environ.get('WV_TS_DVB_MENU')=='1'
             seek_chunk=int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0
             if bounded:
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
@@ -56,12 +57,14 @@ class VODFormats(unittest.TestCase):
                 html=server.ASSETS['tv.html']
                 marker="nav();sync(true);setInterval(function(){sync(false)},15000)"
                 self.assertEqual(html.count(marker),1)
-                lab_html=html.replace(marker,(f'window.__wvLabBoundedSource=true;window.__wvLabSeekChunk={seek_chunk};\n' if bounded else '')+(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
+                lab_html=html.replace(marker,(f'window.__wvLabBoundedSource=true;window.__wvLabSeekChunk={seek_chunk};\n' if bounded else '')+('window.__wvLabDvbMenu=true;\n' if dvb_menu else '')+(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
             class Handler(server.Handler):
                 def do_GET(self):
                     path=urlsplit(self.path).path
                     if experimental and path=='/tv':
                         return self.send(200,lab_html,'text/html; charset=utf-8')
+                    if dvb_menu and path in tuple('/lab-ts/'+name+'.mjs' for name in ('ts_dvb_auto_observer','ts_subtitle_preferences','ts_subtitle_menu','ts_dvb_cache_discovery','ts_dvb_seek_locator','ts_video_pts','dvb_subtitle_pipeline','ts_subtitle_cache_reader','dvb_subtitle_overlay','ts_subtitle_pes','dvb_subtitle_page','dvb_subtitle_segments','dvb_subtitle_clut','dvb_subtitle_region','dvb_subtitle_pixels','ts_subtitle_timeline')):
+                        return self.send(200,(lab/path.rsplit('/',1)[1]).read_bytes(),'application/javascript; charset=utf-8')
                     if experimental and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs','/lab-ts/ts_range_source.mjs','/lab-ts/ts_languages.mjs','/lab-ts/ts_seek_probe.mjs'):
                         file=bundle if path.endswith('mediabunny.mjs') else lab/path.rsplit('/',1)[1]
                         return self.send(200,file.read_bytes(),'application/javascript; charset=utf-8')
