@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_teletext_timeline.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_timeline.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_teletext_overlay.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_overlay.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_teletext_text.mjs':
@@ -1234,6 +1236,23 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='teletext-timeline'):
+                        result=page.evaluate("""async ()=>{
+                            const {TeletextTimeline}=await import('/ts_teletext_timeline.mjs');
+                            const timeline=new TeletextTimeline({timeout:10,maxPages:2}),period=8589934592;
+                            const page=(pts,text)=>({pts90k:pts,rows:text?[{row:22,cells:[{col:0,text,fg:7,bg:0,height:1}]}]:[]});
+                            let e=timeline.start(period-90000,0),cases=0;const check=x=>{if(!x)throw Error('Timeline '+cases);cases++};
+                            const p=page(0,'A');check(timeline.push(p,e));p.rows[0].cells[0].text='B';
+                            check(timeline.tick(.99,e)===null);check(timeline.tick(1,e).rows[0].cells[0].text==='A');check(timeline.tick(1,e).rows[0].cells[0].text==='A');
+                            check(timeline.push(page(180000,''),e));check(timeline.tick(2.99,e)!==null);check(timeline.tick(3,e)===null);
+                            check(!timeline.push(page(0,'X'),e));check(timeline.push(page(270000,'C'),e));check(timeline.tick(4,e)!==null);check(timeline.tick(14,e)===null);
+                            const old=e;e=timeline.start(90000,1);check(!timeline.push(page(90000,'X'),old)&&timeline.tick(1,old)===null);
+                            check(timeline.push(page(90000,'D'),e)&&timeline.push(page(180000,'E'),e)&&!timeline.push(page(270000,'F'),e));
+                            let backwards=false;timeline.tick(2,e);try{timeline.tick(1,e)}catch{backwards=true}check(backwards);
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],14)
+                        print('WV_TS_TELETEXT_TIMELINE '+json.dumps(result),flush=True)
                     with self.subTest(mode='teletext-overlay'):
                         result=page.evaluate("""async ()=>{
                             const {drawTeletextOverlay}=await import('/ts_teletext_overlay.mjs');
