@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_subtitle_timeline.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_timeline.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_page.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_page.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_region.mjs':
@@ -861,6 +863,41 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_PAGE '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],11)
+                    with self.subTest(mode='ts-subtitle-timeline'):
+                        result=page.evaluate("""async ()=>{
+                            const {SubtitleTimeline}=await import('/ts_subtitle_timeline.mjs');
+                            function timelineSelfTest(Timeline){
+ let cases=0;const check=x=>{if(!x)throw Error('Timeline case '+cases);cases++};
+ const period=8589934592,clock=new Timeline({maxBytes:32,maxFrames:4,horizon:30,maxTimeout:10});
+ const e=clock.epoch,make=(pts90k,timeout=2,empty=false)=>({pts90k,timeout,acquired:true,regions:empty?[]:[{width:1,height:1,rgba:new Uint8ClampedArray(4)}]});
+ const first=make(45000),second=make(135000);
+ check(clock.push(first,e)===false);
+ check(clock.setAnchor(period-45000,10,e));
+ check(clock.push(second,e)&&clock.push(first,e));
+ check(clock.tick(10.99,e)===null);
+ check(clock.tick(11,e)===first);
+ check(clock.tick(11,e)===first);
+ check(clock.tick(12,e)===second);
+ check(clock.tick(14,e)===null&&clock.bytes===0);
+ check(!clock.push(first,e));
+ const third=make(405000,0);check(clock.push(third,e)&&clock.tick(15,e)===third);
+ const clear=make(495000,0,true);check(clock.push(clear,e)&&clock.tick(16,e)===null);
+ check(clock.tick(16,e)===null&&clock.bytes===0);
+ check(!clock.push(make(9000000),e));
+ let rejected=false;try{clock.tick(15,e)}catch{rejected=true}check(rejected);
+ const next=clock.reset();check(next!==e&&clock.tick(16,e)===null&&!clock.push(third,e));
+ check(clock.setAnchor(90000,4,next)&&clock.push(make(90000,0),next)&&clock.tick(4,next)!==null);
+ check(clock.tick(14,next)===null);
+ const bounded=new Timeline({maxBytes:4,maxFrames:1});const be=bounded.epoch;bounded.setAnchor(0,0,be);
+ check(bounded.push(make(90000),be)&&!bounded.push(make(180000),be)&&bounded.bytes===4);
+ check(bounded.push(make(90000),be)&&bounded.bytes===4);
+ check(bounded.tick(1,be)!==null&&bounded.tick(3,be)===null&&bounded.bytes===0);
+ return {cases};
+}
+                            return timelineSelfTest(SubtitleTimeline);
+                        }""")
+                        print('WV_TS_SUBTITLE_TIMELINE '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],20)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
