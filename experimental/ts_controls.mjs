@@ -7,14 +7,15 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     const get=id=>{const n=root.querySelector('#'+id);if(!n)throw Error('Missing Cinema control '+id);return n};
     const bar=get('mediaSeek'),back=get('mediaBack10'),forward=get('mediaForward10'),toggle=get('mediaToggle'),
         elapsed=get('mediaElapsed'),duration=get('mediaDuration');
-    let disposed=false,busy=false,serial=0,lastSaved=null,ended=false,raf=0,lastUpdate=0;
+    let disposed=false,busy=false,serial=0,lastSaved=null,lastSavedDrawn=-1,ended=false,endedAtDrawn=-1,raf=0,lastUpdate=0;
     const valid=()=>!disposed&&isCurrent(scope);
     const clock=n=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'—';
     function checkpoint(force=false){
-        if(!valid()||!engine.ready||!Number.isFinite(engine.confirmedPosition)||engine.confirmedPosition<10)return;
+        if(!valid()||!engine.ready||!Number.isFinite(engine.confirmedPosition)||(!ended&&engine.confirmedPosition<10)||!engine.drawn)return;
+        if(!ended&&lastSavedDrawn===engine.drawn)return;
         const position=engine.confirmedPosition;
         if(force||lastSaved===null||Math.abs(lastSaved-position)>=5){
-            lastSaved=position;onCheckpoint(scope,{position,duration:engine.duration,completed:ended});
+            lastSaved=position;lastSavedDrawn=engine.drawn;onCheckpoint(scope,{position,duration:engine.duration,completed:ended});
         }
     }
     function refresh(){
@@ -34,8 +35,9 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
         if(now-lastUpdate>=150){
             lastUpdate=now;
             if(engine.error){checkpoint(true);const error=engine.error;dispose(false);onError(error);return}
+            if(ended&&engine.drawn>endedAtDrawn&&engine.confirmedPosition<engine.duration-.5)ended=false;
             if(engine.ready&&engine.currentTime>=engine.duration-.03&&engine.paused&&engine.confirmedPosition>=engine.duration-.5&&!ended){
-                ended=true;checkpoint(true);onEnded(scope);
+                ended=true;endedAtDrawn=engine.drawn;checkpoint(true);onEnded(scope);
                 if(!valid())return;
             }else if(!busy)checkpoint();
             refresh();
@@ -47,7 +49,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
         busy=true;const id=++serial;refresh();
         try{
             onCommand(scope);await fn();
-            if(valid()&&id===serial){ended=false;checkpoint(true)}
+            if(valid()&&id===serial){if(ended&&engine.drawn>endedAtDrawn&&engine.confirmedPosition<engine.duration-.5)ended=false;checkpoint(true)}
         }catch(e){
             if(valid()&&id===serial)onError(e);
         }finally{
