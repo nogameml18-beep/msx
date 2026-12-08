@@ -63,7 +63,7 @@ class MPVTS(unittest.TestCase):
               '-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','75','-c:v','libx264',
               '-preset','ultrafast','-g','30','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac',
               '-muxrate','1200k','-f','mpegts',str(file)],check=True)
-            data=file.read_bytes();ranges=[]
+            data=file.read_bytes();ranges=[];outage=threading.Event();blocked=[]
             class Handler(BaseHTTPRequestHandler):
                 protocol_version='HTTP/1.1'
                 def log_message(self,*args):pass
@@ -71,6 +71,12 @@ class MPVTS(unittest.TestCase):
                 def do_GET(self):self.serve(True)
                 def serve(self,body):
                     if self.path!='/direct.ts':self.send_error(404);return
+                    if outage.is_set():
+                        blocked.append(time.monotonic())
+                        self.close_connection=True
+                        try:self.connection.shutdown(socket.SHUT_RDWR)
+                        except OSError:pass
+                        return
                     header=self.headers.get('Range')
                     match=re.fullmatch(r'bytes=(\d+)-(\d*)',header or '')
                     if header and not match:self.send_error(416);return
@@ -118,6 +124,24 @@ class MPVTS(unittest.TestCase):
                 print('WV_MPV_TS '+json.dumps({'version':p.get('mpv-version'),'durationSeconds':duration,
                     'openUntilProgressMs':opening,'forwardSeconds':forward,'backwardSeconds':backward,
                     'barSeconds':bar,'resumedSeconds':resumed,'nonzeroRangeRequests':sum(x>0 for x in ranges)}),flush=True)
+                # Independent recovery exercise: after real playback, remember the
+                # current point and simulate an unavailable transport on reopen.
+                # This tests controlled restart, not mpv automatic reconnection.
+                checkpoint=p.get('time-pos');self.assertGreater(checkpoint,40)
+                p.close();p=None
+                outage.set();p=MPV(root/'mpv-offline.sock')
+                p.command('loadfile',url,'replace')
+                p.wait(lambda:bool(blocked))
+                self.assertFalse((p.get('time-pos') or 0)>checkpoint)
+                p.close();p=None;outage.clear()
+                restored=time.monotonic();p=MPV(root/'mpv-restored.sock')
+                p.command('loadfile',url,'replace')
+                p.wait(lambda:(p.get('duration') or 0)>50 and (p.get('time-pos') or 0)>.1)
+                recovered=seek(checkpoint)
+                p.wait(lambda:(p.get('time-pos') or 0)>recovered+.3)
+                print('WV_MPV_RECONNECT '+json.dumps({'checkpoint':checkpoint,'recovered':recovered,
+                     'blockedRequests':len(blocked),'elapsedMs':round((time.monotonic()-restored)*1000),
+                     'mode':'controlled-reopen-after-transport-loss'}),flush=True)
             finally:
                 if p:p.close()
                 http.shutdown();http.server_close();thread.join()
