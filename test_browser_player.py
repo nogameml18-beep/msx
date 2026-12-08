@@ -110,15 +110,29 @@ class BrowserTests(unittest.TestCase):
                     self.assertEqual(duplicate,[])
                     pilot.locator('#entryExitMsx').click()
                     expect(pilot).to_have_url(base+'/health')
-                    # A fixture simulates the shared native registration storage.
-                    # The browser must verify that existing device through the API.
-                    page.evaluate("(token)=>localStorage.setItem('wv_native_token',token)",web_token)
+                    # Invalid shared registration: no new device, no repeated status
+                    # calls using the same rejected token, even after manual retry.
+                    status_requests=[]
+                    pilot.on('request',lambda req:status_requests.append(req.url) if req.url.endswith('/api/device/status') else None)
+                    page.evaluate("localStorage.setItem('wv_native_token','invalid-fixture-token')")
                     pilot.goto(base+'/tv?from=msx')
+                    expect(pilot.locator('#state')).to_contain_text('Registro nativo não encontrado')
+                    self.assertEqual(len(status_requests),1)
+                    pilot.locator('#check').click()
+                    expect(pilot.locator('#state')).to_contain_text('Registro nativo não encontrado')
+                    self.assertEqual(len(status_requests),1)
+                    self.assertEqual(duplicate,[])
+                    # Recovery uses the changed native token without reloading.
+                    page.evaluate("(token)=>localStorage.setItem('wv_native_token',token)",web_token)
+                    pilot.locator('#check').click()
                     expect(pilot.locator('#catalog')).to_be_visible()
                     expect(pilot.locator('#code')).to_have_text(mac)
                     expect(pilot.locator('#exitMsx')).to_be_visible()
                     self.assertEqual(duplicate,[])
                     self.assertEqual(pilot.evaluate("localStorage.getItem('wv_device_token')"),web_token)
+                    self.assertEqual(len(status_requests),2)
+                    pilot.locator('#profileShortcut').click()
+                    expect(pilot.locator('.profileScreen')).to_contain_text('Os dados do modo nativo ainda são separados')
                     pilot.locator('#exitMsx').click()
                     expect(pilot).to_have_url(base+'/health')
                     pilot.close()
