@@ -344,6 +344,44 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(pending.result(timeout=5)[0],401)
         self.assertFalse(any(s['role']=='reseller' for s in server.SESSIONS.values()))
 
+    def test_admin_read_snapshots_reject_revocation_between_identity_and_query(self):
+        from unittest.mock import patch
+        st,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(st,200);admin=cookie.split(';')[0]
+        login={'email':'snapshot@example.invalid','password':'fixture-password-123'}
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Snapshot revocation',**login,'annual':True,'monthly':True},admin)
+        self.assertEqual(st,201);group=g['group_id']
+        st,_,cookie=self.post('/api/admin/login',login)
+        self.assertEqual(st,200);cookie=cookie.split(';')[0]
+        with server.connect() as db:
+            generation=db.execute('SELECT generation FROM reseller_accounts WHERE group_id=?',(group,)).fetchone()[0]
+        original=server.Handler.identity
+        def revoke_after_identity(handler):
+            identity=original(handler)
+            if identity and identity['role']=='reseller':
+                with server.connect() as db:
+                    db.execute('UPDATE reseller_accounts SET enabled=0,generation=generation+1 WHERE group_id=?',(group,))
+            return identity
+        def get(path):
+            conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                conn.request('GET',path,headers={'Cookie':cookie})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+            finally:conn.close()
+        paths=['pix-settings','billing?group_id='+str(group),'trial','monthly','reseller-requests','account','client-groups']
+        for path in paths:
+            with self.subTest(path=path):
+                with server.connect() as db:
+                    db.execute('UPDATE reseller_accounts SET enabled=1,generation=? WHERE group_id=?',(generation,group))
+                self.assertEqual(get('/api/admin/'+path)[0],200)
+                with patch.object(server.Handler,'identity',revoke_after_identity):
+                    self.assertEqual(get('/api/admin/'+path),(401,{'error':'Sessão inválida'}))
+        with server.connect() as db:
+            db.execute('UPDATE reseller_accounts SET enabled=1,generation=? WHERE group_id=?',(generation,group))
+        self.assertEqual(get('/api/admin/billing?group_id='+str(group)+'&group_id='+str(group))[0],400)
+        self.assertEqual(get('/api/admin/billing?group_id=')[0],400)
+
     def test_rate_registry_capacity_expiry_and_existing_keys(self):
         from unittest.mock import patch
         server.ATTEMPTS.clear()
