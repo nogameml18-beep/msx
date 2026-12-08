@@ -76,7 +76,7 @@ function grid(data){
 (async()=>{
   let home=await call('home');grid(home);const homeItems=home.pages[0].items;visual('home-empty-ranking',home);
   const named=(items,title)=>items.find(i=>i.title===title);
-  assert.equal(home.compress,true);assert.equal(home.type,'list');assert.deepEqual(Array.from(homeItems.filter(i=>i.focus===true),i=>i.title),['Início']);assert.equal(homeItems[0].type,'space');assert.equal(homeItems[0].headline,'WhoVision');
+  assert.equal(home.compress,true);assert.equal(home.type,'list');assert.deepEqual(Array.from(homeItems.filter(i=>i.focus===true),i=>i.title),['Início']);assert.equal(homeItems[0].type,'default');assert.equal(homeItems[0].title,'Início');assert.equal(homeItems[0].layout,'0,0,2,1');assert.equal(home.headline,'WhoVision');assert.ok(!homeItems.some(i=>i.headline==='WhoVision'));
   for(const label of ['Início','TV ao vivo','Filmes','Séries','Futebol','Pesquisar','⚙','Perfil'])assert.ok(named(homeItems,label),label);
   assert.ok(named(homeItems,'Top 10 filmes'));assert.ok(home.pages.some(p=>p.items.some(i=>i.title==='Vistos por último')));
   assert.ok(homeItems.filter(i=>i.type!=='space').every(i=>i.action.startsWith('content:request:interaction:')&&!i.action.includes('device-token')));
