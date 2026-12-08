@@ -513,6 +513,8 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.channelButton')).to_have_count(3)
                     self.assertTrue(page.evaluate("document.querySelector('.liveCinema').children.length===3"))
                     if evidence:page.screenshot(path=str(output/'web-live-720p.png'),animations='disabled')
+                    epg_requests=[]
+                    page.on('request',lambda req:epg_requests.append(req.url) if req.url.endswith('/api/device/xtream/epg') else None)
                     channel_requests=[]
                     def observe(req):
                         if req.url.endswith('/api/device/xtream/resolve') and req.method=='POST' and req.post_data_json.get('kind')=='live':
@@ -525,6 +527,16 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.epgGuide .onAir')).to_contain_text('AGORA')
                     expect(page.locator('.epgGuide .epgEntry:not(.onAir)')).to_contain_text('Documentário')
                     expect(page.locator('.epgProgress span')).to_be_visible()
+                    selected_channel=page.locator('.channelButton[aria-pressed="true"]')
+                    expect(selected_channel).to_have_count(1)
+                    expect(selected_channel).to_have_attribute('aria-label','Canal teste 4')
+                    expect(selected_channel.locator('.channelNow')).to_have_text('Notícias')
+                    expect(selected_channel.locator('.channelProgress span')).to_be_visible()
+                    expect(page.locator('.channelButton[aria-pressed="false"] .channelNow:visible')).to_have_count(0)
+                    expect(page.locator('.channelButton .channelArt')).to_have_count(3)
+                    self.assertTrue(page.evaluate("document.querySelector('.channelButton.selected .channelProgress span').style.width===document.querySelector('.epgProgress span').style.width"))
+                    self.assertEqual(len(epg_requests),1,'Only the final selected channel should request EPG')
+
                     self.assertTrue(page.evaluate("parseFloat(document.querySelector('.epgProgress span').style.width)>45 && parseFloat(document.querySelector('.epgProgress span').style.width)<55"))
                     page.wait_for_function("document.querySelector('.previewVideo') && document.querySelector('.previewVideo').currentTime > 0.2")
                     # Keep the preview clean without removing accessible playback controls.
