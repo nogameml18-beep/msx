@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_subtitle_cache_reader.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_cache_reader.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_pipeline.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_pipeline.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_overlay.mjs':
@@ -968,6 +970,32 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_PIPELINE '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],12)
+                    with self.subTest(mode='subtitle-cache-cursor'):
+                        result=page.evaluate("""async ()=>{
+                            const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
+                            function readerSelfTest(Reader){
+ let cases=0;const check=x=>{if(!x)throw Error('Cache cursor '+cases);cases++;};
+ let generation=0,available=3*188,feeds=[],clears=0;
+ const p={start(){return ++generation},reset(){generation++;clears++},feed(bytes,offset,epoch){feeds.push(offset);return {accepted:epoch===generation,frames:bytes.length/188}},render(t,e){return e===generation}};
+ const reader=new Reader((a,b)=>b<=available?new Uint8Array(b-a):null,p,{packetsPerRead:4,maxPacketsPerPump:2});
+ let e=reader.start({offset:0,rawVideoPts:0,mediaSeconds:0});
+ let r=reader.pump(5*188,e);check(r.status==='budget'&&r.packets===2&&r.offset===376);
+ r=reader.pump(5*188,e);check(r.status==='cache-miss'&&r.packets===1&&r.offset===564);
+ r=reader.pump(5*188,e);check(r.status==='cache-miss'&&r.packets===0&&r.offset===564);
+ available=5*188;r=reader.pump(5*188,e);check(r.status==='caught-up'&&r.packets===2&&r.offset===940);
+ check(JSON.stringify(feeds)===JSON.stringify([0,376,564]));
+ check(reader.render(1,e));
+ const e2=reader.start({offset:188,rawVideoPts:90000,mediaSeconds:1});
+ check(reader.pump(940,e).status==='stale'&&!reader.render(1,e));
+ check(reader.pump(188,e2).status==='caught-up');
+ reader.stop();check(clears===1&&reader.pump(940,e2).status==='stale');
+ let bad=false;try{reader.start({offset:1,rawVideoPts:0,mediaSeconds:0})}catch{bad=true}check(bad);
+ return {cases};
+}
+                            return readerSelfTest(CachedSubtitleReader);
+                        }""")
+                        print('WV_TS_SUBTITLE_CURSOR '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],10)
                     with self.subTest(mode='subtitle-cache-only'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
