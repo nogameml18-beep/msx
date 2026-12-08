@@ -968,6 +968,31 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_PIPELINE '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],12)
+                    with self.subTest(mode='subtitle-cache-only'):
+                        result=page.evaluate("""async ()=>{
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            class Contract {constructor(options){this.options=options}}
+                            const c=createTsRangeSource({CustomSource:Contract},location.origin+'/bounded.ts',{blockSize:32768});
+                            let cases=0;const check=x=>{if(!x)throw Error('Cache assertion '+cases);cases++};
+                            try{
+                                check(c.readCached(0,188)===null&&c.received.calls===0);
+                                await c.source.options.getSize();
+                                const original=await c.source.options.read(32700,33000);
+                                const calls=c.received.calls,bytes=c.received.bytes,hits=c.received.hits;
+                                const actual=c.readCached(32700,33000);
+                                check(actual.length===300&&actual.every((v,i)=>v===original[i]));
+                                actual.fill(0);
+                                check(c.readCached(32700,33000).every((v,i)=>v===original[i]));
+                                check(c.readCached(65500,65700)===null);
+                                check(c.received.calls===calls&&c.received.bytes===bytes&&c.received.hits===hits);
+                                let rejected=false;try{c.readCached(1,1048578)}catch{rejected=true}check(rejected);
+                                rejected=false;try{c.readCached(-1,188)}catch{rejected=true}check(rejected);
+                            }finally{c.source.options.dispose()}
+                            check(c.readCached(32700,33000)===null);
+                            return {cases};
+                        }""")
+                        print('WV_TS_SUBTITLE_CACHE '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],8)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
