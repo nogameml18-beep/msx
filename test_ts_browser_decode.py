@@ -24,7 +24,7 @@ async (bounded) => {
     const local = new Input({formats:[MPEG_TS],source:new BlobSource(reference)});
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
     const controller=new AbortController(), blockLimit=128*1024, cacheLimit=4*1024*1024, received={bytes:0,calls:0,hits:0,peakCacheBytes:0};
-    const blocks=new Map(),pending=new Map();let cachedBytes=0,queue=Promise.resolve();
+    const blocks=new Map(),pending=new Map(),seen=new Set();let cachedBytes=0,queue=Promise.resolve();
     let total=null;
     async function range(start,end){
         const response=await fetch('/bounded.ts',{...options,signal:controller.signal,headers:{Range:'bytes='+start+'-'+(end-1)}});
@@ -60,6 +60,8 @@ async (bounded) => {
         const job=queue.then(async()=>{
             if(controller.signal.aborted)throw Error('Source disposed');
             const bytes=await range(start,Math.min(total,start+blockLimit));
+            if(seen.has(start))received.repeatedBytes=(received.repeatedBytes||0)+bytes.length;
+            else{seen.add(start);received.uniqueBytes=(received.uniqueBytes||0)+bytes.length;}
             if(controller.signal.aborted)throw Error('Source disposed');
             while(cachedBytes+bytes.length>cacheLimit&&blocks.size){
                 const oldest=blocks.keys().next().value;
@@ -79,7 +81,7 @@ async (bounded) => {
         return sizeRequest;
     }
     const source=bounded?new CustomSource({
-        maxCacheSize:4*1024*1024,prefetchProfile:'fileSystem',
+        maxCacheSize:4*1024*1024,prefetchProfile:'none',
         getSize:size,
         read:async(start,end)=>{
             const length=await size();
