@@ -41,6 +41,7 @@ class VODFormats(unittest.TestCase):
             folder=Path(tmp)
             generate(folder)
             experimental=os.environ.get('WV_TS_E2E')=='1'
+            bounded=experimental and os.environ.get('WV_TS_BOUNDED')=='1'
             if experimental:
                 bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
                 self.assertTrue(bundle.is_file())
@@ -48,13 +49,13 @@ class VODFormats(unittest.TestCase):
                 html=server.ASSETS['tv.html']
                 marker="nav();sync(true);setInterval(function(){sync(false)},15000)"
                 self.assertEqual(html.count(marker),1)
-                lab_html=html.replace(marker,(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
+                lab_html=html.replace(marker,('window.__wvLabBoundedSource=true;\n' if bounded else '')+(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
             class Handler(server.Handler):
                 def do_GET(self):
                     path=urlsplit(self.path).path
                     if experimental and path=='/tv':
                         return self.send(200,lab_html,'text/html; charset=utf-8')
-                    if experimental and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs'):
+                    if experimental and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs','/lab-ts/ts_range_source.mjs'):
                         file=bundle if path.endswith('mediabunny.mjs') else lab/path.rsplit('/',1)[1]
                         return self.send(200,file.read_bytes(),'application/javascript; charset=utf-8')
                     if not path.startswith('/vod-fixture/'):
@@ -176,6 +177,11 @@ class VODFormats(unittest.TestCase):
                         page.locator('#mediaToggle').click()
                         page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition>=18",timeout=15000)
                         checkpoint=canvas.evaluate("(c)=>c._wvTs.confirmedPosition")
+                        if bounded:
+                            traffic=canvas.evaluate("(c)=>c._wvTs.rangeMetrics")
+                            self.assertGreater(traffic['bytes'],0)
+                            self.assertLessEqual(traffic['peakCacheBytes'],7*1024*1024)
+                            print('WV_TS_CINEMA_RANGE '+json.dumps({'phase':'first-open-and-seek','bytes':traffic['bytes'],'sourceBytes':(folder/'direct.ts').stat().st_size,'calls':traffic['calls'],'peakCacheBytes':traffic['peakCacheBytes']}),flush=True)
                         page.keyboard.press('Escape')
                         expect(canvas).to_have_count(0)
                         page.reload()
