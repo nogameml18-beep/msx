@@ -102,5 +102,5 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
             return out
         },dispose:()=>{controller.abort();blocks.clear();seen.clear();cachedBytes=0}
     });
-    return {source,received};
+    return {source,received,readPrefix:async()=>{await size();return (await block(0)).slice()}};
 }
