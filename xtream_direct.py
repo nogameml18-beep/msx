@@ -24,6 +24,8 @@ MAX_RESPONSE = 16*1024*1024
 CACHE_BYTES = 24*1024*1024
 CACHE_TTL = 120
 MAX_CACHE_FLIGHTS = 6
+MAX_OWNER_CACHE_FLIGHTS = 4
+MAX_CACHE_ENTRIES = 2048
 MAX_REFRESH_FLIGHTS = 2
 CACHE_WAIT_SECONDS = 20
 MAX_CACHE_WAITERS = 24
@@ -86,8 +88,8 @@ class XtreamDirect:
             completed=m['fetch_ok']+m['fetch_error']
             return dict(m,uptime_seconds=int(time.monotonic()-self.started),
                         cache_bytes=self.used,cache_limit_bytes=self.cache_bytes,
-                        cache_entries=len(self.cache),cache_ttl_seconds=self.ttl,
-                        active_fetches=len(self.flights),fetch_limit=MAX_CACHE_FLIGHTS,
+                        cache_entries=len(self.cache),cache_entry_limit=MAX_CACHE_ENTRIES,cache_ttl_seconds=self.ttl,
+                        active_fetches=len(self.flights),fetch_limit=MAX_CACHE_FLIGHTS,owner_fetch_limit=MAX_OWNER_CACHE_FLIGHTS,
                         active_refreshes=len(self.refreshes),refresh_limit=MAX_REFRESH_FLIGHTS,
                         active_waiters=self.waiters,waiter_limit=MAX_CACHE_WAITERS,waiter_limit_per_query=MAX_WAITERS_PER_FLIGHT,
                         hit_percent=round(100*m['hits']/requests,1) if requests else None,
@@ -114,6 +116,16 @@ class XtreamDirect:
         if str(info.get('auth'))!='1' or str(info.get('status','')).lower()!='active':
             raise ValueError('Credenciais Xtream não autorizadas')
         return True
+
+    def _insert_cache_locked(self,key,raw):
+        # Bound both payload bytes and metadata overhead.
+        old=self.cache.pop(key,None)
+        if old:self.used-=len(old[1])
+        if len(raw)>self.cache_bytes:return
+        while self.cache and (self.used+len(raw)>self.cache_bytes or len(self.cache)>=MAX_CACHE_ENTRIES):
+            _,(_,evicted)=self.cache.popitem(last=False)
+            self.used-=len(evicted);self.metrics['evictions']+=1
+        self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
 
     def _invalidate_locked(self,owner):
         for key in list(self.cache):
@@ -164,9 +176,7 @@ class XtreamDirect:
                 if ticket['invalidated']:raise ValueError('Lista alterada; tente novamente')
                 self._invalidate_locked(owner)
                 for key,raw in staged:
-                    while self.cache and self.used+len(raw)>self.cache_bytes:
-                        _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted);self.metrics['evictions']+=1
-                    self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
+                    self._insert_cache_locked(key,raw)
             success=True
             return True
         finally:
@@ -202,7 +212,7 @@ class XtreamDirect:
                 flight=self.flights.get(key)
                 leader=flight is None
                 if leader:
-                    if len(self.flights)>=MAX_CACHE_FLIGHTS:
+                    if len(self.flights)>=MAX_CACHE_FLIGHTS or sum(k[0]==owner for k in self.flights)>=MAX_OWNER_CACHE_FLIGHTS:
                         self.metrics['busy']+=1
                         raise ValueError('Provedor ocupado; tente novamente')
                     flight={'event':threading.Event(),'invalidated':False,'raw':None,'waiters':0}
@@ -224,12 +234,7 @@ class XtreamDirect:
             with self.lock:
                 if flight['invalidated']:
                     raise ValueError('Lista atualizada; tente novamente')
-                old=self.cache.pop(key,None)
-                if old:self.used-=len(old[1])
-                if len(raw)<=self.cache_bytes:
-                    while self.cache and self.used+len(raw)>self.cache_bytes:
-                        _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted);self.metrics['evictions']+=1
-                    self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
+                self._insert_cache_locked(key,raw)
                 flight['raw']=raw
             success=True
             return parsed
