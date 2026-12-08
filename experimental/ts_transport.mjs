@@ -6,9 +6,9 @@
  */
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export class TsTransport {
-    constructor(library,canvas,audio,destination=audio.destination){
+    constructor(library,canvas,audio,destination=audio.destination,sourceFactory=null){
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
-        this.audio=audio;this.destination=destination;this.epoch=0;this.session=null;
+        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.rangeMetrics=null;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
         this.track=0;this.trackCount=0;this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;
     }
@@ -42,7 +42,9 @@ export class TsTransport {
         // Keep a single source reference for this open title. Disposing an Input
         // closes its decoders; the source cache survives only within this title.
         if(!this.sourceLease){
-            const source=new UrlSource(this.url,{
+            const custom=this.sourceFactory?this.sourceFactory(this.lib,this.url):null;
+            this.rangeMetrics=custom?custom.received:null;
+            const source=custom?custom.source:new UrlSource(this.url,{
                 maxCacheSize:4*1024*1024,maxParallelRequests:2,
                 requestInit:{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'},
                 getRetryDelay:()=>null
