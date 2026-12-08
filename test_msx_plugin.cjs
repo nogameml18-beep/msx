@@ -111,6 +111,9 @@ function grid(data){
   const reconnected=await call(action(named(recoveredMovie.items,'Reconectar vídeo')));responseOverride=null;
   assert.equal(reconnected.items[0].action,'video:https://example.invalid/movie/renewed.mp4');assert.equal(reconnected.items[0].properties['resume:key'],recoveryProps['resume:key']);assert.notEqual(reconnected.items[0].properties['wv:playback'],recoveryProps['wv:playback']);
   assert.deepEqual(requests.slice(beforeReconnect).map(([u])=>u),['/api/device/status','/api/device/xtream/resolve','/api/device/xtream/play']);
+  const reconnectAction=action(named(reconnected.items,'Reconectar vídeo'));const beforeOffline=requests.filter(([u])=>u.endsWith('/play')).length;
+  statusOverride={status:503,body:{error:'fixture offline'}};const offline=await call(reconnectAction);grid(offline);assert.equal(offline.pages[0].items[0].headline,'Ação');assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeOffline);
+  statusOverride=null;const online=await call(action(named(offline.pages[0].items,'Tentar novamente')));assert.ok(online.items[0].action.startsWith('video:https://'));assert.equal(online.items[0].properties['resume:key'],recoveryProps['resume:key']);
   responseOverride={path:'/api/device/xtream/play',status:403,body:{error:'fixture-secret'}};const deniedMovie=await call(movieAction);grid(deniedMovie);assert.ok(!named(deniedMovie.pages[0].items,'Tentar novamente'));assert.ok(named(deniedMovie.pages[0].items,'Voltar').focus);assert.ok(!JSON.stringify(deniedMovie).includes('fixture-secret'));responseOverride=null;
   assert.ok((await call(moviePath)).items.some(i=>i.title==='Ação'));
   let search=await call('search');grid(search);
