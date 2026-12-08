@@ -848,19 +848,32 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(delegated['group_id'],'admin (delegado)','Solicitação delegada: '+operation+(' / '+action if action else ''),now))
             if path=='/api/admin/login':
                 if not self.rate(('login',self.client_address[0]),8,600):return self.send(429,{'error':'Muitas tentativas'})
-                email=str(d.get('email','')).strip().lower()
-                password=str(d.get('password',''))
-                if not valid_email(email) or len(password)>256:return self.send(401,{'error':'E-mail ou senha inválidos'})
+                raw_email=d.get('email');password=d.get('password')
+                invalid={'error':'E-mail ou senha inválidos'}
+                if not isinstance(raw_email,str) or not isinstance(password,str):return self.send(401,invalid)
+                email=raw_email.strip().lower()
+                if not valid_email(email) or not 1<=len(password)<=256:return self.send(401,invalid)
+                # Password verification is CPU/memory intensive. Do not hold the
+                # SQLite writer lock during it. Recheck mutable credentials before admission.
                 with connect() as c:
-                    c.execute('BEGIN IMMEDIATE')
                     identity=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
-                    if (not identity or identity['email']==email) and hmac.compare_digest(digest(password),digest(PASSWORD)):
-                        if not identity:c.execute('INSERT INTO admin_identity VALUES (1,?)',(email,))
-                        session={'role':'admin','expires':now+8*3600}
-                    else:
-                        account=c.execute('SELECT * FROM reseller_accounts WHERE email=?',(email,)).fetchone()
-                        if not account or not account['enabled'] or not hmac.compare_digest(reseller_hash(password,account['salt']),account['password_hash']):return self.send(401,{'error':'E-mail ou senha inválidos'})
-                        session={'role':'reseller','id':account['id'],'group_id':account['group_id'],'generation':account['generation'],'expires':now+8*3600}
+                    account=c.execute('SELECT * FROM reseller_accounts WHERE email=?',(email,)).fetchone()
+                if PASSWORD and (not identity or identity['email']==email) and hmac.compare_digest(digest(password),digest(PASSWORD)):
+                    if not identity:
+                        with connect() as c:
+                            c.execute('BEGIN IMMEDIATE')
+                            current=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
+                            if current and current['email']!=email:return self.send(401,invalid)
+                            if not current:
+                                if c.execute('SELECT 1 FROM reseller_accounts WHERE email=?',(email,)).fetchone():return self.send(401,invalid)
+                                c.execute('INSERT INTO admin_identity VALUES (1,?)',(email,))
+                    session={'role':'admin','expires':now+8*3600}
+                else:
+                    if not account or not account['enabled'] or not hmac.compare_digest(reseller_hash(password,account['salt']),account['password_hash']):return self.send(401,invalid)
+                    with connect() as c:
+                        current=c.execute('SELECT id,group_id,email,enabled,generation,password_hash,salt FROM reseller_accounts WHERE id=?',(account['id'],)).fetchone()
+                    if not current or not current['enabled'] or any(current[k]!=account[k] for k in ('group_id','email','generation','password_hash','salt')):return self.send(401,invalid)
+                    session={'role':'reseller','id':current['id'],'group_id':current['group_id'],'generation':current['generation'],'expires':now+8*3600}
                 sid=secrets.token_urlsafe(32)
                 previous,_=self.raw_session()
                 with LOCK:
@@ -1469,7 +1482,9 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('BEGIN IMMEDIATE')
                     if not c.execute('SELECT 1 FROM client_groups WHERE id=?',(group,)).fetchone():raise ValueError('Grupo não encontrado')
                     if action=='save':
-                        email=str(d.get('email','')).strip().lower();password=str(d.get('password',''))
+                        raw_email=d.get('email');password=d.get('password')
+                        if not isinstance(raw_email,str) or not isinstance(password,str):raise ValueError('E-mail válido e senha de 12 a 256 caracteres são obrigatórios')
+                        email=raw_email.strip().lower()
                         if not valid_email(email) or not 12<=len(password)<=256:raise ValueError('E-mail válido e senha de 12 a 256 caracteres são obrigatórios')
                         if c.execute('SELECT 1 FROM admin_identity WHERE email=?',(email,)).fetchone() or c.execute('SELECT 1 FROM reseller_accounts WHERE email=? AND group_id!=?',(email,group)).fetchone():raise ValueError('E-mail já utilizado')
                         salt=secrets.token_hex(16)
