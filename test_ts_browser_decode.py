@@ -270,8 +270,29 @@ async () => {
         const mediaFrame=engine.session.lastFrame,peakNodes=engine.session.peakNodes;
         const checkpoint=engine.currentTime;
         await engine.close();
+        const reopenedAudio=new AudioContext(),silent=reopenedAudio.createGain();silent.gain.value=0;silent.connect(reopenedAudio.destination);
+        const reopened=new TsTransport(library,canvas,reopenedAudio,silent);
+        let resumed,resumedFrame,latestSeek,staleRejected,closedDuringSeek;
+        try{
+            await reopened.open(location.origin+'/original.ts');
+            await reopened.seek(checkpoint);await reopened.play();
+            const untilTime=performance.now()+8000;
+            while(reopened.currentTime<checkpoint+.5||reopened.drawn<5){
+                if(reopened.error)throw reopened.error;
+                if(performance.now()>untilTime)throw Error('Reopened TS resume deadline');
+                await sleep(20);
+            }
+            resumed=reopened.currentTime;resumedFrame=reopened.session.lastFrame;
+            await reopened.pause();
+            const old=reopened.seek(20).then(()=>false,()=>true);
+            const next=reopened.seek(60);
+            await next;staleRejected=await old;latestSeek=reopened.currentTime;
+            const outstanding=reopened.seek(30).then(()=>false,()=>true);
+            await reopened.close();closedDuringSeek=await outstanding;
+        }finally{await reopened.close()}
         return {first,firstDrawn,paused,pausedDelta,forward,backward,toneA,toneB,second,secondDrawn,
-                mediaFrame,checkpoint,peakFrames,peakNodes,closed:engine.closed&&engine.session===null&&audio.state==='closed'};
+                mediaFrame,checkpoint,peakFrames,peakNodes,resumed,resumedFrame,latestSeek,staleRejected,closedDuringSeek,
+                closed:engine.closed&&engine.session===null&&audio.state==='closed'&&reopened.session===null&&reopenedAudio.state==='closed'};
     }finally{await engine.close();canvas.remove()}
 }
 """
@@ -385,6 +406,11 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertLessEqual(abs(result['second']-result['mediaFrame']),.25)
                         self.assertLessEqual(result['peakFrames'],8)
                         self.assertLessEqual(result['peakNodes'],96)
+                        self.assertGreaterEqual(result['resumed'],result['checkpoint']+.5)
+                        self.assertLessEqual(abs(result['resumed']-result['resumedFrame']),.25)
+                        self.assertAlmostEqual(result['latestSeek'],60,delta=.1)
+                        self.assertTrue(result['staleRejected'])
+                        self.assertTrue(result['closedDuringSeek'])
                         self.assertTrue(result['closed'])
                     browser.close()
             finally:
