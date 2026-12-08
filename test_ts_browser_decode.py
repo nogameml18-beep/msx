@@ -1013,6 +1013,48 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertEqual(actual['matches'][0],{'offset':int(reference[0]['pos']),'pts90k':int(reference[0]['pts'])})
                         self.assertEqual(actual['anchor']['rawVideoPts'],int(reference[0]['pts']))
                         print('WV_TS_VIDEO_PTS '+json.dumps({'synthetic':result,'first':actual['matches'][0]}),flush=True)
+                    with self.subTest(mode='subtitle-decoder-clock-correlation'):
+                        # Independently indexed original streams, including reordered B-frames.
+                        for fixture,route,targets in [(path,'/reference.ts',[0,15,65,4]),(stress_path,'/stress-reference.ts',[0,47,81,4])]:
+                            packets=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_packets','-show_entries','packet=pts,pos','-of','json',str(fixture)],timeout=25))['packets']
+                            index=[{'pts90k':int(p['pts']),'offset':int(p['pos'])} for p in packets if 'pts' in p and 'pos' in p]
+                            result=page.evaluate("""async ({route,targets,index})=>{
+                                const {Input,MPEG_TS,BlobSource,VideoSampleSink}=await import('/mediabunny.mjs');
+                                const {scanVideoPts,matchVideoAnchor}=await import('/ts_video_pts.mjs');
+                                const blob=await (await fetch(route)).blob();
+                                const input=new Input({formats:[MPEG_TS],source:new BlobSource(blob)});
+                                try{
+                                    const video=await input.getPrimaryVideoTrack(),first=await video.getFirstTimestamp();
+                                    const stream=video?._backing?.elementaryStream;
+                                    if(!stream||stream.pid!==256||stream.demuxer?.packetStride!==188)throw Error('Unexpected video PID or TS layout');
+                                    const sink=new VideoSampleSink(video),rows=[];
+                                    for(const target of targets){
+                                        const sample=await sink.getSample(first+target);
+                                        if(!sample)throw Error('No decoded video sample');
+                                        try{
+                                            const stamp=Math.round(sample.timestamp*90000);
+                                            const candidates=index.filter(p=>Math.abs(p.pts90k-stamp)<=2);
+                                            if(candidates.length!==1)throw Error('Decoded sample does not match a unique reference PTS');
+                                            const expected=candidates[0],start=Math.max(0,expected.offset-188*16);
+                                            const end=Math.min(Math.floor(blob.size/188)*188,expected.offset+188*64);
+                                            const bytes=new Uint8Array(await blob.slice(start,end).arrayBuffer());
+                                            const raw=scanVideoPts(bytes,start,stream.pid);
+                                            const anchor=matchVideoAnchor(raw,sample.timestamp,sample.timestamp-first);
+                                            if(!anchor||anchor.offset!==expected.offset||anchor.rawVideoPts!==expected.pts90k)throw Error('Raw PTS/offset and decoded frame mismatch');
+                                            const frame=sample.toVideoFrame();
+                                            try{if(!frame.displayWidth||!frame.displayHeight)throw Error('Invalid decoded frame');}
+                                            finally{frame.close();}
+                                            rows.push({target,decodedTime:sample.timestamp-first,rawPts:anchor.rawVideoPts,offset:anchor.offset,errorTicks:Math.abs(anchor.rawVideoPts-stamp)});
+                                        }finally{sample.close();}
+                                    }
+                                    return {rows};
+                                }finally{input.dispose();}
+                            }""",arg={'route':route,'targets':targets,'index':index})
+                            self.assertEqual(len(result['rows']),len(targets))
+                            for row in result['rows']:
+                                self.assertLessEqual(row['errorTicks'],2)
+                                self.assertLessEqual(abs(row['decodedTime']-row['target']),.25)
+                            print('WV_TS_SUBTITLE_CLOCK '+json.dumps({'fixture':fixture.name,**result}),flush=True)
                     with self.subTest(mode='subtitle-cache-cursor'):
                         result=page.evaluate("""async ()=>{
                             const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
