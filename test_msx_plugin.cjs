@@ -39,7 +39,7 @@ class XHR {
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   if(result===null)return result;
-  const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas','Catálogo M3U'];
+  const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas','Catálogo M3U','Categorias'];
   if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)||/^WhoVision \| (Filmes|Séries|TV ao vivo) · Catálogo$/.test(result.headline)||/ \| Temporada(?:s| .+)$/.test(result.headline)){
     assert.ok(!result.template&&!result.items,'manual layout must use pages');
     grid(result);
@@ -86,6 +86,11 @@ function grid(data){
   assert.ok((await call('topmovie')).items.some(i=>i.title.includes('Ainda não há reproduções')));
   // Invalid provider fields and stale revisions fail closed and leave navigation available.
   responseOverride={path:'/api/device/xtream/categories',body:[{id:'7@invalid',name:'Inválida'}]};assert.ok((await call('xlivep0')).headline.includes('Conexão'));responseOverride=null;
+  responseOverride={path:'/api/device/xtream/categories',body:Array.from({length:25},(_,n)=>({id:String(n+1),name:'Categoria '+(n+1)})).concat([{id:'1',name:'Duplicada'}])};
+  const categoryFirst=await call('xmoviep0');grid(categoryFirst);assert.equal(categoryFirst.items.filter(i=>/^Categoria \d+$/.test(i.title||'')).length,12);assert.equal(categoryFirst.items[1].focus,true);assert.equal(categoryFirst.items[1].layout,'0,1,8,1');assert.equal(categoryFirst.items[2].layout,'8,1,8,1');assert.ok(categoryFirst.items.some(i=>i.title==='1 / 3 · 25 categorias'));
+  const categorySecond=await call(action(named(categoryFirst.items,'Próxima página')));grid(categorySecond);assert.equal(categorySecond.items[1].title,'Categoria 13');assert.ok(categorySecond.items.some(i=>i.title==='2 / 3 · 25 categorias'));
+  const categoryThird=await call(action(named(categorySecond.items,'Próxima página')));grid(categoryThird);assert.equal(categoryThird.items[1].title,'Categoria 25');assert.ok(!named(categoryThird.items,'Próxima página'));assert.ok(!named(categoryThird.items,'Duplicada'));assert.equal(action(named(categoryThird.items,'Anterior')),'xmoviep1');assert.ok(named(categoryThird.items,'Pesquisar'));assert.ok(named(categoryThird.items,'Minhas listas'));
+  responseOverride={path:'/api/device/xtream/categories',body:[]};const emptyCategories=await call('xseriesp0');grid(emptyCategories);assert.ok(named(emptyCategories.items,'Nenhuma categoria disponível'));assert.equal(emptyCategories.items[0].focus,true);responseOverride=null;
   const validCats=await call('xmoviep0'),moviePath=action(validCats.items[1]);
   responseOverride={path:'/api/device/xtream/page',body:{version:'old',count:1,next:null,items:[{kind:'movie',id:'123',category:'7',name:'Antigo'}]}};assert.ok((await call(moviePath)).headline.includes('Conexão'));responseOverride=null;
   // Full provider pages: every item remains reachable, with bounded layout and explicit next request.
