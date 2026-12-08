@@ -5,7 +5,7 @@
  */
 (function(){
     var originalStart=startFullMedia,originalDetach=detachMedia,originalStop=stop,
-        originalRefresh=refreshTransport,originalFit=applyTransportFit,originalRetry=retryPlayback,session=null,expectedRetry=null;
+        originalRefresh=refreshTransport,originalFit=applyTransportFit,originalRetry=retryPlayback,session=null,expectedRetry=null,expectedAudio=null;
     var ids=['mediaBack10','mediaForward10','mediaSeek','mediaToggle','mediaTracks'];
     function dispose(save){
         var s=session;session=null;
@@ -19,8 +19,8 @@
         s.canvas.remove();$('video').classList.remove('hidden');
     }
     detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
-    stop=function(){expectedRetry=null;dispose(true);return originalStop()};
-    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope)){expectedRetry=session.scope.item;if(session.engine&&session.engine.confirmedPosition>=10){retryPosition=session.engine.confirmedPosition;saveConfirmedVodCheckpoint(session.scope,{position:retryPosition,duration:session.engine.duration,completed:false})}}return originalRetry()};
+    stop=function(){expectedRetry=null;expectedAudio=null;dispose(true);return originalStop()};
+    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope)){expectedRetry=session.scope.item;expectedAudio=session.engine&&session.engine.audioTracks[session.engine.track]||null;if(session.engine&&session.engine.confirmedPosition>=10){retryPosition=session.engine.confirmedPosition;saveConfirmedVodCheckpoint(session.scope,{position:retryPosition,duration:session.engine.duration,completed:false})}}return originalRetry()};
     refreshTransport=function(){if(session){if(session.binding)session.binding.refresh();return}return originalRefresh()};
     ['loadedmetadata','durationchange','timeupdate','playing','pause','ended','error','progress','emptied'].forEach(function(event){$('video').removeEventListener(event,originalRefresh);$('video').addEventListener(event,refreshTransport)});
     applyTransportFit=function(){originalFit();if(session)session.canvas.style.objectFit=['contain','cover','fill'][transportFit]};
@@ -54,15 +54,16 @@
 
     startFullMedia=function(url,forceLibrary,preferredUrl){
         var parsed;try{parsed=new URL(url,location.href)}catch(e){}
-        if(expectedRetry&&expectedRetry!==chosen)expectedRetry=null;
+        if(expectedRetry&&expectedRetry!==chosen){expectedRetry=null;expectedAudio=null}
         if(expectedRetry===chosen&&chosen&&(!parsed||!/\.ts$/i.test(parsed.pathname))){
-            expectedRetry=null;dispose(false);clearPlaybackRetry();show('playRetry',false);
+            expectedRetry=null;expectedAudio=null;dispose(false);clearPlaybackRetry();show('playRetry',false);
             $('playMsg').textContent='A fonte MPEG-TS original não está mais disponível. Volte ao catálogo.';return;
         }
         if(!chosen||chosen.kind==='live'||!parsed||!/\.ts$/i.test(parsed.pathname)||
            !['http:','https:'].includes(parsed.protocol)||(location.protocol==='https:'&&parsed.protocol!=='https:'))
             return originalStart(url,forceLibrary,preferredUrl);
-        expectedRetry=null;dispose(true);originalDetach($('video'));resumeReady=false;
+        var audioPreference=expectedRetry===chosen?expectedAudio:null;
+        expectedRetry=null;expectedAudio=null;dispose(true);originalDetach($('video'));resumeReady=false;
         resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
         var v=$('video'),canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';
@@ -87,6 +88,7 @@
             var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory);
             canvas._wvTs=engine; // lab assertion only; never persisted
             await engine.open(url);if(!valid())return;
+            if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;}
             if(requested>0&&requested<engine.duration-.5)await engine.seek(requested);
             if(!valid())return;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
@@ -97,9 +99,7 @@
             $('mediaTracks').onclick=function(){
                 settingsModal('Áudio e legendas',function(c){
                     c.appendChild(el('h3','','Áudio'));
-                    for(var n=0;n<engine.trackCount;n++)(function(index){
-                        c.appendChild(btn((engine.track===index?'✓ ':'')+'Faixa '+(index+1),function(){if(valid())s.binding.selectAudio(index)}))
-                    })(n);
+                    engine.audioTracks.forEach(function(track){var lang=({por:'Português',eng:'Inglês',spa:'Espanhol',fra:'Francês',deu:'Alemão',jpn:'Japonês'})[track.language]||((track.language&&track.language!=='und')?track.language:'');var label='Faixa '+(track.index+1)+(lang?' · '+lang:'');var b=btn((engine.track===track.index?'✓ ':'')+label+(track.supported?'':' · incompatível'),function(){if(valid())s.binding.selectAudio(track.index).then(function(){if(valid())$('mediaTracks').click()})});b.disabled=!track.supported;b.setAttribute('aria-pressed',engine.track===track.index?'true':'false');c.appendChild(b)});
                     c.appendChild(el('p','caption','Legendas TS ainda não validadas neste motor.'))
                 })
             };
