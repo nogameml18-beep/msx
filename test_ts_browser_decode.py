@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/dvb_subtitle_overlay.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_overlay.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_timeline.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_subtitle_timeline.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_page.mjs':
@@ -898,6 +900,31 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_TS_SUBTITLE_TIMELINE '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],20)
+                    with self.subTest(mode='dvb-subtitle-overlay'):
+                        result=page.evaluate("""async ()=>{
+                            const {drawDvbOverlay,videoViewport}=await import('/dvb_subtitle_overlay.mjs');
+                            function overlayTest(draw,viewport){
+ let cases=0;const check=x=>{if(!x)throw Error('Overlay assertion '+cases);cases++};
+ const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const c=document.createElement('canvas');c.width=8;c.height=8;
+ const ctx=c.getContext('2d'),pixel=(x,y)=>[...ctx.getImageData(x,y,1,1).data];
+ const f={width:4,height:2,regions:[{x:1,y:0,width:2,height:1,rgba:new Uint8ClampedArray([255,0,0,255,0,0,0,0])}]};
+ const v=viewport(8,8,4,2);
+ check(eq(v,{x:0,y:2,width:8,height:4}));
+ check(eq(viewport(8,8,4,2,'cover'),{x:-4,y:0,width:16,height:8}));
+ check(eq(viewport(8,8,4,2,'fill'),{x:0,y:0,width:8,height:8}));
+ draw(c,f,v);check(eq(pixel(2,2),[255,0,0,255]));
+ check(eq(pixel(3,3),[255,0,0,255]));
+ check(pixel(4,2)[3]===0&&pixel(2,1)[3]===0);
+ draw(c,{...f,regions:[{...f.regions[0],x:0}]},v);check(pixel(0,2)[0]===255&&pixel(2,2)[3]===0);
+ draw(c,null);check(pixel(0,2)[3]===0);
+ let bad=false;try{draw(c,{...f,regions:[{...f.regions[0],x:4}]})}catch{bad=true}check(bad);
+ return {cases};
+}
+                            return overlayTest(drawDvbOverlay,videoViewport);
+                        }""")
+                        print('WV_DVB_SUBTITLE_OVERLAY '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],9)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
