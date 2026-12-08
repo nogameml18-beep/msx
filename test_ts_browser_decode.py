@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_teletext_text.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_text.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_teletext_pages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_pages.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_teletext_units.mjs':
@@ -1230,6 +1232,456 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='teletext-text-cells'):
+                        result=page.evaluate("""async ()=>{
+                            const {latinG0,decodeTeletextRow,decodeTeletextTextPage}=await import('/ts_teletext_text.mjs');
+                            let cases=0;const check=x=>{if(!x)throw Error('Text case '+cases);cases++};
+                            const row=(...codes)=>Uint8Array.from([...codes,...Array(40-codes.length).fill(32)]);
+                            check(latinG0(0x23,5)==='ç'&&latinG0(0x5b,5)==='á'&&latinG0(0x5c,5)==='é');
+                            check(latinG0(0x5c,4)==='Ö'&&latinG0(0x23,1)==='é');
+                            check(latinG0(0x24,0)==='
+                        result=page.evaluate("""async ()=>{
+                            const {TeletextPageAssembler}=await import('/ts_teletext_pages.mjs');
+                            const {reverseTeletextByte}=await import('/ts_teletext_units.mjs');
+                            const ham=[0x15,0x02,0x49,0x5e,0x64,0x73,0x38,0x2f,0xd0,0xc7,0x8c,0x9b,0xa1,0xb6,0xfd,0xea];
+                            const parity=n=>{let bits=0;for(let i=0;i<7;i++)bits+=(n>>i)&1;return n|(bits%2?0:128)};
+                            const unit=(mag,row,data,id=3)=>{const addr=(mag%8)|(row<<3);return [id,44,0xe7,0xe4,...[ham[addr&15],ham[addr>>4],...data].map(reverseTeletextByte)]};
+                            const header=(mag,page,{erase=true,subtitle=true,serial=false,inhibit=false,national=0,subcode=0}={})=>unit(mag,0,[page&15,page>>4,subcode&15,(subcode>>4&7)|(erase?8:0),subcode>>7&15,(subcode>>11&3)|(subtitle?8:0),inhibit?8:0,national*2+(serial?1:0)].map(n=>ham[n]).concat(Array(32).fill(0x20)));
+                            const row=(mag,num,str,damage=false)=>{const data=Array.from(str.padEnd(40,' '),x=>parity(x.charCodeAt(0)));if(damage)data[0]^=128;return unit(mag,num,data)};
+                            const service={kind:'teletext',magazine:8,page:0x88},a=new TeletextPageAssembler(service);
+                            const push=(pts,...units)=>a.push(Uint8Array.from([0x10,...units.flat()]),pts);
+                            let cases=0;const check=x=>{if(!x)throw Error('Page case '+cases);cases++};
+                            check(push(90000,header(8,0x88),row(8,22,'OLA')).length===0);
+                            check(push(100000,header(1,0x00),row(1,22,'WRONG')).length===0);
+                            let out=push(180000,header(8,0x88,{erase:false}),row(8,23,'MUNDO'));
+                            check(out.length===1&&out[0].pts90k===90000&&out[0].rows[0].row===22);
+                            check(String.fromCharCode(...out[0].rows[0].codes).trim()==='OLA');
+                            let previous=out[0];
+                            out=push(270000,header(8,0x88));
+                            check(out.length===1&&out[0].rows.length===2&&previous.rows.length===1);
+                            out=push(360000,header(8,0x99,{subtitle:false}));
+                            check(out.length===1&&out[0].rows.length===0);
+                            check(push(400000,row(8,22,'WRONG'),header(8,0x88,{erase:false}),row(8,22,'NO')).length===0&&a.finish()===null);
+                            push(450000,header(8,0x88,{serial:true,national:4,subcode:123}),row(8,22,'SERIAL'));
+                            out=push(500000,header(1,0x00));
+                            check(out.length===1&&out[0].nationalOption===4&&out[0].subcode===123);
+                            push(550000,header(8,0x88),row(8,22,'DAMAGED',true));
+                            check(a.finish()===null);
+                            push(600000,header(8,0x88,{inhibit:true}),row(8,22,'HIDDEN'));
+                            check(a.finish()===null);
+                            push(650000,header(8,0x88),row(8,22,'RESET'));a.reset();
+                            check(a.finish()===null);
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],11)
+                        print('WV_TS_TELETEXT_PAGES '+json.dumps(result),flush=True)
+                    with self.subTest(mode='teletext-units'):
+                        result=page.evaluate("""async ()=>{
+                            const {parseTeletextUnits,decodeHamming84,reverseTeletextByte,decodeTeletextParity}=await import('/ts_teletext_units.mjs');
+                            let cases=0;const check=x=>{if(!x)throw Error('Teletext case '+cases);cases++};
+                            const codes=[0x15,0x02,0x49,0x5e,0x64,0x73,0x38,0x2f,0xd0,0xc7,0x8c,0x9b,0xa1,0xb6,0xfd,0xea];
+                            for(let i=0;i<16;i++){
+                                check(decodeHamming84(codes[i]).value===i&&!decodeHamming84(codes[i]).corrected);
+                                for(let bit=0;bit<8;bit++)check(decodeHamming84(codes[i]^(1<<bit)).value===i&&decodeHamming84(codes[i]^(1<<bit)).corrected);
+                                for(let x=0;x<8;x++)for(let y=x+1;y<8;y++)check(decodeHamming84(codes[i]^(1<<x)^(1<<y))===null);
+                            }
+                            for(let i=0;i<256;i++)check(reverseTeletextByte(reverseTeletextByte(i))===i);
+                            check(decodeTeletextParity(0xc1)===65);check(decodeTeletextParity(0x41)===null);
+                            const unit=(id,mag,row,damage=0)=>{const address=(mag%8)|(row<<3),data=[codes[address&15]^damage,codes[address>>4],...Array(40).fill(0x20)];return [id,44,0xe7,0xe4,...data.map(reverseTeletextByte)]};
+                            let r=parseTeletextUnits(Uint8Array.from([0x10,...unit(3,8,23),...unit(2,1,0,1),255,2,255,255,...unit(3,2,1,3)]));
+                            check(r.packets.length===2&&r.rejected===1);
+                            check(r.packets[0].magazine===8&&r.packets[0].row===23&&r.packets[0].subtitle&&r.packets[0].line===7&&r.packets[0].firstField);
+                            check(r.packets[1].magazine===1&&r.packets[1].row===0&&!r.packets[1].subtitle&&r.packets[1].correctedAddress);
+                            check(r.packets[0].data.length===40&&r.packets[0].data[0]===0x20);
+                            const malformed=unit(3,1,0);malformed[3]=0;check(parseTeletextUnits(Uint8Array.from([0x10,...malformed])).rejected===1);
+                            for(const input of [[0x20],[0x10,3],[0x10,3,44,0]]){let rejected=false;try{parseTeletextUnits(Uint8Array.from(input))}catch{rejected=true}check(rejected)}
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],858)
+                        print('WV_TS_TELETEXT_UNITS '+json.dumps(result),flush=True)
+                    with self.subTest(mode='subtitle-menu-binding'):
+                        result=page.evaluate("""async ()=>{
+                            const {bindSubtitleMenu}=await import('/ts_subtitle_menu.mjs');
+                            const {SubtitlePreferences}=await import('/ts_subtitle_preferences.mjs');
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+                            const tracks=[{kind:'dvb',pid:300,compositionPage:1,ancillaryPage:1,language:'por'},{kind:'teletext',pid:301,language:'eng'}];
+                            const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
+                            const a={device:'tv',profile:'principal'},b={device:'tv',profile:'outro'};
+                            let active=a,cases=0;const check=x=>{if(!x)throw Error('Menu assertion '+cases);cases++};
+                            const pref=new SubtitlePreferences(storage,s=>s===active),observer=new AutomaticDvbObserver(canvas,t=>pref.choose(active,t));
+                            const start=epoch=>observer.start({epoch,tracks,videoPid:256,packetStride:188,readCached:()=>null,cachedRanges:()=>[]});
+                            start(1);
+                            const menu=bindSubtitleMenu({observer,preferences:pref,scope:a,isCurrent:()=>active===a});
+                            check(menu.rows(tracks)[0].selected);
+                            check(!menu.rows(tracks)[1].disabled&&menu.rows(tracks)[2].disabled);
+                            check(menu.select(0,1).saved&&observer.selected===0);
+                            check(menu.rows(tracks)[1].selected&&!menu.rows(tracks)[0].selected);
+                            check(!menu.select(1,1).accepted&&observer.selected===0);
+                            check(!menu.select(null,0).accepted);
+                            check(menu.select(null,1).saved&&observer.selected===null);
+                            check(menu.select(0,1).accepted);
+                            active=b;start(2);
+                            check(observer.selected===null&&menu.rows(tracks).length===0&&!menu.select(0,2).accepted);
+                            const other=bindSubtitleMenu({observer,preferences:pref,scope:b,isCurrent:()=>active===b});
+                            check(other.select(null,2).saved);
+                            active=a;start(3);check(observer.selected===0);
+                            active=b;start(4);check(observer.selected===null);
+                            observer.stop();check(other.rows(tracks).length===0);
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],13)
+                        print('WV_TS_SUBTITLE_MENU '+json.dumps(result),flush=True)
+                    with self.subTest(mode='subtitle-profile-preferences'):
+                        result=page.evaluate("""async ()=>{
+                            const {SubtitlePreferences}=await import('/ts_subtitle_preferences.mjs');
+                            function prefsTest(Prefs){
+ const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
+ const a={device:'dev:1',profile:'principal',serial:1},b={device:'dev:1',profile:'outro',serial:2},c={device:'dev:2',profile:'principal',serial:3};
+ let active=a,cases=0;const check=x=>{if(!x)throw Error('Preference '+cases);cases++};
+ const p=new Prefs(storage,s=>s===active),por={kind:'dvb',language:'por',pid:300},eng={kind:'dvb',language:'eng',pid:301};
+ check(p.read(a)===null);
+ check(p.write(a,por)&&p.choose(a,[por,eng])===por);
+ check(p.choose(a,[eng])===null);
+ check(p.choose(a,[por,{...por,pid:500}])===null);
+ check(!p.write(b,eng));
+ active=b;check(p.read(b)===null&&p.write(b,eng)&&p.choose(b,[por,eng])===eng);
+ active=c;check(p.read(c)===null&&p.write(c,null)&&p.read(c).mode==='off');
+ active=a;check(p.choose(a,[{...por,pid:999}]).pid===999);
+ check(p.write(a,null)&&p.choose(a,[por])===null);
+ check(!p.write(a,{kind:'teletext',language:'por'}));
+ check(!p.write(a,{kind:'dvb',language:'und'}));
+ active=b;check(p.choose(b,[eng])===eng);
+ map.set(p.key(b),'{bad');check(p.read(b)===null);
+ const broken=new Prefs({getItem(){throw Error()},setItem(){throw Error()}},()=>true);check(broken.read(b)===null&&!broken.write(b,eng));
+ return {cases};
+}
+                            return prefsTest(SubtitlePreferences);
+                        }""")
+                        print('WV_TS_SUBTITLE_PREFS '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],14)
+                    with self.subTest(mode='dvb-paused-clock-rounding'):
+                        result=page.evaluate("""async ()=>{
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+                            const observer=new AutomaticDvbObserver(canvas,()=>null);
+                            const track={kind:'dvb',pid:300,language:'por'};
+                            observer.start({epoch:1,tracks:[track],packetStride:188,videoPid:256,readCached:()=>null,cachedRanges:()=>[]});
+                            observer.select(0,1);observer.frame({epoch:1,mediaSeconds:1.5000000000000002,videoTimestamp:3});
+                            const s=observer.session;s.anchorTime=1.5000000000000002;s.end=188*200;s.readerEpoch=7;s.lastProbe=performance.now();
+                            const rendered=[];
+                            observer.reader={session:{offset:0},pump:()=>({status:'caught-up',frames:0}),render:(t,e)=>rendered.push([t,e]),stop:()=>{}};
+                            observer.clock({epoch:1,mediaSeconds:1.499,paused:true});
+                            const rejectedEarly=rendered.length===0;
+                            observer.clock({epoch:1,mediaSeconds:1.5,paused:true});
+                            const acceptedEqual=rendered.length===1&&rendered[0][0]===s.anchorTime&&rendered[0][1]===7;
+                            observer.stop();
+                            return {rejectedEarly,acceptedEqual};
+                        }""")
+                        self.assertTrue(result['rejectedEarly'] and result['acceptedEqual'])
+                        print('WV_TS_DVB_CLOCK_ROUNDING '+json.dumps(result),flush=True)
+                    with self.subTest(mode='dvb-initial-replay-atomic'):
+                        result=page.evaluate("""async ()=>{
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+                            const observer=new AutomaticDvbObserver(canvas,()=>null);
+                            observer.start({epoch:1,tracks:[{kind:'dvb',pid:300,language:'por'}],packetStride:188,videoPid:256,readCached:()=>null,cachedRanges:()=>[]});
+                            observer.select(0,1);observer.frame({epoch:1,mediaSeconds:3.5,videoTimestamp:5});
+                            const s=observer.session;s.anchorTime=3.5;s.end=188*200;s.readerEpoch=7;s.lastProbe=performance.now();s.initializing=true;
+                            observer.status='reconstructing';
+                            let calls=0,renders=0;
+                            observer.reader={session:{offset:0},pump:()=>({status:++calls===1?'budget':'caught-up',frames:1}),render:()=>{renders++},stop:()=>{}};
+                            observer.clock({epoch:1,mediaSeconds:3.5,paused:true});
+                            const intermediateHidden=renders===0&&observer.status==='reconstructing';
+                            observer.clock({epoch:1,mediaSeconds:3.5,paused:true});
+                            const readyAfterReplay=renders===1&&observer.status==='ready'&&!s.initializing;
+                            observer.stop();
+                            return {intermediateHidden,readyAfterReplay};
+                        }""")
+                        self.assertTrue(result['intermediateHidden'] and result['readyAfterReplay'])
+                        print('WV_TS_DVB_ATOMIC_REPLAY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='automatic-continuous-dvb'):
+                        result=page.evaluate("""async ()=>{
+                            const lib=await import('/mediabunny.mjs');
+                            const {TsTransport}=await import('/ts_transport.mjs');
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const video=document.createElement('canvas'),overlay=document.createElement('canvas');
+                            video.width=160;video.height=90;overlay.width=720;overlay.height=576;
+                            const alpha=()=>overlay.getContext('2d').getImageData(21,30,1,1).data[3];
+                            const audio=new AudioContext(),mute=audio.createGain();mute.gain.value=0;mute.connect(audio.destination);
+                            let source=null;
+                            const observer=new AutomaticDvbObserver(overlay,tracks=>tracks.find(t=>t.kind==='dvb'&&t.language==='por'));
+                            const clock=observer.clock.bind(observer);
+                            observer.clock=c=>{
+                                const calls=source.received.calls,bytes=source.received.bytes;
+                                clock(c);
+                                if(calls!==source.received.calls||bytes!==source.received.bytes)throw Error('Subtitle generated network I/O');
+                            };
+                            const engine=new TsTransport(lib,video,audio,mute,(lib,url,opts)=>(source=createTsRangeSource(lib,url,opts)),null,observer);
+                            const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+                            async function until(fn){const deadline=performance.now()+12000;while(!fn()){if(engine.error||engine.subtitleErrors||performance.now()>deadline)throw Error('Automatic DVB deadline: '+JSON.stringify({status:observer.status,time:engine.currentTime,confirmed:engine.confirmedPosition,anchor:observer.session?.anchorTime,latest:observer.session?.latest?.mediaSeconds,alpha:alpha(),metrics:observer.metrics,subtitleErrors:engine.subtitleErrors}));await sleep(20)}}
+                            try{
+                                await engine.open(location.origin+'/dvb.ts');await engine.play();
+                                await until(()=>engine.confirmedPosition>=1.4&&alpha()===255);
+                                await engine.pause();const paused=engine.currentTime;await sleep(300);
+                                const held=alpha()===255&&Math.abs(engine.currentTime-paused)<.05;
+                                const originalSession=engine.session,originalEpoch=originalSession.epoch;
+                                const index=observer.selected;
+                                const rejected=!observer.select(-1,originalEpoch)&&!observer.select(index,originalEpoch-1);
+                                const off=observer.select(null,originalEpoch)&&observer.selected===null&&alpha()===0;
+                                await sleep(200);
+                                const stayedOff=alpha()===0;
+                                const reenabled=observer.select(index,originalEpoch);
+                                await until(()=>alpha()===255);
+                                const sameSession=engine.session===originalSession&&Math.abs(engine.currentTime-paused)<.05;
+                                await engine.seek(15.5);
+                                await until(()=>engine.confirmedPosition>=15.4&&alpha()===255);
+                                const forward=alpha()===255;
+                                await engine.seek(3.5);
+                                await until(()=>engine.confirmedPosition>=3.4&&observer.status==='ready');
+                                const cleared=alpha()===0;
+                                await engine.seek(1.5);
+                                await until(()=>engine.confirmedPosition>=1.4&&alpha()===255);
+                                const backward=alpha()===255;
+                                const errors=engine.subtitleErrors,metrics={...observer.metrics};
+                                await engine.close();
+                                return {held,forward,cleared,backward,closed:alpha()===0,errors,metrics,rejected,off,stayedOff,reenabled,sameSession};
+                            }finally{await engine.close()}
+                        }""")
+                        print('WV_TS_DVB_AUTO_CONTINUOUS '+json.dumps(result),flush=True)
+                        for key in ('held','forward','cleared','backward','closed','rejected','off','stayedOff','reenabled','sameSession'):
+                            self.assertTrue(result[key],f'Automatic DVB failed: {key}; {result}')
+                        self.assertEqual(result['errors'],0)
+                        self.assertGreaterEqual(result['metrics']['acquisitions'],4)
+                    with self.subTest(mode='continuous-dvb-observer'):
+                        result=page.evaluate("""async manifest=>{
+                            const library=await import('/mediabunny.mjs');
+                            const {TsTransport}=await import('/ts_transport.mjs');
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            const {scanVideoPts,matchVideoAnchor}=await import('/ts_video_pts.mjs');
+                            const {DvbSubtitlePipeline}=await import('/dvb_subtitle_pipeline.mjs');
+                            const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
+                            const video=document.createElement('canvas'),overlay=document.createElement('canvas');
+                            video.width=160;video.height=90;overlay.width=720;overlay.height=576;
+                            const alpha=()=>overlay.getContext('2d').getImageData(21,30,1,1).data[3];
+                            const audio=new AudioContext(),mute=audio.createGain();mute.gain.value=0;mute.connect(audio.destination);
+                            let reader=null,epoch=null,boundary=0,sessionEpoch=null,starts=0,stops=0,frames=0,source=null;
+                            const observer={
+                                start(s){
+                                    starts++;sessionEpoch=s.epoch;
+                                    const track=s.tracks.find(t=>t.kind==='dvb'&&t.pid===300);
+                                    if(!track||s.videoPid!==256||s.packetStride!==188||!s.readCached)throw Error('Missing observer metadata');
+                                    const prefix=s.readCached(0,188*600);
+                                    if(!prefix)throw Error('Missing verified prefix');
+                                    const raw=scanVideoPts(prefix,0,s.videoPid),anchor=matchVideoAnchor(raw,s.first,0);
+                                    if(!anchor||anchor.rawVideoPts!==manifest.firstPts)throw Error('Invalid observer anchor');
+                                    reader=new CachedSubtitleReader(s.readCached,new DvbSubtitlePipeline(overlay,track));
+                                    // Fixture-known restart offsets only: no production seek locator is implied.
+                                    const later=s.target>=14;
+                                    const offset=later?manifest.cues[2].offset-188*8:0;
+                                    boundary=manifest.cues[later?3:1].offset+188;
+                                    epoch=reader.start({...anchor,offset});
+                                },
+                                frame(f){if(f.epoch!==sessionEpoch||!Number.isFinite(f.videoTimestamp))throw Error('Stale video frame');frames++;},
+                                clock(c){
+                                    if(c.epoch!==sessionEpoch||!reader)return;
+                                    const calls=source.received.calls,bytes=source.received.bytes;
+                                    reader.pump(boundary,epoch);
+                                    reader.render(c.mediaSeconds,epoch);
+                                    if(calls!==source.received.calls||bytes!==source.received.bytes)throw Error('Observer initiated extra network reads');
+                                },
+                                stop(){stops++;if(reader)reader.stop();reader=null;epoch=null;}
+                            };
+                            const engine=new TsTransport(library,video,audio,mute,(lib,url,opts)=>(source=createTsRangeSource(lib,url,opts)),null,observer);
+                            const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+                            async function until(fn){const deadline=performance.now()+10000;while(!fn()){if(engine.error||engine.subtitleErrors||performance.now()>deadline)throw Error('Continuous subtitle deadline');await sleep(20)}}
+                            try{
+                                await engine.open(location.origin+'/dvb.ts');await engine.play();
+                                await until(()=>engine.confirmedPosition>=1.4&&alpha()===255);
+                                await engine.pause();const paused=engine.currentTime;
+                                await sleep(250);
+                                const held=alpha()===255&&Math.abs(engine.currentTime-paused)<.05;
+                                await engine.play();await until(()=>engine.confirmedPosition>=3.2&&alpha()===0);
+                                await engine.pause();await engine.seek(15.5);
+                                await until(()=>engine.confirmedPosition>=15.4&&alpha()===255);
+                                const afterSeek=alpha()===255;
+                                await engine.play();await until(()=>engine.confirmedPosition>=17.2&&alpha()===0);
+                                const errors=engine.subtitleErrors;
+                                await engine.close();
+                                return {held,afterSeek,cleared:alpha()===0,starts,stops,frames,errors};
+                            }finally{await engine.close();}
+                        }""",arg=dvb_manifest)
+                        self.assertTrue(result['held'] and result['afterSeek'] and result['cleared'])
+                        self.assertEqual(result['errors'],0)
+                        self.assertGreaterEqual(result['starts'],2)
+                        self.assertGreaterEqual(result['stops'],2)
+                        self.assertGreater(result['frames'],20)
+                        print('WV_TS_DVB_CONTINUOUS '+json.dumps(result),flush=True)
+                    with self.subTest(mode='subtitle-cache-cursor'):
+                        result=page.evaluate("""async ()=>{
+                            const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
+                            function readerSelfTest(Reader){
+ let cases=0;const check=x=>{if(!x)throw Error('Cache cursor '+cases);cases++;};
+ let generation=0,available=3*188,feeds=[],clears=0;
+ const p={start(){return ++generation},reset(){generation++;clears++},feed(bytes,offset,epoch){feeds.push(offset);return {accepted:epoch===generation,frames:bytes.length/188}},render(t,e){return e===generation}};
+ const reader=new Reader((a,b)=>b<=available?new Uint8Array(b-a):null,p,{packetsPerRead:4,maxPacketsPerPump:2});
+ let e=reader.start({offset:0,rawVideoPts:0,mediaSeconds:0});
+ let r=reader.pump(5*188,e);check(r.status==='budget'&&r.packets===2&&r.offset===376);
+ r=reader.pump(5*188,e);check(r.status==='cache-miss'&&r.packets===1&&r.offset===564);
+ r=reader.pump(5*188,e);check(r.status==='cache-miss'&&r.packets===0&&r.offset===564);
+ available=5*188;r=reader.pump(5*188,e);check(r.status==='caught-up'&&r.packets===2&&r.offset===940);
+ check(JSON.stringify(feeds)===JSON.stringify([0,376,564]));
+ check(reader.render(1,e));
+ const e2=reader.start({offset:188,rawVideoPts:90000,mediaSeconds:1});
+ check(reader.pump(940,e).status==='stale'&&!reader.render(1,e));
+ check(reader.pump(188,e2).status==='caught-up');
+ reader.stop();check(clears===1&&reader.pump(940,e2).status==='stale');
+ let bad=false;try{reader.start({offset:1,rawVideoPts:0,mediaSeconds:0})}catch{bad=true}check(bad);
+ return {cases};
+}
+                            return readerSelfTest(CachedSubtitleReader);
+                        }""")
+                        print('WV_TS_SUBTITLE_CURSOR '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],10)
+                    with self.subTest(mode='subtitle-cache-only'):
+                        result=page.evaluate("""async ()=>{
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            class Contract {constructor(options){this.options=options}}
+                            const c=createTsRangeSource({CustomSource:Contract},location.origin+'/bounded.ts',{blockSize:32768});
+                            let cases=0;const check=x=>{if(!x)throw Error('Cache assertion '+cases);cases++};
+                            try{
+                                check(c.readCached(0,188)===null&&c.received.calls===0);
+                                await c.source.options.getSize();
+                                const original=await c.source.options.read(32700,33000);
+                                const calls=c.received.calls,bytes=c.received.bytes,hits=c.received.hits;
+                                const actual=c.readCached(32700,33000);
+                                check(actual.length===300&&actual.every((v,i)=>v===original[i]));
+                                actual.fill(0);
+                                check(c.readCached(32700,33000).every((v,i)=>v===original[i]));
+                                check(c.readCached(65500,65700)===null);
+                                check(c.received.calls===calls&&c.received.bytes===bytes&&c.received.hits===hits);
+                                let rejected=false;try{c.readCached(1,1048578)}catch{rejected=true}check(rejected);
+                                rejected=false;try{c.readCached(-1,188)}catch{rejected=true}check(rejected);
+                            }finally{c.source.options.dispose()}
+                            check(c.readCached(32700,33000)===null);
+                            return {cases};
+                        }""")
+                        print('WV_TS_SUBTITLE_CACHE '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],8)
+                    with self.subTest(mode='range-source-integrity'):
+                        result=page.evaluate("""async ()=>{
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            // Exercise the exact source callbacks over real HTTP;
+                            // the wrapper only exposes the library's source contract.
+                            class Contract {constructor(options){this.options=options}}
+                            const changed=createTsRangeSource({CustomSource:Contract},location.origin+'/etag.ts');
+                            let changedRejected=false;
+                            try{await changed.source.options.getSize();await changed.source.options.read(0,128)}
+                            catch(e){changedRejected=String(e.message).includes('source changed')}
+                            finally{changed.source.options.dispose()}
+                            const stalled=createTsRangeSource({CustomSource:Contract},location.origin+'/stalled.ts');
+                            const start=performance.now();let timedOut=false;
+                            try{await stalled.source.options.getSize()}catch(e){timedOut=e.name==='AbortError'}
+                            finally{stalled.source.options.dispose()}
+                            return {changedRejected,timedOut,elapsedMs:Math.round(performance.now()-start)};
+                        }""")
+                        print('WV_TS_RANGE_INTEGRITY '+json.dumps(result),flush=True)
+                        self.assertTrue(result['changedRejected'])
+                        self.assertTrue(result['timedOut'])
+                        self.assertGreaterEqual(result['elapsedMs'],7500)
+                        self.assertLess(result['elapsedMs'],10000)
+                    with self.subTest(mode='audio-clock-rendering'):
+                        result=page.evaluate("()=>Promise.race([("+AV_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('TS audiovisual test timeout')),30000))])")
+                        print('WV_TS_AV '+json.dumps(result),flush=True)
+                        for row in (result['a'],result['b']):
+                            self.assertGreaterEqual(row['drawn'],8)
+                            self.assertGreater(row['peakRms'],.005)
+                            self.assertLessEqual(row['maxDrift'],.2)
+                            self.assertGreater(row['lastMediaSeconds'],row['target']+.8)
+                        self.assertLessEqual(result['a']['pausedDelta'],.05)
+                        tones=sorted([result['a']['estimatedHz'],result['b']['estimatedHz']])
+                        self.assertAlmostEqual(tones[0],440,delta=35)
+                        self.assertAlmostEqual(tones[1],880,delta=35)
+                    with self.subTest(mode='continuous-transport'):
+                        result=page.evaluate("()=>Promise.race([("+TRANSPORT_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Continuous TS test timeout')),45000))])")
+                        print('WV_TS_TRANSPORT '+json.dumps(result),flush=True)
+                        self.assertGreaterEqual(result['firstDrawn'],32)
+                        self.assertGreaterEqual(result['secondDrawn'],15)
+                        self.assertLessEqual(result['pausedDelta'],.05)
+                        self.assertAlmostEqual(result['forward']-result['paused'],10,delta=.1)
+                        self.assertAlmostEqual(result['backward'],result['paused'],delta=.1)
+                        self.assertAlmostEqual(result['toneA'],440,delta=35)
+                        self.assertAlmostEqual(result['toneB'],880,delta=35)
+                        self.assertLessEqual(abs(result['second']-result['mediaFrame']),.25)
+                        self.assertLessEqual(result['peakFrames'],8)
+                        self.assertLessEqual(result['peakNodes'],96)
+                        self.assertGreaterEqual(result['resumed'],result['checkpoint']+.5)
+                        self.assertLessEqual(abs(result['resumed']-result['resumedFrame']),.25)
+                        self.assertAlmostEqual(result['latestSeek'],60,delta=.1)
+                        self.assertTrue(result['staleRejected'])
+                        self.assertTrue(result['closedDuringSeek'])
+                        self.assertTrue(result['reusedSource'])
+                        self.assertTrue(result['releasedSource'])
+                        self.assertTrue(result['closed'])
+                    with self.subTest(mode='direct-ts-recovery'):
+                        result=page.evaluate("()=>Promise.race([("+RECOVERY_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('TS recovery test timeout')),45000))])")
+                        print('WV_TS_RECOVERY '+json.dumps({**result,'blockedRequests':fault['blocked']}),flush=True)
+                        self.assertGreater(fault['blocked'],0)
+                        self.assertTrue(result['failed'])
+                        self.assertEqual(result['attempts'],2)
+                        self.assertGreaterEqual(result['resumed'],result['checkpoint']+.5)
+                        self.assertLess(result['resumed'],result['checkpoint']+2)
+                        self.assertEqual(result['deniedAttempts'],1)
+                        self.assertTrue(result['deniedRejected'])
+                        self.assertTrue(result['deniedClosed'])
+                        self.assertTrue(result['scopeRejected'])
+                    with self.subTest(mode='original-cinema-controls'):
+                        result=page.evaluate("()=>Promise.race([("+CONTROLS_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Cinema controls timeout')),45000))])")
+                        print('WV_TS_CONTROLS '+json.dumps(result),flush=True)
+                        self.assertLessEqual(abs(result['pauseDelta']),.05)
+                        self.assertAlmostEqual(result['forward']-result['paused'],10,delta=.15)
+                        self.assertAlmostEqual(result['backward'],result['paused'],delta=.15)
+                        self.assertAlmostEqual(result['barSeek'],45,delta=.1)
+                        self.assertGreaterEqual(result['saved'],46)
+                        self.assertTrue(result['isolated'])
+                        self.assertTrue(result['disabled'])
+                        self.assertEqual(result['track'],1)
+                        self.assertEqual(result['durationLabel'],'1:30')
+                        self.assertGreater(result['frames'],15)
+                    with self.subTest(mode='active-playback-transport-loss'):
+                        result=page.evaluate("()=>Promise.race([("+ACTIVE_RECOVERY_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Active TS recovery test timeout')),100000))])")
+                        print('WV_TS_ACTIVE_RECOVERY '+json.dumps({**result,'blockedRequests':fault['activeBlocked']}),flush=True)
+                        self.assertGreater(fault['activeBlocked'],0)
+                        self.assertGreaterEqual(result['checkpoint'],result['before'])
+                        self.assertGreaterEqual(result['resumed'],result['checkpoint']+.5)
+                        self.assertLess(result['resumed'],result['checkpoint']+2)
+                        self.assertGreater(result['framesAfterOutage'],0)
+                        self.assertEqual(result['attempts'],1)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+
+
+if __name__=='__main__':unittest.main(verbosity=2)
+&&latinG0(127,0)==='■');
+                            const r=decodeTeletextRow(row(65,3,0x0b,0x0b,79,0x5b,0x0a,0x0a,90),5);
+                            check(r.filter(c=>c.text!==' ').map(c=>c.text).join('')==='Oá');
+                            check(r.filter(c=>c.text!==' ').every(c=>c.fg===3&&c.bg===0));
+                            check(decodeTeletextRow(row(0x0b,65),0).length===0);
+                            const c=decodeTeletextRow(row(0x0b,0x0b,0x18,65,2,66,0x1d,67),0);
+                            check(c.find(x=>x.col===3).text===' '&&c.find(x=>x.col===5).text==='B'&&c.find(x=>x.col===7).bg===2);
+                            const d=decodeTeletextRow(row(0x0d,0x0b,0x0b,65,0x0c,66),0);
+                            check(d.find(x=>x.text==='A').height===2&&d.find(x=>x.text==='B').height===1);
+                            const p=decodeTeletextTextPage({pts90k:90000,nationalOption:0,rows:[{row:20,codes:row(0x0d,0x0b,0x0b,65)},{row:21,codes:row(0x0b,0x0b,66)},{row:22,codes:row(0x0b,0x0b,67)}]});
+                            check(p.pts90k===90000&&p.rows.map(x=>x.row).join(',')==='20,22');
+                            check(decodeTeletextTextPage({pts90k:0,nationalOption:0,rows:[]}).rows.length===0);
+                            for(const bad of [row(0x0b,0x0b,0x11,65),row(0x0b,0x0b,0x1b,65),row(0x0b,0x0b,0x0e,65)]){let rejected=false;try{decodeTeletextRow(bad,0)}catch{rejected=true}check(rejected)}
+                            let reserved=false;try{latinG0(65,7)}catch{reserved=true}check(reserved);
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],14)
+                        print('WV_TS_TELETEXT_TEXT '+json.dumps(result),flush=True)
                     with self.subTest(mode='teletext-page-assembly'):
                         result=page.evaluate("""async ()=>{
                             const {TeletextPageAssembler}=await import('/ts_teletext_pages.mjs');
