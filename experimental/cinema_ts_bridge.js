@@ -5,7 +5,7 @@
  */
 (function(){
     var originalStart=startFullMedia,originalDetach=detachMedia,originalStop=stop,
-        originalRefresh=refreshTransport,originalFit=applyTransportFit,session=null;
+        originalRefresh=refreshTransport,originalFit=applyTransportFit,originalRetry=retryPlayback,session=null,expectedRetry=null;
     var ids=['mediaBack10','mediaForward10','mediaSeek','mediaToggle','mediaTracks'];
     function dispose(save){
         var s=session;session=null;
@@ -19,7 +19,8 @@
         s.canvas.remove();$('video').classList.remove('hidden');
     }
     detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
-    stop=function(){dispose(true);return originalStop()};
+    stop=function(){expectedRetry=null;dispose(true);return originalStop()};
+    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope))expectedRetry=session.scope.item;return originalRetry()};
     refreshTransport=function(){if(session){if(session.binding)session.binding.refresh();return}return originalRefresh()};
     ['loadedmetadata','durationchange','timeupdate','playing','pause','ended','error','progress','emptied'].forEach(function(event){$('video').removeEventListener(event,originalRefresh);$('video').addEventListener(event,refreshTransport)});
     applyTransportFit=function(){originalFit();if(session)session.canvas.style.objectFit=['contain','cover','fill'][transportFit]};
@@ -52,10 +53,15 @@
 
     startFullMedia=function(url,forceLibrary,preferredUrl){
         var parsed;try{parsed=new URL(url,location.href)}catch(e){}
+        if(expectedRetry&&expectedRetry!==chosen)expectedRetry=null;
+        if(expectedRetry===chosen&&chosen&&(!parsed||!/\.ts$/i.test(parsed.pathname))){
+            expectedRetry=null;dispose(false);clearPlaybackRetry();show('playRetry',false);
+            $('playMsg').textContent='A fonte MPEG-TS original não está mais disponível. Volte ao catálogo.';return;
+        }
         if(!chosen||chosen.kind==='live'||!parsed||!/\.ts$/i.test(parsed.pathname)||
            !['http:','https:'].includes(parsed.protocol)||(location.protocol==='https:'&&parsed.protocol!=='https:'))
             return originalStart(url,forceLibrary,preferredUrl);
-        dispose(true);originalDetach($('video'));resumeReady=false;
+        expectedRetry=null;dispose(true);originalDetach($('video'));resumeReady=false;
         resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
         var v=$('video'),canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';
