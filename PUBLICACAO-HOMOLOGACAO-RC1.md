@@ -1,0 +1,9 @@
+# RC1 — publicação em homologação, 08/12/2026
+
+Autorização explícita do titular: somente homologação, exceção de verificação independente de backup, descartar mudança de senha pendente preservando senha ativa, sem serviços adicionais. Usuário descartou manualmente e consulta confirmou patch vazio antes do preparo.
+
+Candidato 98124d7862e45b8f3b78b83466981ef9ea3b40b0, branch homologacao-cinema-98124d7. Patch revisado: exclusivamente campos source.branch, source.commitSha, source.image (vazio), source.repo (mesmo repositório). Não destrutivo, sem variáveis compartilhadas, alterações de banco, volume ou rede. Aceito no ambiente homologacao. Deploy 7cf88681-f5b2-4a02-9d52-f0725798a8e1 confirmado SUCCESS em 19:51:08 UTC; 1/1 réplica, online, zero alertas críticos e falhas recentes informados, sem operações pendentes. Volume /data existente mantido. DNS propagado e certificado válido informados pelo Railway. Rollback anterior disponível: d978432b-57ed-4ec7-bd47-e5e0ce76f50b (26ef3f7).
+
+Produção consultada separadamente: commit 58e868f4978123ef3260d54f6c592ddfe060ca17, SUCCESS, volume distinto, sem patch. Nenhuma ação de escrita em produção. Nenhum serviço adicional contratado, nenhuma credencial alterada pelo agente.
+
+Limites: teste externo GET /health, /msx/start.json e /tv não realizado com sucesso porque o ambiente local não resolveu o hostname. Não afirmar HTTP 200, login ou reprodução real pós-deploy. Railway não apresentou registros HTTP de /health nesta consulta. Backup real não verificado, conforme exceção autorizada. Próximos passos: teste de acesso no dispositivo, modo nativo e opção Interface Cinema experimental em Configurações; confirmar compartilhamento de registro e reprodução, sem criar licença duplicada. Perfis e histórico entre modos ainda separados. Não publicar produção.
