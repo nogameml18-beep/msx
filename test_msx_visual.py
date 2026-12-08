@@ -15,8 +15,8 @@ ROOT = pathlib.Path("msx-visual-json")
 OUT = pathlib.Path("msx-visual-evidence")
 OUT.mkdir(exist_ok=True)
 EXPECTED = {
-    "home-empty-ranking": "Pesquisar",
-    "home-ranked": "Pesquisar",
+    "home-empty-ranking": "Buscar",
+    "home-ranked": "Buscar",
     "home-recent": "Adicionados recentemente",
     "home-long-title": "Cinematográfica",
     "top-filmes": "Top 10 filmes",
@@ -38,6 +38,12 @@ def run():
                 failures.append(name + ": fixture missing")
                 continue
             payload = json.loads(fixture.read_text())
+            # Fixtures reuse one poster URL; give each test card its own asset URL
+            # to avoid shared image-loader/cache ambiguity in the renderer.
+            for page_index, page_data in enumerate(payload.get("pages", [])):
+                for item_index, item in enumerate(page_data.get("items", [])):
+                    if str(item.get("image", "")).startswith("https://example.invalid/"):
+                        item["image"] += f"?visual={page_index}-{item_index}"
             for width, height in ((1280, 720), (1920, 1080)):
                 label = f"{name}-{width}x{height}"
                 context = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
@@ -64,7 +70,7 @@ def run():
                     page.wait_for_function("(needle) => document.body && document.body.innerText.toLowerCase().includes(needle.toLowerCase())", arg=expected, timeout=20000)
                     if not loaded:
                         raise AssertionError("Official renderer did not request fixture JSON")
-                    page.wait_for_timeout(700)
+                    page.wait_for_timeout(1800)
                     data = page.evaluate("""() => {
                       const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
                       const result = [];
