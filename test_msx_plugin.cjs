@@ -158,6 +158,14 @@ function grid(data){
   const switchBack=await call('lists');await call(action(switchBack.items.find(i=>i.title==='Xtream | Disponível')));assert.equal(mode,'xtream');
   search=await call('sk0');grid(search);const fresh=action(search.pages[0].items.find(i=>i.title==='Ação'));assert.notEqual(fresh,oldDirect);stale=await call(oldDirect);assert.ok(stale.items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,priorPlays);
   assert.ok((await call(fresh)).items[0].action.startsWith('video:https://'));
+  // A same-revision change of device or selected list must redraw the visible Home.
+  handler.ready();let changeActions=actions.length;
+  deviceCode='POLL-OTHER';poll();assert.equal(actions.length,changeActions+1);assert.ok(actions[actions.length-1].includes('interaction:home@'));
+  deviceCode='TEST';poll();assert.equal(actions.length,changeActions+2);
+  statusOverride={status:200,body:{status:'active',catalog_v3:true,catalog_mode:'xtream',revision:'rev-x',playlist_id:'alternate-x',code:'TEST'}};
+  poll();assert.equal(actions.length,changeActions+3);
+  statusOverride=null;poll();assert.equal(actions.length,changeActions+4);
+  await call('home');
   // A periodic check must not reject an action arriving while the network is slow.
   handler.ready();holdStatus=true;poll();assert.equal(held.length,1);
   const qBefore=requests.length,actionBefore=actions.length;
