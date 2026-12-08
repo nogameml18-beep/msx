@@ -1,0 +1,67 @@
+name: Dependency security audit
+on:
+  push:
+    branches: [whovision-cinema-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Resolve application dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/wv-runtime"
+          "$RUNNER_TEMP/wv-runtime/bin/python" -m pip install -r requirements.txt
+          "$RUNNER_TEMP/wv-runtime/bin/python" -m pip check
+          "$RUNNER_TEMP/wv-runtime/bin/python" -m pip freeze > "$RUNNER_TEMP/wv-runtime-requirements.txt"
+          cat "$RUNNER_TEMP/wv-runtime-requirements.txt"
+      - name: Audit resolved application dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/wv-audit"
+          "$RUNNER_TEMP/wv-audit/bin/python" -m pip install pip-audit
+          "$RUNNER_TEMP/wv-audit/bin/python" -m pip_audit --strict --no-deps -r "$RUNNER_TEMP/wv-runtime-requirements.txt"
+  media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Extract exact player package versions from the build
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          source = pathlib.Path("build_media_assets.sh").read_text()
+          packages = {}
+          for line in source.splitlines():
+              if line.strip().startswith("npm pack "):
+                  match = re.fullmatch(r"npm pack --ignore-scripts --silent ([a-zA-Z0-9_.-]+)@([0-9]+\.[0-9]+\.[0-9]+) >/dev/null", line.strip())
+                  if not match:
+                      raise SystemExit("Unexpected media package declaration")
+                  name, version = match.groups()
+                  if name in packages:
+                      raise SystemExit("Duplicate media package declaration")
+                  packages[name] = version
+          if not {"hls.js", "mpegts.js"}.issubset(packages):
+              raise SystemExit("Missing required media package")
+          target = pathlib.Path(os.environ["RUNNER_TEMP"]) / "wv-media-audit"
+          target.mkdir()
+          (target / "package.json").write_text(json.dumps({"name": "wv-media-audit", "version": "1.0.0", "private": True, "dependencies": packages}))
+          print(json.dumps(packages))
+          PY
+      - name: Resolve and audit public media dependencies
+        run: |
+          cd "$RUNNER_TEMP/wv-media-audit"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm audit --omit=dev --audit-level=low
