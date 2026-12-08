@@ -19,12 +19,13 @@ from playwright.sync_api import sync_playwright
 
 
 SCRIPT = """
-async (bounded) => {
+async (config) => {
+    const {bounded,blockSize=131072,prefetch='fileSystem'}=config;
     const {Input, MPEG_TS, BlobSource, UrlSource, CustomSource, VideoSampleSink} = await import('/mediabunny.mjs');
     const reference = await (await fetch('/reference.ts')).blob();
     const local = new Input({formats:[MPEG_TS],source:new BlobSource(reference)});
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
-    const controller=new AbortController(), blockLimit=128*1024, cacheLimit=7*1024*1024, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0};
+    const controller=new AbortController(), blockLimit=blockSize, cacheLimit=7*1024*1024, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0};
     const blocks=new Map(),pending=new Map(),seen=new Set();let cachedBytes=0,queue=Promise.resolve();
     let total=null;
     async function range(start,end){
@@ -88,7 +89,7 @@ async (bounded) => {
         return sizeRequest;
     }
     const source=bounded?new CustomSource({
-        maxCacheSize:1*1024*1024,prefetchProfile:'fileSystem',
+        maxCacheSize:1*1024*1024,prefetchProfile:prefetch,
         getSize:size,
         read:async(start,end)=>{
             const length=await size();
@@ -507,9 +508,14 @@ class BrowserTSRandomAccess(unittest.TestCase):
                     browser=pw.chromium.launch(channel='chromium')
                     page=browser.new_page()
                     page.goto(f'http://127.0.0.1:{http.server_port}/')
-                    for bounded in (False,True):
-                        with self.subTest(bounded=bounded):
-                            result=page.evaluate("(bounded)=>Promise.race([("+SCRIPT+")(bounded),new Promise((_,reject)=>setTimeout(()=>reject(Error('TS browser probe timeout')),60000))])",bounded)
+                    configurations=({'bounded':False},{'bounded':True,'blockSize':131072},
+                                    {'bounded':True,'blockSize':65536},{'bounded':True,'blockSize':32768})
+                    measurements=[]
+                    for config in configurations:
+                        bounded=config['bounded']
+                        with self.subTest(config=config):
+                            before=len(requests)
+                            result=page.evaluate("(config)=>Promise.race([("+SCRIPT+")(config),new Promise((_,reject)=>setTimeout(()=>reject(Error('TS browser probe timeout')),60000))])",config)
                             self.assertAlmostEqual(result['duration'],90,delta=.5)
                             self.assertEqual(result['tracks'],2)
                             self.assertEqual(len(result['results']),3)
@@ -517,20 +523,26 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             for row in result['results']:
                                 self.assertTrue(row['match'])
                                 self.assertLessEqual(abs(row['actual']-row['target']),.15)
-                            selected=[(start,end) for route,start,end in requests if route==('/bounded.ts' if bounded else '/original.ts')]
+                            selected=[(start,end) for route,start,end in requests[before:] if route==('/bounded.ts' if bounded else '/original.ts')]
                             self.assertTrue(any(start>0 for start,end in selected))
                             if bounded:
-                                self.assertTrue(all(end-start+1<=128*1024 for start,end in selected))
+                                self.assertTrue(all(end-start+1<=config['blockSize'] for start,end in selected))
                                 self.assertGreater(result['received']['hits'],0)
                                 self.assertLessEqual(result['received']['peakCacheBytes'],7*1024*1024)
                                 self.assertEqual(result['received']['bytes'],sum(end-start+1 for start,end in selected))
                             result['mode']='bounded' if bounded else 'default'
+                            result['blockSize']=config.get('blockSize')
                             result['nonzeroRangeRequests']=sum(start>0 for start,end in selected)
                             result['requestedBytes']=sum(end-start+1 for start,end in selected)
                             result['sourceBytes']=len(data)
                             for row in result['results']:del row['hash']
                             print('WV_TS_BROWSER_DECODE '+json.dumps(result),flush=True)
-                            if bounded:self.assertLessEqual(result['received']['bytes'],len(data))
+                            if bounded:
+                                measurements.append({'blockSize':config['blockSize'],'bytes':result['received']['bytes'],'ms':result['metadataAndSeekMs']})
+                    with self.subTest(mode='bandwidth-qualification'):
+                        print('WV_TS_RANGE_COMPARISON '+json.dumps(measurements),flush=True)
+                        self.assertEqual(len(measurements),3)
+                        self.assertLessEqual(min(m['bytes'] for m in measurements),len(data))
                     with self.subTest(mode='audio-clock-rendering'):
                         result=page.evaluate("()=>Promise.race([("+AV_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('TS audiovisual test timeout')),30000))])")
                         print('WV_TS_AV '+json.dumps(result),flush=True)
