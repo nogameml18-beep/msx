@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_dvb_seek_locator.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_dvb_seek_locator.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_video_pts.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_video_pts.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_cache_reader.mjs':
@@ -1116,6 +1118,58 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertEqual([r['visible'] for r in result['rows']],[False,True,False,True,False])
                         self.assertEqual([r['alpha'] for r in result['rows']],[0,255,0,255,0])
                         print('WV_TS_DVB_MULTIPLEX '+json.dumps(result),flush=True)
+                    with self.subTest(mode='dvb-seek-locator'):
+                        index=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_packets','-show_entries','packet=pts,pos','-of','json',str(dvb_path)],timeout=20))['packets']
+                        result=page.evaluate("""async ({index,manifest})=>{
+                            const {Input,MPEG_TS,BlobSource,VideoSampleSink}=await import('/mediabunny.mjs');
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            const {parseTsMetadata}=await import('/ts_languages.mjs');
+                            const {locateCachedDvbStart}=await import('/ts_dvb_seek_locator.mjs');
+                            const {DvbSubtitlePipeline}=await import('/dvb_subtitle_pipeline.mjs');
+                            const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
+                            class Contract{constructor(options){this.options=options}}
+                            const source=createTsRangeSource({CustomSource:Contract},location.origin+'/dvb.ts');
+                            const blob=await (await fetch('/dvb.ts')).blob();
+                            const input=new Input({formats:[MPEG_TS],source:new BlobSource(blob)});
+                            const canvas=document.createElement('canvas');canvas.width=720;canvas.height=576;
+                            const alpha=()=>canvas.getContext('2d').getImageData(21,30,1,1).data[3];
+                            try{
+                                const video=await input.getPrimaryVideoTrack(),first=await video.getFirstTimestamp(),sink=new VideoSampleSink(video);
+                                const track=parseTsMetadata(await source.source.options.read(0,131072)).subtitles.find(t=>t.kind==='dvb');
+                                const rows=[];
+                                for(const target of [15.5,17.5,1.5,3.5,.5]){
+                                    const sample=await sink.getSample(first+target);
+                                    try{
+                                        const stamp=Math.round(sample.timestamp*90000);
+                                        const reference=index.find(p=>Math.abs(Number(p.pts)-stamp)<=2);
+                                        if(!reference)throw Error('Missing independent video packet reference');
+                                        const offset=Number(reference.pos),start=Math.max(0,offset-188*3000),end=Math.min(Math.floor(blob.size/188)*188,offset+188*500);
+                                        await source.source.options.read(start,end);
+                                        const calls=source.received.calls,bytes=source.received.bytes;
+                                        const args={start,end,videoPid:256,videoTimestamp:sample.timestamp,mediaSeconds:sample.timestamp-first,track};
+                                        const located=locateCachedDvbStart(source.readCached,args);
+                                        let visible=false;
+                                        if(located.status==='candidate'){
+                                            const reader=new CachedSubtitleReader(source.readCached,new DvbSubtitlePipeline(canvas,track));
+                                            const epoch=reader.start(located.anchor);
+                                            let p;do{p=reader.pump(located.end,epoch)}while(p.status==='budget');
+                                            if(p.status!=='caught-up')throw Error('Unexpected cached range gap');
+                                            visible=reader.render(args.mediaSeconds,epoch);
+                                            if(located.videoOffset!==offset)throw Error('Wrong decoded video offset');
+                                        }else if(located.status!=='no-acquisition')throw Error('Unexpected locator status '+located.status);
+                                        rows.push({target,status:located.status,visible,alpha:visible?alpha():0,acquisitionTime:located.acquisitionTime??null});
+                                        canvas.getContext('2d').clearRect(0,0,720,576);
+                                        if(source.received.calls!==calls||source.received.bytes!==bytes)throw Error('Locator downloaded additional bytes');
+                                        if(locateCachedDvbStart(()=>null,args).status!=='cache-miss')throw Error('Missing cache not detected');
+                                    }finally{sample.close()}
+                                }
+                                return {rows};
+                            }finally{input.dispose();source.source.options.dispose()}
+                        }""",arg={'index':index,'manifest':dvb_manifest})
+                        self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
+                        self.assertEqual([r['alpha'] for r in result['rows']],[255,0,255,0,0])
+                        self.assertEqual([r['status'] for r in result['rows']],['candidate','candidate','candidate','candidate','no-acquisition'])
+                        print('WV_TS_DVB_SEEK_LOCATOR '+json.dumps(result),flush=True)
                     with self.subTest(mode='continuous-dvb-observer'):
                         result=page.evaluate("""async manifest=>{
                             const library=await import('/mediabunny.mjs');
