@@ -25,7 +25,7 @@ async (bounded) => {
     const local = new Input({formats:[MPEG_TS],source:new BlobSource(reference)});
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
     const controller=new AbortController(), blockLimit=128*1024, cacheLimit=7*1024*1024, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0};
-    const blocks=new Map(),pending=new Map(),seen=new Set(),hits=new Map();let cachedBytes=0,queue=Promise.resolve();
+    const blocks=new Map(),pending=new Map(),seen=new Set();let cachedBytes=0,queue=Promise.resolve();
     let total=null;
     async function range(start,end){
         const response=await fetch('/bounded.ts',{...options,signal:controller.signal,headers:{Range:'bytes='+start+'-'+(end-1)}});
@@ -54,7 +54,7 @@ async (bounded) => {
     }
     async function block(start){
         if(blocks.has(start)){
-            const bytes=blocks.get(start);blocks.delete(start);blocks.set(start,bytes);received.hits++;hits.set(start,Math.min(8,(hits.get(start)||0)+1));return bytes;
+            const bytes=blocks.get(start);blocks.delete(start);blocks.set(start,bytes);received.hits++;return bytes;
         }
         if(pending.has(start)){received.hits++;return pending.get(start)}
         // Serialize network reads and coalesce overlapping requests.
@@ -67,16 +67,14 @@ async (bounded) => {
             while(cachedBytes+bytes.length>cacheLimit&&blocks.size){
                 // Protect the initial program/track metadata and the tail duration probe
                 // from eviction by a sequential read, without increasing combined cache budget.
-                let oldest,lowest=Infinity;
+                let oldest;
                 for(const key of blocks.keys()){
-                    if(key<512*1024||key>=total-512*1024)continue;
-                    const priority=hits.get(key)||0;
-                    if(priority<lowest){oldest=key;lowest=priority}
+                    if(key>=512*1024&&key<total-512*1024){oldest=key;break}
                 }
                 if(oldest===undefined)oldest=blocks.keys().next().value;
-                cachedBytes-=blocks.get(oldest).length;blocks.delete(oldest);hits.delete(oldest);received.evictions++;
+                cachedBytes-=blocks.get(oldest).length;blocks.delete(oldest);received.evictions++;
             }
-            blocks.set(start,bytes);hits.set(start,0);cachedBytes+=bytes.length;
+            blocks.set(start,bytes);cachedBytes+=bytes.length;
             received.peakCacheBytes=Math.max(received.peakCacheBytes,cachedBytes);
             return bytes;
         });
@@ -103,7 +101,7 @@ async (bounded) => {
                 out.set(bytes.subarray(begin,begin+count),offset-start);offset+=count;
             }
             return out
-        },dispose:()=>{controller.abort();blocks.clear();hits.clear();cachedBytes=0}
+        },dispose:()=>{controller.abort();blocks.clear();cachedBytes=0}
     }):new UrlSource(location.origin+'/original.ts',{
         maxCacheSize:4*1024*1024,maxParallelRequests:2,requestInit:options,getRetryDelay:()=>null
     });
@@ -354,7 +352,7 @@ async () => {
         try{await denied.recover({position:resumed,track:0})}catch(e){deniedRejected=e.status===403}
         active=false;let scopeRejected=false;
         try{await recovery.recover({position:resumed,track:0})}catch(e){scopeRejected=true}
-        return {checkpoint,preserved,resumed,elapsedMs,attempts,failed,deniedAttempts,deniedRejected,scopeRejected};
+        return {checkpoint,preserved,resumed,elapsedMs,attempts,failed,deniedAttempts,deniedRejected,scopeRejected,deniedClosed:engine.closed};
     }finally{await recovery.close();canvas.remove()}
 }
 """
@@ -509,6 +507,7 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         self.assertLess(result['resumed'],result['checkpoint']+2)
                         self.assertEqual(result['deniedAttempts'],1)
                         self.assertTrue(result['deniedRejected'])
+                        self.assertTrue(result['deniedClosed'])
                         self.assertTrue(result['scopeRejected'])
                     browser.close()
             finally:
