@@ -227,6 +227,56 @@ async () => {
 """
 
 
+TRANSPORT_SCRIPT = """
+async () => {
+    const library=await import('/mediabunny.mjs');
+    const {TsTransport}=await import('/ts_transport.mjs');
+    const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;document.body.append(canvas);
+    const audio=new AudioContext(),analyser=audio.createAnalyser(),mute=audio.createGain();
+    mute.gain.value=0;analyser.connect(mute);mute.connect(audio.destination);
+    const engine=new TsTransport(library,canvas,audio,analyser);
+    const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+    async function until(test,ms=8000){
+        const end=performance.now()+ms;
+        while(!test()){
+            if(engine.error)throw engine.error;
+            if(performance.now()>end)throw Error('Continuous TS deadline at '+engine.currentTime);
+            await sleep(20);
+        }
+    }
+    function tone(){
+        const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);
+        let peak=1;
+        for(let i=2;i<bins.length;i++)if(bins[i]>bins[peak])peak=i;
+        if(bins[peak]<-80)throw Error('No decoded signal');
+        return peak*audio.sampleRate/analyser.fftSize;
+    }
+    try{
+        await engine.open(location.origin+'/original.ts');
+        if(engine.trackCount!==2)throw Error('Missing audio tracks');
+        await engine.seek(15);await engine.play();
+        await until(()=>engine.currentTime>=19&&engine.drawn>=32);
+        const toneA=tone(),first=engine.currentTime,firstDrawn=engine.drawn,peakFrames=engine.session.peakFrames;
+        await engine.pause();const paused=engine.currentTime;
+        await sleep(350);const pausedDelta=Math.abs(engine.currentTime-paused);
+        await engine.seek(paused+10);const forward=engine.currentTime;
+        await engine.seek(forward-10);const backward=engine.currentTime;
+        await engine.selectAudio(1);
+        await engine.seek(45);
+        const before=engine.drawn;
+        await engine.play();
+        await until(()=>engine.currentTime>=47&&engine.drawn-before>=15);
+        const toneB=tone(),second=engine.currentTime,secondDrawn=engine.drawn-before;
+        const mediaFrame=engine.session.lastFrame,peakNodes=engine.session.peakNodes;
+        const checkpoint=engine.currentTime;
+        await engine.close();
+        return {first,firstDrawn,paused,pausedDelta,forward,backward,toneA,toneB,second,secondDrawn,
+                mediaFrame,checkpoint,peakFrames,peakNodes,closed:engine.closed&&engine.session===null&&audio.state==='closed'};
+    }finally{await engine.close();canvas.remove()}
+}
+"""
+
+
 class BrowserTSRandomAccess(unittest.TestCase):
     def test_original_ts_random_access(self):
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
@@ -255,6 +305,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         mime='text/html'
                     elif route=='/mediabunny.mjs':
                         content=bundle.read_bytes();mime='text/javascript'
+                    elif route=='/ts_transport.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_transport.mjs').read_bytes();mime='text/javascript'
                     elif route in ('/original.ts','/reference.ts','/bounded.ts'):
                         content=data;mime='video/mp2t'
                     else:self.send_error(404);return
@@ -320,6 +372,20 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         tones=sorted([result['a']['estimatedHz'],result['b']['estimatedHz']])
                         self.assertAlmostEqual(tones[0],440,delta=35)
                         self.assertAlmostEqual(tones[1],880,delta=35)
+                    with self.subTest(mode='continuous-transport'):
+                        result=page.evaluate("()=>Promise.race([("+TRANSPORT_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Continuous TS test timeout')),45000))])")
+                        print('WV_TS_TRANSPORT '+json.dumps(result),flush=True)
+                        self.assertGreaterEqual(result['firstDrawn'],32)
+                        self.assertGreaterEqual(result['secondDrawn'],15)
+                        self.assertLessEqual(result['pausedDelta'],.05)
+                        self.assertAlmostEqual(result['forward']-result['paused'],10,delta=.1)
+                        self.assertAlmostEqual(result['backward'],result['paused'],delta=.1)
+                        self.assertAlmostEqual(result['toneA'],440,delta=35)
+                        self.assertAlmostEqual(result['toneB'],880,delta=35)
+                        self.assertLessEqual(abs(result['second']-result['mediaFrame']),.25)
+                        self.assertLessEqual(result['peakFrames'],8)
+                        self.assertLessEqual(result['peakNodes'],96)
+                        self.assertTrue(result['closed'])
                     browser.close()
             finally:
                 http.shutdown();http.server_close();thread.join()
