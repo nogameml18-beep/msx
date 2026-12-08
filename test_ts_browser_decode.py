@@ -403,6 +403,11 @@ class BrowserTSRandomAccess(unittest.TestCase):
               '-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p',
               '-c:a','aac','-muxrate','1200k','-f','mpegts',str(path)],check=True,timeout=45)
             data=path.read_bytes()
+            from experimental.dvb_ts_fixture import make_dvb_fixture
+            dvb_data,dvb_manifest=make_dvb_fixture(data)
+            dvb_path=Path(tmp)/'dvb.ts'
+            dvb_path.write_bytes(dvb_data)
+
             # Qualify a materially different stream: high bitrate, long GOP and reordered frames.
             stress_path=Path(tmp)/'stress.ts'
             subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=480x270:rate=24',
@@ -489,6 +494,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_controls.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_recovery.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_recovery.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/dvb.ts':
+                        content=dvb_data;mime='video/mp2t'
                     elif route in ('/stress.ts','/stress-reference.ts'):
                         content=stress_data;mime='video/mp2t'
                     elif route in ('/original.ts','/reference.ts','/bounded.ts','/recovery.ts','/active.ts','/etag.ts','/stalled.ts'):
@@ -1055,6 +1062,60 @@ class BrowserTSRandomAccess(unittest.TestCase):
                                 self.assertLessEqual(row['errorTicks'],2)
                                 self.assertLessEqual(abs(row['decodedTime']-row['target']),.25)
                             print('WV_TS_SUBTITLE_CLOCK '+json.dumps({'fixture':fixture.name,**result}),flush=True)
+                    with self.subTest(mode='multiplexed-dvb-subtitles'):
+                        streams=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',str(dvb_path)],timeout=20))['streams']
+                        subtitles=[s for s in streams if s.get('codec_type')=='subtitle']
+                        self.assertEqual(len(subtitles),1)
+                        self.assertEqual(subtitles[0]['codec_name'],'dvb_subtitle')
+                        self.assertEqual(subtitles[0]['tags']['language'],'por')
+                        result=page.evaluate("""async manifest=>{
+                            const {Input,MPEG_TS,BlobSource,VideoSampleSink}=await import('/mediabunny.mjs');
+                            const {parseTsMetadata}=await import('/ts_languages.mjs');
+                            const {scanVideoPts,matchVideoAnchor}=await import('/ts_video_pts.mjs');
+                            const {DvbSubtitlePipeline}=await import('/dvb_subtitle_pipeline.mjs');
+                            const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            class Contract{constructor(options){this.options=options}}
+                            const source=createTsRangeSource({CustomSource:Contract},location.origin+'/dvb.ts');
+                            const blob=await (await fetch('/dvb.ts')).blob();
+                            const input=new Input({formats:[MPEG_TS],source:new BlobSource(blob)});
+                            try{
+                                const video=await input.getPrimaryVideoTrack(),first=await video.getFirstTimestamp(),sink=new VideoSampleSink(video);
+                                const prefix=await source.source.options.read(0,131072),meta=parseTsMetadata(prefix);
+                                const track=meta.subtitles.find(t=>t.kind==='dvb'&&t.pid===300&&t.language==='por');
+                                if(!track)throw Error('DVB track absent in PMT');
+                                const canvas=document.createElement('canvas');canvas.width=720;canvas.height=576;
+                                const ctx=canvas.getContext('2d'),alpha=()=>ctx.getImageData(21,30,1,1).data[3];
+                                const pipe=new DvbSubtitlePipeline(canvas,track),reader=new CachedSubtitleReader(source.readCached,pipe);
+                                const raw=scanVideoPts(prefix.subarray(0,Math.floor(prefix.length/188)*188),0,256);
+                                const anchor=matchVideoAnchor(raw,first,0);
+                                if(!anchor||anchor.rawVideoPts!==manifest.firstPts)throw Error('Video anchor mismatch');
+                                const rows=[];let totalFrames=0;
+                                for(const [start,end,times] of [[0,manifest.cues[1].offset+188,[.5,1.5,3.5]],[manifest.cues[2].offset-188*8,manifest.cues[3].offset+188,[15.5,17.5]]]){
+                                    await source.source.options.read(start,end);
+                                    const calls=source.received.calls,bytes=source.received.bytes;
+                                    const epoch=reader.start({...anchor,offset:start});
+                                    let p;
+                                    do{p=reader.pump(end,epoch);totalFrames+=p.frames;}while(p.status==='budget');
+                                    if(p.status!=='caught-up')throw Error('Cache gap in DVB fixture');
+                                    for(const target of times){
+                                        const sample=await sink.getSample(first+target);
+                                        if(!sample)throw Error('Missing decoded frame');
+                                        try{
+                                            const seconds=sample.timestamp-first,visible=reader.render(seconds,epoch);
+                                            rows.push({target,seconds,visible,alpha:alpha()});
+                                        }finally{sample.close()}
+                                    }
+                                    if(source.received.calls!==calls||source.received.bytes!==bytes)throw Error('Subtitle cache caused network I/O');
+                                    reader.stop();if(alpha()!==0)throw Error('Overlay not cleared');
+                                }
+                                return {rows,totalFrames,track};
+                            }finally{input.dispose();source.source.options.dispose();}
+                        }""",arg=dvb_manifest)
+                        self.assertEqual(result['totalFrames'],4)
+                        self.assertEqual([r['visible'] for r in result['rows']],[False,True,False,True,False])
+                        self.assertEqual([r['alpha'] for r in result['rows']],[0,255,0,255,0])
+                        print('WV_TS_DVB_MULTIPLEX '+json.dumps(result),flush=True)
                     with self.subTest(mode='subtitle-cache-cursor'):
                         result=page.evaluate("""async ()=>{
                             const {CachedSubtitleReader}=await import('/ts_subtitle_cache_reader.mjs');
