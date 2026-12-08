@@ -1248,6 +1248,15 @@ class BrowserTSRandomAccess(unittest.TestCase):
                                 await until(()=>engine.confirmedPosition>=1.4&&alpha()===255);
                                 await engine.pause();const paused=engine.currentTime;await sleep(300);
                                 const held=alpha()===255&&Math.abs(engine.currentTime-paused)<.05;
+                                const originalSession=engine.session,originalEpoch=originalSession.epoch;
+                                const index=observer.selected;
+                                const rejected=!observer.select(-1,originalEpoch)&&!observer.select(index,originalEpoch-1);
+                                const off=observer.select(null,originalEpoch)&&observer.selected===null&&alpha()===0;
+                                await sleep(200);
+                                const stayedOff=alpha()===0;
+                                const reenabled=observer.select(index,originalEpoch);
+                                await until(()=>alpha()===255);
+                                const sameSession=engine.session===originalSession&&Math.abs(engine.currentTime-paused)<.05;
                                 await engine.seek(15.5);
                                 await until(()=>engine.confirmedPosition>=15.4&&alpha()===255);
                                 const forward=alpha()===255;
@@ -1259,10 +1268,10 @@ class BrowserTSRandomAccess(unittest.TestCase):
                                 const backward=alpha()===255;
                                 const errors=engine.subtitleErrors,metrics={...observer.metrics};
                                 await engine.close();
-                                return {held,forward,cleared,backward,closed:alpha()===0,errors,metrics};
+                                return {held,forward,cleared,backward,closed:alpha()===0,errors,metrics,rejected,off,stayedOff,reenabled,sameSession};
                             }finally{await engine.close()}
                         }""")
-                        self.assertTrue(all(result[k] for k in ('held','forward','cleared','backward','closed')))
+                        self.assertTrue(all(result[k] for k in ('held','forward','cleared','backward','closed','rejected','off','stayedOff','reenabled','sameSession')))
                         self.assertEqual(result['errors'],0)
                         self.assertGreaterEqual(result['metrics']['acquisitions'],4)
                         print('WV_TS_DVB_AUTO_CONTINUOUS '+json.dumps(result),flush=True)
