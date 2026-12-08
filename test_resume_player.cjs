@@ -164,15 +164,17 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 
 /* Initial playback authorization must also be bounded and scoped. */
 (async()=>{
- const pending=[],nodes={detailType:{textContent:''}},shown=[];
- const c=vm.createContext({active:true,v3:{version:'r1'},rev:'r1',token:'t1',profileId:'p1',profileDevice:'d1',playSerial:0,$:id=>nodes[id],show:(...a)=>shown.push(a),boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,data,ms,resolve,reject}))});
- vm.runInContext(js.slice(js.indexOf('function play(i)'),js.indexOf('function pageV3(')),c);
+ const pending=[],nodes={detailPlaybackStatus:{textContent:'',hidden:true},detail:{classList:{contains:()=>false}},detailPlay:{focus(){this.focused=true}}},shown=[];
+ const c=vm.createContext({active:true,v3:{version:'r1'},rev:'r1',token:'t1',profileId:'p1',profileDevice:'d1',playSerial:0,chosen:null,$:id=>nodes[id],show:(...a)=>shown.push(a),boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,data,ms,resolve,reject}))});
+ vm.runInContext(js.slice(js.indexOf('function detailPlaybackStatus('),js.indexOf('function details(i)'))+js.slice(js.indexOf('function play(i)'),js.indexOf('function pageV3(')),c);
+ c.details=i=>{c.playSerial++;c.chosen=i;c.detailPlaybackStatus('')};
  const flush=()=>new Promise(r=>setImmediate(r)), item={direct:true,kind:'movie',id:'1',category:'7',version:'r1'};
  c.play(item);assert.equal(pending[0].path,'xtream/resolve');assert.equal(pending[0].ms,30000);
  c.profileId='p2';pending.shift().resolve({token:'old'});await flush();assert.equal(pending.length,0);
  c.play(item);pending.shift().resolve({token:'fresh'});await flush();assert.equal(pending[0].path,'xtream/play');assert.equal(pending[0].data.token,'t1');
- pending.shift().reject(Error('timeout'));await flush();assert.ok(nodes.detailType.textContent.includes('timeout'));
- c.play({seq:1,version:'r1'});assert.equal(pending[0].path,'catalog/play');c.token='t2';pending.shift().reject(Error('obsolete'));await flush();assert.ok(!nodes.detailType.textContent.includes('obsolete'));
+ pending.shift().reject(Error('fixture-sensitive-timeout'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'Não foi possível abrir a reprodução. Tente novamente.');assert.equal(nodes.detailPlaybackStatus.hidden,false);assert.equal(nodes.detailPlay.focused,true);
+ c.play({seq:1,version:'r1'});assert.equal(pending[0].path,'catalog/play');c.token='t2';pending.shift().reject(Error('obsolete'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'');assert.equal(nodes.detailPlaybackStatus.hidden,true);
+ c.play(item);const delayed=pending.shift();c.details({kind:'movie',name:'Outro título'});delayed.resolve({token:'obsolete'});await flush();assert.equal(pending.length,0);assert.equal(c.chosen.name,'Outro título');
  console.log('Initial playback timeout and profile/device/session isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
