@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_teletext_overlay.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_overlay.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_teletext_text.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_text.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_teletext_pages.mjs':
@@ -1232,6 +1234,33 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='teletext-overlay'):
+                        result=page.evaluate("""async ()=>{
+                            const {drawTeletextOverlay}=await import('/ts_teletext_overlay.mjs');
+                            const {decodeTeletextTextPage}=await import('/ts_teletext_text.mjs');
+                            const canvas=document.createElement('canvas');canvas.width=800;canvas.height=500;
+                            const ctx=canvas.getContext('2d'),pixel=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data);
+                            const codes=Uint8Array.from([3,0x0b,0x0b,65,0x5b,0x0a,0x0a,...Array(33).fill(32)]);
+                            const page=decodeTeletextTextPage({pts90k:90000,nationalOption:5,rows:[{row:22,codes}]});
+                            let cases=0;const check=x=>{if(!x)throw Error('Teletext overlay '+cases);cases++};
+                            drawTeletextOverlay(canvas,page);
+                            check(pixel(0,0)[3]===0);
+                            check(pixel(60,420).join(',')==='0,0,0,255');
+                            const data=ctx.getImageData(60,420,40,20).data;
+                            check(Array.from({length:data.length/4},(_,i)=>i*4).some(i=>data[i]>150&&data[i+1]>150&&data[i+2]<50&&data[i+3]>0));
+                            drawTeletextOverlay(canvas,page,{x:100,y:50,width:600,height:400});
+                            check(pixel(60,420)[3]===0&&pixel(146,386)[3]===255);
+                            const cell={col:10,text:'A',fg:7,bg:1,height:2};
+                            drawTeletextOverlay(canvas,{rows:[{row:10,cells:[cell]}]});
+                            check(pixel(200,180).join(',')==='255,0,0,255'&&pixel(200,219).join(',')==='255,0,0,255');
+                            drawTeletextOverlay(canvas,null);check(pixel(200,180)[3]===0);
+                            drawTeletextOverlay(canvas,page);let rejected=false;
+                            try{drawTeletextOverlay(canvas,{rows:[{row:22,cells:[{...cell,col:40}]}]})}catch{rejected=true}
+                            check(rejected&&pixel(60,420)[3]===0);
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],7)
+                        print('WV_TS_TELETEXT_OVERLAY '+json.dumps(result),flush=True)
                     with self.subTest(mode='teletext-text-cells'):
                         result=page.evaluate("""async ()=>{
                             const {latinG0,decodeTeletextRow,decodeTeletextTextPage}=await import('/ts_teletext_text.mjs');
