@@ -295,7 +295,17 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#detailSynopsis')).to_contain_text('Sinopse de teste realista')
                     expect(page.locator('#detailFacts')).to_contain_text('Gênero')
                     expect(page.locator('#detailFacts')).to_contain_text('00:45')
-                    if evidence:page.screenshot(path=str(output/'web-movie-detail-720p.png'),animations='disabled')
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        self.assertTrue(page.evaluate("""() => {
+                            const d=document.querySelector('.detailCinema').getBoundingClientRect(),
+                              art=document.querySelector('.detailArt').getBoundingClientRect(),
+                              body=document.querySelector('.detailBody').getBoundingClientRect();
+                            return d.left>=-1 && d.right<=innerWidth+1 && art.right<=body.left+1 &&
+                              document.documentElement.scrollWidth<=innerWidth+1;
+                        }"""),f'Detail panel fits at {width}x{height}')
+                        if evidence:page.screenshot(path=str(output/f'web-movie-detail-{height}p.png'),animations='disabled')
+                    page.set_viewport_size({'width':1280,'height':720})
                     # D-pad and Tab stay in the dialog; remote Back restores the selected tile.
                     page.locator('#detailClose').focus()
                     page.keyboard.press('Tab')
@@ -305,6 +315,14 @@ class BrowserTests(unittest.TestCase):
                     page.keyboard.press('Escape')
                     expect(page.locator('#detail')).to_be_hidden()
                     expect(page.locator('#content .tile').filter(has_text='Filme 63').first).to_be_focused()
+                    # Empty metadata must be represented honestly; the title remains playable.
+                    page.route('**/api/device/xtream/details',lambda route:route.fulfill(status=200,content_type='application/json',body='{}'))
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#detailSynopsis')).to_have_text('Sinopse não disponibilizada pelo provedor.')
+                    expect(page.locator('#detailFacts')).to_be_empty()
+                    expect(page.locator('#detailPlay')).to_be_enabled()
+                    page.keyboard.press('Escape')
+                    page.unroute('**/api/device/xtream/details')
                     page.keyboard.press('Enter')
                     expect(page.locator('#detailSynopsis')).to_contain_text('Sinopse de teste realista')
                     page.locator('#detailLater').click()
@@ -432,7 +450,16 @@ class BrowserTests(unittest.TestCase):
                     season1.click()
                     expect(season1).to_be_focused()
                     expect(page.locator('.episodeButton').first).to_contain_text('Piloto')
-                    if evidence:page.screenshot(path=str(output/'web-seasons-720p.png'),animations='disabled')
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        self.assertTrue(page.evaluate("""() => {
+                            const a=document.querySelector('.seasonColumn').getBoundingClientRect(),
+                              b=document.querySelector('.episodeColumn').getBoundingClientRect();
+                            return a.right<=b.left+1 && b.right<=innerWidth+1 &&
+                              document.documentElement.scrollWidth<=innerWidth+1;
+                        }"""),f'Season and episode columns fit at {width}x{height}')
+                        if evidence:page.screenshot(path=str(output/f'web-seasons-{height}p.png'),animations='disabled')
+                    page.set_viewport_size({'width':1280,'height':720})
                     page.get_by_role('button',name='← Voltar ao catálogo').click()
                     expect(page.locator('.vodGrid .tile').first).to_be_focused()
                     page.keyboard.press('Enter')
