@@ -59,7 +59,11 @@ export class TsRecovery {
                 }
             }
             throw lastError;
-        })();
+        })().catch(async e=>{
+            // A stale scope must never leave a newly authorized decoder running.
+            if(!valid())await this.engine.close();
+            throw e;
+        });
         this.pending=job;
         const clear=()=>{if(this.pending===job)this.pending=null;if(this.controller===controller)this.controller=null};
         job.then(clear,clear);
