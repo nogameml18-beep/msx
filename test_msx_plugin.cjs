@@ -33,7 +33,7 @@ class XHR {
       case '/api/device/catalog/play':result={url:'https://example.invalid/movie/m3u/1.mp4'};break;
       default:throw Error(this.url);
     }
-    if(responseOverride&&this.url===responseOverride.path){result=responseOverride.body;if(responseOverride.status)this.status=responseOverride.status;}this.responseText=JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
+    if(responseOverride&&this.url===responseOverride.path){result=responseOverride.body;if(responseOverride.status)this.status=responseOverride.status;}this.responseText=responseOverride&&this.url===responseOverride.path&&typeof responseOverride.raw==='string'?responseOverride.raw:JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
 vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
@@ -99,6 +99,26 @@ function grid(data){
   responseOverride={path:'/api/device/xtream/categories',body:[]};const emptyCategories=await call('xseriesp0');grid(emptyCategories);assert.ok(named(emptyCategories.items,'Nenhuma categoria disponível'));assert.equal(emptyCategories.items[0].focus,true);responseOverride=null;
   const validCats=await call('xmoviep0'),moviePath=action(validCats.items[1]);
   responseOverride={path:'/api/device/xtream/page',body:{version:'old',count:1,next:null,items:[{kind:'movie',id:'123',category:'7',name:'Antigo'}]}};assert.ok((await call(moviePath)).headline.includes('Conexão'));responseOverride=null;
+  // Retry a temporarily unavailable category/page without losing its route.
+  responseOverride={path:'/api/device/xtream/categories',status:503,raw:''};
+  const categoryBusy=await call('xmoviep1'),categoryRetry=action(named(categoryBusy.items,'Tentar novamente'));
+  assert.ok(categoryRetry.startsWith('catretry'));
+  responseOverride={path:'/api/device/xtream/categories',body:Array.from({length:25},(_,n)=>({id:String(n+1),name:'Categoria '+(n+1)}))};
+  const categoryRecovered=await call(categoryRetry);grid(categoryRecovered);
+  assert.ok(named(categoryRecovered.items,'Categoria 13'));
+  responseOverride={path:'/api/device/xtream/page',status:503,raw:''};
+  const pageBusy=await call('xcmoviec7p60oaz'),pageRetry=action(named(pageBusy.items,'Tentar novamente'));
+  assert.ok(pageRetry.startsWith('gridback'));
+  responseOverride=null;
+  statusOverride={status:503,body:{error:'offline'}};
+  const syncBusy=await call(pageRetry);assert.equal(action(named(syncBusy.items,'Tentar novamente')),pageRetry);
+  statusOverride=null;
+  const pageRecovered=await call(pageRetry);grid(pageRecovered);
+  const recoveredRequest=requests.filter(([u])=>u.endsWith('/xtream/page')).at(-1)[1];
+  assert.equal(recoveredRequest.after,60);assert.equal(recoveredRequest.order,'az');
+  deviceCode='RETRY-OTHER';const rejectedRetry=await call(pageRetry);assert.ok(rejectedRetry.items.some(i=>i.title.includes('expirou')));deviceCode='TEST';
+  responseOverride={path:'/api/device/xtream/page',status:403,raw:''};
+  const forbiddenPage=await call(moviePath);assert.ok(!named(forbiddenPage.items,'Tentar novamente'));responseOverride=null;
   // Unsafe artwork does not remove the content or its playback action.
   const artUrls=['https://example.invalid/cover.jpg','https://example.invalid/{col:msx-red}.jpg','https://user@example.invalid/cover.jpg','https://example.invalid/a b.jpg','http://example.invalid/cover.jpg','https://example.invalid/'+ 'x'.repeat(2050),''];
   responseOverride={path:'/api/device/xtream/page',body:{version:'rev-x',count:artUrls.length,next:null,items:artUrls.map((logo,n)=>({kind:'movie',category:'7',id:String(700+n),name:'Arte '+n,logo}))}};
@@ -164,6 +184,11 @@ function grid(data){
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
   const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedHome.compress,true);grid(indexedHome);assert.ok(!indexedItems.some(i=>String(i.title||'').startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
+  responseOverride={path:'/api/device/catalog/page',status:503,raw:''};
+  const m3uBusy=await call('g0p0'),m3uRetry=action(named(m3uBusy.items,'Tentar novamente'));
+  assert.ok(m3uRetry.startsWith('gridback'));responseOverride=null;
+  const m3uRecovered=await call(m3uRetry);grid(m3uRecovered);
+  assert.ok(m3uRecovered.pages.flatMap(p=>p.items).some(i=>i.title==='Ação'&&i.focus));
   // M3U Home samples real items with one bounded query, and caches the same list while browsing highlights.
   responseOverride={path:'/api/device/catalog/page',body:{version:revM,items:[{kind:'movie',category:'Filmes',seq:1,name:'Ação'},{kind:'movie',category:'Filmes',seq:2,name:'Comédia',logo:'https://example.invalid/m3u.jpg'},{kind:'movie',category:'Outra',seq:3,name:'Fora da categoria'}],next:null}};
   const beforeM3UHighlights=requests.filter(([u])=>u.endsWith('/catalog/page')).length;
