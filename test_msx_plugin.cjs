@@ -408,7 +408,7 @@ function grid(data){
       assert.equal(watchRail.items.filter(i=>i.title==='Título pessoal 0').length,2);
       assert.ok(requests.filter(([u])=>u.endsWith('/resolve')).length-homeBefore<=16);
       const focusedHome=result=>Array.from(result.pages.flatMap(p=>p.items).filter(i=>i.focus===true),i=>i.title);
-      const watchingCard=watchRail.items.find(i=>i.title==='Título pessoal 3'&&String(i.text).includes('Parou'));
+      const watchingCard=watchRail.items.find(i=>i.title==='Título pessoal 3'&&i.stamp==='2 min'&&i.progress>0);
       const watchingPrepared=await call(action(watchingCard));
       const watchingBack=action(named(watchingPrepared.items,'Voltar'));
       assert.ok(watchingBack.startsWith('homeback'));
