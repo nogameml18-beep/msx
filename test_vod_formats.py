@@ -107,6 +107,9 @@ class VODFormats(unittest.TestCase):
                     data=[row for row in data if row['stream_id']!=4]+[
                         {'stream_id':4,'category_id':'1','name':'Filme 4','container_extension':'ts'},
                         {'stream_id':4,'category_id':'1','name':'Filme 4','container_extension':'mp4'}]
+                    if bounded:
+                        for row in data:
+                            if row['stream_id']==5:row['container_extension']='ts'
                     data.sort(key=lambda row:row['stream_id'])
                 if experimental and parse_qs(urlsplit(url).query).get('action')==['get_series_info']:
                     for episodes in data['episodes'].values():
