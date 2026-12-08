@@ -631,8 +631,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             const pat=section(0,[0,1,0xc1,0,0,0,1,0xe0,0x64]);
                             const es=(pid,descriptors)=>[6,0xe0|(pid>>8),pid&255,0xf0,descriptors.length,...descriptors];
                             const pmt=section(2,[0,1,0xc1,0,0,0xe1,0,0xf0,0,
-                                ...es(300,[0x59,8,112,111,114,0x10,0,1,0,2]),
-                                ...es(301,[0x56,10,101,110,103,0x10,0x88,102,114,97,0x08,0x01])]);
+                                ...es(300,[0x59,8,112,111,114,0x10,0,1,0,2,0x59,8,112,111,114,0x10,0,1,0,2]),
+                                ...es(301,[0x56,15,101,110,103,0x10,0x88,102,114,97,0x08,0x01,101,110,103,0x10,0x88])]);
                             const bytes=new Uint8Array(188*4);
                             bytes.set(packet(0,pat));bytes.set(packet(100,pmt),188);
                             bytes.set(packet(8191,[]),376);bytes.set(packet(8191,[]),564);
