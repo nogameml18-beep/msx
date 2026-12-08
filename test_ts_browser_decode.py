@@ -41,6 +41,7 @@ async (config) => {
         const first=await video.getFirstTimestamp(), localFirst=await localVideo.getFirstTimestamp();
         const duration=await video.computeDuration()-first;
         const tracks=await remote.getAudioTracks();
+        if(config.seekChunk){const {configureTsSeekChunk}=await import('/ts_seek_probe.mjs');configureTsSeekChunk(video,config.seekChunk)}
         const sink=new VideoSampleSink(video), localSink=new VideoSampleSink(localVideo);
         async function frame(reader,t,origin){
             const sample=await reader.getSample(origin+t);
@@ -445,6 +446,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         start=page.index('<div id="premiumTransport"')
                         end=page.index('<p id="playMsg"',start)
                         content=page[start:end].encode();mime='text/html'
+                    elif route=='/ts_seek_probe.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_range_source.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_range_source.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_controls.mjs':
@@ -505,8 +508,9 @@ class BrowserTSRandomAccess(unittest.TestCase):
                     page=browser.new_page()
                     page.goto(f'http://127.0.0.1:{http.server_port}/')
                     configurations=({'bounded':False},{'bounded':True,'blockSize':131072},
-                                    {'bounded':True,'blockSize':131072,'prefetch':'none'},
-                                    {'bounded':True,'blockSize':131072,'prefetch':'fileSystem','innerCache':524288})
+                                    {'bounded':True,'blockSize':131072,'seekChunk':1048576},
+                                    {'bounded':True,'blockSize':131072,'seekChunk':524288},
+                                    {'bounded':True,'blockSize':131072,'seekChunk':262144})
                     measurements=[]
                     for config in configurations:
                         bounded=config['bounded']
@@ -531,16 +535,17 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             result['blockSize']=config.get('blockSize')
                             result['prefetch']=config.get('prefetch','fileSystem')
                             result['innerCache']=config.get('innerCache',1048576)
+                            result['seekChunk']=config.get('seekChunk',5242880)
                             result['nonzeroRangeRequests']=sum(start>0 for start,end in selected)
                             result['requestedBytes']=sum(end-start+1 for start,end in selected)
                             result['sourceBytes']=len(data)
                             for row in result['results']:del row['hash']
                             print('WV_TS_BROWSER_DECODE '+json.dumps(result),flush=True)
                             if bounded:
-                                measurements.append({'blockSize':config['blockSize'],'prefetch':result['prefetch'],'innerCache':result['innerCache'],'bytes':result['received']['bytes'],'ms':result['metadataAndSeekMs']})
+                                measurements.append({'blockSize':config['blockSize'],'prefetch':result['prefetch'],'innerCache':result['innerCache'],'seekChunk':result['seekChunk'],'bytes':result['received']['bytes'],'ms':result['metadataAndSeekMs']})
                     with self.subTest(mode='bandwidth-qualification'):
                         print('WV_TS_RANGE_COMPARISON '+json.dumps(measurements),flush=True)
-                        self.assertEqual(len(measurements),3)
+                        self.assertEqual(len(measurements),4)
                         self.assertLessEqual(min(m['bytes'] for m in measurements),len(data))
                     with self.subTest(mode='range-policy-rejection'):
                         # The previously measured aggressive policy asks for
