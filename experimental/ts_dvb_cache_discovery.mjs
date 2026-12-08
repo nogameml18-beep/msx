@@ -33,5 +33,6 @@ export function discoverCachedDvbStart(readCached,cachedRanges,{videoPid,videoTi
  const match=[...candidates.values()][0],range=aligned.find(r=>r.start<=match.offset&&r.end>match.offset);
  const start=Math.max(range.start,match.offset-Math.floor(limit*.75/stride)*stride);
  const end=Math.min(range.end,start+limit);
- return locateCachedDvbStart(readCached,{start,end,videoPid,videoTimestamp,mediaSeconds,track});
+ const located=locateCachedDvbStart(readCached,{start,end,videoPid,videoTimestamp,mediaSeconds,track});
+ return {...located,windowStart:start,windowEnd:end,videoOffset:match.offset};
 }
