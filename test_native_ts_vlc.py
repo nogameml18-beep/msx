@@ -88,8 +88,8 @@ class NativeTS(unittest.TestCase):
             args=[b'--intf=dummy',b'--vout=dummy',b'--aout=dummy',b'--no-video-title-show',b'--network-caching=500',b'--no-media-library']
             instance=new(len(args),(C.c_char_p*len(args))(*args))
             player=None
-            def open_player():
-                media=media_new(instance,f'http://127.0.0.1:{http.server_port}/direct.ts'.encode())
+            def open_player(location):
+                media=media_new(instance,location.encode())
                 self.assertTrue(media)
                 p=player_new(media);media_release(media);self.assertTrue(p)
                 self.assertEqual(play(p),0)
@@ -101,25 +101,37 @@ class NativeTS(unittest.TestCase):
                 return get_time(p)
             try:
                 self.assertTrue(instance)
-                started=time.monotonic();player=open_player()
-                wait_for(lambda:playing(player) and get_time(player)>300 and get_length(player)>50000)
-                opening=round((time.monotonic()-started)*1000)
-                self.assertTrue(can_pause(player))
-                forward=jump(player,20000)
-                backward=jump(player,10000)
-                bar=jump(player,45000)
-                pause(player,1);wait_for(lambda:not playing(player))
-                saved=get_time(player);time.sleep(.35)
-                self.assertLess(abs(get_time(player)-saved),500)
-                stop(player);player_release(player);player=None
-                player=open_player()
-                wait_for(lambda:playing(player) and get_length(player)>50000 and seekable(player))
-                resumed=jump(player,saved)
-                wait_for(lambda:get_time(player)>resumed+300)
-                self.assertTrue(any(start>0 for start,end in requests),'HTTP byte-range seek must reach the server')
-                print('WV_NATIVE_TS '+json.dumps({'engine':version,'openUntilProgressMs':opening,
-                      'forwardMs':forward,'backwardMs':backward,'barMs':bar,'savedMs':saved,
-                      'resumedMs':resumed,'rangeRequests':sum(start>0 for start,end in requests)}),flush=True)
+                for source,location in [('local-file',file.as_uri()),('HTTP-range',f'http://127.0.0.1:{http.server_port}/direct.ts')]:
+                    with self.subTest(source=source):
+                        try:
+                            started=time.monotonic();player=open_player(location)
+                            wait_for(lambda:playing(player) and get_time(player)>300)
+                            opening=round((time.monotonic()-started)*1000)
+                            print('WV_NATIVE_TS_STATE '+json.dumps({'source':source,'engine':version,'openUntilProgressMs':opening,'lengthMs':get_length(player),'timeMs':get_time(player),'seekable':bool(seekable(player)),'pausable':bool(can_pause(player))}),flush=True)
+                            wait_for(lambda:get_length(player)>50000 and seekable(player))
+                            self.assertTrue(can_pause(player))
+                            forward=jump(player,20000)
+                            backward=jump(player,10000)
+                            bar=jump(player,45000)
+                            pause(player,1);wait_for(lambda:not playing(player))
+                            saved=get_time(player);time.sleep(.35)
+                            self.assertLess(abs(get_time(player)-saved),500)
+                            stop(player);player_release(player);player=None
+                            player=open_player(location)
+                            wait_for(lambda:playing(player) and get_length(player)>50000 and seekable(player))
+                            resumed=jump(player,saved)
+                            wait_for(lambda:get_time(player)>resumed+300)
+                            if source=='HTTP-range':
+                                self.assertTrue(any(start>0 for start,end in requests),'HTTP byte-range seek must reach the server')
+                            print('WV_NATIVE_TS '+json.dumps({'source':source,'engine':version,'openUntilProgressMs':opening,
+                                  'forwardMs':forward,'backwardMs':backward,'barMs':bar,'savedMs':saved,
+                                  'resumedMs':resumed,'rangeRequests':sum(start>0 for start,end in requests)}),flush=True)
+                        except Exception:
+                            if player:
+                                print('WV_NATIVE_TS_FAILURE '+json.dumps({'source':source,'lengthMs':get_length(player),'timeMs':get_time(player),'seekable':bool(seekable(player)),'playing':bool(playing(player)),'rangeRequests':sum(start>0 for start,end in requests)}),flush=True)
+                            raise
+                        finally:
+                            if player:stop(player);player_release(player);player=None
             finally:
                 if player:stop(player);player_release(player)
                 if instance:release(instance)
