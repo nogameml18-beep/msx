@@ -461,6 +461,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/dvb_subtitle_pixels.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_pixels.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_clut.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'dvb_subtitle_clut.mjs').read_bytes();mime='text/javascript'
                     elif route=='/dvb_subtitle_segments.mjs':
@@ -748,6 +750,45 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_DVB_SUBTITLE_CLUT '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],15)
+                    with self.subTest(mode='dvb-subtitle-pixels'):
+                        result=page.evaluate("""async ()=>{
+                            const {decodeDvbField}=await import('/dvb_subtitle_pixels.mjs');
+                            function pixelSelfTest(decode){
+ let cases=0;const check=x=>{if(!x)throw Error('Pixel case '+cases);cases++;};
+ const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const pack=s=>{s=s.replace(/ /g,'');s=s.padEnd(Math.ceil(s.length/8)*8,'0');return s.match(/.{8}/g).map(x=>parseInt(x,2));};
+ const field=(cmd,s)=>Uint8Array.of(cmd,...pack(s),240);
+ const f2=field(16,'01 10 11 0001 000001 00100010 000010000011 0000110000000001 000000');
+ const r2=decode(f2,50,1,2);
+ check(eq([...r2.pixels],[1,2,3,0,0,0,...Array(3).fill(2),...Array(12).fill(3),...Array(29).fill(1)]));
+ check(r2.coverage.every(v=>v===1)&&r2.lines===1);
+ const f4=field(17,'0001 1111 00001100 00001101 00000001 000010000010 0000111000000011 00001111000000000100 00000000');
+ const r4=decode(f4,46,1,4);
+ check(eq([...r4.pixels],[1,15,...Array(6).fill(0),...Array(4).fill(2),...Array(9).fill(3),...Array(25).fill(4)]));
+ const short=field(16,'01 10 11 000000');
+ check(eq([...decode(short,3,1,4).pixels],[7,8,15]));
+ check(eq([...decode(short,3,1,8).pixels],[119,136,255]));
+ check(eq([...decode(Uint8Array.of(32,0x12,0x34,...short),3,1,4).pixels],[2,3,4]));
+ check(eq([...decode(Uint8Array.of(33,5,6,7,8,...short),3,1,8).pixels],[6,7,8]));
+ const four=field(17,'0001 0010 00000000');
+ check(eq([...decode(four,2,1,8).pixels],[17,34]));
+ check(eq([...decode(Uint8Array.of(34,...Array.from({length:16},(_,i)=>i+100),...four),2,1,8).pixels],[101,102]));
+ check(eq([...decode(short,3,1,8,{nonModifying:true}).coverage],[0,1,1]));
+ check(eq([...decode(Uint8Array.of(18,7,0,131,9,0,0,240),4,1,8).pixels],[7,9,9,9]));
+ check(eq([...decode(Uint8Array.of(...short,...short),3,2,2).pixels],[1,2,3,1,2,3]));
+ const rejects=f=>{try{f();return false}catch{return true;}};
+ check(rejects(()=>decode(short,2,1,2)));
+ check(rejects(()=>decode(four,2,1,2)));
+ check(rejects(()=>decode(Uint8Array.of(16,255),8,1,2)));
+ check(rejects(()=>decode(Uint8Array.of(33,0,1),4,1,8)));
+ check(rejects(()=>decode(Uint8Array.of(16,0x01),4,1,2)));
+ check(rejects(()=>decode(Uint8Array.of(18,0,129,5,0,0),4,1,8)));
+ return {cases};
+}
+                            return pixelSelfTest(decodeDvbField);
+                        }""")
+                        print('WV_DVB_SUBTITLE_PIXELS '+json.dumps(result),flush=True)
+                        self.assertEqual(result['cases'],18)
                     with self.subTest(mode='range-source-integrity'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
