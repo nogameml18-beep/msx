@@ -25,6 +25,49 @@ class DirectTests(unittest.TestCase):
         self.direct=XtreamDirect(opener,cache_bytes=50000)
         self.a=source_from_m3u('http://origin.example/get.php?username=alice&password=secret&type=m3u_plus&output=mpegts')
         self.b=source_from_m3u('http://origin.example/get.php?username=bob&password=other&type=m3u_plus&output=mpegts')
+    def test_cache_entry_cap_and_lru(self):
+        from unittest.mock import patch
+        d=self.direct
+        with patch('xtream_direct.MAX_CACHE_ENTRIES',3),patch.object(d,'_request',return_value=(b'[]',[])) as fetch:
+            for n in range(3):d._cached('a','v1',self.a,'fixture',id=n)
+            d._cached('a','v1',self.a,'fixture',id=0)
+            d._cached('a','v1',self.a,'fixture',id=3)
+            self.assertEqual(len(d.cache),3)
+            self.assertEqual(d.used,6)
+            self.assertEqual(fetch.call_count,4)
+            d._cached('a','v1',self.a,'fixture',id=0)
+            self.assertEqual(fetch.call_count,4)
+            d._cached('a','v1',self.a,'fixture',id=1)
+            self.assertEqual(fetch.call_count,5)
+            self.assertEqual(d.diagnostics()['cache_entry_limit'],3)
+            self.assertEqual(d.diagnostics()['evictions'],2)
+            d.invalidate('a')
+            self.assertEqual((len(d.cache),d.used),(0,0))
+
+    def test_owner_fetch_limit_preserves_capacity_for_other_lists(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        import threading
+        d=self.direct
+        entered=threading.Event();release=threading.Event()
+        def request(source,action,**params):
+            if source==self.a:
+                entered.set()
+                if not release.wait(5):raise AssertionError('fixture timeout')
+            return b'[]',[]
+        with patch('xtream_direct.MAX_OWNER_CACHE_FLIGHTS',1),patch.object(d,'_request',side_effect=request),ThreadPoolExecutor(max_workers=1) as pool:
+            first=pool.submit(d._cached,'a','v1',self.a,'fixture',id=1)
+            try:
+                self.assertTrue(entered.wait(5))
+                with self.assertRaisesRegex(ValueError,'ocupado'):
+                    d._cached('a','v2',self.a,'fixture',id=2)
+                self.assertEqual(d._cached('b','v1',self.b,'fixture',id=2),[])
+                self.assertEqual(d.diagnostics()['owner_fetch_limit'],1)
+            finally:release.set()
+            self.assertEqual(first.result(5),[])
+        self.assertEqual(d._cached('a','v2',self.a,'fixture',id=2),[])
+        self.assertEqual(d.flights,{})
+
     def test_concurrent_cache_miss_shares_request_and_isolates_results(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading
