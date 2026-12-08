@@ -376,8 +376,13 @@ class VODFormats(unittest.TestCase):
                                 page.wait_for_function(state+"?.confirmedPosition>0.5",timeout=35000)
                                 page.locator('#mediaToggle').click()
                                 page.wait_for_function(state+".paused")
-                                page.locator('#mediaSeek').evaluate("(e)=>{e.value='1.5';e.dispatchEvent(new Event('change',{bubbles:true}))}")
-                                page.wait_for_function("Math.abs("+state+".confirmedPosition-1.5)<.15 && !document.getElementById('mediaSeek').disabled",timeout=20000)
+                                # The shared UI range uses step=1; 2s lies inside the 1–3s DVB cue.
+                                page.locator('#mediaSeek').evaluate("(e)=>{e.value='2';if(e.value!=='2')throw Error('Unexpected range quantization');e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                                try:
+                                    page.wait_for_function("Math.abs("+state+".confirmedPosition-2)<.15 && !document.getElementById('mediaSeek').disabled",timeout=20000)
+                                except Exception:
+                                    print('WV_TS_DVB_MENU_SEEK_FAILURE '+json.dumps(page.evaluate("""()=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs,b=document.querySelector('#mediaSeek');return {position:e?.currentTime,confirmed:e?.confirmedPosition,paused:e?.paused,error:e?.error?.message,step:b.step,value:b.value,disabled:b.disabled}}""")),flush=True)
+                                    raise
                                 page.locator('#mediaTracks').click()
                                 return page.get_by_role('button',name=re.compile('Português · DVB'))
                             portuguese=paused_dvb()
