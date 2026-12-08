@@ -181,6 +181,21 @@ class VODFormats(unittest.TestCase):
                         opened(('HTML5',))
                         seek_and_pause()
                     page.reload();expect(page.locator('#catalog')).to_be_visible()
+                    # Force only the feature-detection result in this disposable
+                    # browser page to exercise HLS.js even on browsers with native HLS.
+                    with self.subTest(format='HLS.js adaptive'):
+                        page.evaluate("""() => {
+                            const original=HTMLMediaElement.prototype.canPlayType;
+                            HTMLMediaElement.prototype.canPlayType=function(type){
+                                return /mpegurl/i.test(type)?'':original.call(this,type);
+                            };
+                        }""")
+                        start(1)
+                        opened(('HLS.js',))
+                        self.assertTrue(page.locator('#video').evaluate('(v)=>v._wvMediaEngine.autoLevelEnabled && v._wvMediaEngine.levels.length===2'))
+                        seek_and_pause()
+                        page.keyboard.press('Escape')
+                    page.reload();expect(page.locator('#catalog')).to_be_visible()
                     # A separate fault-injection run: one segment connection reset.
                     with self.subTest(format='HLS connection loss'):
                         interrupted=[]
@@ -192,6 +207,7 @@ class VODFormats(unittest.TestCase):
                         start(1)
                         opened(('HLS.js','HLS nativo'))
                         self.assertTrue(interrupted)
+                        seek_and_pause()
                         page.unroute(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'))
                         page.keyboard.press('Escape')
                     self.assertEqual(errors,[])
