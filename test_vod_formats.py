@@ -176,10 +176,16 @@ class VODFormats(unittest.TestCase):
                         page.keyboard.press('Escape')
                         expect(page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 3',exact=True))).to_be_focused()
                     page.reload();expect(page.locator('#catalog')).to_be_visible()
-                    with self.subTest(format='explicit TS/MP4 variants'):
+                    with self.subTest(format='TS identity with advertised MP4'):
                         start(4)
-                        opened(('HTML5',))
-                        seek_and_pause()
+                        ts=opened(('mpegts.js','TS nativo'))
+                        self.assertTrue(page.locator('#video').evaluate("(v)=>v._wvMetric.format!=='HTML5'"))
+                        if ts['linear']:
+                            for control in ('#mediaSeek','#mediaBack10','#mediaForward10'):
+                                expect(page.locator(control)).to_be_visible()
+                                expect(page.locator(control)).to_be_disabled()
+                        else:
+                            seek_and_pause()
                     page.reload();expect(page.locator('#catalog')).to_be_visible()
                     # Force only the feature-detection result in this disposable
                     # browser page to exercise HLS.js even on browsers with native HLS.
@@ -214,7 +220,7 @@ class VODFormats(unittest.TestCase):
                     # A loss after playback has started, not just on initial open.
                     with self.subTest(format='HLS.js mid-playback network loss'):
                         page.evaluate("""() => {
-                            setPreference('buffer','fast');
+                            
                             const original=HTMLMediaElement.prototype.canPlayType;
                             HTMLMediaElement.prototype.canPlayType=function(type){
                                 return /mpegurl/i.test(type)?'':original.call(this,type);
