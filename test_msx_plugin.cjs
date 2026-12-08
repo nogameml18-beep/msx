@@ -351,6 +351,59 @@ function grid(data){
   assert.ok((await call('fav0')).items.some(i=>i.title.includes('Nenhum favorito')));
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='Principal')));assert.ok((await call('later0')).items.some(i=>i.title.includes('Nenhum título salvo')));
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='B')));let later=await call('later0');assert.ok(later.items.some(i=>i.title.startsWith('Remover: ')));await call(action(later.items.find(i=>i.title.startsWith('Remover: '))));assert.ok((await call('later0')).items.some(i=>i.title.includes('Nenhum título salvo')));
+  // Personal lists preserve the item and clamp the page after removing its last entry.
+  {
+    const keys=['wv_native_favorites_v1','wv_native_later_v1','wv_native_history_v1','wv_native_recent_v1'];
+    const saved=Object.fromEntries(keys.map(k=>[k,storage[k]]));
+    const personalScope=JSON.parse(saved.wv_native_history_v1).find(b=>JSON.parse(b.scope).length===5&&JSON.parse(b.scope)[0]==='TEST').scope;
+    const rows=Array.from({length:41},(_,j)=>({key:'movie|7|'+(1000+j),kind:'movie',category:'7',id:String(1000+j),name:'Título pessoal '+j}));
+    const observed=rows.map(r=>({...r,position:120,duration:3600,completed:false}));
+    const focusNames=result=>Array.from(result.items.filter(i=>i.focus===true),i=>i.title);
+    try{
+      storage[keys[0]]=JSON.stringify([{scope:personalScope,rows}]);
+      storage[keys[1]]=JSON.stringify([{scope:personalScope,rows}]);
+      storage[keys[2]]=JSON.stringify([{scope:personalScope,rows:observed}]);
+      storage[keys[3]]=JSON.stringify([{scope:personalScope,rows:observed}]);
+      const laterSecond=await call('later1');
+      assert.deepEqual(focusNames(laterSecond),['Título pessoal 40']);
+      assert.ok(named(laterSecond.items,'Página 2 de 2'));
+      const removeLast=action(named(laterSecond.items,'Remover: Título pessoal 40'));
+      failSave=true;const failedRemove=await call(removeLast);failSave=false;
+      assert.deepEqual(focusNames(failedRemove),['Título pessoal 40']);
+      assert.ok(named(failedRemove.items,'Não foi possível salvar no aparelho.'));
+      assert.equal(JSON.parse(storage[keys[1]])[0].rows.length,41);
+      const removedLast=await call(removeLast);
+      assert.deepEqual(focusNames(removedLast),['Título pessoal 39']);
+      assert.ok(!named(removedLast.items,'Próxima página'));
+      assert.equal(JSON.parse(storage[keys[1]])[0].rows.length,40);
+      const repeatedRemove=await call(removeLast);
+      assert.deepEqual(focusNames(repeatedRemove),['Título pessoal 39']);
+      assert.equal(JSON.parse(storage[keys[1]])[0].rows.length,40);
+      const favSecond=await call('fav1');
+      const favPrepared=await call(action(named(favSecond.items,'Título pessoal 40')));
+      const favBack=action(named(favPrepared.items,'Voltar'));
+      const favRemoved=await call(action(named(favPrepared.items,'♥ Remover favorito')));
+      assert.ok(named(favRemoved.items,'♡ Favoritar'));
+      const favReturn=await call(favBack);
+      assert.deepEqual(focusNames(favReturn),['Título pessoal 39']);
+      assert.equal(JSON.parse(storage[keys[0]])[0].rows.length,40);
+      assert.deepEqual(focusNames(await call('fav4')),['Título pessoal 0']);
+      const historySecond=await call('hist1');
+      const historyPrepared=await call(action(named(historySecond.items,'Título pessoal 40 · 2 min')));
+      const historyBack=action(named(historyPrepared.items,'Voltar'));
+      storage[keys[2]]=JSON.stringify([{scope:personalScope,rows:[observed[40],...observed.slice(0,40)]}]);
+      const historyReturn=await call(historyBack);
+      assert.deepEqual(focusNames(historyReturn),['Título pessoal 40 · 2 min']);
+      assert.ok(named(historyReturn.items,'Página 1 de 2'));
+      const recentSecond=await call('recent1');
+      const recentPrepared=await call(action(named(recentSecond.items,'Título pessoal 40 · 2 min')));
+      const recentBack=action(named(recentPrepared.items,'Voltar'));
+      assert.deepEqual(focusNames(await call(recentBack)),['Título pessoal 40 · 2 min']);
+      const previousDevice=deviceCode;deviceCode='PERSONAL-OTHER';
+      assert.ok((await call(recentBack)).items.some(i=>i.title.includes('expirou')));
+      deviceCode=previousDevice;await call('home');
+    }finally{failSave=false;for(const k of keys){if(saved[k]===undefined)delete storage[k];else storage[k]=saved[k]}}
+  }
   // Episode badges are scoped to the active profile and reflect real playback events.
   const badgeCats=await call('xseriesp0'),badgeCatalog=await call(action(badgeCats.items[1])),badgeSeasons=await call(action(badgeCatalog.items[1]));
   let badgeEpisodes=await call(action(badgeSeasons.items[1]));
