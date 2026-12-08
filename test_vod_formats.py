@@ -1,0 +1,165 @@
+"""Real media-format browser tests against an isolated WhoVision backend.
+No provider accounts, public URLs, production or physical-device claims.
+"""
+import json
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from http.server import ThreadingHTTPServer
+from urllib.parse import urlsplit
+from playwright.sync_api import sync_playwright, expect
+from catalog_jobs import CatalogJobs
+from test_browser_player import provider
+import server
+
+
+def generate(folder):
+    for label,size in (('low','160x90'),('high','320x180')):
+        mp4=folder/(label+'.mp4')
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i',f'testsrc2=size={size}:rate=10',
+                        '-f','lavfi','-i','sine=frequency=440:sample_rate=44100',
+                        '-t','36','-c:v','libx264','-profile:v','baseline','-pix_fmt','yuv420p',
+                        '-g','20','-keyint_min','20','-sc_threshold','0','-preset','ultrafast',
+                        '-c:a','aac','-b:a','64k','-movflags','+faststart',str(mp4)],check=True)
+        subprocess.run(['ffmpeg','-v','error','-i',str(mp4),'-c','copy','-hls_time','2',
+                        '-hls_playlist_type','vod','-hls_segment_filename',str(folder/(label+'-%03d.ts')),
+                        str(folder/(label+'.m3u8'))],check=True)
+    (folder/'master.m3u8').write_text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=160x90\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=320x180\nhigh.m3u8\n')
+    subprocess.run(['ffmpeg','-v','error','-i',str(folder/'high.mp4'),'-c','copy','-f','mpegts',str(folder/'direct.ts')],check=True)
+
+
+class VODFormats(unittest.TestCase):
+    def test_real_formats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            generate(folder)
+            class Handler(server.Handler):
+                def do_GET(self):
+                    path=urlsplit(self.path).path
+                    if not path.startswith('/vod-fixture/'):
+                        return super().do_GET()
+                    name=path.split('/')[-1]
+                    if not re.fullmatch(r'(?:master|low|high|direct)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
+                        self.send_error(404);return
+                    p=folder/name
+                    if not p.is_file():
+                        self.send_error(404);return
+                    data=p.read_bytes()
+                    start,end=0,len(data)-1
+                    r=re.fullmatch(r'bytes=(\d+)-(\d*)',self.headers.get('Range',''))
+                    if r:
+                        start=int(r[1]);end=min(end,int(r[2]) if r[2] else end)
+                        if start>end:
+                            self.send_response(416);self.send_header('Content-Range',f'bytes */{len(data)}');self.end_headers();return
+                    self.send_response(206 if r else 200)
+                    self.send_header('Content-Type',{'.mp4':'video/mp4','.ts':'video/mp2t','.m3u8':'application/vnd.apple.mpegurl'}[p.suffix])
+                    self.send_header('Accept-Ranges','bytes')
+                    self.send_header('Cache-Control','no-store')
+                    self.send_header('Content-Length',str(end-start+1))
+                    if r:self.send_header('Content-Range',f'bytes {start}-{end}/{len(data)}')
+                    self.end_headers()
+                    try:self.wfile.write(data[start:end+1])
+                    except (BrokenPipeError,ConnectionResetError):pass
+            server.DB=folder/'legacy.sqlite3';server.PASSWORD='vod-fixture-only'
+            server.PUBLIC='';server.RAILWAY=False;server.SESSIONS.clear();server.ATTEMPTS.clear();server.init()
+            jobs=CatalogJobs(folder/'catalog.sqlite3',opener=provider);server.CATALOG_V3=jobs
+            http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            base=f'http://127.0.0.1:{http.server_port}'
+            original=jobs.direct.playback
+            def fixture(owner,revision,source,token):
+                original(owner,revision,source,token)
+                kind,ident,_=jobs.direct._verify(owner,revision,token)
+                return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
+            jobs.direct.playback=fixture
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch()
+                    ctx=browser.new_context(viewport={'width':1280,'height':720})
+                    page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
+                    page.goto(base+'/tv')
+                    expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
+                    mac=page.locator('#code').inner_text()
+                    response=ctx.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                    self.assertEqual(response.status,200)
+                    cookie=response.headers['set-cookie'].split(';')[0]
+                    def admin(path,data):
+                        r=ctx.request.post(base+'/api/admin/'+path,data=data,headers={'Cookie':cookie})
+                        self.assertIn(r.status,(200,202))
+                    admin('update',{'action':'activate','code':mac,'name':'VOD fixture','days':30})
+                    admin('playlists',{'action':'add','code':mac,'name':'VOD fixture','url':'http://example.invalid/get.php?username=fixture&password=test&type=m3u_plus&output=mpegts'})
+                    self.assertTrue(jobs.process_one())
+                    page.locator('#check').click()
+                    expect(page.locator('#catalog')).to_be_visible()
+                    def start(n):
+                        page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
+                        tile=page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme '+str(n),exact=True))
+                        tile.click()
+                        page.locator('#detailPlay').click()
+                        expect(page.locator('#play')).to_be_visible()
+                    def opened(fmt):
+                        page.wait_for_function("document.getElementById('video').currentTime>0.3 && !document.getElementById('video').paused",timeout=35000)
+                        metric=page.locator('#video').evaluate('(v)=>({format:v._wvMetric.format,openMs:v._wvMetric.openMs,linear:!!v._wvMetric.linearOnly})')
+                        self.assertIn(metric['format'],fmt)
+                        self.assertIsInstance(metric['openMs'],(int,float))
+                        print('WV_VOD_TIMING '+json.dumps(metric),flush=True)
+                        return metric
+                    def seek_and_pause():
+                        page.locator('#mediaToggle').click()
+                        page.wait_for_function("document.getElementById('video').paused")
+                        expect(page.locator('#mediaSeek')).to_be_enabled()
+                        page.locator('#mediaForward10').click()
+                        page.wait_for_function("document.getElementById('video').currentTime>=10 && !document.getElementById('video').seeking",timeout=15000)
+                        old=page.locator('#video').evaluate('(v)=>v.currentTime')
+                        page.locator('#mediaBack10').click()
+                        page.wait_for_function("(old)=>Math.abs(document.getElementById('video').currentTime-(old-10))<1",arg=old,timeout=15000)
+                        page.locator('#mediaForward10').click()
+                        page.wait_for_function("document.getElementById('video').currentTime>=10 && !document.getElementById('video').seeking",timeout=15000)
+                    # HLS contains MPEG-TS segments but must be handled by HLS engine.
+                    interrupted=[]
+                    def interrupt_once(route):
+                        if not interrupted:
+                            interrupted.append(True);route.abort('connectionreset')
+                        else:route.continue_()
+                    page.route(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'),interrupt_once)
+                    start(1)
+                    hls=opened(('HLS.js','HLS nativo'))
+                    self.assertTrue(interrupted)
+                    if hls['format']=='HLS.js':
+                        self.assertTrue(page.locator('#video').evaluate('(v)=>v._wvMediaEngine.autoLevelEnabled && v._wvMediaEngine.levels.length===2'))
+                    seek_and_pause()
+                    position=page.locator('#video').evaluate('(v)=>v.currentTime')
+                    page.keyboard.press('Escape')
+                    page.reload()
+                    expect(page.locator('.continueTile').filter(has_text='Filme 1')).to_be_visible()
+                    page.locator('.continueTile').filter(has_text='Filme 1').click()
+                    # Continue tile may open the details dialog before playback.
+                    if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                    page.wait_for_function("(p)=>document.getElementById('video').currentTime>=p-1 && !document.getElementById('video').seeking",arg=position,timeout=35000)
+                    page.keyboard.press('Escape')
+                    page.unroute(re.compile(r'/vod-fixture/(?:low|high)-\d{3}\.ts$'))
+                    # Independent direct TS test: do not confuse decoding with random seek.
+                    start(2)
+                    ts=opened(('mpegts.js','TS nativo'))
+                    if ts['linear']:
+                        expect(page.locator('#mediaSeek')).to_be_disabled()
+                        expect(page.locator('#mediaForward10')).to_be_disabled()
+                        expect(page.locator('#playMsg')).to_contain_text('reprodução linear')
+                    else:
+                        seek_and_pause()
+                    page.keyboard.press('Escape')
+                    # Independent progressive MP4 fixture.
+                    start(3)
+                    opened(('HTML5',))
+                    seek_and_pause()
+                    page.keyboard.press('Escape')
+                    expect(page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme 3',exact=True))).to_be_focused()
+                    self.assertEqual(errors,[])
+                    ctx.close();browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join();jobs.close();server.CATALOG_V3=None
