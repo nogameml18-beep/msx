@@ -386,6 +386,13 @@ class Handler(BaseHTTPRequestHandler):
     def auth(self):
         identity=self.identity()
         return bool(identity and identity['role']=='admin')
+    @staticmethod
+    def snapshot_identity_valid(db,identity):
+        # Must run inside the same read transaction as the protected queries.
+        if not identity or identity['expires']<=time.time():return False
+        if identity['role']=='admin':return True
+        return bool(db.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',
+                               (identity['id'],identity['generation'],identity['group_id'])).fetchone())
     def client_access(self,identity,code,db):
         if not identity:return False
         if identity['role']=='admin':return True
@@ -527,8 +534,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 if identity.get('delegated'):return self.send(403,{'error':'Configuração Pix indisponível no acesso delegado'})
                 with connect() as c:
+                    c.execute('BEGIN')
+                    if not self.snapshot_identity_valid(c,identity):return self.send(401,{'error':'Sessão inválida'})
                     viewer=identity.get('group_id')
-                    if viewer is not None and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=? AND group_id=?',(identity['id'],identity['generation'],viewer)).fetchone():return self.send(401,{'error':'Sessão inválida'})
                     cfg=pix_payload.own_configuration(c,viewer)
                     history=pix_payload.configuration_history(c,viewer)
                     whatsapp=pix_payload.confirmation_contact(c,viewer)
@@ -552,10 +560,12 @@ class Handler(BaseHTTPRequestHandler):
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 try:
-                    q=parse_qs(urlsplit(self.path).query)
+                    q=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                    if any(len(v)!=1 for v in q.values()):raise ValueError('Parâmetros inválidos')
                     group=int(q['group_id'][0]) if 'group_id' in q else None
                     with connect() as c:
                         c.execute('BEGIN')
+                        if not self.snapshot_identity_valid(c,identity):return self.send(401,{'error':'Sessão inválida'})
                         result=credits.billing_snapshot(c,identity.get('group_id'),group,int(time.time()))
                         result['pix_available']=bool(result['group_id'] is not None and (identity['role']=='admin' or identity.get('group_id')==result['group_id']) and pix_payload.recipient_configuration(c,result['group_id']))
                         if identity.get('delegated'):result['can_receive']=False
@@ -589,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 with connect() as c:
+                    c.execute('BEGIN')
+                    if not self.snapshot_identity_valid(c,identity):return self.send(401,{'error':'Sessão inválida'})
                     return self.send(200,credits.trial_snapshot(c,identity.get('group_id'),int(time.time())))
             if path=='/admin/monthly':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
@@ -597,6 +609,8 @@ class Handler(BaseHTTPRequestHandler):
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 with connect() as c:
+                    c.execute('BEGIN')
+                    if not self.snapshot_identity_valid(c,identity):return self.send(401,{'error':'Sessão inválida'})
                     result=credits.monthly_snapshot(c,identity.get('group_id'))
                 return self.send(200,result)
             if path=='/reseller/signup':
@@ -608,6 +622,8 @@ class Handler(BaseHTTPRequestHandler):
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 with connect() as c:
+                    c.execute('BEGIN')
+                    if not self.snapshot_identity_valid(c,identity):return self.send(401,{'error':'Sessão inválida'})
                     viewer=identity.get('group_id')
                     rows=[dict(r) for r in c.execute("""SELECT r.id,r.parent_id,r.name,r.email,r.phone,r.annual,r.monthly,r.created_at,
                         r.state,r.decided_at,r.decided_by,r.group_id,COALESCE(g.name,'WhoVision') AS parent_name
@@ -703,6 +719,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 if identity['role']=='reseller':
                     with connect() as c:
+                        c.execute('BEGIN')
+                        if not self.snapshot_identity_valid(c,identity):return self.send(401,{'error':'Sessão inválida'})
                         annual=credits.annual_enabled(c,identity['group_id']);monthly=credits.monthly_enabled(c,identity['group_id'])
                     return self.send(200,{'email':identity['email'],'role':'reseller','group_id':identity['group_id'],'annual_enabled':annual,'monthly_enabled':monthly,'delegated':bool(identity.get('delegated'))})
                 with connect() as c: row=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
@@ -711,6 +729,8 @@ class Handler(BaseHTTPRequestHandler):
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 with connect() as c:
+                    c.execute('BEGIN')
+                    if not self.snapshot_identity_valid(c,identity):return self.send(401,{'error':'Sessão inválida'})
                     rows=c.execute('SELECT id,name FROM client_groups WHERE ? IS NULL OR id=? ORDER BY name COLLATE NOCASE',(identity.get('group_id'),identity.get('group_id'))).fetchall()
                 return self.send(200,[dict(row) for row in rows])
             if path=='/api/admin/reseller-accounts':
