@@ -38,6 +38,8 @@ jobs:
           Assert-Rejected @{LanAddress='192.168.1.2';SmokeOnly=$true} 'somente loopback'
           Write-Host 'RC6 PowerShell syntax and early input rejection: PASS'
       - run: python -m py_compile server.py catalog_jobs.py credits.py credits_page.py operational_diagnostics.py
+      - name: RC1 read-only public checker isolated self-tests
+        run: python verificar-homologacao-rc1.py --self-test
       - run: python -m unittest -v test_credits test_catalog_api test_provider_registry test_xtream_direct test_source_vault test_secure_backup
       - run: docker build -t whovision:admin-test .
       - run: docker run --rm whovision:admin-test python -c 'import server, pix_payload; assert pix_payload.qr_svg_base64("container-smoke")'
