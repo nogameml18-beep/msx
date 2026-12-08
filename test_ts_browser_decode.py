@@ -404,7 +404,7 @@ class BrowserTSRandomAccess(unittest.TestCase):
             data=path.read_bytes()
             requests=[]
             lock=threading.Lock()
-            fault={'offline':False,'blocked':0,'authorizations':0,'activeOffline':False,'activeBlocked':0,'activeAuthorizations':0}
+            fault={'offline':False,'blocked':0,'authorizations':0,'activeOffline':False,'activeBlocked':0,'activeAuthorizations':0,'etagRequests':0}
             class Handler(BaseHTTPRequestHandler):
                 protocol_version='HTTP/1.1'
                 def log_message(self,*args):pass
@@ -451,7 +451,7 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_controls.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_recovery.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_recovery.mjs').read_bytes();mime='text/javascript'
-                    elif route in ('/original.ts','/reference.ts','/bounded.ts','/recovery.ts','/active.ts'):
+                    elif route in ('/original.ts','/reference.ts','/bounded.ts','/recovery.ts','/active.ts','/etag.ts','/stalled.ts'):
                         if route=='/recovery.ts':
                             with lock:
                                 offline=fault['offline']
@@ -486,9 +486,15 @@ class BrowserTSRandomAccess(unittest.TestCase):
                     self.send_header('Accept-Ranges','bytes')
                     self.send_header('Cache-Control','no-store')
                     self.send_header('Content-Length',str(end-start+1))
+                    if route=='/etag.ts':
+                        with lock:
+                            fault['etagRequests']+=1
+                            tag='"version-one"' if fault['etagRequests']==1 else '"version-two"'
+                        self.send_header('ETag',tag)
                     if match:self.send_header('Content-Range',f'bytes {start}-{end}/{len(content)}')
                     self.end_headers()
                     if body:
+                        if route=='/stalled.ts':time.sleep(10)
                         try:self.wfile.write(content[start:end+1])
                         except (BrokenPipeError,ConnectionResetError):pass
             http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
@@ -500,7 +506,6 @@ class BrowserTSRandomAccess(unittest.TestCase):
                     page.goto(f'http://127.0.0.1:{http.server_port}/')
                     configurations=({'bounded':False},{'bounded':True,'blockSize':131072},
                                     {'bounded':True,'blockSize':131072,'prefetch':'none'},
-                                    {'bounded':True,'blockSize':131072,'prefetch':'network'},
                                     {'bounded':True,'blockSize':131072,'prefetch':'fileSystem','innerCache':524288})
                     measurements=[]
                     for config in configurations:
@@ -535,8 +540,35 @@ class BrowserTSRandomAccess(unittest.TestCase):
                                 measurements.append({'blockSize':config['blockSize'],'prefetch':result['prefetch'],'innerCache':result['innerCache'],'bytes':result['received']['bytes'],'ms':result['metadataAndSeekMs']})
                     with self.subTest(mode='bandwidth-qualification'):
                         print('WV_TS_RANGE_COMPARISON '+json.dumps(measurements),flush=True)
-                        self.assertEqual(len(measurements),4)
+                        self.assertEqual(len(measurements),3)
                         self.assertLessEqual(min(m['bytes'] for m in measurements),len(data))
+                    with self.subTest(mode='range-policy-rejection'):
+                        # The previously measured aggressive policy asks for
+                        # >4 MiB reads. Reject it explicitly, not as an eligible option.
+                        with self.assertRaisesRegex(Exception,'Invalid or oversized read'):
+                            page.evaluate("(config)=>("+SCRIPT+")(config)",{'bounded':True,'blockSize':131072,'prefetch':'network'})
+                    with self.subTest(mode='range-source-integrity'):
+                        result=page.evaluate("""async ()=>{
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            // Exercise the exact source callbacks over real HTTP;
+                            // the wrapper only exposes the library's source contract.
+                            class Contract {constructor(options){this.options=options}}
+                            const changed=createTsRangeSource({CustomSource:Contract},location.origin+'/etag.ts');
+                            let changedRejected=false;
+                            try{await changed.source.options.getSize();await changed.source.options.read(0,128)}
+                            catch(e){changedRejected=String(e.message).includes('source changed')}
+                            finally{changed.source.options.dispose()}
+                            const stalled=createTsRangeSource({CustomSource:Contract},location.origin+'/stalled.ts');
+                            const start=performance.now();let timedOut=false;
+                            try{await stalled.source.options.getSize()}catch(e){timedOut=e.name==='AbortError'}
+                            finally{stalled.source.options.dispose()}
+                            return {changedRejected,timedOut,elapsedMs:Math.round(performance.now()-start)};
+                        }""")
+                        print('WV_TS_RANGE_INTEGRITY '+json.dumps(result),flush=True)
+                        self.assertTrue(result['changedRejected'])
+                        self.assertTrue(result['timedOut'])
+                        self.assertGreaterEqual(result['elapsedMs'],7500)
+                        self.assertLess(result['elapsedMs'],10000)
                     with self.subTest(mode='audio-clock-rendering'):
                         result=page.evaluate("()=>Promise.race([("+AV_SCRIPT+")(),new Promise((_,reject)=>setTimeout(()=>reject(Error('TS audiovisual test timeout')),30000))])")
                         print('WV_TS_AV '+json.dumps(result),flush=True)
