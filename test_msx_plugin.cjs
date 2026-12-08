@@ -108,6 +108,11 @@ function grid(data){
     assert.equal(cards.length,60);assert.equal(new Set(cards.map(i=>i.action)).size,60);
     const selected=cards[37],opened=await call(action(selected));const back=action(named(opened.items,kind==='series'?'Voltar ao catálogo':'Voltar'));assert.ok(back.startsWith('gridback'));
     const restored=await call(back);grid(restored);assert.deepEqual(Array.from(restored.pages.flatMap(p=>p.items).filter(i=>i.focus===true),i=>i.title),[selected.title]);assert.equal(restored.pages.findIndex(p=>p.items.some(i=>i.focus===true)),kind==='live'?1:2);
+    // Stable identity wins over position when provider sorting changes.
+    responseOverride={path:'/api/device/xtream/page',body:{version:'rev-x',count:1000000,next:60,items:[largeRows[37],...largeRows.filter((_,n)=>n!==37)]}};
+    const moved=await call(back);grid(moved);assert.deepEqual(Array.from(moved.pages[0].items.filter(i=>i.focus===true),i=>i.title),[selected.title]);
+    responseOverride={path:'/api/device/xtream/page',body:{version:'rev-x',count:1000000,next:60,items:largeRows.filter((_,n)=>n!==37)}};
+    const removed=await call(back);grid(removed);assert.deepEqual(Array.from(removed.pages.flatMap(p=>p.items).filter(i=>i.focus===true),i=>i.title),[cards[0].title]);
     const next=restored.pages.at(-1).items.find(i=>i.title==='Próxima página');assert.ok(next);
     responseOverride={path:'/api/device/xtream/page',body:{version:'rev-x',count:1000000,next:null,items:[{...largeRows[0],id:'1060',name:'Carga final'}]}};
     const after=await call(action(next));grid(after);assert.ok(after.pages[0].items.some(i=>i.title==='Carga final'));
