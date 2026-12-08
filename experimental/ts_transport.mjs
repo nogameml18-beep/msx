@@ -8,7 +8,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export class TsTransport {
     constructor(library,canvas,audio,destination=audio.destination,sourceFactory=null){
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
-        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.rangeMetrics=null;this.epoch=0;this.session=null;
+        this.audio=audio;this.destination=destination;this.sourceFactory=sourceFactory;this.rangeMetrics=null;this.readPrefix=null;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
         this.track=0;this.trackCount=0;this.audioTracks=[];this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;this.sourceGeneration=0;this.backgroundErrors=0;
     }
@@ -34,7 +34,20 @@ export class TsTransport {
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             if(!Number.isFinite(duration)||duration<=0)throw Error('Unknown TS duration');
             this.duration=duration;
-            const audioTracks=await Promise.all(tracks.map(async (track,index)=>({index,language:await track.getLanguageCode(),supported:await track.canDecode()})));
+            let languages=new Map();
+            if(this.readPrefix){
+                const {parseTsLanguages}=await import('./ts_languages.mjs');
+                languages=parseTsLanguages(await this.readPrefix());
+            }
+            if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
+            const audioTracks=await Promise.all(tracks.map(async (track,index)=>{
+                const native=await track.getLanguageCode();
+                // Guarded private PID access for this pinned laboratory version.
+                // The public track.id is an ordinal, not a transport PID.
+                const stream=track._backing?.elementaryStream;
+                const pid=stream?.info?.type==='audio'&&Number.isInteger(stream.pid)&&stream.pid>0&&stream.pid<8191?stream.pid:null;
+                return {index,pid,language:native&&native!=='und'?native:languages.get(pid)||'und',supported:await track.canDecode()};
+            }));
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             const preferred=audioTracks.find(t=>t.supported);if(!preferred)throw Error('No supported TS audio track');
             this.audioTracks=audioTracks;this.track=preferred.index;this.trackCount=tracks.length;this.ready=true;
@@ -53,6 +66,7 @@ export class TsTransport {
             };
             const custom=this.sourceFactory?this.sourceFactory(this.lib,this.url,{onSourceError}):null;
             this.rangeMetrics=custom?custom.received:null;
+            this.readPrefix=custom?.readPrefix||null;
             const source=custom?custom.source:new UrlSource(this.url,{
                 maxCacheSize:4*1024*1024,maxParallelRequests:2,
                 requestInit:{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'},
@@ -64,7 +78,7 @@ export class TsTransport {
     }
     releaseSource(){
         this.sourceGeneration++;
-        const lease=this.sourceLease;this.sourceLease=null;
+        const lease=this.sourceLease;this.sourceLease=null;this.readPrefix=null;
         if(lease&&!lease.freed)lease.free();
     }
     failSource(e){
