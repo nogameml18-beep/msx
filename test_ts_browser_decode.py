@@ -466,6 +466,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_seek_probe.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_languages.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_languages.mjs').read_bytes();mime='text/javascript'
+                    elif route=='/ts_teletext_pages.mjs':
+                        content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_pages.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_teletext_units.mjs':
                         content=(Path(__file__).resolve().parent/'experimental'/'ts_teletext_units.mjs').read_bytes();mime='text/javascript'
                     elif route=='/ts_subtitle_menu.mjs':
@@ -1228,6 +1230,42 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='teletext-page-assembly'):
+                        result=page.evaluate("""async ()=>{
+                            const {TeletextPageAssembler}=await import('/ts_teletext_pages.mjs');
+                            const {reverseTeletextByte}=await import('/ts_teletext_units.mjs');
+                            const ham=[0x15,0x02,0x49,0x5e,0x64,0x73,0x38,0x2f,0xd0,0xc7,0x8c,0x9b,0xa1,0xb6,0xfd,0xea];
+                            const parity=n=>{let bits=0;for(let i=0;i<7;i++)bits+=(n>>i)&1;return n|(bits%2?0:128)};
+                            const unit=(mag,row,data,id=3)=>{const addr=(mag%8)|(row<<3);return [id,44,0xe7,0xe4,...[ham[addr&15],ham[addr>>4],...data].map(reverseTeletextByte)]};
+                            const header=(mag,page,{erase=true,subtitle=true,serial=false,inhibit=false,national=0,subcode=0}={})=>unit(mag,0,[page&15,page>>4,subcode&15,(subcode>>4&7)|(erase?8:0),subcode>>7&15,(subcode>>11&3)|(subtitle?8:0),inhibit?8:0,national*2+(serial?1:0)].map(n=>ham[n]).concat(Array(32).fill(0x20)));
+                            const row=(mag,num,str,damage=false)=>{const data=Array.from(str.padEnd(40,' '),x=>parity(x.charCodeAt(0)));if(damage)data[0]^=128;return unit(mag,num,data)};
+                            const service={kind:'teletext',magazine:8,page:0x88},a=new TeletextPageAssembler(service);
+                            const push=(pts,...units)=>a.push(Uint8Array.from([0x10,...units.flat()]),pts);
+                            let cases=0;const check=x=>{if(!x)throw Error('Page case '+cases);cases++};
+                            check(push(90000,header(8,0x88),row(8,22,'OLA')).length===0);
+                            check(push(100000,header(1,0x00),row(1,22,'WRONG')).length===0);
+                            let out=push(180000,header(8,0x88,{erase:false}),row(8,23,'MUNDO'));
+                            check(out.length===1&&out[0].pts90k===90000&&out[0].rows[0].row===22);
+                            check(String.fromCharCode(...out[0].rows[0].codes).trim()==='OLA');
+                            let previous=out[0];
+                            out=push(270000,header(8,0x88));
+                            check(out.length===1&&out[0].rows.length===2&&previous.rows.length===1);
+                            out=push(360000,header(8,0x99,{subtitle:false}));
+                            check(out.length===1&&out[0].rows.length===0);
+                            check(push(400000,row(8,22,'WRONG'),header(8,0x88,{erase:false}),row(8,22,'NO')).length===0&&a.finish()===null);
+                            push(450000,header(8,0x88,{serial:true,national:4,subcode:123}),row(8,22,'SERIAL'));
+                            out=push(500000,header(1,0x00));
+                            check(out.length===1&&out[0].nationalOption===4&&out[0].subcode===123);
+                            push(550000,header(8,0x88),row(8,22,'DAMAGED',true));
+                            check(a.finish()===null);
+                            push(600000,header(8,0x88,{inhibit:true}),row(8,22,'HIDDEN'));
+                            check(a.finish()===null);
+                            push(650000,header(8,0x88),row(8,22,'RESET'));a.reset();
+                            check(a.finish()===null);
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],11)
+                        print('WV_TS_TELETEXT_PAGES '+json.dumps(result),flush=True)
                     with self.subTest(mode='teletext-units'):
                         result=page.evaluate("""async ()=>{
                             const {parseTeletextUnits,decodeHamming84,reverseTeletextByte,decodeTeletextParity}=await import('/ts_teletext_units.mjs');
