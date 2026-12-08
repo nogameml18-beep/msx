@@ -284,6 +284,51 @@ class VODFormats(unittest.TestCase):
                             return v.currentTime>=16.5 && v.currentTime<22 && !v.seeking && !v.paused;
                         }""",timeout=35000)
                         page.keyboard.press('Escape')
+                    page.reload();expect(page.locator('#catalog')).to_be_visible()
+                    with self.subTest(format='MP4 reauthorization after transport loss'):
+                        # Save a real position in a playable title first.
+                        start(3)
+                        opened(('HTML5',))
+                        page.locator('#mediaToggle').click()
+                        page.wait_for_function("document.getElementById('video').paused")
+                        page.locator('#mediaSeek').evaluate("(e)=>{e.value='17';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                        page.wait_for_function("Math.abs(document.getElementById('video').currentTime-17)<0.5 && !document.getElementById('video').seeking")
+                        page.keyboard.press('Escape')
+                        page.reload()
+                        media_faults=[]
+                        def unavailable_media(route):
+                            media_faults.append(time.monotonic())
+                            route.abort('connectionreset')
+                        page.route('**/vod-fixture/high.mp4',unavailable_media)
+                        resume=page.locator('.continueTile').filter(has_text='Filme 3')
+                        expect(resume).to_be_visible()
+                        resume.click()
+                        if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                        expect(page.locator('#playRetry')).to_be_visible(timeout=35000)
+                        self.assertTrue(media_faults)
+                        page.unroute('**/vod-fixture/high.mp4')
+                        api_faults=[]
+                        checks=[]
+                        def unavailable_status(route):
+                            if not api_faults:
+                                api_faults.append(time.monotonic())
+                                route.fulfill(status=503,content_type='application/json',body='{"error":"fixture unavailable"}')
+                            else:
+                                checks.append(time.monotonic())
+                                route.continue_()
+                        page.route('**/api/device/status',unavailable_status)
+                        page.locator('#playRetry').click()
+                        page.wait_for_function("""() => {
+                            const v=document.getElementById('video');
+                            return v.currentTime>=17 && v.currentTime<23 && !v.seeking && !v.paused && v.readyState>=2;
+                        }""",timeout=35000)
+                        self.assertTrue(api_faults);self.assertTrue(checks)
+                        print('WV_VOD_MP4_RECONNECT '+json.dumps({'mode':'manual-media-reopen-with-automatic-api-retry',
+                              'position':page.locator('#video').evaluate('(v)=>v.currentTime'),
+                              'elapsedMs':round((time.monotonic()-api_faults[0])*1000),
+                              'mediaFaults':len(media_faults),'statusRetries':len(checks)}),flush=True)
+                        page.unroute('**/api/device/status')
+                        page.keyboard.press('Escape')
                     self.assertEqual(errors,[])
                     ctx.close();browser.close()
             finally:
