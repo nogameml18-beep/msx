@@ -65,7 +65,7 @@ class DirectTests(unittest.TestCase):
                 self.assertEqual(d.diagnostics()['owner_fetch_limit'],1)
             finally:release.set()
             self.assertEqual(first.result(5),[])
-        self.assertEqual(d._cached('a','v2',self.a,'fixture',id=2),[])
+            self.assertEqual(d._cached('a','v2',self.a,'fixture',id=2),[])
         self.assertEqual(d.flights,{})
 
     def test_concurrent_cache_miss_shares_request_and_isolates_results(self):
