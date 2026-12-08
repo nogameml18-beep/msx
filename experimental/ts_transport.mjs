@@ -10,7 +10,7 @@ export class TsTransport {
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
         this.audio=audio;this.destination=destination;this.epoch=0;this.session=null;
         this.duration=0;this.position=0;this.paused=true;this.closed=false;
-        this.track=0;this.trackCount=0;this.error=null;this.drawn=0;
+        this.track=0;this.trackCount=0;this.error=null;this.drawn=0;this.intent=0;this.ready=false;
     }
     get currentTime(){
         const s=this.session;
@@ -22,7 +22,9 @@ export class TsTransport {
         if(!['http:','https:'].includes(parsed.protocol)||!/\.ts$/i.test(parsed.pathname)||
            (location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Unsupported original TS URL');
         if(this.closed)throw Error('Transport closed');
-        this.stopSession();this.url=parsed.href;this.position=0;this.track=0;this.paused=true;
+        this.intent++;this.stopSession();this.ready=false;this.url=parsed.href;this.position=0;this.track=0;this.trackCount=0;this.duration=0;this.error=null;this.paused=true;
+        const openingEpoch=this.epoch;await this.audio.suspend();
+        if(this.closed||openingEpoch!==this.epoch)throw Error('TS open canceled');
         const input=this.makeInput(),epoch=this.epoch;this.probe=input;
         try{
             const video=await input.getPrimaryVideoTrack(),tracks=await input.getAudioTracks();
@@ -32,7 +34,7 @@ export class TsTransport {
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             if(!Number.isFinite(duration)||duration<=0)throw Error('Unknown TS duration');
             this.duration=duration;
-            this.trackCount=tracks.length;
+            this.trackCount=tracks.length;this.ready=true;
         }finally{if(this.probe===input){this.probe=null;input.dispose()}}
     }
     makeInput(){
@@ -67,11 +69,12 @@ export class TsTransport {
         const fail=e=>{
             if(!valid())return;
             this.error=e instanceof Error?e:Error('TS decode failed');
-            this.paused=true;this.stopSession();this.audio.suspend().catch(()=>{});
+            const confirmed=s.started?Math.min(this.currentTime,Math.max(s.target,s.lastFrame)):s.target;
+            this.intent++;this.paused=true;this.stopSession();this.position=confirmed;this.audio.suspend().catch(()=>{});
         };
         try{
             const video=await s.input.getPrimaryVideoTrack(),tracks=await s.input.getAudioTracks();
-            if(!valid())return;
+            if(!valid())throw Error('TS start canceled');
             const track=tracks[this.track];
             if(!video||!track||!(await track.canDecode()))throw Error('Selected audio cannot decode');
             const first=await video.getFirstTimestamp();
@@ -113,7 +116,7 @@ export class TsTransport {
                 if(performance.now()>deadline)throw Error('TS startup timeout');
                 await wait(12);
             }
-            if(!valid())return;
+            if(!valid())throw this.error||Error('TS start canceled');
             s.started=true;
             const render=()=>{
                 if(!valid())return;
@@ -137,23 +140,24 @@ export class TsTransport {
                     s.raf=requestAnimationFrame(render);
                 }catch(e){fail(e)}
             };
-            s.raf=requestAnimationFrame(render);
+            s.raf=requestAnimationFrame(render);return s;
         }catch(e){fail(e);throw e}
     }
     async play(){
-        if(this.closed||!this.url)throw Error('Transport unavailable');
+        if(this.closed||!this.ready)throw Error('Transport unavailable');
+        const intent=++this.intent;
         if(this.position>=this.duration)this.position=0;
-        if(!this.session)await this.startAt(this.position);
-        if(!this.session||this.error)throw this.error||Error('TS startup canceled');
+        const s=this.session||await this.startAt(this.position);
+        if(intent!==this.intent||this.session!==s||this.error)throw this.error||Error('TS play canceled');
         this.paused=false;await this.audio.resume();
     }
-    async pause(){this.paused=true;await this.audio.suspend();this.position=this.currentTime}
+    async pause(){this.intent++;this.paused=true;await this.audio.suspend();this.position=this.currentTime}
     async seek(seconds){
-        if(!Number.isFinite(seconds)||!this.url||this.closed)throw Error('Invalid seek');
-        const wasPaused=this.paused;
-        this.paused=true;await this.startAt(Math.max(0,Math.min(this.duration-.1,seconds)));
-        if(!this.session||this.error)throw this.error||Error('TS seek canceled');
-        if(!wasPaused)await this.play();
+        if(!Number.isFinite(seconds)||!this.ready||this.closed)throw Error('Invalid seek');
+        const intent=++this.intent,wasPaused=this.paused;
+        this.paused=true;const s=await this.startAt(Math.max(0,Math.min(this.duration-.1,seconds)));
+        if(intent!==this.intent||this.session!==s||this.error)throw this.error||Error('TS seek canceled');
+        if(!wasPaused){this.paused=false;await this.audio.resume()}
     }
     async selectAudio(index){
         if(!Number.isInteger(index)||index<0||index>=this.trackCount)throw Error('Invalid audio track');
@@ -161,7 +165,7 @@ export class TsTransport {
     }
     close(){
         if(this.closed)return;
-        this.stopSession();this.closed=true;this.paused=true;
+        this.intent++;this.stopSession();this.closed=true;this.ready=false;this.paused=true;
         return this.audio.close();
     }
 }
