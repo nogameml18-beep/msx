@@ -1,5 +1,5 @@
 /** Experimental bounded HTTP Range source. No persistent cache or URL logging. */
-export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCache=1048576,prefetch='fileSystem'}={}){
+export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCache=1048576,prefetch='fileSystem',onSourceError=null}={}){
     if(![32768,65536,131072].includes(blockSize)||![524288,1048576].includes(innerCache)||!['none','fileSystem','network'].includes(prefetch))throw Error('Invalid range cache policy');
     const parsed=new URL(url,location.href);
     if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password||!/\.ts$/i.test(parsed.pathname)||(location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Invalid TS range source');
@@ -82,6 +82,12 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
     }
     const source=new CustomSource({
         maxCacheSize:innerCache,prefetchProfile:prefetch,
+        handleUnhandledError:error=>{
+            if(controller.signal.aborted)return;
+            received.backgroundErrors=(received.backgroundErrors||0)+1;
+            if(onSourceError)onSourceError(error);
+            else throw error;
+        },
         getSize:size,
         read:async(start,end)=>{
             const length=await size();
