@@ -276,6 +276,7 @@ class ApiTests(unittest.TestCase):
             b'{"number":NaN}', b'{"number":Infinity}', b'{"number":-Infinity}',
             b'{"number":1e999}', b'{"number":-1e999}',
             b'{"broken":"\xff"}', b'{"secret-marker":}',
+            b'{"broken":"\ud800"}', b'{"\udfff":1}',
             b'{"nested":'+b'['*1500+b'0'+b']'*1500+b'}',
             b'[]',b'null'
         ]
