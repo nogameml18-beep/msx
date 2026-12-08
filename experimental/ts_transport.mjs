@@ -9,7 +9,7 @@ export class TsTransport {
     constructor(library,canvas,audio,destination=audio.destination){
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
         this.audio=audio;this.destination=destination;this.epoch=0;this.session=null;
-        this.duration=0;this.position=0;this.paused=true;this.closed=false;
+        this.duration=0;this.position=0;this.confirmedPosition=0;this.paused=true;this.closed=false;
         this.track=0;this.trackCount=0;this.error=null;this.drawn=0;this.intent=0;this.ready=false;this.sourceLease=null;
     }
     get currentTime(){
@@ -22,7 +22,7 @@ export class TsTransport {
         if(!['http:','https:'].includes(parsed.protocol)||!/\.ts$/i.test(parsed.pathname)||
            (location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Unsupported original TS URL');
         if(this.closed)throw Error('Transport closed');
-        this.intent++;this.stopSession();this.releaseSource();this.ready=false;this.url=parsed.href;this.position=0;this.track=0;this.trackCount=0;this.duration=0;this.error=null;this.paused=true;
+        this.intent++;this.stopSession();this.releaseSource();this.ready=false;this.url=parsed.href;this.position=0;this.confirmedPosition=0;this.track=0;this.trackCount=0;this.duration=0;this.error=null;this.paused=true;
         const openingEpoch=this.epoch;await this.audio.suspend();
         if(this.closed||openingEpoch!==this.epoch)throw Error('TS open canceled');
         const input=this.makeInput(),epoch=this.epoch;this.probe=input;
@@ -79,7 +79,7 @@ export class TsTransport {
         const fail=e=>{
             if(!valid())return;
             this.error=e instanceof Error?e:Error('TS decode failed');
-            const confirmed=s.started?Math.min(this.currentTime,Math.max(s.target,s.lastFrame)):s.target;
+            const confirmed=this.confirmedPosition;
             this.intent++;this.paused=true;this.stopSession();this.position=confirmed;this.releaseSource();this.audio.suspend().catch(()=>{});
         };
         try{
@@ -138,7 +138,7 @@ export class TsTransport {
                     }
                     if(last){
                         try{this.ctx.drawImage(last.frame,0,0,this.canvas.width,this.canvas.height);
-                            this.drawn++;s.lastFrame=last.t;
+                            this.drawn++;s.lastFrame=last.t;this.confirmedPosition=Math.max(0,Math.min(this.duration,last.t));
                         }finally{last.frame.close()}
                     }
                     if(!this.paused&&now>target+.25&&(
