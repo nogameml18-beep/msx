@@ -2,7 +2,7 @@ name: Native TS capability laboratory
 on:
   push:
     branches: [whovision-cinema-v1]
-    paths: [test_native_ts_vlc.py, .github/workflows/native-ts-lab.yml]
+    paths: [test_native_ts_vlc.py, test_native_ts_mpv.py, .github/workflows/native-ts-lab.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,3 +16,13 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg libvlc5 vlc-plugin-base vlc-plugin-video-output
       - name: Direct TS seek and resume over local HTTP
         run: python3 test_native_ts_vlc.py
+
+  mpv-ts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install mpv and FFmpeg in disposable runner
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg mpv
+      - name: Original TS over HTTP range — duration, seek and reopen
+        run: python3 test_native_ts_mpv.py
