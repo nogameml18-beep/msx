@@ -279,5 +279,13 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  assert.equal(calls.length,2);assert.equal(calls[1].url,url);assert.equal(calls[1].force,true);assert.equal(ctx.resumeSeek,15);
  v._wvMetric={format:'HLS.js',failure:'DECODE'};calls[1].fail('fixture',false);
  assert.equal(calls.length,2);assert.match(nodes.playMsg.textContent,/Tente novamente/);
+ // A refreshed authorization must still explicitly contain the preferred URL.
+ const primary='https://example.invalid/title.ts';
+ ctx.chosen={kind:'movie',vodPrimary:primary,alternatives:[{format:'hls',url}],vodLibraryUrl:url};
+ ctx.startFullMedia(primary,undefined,url);
+ assert.equal(calls.at(-1).url,url);assert.equal(calls.at(-1).force,true);
+ ctx.chosen={kind:'movie',vodPrimary:primary,alternatives:[],vodLibraryUrl:url};
+ ctx.startFullMedia(primary,undefined,url);
+ assert.equal(calls.at(-1).url,primary);assert.notEqual(calls.at(-1).force,true);
  console.log('Same-source native HLS fallback is bounded and preserves position');
 }
