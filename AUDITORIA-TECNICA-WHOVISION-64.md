@@ -1,0 +1,12 @@
+# WhoVision Cinema — revisão 64: recuperação autorizada do transporte TS
+
+## Evidência confirmada
+Run 48166210549/job 147831673839: transporte contínuo aprovado, reutilização da mesma referência de fonte durante saltos e liberação ao fechar aprovadas, nova instância independente. Retomada e cancelamento de buscas aprovados. Leitor de 7 MiB externo + 1 MiB interno recebeu 15.068.445 bytes contra fonte 13.495.580 (redução de 25,3% sobre 20.180.253; 29,5% sobre 21.359.901); 1.966.080 bytes repetidos, metadados e três buscas 279 ms, quadros exatos. Gate de banda ainda reprovado. Servidor, protocolo MSX e testes web unitários aprovados na execução 48166210615; não declarar player distribuído aprovado.
+
+b99d7f7 testou retenção por frequência de acesso, com telemetria de blocos repetidos e mesmo orçamento. Run 48166799573/job 147833761049: 15.985.949 bytes, pior que política anterior; subtestes de precisão, A/V e transporte passaram, gate de banda falhou. Estratégia descartada em 4f76181, mantendo a política anterior e telemetria.
+
+## Recuperação experimental
+ef04bfe: experimental/ts_transport.mjs mantém checkpoint do último quadro efetivamente renderizado, não o alvo de busca ainda não confirmado. 99d266b + 1a7e49d + 067f961: experimental/ts_recovery.mjs aceita callback de nova autorização da mesma identidade (a integração futura deve fornecer e verificar esse escopo), no máximo duas tentativas com 1500/3000 ms, valida TS original, restaura faixa e posição, rejeita 401/403/409 e fecha motor em recusa definitiva ou escopo obsoleto. Não oferece monitor automático de falhas nem reautorização real do produto por si só. b01810f + 4f76181: teste em Chromium com mídia sintética e servidor loopback fechando sockets reais durante busca após reprodução, nova autorização de fixture 503 seguida de sucesso, checkpoint confirmado preservado, retoma quadros, recusa 403 sem segunda tentativa, fechamento e escopo inválido. Não representa desconexão total durante reprodução contínua nem perfil persistido real. 2aa6c8e inclui mudanças do módulo no gatilho CI. Run 48167259400 iniciado, ainda sem resultado conclusivo.
+
+## Release
+Somente módulo e laboratório experimentais. Sem alteração do player distribuído, TV ao vivo, homologação hospedada, produção ou infraestrutura; sem novas contratações. Próximo: verificar teste de recuperação, medir/reduzir tráfego sem flexibilizar gate, integrar adaptador ao overlay e histórico real por perfil, validar legendas/episódio e aparelho físico. Gate de paridade TS no aplicativo permanece vermelho.
