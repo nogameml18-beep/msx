@@ -17,6 +17,9 @@ def base_url(value):
 def credentials(user,password,output):
     if not all(isinstance(x,str) and 1<=len(x)<=256 and not any(ord(c)<32 for c in x) for x in (user,password)):
         raise ValueError('Credenciais inválidas')
+    # Xtream M3U links may use output=hls for the same live HLS transport.
+    # Keep the stored representation canonical; VOD extensions are independent.
+    if output=='hls':output='m3u8'
     if output not in ('mpegts','m3u8'):raise ValueError('Formato inválido')
     return dict(username=user,password=password),output
 
