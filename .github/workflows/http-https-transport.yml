@@ -17,3 +17,21 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m py_compile server.py catalog_jobs.py catalog_store.py cinema_http_transport.py hls_http_transport.py
       - run: python -m unittest -v test_http_https_transport test_cinema_http_transport test_cinema_relay_endpoint
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sh build_media_assets.sh
+      - run: sh build_cinema_ts_assets.sh "$RUNNER_TEMP/wv-ts-lab"
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Real playback in secure browser
+        run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
