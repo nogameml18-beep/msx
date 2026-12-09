@@ -383,6 +383,23 @@ class DirectTests(unittest.TestCase):
         self.assertNotIn('secret',guide[0])
         with self.assertRaises(ValueError):self.direct.epg('b','v1',self.b,'1','123')
         with self.assertRaises(ValueError):self.direct.epg('a','v1',self.a,'1','999999')
+    def test_epg_malformed_and_duplicate_rows(self):
+        from unittest.mock import patch
+        row={'title':'Notícias','start_timestamp':'1700000000','stop_timestamp':'1700003600'}
+        rows=[None,{'title':'Fora de ordem','start_timestamp':1700003600,'stop_timestamp':1700007200},
+              row,dict(row),{'title':'Invertido','start_timestamp':1700003600,'stop_timestamp':1700000000},
+              {'title':'Horário não confirmado','start_timestamp':True,'stop_timestamp':float('inf'),'start':'20:00'},
+              {'title':'', 'description':''}]
+        original=self.direct._cached
+        def cached(owner,revision,source,action,**params):
+            if action=='get_short_epg':return {'epg_listings':rows}
+            return original(owner,revision,source,action,**params)
+        with patch.object(self.direct,'_cached',side_effect=cached):
+            guide=self.direct.epg('a','v1',self.a,'1','123')
+        self.assertEqual([r['title'] for r in guide],['Notícias','Fora de ordem','Horário não confirmado'])
+        self.assertIsNone(guide[2]['start'])
+        self.assertIsNone(guide[2]['end'])
+        self.assertEqual(guide[2]['start_label'],'20:00')
     def test_details_authorized(self):
         info=self.direct.details('a','v1',self.a,'movie','1','123')
         self.assertEqual(info['plot'],'História de ação')
