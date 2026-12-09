@@ -1,7 +1,7 @@
 name: HTTP HTTPS transport regression
 on:
   push:
-    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/cinema-abertura-premium']
+    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/cinema-abertura-premium', 'fix/cinema-transicao-rapida']
   workflow_dispatch:
 permissions:
   contents: read

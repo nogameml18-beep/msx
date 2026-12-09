@@ -229,10 +229,23 @@ class GatewayBrowser(unittest.TestCase):
                     self.assertEqual(len(play_calls),1)
                     page.unroute('**/api/device/xtream/play',delay_play)
                     expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
+                    # Clicking the same playing channel must not rotate its media grant.
+                    full_calls=[]
+                    def observe_play(route):
+                        full_calls.append(1)
+                        route.continue_()
+                    page.route('**/api/device/xtream/play',observe_play)
+                    page.get_by_role('button',name=channel_name,exact=True).click()
+                    expect(page.locator('.wvPreviewStage .wvMediaLoading')).to_be_hidden()
+                    import time
+                    started=time.monotonic()
                     page.get_by_role('button',name='▶ Tela cheia',exact=True).click()
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
                     expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
                     expect(page.locator('.wvFullLoading')).to_be_hidden()
+                    self.assertEqual(full_calls,[],'A fresh preview authorization should avoid another play API call')
+                    page.unroute('**/api/device/xtream/play',observe_play)
+                    print('WV_PREVIEW_HANDOFF '+json.dumps({'format':fmt,'open_ms':round((time.monotonic()-started)*1000),'extra_play_calls':len(full_calls)}),flush=True)
                     self.assertTrue(any(p=='https' and f==fmt and st in (200,206) for p,f,st in media_requests[before:]))
                     page.keyboard.press('Escape')
                     page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
