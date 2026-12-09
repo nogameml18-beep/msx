@@ -79,7 +79,9 @@ function grid(data){
     for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){
       const screen=await call(id);grid(screen);
       const controls=screen.items.filter(i=>i.action);
-      assert.equal(controls.length,1);
+      assert.equal(controls.length,2);
+      assert.equal(controls[1].id,'wv_cinema_exit');
+      assert.equal(controls[1].action,'exit');
       assert.equal(controls[0].title,'Entrar');
       assert.equal(controls[0].focus,true);
       assert.equal(controls[0].action,'link:https://example.invalid/tv?from=msx');
