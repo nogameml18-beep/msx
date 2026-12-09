@@ -323,6 +323,79 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                 finally:
                     page.evaluate("()=>{window.setTimeout=window.wvOriginalTimeout;window.AudioContext.prototype.suspend=window.wvOriginalSuspend}")
                 print('WV_TS_OPENING_DEADLINE_CANCEL PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream'}),flush=True)
+                def verify_live_remote_isolation(channel_name):
+                    # A queued channel switch must not fire behind an open guide.
+                    calls=[]
+                    route_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/play'
+                    def record_play(route):
+                        calls.append(1);route.continue_()
+                    page.route(route_pattern,record_play)
+                    try:
+                        page.locator('#video').focus()
+                        page.evaluate("""()=>{
+                            for(const key of ['ArrowUp','ArrowRight']){
+                                const e=new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true});
+                                document.activeElement.dispatchEvent(e);
+                                if(!e.defaultPrevented)throw Error('Remote action not consumed: '+key);
+                            }
+                        }""")
+                        guide=page.locator('#wvQuickGuide')
+                        expect(guide).to_be_visible()
+                        page.wait_for_timeout(300)
+                        expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text(channel_name)
+                        page.locator('#wvQuickCategory').focus()
+                        page.keyboard.press('ArrowRight')
+                        self.assertTrue(page.evaluate("document.activeElement.classList.contains('wvQuickChannel')"))
+                        page.keyboard.press('ArrowLeft')
+                        expect(page.locator('#wvQuickCategory')).to_be_focused()
+                        page.keyboard.press('Enter')
+                        expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                        # Enter on the category returns to its channels without tuning.
+                        guide.locator('.wvQuickCategoryRow').first.focus()
+                        page.keyboard.press('Enter')
+                        expect(guide.locator('.wvQuickChannel').first).to_be_visible()
+                        # Even if the host loses focus, OK must not activate a background control.
+                        page.locator('#video').focus()
+                        page.keyboard.press('Enter')
+                        self.assertTrue(page.evaluate("document.getElementById('wvQuickGuide').contains(document.activeElement)"))
+                        legacy_key(427);legacy_key(428);legacy_key(458)
+                        fire_back()
+                        expect(guide).to_have_count(0)
+                        expect(page.locator('#video')).to_be_focused()
+                        page.keyboard.press('ArrowLeft')
+                        expect(guide).to_be_visible()
+                        fire_back()
+                        expect(page.locator('#video')).to_be_focused()
+                        # Open from an explicit control: Back restores that control.
+                        page.keyboard.press('Enter')
+                        opener=page.locator('#wvLiveInfo').get_by_role('button',name='Guia de canais',exact=True)
+                        expect(opener).to_be_focused()
+                        page.keyboard.press('Enter')
+                        expect(guide).to_be_visible()
+                        fire_back()
+                        expect(opener).to_be_focused()
+                        options=page.locator('#wvLiveOptions')
+                        options.focus()
+                        page.keyboard.press('Enter')
+                        expect(page.locator('#mediaFit')).to_be_visible()
+                        for key in ('ArrowRight','ArrowDown','ArrowLeft','ArrowUp'):
+                            page.keyboard.press(key)
+                            self.assertTrue(page.evaluate("document.activeElement.id==='wvLiveOptions'||!!document.activeElement.closest('.transportButtons')"))
+                        legacy_key(427);legacy_key(428);legacy_key(458)
+                        expect(guide).to_have_count(0)
+                        expect(page.locator('#wvEpgFull')).to_have_count(0)
+                        fire_back()
+                        expect(options).to_be_focused()
+                        expect(page.locator('#mediaFit')).to_be_hidden()
+                        fire_back()
+                        expect(page.locator('#video')).to_be_focused()
+                        expect(page.locator('#play')).to_be_visible()
+                        expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text(channel_name)
+                        self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
+                        self.assertEqual(calls,[])
+                        print('WV_LIVE_MENU_FOCUS_AND_PENDING_ZAP PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','backRestoresOpener':True,'noBackgroundPlay':True}),flush=True)
+                    finally:
+                        page.unroute(route_pattern,record_play)
                 if direct_m3u:
                     page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
                     categories=page.locator('.liveCategories .categoryButton')
@@ -342,6 +415,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.keyboard.press('Enter')
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
                     expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 2')
+                    verify_live_remote_isolation('Canal M3U 2')
                     expect(page.locator('#wvLiveInfo .wvLivePrograms')).to_contain_text('Programação não disponível')
                     expect(page.locator('#wvLiveInfo .wvLiveProgress')).to_be_hidden()
                     page.locator('#wvLiveInfo').get_by_role('button',name='Programação',exact=True).click()
@@ -464,6 +538,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.keyboard.press('Enter')
                     expect(page.locator('#wvLiveInfo')).to_be_visible()
                     if channel==0:
+                        verify_live_remote_isolation(channel_name)
                         # Browsing the quick guide must not replace the playing stream.
                         zap_calls=[]
                         def observe_zap(route):
