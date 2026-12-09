@@ -55,7 +55,7 @@ class VODFormats(unittest.TestCase):
                     multiplexed,_=make_dvb_fixture((folder/'active.ts').read_bytes())
                     (folder/'active.ts').write_bytes(multiplexed)
                 self.assertGreater((folder/'active.ts').stat().st_size,8*1024*1024)
-            active_fault={'offline':False,'blocked':0,'authorizations':0}
+            active_fault={'offline':False,'blocked':0,'authorizations':0,'http_only':False}
             active_lock=threading.Lock()
             if experimental:
                 bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
@@ -151,6 +151,8 @@ class VODFormats(unittest.TestCase):
                             active_fault['authorizations']+=1
                             active_fault['offline']=False
                     return base+'/vod-fixture/active.ts'
+                if tls and kind=='movie' and ident=='2' and active_fault['http_only']:
+                    return 'http://http-only.example.invalid/vod-fixture/direct.ts'
                 if experimental and kind=='episode':return base+'/vod-fixture/direct.ts'
                 if ident=='4':return base+'/vod-fixture/'+('direct.ts' if ext=='ts' else 'high.mp4')
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
@@ -528,6 +530,31 @@ class VODFormats(unittest.TestCase):
                             print('WV_MSX_CINEMA_ROUTE '+json.dumps({'fromMsx':True,'activatedDevice':True,'directTs':True,'seek':True,'browserOnly':True}),flush=True)
                             page.goto(base+'/tv')
                             expect(page.locator('#catalog')).to_be_visible(timeout=15000)
+                            if tls:
+                                # An HTTP-only source cannot be silently upgraded or
+                                # substituted by another format. Never send credentials.
+                                insecure_requests=[]
+                                def reject_insecure(route):
+                                    insecure_requests.append(True)
+                                    route.abort()
+                                page.route('**://http-only.example.invalid/**',reject_insecure)
+                                active_fault['http_only']=True
+                                try:
+                                    start(2)
+                                    expect(page.locator('#playBlocked')).to_be_visible()
+                                    expect(canvas).to_have_count(0)
+                                    expect(page.locator('#mediaSeek')).to_be_disabled()
+                                    expect(page.locator('#playRetry')).to_be_hidden()
+                                    page.locator('#playDiagnostics').click()
+                                    self.assertIn('WV-HTTPS',page.locator('.diagnosticReport').input_value())
+                                    page.keyboard.press('Escape')
+                                    page.wait_for_timeout(1000)
+                                    self.assertEqual(insecure_requests,[])
+                                    page.keyboard.press('Escape')
+                                finally:
+                                    active_fault['http_only']=False
+                                    page.unroute('**://http-only.example.invalid/**',reject_insecure)
+                                print('WV_TS_HTTP_ONLY '+json.dumps({'blocked':True,'noNetwork':True,'diagnostic':True,'noSilentUpgrade':True}),flush=True)
                             # A missing decoder is permanent, not a transient network fault.
                             page.evaluate("Object.defineProperty(window,'VideoDecoder',{value:undefined,configurable:true})")
                             before=len([p for p,status in evidence if p=='/vod-fixture/direct.ts'])
