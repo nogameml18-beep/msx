@@ -36,6 +36,16 @@ jobs:
       - name: MSX remote and Cinema browser regression
         if: github.ref_name == 'fix/firetv-back-confirmation' || github.ref_name == 'fix/live-premium-integracao-firetv' || github.ref_name == 'fix/firetv-native-return' || github.ref_name == 'fix/live-premium-controle-universal' || github.ref_name == 'fix/msx-controle-universal-legado' || github.ref_name == 'fix/firetv-history-transition' || github.ref_name == 'fix/msx-premium-integracao-navegacao' || github.ref_name == 'fix/firetv-single-exit' || github.ref_name == 'fix/live-epg-cache-limitado' || github.ref_name == 'fix/msx-abertura-direta-integrada' || github.ref_name == 'fix/msx-integracao-epg-abertura-direta'
         run: WV_CINEMA_ONLY=1 python -m unittest -v test_browser_player
+        env:
+          WV_VISUAL_EVIDENCE_DIR: cinema-visual-evidence
+      - name: Preserve Cinema browser screenshots (synthetic test catalog)
+        if: always() && github.ref_name == 'fix/msx-integracao-epg-abertura-direta'
+        uses: actions/upload-artifact@v4
+        with:
+          name: whovision-cinema-visual-evidence
+          path: cinema-visual-evidence/cinema-only/*.png
+          if-no-files-found: warn
+          retention-days: 14
       - name: Real playback in secure browser
         run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
       - name: Direct M3U catalogue playback in secure browser
