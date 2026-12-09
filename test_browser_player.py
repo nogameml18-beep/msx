@@ -84,7 +84,7 @@ class BrowserTests(unittest.TestCase):
                         expect(page.get_by_role('heading',name='Ative seu aparelho')).to_be_visible()
                         expect(page.locator('#entryLoginMount input:disabled')).to_have_count(3)
                         expect(page.locator('#entryLoginMount button')).to_be_disabled()
-                        expect(page.locator('#pairing')).to_have_text(re.compile(r'^\\d+$'))
+                        expect(page.locator('#pairing')).to_have_text(re.compile(r'^\d+$'))
                         for width,height in ((854,400),(1280,720),(1920,1080)):
                             page.set_viewport_size({'width':width,'height':height})
                             self.assertTrue(page.evaluate("""() => {
