@@ -1236,6 +1236,74 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='ts-repeated-session-release'):
+                        result=page.evaluate("""async ()=>{
+                            const lib=await import('/mediabunny.mjs');
+                            const {TsTransport}=await import('/ts_transport.mjs');
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;document.body.append(canvas);
+                            const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+                            const totals={cycles:0,seeks:0,retired:0,maxFrames:0,maxNodes:0,maxCacheBytes:0,closedContexts:0};
+                            let previousLease=null;
+                            async function until(engine,predicate){
+                                const deadline=performance.now()+8000;
+                                while(!predicate()){
+                                    if(engine.error)throw engine.error;
+                                    if(performance.now()>deadline)throw Error('Lifecycle deadline');
+                                    await sleep(20);
+                                }
+                            }
+                            try{
+                                for(let cycle=0;cycle<3;cycle++){
+                                    const audio=new AudioContext(),mute=audio.createGain();mute.gain.value=0;mute.connect(audio.destination);
+                                    let source;
+                                    const engine=new TsTransport(lib,canvas,audio,mute,(library,url,opts)=>(source=createTsRangeSource(library,url,opts)));
+                                    function retire(session){
+                                        if(!session)return;
+                                        if(session.frames.length||session.nodes.size||engine.session===session)throw Error('Retired session retained resources');
+                                        totals.retired++;
+                                    }
+                                    function sample(){
+                                        totals.maxFrames=Math.max(totals.maxFrames,engine.session.peakFrames);
+                                        totals.maxNodes=Math.max(totals.maxNodes,engine.session.peakNodes);
+                                        totals.maxCacheBytes=Math.max(totals.maxCacheBytes,source.received.peakCacheBytes);
+                                    }
+                                    try{
+                                        await engine.open(location.origin+'/bounded.ts');
+                                        const lease=engine.sourceLease;
+                                        if(!lease||lease===previousLease||lease.freed)throw Error('Invalid source lifecycle');
+                                        previousLease=lease;
+                                        for(const position of [12+cycle,38+cycle,8+cycle,65+cycle]){
+                                            const old=engine.session,before=engine.drawn;
+                                            await engine.seek(position);retire(old);totals.seeks++;
+                                            await engine.play();
+                                            await until(engine,()=>engine.drawn>before+2&&engine.currentTime>=position+.3);
+                                            await engine.pause();sample();
+                                            const paused=engine.currentTime;
+                                            await sleep(120);
+                                            if(Math.abs(engine.currentTime-paused)>.04||engine.sourceLease!==lease)throw Error('Pause or source changed');
+                                        }
+                                        const final=engine.session;
+                                        await engine.close();retire(final);
+                                        await Promise.allSettled(final.tasks);
+                                        if(!lease.freed||engine.sourceLease||engine.probe||engine.session||audio.state!=='closed'||source.cachedRanges().length)throw Error('Close retained resources');
+                                        const requests=source.received.calls,drawn=engine.drawn;
+                                        await sleep(100);
+                                        if(source.received.calls!==requests||engine.drawn!==drawn)throw Error('Closed engine continued work');
+                                        totals.closedContexts++;totals.cycles++;
+                                    }finally{await engine.close();}
+                                }
+                            }finally{canvas.remove();}
+                            return totals;
+                        }""")
+                        self.assertEqual(result['cycles'],3)
+                        self.assertEqual(result['seeks'],12)
+                        self.assertEqual(result['retired'],12)
+                        self.assertEqual(result['closedContexts'],3)
+                        self.assertLessEqual(result['maxFrames'],8)
+                        self.assertLessEqual(result['maxNodes'],96)
+                        self.assertLessEqual(result['maxCacheBytes'],7*1024*1024)
+                        print('WV_TS_REPEAT_LIFECYCLE '+json.dumps(result),flush=True)
                     with self.subTest(mode='ts-cancel-late-metadata'):
                         result=page.evaluate("""async ()=>{
                             const {TsTransport}=await import('/ts_transport.mjs');
