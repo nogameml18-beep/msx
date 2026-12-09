@@ -60,8 +60,9 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(conn.request.call_args.kwargs['headers']['Range'],'bytes=0-3')
             conn.close.assert_called_once()
         for url in ('http://fixture.invalid/movie/1.m3u8','http://fixture.invalid/movie/1xts','http://user:secret@fixture.invalid/1.ts'):
-            with self.subTest(url=url),self.assertRaises(ValueError),patch.object(media,'public_addresses') as resolve:
-                with media.open_range(url,'bytes=0-3'):pass
+            with self.subTest(url=url),patch.object(media,'public_addresses') as resolve:
+                with self.assertRaises(ValueError):
+                    with media.open_range(url,'bytes=0-3'):pass
                 resolve.assert_not_called()
 
 if __name__=='__main__':unittest.main()
