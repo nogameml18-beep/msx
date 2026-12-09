@@ -77,6 +77,13 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
     def test_four_transports(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             folder=Path(tmp)
+            homologation=os.environ.get('WV_HOMOLOGATION_IMAGE_E2E')=='1'
+            if homologation:
+                from cinema_homologation import SHORT_HOST, SHORT_ORIGIN, eligible
+                self.assertEqual(Path(server.__file__).resolve(),Path('/app/server.py'))
+                self.assertTrue(server.RAILWAY and server.TS_PILOT is not None and server.HLS_PILOT is not None)
+                self.assertTrue(eligible(os.environ,server.PUBLIC_ORIGINS,[SHORT_HOST]))
+                self.assertEqual(os.environ.get('WV_CINEMA_TS_CANDIDATE'),'0')
             generate(folder)
             cert,key=folder/'cert.pem',folder/'key.pem'
             subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=provider.invalid','-addext','subjectAltName=DNS:provider.invalid,IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -112,8 +119,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     self.end_headers()
                     try:self.wfile.write(data[start:end+1])
                     except (BrokenPipeError,ConnectionResetError):pass
-            def listener(handler,tls=False):
-                srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler)
+            def listener(handler,tls=False,port=0):
+                cls=server.BoundedHTTPServer if homologation and handler is server.Handler else http.server.ThreadingHTTPServer
+                srv=cls(('127.0.0.1',port),handler)
                 if tls:srv.socket=tls_context.wrap_socket(srv.socket,server_side=True)
                 thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
                 stack.callback(srv.server_close);stack.callback(thread.join,2);stack.callback(srv.shutdown)
@@ -132,7 +140,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
             stack.enter_context(patch.object(hls,'public_addresses',addresses))
             stack.enter_context(patch.object(socket,'create_connection',routed))
             stack.enter_context(patch.object(ssl,'create_default_context',return_value=trusted))
-            stack.enter_context(patch.multiple(server,DB=folder/'legacy.sqlite3',PASSWORD='fixture-test-password',ADMIN_EMAIL='admin@example.invalid',RAILWAY=False,PUBLIC='',PUBLIC_ORIGINS={},TS_PILOT=ts.PilotGrants(),HLS_PILOT=hls.HlsSessions()))
+            fixture_state=dict(DB=folder/'legacy.sqlite3',PASSWORD='fixture-test-password',ADMIN_EMAIL='admin@example.invalid')
+            if not homologation:fixture_state.update(RAILWAY=False,PUBLIC='',PUBLIC_ORIGINS={},TS_PILOT=ts.PilotGrants(),HLS_PILOT=hls.HlsSessions())
+            stack.enter_context(patch.multiple(server,**fixture_state))
             server.SESSIONS.clear();server.ATTEMPTS.clear();server.init()
             @contextlib.contextmanager
             def catalog(url):
@@ -165,8 +175,10 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         result=cinema_candidate.response(path,html,Path(server.__file__).parent,verified_bundle=bundle)
                         if result:return self.send(*result)
                     return super().do_GET()
-            front=listener(Front,True)
-            base='https://127.0.0.1:'+str(front.server_port)
+            # In the deployment-image gate use the original handler, not the
+            # laboratory renderer or forced pilot methods. TLS is local only.
+            front=listener(server.Handler if homologation else Front,True,443 if homologation else 0)
+            base=SHORT_ORIGIN if homologation else 'https://127.0.0.1:'+str(front.server_port)
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(channel='chromium')
                 ctx=browser.new_context(viewport={'width':1280,'height':720},ignore_https_errors=True)
@@ -194,8 +206,17 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         document.activeElement.dispatchEvent(event);
                         if(!event.defaultPrevented)throw Error('Remote navigation not consumed: '+args.code);
                     }""",{'code':code,'key':key,'repeat':repeat})
-                page.goto(base+'/tv')
+                initial=page.goto(base+'/tv')
                 self.assertTrue(page.evaluate("window.isSecureContext && location.protocol==='https:' && typeof VideoDecoder==='function'"))
+                if homologation:
+                    import hashlib
+                    self.assertEqual(initial.status,200)
+                    self.assertIn('var cinemaOnly=true;',initial.text())
+                    self.assertIn('window.__wvLabBoundedSource=true;',initial.text())
+                    module=ctx.request.get(base+'/lab-ts/mediabunny.mjs')
+                    self.assertEqual(module.status,200)
+                    self.assertEqual(hashlib.sha256(module.body()).hexdigest(),'10d057e8c1083f9bcdbf7e7bd3a4bc48f71484c199574aabf8eaa60d9efd6b66')
+                    print('WV_HOMOLOGATION_IMAGE_ENGINE_ACTIVE PASS',flush=True)
                 expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                 mac=page.locator('#code').inner_text()
                 login=ctx.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
@@ -269,8 +290,13 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     old=page.evaluate(f"({engine}).currentTime")
                     page.locator('#mediaForward10').click()
                     page.wait_for_function(f"(old)=>Math.abs(({engine}).currentTime-(old+10))<1",arg=old,timeout=15000)
+                    if homologation and fmt=='ts':
+                        page.wait_for_function(f"(old)=>Math.abs(({engine}).confirmedPosition-(old+10))<1.5",arg=old,timeout=15000)
+                        expect(page.locator('#mediaSeek')).to_be_enabled()
                     page.locator('#mediaBack10').click()
                     page.wait_for_function(f"(old)=>Math.abs(({engine}).currentTime-old)<1",arg=old,timeout=15000)
+                    if homologation and fmt=='ts':
+                        page.wait_for_function(f"(old)=>Math.abs(({engine}).confirmedPosition-old)<1.5",arg=old,timeout=15000)
                     # A TS seek publishes its position before the async command
                     # releases the controls. Wait for readiness, like a real remote user.
                     expect(page.locator('#mediaSeek')).to_be_enabled()
@@ -291,8 +317,28 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     if fmt=='ts':self.assertTrue(any(r for p,n,r in events))
                     elif fmt=='hls':self.assertTrue(any(n.endswith('.ts') for p,n,r in events))
                     else:self.assertTrue(any(n.endswith('.mp4') and r for p,n,r in events))
+                    checkpoint=page.evaluate(f"({engine})?.{pos}")
                     page.keyboard.press('Escape')
                     expect(page.locator('#catalog')).to_be_visible()
+                    if homologation and fmt=='ts' and protocol=='http':
+                        # Closing the player and reloading must retain the actual
+                        # decoded checkpoint in the selected profile, not start at zero.
+                        expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                        record="""()=>Object.keys(localStorage).filter(k=>k.includes('wv_resume_v1')).flatMap(k=>Object.values(JSON.parse(localStorage.getItem(k)||'{}')).filter(r=>r.name==='Filme 2').map(r=>({key:k,position:r.position})))"""
+                        saved=page.evaluate(record)
+                        self.assertEqual(len(saved),1,saved)
+                        self.assertGreaterEqual(saved[0]['position'],checkpoint-1.5)
+                        page.reload()
+                        tile=page.locator('.continueTile').filter(has_text='Filme 2')
+                        expect(tile).to_be_visible(timeout=15000)
+                        self.assertEqual(page.evaluate(record),saved)
+                        tile.click()
+                        if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                        page.wait_for_function("p=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs;return e?.drawn>0&&e.confirmedPosition>=p-1.5&&e.confirmedPosition<=p+4}",arg=saved[0]['position'],timeout=15000)
+                        resumed=page.evaluate("document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition")
+                        page.keyboard.press('Escape')
+                        expect(page.locator('#catalog')).to_be_visible()
+                        print('WV_HOMOLOGATION_HTTP_TS_RESUME '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','checkpoint':saved[0]['position'],'resumed':resumed,'sameProfile':True,'confirmedForwardBack':True}),flush=True)
                     print('WV_GATEWAY_PLAYBACK '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
                 # Fault injection: suspend never resolves, as may happen in a
                 # defective media environment. Compress only the startup timer.
