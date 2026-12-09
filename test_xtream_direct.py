@@ -327,6 +327,21 @@ class DirectTests(unittest.TestCase):
         self.assertIsNone(source_from_m3u('https://example.invalid/list.m3u'))
         self.assertTrue(self.direct.probe(self.a))
         self.assertEqual(self.calls,[('alice','auth','')])
+    def test_hls_output_alias_preserves_live_and_vod_formats(self):
+        for output in ('hls','m3u8','mpegts'):
+            with self.subTest(output=output):
+                source=source_from_m3u('http://origin.example/get.php?username=alice&password=fixture&type=m3u_plus&output='+output)
+                self.assertEqual(source['output'],'mpegts' if output=='mpegts' else 'm3u8')
+                d=self.direct
+                live=d.page('a','v1',source,'live','1')['items'][0]
+                movie=d.page('a','v1',source,'movie','1')['items'][0]
+                series=d.page('a','v1',source,'series','1')['items'][0]
+                episode=d.episodes('a','v1',source,series['token'])[0]
+                self.assertTrue(d.playback('a','v1',source,live['token']).endswith('.ts' if output=='mpegts' else '.m3u8'))
+                self.assertTrue(d.playback('a','v1',source,movie['token']).endswith('.mp4'))
+                self.assertTrue(d.playback('a','v1',source,episode['token']).endswith('.mkv'))
+        with self.assertRaises(ValueError):
+            source_from_m3u('http://origin.example/get.php?username=alice&password=fixture&type=m3u_plus&output=unknown')
     def test_pagination_and_isolation(self):
         d=self.direct
         p=d.page('a','v1',self.a,'movie','1')
