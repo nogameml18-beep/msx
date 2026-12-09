@@ -1,0 +1,53 @@
+name: Cinema TS dependency qualification
+on:
+  push:
+    branches: [whovision-cinema-v1]
+    paths: [.github/workflows/cinema-ts-dependency.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Inspect exact registry package, compare archive integrity and record bundle provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          export npm_config_registry=https://registry.npmjs.org/
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cd "$tmp"
+          npm view mediabunny@1.66.5 --json > metadata.json
+          npm pack --ignore-scripts --json mediabunny@1.66.5 > pack.json
+          node --input-type=commonjs - <<'NODE'
+          const fs=require('node:fs'),crypto=require('node:crypto');
+          const meta=JSON.parse(fs.readFileSync('metadata.json','utf8'));
+          const [pack]=JSON.parse(fs.readFileSync('pack.json','utf8'));
+          if(meta.name!=='mediabunny'||meta.version!=='1.66.5'||meta.license!=='MPL-2.0')throw Error('Unexpected registry metadata');
+          if(pack.filename!=='mediabunny-1.66.5.tgz')throw Error('Unexpected archive name');
+          const digest='sha512-'+crypto.createHash('sha512').update(fs.readFileSync(pack.filename)).digest('base64');
+          if(digest!==meta.dist.integrity||digest!==pack.integrity)throw Error('Archive integrity mismatch');
+          const names=pack.files.map(f=>f.path);
+          if(!names.includes('dist/bundles/mediabunny.mjs')||!names.includes('LICENSE'))throw Error('Required distribution files absent');
+          console.log('WV_TS_PACKAGE '+JSON.stringify({name:meta.name,version:meta.version,license:meta.license,integrity:digest,repository:meta.repository,dependencies:meta.dependencies||{},gitHead:meta.gitHead||null,sourceFiles:names.filter(n=>n.startsWith('src/')&&/\.tsx?$/.test(n)).length}));
+          NODE
+          tar -xOzf mediabunny-1.66.5.tgz package/dist/bundles/mediabunny.mjs > mediabunny.mjs
+          tar -xOzf mediabunny-1.66.5.tgz package/LICENSE > mediabunny.LICENSE
+          test -s mediabunny.mjs
+          test -s mediabunny.LICENSE
+          node --input-type=module - <<'NODE'
+          import * as engine from './mediabunny.mjs';
+          import {createHash} from 'node:crypto';
+          import {readFileSync} from 'node:fs';
+          for(const name of ['Input','CustomSource','VideoSampleSink','AudioSampleSink','MpegTsInputFormat']){
+            if(typeof engine[name]!=='function')throw Error('Required API absent: '+name);
+          }
+          const hash=file=>createHash('sha256').update(readFileSync(file)).digest('hex');
+          console.log('WV_TS_BUNDLE '+JSON.stringify({bytes:readFileSync('mediabunny.mjs').length,sha256:hash('mediabunny.mjs'),licenseSha256:hash('mediabunny.LICENSE'),api:'PASS'}));
+          NODE
+          # Evidence only. No public deployment or automatic trust/pin updates.
