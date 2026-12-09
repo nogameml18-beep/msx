@@ -1,0 +1,244 @@
+"""Opt-in HLS gateway for authorized device playback. No browser-supplied upstream URL."""
+import contextlib
+import hashlib
+import http.client
+import re
+import secrets
+import socket
+import ssl
+import threading
+import time
+from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlsplit
+from catalog_jobs import validate_url
+from cinema_http_transport import public_addresses, range_bounds, response_range
+
+PREFIX='/api/device/hls/'
+MANIFEST_MAX=2*1024*1024
+MEDIA_MAX=16*1024*1024
+CHUNK=64*1024
+SESSION_SECONDS=7200
+SESSION_BYTES=1024*1024*1024
+HOURLY_BYTES=2*1024*1024*1024
+MAX_SESSIONS=32
+MAX_REFS=4096
+URI=re.compile(r'(?:^|,)URI="([^"\r\n]+)"')
+URI_TAGS={'#EXT-X-KEY','#EXT-X-MAP','#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF',
+          '#EXT-X-SESSION-KEY','#EXT-X-SESSION-DATA'}
+UNSUPPORTED={'#EXT-X-DEFINE','#EXT-X-CONTENT-STEERING','#EXT-X-PART','#EXT-X-PRELOAD-HINT',
+             '#EXT-X-RENDITION-REPORT','#EXT-X-SKIP'}
+TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
+RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:m3u8|bin)')
+
+def eligible_url(url):
+    u,_=validate_url(url)
+    return u.path.lower().endswith('.m3u8')
+
+@dataclass(repr=False)
+class Session:
+    device:str
+    tokenhash:str
+    owner:str
+    revision:str
+    mode:str
+    deadline:float
+    refs:dict=field(default_factory=dict)
+    reverse:dict=field(default_factory=dict)
+    used:int=0
+
+class HlsSessions:
+    def __init__(self,clock=time.monotonic):
+        self.clock=clock
+        self.lock=threading.Lock()
+        self.sessions={}
+        self.inflight=0
+        self.hour=clock()
+        self.used=0
+
+    def _sweep(self):
+        now=self.clock()
+        for k,row in list(self.sessions.items()):
+            if row.deadline<=now:
+                del self.sessions[k]
+        if now-self.hour>=3600:
+            self.hour=now
+            self.used=0
+
+    @staticmethod
+    def key(ticket):
+        if not isinstance(ticket,str) or not TOKEN.fullmatch(ticket):
+            raise PermissionError('Sessão inválida')
+        return hashlib.sha256(ticket.encode()).hexdigest()
+
+    def issue(self,device,tokenhash,owner,revision,mode,url):
+        if mode not in ('xtream','m3u') or not eligible_url(url):
+            raise ValueError('Fonte HLS inválida')
+        ticket=secrets.token_urlsafe(32)
+        row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS)
+        with self.lock:
+            self._sweep()
+            for key,old in list(self.sessions.items()):
+                if old.device==device:
+                    del self.sessions[key]
+            if len(self.sessions)>=MAX_SESSIONS:
+                raise RuntimeError('Limite de sessões')
+            self.sessions[self.key(ticket)]=row
+            return self._resource(row,ticket,url,True)
+
+    def _resource(self,row,ticket,url,manifest):
+        validate_url(url)
+        key=(url,bool(manifest))
+        ident=row.reverse.get(key)
+        if ident is None:
+            if len(row.refs)>=MAX_REFS:
+                raise RuntimeError('Limite de recursos')
+            ident=secrets.token_hex(16)+('.m3u8' if manifest else '.bin')
+            row.reverse[key]=ident
+            row.refs[ident]=key
+        return PREFIX+ticket+'/'+ident
+
+    def reference(self,row,ticket,url,manifest):
+        with self.lock:
+            if self.sessions.get(self.key(ticket)) is not row or row.deadline<=self.clock():
+                raise PermissionError('Sessão inválida')
+            return self._resource(row,ticket,url,manifest)
+
+    def charge(self,row,n):
+        with self.lock:
+            self._sweep()
+            if row.deadline<=self.clock() or row.used+n>SESSION_BYTES or self.used+n>HOURLY_BYTES:
+                raise RuntimeError('Limite de banda')
+            row.used+=n
+            self.used+=n
+
+    @contextlib.contextmanager
+    def lease(self,ticket,ident,authorize):
+        key=self.key(ticket)
+        if not RESOURCE.fullmatch(ident):
+            raise PermissionError('Recurso inválido')
+        with self.lock:
+            self._sweep()
+            row=self.sessions.get(key)
+            if not row or ident not in row.refs:
+                raise PermissionError('Sessão inválida')
+            if self.inflight>=4:
+                raise RuntimeError('Transporte ocupado')
+            self.inflight+=1
+            url,manifest=row.refs[ident]
+        try:
+            if not authorize(row):
+                raise PermissionError('Sessão inválida')
+            yield row,url,manifest
+        finally:
+            with self.lock:
+                self.inflight-=1
+
+def rewrite_manifest(data,base,register):
+    if len(data)>MANIFEST_MAX:
+        raise ValueError('Manifesto excede limite')
+    try:
+        lines=data.decode('utf-8-sig').splitlines()
+    except UnicodeError:
+        raise ValueError('Manifesto inválido') from None
+    if not lines or lines[0].strip()!='#EXTM3U':
+        raise ValueError('Manifesto inválido')
+    out=[]
+    next_playlist=False
+    def register_uri(value,playlist=False):
+        if not value or '{$' in value or any(c.isspace() or ord(c)<32 for c in value):
+            raise ValueError('Referência HLS inválida')
+        target=urljoin(base,value)
+        validate_url(target)
+        return register(target,playlist or urlsplit(target).path.lower().endswith('.m3u8'))
+    for raw in lines:
+        line=raw.strip()
+        if not line:
+            out.append('')
+            continue
+        if not line.startswith('#'):
+            out.append(register_uri(line,next_playlist))
+            next_playlist=False
+            continue
+        tag,sep,attrs=line.partition(':')
+        if tag in UNSUPPORTED:
+            raise ValueError('Variante HLS não suportada no piloto')
+        if tag=='#EXT-X-STREAM-INF':
+            next_playlist=True
+        if sep and re.search(r'(?:^|,)[A-Z0-9-]*URI\s*=',attrs):
+            if tag not in URI_TAGS or not URI.search(attrs):
+                raise ValueError('Atributo HLS não suportado')
+            if tag in ('#EXT-X-KEY','#EXT-X-SESSION-KEY'):
+                if re.search(r'(?:^|,)KEYFORMAT="(?!identity")',attrs):
+                    raise ValueError('DRM não suportado neste transporte')
+            attrs=URI.sub(lambda m:m.group(0).replace('"'+m.group(1)+'"','"'+register_uri(m.group(1),tag in ('#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF'))+'"'),attrs)
+            line=tag+':'+attrs
+        out.append(line)
+    result=('\n'.join(out)+'\n').encode('utf-8')
+    if len(result)>MANIFEST_MAX:
+        raise ValueError('Manifesto excede limite')
+    return result
+
+@contextlib.contextmanager
+def upstream(url,range_header=None):
+    """Bounded public DNS, pinned socket and verified TLS. No redirects to other hosts."""
+    conn=None
+    current=url
+    try:
+        for hop in range(4):
+            u,port=validate_url(current)
+            ip=public_addresses(u.hostname,port)
+            conn=(http.client.HTTPSConnection(u.hostname,port,timeout=12,context=ssl.create_default_context())
+                  if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=12))
+            conn._create_connection=lambda address,timeout=None,source_address=None:socket.create_connection((ip,port),timeout,source_address)
+            headers={'Accept':'*/*','Accept-Encoding':'identity','User-Agent':'WhoVision-Media/1.0','Connection':'close'}
+            if range_header:
+                headers['Range']=range_header
+            conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers=headers)
+            response=conn.getresponse()
+            if response.status in (301,302,303,307,308):
+                locations=[v for k,v in response.getheaders() if k.lower()=='location']
+                if hop==3 or len(locations)!=1 or not locations[0] or any(c.isspace() for c in locations[0]):
+                    raise ValueError('Redirecionamento HLS inválido')
+                target=urljoin(current,locations[0])
+                nxt,_=validate_url(target)
+                if nxt.hostname.lower()!=u.hostname.lower() or (u.scheme=='https' and nxt.scheme!='https'):
+                    raise ValueError('Redirecionamento HLS não autorizado')
+                conn.close();conn=None;current=target
+                continue
+            raw=response.getheaders()
+            for name in ('content-length','content-range','content-encoding','transfer-encoding'):
+                if sum(k.lower()==name for k,v in raw)>1:
+                    raise ValueError('Cabeçalhos ambíguos')
+            if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
+                raise ValueError('Codificação inválida')
+            if range_header:
+                start,end=range_bounds(range_header)
+                response_range(response.status,{k:response.getheader(k,'') for k in ('Content-Range','Content-Length','Content-Encoding','Transfer-Encoding')},start,end)
+            elif response.status!=200:
+                raise ValueError('Origem HLS indisponível')
+            yield response,current
+            return
+    except (OSError,http.client.HTTPException):
+        raise ValueError('Falha na origem HLS') from None
+    finally:
+        if conn:conn.close()
+
+def bounded_read(response,limit,charge):
+    length=response.getheader('Content-Length')
+    if length is not None:
+        if not length.isdecimal() or len(length)>12 or int(length)>limit:
+            raise ValueError('Recurso excede limite')
+        expected=int(length)
+    else:
+        expected=None
+    remaining=limit
+    while True:
+        chunk=response.read(min(CHUNK,remaining+1))
+        if not chunk:break
+        if len(chunk)>remaining:
+            raise ValueError('Recurso excede limite')
+        charge(len(chunk))
+        remaining-=len(chunk)
+        yield chunk
+    if expected is not None and limit-remaining!=expected:
+        raise ValueError('Recurso incompleto')
