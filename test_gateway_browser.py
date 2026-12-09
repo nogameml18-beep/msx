@@ -493,6 +493,10 @@ class GatewayBrowser(unittest.TestCase):
                         page.unroute('**/api/device/xtream/play',transient_zap)
                         print('WV_LIVE_AUTO_ZAP_RECOVERY '+json.dumps({'injected_status':503,'attempts':2,'recovered':True}),flush=True)
                         print('WV_LIVE_PREMIUM_ZAP '+json.dumps({'guide':True,'rapid_keys':3,'authorizations':1,'last_channel':True}),flush=True)
+                    if page.locator('#play').evaluate("el=>el.classList.contains('wvLiveControlMode')"):
+                        page.keyboard.press('Escape')
+                        expect(page.locator('#play')).to_be_visible()
+                        expect(page.locator('#video')).to_be_focused()
                     page.keyboard.press('Escape')
                     expect(page.locator('#wvLiveInfo')).to_have_count(0)
                     page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
