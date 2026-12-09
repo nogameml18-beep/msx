@@ -4,6 +4,8 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
     if(![32768,65536,131072].includes(blockSize)||![524288,1048576].includes(innerCache)||!['none','fileSystem','network'].includes(prefetch))throw Error('Invalid range cache policy');
     const parsed=new URL(url,location.href);
     if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password||!/\.ts$/i.test(parsed.pathname)||(location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Invalid TS range source');
+    if(relayTicket!==null&&(!/^[A-Za-z0-9_-]{43}$/.test(relayTicket)||parsed.origin!==location.origin||parsed.pathname!=='/api/device/cinema-range.ts'||parsed.search||parsed.hash))throw Error('Invalid media grant destination');
+    if(parsed.pathname==='/api/device/cinema-range.ts'&&!relayTicket)throw Error('Missing media grant');
     url=parsed.href;
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
     const controller=new AbortController(), blockLimit=blockSize, cacheLimit=8*1024*1024-innerCache, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0,activeReads:0,peakActiveReads:0,rejectedReads:0,peakPendingBlocks:0};
@@ -18,7 +20,8 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
         try{return await readRange(start,end,request.signal)}finally{clearTimeout(timer);controller.signal.removeEventListener('abort',abort)}
     }
     async function readRange(start,end,signal){
-        const response=await fetch(url,{...options,signal,headers:{Range:'bytes='+start+'-'+(end-1)}});
+        const headers={Range:'bytes='+start+'-'+(end-1)};if(relayTicket)headers['X-WV-Media-Grant']=relayTicket;
+        const response=await fetch(url,{...options,signal,headers});
         const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range')||'');
         if(response.status!==206||!match||Number(match[1])!==start||Number(match[2])!==end-1||
            !Number.isSafeInteger(Number(match[3]))||Number(match[3])<end||
