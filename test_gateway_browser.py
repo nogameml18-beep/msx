@@ -160,8 +160,15 @@ class GatewayBrowser(unittest.TestCase):
                     before=len(origin_events);r_before=len(media_requests)
                     page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
                     page.locator('#content .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
+                    resolve_calls=[]
+                    def observe_resolve(route):
+                        resolve_calls.append(1)
+                        route.continue_()
+                    page.route('**/api/device/xtream/resolve',observe_resolve)
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
+                    self.assertEqual(resolve_calls,[],'Valid signed catalog token should avoid redundant resolve')
+                    page.unroute('**/api/device/xtream/resolve',observe_resolve)
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
                     pos='confirmedPosition' if fmt=='ts' else 'currentTime'
                     page.wait_for_function(f"({engine})?.{pos}>1",timeout=35000)
@@ -213,6 +220,9 @@ class GatewayBrowser(unittest.TestCase):
                         play_calls.append(1)
                         import time
                         time.sleep(0.45)
+                        if channel==0 and len(play_calls)==1:
+                            route.fulfill(status=503,content_type='application/json',body=json.dumps({'error':'Temporary fixture outage'}))
+                            return
                         route.continue_()
                     page.route('**/api/device/xtream/play',delay_play)
                     page.get_by_role('button',name=channel_name,exact=True).click()
@@ -226,7 +236,8 @@ class GatewayBrowser(unittest.TestCase):
                         raise
                     expect(page.locator('.wvPreviewStage .wvMediaLoading')).to_be_hidden()
                     expect(page.locator('.wvPreviewStage .previewVideo')).to_have_css('opacity','1')
-                    self.assertEqual(len(play_calls),1)
+                    self.assertEqual(len(play_calls),2 if channel==0 else 1)
+                    if channel==0:print('WV_PREVIEW_RECOVERY '+json.dumps({'injected_status':503,'attempts':len(play_calls),'recovered':True}),flush=True)
                     page.unroute('**/api/device/xtream/play',delay_play)
                     expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
                     # Clicking the same playing channel must not rotate its media grant.
@@ -243,6 +254,7 @@ class GatewayBrowser(unittest.TestCase):
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
                     expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
                     expect(page.locator('.wvFullLoading')).to_be_hidden()
+                    expect(page.locator('.wvPreviewStage .previewVideo')).to_have_css('opacity','0')
                     self.assertEqual(full_calls,[],'A fresh preview authorization should avoid another play API call')
                     page.unroute('**/api/device/xtream/play',observe_play)
                     print('WV_PREVIEW_HANDOFF '+json.dumps({'format':fmt,'open_ms':round((time.monotonic()-started)*1000),'extra_play_calls':len(full_calls)}),flush=True)
