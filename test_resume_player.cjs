@@ -275,6 +275,31 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  console.log('WV_CINEMA_VERIFIED_CATALOG_TRANSIENT_RECOVERY PASS (17 cases)');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
+/* Cinema: playlist refresh callbacks belong to the initiating device and token. */
+(async()=>{
+ const flush=()=>new Promise(r=>setImmediate(r));
+ for(const scenario of ['normal','duplicate','changed','token-only','late-poll','late-error','late-timer','failure','blocked']){
+  const pending=[],timers=[],requests=[];let renders=0,syncs=0;
+  const c=vm.createContext({refreshBusy:false,refreshNote:'',active:true,profileDevice:'a',token:'token-a',current:'provider',settingsScreen(){renders++},sync(){syncs++},
+   post(path,data){requests.push({path,data});return new Promise((ok,fail)=>pending.push({ok,fail}))},setTimeout(fn){timers.push(fn)}});
+  vm.runInContext(js.slice(js.indexOf('function refreshPlaylist()'),js.indexOf('function settingsScreen()')),c);
+  c.refreshPlaylist();
+  if(scenario==='normal'||scenario==='duplicate'){if(scenario==='duplicate')c.refreshPlaylist();pending.shift().ok({state:'ready'});await flush()}
+  else if(scenario==='changed'){c.profileDevice='b';c.token='token-b';pending.shift().ok({state:'ready'});await flush()}
+  else if(scenario==='token-only'){c.token='token-b';pending.shift().ok({state:'ready'});await flush()}
+  else if(scenario==='late-error'){c.profileDevice='b';c.token='token-b';pending.shift().fail(Error('old-session-error'));await flush()}
+  else if(scenario==='blocked'){c.active=false;pending.shift().ok({state:'ready'});await flush()}
+  else{pending.shift().ok({state:'running',playlist:'p',id:'job-a'});await flush();assert.equal(requests[1].data.token,'token-a');
+   if(scenario==='late-poll'){c.profileDevice='b';c.token='token-b';pending.shift().ok({state:'running',count:999});await flush()}
+   else if(scenario==='late-timer'){pending.shift().ok({state:'running',count:10});await flush();c.token='token-b';timers.shift()();await flush()}
+   else{pending.shift().ok({state:'failed'});await flush()}}
+  assert.equal(c.refreshBusy,false,scenario);assert.equal(timers.length,0,scenario);assert.equal(pending.length,0,scenario);
+  if(scenario==='normal'||scenario==='duplicate'){assert.equal(syncs,1,scenario);assert.equal(requests.length,1,scenario);assert.equal(renders,2,scenario)}
+  else{assert.equal(syncs,0,scenario);assert.equal(requests.length,['late-poll','late-timer','failure'].includes(scenario)?2:1,scenario);if(scenario==='failure')assert.match(c.refreshNote,/preservado/);else assert.equal(c.refreshNote,'',scenario);if(scenario==='late-poll')assert.equal(renders,1,scenario)}
+ }
+ console.log('WV_CINEMA_REFRESH_SESSION_ISOLATION PASS (9 cases)');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
 /* Live preview requests have deadlines and cannot follow an obsolete selection. */
 {
  const start=js.indexOf('function preview(i,b)'),end=js.indexOf("\\ndirectPost('categories',{kind:'live'})",start);
