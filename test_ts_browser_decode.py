@@ -1236,6 +1236,33 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='ts-cancel-late-metadata'):
+                        result=page.evaluate("""async ()=>{
+                            const {TsTransport}=await import('/ts_transport.mjs');
+                            let cases=0;
+                            for(const phase of ['open-timestamp','start-codec','start-timestamp']){
+                                let release,enteredResolve,disposed=0,durationReads=0,observerStarts=0,sinkStarts=0;
+                                const entered=new Promise(r=>enteredResolve=r),gate=new Promise(r=>release=r);
+                                const delay=async value=>{enteredResolve();await gate;return value};
+                                const canvas=document.createElement('canvas');
+                                const audio={destination:{},currentTime:0,suspend:async()=>{},close:async()=>{}};
+                                const video={canDecode:async()=>true,getFirstTimestamp:()=>phase.endsWith('timestamp')?delay(0):Promise.resolve(0),computeDuration:async()=>{durationReads++;return 90}};
+                                const track={canDecode:()=>phase==='start-codec'?delay(true):Promise.resolve(true)};
+                                class Sink{constructor(){sinkStarts++}}
+                                const engine=new TsTransport({VideoSampleSink:Sink,AudioBufferSink:Sink},canvas,audio,audio.destination,null,null,{start:()=>observerStarts++});
+                                engine.makeInput=()=>({getPrimaryVideoTrack:async()=>video,getAudioTracks:async()=>[track],dispose:()=>disposed++});
+                                engine.duration=90;
+                                const operation=(phase==='open-timestamp'?engine.open(location.origin+'/fixture.ts'):engine.startAt(5)).then(()=>null,e=>e);
+                                await Promise.race([entered,new Promise((_,reject)=>setTimeout(()=>reject(Error('Gate not entered '+phase)),2000))]);
+                                await engine.close();release();
+                                const error=await operation;
+                                if(!error||!engine.closed||engine.ready||engine.session||engine.probe||durationReads||observerStarts||sinkStarts||disposed!==1)throw Error('Late metadata escaped canceled session '+phase);
+                                cases++;
+                            }
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],3)
+                        print('WV_TS_CANCEL_METADATA '+json.dumps(result),flush=True)
                     with self.subTest(mode='ts-capability-errors'):
                         result=page.evaluate("""async ()=>{
                             const {TsTransport,TsCapabilityError}=await import('/ts_transport.mjs');
