@@ -45,7 +45,8 @@
     refreshTransport=function(){if(session){if(session.binding)session.binding.refresh();return}return originalRefresh()};
     ['loadedmetadata','durationchange','timeupdate','playing','pause','ended','error','progress','emptied'].forEach(function(event){$('video').removeEventListener(event,originalRefresh);$('video').addEventListener(event,refreshTransport)});
     applyTransportFit=function(){originalFit();if(session)session.canvas.style.objectFit=['contain','cover','fill'][transportFit]};
-    function error(s){
+    function error(s,cause){
+        var permanent=!!(s.capabilityError&&cause instanceof s.capabilityError);
         if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
         s.failed=true;clearCinemaIdle();clearMarathon();
         if(s.engine&&s.engine.confirmedPosition>=10){
@@ -55,6 +56,11 @@
         if(s.binding){s.binding.dispose(false);s.binding=null}
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
         else if(s.audio)Promise.resolve(s.audio.close()).catch(function(){});
+        if(permanent){
+            clearPlaybackRetry();show('playRetry',false);$('mediaTracks').disabled=true;
+            $('playMsg').textContent=cause.code==='UNKNOWN_DURATION'?'A fonte MPEG-TS não informa uma duração utilizável para avanço e retomada.':'A fonte MPEG-TS não possui faixas de vídeo e áudio compatíveis com este dispositivo.';
+            $('back').focus();return;
+        }
         show('playRetry',true);
         // Reuse the existing bounded retry and real licensing path. The same
         // budget is shared by decoder and authorization transport failures.
@@ -145,6 +151,7 @@
                 s.subtitleObserver=observer;
                 s.subtitleMenu=modules[2].bindSubtitleMenu({observer:observer,preferences:prefs,scope:scope,isCurrent:valid});
             }
+            s.capabilityError=parts[1].TsCapabilityError;
             var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory,configureTrack,observer);
             canvas._wvTs=engine; // lab assertion only; never persisted
             await engine.open(url);if(!valid())return;
@@ -153,7 +160,7 @@
             if(!valid())return;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
                 onCheckpoint:function(k,row){if(s.ended&&!row.completed&&engine.currentTime<engine.duration-.5){s.ended=false;clearMarathon()}if(!s.ended)saveConfirmedVodCheckpoint(k,row)},
-                onError:function(){error(s)},
+                onError:function(cause){error(s,cause)},
                 onCommand:function(){if(valid()){clearMarathon();clearCinemaIdle()}},
                 onCommandComplete:function(){if(valid())wakeCinema()},
                 onEnded:function(){if(!valid()||s.ended)return;s.ended=true;$('playMsg').textContent='Fim do vídeo.';beginMarathon()}});
@@ -192,7 +199,7 @@
             if(chosen&&chosen.viewTicket&&v3&&v3.direct&&chosen.version===v3.version){
                 var ticket=chosen.viewTicket;chosen.viewTicket=null;directPost('view',{ticket:ticket}).catch(function(){});
             }
-        }).catch(function(){error(s)});
+        }).catch(function(cause){error(s,cause)});
     };
     window.addEventListener('pagehide',function(){dispose(true)});
 })();
