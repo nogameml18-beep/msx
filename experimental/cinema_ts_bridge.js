@@ -139,6 +139,7 @@
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
         var s={scope:scope,canvas:canvas,metric:metric,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false,audioPreference:audioPreference};
         session=s;
+        $('mediaTracks').disabled=true;
         s.openingTimer=setTimeout(function(){error(s,Error('TS opening timeout'))},25000);
         ids.forEach(function(id){var n=$(id);s.handlers[id]={click:n.onclick,change:n.onchange};n.onclick=null;n.onchange=null});
         var valid=function(){return session===s&&!s.failed&&validVodCheckpointScope(scope)};
@@ -188,6 +189,12 @@
             if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&Number.isInteger(audioPreference.pid)&&t.pid===audioPreference.pid&&t.language===audioPreference.language});if(!match)match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;else s.audioUnavailable=true;}
             if(requested>0&&requested<engine.duration-.5)await engine.seek(requested);
             if(!valid())return;
+            await engine.play();if(!valid())return;
+            // Do not reveal the canvas or report startup before a decoded frame is drawn.
+            var frameDeadline=performance.now()+8000;
+            while(valid()&&!engine.drawn){if(engine.error)throw engine.error;if(performance.now()>frameDeadline)throw Error('TS first frame timeout');await new Promise(function(resolve){setTimeout(resolve,25)})}
+            if(!valid())return;
+            $('mediaTracks').disabled=false;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
                 onCheckpoint:function(k,row){if(s.ended&&!row.completed&&engine.currentTime<engine.duration-.5){s.ended=false;clearMarathon()}if(!s.ended)saveConfirmedVodCheckpoint(k,row)},
                 onError:function(cause){error(s,cause)},
@@ -222,10 +229,6 @@
                     c.appendChild(el('p','caption','A reprodução de legendas incorporadas em TS ainda não está disponível neste motor experimental.'))
                 })
             };
-            await engine.play();if(!valid())return;
-            // Do not reveal the canvas or report startup before a decoded frame is drawn.
-            var frameDeadline=performance.now()+8000;
-            while(valid()&&!engine.drawn){if(engine.error)throw engine.error;if(performance.now()>frameDeadline)throw Error('TS first frame timeout');await new Promise(function(resolve){setTimeout(resolve,25)})}
             if(!valid())return;
             clearOpeningDeadline(s);mediaLoadingState(v,'ready');metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
             wakeCinema();
