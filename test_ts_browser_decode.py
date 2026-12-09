@@ -1267,6 +1267,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                                         totals.maxFrames=Math.max(totals.maxFrames,engine.session.peakFrames);
                                         totals.maxNodes=Math.max(totals.maxNodes,engine.session.peakNodes);
                                         totals.maxCacheBytes=Math.max(totals.maxCacheBytes,source.received.peakCacheBytes);
+                                        totals.maxConcurrentReads=Math.max(totals.maxConcurrentReads||0,source.received.peakActiveReads);
+                                        if(source.received.rejectedReads)throw Error('Normal decoder exceeded range concurrency budget');
                                     }
                                     try{
                                         await engine.open(location.origin+'/bounded.ts');
@@ -1737,6 +1739,31 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_TS_SUBTITLE_CURSOR '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],10)
+                    with self.subTest(mode='range-concurrency-budget'):
+                        result=page.evaluate("""async ()=>{
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            class Contract {constructor(options){this.options=options}}
+                            const c=createTsRangeSource({CustomSource:Contract},location.origin+'/bounded.ts',{blockSize:32768,maxActiveReads:2});
+                            let cases=0;const check=x=>{if(!x)throw Error('Concurrent range '+cases);cases++};
+                            try{
+                                const read=c.source.options.read;
+                                const first=read(0,188),second=read(0,188),third=read(32768,32956).then(()=>false,e=>e.message==='TS concurrent read limit exceeded');
+                                check(c.received.activeReads===2);
+                                check(await third);
+                                const [a,b]=await Promise.all([first,second]);
+                                check(a.length===188&&a.every((v,i)=>v===b[i]));
+                                check(c.received.activeReads===0&&c.received.peakActiveReads===2&&c.received.rejectedReads===1);
+                                check(c.received.peakPendingBlocks===1&&c.received.calls===2);
+                                check((await read(32768,32956)).length===188&&c.received.activeReads===0);
+                                const late=read(65536,65724).then(()=>false,()=>true);
+                                c.source.options.dispose();
+                                check(await late);
+                                check(c.received.activeReads===0&&c.cachedRanges().length===0);
+                            }finally{c.source.options.dispose()}
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],8)
+                        print('WV_TS_RANGE_CONCURRENCY '+json.dumps(result),flush=True)
                     with self.subTest(mode='range-disposal-contract'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
