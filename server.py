@@ -419,6 +419,7 @@ class Handler(BaseHTTPRequestHandler):
         from hls_http_transport import eligible_url
         try:
             if not eligible_url(result['url']):return
+            if mode=='xtream' and not re.fullmatch(r'/(?:[^/]+/)*(?:movie|series)/[^/]+/[^/]+/[^/]+\.m3u8',urlsplit(result['url']).path,re.I):return
             path=HLS_PILOT.issue(device['code'],device['tokenhash'],owner,revision,mode,result['url'])
         except ValueError:return
         result['url']=self.origin()+path
@@ -1667,7 +1668,7 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             result['url']=self.origin()+'/api/device/cinema-range.ts'
                             result['relay_ticket']=grant
-                    try:self.maybe_hls_relay(result,device,owner,version,'m3u',d.get('relay_hls') is True)
+                    try:self.maybe_hls_relay(result,device,owner,version,'m3u',d.get('relay_hls') is True and store.playback_kind(owner,version,d.get('seq',0)) in ('movie','series'))
                     except RuntimeError:return self.send(503,{'error':'Transporte HLS ocupado'})
                 return self.send(200,result)
             if path=='/api/device/register':
