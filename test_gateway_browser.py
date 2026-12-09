@@ -260,6 +260,8 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         closed=next((e for e in states[opened+1:] if not e['open']),None)
                         self.assertIsNotNone(closed,states)
                         self.assertGreater(closed['drawn'],0,states)
+                        expect(page.locator('#mediaTracks')).to_be_enabled()
+                        expect(page.locator('#mediaToggle')).to_be_enabled()
                         print('WV_PREMIUM_TS_LOADING '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'firstFrame':True,'loaderHidden':True}),flush=True)
                     page.locator('#mediaToggle').click()
                     page.wait_for_function(f"({engine})?.paused")
@@ -301,10 +303,14 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     window.wvOriginalTimeout=original;window.wvOriginalSuspend=proto.suspend;
                     window.wvOpeningFaults=0;
                     proto.suspend=function(){window.wvOpeningFaults++;return new Promise(()=>{})};
-                    window.setTimeout=function(fn,ms,...args){return original.call(window,fn,ms===25000?750:ms,...args)};
+                    window.setTimeout=function(fn,ms,...args){return original.call(window,fn,ms===25000?2000:ms,...args)};
                 }""")
                 try:
                     page.locator('#detailPlay').click()
+                    expect(page.locator('#experimentalTsCanvas')).to_have_count(1)
+                    expect(page.locator('.wvFullLoading')).to_be_visible()
+                    for control in ('#mediaToggle','#mediaSeek','#mediaBack10','#mediaForward10','#mediaTracks'):
+                        expect(page.locator(control)).to_be_disabled()
                     expect(page.locator('#playMsg')).to_contain_text('Reconectando (1/2)',timeout=10000)
                     self.assertGreater(page.evaluate('window.wvOpeningFaults'),0)
                     expect(page.locator('.wvFullLoading')).to_be_hidden()
