@@ -59,7 +59,8 @@ class Session:
     key:str=''
 
 class HlsSessions:
-    def __init__(self,clock=time.monotonic):
+    def __init__(self,clock=time.monotonic,*,budget=None):
+        self.budget=budget
         self.clock=clock
         self.lock=threading.Lock()
         self.sessions={}
@@ -87,7 +88,7 @@ class HlsSessions:
         if mode not in ('xtream','m3u') or kind not in ('hls','live_ts','mp4','mkv') or source_format(url)!={'hls':'hls','live_ts':'ts','mp4':'mp4','mkv':'mkv'}[kind]:
             raise ValueError('Fonte HLS inválida')
         ticket=secrets.token_urlsafe(32)
-        row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS,key=self.key(ticket))
+        row=Session(device,tokenhash,owner,revision,mode,self.clock()+(self.budget[2] if self.budget else SESSION_SECONDS),key=self.key(ticket))
         with self.lock:
             self._sweep()
             for key,old in list(self.sessions.items()):
@@ -120,7 +121,8 @@ class HlsSessions:
         with self.lock:
             self._sweep()
             if self.sessions.get(row.key) is not row:raise PermissionError('Sessão inválida')
-            if row.deadline<=self.clock() or row.used+n>SESSION_BYTES or self.used+n>HOURLY_BYTES:
+            session_bytes,hourly_bytes,_=self.budget or (SESSION_BYTES,HOURLY_BYTES,SESSION_SECONDS)
+            if row.deadline<=self.clock() or row.used+n>session_bytes or self.used+n>hourly_bytes:
                 raise RuntimeError('Limite de banda')
             row.used+=n
             self.used+=n
@@ -310,7 +312,7 @@ def stream_media(response,charge,authorize,*,live=False):
         raise ValueError('Tamanho inválido')
     remaining=int(length) if length is not None else None
     next_check=time.monotonic()+5
-    deadline=time.monotonic()+(1800 if live else SESSION_SECONDS)
+    deadline=time.monotonic()+(1800 if live else 21600)
     read=getattr(response,'read1',response.read)
     while remaining is None or remaining>0:
         now=time.monotonic()
