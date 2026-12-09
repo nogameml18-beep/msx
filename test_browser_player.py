@@ -182,7 +182,9 @@ class BrowserTests(unittest.TestCase):
                         expect(secure.get_by_role('button',name='Voltar ao MSX',exact=True)).to_have_count(0)
                         self.assertEqual(media_requests,[])
                         secure.close()
-                        page.locator('.homeHero .primary').click()
+                        with page.expect_request(lambda req:req.url.endswith('/api/device/xtream/play') and req.method=='POST') as playback_request:
+                            page.locator('.homeHero .primary').click()
+                        self.assertIs(playback_request.value.post_data_json.get('vod_auto'),False)
                         expect(page.locator('#play')).to_have_class(re.compile('cinemaMode'))
                         expect(page.locator('#cinemaToggle')).to_be_hidden()
                         expect(page.locator('#premiumTransport')).to_be_visible()
