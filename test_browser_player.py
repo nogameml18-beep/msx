@@ -158,6 +158,10 @@ class BrowserTests(unittest.TestCase):
                     pilot.locator('#profileShortcut').click()
                     expect(pilot.locator('.profileScreen')).to_contain_text('Cada perfil tem seus favoritos e seu progresso neste aparelho.' if os.environ.get('WV_CINEMA_ONLY')=='1' else 'Os dados do modo nativo ainda são separados')
                     pilot.locator('#exitMsx').click()
+                    if os.environ.get('WV_CINEMA_ONLY')=='1':
+                        expect(pilot.get_by_role('dialog',name='Deseja sair?')).to_be_visible()
+                        expect(pilot.locator('#cinemaExitCancel')).to_be_focused()
+                        pilot.locator('#cinemaExitConfirm').click()
                     expect(pilot).to_have_url(base+'/health')
                     pilot.close()
                     # Intercept an HTTPS origin entirely inside the test browser.
@@ -184,6 +188,8 @@ class BrowserTests(unittest.TestCase):
                     secure.goto(fake_origin+'/health')
                     secure.goto(fake_origin+'/tv?from=msx')
                     expect(secure.locator('#catalog')).to_be_visible()
+                    if os.environ.get('WV_CINEMA_ONLY')=='1':
+                        secure.wait_for_function("window.history.state && window.history.state.wvCinemaBack===1")
                     secure.locator('.homeHero .primary').click()
                     expect(secure.locator('#playBlocked')).to_be_visible()
                     expect(secure.locator('#play')).to_have_class(re.compile('cinemaMode'))
@@ -241,10 +247,18 @@ class BrowserTests(unittest.TestCase):
                         expect(dialog).to_be_hidden()
                         self.assertEqual(secure.url,entry_url)
                         # Holding the remote Back key must not repeatedly toggle the dialog.
-                        # Cancel must return focus to the original Home control, not the nav bar.
-                        home_action=secure.locator('.homeHero .primary')
+                        # Home Back from content must reset focus and scroll before offering exit.
+                        home_action=secure.locator('.homeSection .tile').last
+                        expect(home_action).to_be_visible()
                         home_action.focus()
+                        home_action.scroll_into_view_if_needed()
                         expect(home_action).to_be_focused()
+                        secure.keyboard.press('Escape')
+                        expect(dialog).to_be_hidden()
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        secure.wait_for_function("(document.scrollingElement || document.documentElement).scrollTop <= 2")
+                        self.assertEqual(secure.url,entry_url)
+                        capture(secure,'back-home-initial-point-720p')
                         secure.keyboard.press('Escape')
                         expect(dialog).to_be_visible()
                         expect(secure.locator('#cinemaExitCancel')).to_be_focused()
@@ -259,8 +273,9 @@ class BrowserTests(unittest.TestCase):
                         expect(secure.locator('#cinemaExitCancel')).to_be_focused()
                         secure.keyboard.press('Enter')
                         expect(dialog).to_be_hidden()
-                        expect(home_action).to_be_focused()
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
                         self.assertEqual(secure.url,entry_url)
+                        print('WV_CINEMA_HOME_TWO_STAGE_BACK PASS',flush=True)
                         print('WV_CINEMA_EXIT_REPEAT_FOCUS PASS',flush=True)
                         capture(secure,'remote-back-home-720p')
                         secure.keyboard.press('Escape')
