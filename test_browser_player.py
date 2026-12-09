@@ -226,6 +226,12 @@ class BrowserTests(unittest.TestCase):
                         secure.locator('#topNav [data-nav=movie]').click()
                         expect(secure.locator('#topNav [data-nav=movie]')).to_have_attribute('aria-current','page')
                         secure.wait_for_timeout(300)
+                        secure.evaluate("""() => {
+                          window.__wvHistoryAudit={pushes:0,forwards:0,length:history.length};
+                          const push=history.pushState.bind(history),forward=history.forward.bind(history);
+                          history.pushState=function(...args){window.__wvHistoryAudit.pushes++;return push(...args)};
+                          history.forward=function(){window.__wvHistoryAudit.forwards++;return forward()};
+                        }""")
                         secure.evaluate("window.history.back()")
                         expect(secure.locator('#topNav [data-nav=home]')).to_have_attribute('aria-current','page')
                         self.assertEqual(secure.url,entry_url)
@@ -236,6 +242,10 @@ class BrowserTests(unittest.TestCase):
                         expect(secure.locator('#cinemaExitCancel')).to_be_focused()
                         secure.wait_for_function("window.history.state && window.history.state.wvCinemaBack===1")
                         self.assertEqual(secure.url,entry_url)
+                        self.assertEqual(secure.evaluate("window.__wvHistoryAudit.pushes"),0)
+                        self.assertEqual(secure.evaluate("window.__wvHistoryAudit.forwards"),2)
+                        self.assertTrue(secure.evaluate("history.length===window.__wvHistoryAudit.length"))
+                        print('WV_CINEMA_HISTORY_RESTORE_NO_NEW_ENTRY PASS',flush=True)
                         capture(secure,'exit-confirmation-720p')
                         secure.keyboard.press('Enter')
                         expect(dialog).to_be_hidden()
