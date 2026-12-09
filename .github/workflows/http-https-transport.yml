@@ -1,7 +1,7 @@
 name: HTTP HTTPS transport regression
 on:
   push:
-    branches: ['fix/transporte-http-https']
+    branches: ['fix/transporte-http-https', 'test/m3u-gateway-direto']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,5 +33,7 @@ jobs:
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-      - name: Real playback in secure browser
+      - name: Real playback in secure browser (Xtream)
         run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
+      - name: Real playback in secure browser (direct M3U)
+        run: WV_DIRECT_M3U_FIXTURE=1 WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
