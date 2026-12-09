@@ -387,7 +387,11 @@ class Handler(BaseHTTPRequestHandler):
             with TS_PILOT.lease(grants[0],ranges[0],authorize) as row:
                 with open_range(row.url,ranges[0]) as (upstream,(start,end,total)):
                     if not authorize(row):raise PermissionError('Sessão de mídia não autorizada')
+                    etags=[v for k,v in upstream.getheaders() if k.lower()=='etag']
+                    if len(etags)>1:raise ValueError('Validador de mídia ambíguo')
+                    validator=TS_PILOT.check_response(grants[0],row,total,etags[0] if etags else None)
                     self.send_response(206)
+                    if validator:self.send_header('ETag',validator)
                     for name,value in {'Content-Type':'video/mp2t','Content-Length':str(end-start+1),'Content-Range':f'bytes {start}-{end}/{total}','Accept-Ranges':'bytes','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}.items():self.send_header(name,value)
                     started=True;self.end_headers()
                     for chunk in read_chunks(upstream,end-start+1):self.wfile.write(chunk)
