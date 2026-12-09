@@ -78,6 +78,29 @@ class HomologationGuard(unittest.TestCase):
         for wrong in ({},{h.HOST:'http://'+h.HOST},{h.HOST:'https://app.whovision.online'},None):
             self.assertFalse(h.eligible(env,wrong,[h.HOST]))
 
+    def test_short_domain_opt_in_preserves_origins_and_isolates_hosts(self):
+        import cinema_homologation as h
+        env={**h._EXPECTED,'WV_SHORT_TEST_HOST':'1','WV_CINEMA_TS_HOMOLOGATION':'1','RAILWAY_PUBLIC_DOMAIN':h.HOST}
+        original={h.HOST:h.ORIGIN,'app.whovision.online':'https://app.whovision.online'}
+        origins=h.extend_origins(env,original)
+        self.assertEqual(origins,{**original,h.SHORT_HOST:h.SHORT_ORIGIN})
+        self.assertNotIn(h.SHORT_HOST,original)
+        self.assertEqual(h.extend_origins(env,{}),{})
+        for host in (h.SHORT_HOST,h.SHORT_HOST.upper()+':443'):
+            self.assertTrue(h.short_request(env,origins,[host]))
+            self.assertTrue(h.eligible(env,origins,[host]))
+        for host in ('app.whovision.online',h.HOST,h.SHORT_HOST+':80',h.SHORT_HOST+'.invalid','localhost'):
+            self.assertFalse(h.short_request(env,origins,[host]))
+        self.assertFalse(h.eligible(env,origins,['app.whovision.online']))
+        for key in (*h._EXPECTED,'WV_SHORT_TEST_HOST'):
+            wrong={**env,key:'wrong'}
+            self.assertEqual(h.extend_origins(wrong,original),original)
+            self.assertFalse(h.short_request(wrong,origins,[h.SHORT_HOST]))
+            self.assertFalse(h.eligible(wrong,origins,[h.SHORT_HOST]))
+        self.assertFalse(h.short_request(env,origins,[h.SHORT_HOST,h.SHORT_HOST]))
+        self.assertFalse(h.short_request(env,original,[h.SHORT_HOST]))
+        self.assertFalse(h.eligible({**env,'WV_CINEMA_TS_HOMOLOGATION':'0'},origins,[h.SHORT_HOST]))
+
     def test_distribution_asset_allowlist(self):
         import cinema_homologation as h
         with tempfile.TemporaryDirectory() as tmp:
