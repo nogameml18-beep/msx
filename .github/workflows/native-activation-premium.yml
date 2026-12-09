@@ -51,4 +51,13 @@ jobs:
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: python -m unittest -v test_browser_player
       - name: Single Cinema interface integration
+        env:
+          WV_VISUAL_EVIDENCE_DIR: visual-evidence
         run: WV_CINEMA_ONLY=1 python -m unittest -v test_browser_player
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cinema-visual-evidence
+          path: visual-evidence/
+          if-no-files-found: warn
+          retention-days: 7
