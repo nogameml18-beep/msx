@@ -32,6 +32,10 @@ def public_origins(value):
         allowed[host]=origin
     return allowed
 PUBLIC_ORIGINS=public_origins(os.environ.get('WV_PUBLIC_URLS',''))
+TS_PILOT=None
+if RAILWAY and os.environ.get('WV_HTTP_TS_PILOT')=='1':
+    from cinema_http_transport import PilotGrants
+    TS_PILOT=PilotGrants()
 if RAILWAY and os.environ.get('WV_SHORT_TEST_HOST')=='1':
     from cinema_homologation import extend_origins
     PUBLIC_ORIGINS=extend_origins(os.environ,PUBLIC_ORIGINS)
@@ -343,6 +347,46 @@ class Handler(BaseHTTPRequestHandler):
         for k,v in (headers or {}).items():self.send_header(k,v)
         try:self.end_headers();self.wfile.write(body)
         except (BrokenPipeError,ConnectionResetError,TimeoutError):self.close_connection=True
+    def ts_pilot_enabled(self):
+        if not RAILWAY or os.environ.get('WV_HTTP_TS_PILOT')!='1':return False
+        from cinema_homologation import short_request,eligible
+        hosts=self.headers.get_all('Host',[])
+        return short_request(os.environ,PUBLIC_ORIGINS,hosts) and eligible(os.environ,PUBLIC_ORIGINS,hosts)
+    def serve_ts_pilot(self):
+        from cinema_http_transport import open_range,read_chunks,range_bounds
+        if not self.ts_pilot_enabled():return self.send(404,{'error':'Não encontrado'})
+        if urlsplit(self.path).query:return self.send(400,{'error':'Requisição de mídia inválida'})
+        origins=self.headers.get_all('Origin',[])
+        sites=self.headers.get_all('Sec-Fetch-Site',[])
+        if len(origins)>1 or origins and origins[0]!=self.origin() or len(sites)>1 or any(s.lower()=='cross-site' for s in sites):
+            return self.send(403,{'error':'Origem não autorizada'})
+        grants=self.headers.get_all('X-WV-Media-Grant',[])
+        ranges=self.headers.get_all('Range',[])
+        if len(grants)!=1:return self.send(403,{'error':'Sessão de mídia inválida'})
+        if len(ranges)!=1:return self.send(416,{'error':'Intervalo de mídia inválido'})
+        try:range_bounds(ranges[0])
+        except ValueError:return self.send(416,{'error':'Intervalo de mídia inválido'})
+        if not BACKUP_GATE.enter():return self.send(503,{'error':'Servidor ocupado'})
+        started=False
+        def authorize(row):
+            with connect() as c:
+                device=c.execute('SELECT d.*,COALESCE(m.archived,0) AS archived FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND d.tokenhash=?',(row.code,row.tokenhash)).fetchone()
+                if not device or self.device_denied(c,device,int(time.time())):return False
+            if CATALOG_V3 is None or CATALOG_V3.selected_owner(row.code)!=row.owner:return False
+            source=CATALOG_V3.direct_source(row.owner)
+            return bool(source and source[0]==row.revision)
+        try:
+            with TS_PILOT.lease(grants[0],ranges[0],authorize) as row:
+                with open_range(row.url,ranges[0]) as (upstream,(start,end,total)):
+                    if not authorize(row):raise PermissionError('Sessão de mídia não autorizada')
+                    self.send_response(206)
+                    for name,value in {'Content-Type':'video/mp2t','Content-Length':str(end-start+1),'Content-Range':f'bytes {start}-{end}/{total}','Accept-Ranges':'bytes','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}.items():self.send_header(name,value)
+                    started=True;self.end_headers()
+                    for chunk in read_chunks(upstream,end-start+1):self.wfile.write(chunk)
+        except (PermissionError,RuntimeError,ValueError,OSError):
+            if started:self.close_connection=True;return
+            return self.send(503,{'error':'Intervalo ou sessão de mídia indisponível'})
+        finally:BACKUP_GATE.leave()
     def player_asset(self,name):
         html=ASSETS[name]
         if RAILWAY and os.environ.get('WV_SHORT_TEST_HOST')=='1' and name in ('tv.html','plugin.html'):
@@ -550,6 +594,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path=urlsplit(self.path).path
             if PUBLIC_ORIGINS and path!='/health':self.origin()
+            if path=='/api/device/cinema-range.ts':return self.serve_ts_pilot()
             if path=='/admin/backup':
                 if not self.auth():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,'''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>WhoVision | Backup seguro</title><style>body{background:#0d0a14;color:#f8f4ff;font:16px system-ui;max-width:520px;margin:40px auto;padding:20px}input,button{box-sizing:border-box;width:100%;padding:14px;margin:8px 0 18px;border-radius:8px;border:1px solid #7050a3;background:#20152e;color:white;font:inherit}button{background:#7837c7}a{color:#c3a2ff}p{line-height:1.5}</style><h1>Backup seguro</h1><p>O arquivo contém dados confidenciais e será criptografado. Guarde a frase secreta separadamente: sem ela, não será possível restaurá-lo. Aguarde a conclusão das importações antes de iniciar.</p><form method="post" action="/api/admin/backup"><input type="hidden" name="csrf" value="BACKUP_CSRF_TOKEN"><label>Senha administrativa<input type="password" name="admin" required autocomplete="current-password"></label><label>Frase secreta exclusiva do backup (mínimo 16 caracteres)<input type="password" name="passphrase" required minlength="16" maxlength="256" autocomplete="new-password"></label><label>Confirme a frase secreta<input type="password" name="confirmation" required minlength="16" maxlength="256" autocomplete="new-password"></label><button>Gerar e baixar backup criptografado</button></form><a href="/admin">Voltar ao painel</a></html>'''.replace('BACKUP_CSRF_TOKEN',self.backup_csrf()),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
@@ -1498,6 +1543,15 @@ class Handler(BaseHTTPRequestHandler):
                     if CATALOG_V3.selected_owner(device['code'])!=owner or CATALOG_V3.direct_source(owner)!=source:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     denied=recheck_license()
                     if denied:return self.send(*denied)
+                    if path=='/api/device/xtream/play' and d.get('relay_ts') is True and self.ts_pilot_enabled():
+                        try:
+                            grant=TS_PILOT.issue(device['code'],device['tokenhash'],owner,revision,result['url'])
+                        except ValueError:pass
+                        except RuntimeError:return self.send(503,{'error':'Transporte de mídia ocupado'})
+                        else:
+                            result['url']=self.origin()+'/api/device/cinema-range.ts'
+                            result['relay_ticket']=grant
+                            result.pop('alternatives',None)
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
                 if path.endswith('/summary'):
