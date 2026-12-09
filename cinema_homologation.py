@@ -62,6 +62,7 @@ def response(path, html, base):
             # the actual app's technical report, without changing player layout.
             notice="""var wvOriginalTechnicalSettings=technicalSettings;
 technicalSettings=function(){wvOriginalTechnicalSettings();var field=document.querySelector('.diagnosticReport');if(!field||!field.parentNode)return;var row=document.createElement('p');row.className='caption';row.appendChild(document.createTextNode('Mediabunny 1.66.5 · MPL-2.0 · '));[['Licença','mediabunny.LICENSE'],['Código-fonte original','mediabunny-1.66.5.tgz'],['Avisos','NOTICE.txt']].forEach(function(item,i){if(i)row.appendChild(document.createTextNode(' · '));var a=document.createElement('a');a.textContent=item[0];a.href='/lab-ts/'+item[1];a.target='_blank';a.rel='noopener noreferrer';row.appendChild(a)});field.parentNode.appendChild(row)};
+$('playDiagnostics').onclick=technicalSettings;
 """
             return (200,result[1].replace(MARKER,notice+MARKER,1),result[2])
         return result
