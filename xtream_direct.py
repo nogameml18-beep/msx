@@ -383,18 +383,27 @@ class XtreamDirect:
             except (ValueError,UnicodeError):pass
             return raw[:4000]
         def stamp(value):
-            try:
-                n=int(value)
-                return n if 0<n<4102444800 else None
-            except (TypeError,ValueError):return None
-        result=[]
-        for entry in listings[:8]:
+            if isinstance(value,bool) or not isinstance(value,(str,int)):return None
+            if isinstance(value,str) and (not value.isascii() or not value.isdecimal() or len(value)>10):return None
+            n=int(value)
+            return n if 0<n<4102444800 else None
+        result=[];seen=set()
+        # Providers sometimes send repeated, reversed or malformed entries.
+        # Scan a bounded prefix, then return at most eight distinct programmes.
+        for entry in listings[:64]:
             if not isinstance(entry,dict):continue
             start=stamp(entry.get('start_timestamp'));end=stamp(entry.get('stop_timestamp'))
-            result.append({'title':decode(entry.get('title')),'description':decode(entry.get('description')),
-                'start':start,'end':end,'start_label':str(entry.get('start') or '')[:40],
-                'end_label':str(entry.get('end') or '')[:40]})
-        return result
+            if start is not None and end is not None and end<=start:continue
+            title=decode(entry.get('title'));description=decode(entry.get('description'))
+            start_label=str(entry.get('start') or '')[:40];end_label=str(entry.get('end') or '')[:40]
+            if not title and not description:continue
+            key=(title,start,end,start_label if start is None else '',end_label if end is None else '')
+            if key in seen:continue
+            seen.add(key)
+            result.append({'title':title,'description':description,'start':start,'end':end,
+                'start_label':start_label,'end_label':end_label})
+        result.sort(key=lambda row:(row['start'] is None,row['start'] or 0))
+        return result[:8]
 
     def episodes(self,owner,revision,source,token):
         kind,ident,_=self._verify(owner,revision,token)
