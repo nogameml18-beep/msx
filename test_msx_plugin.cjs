@@ -89,7 +89,10 @@ function grid(data){
     statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
     const pending=await call('home');
     assert.ok(pending.items.some(i=>i.title==='Ativar por MAC'));
-    assert.ok(!pending.items.some(i=>String(i.action).startsWith('link:')));
+    grid(pending);
+    assert.equal(pending.items.find(i=>i.id==='wv_cinema_setup').action,'link:https://example.invalid/tv?from=msx');
+    assert.ok(!pending.items.some(i=>i.title==='123456'));
+    assert.ok(!pending.items.some(i=>String(i.action).startsWith('video:')));
     const mac=await call('activate');
     assert.ok(mac.items.some(i=>i.title==='123456'));
     statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
