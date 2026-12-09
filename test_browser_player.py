@@ -207,6 +207,29 @@ class BrowserTests(unittest.TestCase):
                         expect(secure.get_by_role('button',name='Voltar ao MSX',exact=True)).to_have_count(0)
                         self.assertEqual(media_requests,[])
                         capture(secure,'live-http-error')
+                        entry_url=secure.url
+                        expect(secure.locator('#topNav [data-nav=live]')).to_have_attribute('aria-current','page')
+                        # TV remote codes and OS web-history back are separate paths.
+                        secure.evaluate("""() => {
+                          const event=new KeyboardEvent('keydown',{key:'Unidentified',keyCode:10009,which:10009,bubbles:true,cancelable:true});
+                          document.activeElement.dispatchEvent(event);
+                          if(!event.defaultPrevented)throw Error('TV Back was not consumed');
+                        }""")
+                        expect(secure.locator('#topNav [data-nav=home]')).to_have_attribute('aria-current','page')
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        secure.locator('#topNav [data-nav=movie]').click()
+                        expect(secure.locator('#topNav [data-nav=movie]')).to_have_attribute('aria-current','page')
+                        secure.wait_for_timeout(300)
+                        secure.evaluate("window.history.back()")
+                        expect(secure.locator('#topNav [data-nav=home]')).to_have_attribute('aria-current','page')
+                        self.assertEqual(secure.url,entry_url)
+                        self.assertEqual(secure.evaluate("window.history.state.wvCinemaBack"),1)
+                        secure.evaluate("window.history.back()")
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        secure.wait_for_function("window.history.state && window.history.state.wvCinemaBack===1")
+                        self.assertEqual(secure.url,entry_url)
+                        capture(secure,'remote-back-home-720p')
+                        print('WV_CINEMA_REMOTE_BACK PASS',flush=True)
                         secure.close()
                         expect(page.locator('.homeHero h1')).to_be_visible()
                         films=page.locator('.homeSection').filter(has=page.get_by_role('heading',name='Filmes em destaque')).locator('.tile')
