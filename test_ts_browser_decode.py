@@ -1236,6 +1236,38 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertEqual([r['visible'] for r in result['rows']],[True,False,True,False,False])
                         print('WV_TS_DVB_CACHE_DISCOVERY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='ts-capability-errors'):
+                        result=page.evaluate("""async ()=>{
+                            const {TsTransport,TsCapabilityError}=await import('/ts_transport.mjs');
+                            const canvas=document.createElement('canvas');
+                            const audio={destination:{},suspend:async()=>{},close:async()=>{}};
+                            const track={canDecode:async()=>true,getFirstTimestamp:async()=>0,computeDuration:async()=>90,getLanguageCode:async()=>'por'};
+                            const video=Object.assign({},track);
+                            const scenarios=[
+                                [null,[track],'NO_VIDEO'],
+                                [{...video,canDecode:async()=>false},[track],'VIDEO_CODEC'],
+                                [video,[],'NO_AUDIO'],
+                                [{...video,computeDuration:async()=>Infinity},[track],'UNKNOWN_DURATION'],
+                                [video,[{...track,canDecode:async()=>false}],'AUDIO_CODEC'],
+                            ];
+                            let cases=0;
+                            for(const [v,tracks,expected] of scenarios){
+                                let disposed=false;
+                                const engine=new TsTransport({},canvas,audio);
+                                engine.makeInput=()=>({getPrimaryVideoTrack:async()=>v,getAudioTracks:async()=>tracks,dispose:()=>{disposed=true}});
+                                let caught=null;try{await engine.open(location.origin+'/fixture.ts')}catch(e){caught=e}
+                                if(!(caught instanceof TsCapabilityError)||caught.code!==expected||engine.ready||!disposed)throw Error('Capability case '+expected);
+                                await engine.close();cases++;
+                            }
+                            const engine=new TsTransport({},canvas,audio);
+                            engine.makeInput=()=>({getPrimaryVideoTrack:async()=>{throw Error('Network failure')},dispose:()=>{}});
+                            let caught=null;try{await engine.open(location.origin+'/fixture.ts')}catch(e){caught=e}
+                            if(!caught||caught instanceof TsCapabilityError)throw Error('Network failure must remain retryable');
+                            await engine.close();cases++;
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],6)
+                        print('WV_TS_CAPABILITY_ERRORS '+json.dumps(result),flush=True)
                     with self.subTest(mode='teletext-timeline'):
                         result=page.evaluate("""async ()=>{
                             const {TeletextTimeline}=await import('/ts_teletext_timeline.mjs');
