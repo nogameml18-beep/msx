@@ -2,7 +2,7 @@ name: Browser TS random access laboratory
 on:
   push:
     branches: [whovision-cinema-v1]
-    paths: [build_cinema_ts_assets.sh, server.py, cinema_candidate.py, test_cinema_candidate.py, test_ts_browser_decode.py, test_vod_formats.py, 'experimental/**', build_media_assets.sh, requirements.txt, .github/workflows/ts-browser-lab.yml]
+    paths: [build_cinema_ts_assets.sh, server.py, cinema_candidate.py, cinema_homologation.py, catalog_jobs.py, xtream_direct.py, provider_registry.py, source_vault.py, test_browser_player.py, test_cinema_candidate.py, test_ts_browser_decode.py, test_vod_formats.py, 'experimental/**', build_media_assets.sh, requirements.txt, .github/workflows/ts-browser-lab.yml]
   workflow_dispatch:
 permissions:
   contents: read
