@@ -80,6 +80,7 @@
             expectedRetry=null;expectedAudio=null;dispose(false);clearPlaybackRetry();show('playRetry',false);
             $('playMsg').textContent='A fonte MPEG-TS original não está mais disponível. Volte ao catálogo.';return;
         }
+        $('mediaTracks').disabled=false;
         if(!chosen||chosen.kind==='live'||!parsed||!/\.ts$/i.test(parsed.pathname)||
            !['http:','https:'].includes(parsed.protocol)||(location.protocol==='https:'&&parsed.protocol!=='https:'))
             return originalStart(url,forceLibrary,preferredUrl);
@@ -87,7 +88,17 @@
         expectedRetry=null;expectedAudio=null;dispose(true);originalDetach($('video'));resumeReady=false;
         resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
-        var v=$('video'),canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';
+        var v=$('video');
+        // Missing browser APIs are a permanent capability limitation, not a
+        // transient network error. Do not retry or substitute another source.
+        if(!window.isSecureContext||typeof window.VideoDecoder!=='function'||typeof window.AudioDecoder!=='function'||typeof window.AudioContext!=='function'){
+            clearPlaybackRetry();clearCinemaIdle();clearMarathon();
+            v.classList.add('hidden');v.controls=false;
+            $('mediaTracks').disabled=true;
+            $('playMsg').textContent='Este dispositivo não oferece os recursos necessários para reproduzir MPEG-TS com avanço e retrocesso.';
+            $('back').focus();return;
+        }
+        var canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';
         canvas.width=1280;canvas.height=720;canvas.tabIndex=0;canvas.setAttribute('aria-label','Vídeo');
         canvas.style.cssText='display:block;width:100%;max-height:70vh;background:black;object-fit:contain;';
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
