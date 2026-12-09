@@ -79,6 +79,21 @@ class BrowserTests(unittest.TestCase):
                     page.route('https://covers.example.invalid/missing.svg',lambda route:route.fulfill(status=404,body=''))
                     page.goto(base+'/tv')
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
+                    if os.environ.get('WV_CINEMA_ONLY')=='1':
+                        expect(page.get_by_role('heading',name='Já é cliente?')).to_be_visible()
+                        expect(page.get_by_role('heading',name='Ative seu aparelho')).to_be_visible()
+                        expect(page.locator('#entryLoginMount input:disabled')).to_have_count(3)
+                        expect(page.locator('#entryLoginMount button')).to_be_disabled()
+                        expect(page.locator('#pairing')).to_have_text(re.compile(r'^\\d+$'))
+                        for width,height in ((854,400),(1280,720),(1920,1080)):
+                            page.set_viewport_size({'width':width,'height':height})
+                            self.assertTrue(page.evaluate("""() => {
+                              const a=document.querySelector('.entryLogin').getBoundingClientRect(),b=document.querySelector('.entryRight').getBoundingClientRect(),c=document.querySelector('#check').getBoundingClientRect();
+                              return a.right<=b.left && c.bottom<=innerHeight+2 && document.documentElement.scrollWidth<=innerWidth+2;
+                            }"""))
+                        page.locator('#check').focus()
+                        expect(page.locator('#check')).to_be_focused()
+                        print('WV_PREMIUM_ENTRY_LAYOUT PASS',flush=True)
                     mac=page.locator('#code').inner_text()
                     response=ctx.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD});self.assertEqual(response.status,200)
                     cookie=response.headers['set-cookie'].split(';')[0]
