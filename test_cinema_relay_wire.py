@@ -29,7 +29,7 @@ class RelayWireTests(unittest.TestCase):
             payload=file.read_bytes()
             self.assertGreater(len(payload),512*1024)
             self.assertEqual(payload[0],0x47)
-            sent=[]
+            sent=[];source_tag=['"fixture-version-1"']
             class Origin(BaseHTTPRequestHandler):
                 def log_message(self,*args):pass
                 def do_GET(self):
@@ -43,6 +43,7 @@ class RelayWireTests(unittest.TestCase):
                     chunk=payload[a:b+1]
                     self.send_response(206)
                     self.send_header('Content-Length',str(len(chunk)))
+                    self.send_header('ETag',source_tag[0])
                     self.send_header('Content-Range',f'bytes {a}-{b}/{len(payload)}')
                     self.end_headers()
                     self.wfile.write(chunk)
@@ -89,13 +90,16 @@ class RelayWireTests(unittest.TestCase):
             self.assertNotIn('fixture.invalid',body.decode())
             ticket=result['relay_ticket']
             offsets=[(0,0),(0,131071),(len(payload)//2,len(payload)//2+65535),(188*10,188*10+65535),(len(payload)-4096,len(payload)-1)]
-            elapsed=[];received=0
+            elapsed=[];received=0;validator=None
             for a,b in offsets:
                 start=time.perf_counter()
                 status,part,headers=req('/api/device/cinema-range.ts',headers={'Range':f'bytes={a}-{b}','X-WV-Media-Grant':ticket})
                 elapsed.append(round((time.perf_counter()-start)*1000,2))
                 self.assertEqual(status,206)
                 self.assertEqual(headers['Content-Range'],f'bytes {a}-{b}/{len(payload)}')
+                self.assertRegex(headers['ETag'],r'^"[a-f0-9]{64}"$')
+                if validator is None:validator=headers['ETag']
+                self.assertEqual(headers['ETag'],validator)
                 self.assertEqual(hashlib.sha256(part).digest(),hashlib.sha256(payload[a:b+1]).digest())
                 received+=len(part)
             self.assertEqual(received,sum(x[2] for x in sent))
@@ -103,4 +107,10 @@ class RelayWireTests(unittest.TestCase):
             self.assertEqual(len(sent),len(offsets))
             self.assertEqual(grants.inflight,0)
             print('WV_TS_RELAY_WIRE '+json.dumps({'fixtureBytes':len(payload),'originBytes':sum(x[2] for x in sent),'clientBytes':received,'requests':len(sent),'rangeLatencyMs':elapsed,'byteIntegrity':True,'wholeFileFetched':False,'loopbackOnly':True,'dnsFixture':True}),flush=True)
+            source_tag[0]='"fixture-version-2"'
+            status,body,_=req('/api/device/cinema-range.ts',headers={'Range':'bytes=0-0','X-WV-Media-Grant':ticket})
+            self.assertEqual(status,502)
+            self.assertNotIn(b'fixture-version',body)
+            self.assertEqual(grants.inflight,0)
+            print('WV_TS_RESOURCE_CHANGE_DENIED PASS',flush=True)
 if __name__=='__main__':unittest.main()
