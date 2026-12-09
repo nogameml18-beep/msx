@@ -45,7 +45,9 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
         received.calls++;
         return bytes;
     }
+    function assertActive(){if(controller.signal.aborted)throw Error('Source disposed');}
     async function block(start){
+        assertActive();
         if(blocks.has(start)){
             const bytes=blocks.get(start);blocks.delete(start);blocks.set(start,bytes);received.hits++;return bytes;
         }
@@ -76,6 +78,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
     }
     let sizeRequest=null;
     function size(){
+        if(controller.signal.aborted)return Promise.reject(Error('Source disposed'));
         if(total!==null)return Promise.resolve(total);
         if(!sizeRequest)sizeRequest=range(0,1).then(()=>total);
         return sizeRequest;
@@ -91,16 +94,18 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
         getSize:size,
         read:async(start,end)=>{
             const length=await size();
+            assertActive();
             if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>length||end-start>4*1024*1024)throw Error('Invalid or oversized read');
             const out=new Uint8Array(end-start);
             for(let offset=start;offset<end;){
                 const aligned=Math.floor(offset/blockLimit)*blockLimit, bytes=await block(aligned);
+                assertActive();
                 const begin=offset-aligned,count=Math.min(bytes.length-begin,end-offset);
                 if(count<=0)throw Error('Empty block');
                 out.set(bytes.subarray(begin,begin+count),offset-start);offset+=count;
             }
             return out
-        },dispose:()=>{controller.abort();blocks.clear();seen.clear();cachedBytes=0}
+        },dispose:()=>{controller.abort();blocks.clear();pending.clear();seen.clear();cachedBytes=0;sizeRequest=null}
     });
     // Nonblocking cache-only reader for subtitle analysis. Never requests bytes,
     // changes eviction order, or waits for in-flight network operations.
@@ -130,5 +135,5 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
         }
         return ranges;
     }
-    return {source,received,readCached,cachedRanges,readPrefix:async()=>{await size();return (await block(0)).slice()}};
+    return {source,received,readCached,cachedRanges,readPrefix:async()=>{await size();const bytes=await block(0);assertActive();return bytes.slice()}};
 }
