@@ -119,6 +119,7 @@ class Grant:
     revision:str
     url:str
     deadline:float
+    mode:str='xtream'
 
 class PilotGrants:
     def __init__(self,clock=time.monotonic):
@@ -135,10 +136,11 @@ class PilotGrants:
             if row.deadline<=now:
                 self.rows.pop(key,None);self.used.pop(key,None)
 
-    def issue(self,code,tokenhash,owner,revision,url):
+    def issue(self,code,tokenhash,owner,revision,url,*,mode='xtream',allow_https=False):
         u,_=validate_url(url)
-        # Only direct Xtream VOD in the pilot, no live channels or manifests.
-        if u.scheme!='http' or not re.fullmatch(r'/(?:[^/]+/)*(?:movie|series)/[^/]+/[^/]+/[^/]+\.ts',u.path,re.I):
+        # Callers must verify M3U catalog kind; Xtream URLs must prove VOD by path.
+        valid_path=(bool(re.fullmatch(r'/(?:[^/]+/)*(?:movie|series)/[^/]+/[^/]+/[^/]+\.ts',u.path,re.I)) if mode=='xtream' else mode=='m3u' and u.path.lower().endswith('.ts'))
+        if (u.scheme!='http' and not allow_https) or not valid_path:
             raise ValueError('Formato não elegível ao piloto')
         ticket=secrets.token_urlsafe(32);key=self.key(ticket)
         with self.lock:
@@ -147,7 +149,7 @@ class PilotGrants:
                 if row.code==code:
                     self.rows.pop(old,None);self.used.pop(old,None)
             if len(self.rows)>=PILOT_GRANTS:raise RuntimeError('Limite de sessões de mídia')
-            self.rows[key]=Grant(code,tokenhash,owner,revision,url,self.clock()+PILOT_SECONDS)
+            self.rows[key]=Grant(code,tokenhash,owner,revision,url,self.clock()+PILOT_SECONDS,mode)
             self.used[key]=0
         return ticket
 
