@@ -393,6 +393,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text(channel_name)
                         self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
                         self.assertEqual(calls,[])
+                        # Restore the visible controls for the following existing EPG assertions.
+                        page.keyboard.press('Enter')
+                        expect(opener).to_be_focused()
                         print('WV_LIVE_MENU_FOCUS_AND_PENDING_ZAP PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','backRestoresOpener':True,'noBackgroundPlay':True}),flush=True)
                     finally:
                         page.unroute(route_pattern,record_play)
