@@ -258,6 +258,23 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  c.sync(true);await flush();pending.shift().resolve({version:'r1',groups:[]});await flush();assert.equal(c.rev,'r1');assert.equal(rendered.length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 
+/* Cinema: a transient summary failure must not invalidate a just-verified, unchanged catalog. */
+(async()=>{
+ const flush=()=>new Promise(r=>setImmediate(r));
+ for(const scenario of ['timeout','502','503','504','401','403','500','license-timeout','blocked','expired','changed','permission','token-change','no-cache','stale','success','legacy']){
+  const nodes={},stops=[],catalog={version:'r1'},selection={kind:'movie'},media={checkpoint:18};
+  const c=vm.createContext({cinemaOnly:scenario!=='legacy',msxCinema:true,token:'fixture',busy:false,active:true,v3:catalog,rev:'r1',licenseInfo:{provider_login:false},items:[],playing:true,chosen:selection,lastMedia:media,group:'Filmes',refreshExpiry(){},premiumEntryLogin(){},$:id=>nodes[id]||(nodes[id]={textContent:''}),show(){},stop(){stops.push(1);c.playing=false},initProfiles(){},applyScreen(){},resetPage(){},render(){},
+   licenseCheck:()=>scenario==='license-timeout'?Promise.reject(Object.assign(Error('timeout'),{timeout:true})):Promise.resolve({status:scenario==='blocked'?'blocked':scenario==='expired'?'expired':'active',revision:scenario==='changed'?'r2':'r1',code:'fixture',catalog_v3:true,catalog_mode:'m3u',provider_login:scenario==='permission'}),
+   boundedCheck:()=>{if(scenario==='success'||scenario==='stale')return Promise.resolve({version:scenario==='stale'?'old':'r1'});if(scenario==='token-change')c.token='new';if(scenario==='no-cache')c.v3=null;return Promise.reject(Object.assign(Error('fixture'),/^\d+$/.test(scenario)?{code:Number(scenario)}:{timeout:true}))}});
+  vm.runInContext(js.slice(js.indexOf('var pendingSync=false'),js.indexOf('var transportFit=0;')),c);
+  c.sync(true);await flush();assert.equal(c.busy,false,scenario);
+  if(['timeout','502','503','504'].includes(scenario)){assert.equal(c.active,true,scenario);assert.equal(c.playing,true,scenario);assert.equal(c.v3,catalog,scenario);assert.equal(c.chosen,selection,scenario);assert.equal(c.lastMedia,media,scenario);assert.equal(c.group,'Filmes',scenario);assert.equal(stops.length,0,scenario)}
+  else if(scenario==='success'){assert.equal(c.active,true);assert.equal(c.playing,true);assert.equal(c.rev,'r1');assert.equal(stops.length,0)}
+  else{assert.equal(c.active,false,scenario);assert.equal(c.playing,false,scenario);assert.equal(c.v3,null,scenario);assert.ok(stops.length>0,scenario)}
+ }
+ console.log('WV_CINEMA_VERIFIED_CATALOG_TRANSIENT_RECOVERY PASS (17 cases)');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
 /* Live preview requests have deadlines and cannot follow an obsolete selection. */
 {
  const start=js.indexOf('function preview(i,b)'),end=js.indexOf("\\ndirectPost('categories',{kind:'live'})",start);
