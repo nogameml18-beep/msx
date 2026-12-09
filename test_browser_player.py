@@ -167,6 +167,17 @@ class BrowserTests(unittest.TestCase):
                     expect(secure.locator('#playRetry')).to_be_hidden()
                     expect(secure.locator('#playNativeReturn')).to_be_focused()
                     expect(secure.locator('#playBlocked')).to_contain_text('HTTP')
+                    for width,height in ((854,400),(1280,720),(1920,1080)):
+                        secure.set_viewport_size({'width':width,'height':height})
+                        expect(secure.locator('#play')).to_have_class(re.compile('mediaBlocked'))
+                        geometry=secure.evaluate("""() => {
+                          const button=document.querySelector('#playNativeReturn');
+                          const a=button.getBoundingClientRect(),b=document.querySelector('#premiumTransport').getBoundingClientRect();
+                          const hit=document.elementFromPoint(a.x+a.width/2,a.y+a.height/2);
+                          return {noOverlap:a.bottom<=b.top+1,visible:a.top>=0&&a.bottom<=innerHeight,hit:button.contains(hit)};
+                        }""")
+                        self.assertTrue(all(geometry.values()),str((width,height,geometry)))
+                    print('WV_HTTP_BLOCKED_LAYOUT PASS',flush=True)
                     self.assertEqual(media_requests,[])
                     secure.locator('#back').click()
                     secure.locator('#topNav').get_by_role('button',name='Ao vivo').click()
