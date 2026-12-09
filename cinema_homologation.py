@@ -1,6 +1,6 @@
 """Fail-closed identity checks for a future Railway homologation rollout.
 
-Not connected to the HTTP router yet. The local candidate remains loopback-only.
+The local candidate remains loopback-only. Public opt-in is a separate route.
 Only the existing dedicated test service and its Railway-generated HTTPS hostname
 are eligible; the custom domain is deliberately excluded from this first rollout.
 """
@@ -34,3 +34,36 @@ def eligible(environ, origins, host_values):
         return False
     host=host_values[0]
     return isinstance(host,str) and host.lower() in (HOST,HOST+':443')
+
+# Fixed distribution assets, not paths supplied by the caller or environment.
+PUBLIC_FILES={
+    'mediabunny.LICENSE':'text/plain; charset=utf-8',
+    'NOTICE.txt':'text/plain; charset=utf-8',
+    'mediabunny-1.66.5.tgz':'application/gzip',
+}
+def response(path, html, base):
+    from pathlib import Path
+    from cinema_candidate import response as candidate_response, MARKER, MODULES
+    root=Path(base)/'vendor'/'cinema-ts'
+    bundle=root/'mediabunny.mjs'
+    prefix='/lab-ts/'
+    name=path[len(prefix):] if path.startswith(prefix) else None
+    if path!='/tv' and name not in PUBLIC_FILES and name not in MODULES and name!='mediabunny.mjs':
+        return None
+    unavailable=(503,{'error':'Pacote Cinema de homologação indisponível'},'application/json; charset=utf-8')
+    try:
+        if not all(p.is_file() and p.stat().st_size>0 for p in (bundle,*(root/n for n in PUBLIC_FILES))):
+            return unavailable
+        if name in PUBLIC_FILES:
+            return (200,(root/name).read_bytes(),PUBLIC_FILES[name])
+        result=candidate_response(path,html,base,verified_bundle=bundle)
+        if path=='/tv' and result and result[0]==200:
+            # Make the unmodified upstream source and license discoverable in
+            # the actual app's technical report, without changing player layout.
+            notice="""var wvOriginalTechnicalSettings=technicalSettings;
+technicalSettings=function(){wvOriginalTechnicalSettings();var field=document.querySelector('.diagnosticReport');if(!field||!field.parentNode)return;var row=document.createElement('p');row.className='caption';row.appendChild(document.createTextNode('Mediabunny 1.66.5 · MPL-2.0 · '));[['Licença','mediabunny.LICENSE'],['Código-fonte original','mediabunny-1.66.5.tgz'],['Avisos','NOTICE.txt']].forEach(function(item,i){if(i)row.appendChild(document.createTextNode(' · '));var a=document.createElement('a');a.textContent=item[0];a.href='/lab-ts/'+item[1];a.target='_blank';a.rel='noopener noreferrer';row.appendChild(a)});field.parentNode.appendChild(row)};
+"""
+            return (200,result[1].replace(MARKER,notice+MARKER,1),result[2])
+        return result
+    except OSError:
+        return unavailable
