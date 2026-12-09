@@ -45,6 +45,7 @@ class GatewayBrowser(unittest.TestCase):
                     if name=='2.ts' or name=='4.ts':name='direct.ts'
                     if name=='5.mp4':name='high.mp4'
                     if path.startswith('/live/') and name.endswith('.m3u8'):name='live.m3u8'
+                    if path.startswith('/live/') and re.fullmatch(r'[234]\.ts',name):name='direct.ts'
                     if name=='1.m3u8' or name=='3.m3u8':name='master.m3u8'
                     if not re.fullmatch(r'(?:master|low|high|direct|live)(?:-\d{3})?\.(?:m3u8|ts|mp4)',name):
                         self.send_error(404);return
@@ -192,8 +193,14 @@ class GatewayBrowser(unittest.TestCase):
                 expect(page.locator('.channelButton')).to_have_count(3)
                 for channel,fmt in ((0,'ts'),(1,'hls')):
                     before=len(media_requests)
-                    page.locator('.channelButton').nth(channel).click()
-                    page.wait_for_function("()=>{const v=document.querySelector('.previewVideo');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    # Select by the provider identity rather than assuming sort order.
+                    channel_name='Canal teste '+str(channel+2)
+                    page.get_by_role('button',name=channel_name,exact=True).click()
+                    try:
+                        page.wait_for_function("()=>{const v=document.querySelector('.previewVideo');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    except Exception:
+                        print('WV_LIVE_GATEWAY_FAILURE '+json.dumps({'format':fmt,'originEvents':origin_events[-25:],'gatewayResponses':media_requests[before:][-30:],'state':page.evaluate("()=>{const v=document.querySelector('.previewVideo');return {time:v?.currentTime,ready:v?.readyState,paused:v?.paused,error:v?.error?.code,metric:v?._wvMetric,visible:!!v&&!v.classList.contains('hidden'),status:document.querySelector('.liveCinema [role=status]')?.textContent}}")}),flush=True)
+                        raise
                     expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
                     page.get_by_role('button',name='▶ Tela cheia',exact=True).click()
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
