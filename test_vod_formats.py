@@ -227,6 +227,16 @@ class VODFormats(unittest.TestCase):
                         if candidate:
                             audit_geometry('direct-ts-player',['#experimentalTsCanvas','#mediaSeek','#mediaBack10','#mediaForward10','#mediaToggle','#mediaTracks'])
                             self.assertEqual(ctx.request.get(base+'/lab-ts/unknown.mjs').status,404)
+                            page.locator('#playDiagnostics').click()
+                            report=page.locator('.diagnosticReport').input_value()
+                            self.assertIn('Motor: MPEG-TS · WebCodecs',report)
+                            self.assertIn('Estado: Reprodução iniciada',report)
+                            self.assertRegex(report,r'Pico de cache externo: [0-9]+\.[0-9]+ MiB')
+                            self.assertRegex(report,r'Pico de leituras simultâneas: [1-8]')
+                            for forbidden in (base,'/vod-fixture/','Filme 2','http://','https://'):
+                                self.assertNotIn(forbidden,report)
+                            page.keyboard.press('Escape')
+                            print('WV_TS_DIAGNOSTIC '+json.dumps({'engine':True,'cache':True,'concurrency':True,'privacy':True}),flush=True)
                             # Cinema mode must consult the TS engine, not the hidden HTML video.
                             cinema=page.locator('#cinemaToggle')
                             if cinema.get_attribute('aria-pressed')!='true':
@@ -493,6 +503,11 @@ class VODFormats(unittest.TestCase):
                             expect(page.locator('#mediaTracks')).to_be_disabled()
                             expect(page.locator('#back')).to_be_focused()
                             expect(page.locator('#playRetry')).to_be_hidden()
+                            page.locator('#playDiagnostics').click()
+                            report=page.locator('.diagnosticReport').input_value()
+                            self.assertIn('Estado: Dispositivo incompatível',report)
+                            self.assertIn('APIs de decodificação: Indisponíveis',report)
+                            page.keyboard.press('Escape')
                             page.wait_for_timeout(3500)
                             self.assertEqual(len([p for p,status in evidence if p=='/vod-fixture/direct.ts']),before)
                             page.keyboard.press('Escape')
