@@ -1,7 +1,7 @@
 name: HTTP HTTPS transport regression
 on:
   push:
-    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/cinema-abertura-premium', 'fix/cinema-transicao-rapida', 'fix/cinema-startup-sem-flash', 'fix/cinema-reproducao-estavel', 'feat/live-premium-overlay', 'feat/live-premium-zapping', 'feat/live-premium-epg', 'feat/live-premium-limpo-categorias', 'fix/firetv-back-confirmation', 'fix/live-premium-integracao-firetv', 'fix/firetv-native-return', 'fix/live-premium-controle-universal', 'fix/msx-controle-universal-legado', 'fix/firetv-history-transition', 'fix/msx-premium-integracao-navegacao', 'fix/firetv-single-exit']
+    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/cinema-abertura-premium', 'fix/cinema-transicao-rapida', 'fix/cinema-startup-sem-flash', 'fix/cinema-reproducao-estavel', 'feat/live-premium-overlay', 'feat/live-premium-zapping', 'feat/live-premium-epg', 'feat/live-premium-limpo-categorias', 'fix/firetv-back-confirmation', 'fix/live-premium-integracao-firetv', 'fix/firetv-native-return', 'fix/live-premium-controle-universal', 'fix/msx-controle-universal-legado', 'fix/firetv-history-transition', 'fix/msx-premium-integracao-navegacao', 'fix/firetv-single-exit', 'fix/live-epg-cache-limitado']
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,7 +34,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: MSX remote and Cinema browser regression
-        if: github.ref_name == 'fix/firetv-back-confirmation' || github.ref_name == 'fix/live-premium-integracao-firetv' || github.ref_name == 'fix/firetv-native-return' || github.ref_name == 'fix/live-premium-controle-universal' || github.ref_name == 'fix/msx-controle-universal-legado' || github.ref_name == 'fix/firetv-history-transition' || github.ref_name == 'fix/msx-premium-integracao-navegacao' || github.ref_name == 'fix/firetv-single-exit'
+        if: github.ref_name == 'fix/firetv-back-confirmation' || github.ref_name == 'fix/live-premium-integracao-firetv' || github.ref_name == 'fix/firetv-native-return' || github.ref_name == 'fix/live-premium-controle-universal' || github.ref_name == 'fix/msx-controle-universal-legado' || github.ref_name == 'fix/firetv-history-transition' || github.ref_name == 'fix/msx-premium-integracao-navegacao' || github.ref_name == 'fix/firetv-single-exit' || github.ref_name == 'fix/live-epg-cache-limitado'
         run: WV_CINEMA_ONLY=1 python -m unittest -v test_browser_player
       - name: Real playback in secure browser
         run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
