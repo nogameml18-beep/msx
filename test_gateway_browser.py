@@ -369,6 +369,12 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                 finally:
                     page.evaluate("()=>{window.setTimeout=window.wvOriginalTimeout;window.AudioContext.prototype.suspend=window.wvOriginalSuspend}")
                 print('WV_TS_OPENING_DEADLINE_CANCEL PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream'}),flush=True)
+                def live_visual_evidence(state):
+                    # Real Premium render, synthetic authorized catalogue only.
+                    if os.environ.get('GITHUB_ACTIONS')!='true':return
+                    import base64
+                    frame=page.screenshot(type='jpeg',quality=55,animations='disabled')
+                    print('WV_LIVE_PREMIUM_JPEG '+('m3u' if direct_m3u else 'xtream')+'-'+state+'-720p '+base64.b64encode(frame).decode('ascii'),flush=True)
                 def verify_live_remote_isolation(channel_name):
                     # A queued channel switch must not fire behind an open guide.
                     calls=[]
@@ -388,6 +394,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         guide=page.locator('#wvQuickGuide')
                         expect(guide).to_be_visible()
                         page.wait_for_timeout(300)
+                        live_visual_evidence('guide-right')
                         expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text(channel_name)
                         page.locator('#wvQuickCategory').focus()
                         page.keyboard.press('ArrowRight')
@@ -396,6 +403,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#wvQuickCategory')).to_be_focused()
                         page.keyboard.press('Enter')
                         expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                        live_visual_evidence('categories')
                         # Failed category loading must restore the last valid channel list.
                         failed=[]
                         page_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/page'
@@ -474,6 +482,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         options.focus()
                         page.keyboard.press('Enter')
                         expect(page.locator('#mediaFit')).to_be_visible()
+                        live_visual_evidence('options')
                         for key in ('ArrowRight','ArrowDown','ArrowLeft','ArrowUp'):
                             page.keyboard.press(key)
                             self.assertTrue(page.evaluate("document.activeElement.id==='wvLiveOptions'||!!document.activeElement.closest('.transportButtons')"))
@@ -511,6 +520,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     expect(page.locator('.previewVideo')).to_have_count(1)
                     expect(page.get_by_role('button',name='▶ Tela cheia',exact=True)).to_have_count(0)
                     page.wait_for_function("()=>{const v=document.querySelector('.previewVideo');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    live_visual_evidence('preview')
                     page.keyboard.press('Enter')
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
                     expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 2')
@@ -600,6 +610,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.route('**/api/device/xtream/play',observe_play)
                     expect(page.get_by_role('button',name='▶ Tela cheia',exact=True)).to_have_count(0)
                     expect(page.locator('.previewHint')).to_contain_text('OK novamente')
+                    if channel==0:live_visual_evidence('preview')
                     import time
                     started=time.monotonic()
                     page.get_by_role('button',name=channel_name,exact=True).focus()
