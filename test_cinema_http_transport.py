@@ -1,0 +1,67 @@
+import io
+import unittest
+from unittest.mock import patch
+import cinema_http_transport as media
+
+class TransportTests(unittest.TestCase):
+    def test_ranges(self):
+        self.assertEqual(media.range_bounds('bytes=0-4095'),(0,4095))
+        for v in ('bytes=0-', 'bytes=-50','bytes=0-1,3-4','bytes=9-2',
+                  'bytes=0-'+str(media.MAX_RANGE), 'bytes=00-1','bytes=0-9\n'):
+            with self.subTest(v=v),self.assertRaises(ValueError):
+                media.range_bounds(v)
+
+    def test_public_dns(self):
+        def resolve(*ips):
+            return lambda *a,**k:[(0,0,0,'',(ip,80)) for ip in ips]
+        self.assertEqual(media.public_addresses('fixture.invalid',80,resolve('93.184.216.34')),'93.184.216.34')
+        for ip in ('127.0.0.1','10.0.0.1','169.254.169.254','::1','fc00::1','::ffff:93.184.216.34','224.0.0.1'):
+            with self.subTest(ip=ip),self.assertRaises(ValueError):
+                media.public_addresses('fixture.invalid',80,resolve('93.184.216.34',ip))
+        with self.assertRaises(ValueError):
+            media.public_addresses('fixture.invalid',80,resolve())
+
+    def test_exact_range_and_eof(self):
+        headers={'Content-Range':'bytes 10-19/20','Content-Length':'10'}
+        self.assertEqual(media.response_range(206,headers,10,29),(10,19,20))
+        for status,h in ((200,headers),(302,headers),(206,{**headers,'Content-Length':'9'}),
+                         (206,{**headers,'Content-Range':'bytes 11-19/20'}),
+                         (206,{**headers,'Content-Encoding':'gzip'}),
+                         (206,{**headers,'Transfer-Encoding':'chunked'}),
+                         (206,{**headers,'Content-Range':'bytes 10-18/20'})):
+            with self.subTest(status=status,h=h),self.assertRaises(ValueError):
+                media.response_range(status,h,10,29)
+
+    def test_bounded_stream_and_truncation(self):
+        data=b'a'*(media.CHUNK+1)
+        chunks=list(media.read_chunks(io.BytesIO(data),len(data)))
+        self.assertEqual([len(c) for c in chunks],[media.CHUNK,1])
+        self.assertEqual(b''.join(chunks),data)
+        with self.assertRaises(ValueError):
+            list(media.read_chunks(io.BytesIO(b'a'),2))
+        with self.assertRaises(ValueError):
+            list(media.read_chunks(io.BytesIO(b''),media.MAX_RANGE+1))
+
+    def test_pinned_request_and_cleanup(self):
+        class Reply(io.BytesIO):
+            status=206
+            headers={'Content-Range':'bytes 0-3/4','Content-Length':'4'}
+            def getheaders(self):return list(self.headers.items())
+            def getheader(self,k,default):return self.headers.get(k,default)
+        with patch.object(media,'public_addresses',return_value='93.184.216.34'),patch.object(media.http.client,'HTTPConnection') as cls:
+            conn=cls.return_value;conn.getresponse.return_value=Reply(b'test')
+            with media.open_range('http://fixture.invalid/movie/user/secret/1.ts','bytes=0-3') as (response,bounds):
+                self.assertEqual(bounds,(0,3,4))
+                self.assertEqual(b''.join(media.read_chunks(response,4)),b'test')
+                with patch.object(media.socket,'create_connection') as create:
+                    conn._create_connection(('fixture.invalid',80),12,None)
+                    create.assert_called_once_with(('93.184.216.34',80),12,None)
+            cls.assert_called_once_with('fixture.invalid',80,timeout=12)
+            self.assertEqual(conn.request.call_args.kwargs['headers']['Range'],'bytes=0-3')
+            conn.close.assert_called_once()
+        for url in ('http://fixture.invalid/movie/1.m3u8','http://fixture.invalid/movie/1xts','http://user:secret@fixture.invalid/1.ts'):
+            with self.subTest(url=url),self.assertRaises(ValueError),patch.object(media,'public_addresses') as resolve:
+                with media.open_range(url,'bytes=0-3'):pass
+                resolve.assert_not_called()
+
+if __name__=='__main__':unittest.main()
