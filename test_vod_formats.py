@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -45,6 +46,7 @@ class VODFormats(unittest.TestCase):
             bounded=experimental and os.environ.get('WV_TS_BOUNDED')=='1'
             dvb_menu=bounded and os.environ.get('WV_TS_DVB_MENU')=='1'
             candidate=bounded and os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1'
+            tls=candidate and os.environ.get('WV_TS_TLS')=='1'
             seek_chunk=int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0
             if bounded:
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
@@ -64,6 +66,10 @@ class VODFormats(unittest.TestCase):
                 self.assertEqual(html.count(marker),1)
                 lab_html=html.replace(marker,(f'window.__wvLabBoundedSource=true;window.__wvLabSeekChunk={seek_chunk};\n' if bounded else '')+('window.__wvLabDvbMenu=true;\n' if dvb_menu else '')+(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
             class Handler(server.Handler):
+                def origin(self):
+                    origin=super().origin()
+                    # Test-only TLS listener; do not change production origin handling.
+                    return 'https://'+origin.removeprefix('http://') if tls else origin
                 def do_GET(self):
                     path=urlsplit(self.path).path
                     if experimental and not candidate and path=='/tv':
@@ -126,8 +132,15 @@ class VODFormats(unittest.TestCase):
                 yield io.BytesIO(json.dumps(data).encode())
             jobs=CatalogJobs(folder/'catalog.sqlite3',opener=variants);server.CATALOG_V3=jobs
             http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+            if tls:
+                cert,key=folder/'tls-cert.pem',folder/'tls-key.pem'
+                subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+                context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.minimum_version=ssl.TLSVersion.TLSv1_2
+                context.load_cert_chain(cert,key)
+                http.socket=context.wrap_socket(http.socket,server_side=True)
             thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
-            base=f'http://127.0.0.1:{http.server_port}'
+            base=f'{"https" if tls else "http"}://127.0.0.1:{http.server_port}'
             original=jobs.direct.playback
             def fixture(owner,revision,source,token):
                 original(owner,revision,source,token)
@@ -145,7 +158,7 @@ class VODFormats(unittest.TestCase):
             try:
                 with sync_playwright() as pw:
                     browser=pw.chromium.launch(channel='chromium')
-                    ctx=browser.new_context(viewport={'width':1280,'height':720})
+                    ctx=browser.new_context(viewport={'width':1280,'height':720},ignore_https_errors=tls)
                     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
                     evidence=[]
                     def record(response):
@@ -155,10 +168,14 @@ class VODFormats(unittest.TestCase):
                     page.on('response',record)
                     page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
                     page.goto(base+'/tv')
+                    if tls:
+                        self.assertTrue(page.evaluate("location.protocol==='https:' && window.isSecureContext && typeof VideoDecoder==='function'"))
+                        print('WV_CINEMA_TLS_CONTEXT PASS',flush=True)
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                     mac=page.locator('#code').inner_text()
                     response=ctx.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
                     self.assertEqual(response.status,200)
+                    if tls:self.assertIn('; Secure',response.headers['set-cookie'])
                     cookie=response.headers['set-cookie'].split(';')[0]
                     def admin(path,data):
                         r=ctx.request.post(base+'/api/admin/'+path,data=data,headers={'Cookie':cookie})
