@@ -32,6 +32,9 @@ def public_origins(value):
         allowed[host]=origin
     return allowed
 PUBLIC_ORIGINS=public_origins(os.environ.get('WV_PUBLIC_URLS',''))
+if RAILWAY and os.environ.get('WV_SHORT_TEST_HOST')=='1':
+    from cinema_homologation import extend_origins
+    PUBLIC_ORIGINS=extend_origins(os.environ,PUBLIC_ORIGINS)
 SESSIONS={}; ATTEMPTS={}; LOCK=threading.Lock()
 SESSION_LIMIT=10000
 SESSION_LAST_SWEEP=0.0
@@ -59,7 +62,7 @@ ASSETS['plugin.html'] = "<!doctype html><html lang=\"pt-BR\"><head><meta charset
 
 # Opt-in on the dedicated homologation deployment only. The old implementation
 # remains available for controlled rollback, never as a user-facing mode choice.
-if os.environ.get('WV_CINEMA_ONLY')=='1':
+if not RAILWAY and os.environ.get('WV_CINEMA_ONLY')=='1':
     for asset in ('tv.html','plugin.html'):
         marker='var cinemaOnly=false;'
         if ASSETS[asset].count(marker)!=1:raise RuntimeError('Cinema interface marker mismatch')
@@ -340,6 +343,13 @@ class Handler(BaseHTTPRequestHandler):
         for k,v in (headers or {}).items():self.send_header(k,v)
         try:self.end_headers();self.wfile.write(body)
         except (BrokenPipeError,ConnectionResetError,TimeoutError):self.close_connection=True
+    def player_asset(self,name):
+        html=ASSETS[name]
+        if RAILWAY and os.environ.get('WV_SHORT_TEST_HOST')=='1' and name in ('tv.html','plugin.html'):
+            from cinema_homologation import short_request
+            if short_request(os.environ,PUBLIC_ORIGINS,self.headers.get_all('Host',[])):
+                html=html.replace('var cinemaOnly=false;','var cinemaOnly=true;',1)
+        return html
     def origin(self):
         if PUBLIC_ORIGINS:
             hosts=self.headers.get_all('Host',[])
@@ -815,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
             if (path=='/tv' or path.startswith('/lab-ts/')) and RAILWAY and os.environ.get('WV_CINEMA_TS_HOMOLOGATION')=='1':
                 from cinema_homologation import eligible, response as homologation_response
                 if eligible(os.environ,PUBLIC_ORIGINS,self.headers.get_all('Host',[])):
-                    candidate=homologation_response(path,ASSETS['tv.html'],BASE)
+                    candidate=homologation_response(path,self.player_asset('tv.html'),BASE)
                     if candidate is not None:return self.send(*candidate)
             # Local release-candidate qualification, never an automatic public rollout.
             if (path=='/tv' or path.startswith('/lab-ts/')) and os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1' and not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS:
@@ -828,7 +838,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not asset.is_file():return self.send(404,{'error':'Motor de mídia indisponível'})
                 return self.send(200,asset.read_bytes(),'application/javascript; charset=utf-8' if path.endswith('.js') else 'text/plain; charset=utf-8')
             files={'/':'admin.html','/admin':'admin.html','/tv':'tv.html','/admin-original':'admin-original.html','/msx/plugin.html':'plugin.html'}
-            if path in files:return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8')
+            if path in files:return self.send(200,self.player_asset(files[path]),'text/html; charset=utf-8')
             return self.send(404,{'error':'Não encontrado'})
         except PermissionError:return self.send(403,{'error':'Acesso não autorizado'})
         except Exception:return self.send(500,{'error':'Erro interno'})
