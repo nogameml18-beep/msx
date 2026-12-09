@@ -292,6 +292,31 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.keyboard.press('Escape')
                     expect(page.locator('#catalog')).to_be_visible()
                     print('WV_GATEWAY_PLAYBACK '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
+                # Fault injection: suspend never resolves, as may happen in a
+                # defective media environment. Compress only the startup timer.
+                page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
+                page.locator('#content .tile').filter(has=page.get_by_text('Filme 2',exact=True)).first.click()
+                page.evaluate("""()=>{
+                    const original=window.setTimeout,proto=window.AudioContext.prototype;
+                    window.wvOriginalTimeout=original;window.wvOriginalSuspend=proto.suspend;
+                    window.wvOpeningFaults=0;
+                    proto.suspend=function(){window.wvOpeningFaults++;return new Promise(()=>{})};
+                    window.setTimeout=function(fn,ms,...args){return original.call(window,fn,ms===25000?750:ms,...args)};
+                }""")
+                try:
+                    page.locator('#detailPlay').click()
+                    expect(page.locator('#playMsg')).to_contain_text('Reconectando (1/2)',timeout=10000)
+                    self.assertGreater(page.evaluate('window.wvOpeningFaults'),0)
+                    expect(page.locator('.wvFullLoading')).to_be_hidden()
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#catalog')).to_be_visible()
+                    page.wait_for_timeout(1800)
+                    expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                    expect(page.locator('#play')).to_be_hidden()
+                    self.assertEqual(page.evaluate('window.wvOpeningFaults'),1)
+                finally:
+                    page.evaluate("()=>{window.setTimeout=window.wvOriginalTimeout;window.AudioContext.prototype.suspend=window.wvOriginalSuspend}")
+                print('WV_TS_OPENING_DEADLINE_CANCEL PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream'}),flush=True)
                 if direct_m3u:
                     page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
                     categories=page.locator('.liveCategories .categoryButton')
@@ -574,31 +599,6 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
                     expect(page.locator('.channelButton')).to_have_count(3)
                     print('WV_LIVE_GATEWAY '+json.dumps({'origin':'http','format':fmt,'preview':True,'fullscreen':True,'epg':True}),flush=True)
-                # Fault injection: suspend never resolves, as may happen in a
-                # defective media environment. Compress only the startup timer.
-                page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
-                page.locator('#content .tile').filter(has=page.get_by_text('Filme 2',exact=True)).first.click()
-                page.evaluate("""()=>{
-                    const original=window.setTimeout,proto=window.AudioContext.prototype;
-                    window.wvOriginalTimeout=original;window.wvOriginalSuspend=proto.suspend;
-                    window.wvOpeningFaults=0;
-                    proto.suspend=function(){window.wvOpeningFaults++;return new Promise(()=>{})};
-                    window.setTimeout=function(fn,ms,...args){return original.call(window,fn,ms===25000?750:ms,...args)};
-                }""")
-                try:
-                    page.locator('#detailPlay').click()
-                    expect(page.locator('#playMsg')).to_contain_text('Reconectando (1/2)',timeout=10000)
-                    self.assertGreater(page.evaluate('window.wvOpeningFaults'),0)
-                    expect(page.locator('.wvFullLoading')).to_be_hidden()
-                    page.keyboard.press('Escape')
-                    expect(page.locator('#catalog')).to_be_visible()
-                    page.wait_for_timeout(1800)
-                    expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
-                    expect(page.locator('#play')).to_be_hidden()
-                    self.assertEqual(page.evaluate('window.wvOpeningFaults'),1)
-                finally:
-                    page.evaluate("()=>{window.setTimeout=window.wvOriginalTimeout;window.AudioContext.prototype.suspend=window.wvOriginalSuspend}")
-                print('WV_TS_OPENING_DEADLINE_CANCEL PASS',flush=True)
                 self.assertEqual(direct_requests,[])
                 self.assertEqual(errors,[])
                 ctx.close();browser.close()
