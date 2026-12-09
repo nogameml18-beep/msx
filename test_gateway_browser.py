@@ -322,6 +322,12 @@ class GatewayBrowser(unittest.TestCase):
                         self.assertLessEqual(len(epg_calls),2)
                         future=page.locator('#wvEpgFull .wvEpgCell').filter(has_text='Documentário').first
                         future.focus()
+                        marker=page.locator('#wvEpgFull .wvEpgNowLine').first
+                        initial_marker=marker.evaluate("(e)=>e.style.left")
+                        initial_requests=len(epg_calls)
+                        page.wait_for_function("(before)=>document.querySelector('#wvEpgFull .wvEpgNowLine')?.style.left!==before",arg=initial_marker,timeout=4000)
+                        expect(future).to_be_focused()
+                        self.assertEqual(len(epg_calls),initial_requests)
                         page.keyboard.press('Enter')
                         expect(page.locator('#wvEpgFull')).to_be_visible()
                         expect(page.locator('#wvEpgFull .wvEpgDetails')).to_contain_text('Documentário')
