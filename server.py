@@ -383,9 +383,11 @@ class Handler(BaseHTTPRequestHandler):
                     for name,value in {'Content-Type':'video/mp2t','Content-Length':str(end-start+1),'Content-Range':f'bytes {start}-{end}/{total}','Accept-Ranges':'bytes','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}.items():self.send_header(name,value)
                     started=True;self.end_headers()
                     for chunk in read_chunks(upstream,end-start+1):self.wfile.write(chunk)
-        except (PermissionError,RuntimeError,ValueError,OSError):
+        except (PermissionError,RuntimeError,ValueError,OSError) as error:
             if started:self.close_connection=True;return
-            return self.send(503,{'error':'Intervalo ou sessão de mídia indisponível'})
+            if isinstance(error,PermissionError):return self.send(403,{'error':'Sessão de mídia não autorizada'})
+            if isinstance(error,RuntimeError):return self.send(429,{'error':'Limite do transporte piloto atingido'})
+            return self.send(502,{'error':'Intervalo de mídia indisponível'})
         finally:BACKUP_GATE.leave()
     def player_asset(self,name):
         html=ASSETS[name]
