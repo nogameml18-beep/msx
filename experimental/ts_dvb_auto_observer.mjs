@@ -60,13 +60,14 @@ export class AutomaticDvbObserver {
   if(!this.reader)return;
   const p=this.reader.pump(s.end,s.readerEpoch);this.metrics.frames+=p.frames;
   if(p.status==='cache-miss'||p.status==='stale'){this.drop('cache-gap');this.metrics.cacheGaps++;return;}
-  // A decoded sample can differ from the paused target by floating-point
-  // rounding (e.g. 1.5000000000000002 versus 1.5). Do not wait forever for
-  // a suspended audio clock to reach that representational difference.
-  const epsilon=0.000001;
+  // The transport presents a decoded frame up to 15 ms before its PTS
+  // (render eligibility: frame.t <= audio clock + .015). When paused, that
+  // clock never catches up. Use the same presentation tolerance, plus a
+  // rounding margin, and keep the timeline monotonic at the visible anchor.
+  const presentationLead=.015001;
   // Do not publish intermediate historical pages before initial replay completes.
   if(s.initializing&&p.status!=='caught-up')return;
-  if(c.mediaSeconds+epsilon>=s.anchorTime){
+  if(c.mediaSeconds+presentationLead>=s.anchorTime){
    this.reader.render(Math.max(c.mediaSeconds,s.anchorTime),s.readerEpoch,this.viewport());
    s.initializing=false;this.status='ready';
   }
