@@ -25,6 +25,8 @@ jobs:
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Verify local-only candidate guard and asset boundaries
         run: python -m unittest -v test_cinema_candidate
+      - name: Verify private media diagnostic using offline fixtures only
+        run: python experimental/private_media_probe.py --self-test
       - name: Decode and compare exact TS frames at nonsequential positions
         run: |
           export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs"
