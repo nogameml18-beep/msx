@@ -9,7 +9,7 @@ import ssl
 import threading
 import time
 from dataclasses import dataclass, field
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, parse_qs
 from catalog_jobs import validate_url
 from cinema_http_transport import public_addresses, range_bounds, response_range
 
@@ -28,11 +28,22 @@ URI_TAGS={'#EXT-X-KEY','#EXT-X-MAP','#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF',
 UNSUPPORTED={'#EXT-X-DEFINE','#EXT-X-CONTENT-STEERING','#EXT-X-PART','#EXT-X-PRELOAD-HINT',
              '#EXT-X-RENDITION-REPORT','#EXT-X-SKIP'}
 TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
-RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:m3u8|bin|ts|mp4)')
+RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:m3u8|bin|ts|mp4|mkv)')
+
+def source_format(url):
+    u,_=validate_url(url)
+    path=u.path.lower()
+    # get.php is a catalogue, not a video endpoint.
+    if path.endswith('/get.php'):return None
+    for ext,fmt in (('.m3u8','hls'),('.ts','ts'),('.mp4','mp4'),('.mkv','mkv')):
+        if path.endswith(ext):return fmt
+    values=parse_qs(u.query).get('output',[])
+    if len(values)==1:
+        return {'mpegts':'ts','ts':'ts','hls':'hls','m3u8':'hls'}.get(values[0].lower())
+    return None
 
 def eligible_url(url):
-    u,_=validate_url(url)
-    return u.path.lower().endswith('.m3u8')
+    return source_format(url)=='hls'
 
 @dataclass(repr=False)
 class Session:
@@ -73,7 +84,7 @@ class HlsSessions:
 
     def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls'):
         u,_=validate_url(url)
-        if mode not in ('xtream','m3u') or kind not in ('hls','live_ts','mp4') or not u.path.lower().endswith({'hls':'.m3u8','live_ts':'.ts','mp4':'.mp4'}[kind]):
+        if mode not in ('xtream','m3u') or kind not in ('hls','live_ts','mp4','mkv') or source_format(url)!={'hls':'hls','live_ts':'ts','mp4':'mp4','mkv':'mkv'}[kind]:
             raise ValueError('Fonte HLS inválida')
         ticket=secrets.token_urlsafe(32)
         row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS,key=self.key(ticket))
@@ -85,7 +96,7 @@ class HlsSessions:
             if len(self.sessions)>=MAX_SESSIONS:
                 raise RuntimeError('Limite de sessões')
             self.sessions[self.key(ticket)]=row
-            return self._resource(row,ticket,url,kind=='hls',suffix={'hls':'.m3u8','live_ts':'.ts','mp4':'.mp4'}[kind])
+            return self._resource(row,ticket,url,kind=='hls',suffix={'hls':'.m3u8','live_ts':'.ts','mp4':'.mp4','mkv':'.mkv'}[kind])
 
     def _resource(self,row,ticket,url,manifest,*,suffix=None):
         validate_url(url)
