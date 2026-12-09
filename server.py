@@ -34,12 +34,13 @@ def public_origins(value):
 PUBLIC_ORIGINS=public_origins(os.environ.get('WV_PUBLIC_URLS',''))
 TS_PILOT=None
 if RAILWAY and os.environ.get('WV_HTTP_TS_PILOT')=='1':
-    from cinema_http_transport import PilotGrants
-    TS_PILOT=PilotGrants()
+    from cinema_http_transport import PilotGrants,media_budget,PILOT_BYTES,PILOT_HOURLY_BYTES,PILOT_SECONDS
+    TS_PILOT=PilotGrants(budget=media_budget(os.environ,'WV_TS',(PILOT_BYTES,PILOT_HOURLY_BYTES,PILOT_SECONDS)))
 HLS_PILOT=None
 if RAILWAY and os.environ.get('WV_HTTP_HLS_PILOT')=='1':
-    from hls_http_transport import HlsSessions
-    HLS_PILOT=HlsSessions()
+    from hls_http_transport import HlsSessions,SESSION_BYTES,HOURLY_BYTES,SESSION_SECONDS
+    from cinema_http_transport import media_budget
+    HLS_PILOT=HlsSessions(budget=media_budget(os.environ,'WV_HLS',(SESSION_BYTES,HOURLY_BYTES,SESSION_SECONDS)))
 if RAILWAY and os.environ.get('WV_SHORT_TEST_HOST')=='1':
     from cinema_homologation import extend_origins
     PUBLIC_ORIGINS=extend_origins(os.environ,PUBLIC_ORIGINS)
