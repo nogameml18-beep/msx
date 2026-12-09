@@ -91,7 +91,7 @@ jobs:
           echo "::add-mask::$source_key"
           volume="$(docker volume create)"
           run_homologation() {
-            docker run -d --network none -v "$volume:/data" -e WV_CINEMA_TS_CANDIDATE=0 -e WV_CINEMA_TS_HOMOLOGATION=1 -e WV_SOURCE_KEY="$source_key" -e RAILWAY_PROJECT_ID=30097b25-3176-475d-b148-0f7bebb4e3bc -e RAILWAY_ENVIRONMENT_ID=12ad4c39-d385-47b3-92ab-277c369f6b49 -e RAILWAY_SERVICE_ID=47214e19-ab0b-40f1-86c1-db38ee95ac2e -e RAILWAY_ENVIRONMENT_NAME=homologacao -e RAILWAY_PUBLIC_DOMAIN=whovision-teste-homologacao.up.railway.app -e RAILWAY_VOLUME_MOUNT_PATH=/data -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-homologation:ci
+            docker run -d --network none -v "$volume:/data" -e WV_CINEMA_TS_CANDIDATE=0 -e WV_CINEMA_TS_HOMOLOGATION="${1:-1}" -e WV_SOURCE_KEY="$source_key" -e RAILWAY_PROJECT_ID=30097b25-3176-475d-b148-0f7bebb4e3bc -e RAILWAY_ENVIRONMENT_ID=12ad4c39-d385-47b3-92ab-277c369f6b49 -e RAILWAY_SERVICE_ID=47214e19-ab0b-40f1-86c1-db38ee95ac2e -e RAILWAY_ENVIRONMENT_NAME=homologacao -e RAILWAY_PUBLIC_DOMAIN=whovision-teste-homologacao.up.railway.app -e RAILWAY_VOLUME_MOUNT_PATH=/data -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-homologation:ci
           }
           cid=""
           trap 'if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi; docker volume rm "$volume" >/dev/null 2>&1 || true' EXIT
@@ -133,6 +133,11 @@ jobs:
           assert status==200 and b'window.__wvLabBoundedSource=true;' in html and b'MPL-2.0' in html
           status,html,_=request('/tv','app.whovision.online')
           assert status==200 and b'window.__wvLabBoundedSource=true;' not in html
+          for host in (HOST,'app.whovision.online'):
+              status,body,_=request('/msx/start.json',host)
+              assert status==200
+              assert json.loads(body)['parameter']=='content:request:interaction:home@https://'+host+'/msx/plugin.html'
+              assert request('/msx/plugin.html',host)[0]==200
           for name in sorted(MODULES|{'mediabunny.mjs'}|set(PUBLIC_FILES)):
               assert request('/lab-ts/'+name)[0]==200,name
               assert request('/lab-ts/'+name,'app.whovision.online')[0]==404,name
@@ -154,9 +159,10 @@ jobs:
                   conn.execute('INSERT INTO ci_volume_probe VALUES (?)',('preserve-on-redeploy',))
           print('WV_HOMOLOGATION_ROUTES '+json.dumps({'allowedAssets':len(MODULES)+1+len(PUBLIC_FILES),'customDomainExcluded':True,'invalidHostsDenied':True,'sourceNotice':True,'simulatedOnly':True,'persistentDataPath':True}))
           PY
-          # Recreate the service with the same volume and original credentials.
+          # Recreate the service with the same volume and original credentials,
+          # opting out of the TS engine as the tested rollback mechanism.
           docker rm -f "$cid" >/dev/null
-          cid="$(run_homologation)"
+          cid="$(run_homologation 0)"
           docker exec -i "$cid" python - <<'PY'
           import http.client,time,sqlite3,json
           from cinema_homologation import HOST
@@ -175,5 +181,14 @@ jobs:
               with sqlite3.connect('/data/'+db) as conn:
                   assert conn.execute('PRAGMA quick_check').fetchone()[0]=='ok'
                   assert conn.execute('SELECT marker FROM ci_volume_probe').fetchall()==[('preserve-on-redeploy',)]
-          print('WV_HOMOLOGATION_VOLUME_REUSE '+json.dumps({'databases':2,'integrity':True,'markersPreserved':True,'recreatedContainer':True}))
+          for path,expected in (('/tv',200),('/lab-ts/mediabunny.mjs',404),('/lab-ts/NOTICE.txt',404),('/msx/start.json',200)):
+              conn=http.client.HTTPConnection('127.0.0.1',8080,timeout=5)
+              try:
+                  conn.request('GET',path,headers={'Host':HOST})
+                  res=conn.getresponse()
+                  assert res.status==expected,path
+                  body=res.read()
+                  if path=='/tv':assert b'window.__wvLabBoundedSource=true;' not in body
+              finally:conn.close()
+          print('WV_HOMOLOGATION_VOLUME_REUSE '+json.dumps({'databases':2,'integrity':True,'markersPreserved':True,'recreatedContainer':True,'optOutRollback':True,'msxEntryPreserved':True}))
           PY
