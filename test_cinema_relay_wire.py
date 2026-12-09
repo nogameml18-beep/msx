@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
+import catalog_jobs
 import cinema_homologation as h
 import cinema_http_transport as media
 import server
@@ -52,6 +53,9 @@ class RelayWireTests(unittest.TestCase):
                 stack.callback(instance.server_close);stack.callback(thread.join,3);stack.callback(instance.shutdown)
                 return instance
             origin=listen(Origin)
+            # Permit only this ephemeral fixture port, in this test process.
+            # Production URL validation and the public-address policy are unchanged.
+            stack.enter_context(patch.object(catalog_jobs,'ALLOWED_PORTS',catalog_jobs.ALLOWED_PORTS+(origin.server_port,)))
             grants=media.PilotGrants()
             catalog=Mock()
             catalog.selected_owner.return_value='fixture-owner'
