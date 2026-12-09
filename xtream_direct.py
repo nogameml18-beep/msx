@@ -299,6 +299,7 @@ class XtreamDirect:
                 selected.append({'id':ident,'kind':kind,'name':name,'category':category,
                     'logo':str(row.get('stream_icon') or row.get('cover') or ''),
                     'added_at':added_timestamp(row.get('added'),now),
+                    'media_format':('m3u8' if source['output']=='m3u8' else 'ts') if kind=='live' else ext,
                     'token':self._token(owner,revision,kind,ident,ext)})
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
@@ -317,6 +318,7 @@ class XtreamDirect:
             if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
             return {'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
                     'logo':str(row.get('stream_icon') or row.get('cover') or ''),
+                    'media_format':('m3u8' if source['output']=='m3u8' else 'ts') if kind=='live' else ext,
                     'token':self._token(owner,revision,kind,ident,ext)}
         raise ValueError('Conteúdo não está mais disponível nesta lista')
 
@@ -418,7 +420,7 @@ class XtreamDirect:
                 episode=identifier(row['id']);ext=str(row.get('container_extension') or 'mp4')
                 if not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
                 items.append({'id':episode,'series_id':ident,'season':str(season),'episode':str(row.get('episode_num','')),
-                    'name':str(row.get('title') or 'Episódio'),'kind':'episode',
+                    'name':str(row.get('title') or 'Episódio'),'kind':'episode','media_format':ext,
                     'token':self._token(owner,revision,'episode',episode,ext,parent=ident)})
         return items
 
