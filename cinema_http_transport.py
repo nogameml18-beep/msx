@@ -54,9 +54,18 @@ def response_range(status,headers,start,end):
     if headers.get('Transfer-Encoding',''):raise ValueError('Transferência de mídia ambígua')
     return actual_start,actual_end,total
 
+class RangeOriginFailure(ValueError):
+    """Sanitized origin failure; never include URLs or credentials."""
+    def __init__(self,code,status=None):
+        self.code=code
+        self.status=status
+        super().__init__(code)
+
 @contextlib.contextmanager
 def open_range(authorized_url,range_header):
-    """Open one authorized bounded range; allow only same-host redirects, no TLS downgrade."""
+    """Open an authorized bounded range, validating public DNS at every redirect.
+    Never forward credentials from headers or allow TLS downgrade.
+    """
     from urllib.parse import urljoin
     start,end=range_bounds(range_header)
     current=authorized_url
@@ -65,8 +74,10 @@ def open_range(authorized_url,range_header):
     conn=None
     try:
         for hop in range(4):
-            u,port=validate_url(current)
-            ip=public_addresses(u.hostname,port)
+            try:u,port=validate_url(current)
+            except ValueError:raise RangeOriginFailure('INVALID_TARGET') from None
+            try:ip=public_addresses(u.hostname,port)
+            except ValueError:raise RangeOriginFailure('DNS_OR_NONPUBLIC') from None
             if u.scheme=='https':
                 conn=http.client.HTTPSConnection(u.hostname,port,timeout=12,context=ssl.create_default_context())
             else:
@@ -80,22 +91,29 @@ def open_range(authorized_url,range_header):
             if response.status in (301,302,303,307,308):
                 locations=[v for k,v in raw if k.lower()=='location']
                 if hop==3 or len(locations)!=1 or not locations[0] or len(locations[0])>4000 or any(c.isspace() or ord(c)<32 for c in locations[0]):
-                    raise ValueError('Redirecionamento de mídia inválido')
+                    raise RangeOriginFailure('REDIRECT_INVALID',response.status)
                 target=urljoin(current,locations[0])
-                nxt,_=validate_url(target)
-                if nxt.hostname.lower()!=u.hostname.lower() or (u.scheme=='https' and nxt.scheme!='https'):
-                    raise ValueError('Redirecionamento de mídia não autorizado')
+                try:nxt,_=validate_url(target)
+                except ValueError:raise RangeOriginFailure('REDIRECT_TARGET_INVALID',response.status) from None
+                if u.scheme=='https' and nxt.scheme!='https':
+                    raise RangeOriginFailure('TLS_DOWNGRADE',response.status)
                 conn.close();conn=None;current=target
                 continue
             critical=('content-range','content-length','content-encoding','transfer-encoding')
             if any(sum(k.lower()==name for k,v in raw)>1 for name in critical):
                 raise ValueError('Cabeçalhos de mídia ambíguos')
             headers={name:response.getheader(name,'') for name in ('Content-Range','Content-Length','Content-Encoding','Transfer-Encoding')}
-            actual=response_range(response.status,headers,start,end)
+            if response.status!=206:raise RangeOriginFailure('UPSTREAM_STATUS' if response.status!=200 else 'MEDIA_RANGE',response.status)
+            try:actual=response_range(response.status,headers,start,end)
+            except ValueError:raise RangeOriginFailure('MEDIA_RANGE',response.status) from None
             yield response,actual
             return
+    except ssl.SSLError:
+        raise RangeOriginFailure('TLS_FAILURE') from None
+    except TimeoutError:
+        raise RangeOriginFailure('ORIGIN_TIMEOUT') from None
     except (OSError,http.client.HTTPException):
-        raise ValueError('Falha de conexão com a origem de mídia') from None
+        raise RangeOriginFailure('ORIGIN_IO') from None
     finally:
         if conn:conn.close()
 
