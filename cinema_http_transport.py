@@ -135,8 +135,25 @@ class Grant:
     deadline:float
     mode:str='xtream'
 
+def media_budget(environ,prefix,defaults):
+    """Explicit opt-in tuning. Unset values preserve the tested pilot budgets."""
+    limits=((64,16384),(64,65536),(15,360))
+    values=[]
+    for name,default,(low,high) in zip(('SESSION_MIB','HOURLY_MIB','MINUTES'),defaults,limits):
+        raw=environ.get(prefix+'_'+name)
+        if raw is None:
+            values.append(default)
+            continue
+        if not isinstance(raw,str) or not re.fullmatch(r'[0-9]{1,5}',raw) or not low<=int(raw)<=high:
+            raise ValueError('Limite de transporte inválido: '+prefix+'_'+name)
+        values.append(int(raw)*(60 if name=='MINUTES' else 1024*1024))
+    if values[0]>values[1]:
+        raise ValueError('Limite de sessão excede o limite horário')
+    return tuple(values)
+
 class PilotGrants:
-    def __init__(self,clock=time.monotonic):
+    def __init__(self,clock=time.monotonic,*,budget=None):
+        self.budget=budget
         self.clock=clock;self.lock=threading.Lock();self.rows={};self.used={};self.identity={};self.inflight=0;self.devices=set();self.window=clock();self.window_bytes=0
 
     @staticmethod
@@ -163,7 +180,7 @@ class PilotGrants:
                 if row.code==code:
                     self.rows.pop(old,None);self.used.pop(old,None);self.identity.pop(old,None)
             if len(self.rows)>=PILOT_GRANTS:raise RuntimeError('Limite de sessões de mídia')
-            self.rows[key]=Grant(code,tokenhash,owner,revision,url,self.clock()+PILOT_SECONDS,mode)
+            self.rows[key]=Grant(code,tokenhash,owner,revision,url,self.clock()+(self.budget[2] if self.budget else PILOT_SECONDS),mode)
             self.used[key]=0
         return ticket
 
@@ -188,7 +205,8 @@ class PilotGrants:
             if not row:raise PermissionError('Sessão de mídia inválida')
             if self.inflight>=4 or row.code in self.devices:raise RuntimeError('Transporte ocupado')
             if self.clock()-self.window>=3600:self.window=self.clock();self.window_bytes=0
-            if self.used[key]+size>PILOT_BYTES or self.window_bytes+size>PILOT_HOURLY_BYTES:raise RuntimeError('Limite de banda do piloto atingido')
+            session_bytes,hourly_bytes,_=self.budget or (PILOT_BYTES,PILOT_HOURLY_BYTES,PILOT_SECONDS)
+            if self.used[key]+size>session_bytes or self.window_bytes+size>hourly_bytes:raise RuntimeError('Limite de banda do piloto atingido')
             self.inflight+=1;self.devices.add(row.code);self.used[key]+=size;self.window_bytes+=size
         try:
             # Check current license and selected revision on every request.

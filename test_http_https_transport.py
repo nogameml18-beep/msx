@@ -69,6 +69,33 @@ class HlsTransportTests(unittest.TestCase):
             self.assertTrue(first.endswith('.mp4'))
             sessions.issue('device','hash','owner','revision','m3u',base+'a.mkv',kind='mkv')
             with self.assertRaises(PermissionError):sessions.charge(row,1)
+    def test_configurable_long_session_budgets(self):
+        mib=1024*1024
+        defaults=(256*mib,512*mib,7200)
+        self.assertEqual(ts.media_budget({},'WV_TS',defaults),defaults)
+        config={'WV_TS_SESSION_MIB':'8192','WV_TS_HOURLY_MIB':'8192','WV_TS_MINUTES':'240'}
+        budget=ts.media_budget(config,'WV_TS',defaults)
+        self.assertEqual(budget,(8192*mib,8192*mib,14400))
+        for invalid in ({'WV_TS_SESSION_MIB':'0'},{'WV_TS_MINUTES':'361'},{'WV_TS_SESSION_MIB':'1024'},{'WV_TS_HOURLY_MIB':'unlimited'}):
+            with self.assertRaises(ValueError):ts.media_budget(invalid,'WV_TS',defaults)
+        now=[1.]
+        grants=ts.PilotGrants(lambda:now[0],budget=budget)
+        ticket=grants.issue('device','hash','owner','revision','http://provider.invalid/movie/u/p/1.ts')
+        for _ in range(512):
+            with grants.lease(ticket,'bytes=0-8388607',lambda r:True):pass
+        self.assertEqual(grants.window_bytes,4096*mib)
+        now[0]+=7201
+        with grants.lease(ticket,'bytes=0-8388607',lambda r:True):pass
+        sessions=hls.HlsSessions(lambda:now[0],budget=budget)
+        path=sessions.issue('device','hash','owner','revision','m3u','http://provider.invalid/1.mp4',kind='mp4')
+        with sessions.lease(*path.split('/')[-2:],lambda r:True) as (row,url,manifest):
+            for _ in range(512):sessions.charge(row,8*mib)
+            self.assertEqual(row.used,4096*mib)
+            now[0]+=3601
+            sessions.charge(row,4096*mib)
+            with self.assertRaises(RuntimeError):sessions.charge(row,1)
+            now[0]+=14400
+            with self.assertRaises(PermissionError):sessions.charge(row,1)
     def test_stream_reader(self):
         class Reply(io.BytesIO):
             def getheader(self,name):return '6' if name=='Content-Length' else None
