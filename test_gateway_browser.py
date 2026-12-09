@@ -43,20 +43,23 @@ class GatewayBrowser(unittest.TestCase):
                     path=urlsplit(self.path).path
                     name=path.rsplit('/',1)[-1]
                     if name=='2.ts' or name=='4.ts':name='direct.ts'
+                    if name=='5.mp4':name='high.mp4'
+                    if path.startswith('/live/') and name.endswith('.m3u8'):name='live.m3u8'
+                    if path.startswith('/live/') and re.fullmatch(r'[234]\.ts',name):name='direct.ts'
                     if name=='1.m3u8' or name=='3.m3u8':name='master.m3u8'
-                    if not re.fullmatch(r'(?:master|low|high|direct)(?:-\d{3})?\.(?:m3u8|ts)',name):
+                    if not re.fullmatch(r'(?:master|low|high|direct|live)(?:-\d{3})?\.(?:m3u8|ts|mp4)',name):
                         self.send_error(404);return
                     data=(folder/name).read_bytes()
                     start,end=0,len(data)-1
                     header=self.headers.get('Range','')
                     if header:
-                        match=re.fullmatch(r'bytes=(\d+)-(\d+)',header)
+                        match=re.fullmatch(r'bytes=(\d+)-(\d*)',header)
                         if not match:self.send_error(416);return
-                        start,end=int(match[1]),min(end,int(match[2]))
+                        start,end=int(match[1]),min(end,int(match[2])) if match[2] else end
                         if start>end:self.send_error(416);return
                     origin_events.append(('https' if isinstance(self.connection,ssl.SSLSocket) else 'http',name,bool(header)))
                     self.send_response(206 if header else 200)
-                    self.send_header('Content-Type','application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp2t')
+                    self.send_header('Content-Type','application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp4' if name.endswith('.mp4') else 'video/mp2t')
                     self.send_header('Content-Length',str(end-start+1))
                     if header:self.send_header('Content-Range',f'bytes {start}-{end}/{len(data)}')
                     self.end_headers()
@@ -91,6 +94,7 @@ class GatewayBrowser(unittest.TestCase):
                     for row in rows:
                         if row['stream_id'] in (1,2,3,4):
                             row['container_extension']='m3u8' if row['stream_id'] in (1,3) else 'ts'
+                        if row['stream_id']==5:row['container_extension']='mp4'
                 yield io.BytesIO(json.dumps(rows).encode())
             jobs=CatalogJobs(folder/'catalog.sqlite3',opener=catalog)
             stack.callback(jobs.close)
@@ -99,6 +103,7 @@ class GatewayBrowser(unittest.TestCase):
             def playback(owner,revision,source,token):
                 original(owner,revision,source,token)
                 kind,ident,ext=jobs.direct._verify(owner,revision,token)
+                if kind=='live':return 'http://provider.invalid/live/test/fake/'+ident+('.m3u8' if ident=='3' else '.ts')
                 return ('https' if ident in ('3','4') else 'http')+'://provider.invalid/movie/test/fake/'+ident+'.'+ext
             jobs.direct.playback=playback
             bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
@@ -124,7 +129,7 @@ class GatewayBrowser(unittest.TestCase):
                 def record(r):
                     p=urlsplit(r.url)
                     if p.path.startswith(('/api/device/hls/','/api/device/cinema-range.ts')):
-                        media_requests.append((p.scheme,'hls' if '/hls/' in p.path else 'ts',r.status))
+                        media_requests.append((p.scheme,'mp4' if p.path.endswith('.mp4') else 'ts' if p.path.endswith('.ts') else 'hls',r.status))
                     if p.hostname=='provider.invalid':direct_requests.append(p.scheme)
                 page.on('response',record)
                 page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
@@ -139,14 +144,22 @@ class GatewayBrowser(unittest.TestCase):
                     response=ctx.request.post(base+'/api/admin/'+path,data=data,headers={'Cookie':cookie})
                     self.assertIn(response.status,(200,202))
                 admin('update',{'action':'activate','code':mac,'name':'Fixture','days':30})
-                admin('playlists',{'action':'add','code':mac,'name':'Fixture','url':'http://provider.invalid/get.php?username=test&password=fake&type=m3u_plus&output=mpegts'})
-                self.assertTrue(jobs.process_one())
+                direct_m3u=os.environ.get('WV_DIRECT_M3U_FIXTURE')=='1'
+                if direct_m3u:
+                    rows=['#EXTM3U']
+                    for ident,protocol,ext in ((1,'http','m3u8'),(2,'http','ts'),(3,'https','m3u8'),(4,'https','ts'),(5,'http','mp4')):
+                        rows.extend([f'#EXTINF:-1 group-title="Filmes",Filme {ident}',f'{protocol}://provider.invalid/movie/test/fake/{ident}.{ext}'])
+                    imported=jobs.store.import_stream(server.device_code(mac),io.BytesIO(('\n'.join(rows)+'\n').encode()))
+                    self.assertTrue(imported['version'])
+                else:
+                    admin('playlists',{'action':'add','code':mac,'name':'Fixture','url':'http://provider.invalid/get.php?username=test&password=fake&type=m3u_plus&output=mpegts'})
+                    self.assertTrue(jobs.process_one())
                 page.locator('#check').click()
                 expect(page.locator('#catalog')).to_be_visible()
-                for ident,protocol,fmt in ((1,'http','hls'),(2,'http','ts'),(3,'https','hls'),(4,'https','ts')):
+                for ident,protocol,fmt in ((1,'http','hls'),(2,'http','ts'),(3,'https','hls'),(4,'https','ts'),(5,'http','mp4')):
                     before=len(origin_events);r_before=len(media_requests)
                     page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
-                    page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
+                    page.locator('#content .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
@@ -178,10 +191,37 @@ class GatewayBrowser(unittest.TestCase):
                     self.assertTrue(all(p==protocol for p,n,r in events),events)
                     self.assertTrue(any(p=='https' and f==fmt and st in (200,206) for p,f,st in media_requests[r_before:]))
                     if fmt=='ts':self.assertTrue(any(r for p,n,r in events))
-                    else:self.assertTrue(any(n.endswith('.ts') for p,n,r in events))
+                    elif fmt=='hls':self.assertTrue(any(n.endswith('.ts') for p,n,r in events))
+                    else:self.assertTrue(any(n.endswith('.mp4') and r for p,n,r in events))
                     page.keyboard.press('Escape')
                     expect(page.locator('#catalog')).to_be_visible()
-                    print('WV_GATEWAY_PLAYBACK '+json.dumps({'origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
+                    print('WV_GATEWAY_PLAYBACK '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
+                if direct_m3u:
+                    self.assertEqual(direct_requests,[])
+                    self.assertEqual(errors,[])
+                    ctx.close();browser.close();return
+                # The live preview and fullscreen must not use the VOD Range engine.
+                page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
+                expect(page.locator('.channelButton')).to_have_count(3)
+                for channel,fmt in ((0,'ts'),(1,'hls')):
+                    before=len(media_requests)
+                    # Select by the provider identity rather than assuming sort order.
+                    channel_name='Canal teste '+str(channel+2)
+                    page.get_by_role('button',name=channel_name,exact=True).click()
+                    try:
+                        page.wait_for_function("()=>{const v=document.querySelector('.previewVideo');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    except Exception:
+                        print('WV_LIVE_GATEWAY_FAILURE '+json.dumps({'format':fmt,'originEvents':origin_events[-25:],'gatewayResponses':media_requests[before:][-30:],'state':page.evaluate("()=>{const v=document.querySelector('.previewVideo');return {time:v?.currentTime,ready:v?.readyState,paused:v?.paused,error:v?.error?.code,metric:v?._wvMetric,visible:!!v&&!v.classList.contains('hidden'),status:document.querySelector('.liveCinema [role=status]')?.textContent}}")}),flush=True)
+                        raise
+                    expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
+                    page.get_by_role('button',name='▶ Tela cheia',exact=True).click()
+                    page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                    self.assertTrue(any(p=='https' and f==fmt and st in (200,206) for p,f,st in media_requests[before:]))
+                    page.keyboard.press('Escape')
+                    page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
+                    expect(page.locator('.channelButton')).to_have_count(3)
+                    print('WV_LIVE_GATEWAY '+json.dumps({'origin':'http','format':fmt,'preview':True,'fullscreen':True,'epg':True}),flush=True)
                 self.assertEqual(direct_requests,[])
                 self.assertEqual(errors,[])
                 ctx.close();browser.close()

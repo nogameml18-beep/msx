@@ -52,6 +52,30 @@ class HlsTransportTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             with sessions.lease(*second.split('/')[-2:],lambda r:True):pass
 
+    def test_formats_and_progressive_ranges(self):
+        base='http://provider.invalid/'
+        for suffix,expected in [('get.php?output=mpegts',None),('live/u/p/1.ts','ts'),('channel?output=mpegts','ts'),('channel?output=hls','hls'),('a.m3u8','hls'),('a.mp4','mp4'),('a.mkv','mkv')]:
+            self.assertEqual(hls.source_format(base+suffix),expected)
+        reply=Mock(status=206)
+        reply.getheader.side_effect=lambda key,default=None:{'Content-Range':'bytes 10-99/100','Content-Length':'90'}.get(key,default)
+        self.assertEqual(hls.progressive_range(reply,'bytes=10-'),(10,99,100))
+        self.assertEqual(hls.progressive_range(reply,'bytes=10-999'),(10,99,100))
+        for header in ('bytes=0-','bytes=10-20','bytes=-10','bytes=10-20,30-40'):
+            with self.assertRaises(ValueError):hls.progressive_range(reply,header)
+        sessions=hls.HlsSessions()
+        first=sessions.issue('device','hash','owner','revision','m3u',base+'a.mp4',kind='mp4')
+        with sessions.lease(*first.split('/')[-2:],lambda r:True) as (row,url,manifest):
+            self.assertFalse(manifest)
+            self.assertTrue(first.endswith('.mp4'))
+            sessions.issue('device','hash','owner','revision','m3u',base+'a.mkv',kind='mkv')
+            with self.assertRaises(PermissionError):sessions.charge(row,1)
+    def test_stream_reader(self):
+        class Reply(io.BytesIO):
+            def getheader(self,name):return '6' if name=='Content-Length' else None
+        charged=[]
+        self.assertEqual(b''.join(hls.stream_media(Reply(b'abcdef'),charged.append,lambda:True)),b'abcdef')
+        self.assertEqual(sum(charged),6)
+        with self.assertRaises(ValueError):list(hls.stream_media(Reply(b'abc'),lambda n:None,lambda:True))
     def test_bounded_reader(self):
         class Reply(io.BytesIO):
             def getheader(self,name):return None
