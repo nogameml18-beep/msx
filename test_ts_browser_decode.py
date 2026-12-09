@@ -1566,7 +1566,8 @@ class BrowserTSRandomAccess(unittest.TestCase):
                             const s=observer.session;s.anchorTime=1.5000000000000002;s.end=188*200;s.readerEpoch=7;s.lastProbe=performance.now();
                             const rendered=[];
                             observer.reader={session:{offset:0},pump:()=>({status:'caught-up',frames:0}),render:(t,e)=>rendered.push([t,e]),stop:()=>{}};
-                            observer.clock({epoch:1,mediaSeconds:1.499,paused:true});
+                            // Video presentation can lead the audio clock by 15 ms.
+                            observer.clock({epoch:1,mediaSeconds:1.484,paused:true});
                             const rejectedEarly=rendered.length===0;
                             observer.clock({epoch:1,mediaSeconds:1.5,paused:true});
                             const acceptedEqual=rendered.length===1&&rendered[0][0]===s.anchorTime&&rendered[0][1]===7;
