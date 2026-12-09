@@ -65,4 +65,59 @@ class TransportTests(unittest.TestCase):
                     with media.open_range(url,'bytes=0-3'):pass
                 resolve.assert_not_called()
 
+class PilotGrantTests(unittest.TestCase):
+    def setUp(self):
+        self.now=100.0
+        self.store=media.PilotGrants(clock=lambda:self.now)
+        self.url='http://fixture.invalid/movie/user/fake/1.ts'
+
+    def issue(self,code='a'):
+        return self.store.issue(code,'hash','owner','revision',self.url)
+
+    def test_no_url_or_token_storage_key(self):
+        ticket=self.issue()
+        self.assertEqual(len(ticket),43)
+        self.assertNotIn(ticket,self.store.rows)
+        with self.store.lease(ticket,'bytes=0-127',lambda row:row.code=='a' and row.revision=='revision') as row:
+            self.assertEqual(row.url,self.url)
+            self.assertNotIn(self.url,repr(row))
+            with self.assertRaises(RuntimeError):
+                with self.store.lease(ticket,'bytes=0-127',lambda row:True):pass
+        self.assertEqual(self.store.inflight,0)
+
+    def test_revocation_rotation_and_expiration(self):
+        first=self.issue()
+        with self.assertRaises(PermissionError):
+            with self.store.lease(first,'bytes=0-127',lambda row:False):pass
+        second=self.issue()
+        with self.assertRaises(PermissionError):
+            with self.store.lease(first,'bytes=0-127',lambda row:True):pass
+        self.now+=media.PILOT_SECONDS
+        with self.assertRaises(PermissionError):
+            with self.store.lease(second,'bytes=0-127',lambda row:True):pass
+        self.assertEqual(self.store.inflight,0)
+
+    def test_budget_and_non_vod(self):
+        ticket=self.issue()
+        with patch.object(media,'PILOT_BYTES',128):
+            with self.store.lease(ticket,'bytes=0-127',lambda row:True):pass
+            with self.assertRaises(RuntimeError):
+                with self.store.lease(ticket,'bytes=0-0',lambda row:True):pass
+        for url in ('http://fixture.invalid/live/user/fake/1.ts',
+                    'http://fixture.invalid/movie/user/fake/1.mp4',
+                    'https://fixture.invalid/movie/user/fake/1.ts',
+                    'http://fixture.invalid/movie/user/fake/1.m3u8'):
+            with self.subTest(url=url),self.assertRaises(ValueError):
+                self.store.issue('b','hash','owner','revision',url)
+
+    def test_global_concurrency(self):
+        import contextlib
+        tickets=[self.issue(str(i)) for i in range(5)]
+        with contextlib.ExitStack() as stack:
+            for ticket in tickets[:4]:
+                stack.enter_context(self.store.lease(ticket,'bytes=0-0',lambda row:True))
+            with self.assertRaises(RuntimeError):
+                with self.store.lease(tickets[4],'bytes=0-0',lambda row:True):pass
+        self.assertEqual(self.store.inflight,0)
+
 if __name__=='__main__':unittest.main()
