@@ -89,8 +89,13 @@ jobs:
           # Simulate platform identities only; no real Railway or customer data.
           source_key="$(python -c 'import secrets; print(secrets.token_urlsafe(32)+"=")')"
           echo "::add-mask::$source_key"
-          cid="$(docker run -d --network none --tmpfs /data:rw,nosuid,nodev,size=128m -e WV_CINEMA_TS_CANDIDATE=0 -e WV_CINEMA_TS_HOMOLOGATION=1 -e WV_SOURCE_KEY="$source_key" -e RAILWAY_PROJECT_ID=30097b25-3176-475d-b148-0f7bebb4e3bc -e RAILWAY_ENVIRONMENT_ID=12ad4c39-d385-47b3-92ab-277c369f6b49 -e RAILWAY_SERVICE_ID=47214e19-ab0b-40f1-86c1-db38ee95ac2e -e RAILWAY_ENVIRONMENT_NAME=homologacao -e RAILWAY_PUBLIC_DOMAIN=whovision-teste-homologacao.up.railway.app -e RAILWAY_VOLUME_MOUNT_PATH=/data -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-homologation:ci)"
-          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          volume="$(docker volume create)"
+          run_homologation() {
+            docker run -d --network none -v "$volume:/data" -e WV_CINEMA_TS_CANDIDATE=0 -e WV_CINEMA_TS_HOMOLOGATION=1 -e WV_SOURCE_KEY="$source_key" -e RAILWAY_PROJECT_ID=30097b25-3176-475d-b148-0f7bebb4e3bc -e RAILWAY_ENVIRONMENT_ID=12ad4c39-d385-47b3-92ab-277c369f6b49 -e RAILWAY_SERVICE_ID=47214e19-ab0b-40f1-86c1-db38ee95ac2e -e RAILWAY_ENVIRONMENT_NAME=homologacao -e RAILWAY_PUBLIC_DOMAIN=whovision-teste-homologacao.up.railway.app -e RAILWAY_VOLUME_MOUNT_PATH=/data -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-homologation:ci
+          }
+          cid=""
+          trap 'if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi; docker volume rm "$volume" >/dev/null 2>&1 || true' EXIT
+          cid="$(run_homologation)"
           # Wait for the service before exec; inspect an early exit explicitly.
           for attempt in $(seq 1 30); do
             running="$(docker inspect --format '{{.State.Running}}' "$cid" 2>/dev/null || true)"
@@ -139,5 +144,36 @@ jobs:
           for name in PUBLIC_FILES:
               assert request('/lab-ts/'+name)[1]==(Path('/app/vendor/cinema-ts')/name).read_bytes()
           assert hashlib.sha256(request('/lab-ts/mediabunny.mjs')[1]).hexdigest()=='10d057e8c1083f9bcdbf7e7bd3a4bc48f71484c199574aabf8eaa60d9efd6b66'
+          import sqlite3
+          # Synthetic fixture only. Store an independent marker table in each
+          # database to verify the actual server reuses the existing volume.
+          for db in ('whovision.sqlite3','catalog-v3.sqlite3'):
+              with sqlite3.connect('/data/'+db) as conn:
+                  assert conn.execute('PRAGMA quick_check').fetchone()[0]=='ok'
+                  conn.execute('CREATE TABLE ci_volume_probe(marker TEXT NOT NULL)')
+                  conn.execute('INSERT INTO ci_volume_probe VALUES (?)',('preserve-on-redeploy',))
           print('WV_HOMOLOGATION_ROUTES '+json.dumps({'allowedAssets':len(MODULES)+1+len(PUBLIC_FILES),'customDomainExcluded':True,'invalidHostsDenied':True,'sourceNotice':True,'simulatedOnly':True,'persistentDataPath':True}))
+          PY
+          # Recreate the service with the same volume and original credentials.
+          docker rm -f "$cid" >/dev/null
+          cid="$(run_homologation)"
+          docker exec -i "$cid" python - <<'PY'
+          import http.client,time,sqlite3,json
+          from cinema_homologation import HOST
+          for _ in range(40):
+              try:
+                  conn=http.client.HTTPConnection('127.0.0.1',8080,timeout=2)
+                  try:
+                      conn.request('GET','/health',headers={'Host':HOST})
+                      res=conn.getresponse()
+                      if res.status==200 and json.loads(res.read())['ok']:break
+                  finally:conn.close()
+              except OSError:pass
+              time.sleep(.5)
+          else:raise AssertionError('Recreated service unavailable')
+          for db in ('whovision.sqlite3','catalog-v3.sqlite3'):
+              with sqlite3.connect('/data/'+db) as conn:
+                  assert conn.execute('PRAGMA quick_check').fetchone()[0]=='ok'
+                  assert conn.execute('SELECT marker FROM ci_volume_probe').fetchall()==[('preserve-on-redeploy',)]
+          print('WV_HOMOLOGATION_VOLUME_REUSE '+json.dumps({'databases':2,'integrity':True,'markersPreserved':True,'recreatedContainer':True}))
           PY
