@@ -192,15 +192,26 @@ def rewrite_manifest(data,base,register):
         raise ValueError('Manifesto excede limite')
     return result
 
+class OriginFailure(ValueError):
+    def __init__(self,code,status=None):
+        self.code=code
+        self.status=status
+        super().__init__(code)
+
 @contextlib.contextmanager
 def upstream(url,range_header=None,*,progressive=False):
-    """Bounded public DNS, pinned socket and verified TLS. No redirects to other hosts."""
+    """Follow only explicit bounded redirects, revalidating and pinning public DNS at every hop.
+    Never forward cookies, authorization, referrer or the original URL to a different host.
+    TLS downgrade is forbidden.
+    """
     conn=None
     current=url
     try:
         for hop in range(4):
-            u,port=validate_url(current)
-            ip=public_addresses(u.hostname,port)
+            try:u,port=validate_url(current)
+            except ValueError:raise OriginFailure('INVALID_TARGET') from None
+            try:ip=public_addresses(u.hostname,port)
+            except ValueError:raise OriginFailure('DNS_OR_NONPUBLIC') from None
             conn=(http.client.HTTPSConnection(u.hostname,port,timeout=12,context=ssl.create_default_context())
                   if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=12))
             conn._create_connection=lambda address,timeout=None,source_address=None:socket.create_connection((ip,port),timeout,source_address)
@@ -211,12 +222,13 @@ def upstream(url,range_header=None,*,progressive=False):
             response=conn.getresponse()
             if response.status in (301,302,303,307,308):
                 locations=[v for k,v in response.getheaders() if k.lower()=='location']
-                if hop==3 or len(locations)!=1 or not locations[0] or any(c.isspace() for c in locations[0]):
-                    raise ValueError('Redirecionamento HLS inválido')
+                if hop==3 or len(locations)!=1 or not locations[0] or len(locations[0])>4000 or any(c.isspace() or ord(c)<32 for c in locations[0]):
+                    raise OriginFailure('REDIRECT_INVALID',response.status)
                 target=urljoin(current,locations[0])
-                nxt,_=validate_url(target)
-                if nxt.hostname.lower()!=u.hostname.lower() or (u.scheme=='https' and nxt.scheme!='https'):
-                    raise ValueError('Redirecionamento HLS não autorizado')
+                try:nxt,_=validate_url(target)
+                except ValueError:raise OriginFailure('REDIRECT_TARGET_INVALID',response.status) from None
+                if u.scheme=='https' and nxt.scheme!='https':
+                    raise OriginFailure('TLS_DOWNGRADE',response.status)
                 conn.close();conn=None;current=target
                 continue
             raw=response.getheaders()
@@ -225,17 +237,26 @@ def upstream(url,range_header=None,*,progressive=False):
                     raise ValueError('Cabeçalhos ambíguos')
             if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
                 raise ValueError('Codificação inválida')
+            if response.status not in (200,206):
+                raise OriginFailure('UPSTREAM_STATUS',response.status)
             if range_header and progressive:
-                progressive_range(response,range_header)
+                try:progressive_range(response,range_header)
+                except ValueError:raise OriginFailure('PROGRESSIVE_RANGE',response.status) from None
             elif range_header:
-                start,end=range_bounds(range_header)
-                response_range(response.status,{k:response.getheader(k,'') for k in ('Content-Range','Content-Length','Content-Encoding','Transfer-Encoding')},start,end)
+                try:
+                    start,end=range_bounds(range_header)
+                    response_range(response.status,{k:response.getheader(k,'') for k in ('Content-Range','Content-Length','Content-Encoding','Transfer-Encoding')},start,end)
+                except ValueError:raise OriginFailure('MEDIA_RANGE',response.status) from None
             elif response.status!=200:
-                raise ValueError('Origem HLS indisponível')
+                raise OriginFailure('UNEXPECTED_PARTIAL',response.status)
             yield response,current
             return
+    except ssl.SSLError:
+        raise OriginFailure('TLS_FAILURE') from None
+    except TimeoutError:
+        raise OriginFailure('ORIGIN_TIMEOUT') from None
     except (OSError,http.client.HTTPException):
-        raise ValueError('Falha na origem HLS') from None
+        raise OriginFailure('ORIGIN_IO') from None
     finally:
         if conn:conn.close()
 

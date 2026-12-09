@@ -439,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve_hls_pilot(self,path):
         if not self.hls_pilot_enabled():return self.send(404,{'error':'Não encontrado'})
-        from hls_http_transport import PREFIX,upstream,rewrite_manifest,bounded_read,MANIFEST_MAX,MEDIA_MAX,browser_range,stream_media
+        from hls_http_transport import PREFIX,upstream,rewrite_manifest,bounded_read,MANIFEST_MAX,MEDIA_MAX,browser_range,stream_media,OriginFailure
         parts=path[len(PREFIX):].split('/')
         if len(parts)!=2 or urlsplit(self.path).query:return self.send(400,{'error':'Requisição HLS inválida'})
         origins=self.headers.get_all('Origin',[]);sites=self.headers.get_all('Sec-Fetch-Site',[])
@@ -495,7 +495,12 @@ class Handler(BaseHTTPRequestHandler):
             if started:self.close_connection=True;return
             if isinstance(error,PermissionError):return self.send(403,{'error':'Sessão HLS não autorizada'})
             if isinstance(error,RuntimeError):return self.send(429,{'error':'Limite do transporte HLS atingido'})
-            return self.send(502,{'error':'Recurso HLS indisponível'})
+            code=error.code if isinstance(error,OriginFailure) else 'INVALID_MEDIA_RESPONSE'
+            origin_status=error.status if isinstance(error,OriginFailure) else None
+            # Never log paths, hostnames, credentials, tickets or exception text.
+            media_type='hls' if parts[1].endswith('.m3u8') else 'ts' if parts[1].endswith('.ts') else 'vod' if parts[1].endswith(('.mp4','.mkv')) else 'segment'
+            print('WV_MEDIA_ORIGIN '+json.dumps({'format':media_type,'reason':code,'upstream_status':origin_status}),flush=True)
+            return self.send(502,{'error':'Origem de mídia indisponível','diagnostic':code})
         finally:BACKUP_GATE.leave()
 
     def player_asset(self,name):
