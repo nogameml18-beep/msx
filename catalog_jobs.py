@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit, urlencode
+from urllib.parse import urlsplit, urlunsplit, urlencode, urljoin
 
 from catalog_store import CatalogStore, CatalogIntegrityError
 from xtream_direct import XtreamDirect, source_from_m3u
@@ -51,22 +51,39 @@ class TimedReader:
 
 @contextlib.contextmanager
 def open_catalog(url):
-    u,port=validate_url(url)
+    """Follow bounded same-host redirects, never downgrade TLS or forward to another host."""
+    current=url
     conn=None
     try:
-        addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
-        if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
-            raise ValueError('Endereço de origem não público')
-        ip=addresses[0][4][0]
-        conn=(http.client.HTTPSConnection(u.hostname,port,timeout=15,context=ssl.create_default_context()) if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=15))
-        conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),timeout,source_address)
-        conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'identity'})
-        response=conn.getresponse()
-        if response.status!=200:
-            raise ValueError('Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos')
-        if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
-            raise ValueError('Codificação de catálogo não suportada')
-        yield TimedReader(response)
+        for hop in range(4):
+            u,port=validate_url(current)
+            addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
+            ips=[ipaddress.ip_address(a[4][0]) for a in addresses]
+            if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved or getattr(ip,'ipv4_mapped',None) is not None for ip in ips):
+                raise ValueError('Endereço de origem não público')
+            ip=str(ips[0])
+            conn=(http.client.HTTPSConnection(u.hostname,port,timeout=15,context=ssl.create_default_context()) if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=15))
+            conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),timeout,source_address)
+            conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'identity'})
+            response=conn.getresponse()
+            if response.status in (301,302,303,307,308):
+                locations=[v for k,v in response.getheaders() if k.lower()=='location']
+                if hop==3 or len(locations)!=1 or not locations[0] or len(locations[0])>4000 or any(c.isspace() or ord(c)<32 for c in locations[0]):
+                    raise ValueError('Redirecionamento de catálogo inválido')
+                target=urljoin(current,locations[0])
+                next_url,_=validate_url(target)
+                if next_url.hostname.rstrip('.').lower()!=u.hostname.rstrip('.').lower() or (u.scheme=='https' and next_url.scheme!='https'):
+                    raise ValueError('Redirecionamento de catálogo não autorizado')
+                if target==current:
+                    raise ValueError('Redirecionamento de catálogo circular')
+                conn.close();conn=None;current=target
+                continue
+            if response.status!=200:
+                raise ValueError('Origem não retornou catálogo HTTP 200')
+            if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
+                raise ValueError('Codificação de catálogo não suportada')
+            yield TimedReader(response)
+            return
     except (OSError,http.client.HTTPException):
         raise ValueError('Falha de conexão com a origem do catálogo') from None
     finally:

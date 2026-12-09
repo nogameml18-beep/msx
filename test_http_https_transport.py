@@ -1,0 +1,113 @@
+import contextlib
+import io
+import unittest
+from unittest.mock import Mock,patch
+import catalog_jobs
+import cinema_http_transport as ts
+import hls_http_transport as hls
+
+class HlsTransportTests(unittest.TestCase):
+    def test_rewrite_master_and_media(self):
+        calls=[]
+        def register(url,manifest):
+            calls.append((url,manifest))
+            return '/opaque/'+str(len(calls))
+        master=b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio/index"\n#EXT-X-STREAM-INF:BANDWIDTH=900000,AUDIO="a"\nhttp://media.example.invalid/playlist\n'
+        out=hls.rewrite_manifest(master,'https://origin.example.invalid/v/master.m3u8',register)
+        self.assertEqual(calls,[('https://origin.example.invalid/v/audio/index',True),('http://media.example.invalid/playlist',True)])
+        self.assertNotIn(b'example.invalid',out)
+        self.assertIn(b'URI="/opaque/1"',out)
+        calls.clear()
+        media=b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6,\n../1.ts?token=private\n#EXT-X-ENDLIST\n'
+        out=hls.rewrite_manifest(media,'http://origin.example.invalid/v/media.m3u8',register)
+        self.assertEqual(calls,[('http://origin.example.invalid/v/key',False),('http://origin.example.invalid/v/init.mp4',False),('http://origin.example.invalid/1.ts?token=private',False)])
+        self.assertNotIn(b'private',out)
+        self.assertIn(b'#EXT-X-ENDLIST',out)
+
+    def test_invalid_manifests(self):
+        for payload in (b'<html>',b'#EXTM3U\nfile:///etc/passwd',b'#EXTM3U\n#EXT-X-DEFINE:NAME="x",VALUE="a"',b'#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="a",KEYFORMAT="com.example.drm"'):
+            with self.subTest(payload=payload),self.assertRaises(ValueError):
+                hls.rewrite_manifest(payload,'http://example.invalid/a.m3u8',lambda u,m:'/opaque')
+
+    def test_grants_revision_rotation_and_quota(self):
+        now=[1.]
+        sessions=hls.HlsSessions(lambda:now[0])
+        first=sessions.issue('dev','hash','owner','revision','m3u','http://example.invalid/a.m3u8')
+        ticket,resource=first.split('/')[-2:]
+        self.assertNotIn('example.invalid',first)
+        with sessions.lease(ticket,resource,lambda r:r.revision=='revision') as (row,url,manifest):
+            self.assertTrue(manifest)
+            self.assertEqual(url,'http://example.invalid/a.m3u8')
+            child=sessions.reference(row,ticket,'http://example.invalid/1.ts',False)
+            self.assertEqual(child,sessions.reference(row,ticket,'http://example.invalid/1.ts',False))
+            with patch.object(hls,'SESSION_BYTES',4):
+                sessions.charge(row,4)
+                with self.assertRaises(RuntimeError):sessions.charge(row,1)
+        with self.assertRaises(PermissionError):
+            with sessions.lease(ticket,resource,lambda r:False):pass
+        second=sessions.issue('dev','hash','owner','revision','m3u','https://example.invalid/a.m3u8')
+        with self.assertRaises(PermissionError):
+            with sessions.lease(ticket,resource,lambda r:True):pass
+        now[0]+=hls.SESSION_SECONDS
+        with self.assertRaises(PermissionError):
+            with sessions.lease(*second.split('/')[-2:],lambda r:True):pass
+
+    def test_bounded_reader(self):
+        class Reply(io.BytesIO):
+            def getheader(self,name):return None
+        charged=[]
+        self.assertEqual(b''.join(hls.bounded_read(Reply(b'abc'),3,charged.append)),b'abc')
+        self.assertEqual(sum(charged),3)
+        with self.assertRaises(ValueError):list(hls.bounded_read(Reply(b'abcd'),3,lambda n:None))
+
+class RedirectTests(unittest.TestCase):
+    def response(self,status,headers,body=b''):
+        reply=Mock()
+        reply.status=status
+        reply.getheaders.return_value=list(headers.items())
+        reply.getheader.side_effect=lambda k,default=None:headers.get(k,default)
+        reply.length=len(body)
+        reply.readline.side_effect=io.BytesIO(body).readline
+        reply.read.side_effect=io.BytesIO(body).read
+        return reply
+
+    def test_catalog_http_https(self):
+        first=self.response(302,{'Location':'https://provider.invalid/list.m3u'})
+        second=self.response(200,{},b'#EXTM3U\n')
+        with patch.object(catalog_jobs.socket,'getaddrinfo',return_value=[(0,0,0,'',('93.184.216.34',80))]),patch.object(catalog_jobs.http.client,'HTTPConnection') as http,patch.object(catalog_jobs.http.client,'HTTPSConnection') as https:
+            http.return_value.getresponse.return_value=first
+            https.return_value.getresponse.return_value=second
+            with catalog_jobs.open_catalog('http://provider.invalid/list.m3u') as response:
+                self.assertEqual(response.readline(100),b'#EXTM3U\n')
+            http.return_value.close.assert_called_once()
+            https.return_value.close.assert_called_once()
+
+    def test_catalog_tls_downgrade_cross_host(self):
+        for location in ('http://provider.invalid/list.m3u','https://other.invalid/list.m3u'):
+            with patch.object(catalog_jobs.socket,'getaddrinfo',return_value=[(0,0,0,'',('93.184.216.34',443))]),patch.object(catalog_jobs.http.client,'HTTPSConnection') as https,patch.object(catalog_jobs.http.client,'HTTPConnection') as http:
+                https.return_value.getresponse.return_value=self.response(302,{'Location':location})
+                with self.assertRaises(ValueError):
+                    with catalog_jobs.open_catalog('https://provider.invalid/list.m3u'):pass
+                self.assertEqual(https.call_count,1)
+                http.assert_not_called()
+
+    def test_ts_https_redirect_preserves_range(self):
+        first=self.response(302,{'Location':'https://provider.invalid/movie/u/p/1.ts'})
+        second=self.response(206,{'Content-Range':'bytes 0-3/4','Content-Length':'4'},b'test')
+        with patch.object(ts,'public_addresses',return_value='93.184.216.34'),patch.object(ts.http.client,'HTTPConnection') as http,patch.object(ts.http.client,'HTTPSConnection') as https:
+            http.return_value.getresponse.return_value=first
+            https.return_value.getresponse.return_value=second
+            with ts.open_range('http://provider.invalid/movie/u/p/1.ts','bytes=0-3') as (response,bounds):
+                self.assertEqual(bounds,(0,3,4))
+                self.assertEqual(b''.join(ts.read_chunks(response,4)),b'test')
+            self.assertEqual(https.return_value.request.call_args.kwargs['headers']['Range'],'bytes=0-3')
+
+    def test_ts_m3u_and_https_opt_in(self):
+        grants=ts.PilotGrants()
+        for mode,url in (('m3u','http://provider.invalid/vod/1.ts'),('xtream','https://provider.invalid/movie/u/p/1.ts')):
+            ticket=grants.issue('device','hash','owner','revision',url,mode=mode,allow_https=True)
+            with grants.lease(ticket,'bytes=0-3',lambda row:row.mode==mode) as row:
+                self.assertEqual(row.url,url)
+        with self.assertRaises(ValueError):grants.issue('device','hash','owner','revision','http://provider.invalid/live/u/p/1.ts',allow_https=True)
+
+if __name__=='__main__':unittest.main()

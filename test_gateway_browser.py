@@ -1,0 +1,189 @@
+"""Isolated browser qualification for the actual Cinema HTTPS gateway.
+Real generated video, real HTTP/TLS origin and TLS frontend. Only DNS/socket routing
+to the local fixture is substituted; no external providers or customer credentials.
+"""
+import contextlib
+import http.server
+import io
+import json
+import os
+import re
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit,parse_qs
+from unittest.mock import patch
+from playwright.sync_api import sync_playwright,expect
+import server
+import cinema_candidate
+import cinema_http_transport as ts
+import hls_http_transport as hls
+from catalog_jobs import CatalogJobs
+from test_browser_player import provider
+from test_vod_formats import generate
+
+class GatewayBrowser(unittest.TestCase):
+    def test_four_transports(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            folder=Path(tmp)
+            generate(folder)
+            cert,key=folder/'cert.pem',folder/'key.pem'
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=provider.invalid','-addext','subjectAltName=DNS:provider.invalid,IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            tls_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls_context.load_cert_chain(cert,key)
+            trusted=ssl.create_default_context(cafile=str(cert))
+            origin_events=[]
+            class Origin(http.server.BaseHTTPRequestHandler):
+                def log_message(self,*args):pass
+                def do_GET(self):
+                    path=urlsplit(self.path).path
+                    name=path.rsplit('/',1)[-1]
+                    if name=='2.ts' or name=='4.ts':name='direct.ts'
+                    if name=='1.m3u8' or name=='3.m3u8':name='master.m3u8'
+                    if not re.fullmatch(r'(?:master|low|high|direct)(?:-\d{3})?\.(?:m3u8|ts)',name):
+                        self.send_error(404);return
+                    data=(folder/name).read_bytes()
+                    start,end=0,len(data)-1
+                    header=self.headers.get('Range','')
+                    if header:
+                        match=re.fullmatch(r'bytes=(\d+)-(\d+)',header)
+                        if not match:self.send_error(416);return
+                        start,end=int(match[1]),min(end,int(match[2]))
+                        if start>end:self.send_error(416);return
+                    origin_events.append(('https' if isinstance(self.connection,ssl.SSLSocket) else 'http',name,bool(header)))
+                    self.send_response(206 if header else 200)
+                    self.send_header('Content-Type','application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp2t')
+                    self.send_header('Content-Length',str(end-start+1))
+                    if header:self.send_header('Content-Range',f'bytes {start}-{end}/{len(data)}')
+                    self.end_headers()
+                    try:self.wfile.write(data[start:end+1])
+                    except (BrokenPipeError,ConnectionResetError):pass
+            def listener(handler,tls=False):
+                srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler)
+                if tls:srv.socket=tls_context.wrap_socket(srv.socket,server_side=True)
+                thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
+                stack.callback(srv.server_close);stack.callback(thread.join,2);stack.callback(srv.shutdown)
+                return srv
+            plain=listener(Origin);secure=listener(Origin,True)
+            original_connect=socket.create_connection
+            def routed(address,*args,**kwargs):
+                if address[0]=='93.184.216.34':
+                    return original_connect(('127.0.0.1',plain.server_port if address[1]==80 else secure.server_port),*args,**kwargs)
+                return original_connect(address,*args,**kwargs)
+            # Only the known fixture host can be resolved in the mocked upstream resolver.
+            def addresses(host,port):
+                if host!='provider.invalid' or port not in (80,443):raise ValueError('Unexpected origin')
+                return '93.184.216.34'
+            stack.enter_context(patch.object(ts,'public_addresses',addresses))
+            stack.enter_context(patch.object(hls,'public_addresses',addresses))
+            stack.enter_context(patch.object(socket,'create_connection',routed))
+            stack.enter_context(patch.object(ssl,'create_default_context',return_value=trusted))
+            stack.enter_context(patch.multiple(server,DB=folder/'legacy.sqlite3',PASSWORD='fixture-test-password',ADMIN_EMAIL='admin@example.invalid',RAILWAY=False,PUBLIC='',PUBLIC_ORIGINS={},TS_PILOT=ts.PilotGrants(),HLS_PILOT=hls.HlsSessions()))
+            server.SESSIONS.clear();server.ATTEMPTS.clear();server.init()
+            @contextlib.contextmanager
+            def catalog(url):
+                with provider(url) as source: rows=json.load(source)
+                if parse_qs(urlsplit(url).query).get('action')==['get_vod_streams']:
+                    for row in rows:
+                        if row['stream_id'] in (1,2,3,4):
+                            row['container_extension']='m3u8' if row['stream_id'] in (1,3) else 'ts'
+                yield io.BytesIO(json.dumps(rows).encode())
+            jobs=CatalogJobs(folder/'catalog.sqlite3',opener=catalog)
+            stack.callback(jobs.close)
+            stack.enter_context(patch.object(server,'CATALOG_V3',jobs))
+            original=jobs.direct.playback
+            def playback(owner,revision,source,token):
+                original(owner,revision,source,token)
+                kind,ident,ext=jobs.direct._verify(owner,revision,token)
+                return ('https' if ident in ('3','4') else 'http')+'://provider.invalid/movie/test/fake/'+ident+'.'+ext
+            jobs.direct.playback=playback
+            bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
+            class Front(server.Handler):
+                def origin(self):return 'https://127.0.0.1:'+str(self.server.server_port)
+                def ts_pilot_enabled(self):return True
+                def hls_pilot_enabled(self):return True
+                def do_GET(self):
+                    path=urlsplit(self.path).path
+                    if path=='/tv' or path.startswith('/lab-ts/'):
+                        html=server.ASSETS['tv.html'].replace('var cinemaOnly=false;','var cinemaOnly=true;',1)
+                        result=cinema_candidate.response(path,html,Path(server.__file__).parent,verified_bundle=bundle)
+                        if result:return self.send(*result)
+                    return super().do_GET()
+            front=listener(Front,True)
+            base='https://127.0.0.1:'+str(front.server_port)
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(channel='chromium')
+                ctx=browser.new_context(viewport={'width':1280,'height':720},ignore_https_errors=True)
+                page=ctx.new_page()
+                errors=[];media_requests=[];direct_requests=[]
+                page.on('pageerror',lambda e:errors.append(str(e)))
+                def record(r):
+                    p=urlsplit(r.url)
+                    if p.path.startswith(('/api/device/hls/','/api/device/cinema-range.ts')):
+                        media_requests.append((p.scheme,'hls' if '/hls/' in p.path else 'ts',r.status))
+                    if p.hostname=='provider.invalid':direct_requests.append(p.scheme)
+                page.on('response',record)
+                page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
+                page.goto(base+'/tv')
+                self.assertTrue(page.evaluate("window.isSecureContext && location.protocol==='https:' && typeof VideoDecoder==='function'"))
+                expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
+                mac=page.locator('#code').inner_text()
+                login=ctx.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+                self.assertEqual(login.status,200)
+                cookie=login.headers['set-cookie'].split(';')[0]
+                def admin(path,data):
+                    response=ctx.request.post(base+'/api/admin/'+path,data=data,headers={'Cookie':cookie})
+                    self.assertIn(response.status,(200,202))
+                admin('update',{'action':'activate','code':mac,'name':'Fixture','days':30})
+                admin('playlists',{'action':'add','code':mac,'name':'Fixture','url':'http://provider.invalid/get.php?username=test&password=fake&type=m3u_plus&output=mpegts'})
+                self.assertTrue(jobs.process_one())
+                page.locator('#check').click()
+                expect(page.locator('#catalog')).to_be_visible()
+                for ident,protocol,fmt in ((1,'http','hls'),(2,'http','ts'),(3,'https','hls'),(4,'https','ts')):
+                    before=len(origin_events);r_before=len(media_requests)
+                    page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
+                    page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
+                    page.locator('#detailPlay').click()
+                    expect(page.locator('#play')).to_be_visible()
+                    engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
+                    pos='confirmedPosition' if fmt=='ts' else 'currentTime'
+                    page.wait_for_function(f"({engine})?.{pos}>1",timeout=35000)
+                    page.locator('#mediaToggle').click()
+                    page.wait_for_function(f"({engine})?.paused")
+                    expect(page.locator('#mediaSeek')).to_be_enabled()
+                    old=page.evaluate(f"({engine}).currentTime")
+                    page.locator('#mediaForward10').click()
+                    page.wait_for_function(f"(old)=>Math.abs(({engine}).currentTime-(old+10))<1",arg=old,timeout=15000)
+                    page.locator('#mediaBack10').click()
+                    page.wait_for_function(f"(old)=>Math.abs(({engine}).currentTime-old)<1",arg=old,timeout=15000)
+                    # A TS seek publishes its position before the async command
+                    # releases the controls. Wait for readiness, like a real remote user.
+                    expect(page.locator('#mediaSeek')).to_be_enabled()
+                    page.locator('#mediaSeek').focus()
+                    page.locator('#mediaSeek').evaluate("(e)=>{e.value='17';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                    try:
+                        page.wait_for_function(f"Math.abs(({engine}).currentTime-17)<1",timeout=15000)
+                        expect(page.locator('#mediaSeek')).to_be_enabled()
+                    except Exception:
+                        print('WV_GATEWAY_SEEK_FAILURE '+json.dumps({'origin':protocol,'format':fmt,'state':page.evaluate(f"()=>({{position:({engine})?.currentTime,confirmed:({engine})?.{pos},paused:({engine})?.paused,disabled:document.getElementById('mediaSeek').disabled,value:document.getElementById('mediaSeek').value,message:document.getElementById('playMsg').textContent}})")}),flush=True)
+                        raise
+                    page.locator('#mediaToggle').click()
+                    page.wait_for_function(f"({engine})?.{pos}>18",timeout=15000)
+                    events=origin_events[before:]
+                    self.assertTrue(events)
+                    self.assertTrue(all(p==protocol for p,n,r in events),events)
+                    self.assertTrue(any(p=='https' and f==fmt and st in (200,206) for p,f,st in media_requests[r_before:]))
+                    if fmt=='ts':self.assertTrue(any(r for p,n,r in events))
+                    else:self.assertTrue(any(n.endswith('.ts') for p,n,r in events))
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#catalog')).to_be_visible()
+                    print('WV_GATEWAY_PLAYBACK '+json.dumps({'origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
+                self.assertEqual(direct_requests,[])
+                self.assertEqual(errors,[])
+                ctx.close();browser.close()
+
+if __name__=='__main__':unittest.main()

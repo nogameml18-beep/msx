@@ -2,7 +2,7 @@
 
 Not a public endpoint. Callers must authorize the device, selected playlist,
 revision and media item before passing an upstream URL. Never accept a URL
-directly from a browser. No redirects, private-network access or TLS downgrade.
+directly from a browser. No cross-host redirects, private-network access or TLS downgrade.
 """
 import contextlib
 import http.client
@@ -56,30 +56,44 @@ def response_range(status,headers,start,end):
 
 @contextlib.contextmanager
 def open_range(authorized_url,range_header):
-    """Open one authorized bounded range. No URL or credentials in errors."""
+    """Open one authorized bounded range; allow only same-host redirects, no TLS downgrade."""
+    from urllib.parse import urljoin
     start,end=range_bounds(range_header)
-    u,port=validate_url(authorized_url)
+    current=authorized_url
+    u,_=validate_url(current)
     if not re.search(r'\.(ts|mp4)$',u.path,re.I):raise ValueError('Formato de mídia não suportado neste transporte')
-    ip=public_addresses(u.hostname,port)
     conn=None
     try:
-        if u.scheme=='https':
-            conn=http.client.HTTPSConnection(u.hostname,port,timeout=12,context=ssl.create_default_context())
-        else:
-            conn=http.client.HTTPConnection(u.hostname,port,timeout=12)
-        # Pin the validated address while retaining the hostname for TLS/SNI.
-        conn._create_connection=lambda address,timeout=None,source_address=None:socket.create_connection((ip,port),timeout,source_address)
-        conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={
-            'Accept':'*/*','Accept-Encoding':'identity','Range':range_header,
-            'User-Agent':'WhoVision-Media/1.0','Connection':'close'})
-        response=conn.getresponse()
-        raw=response.getheaders()
-        critical=('content-range','content-length','content-encoding','transfer-encoding')
-        if any(sum(k.lower()==name for k,v in raw)>1 for name in critical):
-            raise ValueError('Cabeçalhos de mídia ambíguos')
-        headers={name:response.getheader(name,'') for name in ('Content-Range','Content-Length','Content-Encoding','Transfer-Encoding')}
-        actual=response_range(response.status,headers,start,end)
-        yield response,actual
+        for hop in range(4):
+            u,port=validate_url(current)
+            ip=public_addresses(u.hostname,port)
+            if u.scheme=='https':
+                conn=http.client.HTTPSConnection(u.hostname,port,timeout=12,context=ssl.create_default_context())
+            else:
+                conn=http.client.HTTPConnection(u.hostname,port,timeout=12)
+            conn._create_connection=lambda address,timeout=None,source_address=None:socket.create_connection((ip,port),timeout,source_address)
+            conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={
+                'Accept':'*/*','Accept-Encoding':'identity','Range':range_header,
+                'User-Agent':'WhoVision-Media/1.0','Connection':'close'})
+            response=conn.getresponse()
+            raw=response.getheaders()
+            if response.status in (301,302,303,307,308):
+                locations=[v for k,v in raw if k.lower()=='location']
+                if hop==3 or len(locations)!=1 or not locations[0] or len(locations[0])>4000 or any(c.isspace() or ord(c)<32 for c in locations[0]):
+                    raise ValueError('Redirecionamento de mídia inválido')
+                target=urljoin(current,locations[0])
+                nxt,_=validate_url(target)
+                if nxt.hostname.lower()!=u.hostname.lower() or (u.scheme=='https' and nxt.scheme!='https'):
+                    raise ValueError('Redirecionamento de mídia não autorizado')
+                conn.close();conn=None;current=target
+                continue
+            critical=('content-range','content-length','content-encoding','transfer-encoding')
+            if any(sum(k.lower()==name for k,v in raw)>1 for name in critical):
+                raise ValueError('Cabeçalhos de mídia ambíguos')
+            headers={name:response.getheader(name,'') for name in ('Content-Range','Content-Length','Content-Encoding','Transfer-Encoding')}
+            actual=response_range(response.status,headers,start,end)
+            yield response,actual
+            return
     except (OSError,http.client.HTTPException):
         raise ValueError('Falha de conexão com a origem de mídia') from None
     finally:
@@ -119,6 +133,7 @@ class Grant:
     revision:str
     url:str
     deadline:float
+    mode:str='xtream'
 
 class PilotGrants:
     def __init__(self,clock=time.monotonic):
@@ -135,10 +150,11 @@ class PilotGrants:
             if row.deadline<=now:
                 self.rows.pop(key,None);self.used.pop(key,None)
 
-    def issue(self,code,tokenhash,owner,revision,url):
+    def issue(self,code,tokenhash,owner,revision,url,*,mode='xtream',allow_https=False):
         u,_=validate_url(url)
-        # Only direct Xtream VOD in the pilot, no live channels or manifests.
-        if u.scheme!='http' or not re.fullmatch(r'/(?:[^/]+/)*(?:movie|series)/[^/]+/[^/]+/[^/]+\.ts',u.path,re.I):
+        # Callers must verify M3U catalog kind; Xtream URLs must prove VOD by path.
+        valid_path=(bool(re.fullmatch(r'/(?:[^/]+/)*(?:movie|series)/[^/]+/[^/]+/[^/]+\.ts',u.path,re.I)) if mode=='xtream' else mode=='m3u' and u.path.lower().endswith('.ts'))
+        if (u.scheme!='http' and not allow_https) or not valid_path:
             raise ValueError('Formato não elegível ao piloto')
         ticket=secrets.token_urlsafe(32);key=self.key(ticket)
         with self.lock:
@@ -147,7 +163,7 @@ class PilotGrants:
                 if row.code==code:
                     self.rows.pop(old,None);self.used.pop(old,None)
             if len(self.rows)>=PILOT_GRANTS:raise RuntimeError('Limite de sessões de mídia')
-            self.rows[key]=Grant(code,tokenhash,owner,revision,url,self.clock()+PILOT_SECONDS)
+            self.rows[key]=Grant(code,tokenhash,owner,revision,url,self.clock()+PILOT_SECONDS,mode)
             self.used[key]=0
         return ticket
 
