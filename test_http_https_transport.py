@@ -115,6 +115,35 @@ class RedirectTests(unittest.TestCase):
                 self.assertEqual(https.call_count,1)
                 http.assert_not_called()
 
+    def test_gateway_public_cdn_redirect_preserves_range(self):
+        first=self.response(302,{'Location':'https://cdn.invalid/media/file.mp4?ticket=fixture'})
+        second=self.response(206,{'Content-Range':'bytes 0-3/4','Content-Length':'4'},b'test')
+        with patch.object(hls,'public_addresses',return_value='93.184.216.34') as dns,patch.object(hls.http.client,'HTTPConnection') as http,patch.object(hls.http.client,'HTTPSConnection') as https:
+            http.return_value.getresponse.return_value=first
+            https.return_value.getresponse.return_value=second
+            with hls.upstream('http://provider.invalid/movie/user/password/1.mp4','bytes=0-',progressive=True) as (response,target):
+                self.assertEqual(response.status,206)
+                self.assertEqual(target,'https://cdn.invalid/media/file.mp4?ticket=fixture')
+            self.assertEqual([call.args[0] for call in dns.call_args_list],['provider.invalid','cdn.invalid'])
+            call=https.return_value.request.call_args
+            self.assertEqual(call.args[1],'/media/file.mp4?ticket=fixture')
+            self.assertEqual(call.kwargs['headers']['Range'],'bytes=0-')
+            self.assertNotIn('Authorization',call.kwargs['headers'])
+            self.assertNotIn('Cookie',call.kwargs['headers'])
+    def test_gateway_redirect_security_and_origin_status(self):
+        for target,reason in [('http://cdn.invalid/file.ts','TLS_DOWNGRADE'),('https://127.0.0.1/file.ts','DNS_OR_NONPUBLIC'),('https://user:password@cdn.invalid/file.ts','REDIRECT_TARGET_INVALID')]:
+            with self.subTest(target=target),patch.object(hls,'public_addresses',side_effect=lambda host,port: '93.184.216.34' if host=='provider.invalid' else (_ for _ in ()).throw(ValueError('blocked'))),patch.object(hls.http.client,'HTTPSConnection') as https:
+                https.return_value.getresponse.return_value=self.response(302,{'Location':target})
+                with self.assertRaises(hls.OriginFailure) as err:
+                    with hls.upstream('https://provider.invalid/live/u/p/1.ts'):pass
+                self.assertEqual(err.exception.code,reason)
+                self.assertEqual(https.call_count,1)
+        with patch.object(hls,'public_addresses',return_value='93.184.216.34'),patch.object(hls.http.client,'HTTPConnection') as http:
+            http.return_value.getresponse.return_value=self.response(403,{})
+            with self.assertRaises(hls.OriginFailure) as err:
+                with hls.upstream('http://provider.invalid/live/u/p/1.ts'):pass
+            self.assertEqual((err.exception.code,err.exception.status),('UPSTREAM_STATUS',403))
+
     def test_ts_https_redirect_preserves_range(self):
         first=self.response(302,{'Location':'https://provider.invalid/movie/u/p/1.ts'})
         second=self.response(206,{'Content-Range':'bytes 0-3/4','Content-Length':'4'},b'test')
