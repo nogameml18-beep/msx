@@ -43,6 +43,8 @@ jobs:
           node-version: '22'
       - run: sh build_media_assets.sh
       - run: pip install -r requirements.txt playwright
+      - name: Verify bounded HTTP media transport (offline)
+        run: python -m unittest -v test_cinema_http_transport
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: python -m unittest -v test_browser_player
