@@ -42,6 +42,7 @@ jobs:
                       except (ValueError,AttributeError):entry['originCorrect']=False
                   if path=='/tv':entry['candidate']=b'window.__wvLabBoundedSource=true;' in body
                   if path in ('/tv','/msx/plugin.html'):entry['cinemaOnly']=b'var cinemaOnly=true;' in body
+                  if path=='/msx/plugin.html':entry['newWelcome']=b'function cinemaWelcome(d,cb)' in body and b'if(activeDevice)root.action=link' in body
                   if path.endswith('mediabunny.mjs'):entry['digestCorrect']=hashlib.sha256(body).hexdigest()=='10d057e8c1083f9bcdbf7e7bd3a4bc48f71484c199574aabf8eaa60d9efd6b66'
                   if path.endswith('NOTICE.txt'):entry['licenseNotice']=b'MPL-2.0' in body
                   results[path]=entry
@@ -54,5 +55,6 @@ jobs:
           assert short['/tv']['candidate'] and short['/tv']['cinemaOnly'] and short['/msx/plugin.html']['status']==200 and short['/msx/plugin.html']['cinemaOnly'], 'Short host Cinema entry not active'
           assert short['/lab-ts/mediabunny.mjs']['status']==200 and short['/lab-ts/mediabunny.mjs']['digestCorrect'] and short['/lab-ts/NOTICE.txt']['status']==200 and short['/lab-ts/NOTICE.txt']['licenseNotice'], 'Short host distribution invalid'
           assert not custom['/tv']['cinemaOnly'] and not custom['/msx/plugin.html']['cinemaOnly'], 'Existing host changed unexpectedly'
+          assert short['/msx/plugin.html']['newWelcome'], 'New welcome implementation missing'
           print('WV_PUBLIC_HOMOLOGATION PASS')
           PY
