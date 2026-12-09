@@ -160,8 +160,17 @@ class GatewayBrowser(unittest.TestCase):
                     page.wait_for_function(f"(old)=>Math.abs(({engine}).currentTime-(old+10))<1",arg=old,timeout=15000)
                     page.locator('#mediaBack10').click()
                     page.wait_for_function(f"(old)=>Math.abs(({engine}).currentTime-old)<1",arg=old,timeout=15000)
+                    # A TS seek publishes its position before the async command
+                    # releases the controls. Wait for readiness, like a real remote user.
+                    expect(page.locator('#mediaSeek')).to_be_enabled()
+                    page.locator('#mediaSeek').focus()
                     page.locator('#mediaSeek').evaluate("(e)=>{e.value='17';e.dispatchEvent(new Event('change',{bubbles:true}))}")
-                    page.wait_for_function(f"Math.abs(({engine}).currentTime-17)<1",timeout=15000)
+                    try:
+                        page.wait_for_function(f"Math.abs(({engine}).currentTime-17)<1",timeout=15000)
+                        expect(page.locator('#mediaSeek')).to_be_enabled()
+                    except Exception:
+                        print('WV_GATEWAY_SEEK_FAILURE '+json.dumps({'origin':protocol,'format':fmt,'state':page.evaluate(f"()=>({{position:({engine})?.currentTime,confirmed:({engine})?.{pos},paused:({engine})?.paused,disabled:document.getElementById('mediaSeek').disabled,value:document.getElementById('mediaSeek').value,message:document.getElementById('playMsg').textContent}})")}),flush=True)
+                        raise
                     page.locator('#mediaToggle').click()
                     page.wait_for_function(f"({engine})?.{pos}>18",timeout=15000)
                     events=origin_events[before:]
