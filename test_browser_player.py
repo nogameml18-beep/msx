@@ -276,6 +276,30 @@ class BrowserTests(unittest.TestCase):
                         expect(dialog).to_be_hidden()
                         expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
                         self.assertEqual(secure.url,entry_url)
+                        # Fire TV Back arrives as Android key code 4, not Escape.
+                        fire_back = """(repeat=false) => {
+                          for (const type of ['keydown','keyup']) {
+                            const event = new KeyboardEvent(type,{key:'Unidentified',bubbles:true,cancelable:true,repeat});
+                            Object.defineProperty(event,'keyCode',{value:4});
+                            document.activeElement.dispatchEvent(event);
+                            if (!event.defaultPrevented) throw Error('Fire TV Back was not consumed: '+type);
+                          }
+                        }"""
+                        home_action.scroll_into_view_if_needed()
+                        home_action.focus()
+                        secure.evaluate(fire_back)
+                        expect(dialog).to_be_hidden()
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        secure.wait_for_function("(document.scrollingElement || document.documentElement).scrollTop <= 2")
+                        secure.evaluate(fire_back)
+                        expect(dialog).to_be_visible()
+                        expect(secure.locator('#cinemaExitCancel')).to_be_focused()
+                        secure.evaluate(fire_back,True)
+                        expect(dialog).to_be_visible()
+                        secure.keyboard.press('Enter')
+                        expect(dialog).to_be_hidden()
+                        self.assertEqual(secure.url,entry_url)
+                        print('WV_FIRETV_BACK_CODE4_SIMULATION PASS',flush=True)
                         print('WV_CINEMA_HOME_TWO_STAGE_BACK PASS',flush=True)
                         print('WV_CINEMA_EXIT_REPEAT_FOCUS PASS',flush=True)
                         capture(secure,'remote-back-home-720p')

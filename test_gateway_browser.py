@@ -133,6 +133,13 @@ class GatewayBrowser(unittest.TestCase):
                     if p.hostname=='provider.invalid':direct_requests.append(p.scheme)
                 page.on('response',record)
                 page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
+                def fire_back(repeat=False):
+                    page.evaluate("""(repeat)=>{for(const type of ['keydown','keyup']){
+                        const event=new KeyboardEvent(type,{key:'Unidentified',bubbles:true,cancelable:true,repeat});
+                        Object.defineProperty(event,'keyCode',{value:4});
+                        document.activeElement.dispatchEvent(event);
+                        if(!event.defaultPrevented)throw Error('Fire TV Back not consumed: '+type);
+                    }}""",repeat)
                 page.goto(base+'/tv')
                 self.assertTrue(page.evaluate("window.isSecureContext && location.protocol==='https:' && typeof VideoDecoder==='function'"))
                 expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
@@ -355,8 +362,9 @@ class GatewayBrowser(unittest.TestCase):
                         self.assertLessEqual(len(epg_calls),2)
                         self.assertEqual(zap_calls,[])
                         self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
-                        page.keyboard.press('Escape')
+                        fire_back()
                         expect(page.locator('#wvEpgFull')).to_have_count(0)
+                        print('WV_FIRETV_LIVE_EPG_BACK PASS',flush=True)
                         expect(page.locator('#play')).to_be_visible()
                         page.unroute('**/api/device/xtream/epg',observe_epg)
                         print('WV_LIVE_EPG '+json.dumps({'rows':3,'epg_calls':len(epg_calls),'no_zap_on_browse':True,'future_info':True}),flush=True)
@@ -367,8 +375,13 @@ class GatewayBrowser(unittest.TestCase):
                         expect(page.locator('#wvQuickGuide [aria-current=true]')).to_have_attribute('aria-label',channel_name)
                         page.keyboard.press('ArrowDown')
                         self.assertEqual(zap_calls,[])
-                        page.keyboard.press('Escape')
+                        fire_back(True)
+                        expect(page.locator('#wvQuickGuide')).to_be_visible()
+                        fire_back()
                         expect(page.locator('#wvQuickGuide')).to_have_count(0)
+                        expect(page.locator('#play')).to_be_visible()
+                        self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
+                        print('WV_FIRETV_LIVE_GUIDE_BACK PASS',flush=True)
                         expect(page.locator('#play')).to_be_visible()
                         page.locator('#video').focus()
                         page.keyboard.press('ArrowUp')
