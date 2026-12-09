@@ -1,7 +1,7 @@
 name: HTTP HTTPS transport regression
 on:
   push:
-    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502']
+    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/ts-vod-cdn']
   workflow_dispatch:
 permissions:
   contents: read
