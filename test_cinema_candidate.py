@@ -62,5 +62,21 @@ class CandidateGuard(unittest.TestCase):
             with patch.dict(os.environ,{'WV_MEDIABUNNY_BUNDLE':str(bundle)}):
                 self.assertEqual(candidate.response('/tv',html,root)[0],503)
 
+class HomologationGuard(unittest.TestCase):
+    def test_exact_target_and_host(self):
+        import cinema_homologation as h
+        env={**h._EXPECTED,'WV_CINEMA_TS_HOMOLOGATION':'1','RAILWAY_PUBLIC_DOMAIN':h.HOST}
+        origins={h.HOST:h.ORIGIN}
+        self.assertTrue(h.eligible(env,origins,[h.HOST]))
+        self.assertTrue(h.eligible(env,origins,[h.HOST.upper()+':443']))
+        for key in env:
+            with self.subTest(key=key):
+                self.assertFalse(h.eligible({**env,key:'wrong'},origins,[h.HOST]))
+                self.assertFalse(h.eligible({k:v for k,v in env.items() if k!=key},origins,[h.HOST]))
+        for hosts in ([],[h.HOST,h.HOST],['app.whovision.online'],[h.HOST+':80'],['localhost'],[h.HOST+'.invalid'],None):
+            self.assertFalse(h.eligible(env,origins,hosts))
+        for wrong in ({},{h.HOST:'http://'+h.HOST},{h.HOST:'https://app.whovision.online'},None):
+            self.assertFalse(h.eligible(env,wrong,[h.HOST]))
+
 if __name__=='__main__':
     unittest.main()
