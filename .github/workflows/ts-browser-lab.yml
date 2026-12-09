@@ -2,7 +2,7 @@ name: Browser TS random access laboratory
 on:
   push:
     branches: [whovision-cinema-v1]
-    paths: [server.py, cinema_candidate.py, test_cinema_candidate.py, test_ts_browser_decode.py, test_vod_formats.py, 'experimental/cinema_ts_bridge.js', 'experimental/ts_range_source.mjs', 'experimental/ts_languages.mjs', 'experimental/ts_seek_probe.mjs', 'experimental/ts_transport.mjs', 'experimental/ts_recovery.mjs', 'experimental/ts_controls.mjs', .github/workflows/ts-browser-lab.yml]
+    paths: [build_cinema_ts_assets.sh, server.py, cinema_candidate.py, test_cinema_candidate.py, test_ts_browser_decode.py, test_vod_formats.py, 'experimental/cinema_ts_bridge.js', 'experimental/ts_range_source.mjs', 'experimental/ts_languages.mjs', 'experimental/ts_seek_probe.mjs', 'experimental/ts_transport.mjs', 'experimental/ts_recovery.mjs', 'experimental/ts_controls.mjs', .github/workflows/ts-browser-lab.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,8 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install pinned test-only dependency
-        run: npm install --prefix "$RUNNER_TEMP/wv-ts-lab" --ignore-scripts --no-audit --no-fund --save-exact mediabunny@1.66.5
+      - name: Build verified local TS dependency package
+        run: sh build_cinema_ts_assets.sh "$RUNNER_TEMP/wv-ts-lab"
       - run: pip install playwright
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
@@ -27,7 +27,7 @@ jobs:
         run: python -m unittest -v test_cinema_candidate
       - name: Decode and compare exact TS frames at nonsequential positions
         run: |
-          export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/node_modules/mediabunny/dist/bundles/mediabunny.mjs"
+          export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs"
           python test_ts_browser_decode.py
 
   cinema-ts-e2e:
@@ -42,15 +42,15 @@ jobs:
         with:
           node-version: '22'
       - run: sh build_media_assets.sh
-      - run: npm install --prefix "$RUNNER_TEMP/wv-ts-lab" --ignore-scripts --no-audit --no-fund --save-exact mediabunny@1.66.5
+      - run: sh build_cinema_ts_assets.sh "$RUNNER_TEMP/wv-ts-lab"
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Isolated Cinema TS authorization and two-profile persistence
         run: |
-          export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/node_modules/mediabunny/dist/bundles/mediabunny.mjs"
+          export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs"
           WV_TS_E2E=1 python -m unittest -v test_vod_formats.VODFormats.test_real_formats
       - name: Isolated Cinema TS with bounded range source
         run: |
-          export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/node_modules/mediabunny/dist/bundles/mediabunny.mjs"
+          export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs"
           WV_CINEMA_TS_CANDIDATE=1 WV_TS_E2E=1 WV_TS_BOUNDED=1 WV_TS_SEEK_CHUNK=524288 WV_TS_DVB_MENU=1 python -m unittest -v test_vod_formats.VODFormats.test_real_formats
