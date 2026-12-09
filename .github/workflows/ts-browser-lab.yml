@@ -32,7 +32,7 @@ jobs:
 
   cinema-ts-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,3 +54,7 @@ jobs:
         run: |
           export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs"
           WV_CINEMA_TS_CANDIDATE=1 WV_TS_E2E=1 WV_TS_BOUNDED=1 WV_TS_SEEK_CHUNK=524288 WV_TS_DVB_MENU=1 python -m unittest -v test_vod_formats.VODFormats.test_real_formats
+      - name: Isolated HTTPS candidate with secure browser context
+        run: |
+          export WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs"
+          WV_CINEMA_TS_CANDIDATE=1 WV_TS_E2E=1 WV_TS_BOUNDED=1 WV_TS_SEEK_CHUNK=524288 WV_TS_DVB_MENU=1 WV_TS_TLS=1 python -m unittest -v test_vod_formats.VODFormats.test_real_formats
