@@ -587,7 +587,7 @@ function grid(data){
   const finalCats=await call('xmoviep0'),finalGrid=await call(action(finalCats.items[1]));
   responseOverride={path:'/api/device/xtream/play',status:503,body:{error:'fixture failure'}};const finalError=await call(action(finalGrid.items.find(i=>i.title==='Ação')));responseOverride=null;
   const blockedRetry=action(named(finalError.pages[0].items,'Tentar novamente')),beforeBlocked=requests.filter(([u])=>u.endsWith('/play')).length;
-  blocked=true;const denial=await call(blockedRetry);assert.ok(denial.items.some(i=>i.title==='TV bloqueada'));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeBlocked);
+  blocked=true;const denial=await call(blockedRetry);assert.ok(denial.items.some(i=>i.title==='Acesso bloqueado'));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,beforeBlocked);
   if(process.env.WV_MSX_VISUAL_JSON){
     blocked=false;
     responseOverride={path:'/api/device/xtream/top',body:[{kind:'movie',category:'7',id:'123',name:'Uma História Cinematográfica com um Título Excepcionalmente Longo (2026)',logo:'https://example.invalid/cover.jpg'}]};
