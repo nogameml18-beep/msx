@@ -220,6 +220,9 @@ class GatewayBrowser(unittest.TestCase):
                         play_calls.append(1)
                         import time
                         time.sleep(0.45)
+                        if channel==0 and len(play_calls)==1:
+                            route.fulfill(status=503,content_type='application/json',body=json.dumps({'error':'Temporary fixture outage'}))
+                            return
                         route.continue_()
                     page.route('**/api/device/xtream/play',delay_play)
                     page.get_by_role('button',name=channel_name,exact=True).click()
@@ -233,7 +236,8 @@ class GatewayBrowser(unittest.TestCase):
                         raise
                     expect(page.locator('.wvPreviewStage .wvMediaLoading')).to_be_hidden()
                     expect(page.locator('.wvPreviewStage .previewVideo')).to_have_css('opacity','1')
-                    self.assertEqual(len(play_calls),1)
+                    self.assertEqual(len(play_calls),2 if channel==0 else 1)
+                    if channel==0:print('WV_PREVIEW_RECOVERY '+json.dumps({'injected_status':503,'attempts':len(play_calls),'recovered':True}),flush=True)
                     page.unroute('**/api/device/xtream/play',delay_play)
                     expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
                     # Clicking the same playing channel must not rotate its media grant.
