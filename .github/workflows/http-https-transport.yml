@@ -40,3 +40,13 @@ jobs:
         run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
       - name: Direct M3U catalogue playback in secure browser
         run: WV_DIRECT_M3U_FIXTURE=1 WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
+      - name: Integrated HTTPS TS random access qualification (opt-in, isolated)
+        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta'
+        env:
+          WV_CINEMA_TS_CANDIDATE: '1'
+          WV_TS_E2E: '1'
+          WV_TS_BOUNDED: '1'
+          WV_TS_SEEK_CHUNK: '524288'
+          WV_TS_DVB_MENU: '1'
+          WV_TS_TLS: '1'
+        run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_vod_formats.VODFormats.test_real_formats
