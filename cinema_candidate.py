@@ -25,14 +25,14 @@ def allowed(handler, railway, public, origins):
     except (ValueError,TypeError,IndexError):
         return False
 
-def response(path, html, base):
+def response(path, html, base, *, verified_bundle=None):
     root=Path(base)/'experimental'
     prefix='/lab-ts/'
     name=path[len(prefix):] if path.startswith(prefix) else None
     # Unknown routes always remain 404, even when candidate assets are absent.
     if path!='/tv' and name!='mediabunny.mjs' and name not in MODULES:
         return None
-    bundle=Path(os.environ.get('WV_MEDIABUNNY_BUNDLE',''))
+    bundle=Path(verified_bundle) if verified_bundle is not None else Path(os.environ.get('WV_MEDIABUNNY_BUNDLE',''))
     def available(asset):
         try:
             return asset.is_file() and asset.stat().st_size>0
