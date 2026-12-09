@@ -286,6 +286,29 @@ class BrowserTests(unittest.TestCase):
                         expect(dialog).to_be_hidden()
                         expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
                         self.assertEqual(secure.url,entry_url)
+                        # Native Enter autorepeat must not activate a different button after focus moves.
+                        secure.keyboard.press('Escape')
+                        expect(dialog).to_be_visible()
+                        expect(secure.locator('#cinemaExitCancel')).to_be_focused()
+                        secure.evaluate("""() => {
+                          window.__wvOkAudit={cancel:0,home:0};
+                          document.getElementById('cinemaExitCancel').addEventListener('click',()=>window.__wvOkAudit.cancel++);
+                          document.querySelector('#topNav [data-nav=home]').addEventListener('click',()=>window.__wvOkAudit.home++);
+                        }""")
+                        secure.keyboard.down('Enter')
+                        expect(dialog).to_be_hidden()
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        for _ in range(5):
+                            secure.keyboard.down('Enter')
+                        secure.keyboard.up('Enter')
+                        self.assertEqual(secure.evaluate("window.__wvOkAudit"),{'cancel':1,'home':0})
+                        self.assertEqual(secure.url,entry_url)
+                        # A fresh press is not blocked; repeats never submit another button.
+                        secure.keyboard.press('Escape')
+                        expect(dialog).to_be_visible()
+                        secure.keyboard.press('Enter')
+                        expect(dialog).to_be_hidden()
+                        print('WV_CINEMA_NATIVE_ENTER_REPEAT_SINGLE_ACTION PASS',flush=True)
                         # Fire TV Back arrives as Android key code 4, not Escape.
                         fire_back = """(repeat=false) => {
                           for (const type of ['keydown','keyup']) {
