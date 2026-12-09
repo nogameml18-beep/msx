@@ -1,5 +1,5 @@
 /** Experimental bounded HTTP Range source. No persistent cache or URL logging. */
-export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCache=1048576,prefetch='fileSystem',onSourceError=null,maxActiveReads=8}={}){
+export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCache=1048576,prefetch='fileSystem',onSourceError=null,maxActiveReads=8,relayTicket=null}={}){
     if(!Number.isInteger(maxActiveReads)||maxActiveReads<1||maxActiveReads>16)throw Error('Invalid concurrent read policy');
     if(![32768,65536,131072].includes(blockSize)||![524288,1048576].includes(innerCache)||!['none','fileSystem','network'].includes(prefetch))throw Error('Invalid range cache policy');
     const parsed=new URL(url,location.href);
