@@ -803,6 +803,12 @@ class Handler(BaseHTTPRequestHandler):
                     x=direct.get(code,0)
                     result.append(dict(code=code,mac=device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login'])))
                 return self.send(200,result)
+            # Separate opt-in for the dedicated Railway test identity and hostname.
+            if (path=='/tv' or path.startswith('/lab-ts/')) and RAILWAY and os.environ.get('WV_CINEMA_TS_HOMOLOGATION')=='1':
+                from cinema_homologation import eligible, response as homologation_response
+                if eligible(os.environ,PUBLIC_ORIGINS,self.headers.get_all('Host',[])):
+                    candidate=homologation_response(path,ASSETS['tv.html'],BASE)
+                    if candidate is not None:return self.send(*candidate)
             # Local release-candidate qualification, never an automatic public rollout.
             if (path=='/tv' or path.startswith('/lab-ts/')) and os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1' and not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS:
                 from cinema_candidate import allowed, response
