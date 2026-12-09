@@ -342,7 +342,13 @@ function grid(data){
   statusOverride=null;assert.ok((await call('home')).pages[0].items.some(i=>i.id==='wv_nav_search'&&action(i)==='search'));
   // A pending device must be able to enter after release without cached content or token loss.
   statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
-  const awaiting=await call('home');assert.equal(awaiting.cache,false);assert.equal(awaiting.reuse,false);assert.ok(awaiting.items.some(i=>i.title==='Identificação: TEST'));assert.ok(awaiting.items.some(i=>i.title==='Verificar ativação'));
+  const awaiting=await call('home');assert.equal(awaiting.cache,false);assert.equal(awaiting.reuse,false);assert.ok(awaiting.items.some(i=>i.title==='Bem-vindo ao WhoVision'));assert.ok(awaiting.items.some(i=>i.title==='Entrar'&&i.focus===true&&action(i)==='home'));assert.ok(awaiting.items.some(i=>i.title==='Ativar por MAC'&&action(i)==='activate'));assert.equal(awaiting.items.filter(i=>i.focus===true).length,1);assert.ok(!awaiting.items.some(i=>String(i.title).includes('123456')));visual('activation-welcome',awaiting);
+  const macScreen=await call('activate');assert.ok(macScreen.items.some(i=>i.title==='Identificação: TEST'));assert.ok(macScreen.items.some(i=>i.title==='02:00:00:00:00:01'));assert.ok(macScreen.items.some(i=>i.title==='123456'));assert.ok(macScreen.items.some(i=>i.title==='Verificar ativação'&&action(i)==='home'&&i.focus===true));assert.equal(macScreen.items.filter(i=>i.focus===true).length,1);visual('activation-mac',macScreen);
+  assert.ok((await call('home')).items.some(i=>i.title==='Ativar por MAC'));
+  statusOverride={status:200,body:{status:'blocked',code:'TEST',mac:'02:00:00:00:00:01',revision:''}};
+  const blockedScreen=await call('activate');assert.ok(blockedScreen.items.some(i=>i.title==='Acesso bloqueado'));assert.ok(!blockedScreen.items.some(i=>i.title==='Ativar por MAC'));
+  statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};await call('home');
+  console.log('WV_MSX_ACTIVATION_PREMIUM PASS');
   handler.ready();const priorActions=actions.length;statusOverride=null;poll();assert.ok(actions.length>priorActions);assert.ok(actions[actions.length-1].includes('interaction:home@'));
   const released=await call('home');assert.equal(released.cache,false);assert.equal(released.reuse,false);assert.ok(released.pages[0].items.some(i=>i.title==='TV ao vivo'));assert.equal(storage.wv_native_token,'device-token');
   setupFailure=true;assert.ok((await call('home')).headline.includes('Conexão'));assert.ok((await call('home')).pages[0].items.some(i=>i.id==='wv_nav_search'&&action(i)==='search'));assert.equal(storage.wv_native_token,'device-token');
