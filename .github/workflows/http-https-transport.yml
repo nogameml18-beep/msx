@@ -1,7 +1,7 @@
 name: HTTP HTTPS transport regression
 on:
   push:
-    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/cinema-abertura-premium', 'fix/cinema-transicao-rapida', 'fix/cinema-startup-sem-flash', 'fix/cinema-reproducao-estavel', 'feat/live-premium-overlay', 'feat/live-premium-zapping']
+    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/cinema-abertura-premium', 'fix/cinema-transicao-rapida', 'fix/cinema-startup-sem-flash', 'fix/cinema-reproducao-estavel', 'feat/live-premium-overlay', 'feat/live-premium-zapping', 'fix/firetv-back-confirmation']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,6 +33,9 @@ jobs:
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Fire TV remote and Cinema browser regression
+        if: github.ref_name == 'fix/firetv-back-confirmation'
+        run: WV_CINEMA_ONLY=1 python -m unittest -v test_browser_player
       - name: Real playback in secure browser
         run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
       - name: Direct M3U catalogue playback in secure browser
