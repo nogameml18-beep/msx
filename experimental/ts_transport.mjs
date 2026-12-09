@@ -5,6 +5,9 @@
  * A stalled decoder fails closed; network recovery is not implemented here.
  */
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+export class TsCapabilityError extends Error {
+    constructor(code){super('Unsupported TS capability');this.name='TsCapabilityError';this.code=code;}
+}
 export class TsTransport {
     constructor(library,canvas,audio,destination=audio.destination,sourceFactory=null,configureTrack=null,subtitleObserver=null){
         this.lib=library;this.canvas=canvas;this.ctx=canvas.getContext('2d');
@@ -36,12 +39,14 @@ export class TsTransport {
         const input=this.makeInput(),epoch=this.epoch;this.probe=input;
         try{
             const video=await input.getPrimaryVideoTrack(),tracks=await input.getAudioTracks();
-            if(!video||!(await video.canDecode())||!tracks.length)throw Error('Required TS decoders unavailable');
+            if(!video)throw new TsCapabilityError('NO_VIDEO');
+            if(!(await video.canDecode()))throw new TsCapabilityError('VIDEO_CODEC');
+            if(!tracks.length)throw new TsCapabilityError('NO_AUDIO');
             if(this.configureTrack)this.configureTrack(video);
             const first=await video.getFirstTimestamp();
             const duration=await video.computeDuration()-first;
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
-            if(!Number.isFinite(duration)||duration<=0)throw Error('Unknown TS duration');
+            if(!Number.isFinite(duration)||duration<=0)throw new TsCapabilityError('UNKNOWN_DURATION');
             this.duration=duration;
             let metadata={languages:new Map(),subtitles:[]};
             if(this.readPrefix){
@@ -60,7 +65,7 @@ export class TsTransport {
                 return {index,pid,language:native&&native!=='und'?native:languages.get(pid)||'und',supported:await track.canDecode()};
             }));
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
-            const preferred=audioTracks.find(t=>t.supported);if(!preferred)throw Error('No supported TS audio track');
+            const preferred=audioTracks.find(t=>t.supported);if(!preferred)throw new TsCapabilityError('AUDIO_CODEC');
             this.audioTracks=audioTracks;this.track=preferred.index;this.trackCount=tracks.length;this.ready=true;
         }finally{if(this.probe===input){this.probe=null;input.dispose();if(!this.ready)this.releaseSource()}}
     }
@@ -128,7 +133,7 @@ export class TsTransport {
             const video=await s.input.getPrimaryVideoTrack(),tracks=await s.input.getAudioTracks();
             if(!valid())throw Error('TS start canceled');
             const track=tracks[this.track];
-            if(!video||!track||!(await track.canDecode()))throw Error('Selected audio cannot decode');
+            if(!video||!track||!(await track.canDecode()))throw new TsCapabilityError('AUDIO_CODEC');
             if(this.configureTrack)this.configureTrack(video);
             const first=await video.getFirstTimestamp();
             const start=first+target;
