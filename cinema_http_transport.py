@@ -95,3 +95,75 @@ def read_chunks(response,length):
         if not chunk or len(chunk)>remaining:raise ValueError('Transferência de mídia incompleta')
         remaining-=len(chunk)
         yield chunk
+
+
+# Pilot only: an opaque grant is passed in an HTTP header, never in a URL.
+# The issuing handler must first authorize the device and exact catalog item.
+# A new grant replaces the previous grant for the same device.
+import hashlib
+import secrets
+import threading
+import time
+from dataclasses import dataclass
+
+PILOT_BYTES=256*1024*1024
+PILOT_GRANTS=128
+PILOT_SECONDS=7200
+
+@dataclass(frozen=True,repr=False)
+class Grant:
+    code:str
+    tokenhash:str
+    owner:str
+    revision:str
+    url:str
+    deadline:float
+
+class PilotGrants:
+    def __init__(self,clock=time.monotonic):
+        self.clock=clock;self.lock=threading.Lock();self.rows={};self.used={};self.inflight=0;self.devices=set()
+
+    @staticmethod
+    def key(ticket):
+        if not isinstance(ticket,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',ticket):raise PermissionError('Sessão de mídia inválida')
+        return hashlib.sha256(ticket.encode()).hexdigest()
+
+    def sweep(self):
+        now=self.clock()
+        for key,row in list(self.rows.items()):
+            if row.deadline<=now:
+                self.rows.pop(key,None);self.used.pop(key,None)
+
+    def issue(self,code,tokenhash,owner,revision,url):
+        u,_=validate_url(url)
+        # Only direct Xtream VOD in the pilot, no live channels or manifests.
+        if u.scheme!='http' or not re.fullmatch(r'/(?:[^/]+/)*(?:movie|series)/[^/]+/[^/]+/[^/]+\.ts',u.path,re.I):
+            raise ValueError('Formato não elegível ao piloto')
+        ticket=secrets.token_urlsafe(32);key=self.key(ticket)
+        with self.lock:
+            self.sweep()
+            for old,row in list(self.rows.items()):
+                if row.code==code:
+                    self.rows.pop(old,None);self.used.pop(old,None)
+            if len(self.rows)>=PILOT_GRANTS:raise RuntimeError('Limite de sessões de mídia')
+            self.rows[key]=Grant(code,tokenhash,owner,revision,url,self.clock()+PILOT_SECONDS)
+            self.used[key]=0
+        return ticket
+
+    @contextlib.contextmanager
+    def lease(self,ticket,range_header,authorize):
+        start,end=range_bounds(range_header);size=end-start+1;key=self.key(ticket)
+        with self.lock:
+            self.sweep();row=self.rows.get(key)
+            if not row:raise PermissionError('Sessão de mídia inválida')
+            if self.inflight>=4 or row.code in self.devices:raise RuntimeError('Transporte ocupado')
+            if self.used[key]+size>PILOT_BYTES:raise RuntimeError('Limite de banda do piloto atingido')
+            self.inflight+=1;self.devices.add(row.code);self.used[key]+=size
+        try:
+            # Check current license and selected revision on every request.
+            if not authorize(row):raise PermissionError('Sessão de mídia não autorizada')
+            with self.lock:
+                if self.rows.get(key) is not row or row.deadline<=self.clock():raise PermissionError('Sessão de mídia inválida')
+            yield row
+        finally:
+            with self.lock:self.inflight-=1;self.devices.discard(row.code)
