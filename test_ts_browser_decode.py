@@ -1595,6 +1595,33 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         self.assertTrue(result['intermediateHidden'] and result['readyAfterReplay'])
                         print('WV_TS_DVB_ATOMIC_REPLAY '+json.dumps(result),flush=True)
+                    with self.subTest(mode='dvb-paused-presentation-lead'):
+                        result=page.evaluate("""async ()=>{
+                            const {AutomaticDvbObserver}=await import('/ts_dvb_auto_observer.mjs');
+                            const canvas=document.createElement('canvas');
+                            const observer=new AutomaticDvbObserver(canvas,()=>null);
+                            let rendered=[],status='caught-up';
+                            observer.session={epoch:1,latest:{mediaSeconds:1.4},track:{kind:'dvb'},anchorTime:1.4000000000000001,initializing:true,lastProbe:Infinity,end:188000,readerEpoch:3};
+                            observer.reader={session:{offset:0},pump:()=>({status,frames:0}),render:(time,epoch)=>rendered.push({time,epoch}),stop:()=>{}};
+                            observer.status='reconstructing';
+                            let cases=0;const check=x=>{if(!x)throw Error('DVB presentation lead '+cases);cases++};
+                            observer.clock({epoch:1,mediaSeconds:1.38,paused:true});
+                            check(observer.status==='reconstructing'&&rendered.length===0);
+                            status='budget';
+                            observer.clock({epoch:1,mediaSeconds:1.3918820861678003,paused:true});
+                            check(observer.status==='reconstructing'&&rendered.length===0);
+                            status='caught-up';
+                            observer.clock({epoch:1,mediaSeconds:1.3918820861678003,paused:true});
+                            check(observer.status==='ready'&&rendered.length===1&&rendered[0].time>=1.4&&rendered[0].epoch===3);
+                            observer.clock({epoch:1,mediaSeconds:1.3918820861678003,paused:true});
+                            check(rendered.length===2&&rendered[1].time===rendered[0].time);
+                            observer.clock({epoch:2,mediaSeconds:2,paused:true});
+                            check(rendered.length===2);
+                            observer.stop();
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],5)
+                        print('WV_TS_DVB_PRESENTATION_LEAD '+json.dumps(result),flush=True)
                     with self.subTest(mode='automatic-continuous-dvb'):
                         result=page.evaluate("""async ()=>{
                             const lib=await import('/mediabunny.mjs');
