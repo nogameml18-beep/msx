@@ -358,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
         return short_request(os.environ,PUBLIC_ORIGINS,hosts) and eligible(os.environ,PUBLIC_ORIGINS,hosts)
     def serve_ts_pilot(self):
         if not self.ts_pilot_enabled():return self.send(404,{'error':'Não encontrado'})
-        from cinema_http_transport import open_range,read_chunks,range_bounds
+        from cinema_http_transport import open_range,read_chunks,range_bounds,RangeOriginFailure
         if urlsplit(self.path).query:return self.send(400,{'error':'Requisição de mídia inválida'})
         origins=self.headers.get_all('Origin',[])
         sites=self.headers.get_all('Sec-Fetch-Site',[])
@@ -399,7 +399,10 @@ class Handler(BaseHTTPRequestHandler):
             if started:self.close_connection=True;return
             if isinstance(error,PermissionError):return self.send(403,{'error':'Sessão de mídia não autorizada'})
             if isinstance(error,RuntimeError):return self.send(429,{'error':'Limite do transporte piloto atingido'})
-            return self.send(502,{'error':'Intervalo de mídia indisponível'})
+            reason=error.code if isinstance(error,RangeOriginFailure) else 'INVALID_MEDIA_RESPONSE'
+            status=error.status if isinstance(error,RangeOriginFailure) else None
+            print('WV_MEDIA_ORIGIN '+json.dumps({'format':'ts-vod','reason':reason,'upstream_status':status}),flush=True)
+            return self.send(502,{'error':'Intervalo de mídia indisponível','diagnostic':reason})
         finally:BACKUP_GATE.leave()
     def hls_pilot_enabled(self):
         if HLS_PILOT is None or not RAILWAY or os.environ.get('WV_HTTP_HLS_PILOT')!='1':return False
