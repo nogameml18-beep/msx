@@ -196,7 +196,7 @@ class BrowserTests(unittest.TestCase):
                         expect(secure.locator('#back')).to_be_focused()
                         expect(secure.locator('#mediaSeek')).to_be_disabled()
                         expect(secure.locator('#premiumTransport')).to_be_hidden()
-                        expect(secure.locator('#playBlocked p')).to_have_text('Não foi possível preparar a transmissão segura. Tente novamente ou consulte o diagnóstico técnico.')
+                        expect(secure.locator('#playBlocked p:not([hidden])')).to_have_text('Não foi possível preparar a transmissão segura. Tente novamente ou consulte o diagnóstico técnico.')
                         self.assertEqual(media_requests,[])
                         capture(secure,'http-error-720p')
                         secure.locator('#back').click()
