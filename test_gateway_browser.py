@@ -371,6 +371,35 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         page.keyboard.press('Enter')
                         expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
                         print('WV_LIVE_GUIDE_CATEGORY_ROLLBACK PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream'}),flush=True)
+                        # Keep the old page response pending while returning to categories.
+                        held=[]
+                        def hold_category(route):
+                            held.append(route)
+                        page.route(page_pattern,hold_category)
+                        try:
+                            guide.locator('.wvQuickCategoryRow').first.focus()
+                            page.keyboard.press('Enter')
+                            expect(guide.locator('.wvQuickStatus')).to_have_text('Carregando canais…')
+                            for _ in range(100):
+                                if held:break
+                                page.wait_for_timeout(20)
+                            self.assertEqual(len(held),1)
+                            expect(guide.locator('#wvQuickCategory')).to_be_focused()
+                            page.keyboard.press('Enter')
+                            expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                            guide.get_by_role('button',name='Fechar guia',exact=True).focus()
+                            with page.expect_response(lambda r:r.url.endswith('/page') and r.request.method=='POST') as completed:
+                                held.pop().continue_()
+                            self.assertEqual(completed.value.status,200)
+                            page.wait_for_timeout(150)
+                            expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                            expect(guide.locator('.wvQuickChannel')).to_have_count(0)
+                            expect(guide.get_by_role('button',name='Fechar guia',exact=True)).to_be_focused()
+                            self.assertEqual(calls,[])
+                        finally:
+                            for pending in held:pending.abort()
+                            page.unroute(page_pattern,hold_category)
+                        print('WV_LIVE_GUIDE_STALE_PAGE_IGNORED PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','focusPreserved':True}),flush=True)
                         # Enter on the category returns to its channels without tuning.
                         guide.locator('.wvQuickCategoryRow').first.focus()
                         page.keyboard.press('Enter')
