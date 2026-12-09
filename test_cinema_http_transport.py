@@ -110,6 +110,24 @@ class PilotGrantTests(unittest.TestCase):
             with self.subTest(url=url),self.assertRaises(ValueError):
                 self.store.issue('b','hash','owner','revision',url)
 
+    def test_response_identity_pinned_and_revoked(self):
+        ticket=self.issue()
+        with self.store.lease(ticket,'bytes=0-127',lambda row:True) as row:
+            validator=self.store.check_response(ticket,row,1024,'"source-private"')
+            self.assertRegex(validator,r'^"[a-f0-9]{64}"$')
+            self.assertNotIn('source-private',validator)
+        with self.store.lease(ticket,'bytes=128-255',lambda row:True) as row:
+            self.assertEqual(self.store.check_response(ticket,row,1024,'"source-private"'),validator)
+            for total,tag in ((2048,'"source-private"'),(1024,'"changed"'),(1024,None)):
+                with self.subTest(total=total,tag=tag),self.assertRaises(ValueError):
+                    self.store.check_response(ticket,row,total,tag)
+            replacement=self.issue()
+            with self.assertRaises(PermissionError):self.store.check_response(ticket,row,1024,'"source-private"')
+        self.assertEqual(self.store.identity,{})
+        with self.store.lease(replacement,'bytes=0-127',lambda row:True) as row:
+            self.assertIsNone(self.store.check_response(replacement,row,1024,'W/"weak"'))
+            self.assertIsNotNone(self.store.check_response(replacement,row,1024,'"new"'))
+
     def test_global_concurrency(self):
         import contextlib
         tickets=[self.issue(str(i)) for i in range(5)]
