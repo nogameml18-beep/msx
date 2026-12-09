@@ -78,5 +78,32 @@ class HomologationGuard(unittest.TestCase):
         for wrong in ({},{h.HOST:'http://'+h.HOST},{h.HOST:'https://app.whovision.online'},None):
             self.assertFalse(h.eligible(env,wrong,[h.HOST]))
 
+    def test_distribution_asset_allowlist(self):
+        import cinema_homologation as h
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);lab=root/'experimental';lab.mkdir()
+            vendor=root/'vendor'/'cinema-ts';vendor.mkdir(parents=True)
+            (lab/'cinema_ts_bridge.js').write_text('/* BRIDGE */')
+            for module in candidate.MODULES:
+                (lab/module).write_text('export {};')
+            (vendor/'mediabunny.mjs').write_text('/* verified fixture */')
+            (vendor/'private.txt').write_text('private')
+            for name in h.PUBLIC_FILES:
+                (vendor/name).write_bytes(b'fixture')
+            with patch.dict(os.environ,{'WV_MEDIABUNNY_BUNDLE':'/untrusted/path'}):
+                html=h.response('/tv',candidate.MARKER,root)
+                self.assertEqual(html[0],200)
+                self.assertIn('Código-fonte original',html[1])
+                self.assertIn('MPL-2.0',html[1])
+                self.assertEqual(h.response('/lab-ts/mediabunny.mjs','',root)[1],b'/* verified fixture */')
+                for name,mime in h.PUBLIC_FILES.items():
+                    self.assertEqual(h.response('/lab-ts/'+name,'',root),(200,b'fixture',mime))
+                for path in ('/lab-ts/private.txt','/lab-ts/../server.py','/lab-ts/%2e%2e/server.py','/admin'):
+                    self.assertIsNone(h.response(path,'',root))
+                (vendor/'NOTICE.txt').unlink()
+                self.assertEqual(h.response('/tv',candidate.MARKER,root)[0],503)
+                self.assertEqual(h.response('/lab-ts/mediabunny.mjs','',root)[0],503)
+                self.assertIsNone(h.response('/lab-ts/private.txt','',root))
+
 if __name__=='__main__':
     unittest.main()
