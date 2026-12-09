@@ -38,7 +38,9 @@ class RelayEndpointTests(unittest.TestCase):
             def upstream(url,range_header):
                 self.assertEqual(url,catalog.direct.playback.return_value)
                 self.assertEqual(range_header,'bytes=0-3')
-                yield io.BytesIO(b'test'),(0,3,4)
+                class Reply(io.BytesIO):
+                    def getheaders(self):return [('ETag','"fixture-origin-validator"')]
+                yield Reply(b'test'),(0,3,4)
             open_mock=stack.enter_context(patch.object(media,'open_range',side_effect=upstream))
             listener=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
             thread=threading.Thread(target=listener.serve_forever,daemon=True);thread.start()
@@ -70,6 +72,8 @@ class RelayEndpointTests(unittest.TestCase):
             self.assertEqual((status,body),(206,b'test'))
             self.assertEqual(hdr['Content-Range'],'bytes 0-3/4')
             self.assertEqual(hdr['Cache-Control'],'private, no-store')
+            self.assertRegex(hdr['ETag'],r'^"[a-f0-9]{64}"$')
+            self.assertNotIn('fixture-origin-validator',hdr['ETag'])
             open_mock.assert_called_once()
             with server.connect() as c:c.execute('UPDATE devices SET blocked=1 WHERE code=?',('FIXTURE',))
             self.assertEqual(req(path,headers=headers)[0],403)
