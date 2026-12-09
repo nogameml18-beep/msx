@@ -28,7 +28,7 @@ URI_TAGS={'#EXT-X-KEY','#EXT-X-MAP','#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF',
 UNSUPPORTED={'#EXT-X-DEFINE','#EXT-X-CONTENT-STEERING','#EXT-X-PART','#EXT-X-PRELOAD-HINT',
              '#EXT-X-RENDITION-REPORT','#EXT-X-SKIP'}
 TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
-RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:m3u8|bin)')
+RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:m3u8|bin|ts|mp4)')
 
 def eligible_url(url):
     u,_=validate_url(url)
@@ -45,6 +45,7 @@ class Session:
     refs:dict=field(default_factory=dict)
     reverse:dict=field(default_factory=dict)
     used:int=0
+    key:str=''
 
 class HlsSessions:
     def __init__(self,clock=time.monotonic):
@@ -70,11 +71,12 @@ class HlsSessions:
             raise PermissionError('Sessão inválida')
         return hashlib.sha256(ticket.encode()).hexdigest()
 
-    def issue(self,device,tokenhash,owner,revision,mode,url):
-        if mode not in ('xtream','m3u') or not eligible_url(url):
+    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls'):
+        u,_=validate_url(url)
+        if mode not in ('xtream','m3u') or kind not in ('hls','live_ts','mp4') or not u.path.lower().endswith({'hls':'.m3u8','live_ts':'.ts','mp4':'.mp4'}[kind]):
             raise ValueError('Fonte HLS inválida')
         ticket=secrets.token_urlsafe(32)
-        row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS)
+        row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS,key=self.key(ticket))
         with self.lock:
             self._sweep()
             for key,old in list(self.sessions.items()):
@@ -83,16 +85,16 @@ class HlsSessions:
             if len(self.sessions)>=MAX_SESSIONS:
                 raise RuntimeError('Limite de sessões')
             self.sessions[self.key(ticket)]=row
-            return self._resource(row,ticket,url,True)
+            return self._resource(row,ticket,url,kind=='hls',suffix={'hls':'.m3u8','live_ts':'.ts','mp4':'.mp4'}[kind])
 
-    def _resource(self,row,ticket,url,manifest):
+    def _resource(self,row,ticket,url,manifest,*,suffix=None):
         validate_url(url)
         key=(url,bool(manifest))
         ident=row.reverse.get(key)
         if ident is None:
             if len(row.refs)>=MAX_REFS:
                 raise RuntimeError('Limite de recursos')
-            ident=secrets.token_hex(16)+('.m3u8' if manifest else '.bin')
+            ident=secrets.token_hex(16)+(suffix or ('.m3u8' if manifest else '.bin'))
             row.reverse[key]=ident
             row.refs[ident]=key
         return PREFIX+ticket+'/'+ident
@@ -106,6 +108,7 @@ class HlsSessions:
     def charge(self,row,n):
         with self.lock:
             self._sweep()
+            if self.sessions.get(row.key) is not row:raise PermissionError('Sessão inválida')
             if row.deadline<=self.clock() or row.used+n>SESSION_BYTES or self.used+n>HOURLY_BYTES:
                 raise RuntimeError('Limite de banda')
             row.used+=n
@@ -179,7 +182,7 @@ def rewrite_manifest(data,base,register):
     return result
 
 @contextlib.contextmanager
-def upstream(url,range_header=None):
+def upstream(url,range_header=None,*,progressive=False):
     """Bounded public DNS, pinned socket and verified TLS. No redirects to other hosts."""
     conn=None
     current=url
@@ -211,7 +214,9 @@ def upstream(url,range_header=None):
                     raise ValueError('Cabeçalhos ambíguos')
             if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
                 raise ValueError('Codificação inválida')
-            if range_header:
+            if range_header and progressive:
+                progressive_range(response,range_header)
+            elif range_header:
                 start,end=range_bounds(range_header)
                 response_range(response.status,{k:response.getheader(k,'') for k in ('Content-Range','Content-Length','Content-Encoding','Transfer-Encoding')},start,end)
             elif response.status!=200:
@@ -242,3 +247,51 @@ def bounded_read(response,limit,charge):
         yield chunk
     if expected is not None and limit-remaining!=expected:
         raise ValueError('Recurso incompleto')
+
+# MP4 browsers often request an open-ended interval. Validate the actual 206
+# rather than manufacturing a partial response or downloading the whole file.
+_BROWSER_RANGE=re.compile(r'bytes=(0|[1-9][0-9]{0,15})-([0-9]{0,16})')
+_BROWSER_CONTENT_RANGE=re.compile(r'bytes ([0-9]{1,16})-([0-9]{1,16})/([0-9]{1,16})')
+
+def browser_range(value):
+    m=_BROWSER_RANGE.fullmatch(value) if isinstance(value,str) else None
+    if not m:raise ValueError('Intervalo inválido')
+    start=int(m[1]);end=int(m[2]) if m[2] else None
+    if end is not None and end<start:raise ValueError('Intervalo inválido')
+    return start,end
+
+def progressive_range(response,header):
+    start,end=browser_range(header)
+    m=_BROWSER_CONTENT_RANGE.fullmatch(response.getheader('Content-Range',''))
+    length=response.getheader('Content-Length','')
+    if response.status!=206 or not m or not re.fullmatch(r'[0-9]{1,16}',length) or response.getheader('Transfer-Encoding',''):
+        raise ValueError('Origem MP4 sem suporte a intervalos')
+    a,b,total=map(int,m.groups())
+    if not 0<=a<=b<total or a!=start or b!=(total-1 if end is None else min(end,total-1)) or int(length)!=b-a+1:
+        raise ValueError('Intervalo MP4 inconsistente')
+    return a,b,total
+
+def stream_media(response,charge,authorize,*,live=False):
+    """Bounded memory, time, and bytes, with periodic license checks."""
+    length=response.getheader('Content-Length')
+    if length is not None and not re.fullmatch(r'[0-9]{1,16}',length):
+        raise ValueError('Tamanho inválido')
+    remaining=int(length) if length is not None else None
+    next_check=time.monotonic()+5
+    deadline=time.monotonic()+(1800 if live else SESSION_SECONDS)
+    read=getattr(response,'read1',response.read)
+    while remaining is None or remaining>0:
+        now=time.monotonic()
+        if now>=deadline:raise RuntimeError('Limite de tempo')
+        if now>=next_check:
+            if not authorize():raise PermissionError('Sessão inválida')
+            next_check=now+5
+        chunk=read(CHUNK if remaining is None else min(CHUNK,remaining))
+        if not chunk:
+            if remaining:raise ValueError('Recurso incompleto')
+            return
+        if remaining is not None:
+            if len(chunk)>remaining:raise ValueError('Recurso inválido')
+            remaining-=len(chunk)
+        charge(len(chunk))
+        yield chunk
