@@ -68,6 +68,14 @@ class VODFormats(unittest.TestCase):
                 marker="nav();sync(true);setInterval(function(){sync(false)},15000)"
                 self.assertEqual(html.count(marker),1)
                 lab_html=html.replace(marker,(f'window.__wvLabBoundedSource=true;window.__wvLabSeekChunk={seek_chunk};\n' if bounded else '')+('window.__wvLabDvbMenu=true;\n' if dvb_menu else '')+(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
+            if tls:
+                # Use the actual homologation response renderer with the pinned
+                # distribution package, on an isolated TLS listener only.
+                homol_root=folder/'homologation-renderer'
+                homol_root.mkdir()
+                (homol_root/'experimental').symlink_to(lab,target_is_directory=True)
+                (homol_root/'vendor').mkdir()
+                (homol_root/'vendor'/'cinema-ts').symlink_to(bundle.parent,target_is_directory=True)
             class Handler(server.Handler):
                 def origin(self):
                     origin=super().origin()
@@ -75,6 +83,10 @@ class VODFormats(unittest.TestCase):
                     return 'https://'+origin.removeprefix('http://') if tls else origin
                 def do_GET(self):
                     path=urlsplit(self.path).path
+                    if tls and ((path=='/tv' and parse_qs(urlsplit(self.path).query).get('qualification')==['homologation']) or path in ('/lab-ts/NOTICE.txt','/lab-ts/mediabunny.LICENSE')):
+                        from cinema_homologation import response
+                        rendered=response(path,server.ASSETS['tv.html'],homol_root)
+                        if rendered is not None:return self.send(*rendered)
                     if experimental and not candidate and path=='/tv':
                         return self.send(200,lab_html,'text/html; charset=utf-8')
                     if dvb_menu and not candidate and path in tuple('/lab-ts/'+name+'.mjs' for name in ('ts_dvb_auto_observer','ts_subtitle_preferences','ts_subtitle_menu','ts_dvb_cache_discovery','ts_dvb_seek_locator','ts_video_pts','dvb_subtitle_pipeline','ts_subtitle_cache_reader','dvb_subtitle_overlay','ts_subtitle_pes','dvb_subtitle_page','dvb_subtitle_segments','dvb_subtitle_clut','dvb_subtitle_region','dvb_subtitle_pixels','ts_subtitle_timeline')):
@@ -579,6 +591,26 @@ class VODFormats(unittest.TestCase):
                                 page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
                                 expect(page.locator('.channelButton')).to_have_count(3)
                             print('WV_LIVE_FORMATS '+json.dumps({'hls':True,'mpegts':True,'preview':True,'fullscreen':True,'epg':True,'vodEngineExcluded':True,'syntheticSources':True}),flush=True)
+                            if tls:
+                                page.goto(base+'/tv?qualification=homologation')
+                                expect(page.locator('#catalog')).to_be_visible(timeout=15000)
+                                start(2)
+                                expect(canvas).to_be_visible(timeout=35000)
+                                page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs?.confirmedPosition>1",timeout=35000)
+                                page.locator('#playDiagnostics').click()
+                                report=page.locator('.diagnosticReport').input_value()
+                                self.assertIn('Motor: MPEG-TS · WebCodecs',report)
+                                for label,name in (('Licença','mediabunny.LICENSE'),('Código-fonte original','mediabunny-1.66.5.tgz'),('Avisos','NOTICE.txt')):
+                                    link=page.locator('#settingsModal').get_by_role('link',name=label,exact=True)
+                                    expect(link).to_be_visible()
+                                    expect(link).to_have_attribute('href','/lab-ts/'+name)
+                                self.assertIn('MPL-2.0',ctx.request.get(base+'/lab-ts/NOTICE.txt').text())
+                                self.assertEqual(ctx.request.get(base+'/lab-ts/mediabunny.LICENSE').status,200)
+                                page.keyboard.press('Escape')
+                                page.keyboard.press('Escape')
+                                print('WV_HOMOLOGATION_RENDERER_BROWSER '+json.dumps({'diagnostics':True,'licenseLinks':True,'playback':True,'tls':True,'localSimulation':True}),flush=True)
+                                page.goto(base+'/tv')
+                                expect(page.locator('#catalog')).to_be_visible(timeout=15000)
                             # A missing decoder is permanent, not a transient network fault.
                             page.evaluate("Object.defineProperty(window,'VideoDecoder',{value:undefined,configurable:true})")
                             before=len([p for p,status in evidence if p=='/vod-fixture/direct.ts'])
