@@ -248,11 +248,12 @@ class BrowserTests(unittest.TestCase):
                         self.assertEqual(secure.url,entry_url)
                         # Holding the remote Back key must not repeatedly toggle the dialog.
                         # Home Back from content must reset focus and scroll before offering exit.
-                        home_action=secure.locator('.homeSection .tile').last
+                        home_action=secure.locator('.homeSection').filter(has=secure.get_by_role('heading',name='TV ao vivo',exact=True)).get_by_role('button',name='Canal teste 4',exact=True)
                         expect(home_action).to_be_visible()
-                        home_action.focus()
                         home_action.scroll_into_view_if_needed()
+                        home_action.focus()
                         expect(home_action).to_be_focused()
+                        self.assertGreater(secure.evaluate('(document.scrollingElement || document.documentElement).scrollTop'),2)
                         secure.keyboard.press('Escape')
                         expect(dialog).to_be_hidden()
                         expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
