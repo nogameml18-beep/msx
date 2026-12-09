@@ -34,6 +34,9 @@ def generate(folder):
                         '-hls_playlist_type','vod','-hls_segment_filename',str(folder/(label+'-%03d.ts')),
                         str(folder/(label+'.m3u8'))],check=True)
     (folder/'master.m3u8').write_text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=160x90\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=320x180\nhigh.m3u8\n')
+    # A bounded synthetic live window, without VOD type or ENDLIST.
+    lines=(folder/'high.m3u8').read_text().splitlines()
+    (folder/'live.m3u8').write_text('\n'.join(line for line in lines if not line.startswith(('#EXT-X-PLAYLIST-TYPE:','#EXT-X-ENDLIST')))+'\n')
     subprocess.run(['ffmpeg','-v','error','-i',str(folder/'high.mp4'),'-c','copy','-f','mpegts',str(folder/'direct.ts')],check=True)
 
 
@@ -82,7 +85,7 @@ class VODFormats(unittest.TestCase):
                     if not path.startswith('/vod-fixture/'):
                         return super().do_GET()
                     name=path.split('/')[-1]
-                    if not re.fullmatch(r'(?:master|low|high|direct|active)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
+                    if not re.fullmatch(r'(?:master|low|high|direct|active|live)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
                         self.send_error(404);return
                     if bounded and name=='active.ts':
                         with active_lock:
@@ -145,6 +148,8 @@ class VODFormats(unittest.TestCase):
             def fixture(owner,revision,source,token):
                 original(owner,revision,source,token)
                 kind,ident,ext=jobs.direct._verify(owner,revision,token)
+                if kind=='live':
+                    return base+'/vod-fixture/'+('live.m3u8' if ident=='2' else 'direct.ts')
                 if bounded and kind=='movie' and ident=='5':
                     with active_lock:
                         if active_fault['offline']:
@@ -555,6 +560,25 @@ class VODFormats(unittest.TestCase):
                                     active_fault['http_only']=False
                                     page.unroute('**://http-only.example.invalid/**',reject_insecure)
                                 print('WV_TS_HTTP_ONLY '+json.dumps({'blocked':True,'noNetwork':True,'diagnostic':True,'noSilentUpgrade':True}),flush=True)
+                            # Exercise the actual live-player route with synthetic
+                            # HLS and MPEG-TS media, not the Cinema VOD engine.
+                            page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
+                            expect(page.locator('.channelButton')).to_have_count(3)
+                            for channel,formats in ((0,('HLS.js','HLS nativo')),(1,('mpegts.js','TS nativo'))):
+                                page.locator('.channelButton').nth(channel).click()
+                                page.wait_for_function("()=>{const v=document.querySelector('.previewVideo');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                                metric=page.locator('.previewVideo').evaluate("v=>({format:v._wvMetric.format,live:v._wvMetric.live})")
+                                self.assertIn(metric['format'],formats)
+                                self.assertTrue(metric['live'])
+                                expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
+                                page.get_by_role('button',name='▶ Tela cheia',exact=True).click()
+                                opened(formats)
+                                expect(canvas).to_have_count(0)
+                                self.assertTrue(page.locator('#video').evaluate("v=>v._wvMetric.live"))
+                                page.keyboard.press('Escape')
+                                page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
+                                expect(page.locator('.channelButton')).to_have_count(3)
+                            print('WV_LIVE_FORMATS '+json.dumps({'hls':True,'mpegts':True,'preview':True,'fullscreen':True,'epg':True,'vodEngineExcluded':True,'syntheticSources':True}),flush=True)
                             # A missing decoder is permanent, not a transient network fault.
                             page.evaluate("Object.defineProperty(window,'VideoDecoder',{value:undefined,configurable:true})")
                             before=len([p for p,status in evidence if p=='/vod-fixture/direct.ts'])
