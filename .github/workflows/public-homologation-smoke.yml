@@ -15,7 +15,7 @@ jobs:
         run: |
           python - <<'PY'
           import hashlib,json,ssl,urllib.request,urllib.error
-          hosts=['whovision-teste-homologacao.up.railway.app','app.whovision.online']
+          hosts=['whovision-teste-homologacao.up.railway.app','app.whovision.online','t.whovision.online']
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs):return None
           opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
@@ -31,7 +31,7 @@ jobs:
           report={}
           for host in hosts:
               results={}
-              for path in ('/health','/msx/start.json','/tv','/lab-ts/mediabunny.mjs','/lab-ts/NOTICE.txt','/lab-ts/unknown.mjs'):
+              for path in ('/health','/msx/start.json','/msx/plugin.html','/tv','/lab-ts/mediabunny.mjs','/lab-ts/NOTICE.txt','/lab-ts/unknown.mjs'):
                   status,body,bounded=get(host,path)
                   entry={'status':status,'bounded':bounded}
                   if path=='/health':
@@ -41,14 +41,18 @@ jobs:
                       try:entry['originCorrect']=json.loads(body).get('parameter')=='content:request:interaction:home@https://'+host+'/msx/plugin.html'
                       except (ValueError,AttributeError):entry['originCorrect']=False
                   if path=='/tv':entry['candidate']=b'window.__wvLabBoundedSource=true;' in body
+                  if path in ('/tv','/msx/plugin.html'):entry['cinemaOnly']=b'var cinemaOnly=true;' in body
                   if path.endswith('mediabunny.mjs'):entry['digestCorrect']=hashlib.sha256(body).hexdigest()=='10d057e8c1083f9bcdbf7e7bd3a4bc48f71484c199574aabf8eaa60d9efd6b66'
                   if path.endswith('NOTICE.txt'):entry['licenseNotice']=b'MPL-2.0' in body
                   results[path]=entry
               report[host]=results
           print('WV_PUBLIC_HOMOLOGATION '+json.dumps(report),flush=True)
-          test,custom=[report[h] for h in hosts]
-          assert all(r['/health']['status']==200 and r['/health']['ok'] and r['/msx/start.json']['originCorrect'] and r['/tv']['status']==200 and r['/lab-ts/unknown.mjs']['status']==404 for r in (test,custom)), 'Public entry check failed'
+          test,custom,short=[report[h] for h in hosts]
+          assert all(r['/health']['status']==200 and r['/health']['ok'] and r['/msx/start.json']['originCorrect'] and r['/tv']['status']==200 and r['/lab-ts/unknown.mjs']['status']==404 for r in (test,custom,short)), 'Public entry check failed'
           assert test['/tv']['candidate'] and test['/lab-ts/mediabunny.mjs']['status']==200 and test['/lab-ts/mediabunny.mjs']['digestCorrect'] and test['/lab-ts/NOTICE.txt']['status']==200 and test['/lab-ts/NOTICE.txt']['licenseNotice'], 'Cinema is not confirmed active on homologation host'
           assert not custom['/tv']['candidate'] and custom['/lab-ts/mediabunny.mjs']['status']==404 and custom['/lab-ts/NOTICE.txt']['status']==404, 'Custom domain isolation failed'
+          assert short['/tv']['candidate'] and short['/tv']['cinemaOnly'] and short['/msx/plugin.html']['status']==200 and short['/msx/plugin.html']['cinemaOnly'], 'Short host Cinema entry not active'
+          assert short['/lab-ts/mediabunny.mjs']['status']==200 and short['/lab-ts/mediabunny.mjs']['digestCorrect'] and short['/lab-ts/NOTICE.txt']['status']==200 and short['/lab-ts/NOTICE.txt']['licenseNotice'], 'Short host distribution invalid'
+          assert not custom['/tv']['cinemaOnly'] and not custom['/msx/plugin.html']['cinemaOnly'], 'Existing host changed unexpectedly'
           print('WV_PUBLIC_HOMOLOGATION PASS')
           PY
