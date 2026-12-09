@@ -309,6 +309,30 @@ class BrowserTests(unittest.TestCase):
                         secure.keyboard.press('Enter')
                         expect(dialog).to_be_hidden()
                         self.assertEqual(secure.url,entry_url)
+                        # A single physical Back may arrive as both a DOM key and a host history transition.
+                        # The history guard must restore its existing entry, not invoke Back a second time.
+                        home_action.scroll_into_view_if_needed()
+                        home_action.focus()
+                        expect(home_action).to_be_focused()
+                        secure.wait_for_function("window.history.state && window.history.state.wvCinemaBack===1")
+                        audit=secure.evaluate("({...window.__wvHistoryAudit})")
+                        secure.evaluate("""() => {
+                          const event=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+                          document.activeElement.dispatchEvent(event);
+                          if(!event.defaultPrevented)throw Error('Back was not consumed');
+                          window.history.back();
+                        }""")
+                        secure.wait_for_function("(before)=>window.__wvHistoryAudit.forwards===before+1 && history.state && history.state.wvCinemaBack===1",arg=audit['forwards'])
+                        expect(dialog).to_be_hidden()
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        self.assertEqual(secure.url,entry_url)
+                        self.assertEqual(secure.evaluate("window.__wvHistoryAudit.pushes"),audit['pushes'])
+                        self.assertEqual(secure.evaluate("history.length"),audit['length'])
+                        secure.keyboard.press('Escape')
+                        expect(dialog).to_be_visible()
+                        secure.keyboard.press('Enter')
+                        expect(dialog).to_be_hidden()
+                        print('WV_CINEMA_BACK_DOM_AND_HISTORY_SINGLE_DISPATCH PASS',flush=True)
                         # Simulate an Android host navigating away without a DOM Back event.
                         # The native MSX container itself is not available in Chromium.
                         secure.evaluate("""() => {
@@ -350,6 +374,13 @@ class BrowserTests(unittest.TestCase):
                         self.assertIn('Links incompatíveis podem travar o MSX',setup['pages'][0]['items'][1]['text'])
                         self.assertEqual(setup['pages'][0]['items'][2]['action'],'link:'+fake_origin+'/tv?from=msx')
                         self.assertIsNone(secure.evaluate("localStorage.getItem('wv_direct_launch_approved_v1')"))
+                        # Duplicate host replies must not emit two startup actions or bypass the first result.
+                        duplicate_reply="() => new Promise(resolve => { var state='active'; "+welcome+"; var results=[]; var TVXInteractionPlugin={requestData:function(id,cb){cb({info:{application:{settings:{validateLinks:1}}}});cb({info:{application:{settings:{validateLinks:0}}}})}}; cinemaWelcomeWithSettings({},function(d){results.push(d)}); setTimeout(function(){resolve(results)},50); })"
+                        replies=secure.evaluate(duplicate_reply)
+                        self.assertEqual(len(replies),1)
+                        self.assertNotIn('action',replies[0])
+                        self.assertTrue(any(i.get('id')=='wv_direct_launch' for i in replies[0]['pages'][0]['items']))
+                        print('WV_MSX_STARTUP_DUPLICATE_REPLY_SINGLE_DISPATCH PASS',flush=True)
                         self.assertEqual(secure.evaluate(startup,0)['action'],'link:'+fake_origin+'/tv?from=msx')
                         self.assertEqual(secure.evaluate(startup,False)['action'],'link:'+fake_origin+'/tv?from=msx')
                         self.assertNotIn('action',secure.evaluate(startup,True))
