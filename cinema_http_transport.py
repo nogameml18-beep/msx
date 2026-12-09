@@ -108,6 +108,7 @@ from dataclasses import dataclass
 
 PILOT_BYTES=256*1024*1024
 PILOT_GRANTS=128
+PILOT_HOURLY_BYTES=512*1024*1024
 PILOT_SECONDS=7200
 
 @dataclass(frozen=True,repr=False)
@@ -121,7 +122,7 @@ class Grant:
 
 class PilotGrants:
     def __init__(self,clock=time.monotonic):
-        self.clock=clock;self.lock=threading.Lock();self.rows={};self.used={};self.inflight=0;self.devices=set()
+        self.clock=clock;self.lock=threading.Lock();self.rows={};self.used={};self.inflight=0;self.devices=set();self.window=clock();self.window_bytes=0
 
     @staticmethod
     def key(ticket):
@@ -157,8 +158,9 @@ class PilotGrants:
             self.sweep();row=self.rows.get(key)
             if not row:raise PermissionError('Sessão de mídia inválida')
             if self.inflight>=4 or row.code in self.devices:raise RuntimeError('Transporte ocupado')
-            if self.used[key]+size>PILOT_BYTES:raise RuntimeError('Limite de banda do piloto atingido')
-            self.inflight+=1;self.devices.add(row.code);self.used[key]+=size
+            if self.clock()-self.window>=3600:self.window=self.clock();self.window_bytes=0
+            if self.used[key]+size>PILOT_BYTES or self.window_bytes+size>PILOT_HOURLY_BYTES:raise RuntimeError('Limite de banda do piloto atingido')
+            self.inflight+=1;self.devices.add(row.code);self.used[key]+=size;self.window_bytes+=size
         try:
             # Check current license and selected revision on every request.
             if not authorize(row):raise PermissionError('Sessão de mídia não autorizada')
