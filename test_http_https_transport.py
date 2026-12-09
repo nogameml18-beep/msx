@@ -155,6 +155,29 @@ class RedirectTests(unittest.TestCase):
                 self.assertEqual(b''.join(ts.read_chunks(response,4)),b'test')
             self.assertEqual(https.return_value.request.call_args.kwargs['headers']['Range'],'bytes=0-3')
 
+    def test_ts_public_cdn_and_sanitized_failures(self):
+        first=self.response(302,{'Location':'https://cdn.invalid/object?ticket=fixture'})
+        second=self.response(206,{'Content-Range':'bytes 0-3/4','Content-Length':'4'},b'test')
+        with patch.object(ts,'public_addresses',return_value='93.184.216.34') as dns,patch.object(ts.http.client,'HTTPConnection') as http,patch.object(ts.http.client,'HTTPSConnection') as https:
+            http.return_value.getresponse.return_value=first
+            https.return_value.getresponse.return_value=second
+            with ts.open_range('http://provider.invalid/movie/u/p/1.ts','bytes=0-3') as (response,bounds):
+                self.assertEqual(bounds,(0,3,4))
+                self.assertEqual(b''.join(ts.read_chunks(response,4)),b'test')
+            self.assertEqual([call.args[0] for call in dns.call_args_list],['provider.invalid','cdn.invalid'])
+            call=https.return_value.request.call_args
+            self.assertEqual(call.args[1],'/object?ticket=fixture')
+            self.assertEqual(call.kwargs['headers']['Range'],'bytes=0-3')
+            self.assertNotIn('Authorization',call.kwargs['headers'])
+            self.assertNotIn('Cookie',call.kwargs['headers'])
+        for target,reason in [('http://cdn.invalid/file.ts','TLS_DOWNGRADE'),('https://127.0.0.1/file.ts','DNS_OR_NONPUBLIC')]:
+            with patch.object(ts,'public_addresses',side_effect=lambda host,port: '93.184.216.34' if host=='provider.invalid' else (_ for _ in ()).throw(ValueError('blocked'))),patch.object(ts.http.client,'HTTPSConnection') as https:
+                https.return_value.getresponse.return_value=self.response(302,{'Location':target})
+                with self.assertRaises(ts.RangeOriginFailure) as err:
+                    with ts.open_range('https://provider.invalid/movie/u/p/1.ts','bytes=0-3'):pass
+                self.assertEqual(err.exception.code,reason)
+                self.assertEqual(https.call_count,1)
+
     def test_ts_m3u_and_https_opt_in(self):
         grants=ts.PilotGrants()
         for mode,url in (('m3u','http://provider.invalid/vod/1.ts'),('xtream','https://provider.invalid/movie/u/p/1.ts')):
