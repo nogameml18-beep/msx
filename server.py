@@ -353,8 +353,8 @@ class Handler(BaseHTTPRequestHandler):
         hosts=self.headers.get_all('Host',[])
         return short_request(os.environ,PUBLIC_ORIGINS,hosts) and eligible(os.environ,PUBLIC_ORIGINS,hosts)
     def serve_ts_pilot(self):
-        from cinema_http_transport import open_range,read_chunks,range_bounds
         if not self.ts_pilot_enabled():return self.send(404,{'error':'Não encontrado'})
+        from cinema_http_transport import open_range,read_chunks,range_bounds
         if urlsplit(self.path).query:return self.send(400,{'error':'Requisição de mídia inválida'})
         origins=self.headers.get_all('Origin',[])
         sites=self.headers.get_all('Sec-Fetch-Site',[])
