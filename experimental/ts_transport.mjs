@@ -39,11 +39,14 @@ export class TsTransport {
         const input=this.makeInput(),epoch=this.epoch;this.probe=input;
         try{
             const video=await input.getPrimaryVideoTrack(),tracks=await input.getAudioTracks();
+            if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             if(!video)throw new TsCapabilityError('NO_VIDEO');
             if(!(await video.canDecode()))throw new TsCapabilityError('VIDEO_CODEC');
+            if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             if(!tracks.length)throw new TsCapabilityError('NO_AUDIO');
             if(this.configureTrack)this.configureTrack(video);
             const first=await video.getFirstTimestamp();
+            if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             const duration=await video.computeDuration()-first;
             if(this.closed||epoch!==this.epoch)throw Error('TS open canceled');
             if(!Number.isFinite(duration)||duration<=0)throw new TsCapabilityError('UNKNOWN_DURATION');
@@ -112,7 +115,7 @@ export class TsTransport {
         cancelAnimationFrame(s.raf);
         for(const frame of s.frames)frame.frame.close();
         s.frames.length=0;
-        for(const node of s.nodes){try{node.stop()}catch{}node.disconnect()}
+        for(const node of s.nodes){node.onended=null;try{node.stop()}catch{}node.disconnect();}
         s.nodes.clear();s.input.dispose();
     }
     async startAt(target){
@@ -134,8 +137,10 @@ export class TsTransport {
             if(!valid())throw Error('TS start canceled');
             const track=tracks[this.track];
             if(!video||!track||!(await track.canDecode()))throw new TsCapabilityError('AUDIO_CODEC');
+            if(!valid())throw Error('TS start canceled');
             if(this.configureTrack)this.configureTrack(video);
             const first=await video.getFirstTimestamp();
+            if(!valid())throw Error('TS start canceled');
             const start=first+target;
             const stream=video?._backing?.elementaryStream;
             this.notifySubtitle('start',{epoch:s.epoch,target,first,videoPid:stream?.pid??null,packetStride:stream?.demuxer?.packetStride??null,readCached:this.readCached,cachedRanges:this.cachedRanges,tracks:this.subtitleTracks.slice()},s);
@@ -227,7 +232,7 @@ export class TsTransport {
     }
     close(){
         if(this.closed)return;
-        this.intent++;this.stopSession();this.releaseSource();this.closed=true;this.ready=false;this.paused=true;
+        this.closed=true;this.ready=false;this.paused=true;this.intent++;this.stopSession();this.releaseSource();
         return this.audio.close();
     }
 }
