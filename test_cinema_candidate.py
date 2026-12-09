@@ -28,7 +28,8 @@ class CandidateGuard(unittest.TestCase):
             root=Path(tmp);lab=root/'experimental';lab.mkdir()
             bundle=root/'mediabunny.mjs';bundle.write_text('export {};')
             (lab/'cinema_ts_bridge.js').write_text('/* BRIDGE */')
-            (lab/'ts_controls.mjs').write_text('export {};')
+            for module in candidate.MODULES:
+                (lab/module).write_text('export {};')
             (lab/'private.mjs').write_text('secret')
             with patch.dict(os.environ,{'WV_MEDIABUNNY_BUNDLE':str(bundle)}):
                 html=candidate.MARKER
@@ -38,10 +39,27 @@ class CandidateGuard(unittest.TestCase):
                 self.assertEqual(candidate.response('/tv',html+html,root)[0],503)
                 self.assertEqual(candidate.response('/lab-ts/mediabunny.mjs',html,root)[1],b'export {};')
                 self.assertEqual(candidate.response('/lab-ts/ts_controls.mjs',html,root)[0],200)
+                transport=lab/'ts_transport.mjs'
+                transport.unlink()
                 self.assertEqual(candidate.response('/lab-ts/ts_transport.mjs',html,root)[0],503)
+                self.assertEqual(candidate.response('/tv',html,root)[0],503)
+                transport.write_text('')
+                self.assertEqual(candidate.response('/tv',html,root)[0],503)
+                transport.write_text('export {};')
+                bridge=lab/'cinema_ts_bridge.js'
+                bridge.unlink()
+                self.assertEqual(candidate.response('/tv',html,root)[0],503)
+                bridge.write_bytes(b'\xff')
+                self.assertEqual(candidate.response('/tv',html,root)[0],503)
+                bridge.write_text('/* BRIDGE */')
+                self.assertEqual(candidate.response('/tv',html,root)[0],200)
                 for path in ('/lab-ts/private.mjs','/lab-ts/../private.mjs','/lab-ts/%2e%2e/private.mjs','/lab-ts//ts_controls.mjs','/admin'):
                     self.assertIsNone(candidate.response(path,html,root))
             with patch.dict(os.environ,{'WV_MEDIABUNNY_BUNDLE':str(root/'absent')}):
+                self.assertEqual(candidate.response('/tv',html,root)[0],503)
+                self.assertIsNone(candidate.response('/lab-ts/private.mjs',html,root))
+            bundle.write_text('')
+            with patch.dict(os.environ,{'WV_MEDIABUNNY_BUNDLE':str(bundle)}):
                 self.assertEqual(candidate.response('/tv',html,root)[0],503)
 
 if __name__=='__main__':
