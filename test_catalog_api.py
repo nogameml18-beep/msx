@@ -2477,6 +2477,43 @@ class ApiTests(unittest.TestCase):
         devices=admin_devices()
         self.assertEqual((devices[a['code']]['count'],devices[a['code']]['direct_lists'],devices[a['code']]['has_catalog']),(2,0,True))
         self.assertTrue(devices[b['code']]['has_catalog'])
+    def test_hls_alias_admin_import_and_playback(self):
+        _,device,_=self.post('/api/device/register',{})
+        status,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(status,200);cookie=cookie.split(';')[0]
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'HLS fixture','days':365},cookie)[0],200)
+        jobs=server.CATALOG_V3;previous=None
+        for output in ('hls','mpegts'):
+            st,j,_=self.post('/api/admin/playlists',{'action':'add','code':device['code'],'name':'Fixture '+output,'url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output='+output},cookie)
+            self.assertEqual(st,202)
+            self.assertTrue(jobs.process_one())
+            owner=j['playlist']
+            self.assertEqual(jobs.status(owner,j['id'])['state'],'ready')
+            revision,source=jobs.direct_source(owner)
+            self.assertEqual(source['output'],'m3u8' if output=='hls' else 'mpegts')
+            self.assertEqual(self.post('/api/device/playlists/select',{'token':device['token'],'playlist':owner})[0],200)
+            args={'token':device['token'],'version':revision}
+            if previous:
+                self.assertEqual(self.post('/api/device/xtream/play',dict(args,item_token=previous,category='1'))[0],400)
+            st,page,_=self.post('/api/device/xtream/page',dict(args,kind='live',category='1'))
+            self.assertEqual(st,200)
+            previous=page['items'][0]['token']
+            st,play,_=self.post('/api/device/xtream/play',dict(args,item_token=previous,category='1'))
+            self.assertEqual(st,200)
+            self.assertTrue(play['url'].endswith('.m3u8' if output=='hls' else '.ts'))
+            st,page,_=self.post('/api/device/xtream/page',dict(args,kind='movie',category='1'))
+            self.assertEqual(st,200)
+            st,play,_=self.post('/api/device/xtream/play',dict(args,item_token=page['items'][0]['token'],category='1'))
+            self.assertEqual(st,200)
+            self.assertTrue(play['url'].endswith('.mp4'))
+            st,page,_=self.post('/api/device/xtream/page',dict(args,kind='series',category='1'))
+            self.assertEqual(st,200)
+            st,episodes,_=self.post('/api/device/xtream/episodes',dict(args,item_token=page['items'][0]['token']))
+            self.assertEqual(st,200)
+            st,play,_=self.post('/api/device/xtream/play',dict(args,item_token=episodes[0]['token'],category='1'))
+            self.assertEqual(st,200)
+            self.assertTrue(play['url'].endswith('.mp4'))
+
     def test_direct_publish_survives_maintenance_failure(self):
         _,device,_=self.post('/api/device/register',{})
         jobs=server.CATALOG_V3
