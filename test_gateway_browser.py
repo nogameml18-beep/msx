@@ -229,6 +229,22 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         resolve_calls.append(1)
                         route.continue_()
                     page.route('**/api/device/xtream/resolve',observe_resolve)
+                    if fmt=='ts':
+                        # Observe the real Premium loader lifecycle, including the
+                        # frame count at the instant the loading panel is hidden.
+                        page.evaluate("""()=>{
+                            const root=document.getElementById('play');
+                            const events=window.wvTsLoadingEvents=[];
+                            const observer=new MutationObserver(()=>{
+                                const panel=root.querySelector('.wvFullLoading');
+                                if(!panel)return;
+                                const open=!panel.hidden;
+                                if(!events.length||events[events.length-1].open!==open)
+                                    events.push({open,drawn:root.querySelector('#experimentalTsCanvas')?._wvTs?.drawn||0});
+                            });
+                            observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
+                            window.wvTsLoadingObserver=observer;
+                        }""")
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
                     self.assertEqual(resolve_calls,[],'Valid signed catalog token should avoid redundant resolve')
@@ -236,6 +252,15 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
                     pos='confirmedPosition' if fmt=='ts' else 'currentTime'
                     page.wait_for_function(f"({engine})?.{pos}>1",timeout=35000)
+                    expect(page.locator('.wvFullLoading')).to_be_hidden()
+                    if fmt=='ts':
+                        states=page.evaluate("()=>{window.wvTsLoadingObserver.disconnect();return window.wvTsLoadingEvents}")
+                        self.assertTrue(any(e['open'] for e in states),states)
+                        opened=next(i for i,e in enumerate(states) if e['open'])
+                        closed=next((e for e in states[opened+1:] if not e['open']),None)
+                        self.assertIsNotNone(closed,states)
+                        self.assertGreater(closed['drawn'],0,states)
+                        print('WV_PREMIUM_TS_LOADING '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'firstFrame':True,'loaderHidden':True}),flush=True)
                     page.locator('#mediaToggle').click()
                     page.wait_for_function(f"({engine})?.paused")
                     expect(page.locator('#mediaSeek')).to_be_enabled()
