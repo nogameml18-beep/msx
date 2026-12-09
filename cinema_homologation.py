@@ -1,8 +1,8 @@
 """Fail-closed identity checks for a future Railway homologation rollout.
 
 The local candidate remains loopback-only. Public opt-in is a separate route.
-Only the existing dedicated test service and its Railway-generated HTTPS hostname
-are eligible; the custom domain is deliberately excluded from this first rollout.
+Only the existing dedicated test service and its explicitly enabled test hosts
+are eligible; the existing app.whovision.online hostname remains excluded.
 """
 from collections.abc import Mapping
 
@@ -15,6 +15,26 @@ _EXPECTED={
 }
 HOST='whovision-teste-homologacao.up.railway.app'
 ORIGIN='https://'+HOST
+SHORT_HOST='t.whovision.online'
+SHORT_ORIGIN='https://'+SHORT_HOST
+
+def short_enabled(environ):
+    return environ.get('WV_SHORT_TEST_HOST')=='1' and all(environ.get(k)==v for k,v in _EXPECTED.items())
+
+def extend_origins(environ,origins):
+    # Preserve all pre-existing configured origins; never replace a redacted
+    # deployment variable or enable arbitrary hostnames.
+    result=dict(origins)
+    if short_enabled(environ) and result:
+        result[SHORT_HOST]=SHORT_ORIGIN
+    return result
+
+def short_request(environ,origins,host_values):
+    return (short_enabled(environ) and isinstance(origins,Mapping)
+            and origins.get(SHORT_HOST)==SHORT_ORIGIN
+            and isinstance(host_values,(list,tuple)) and len(host_values)==1
+            and isinstance(host_values[0],str)
+            and host_values[0].lower() in (SHORT_HOST,SHORT_HOST+':443'))
 
 def eligible(environ, origins, host_values):
     """Check explicit opt-in, platform identity and the exact allowed request host.
@@ -26,6 +46,8 @@ def eligible(environ, origins, host_values):
         return False
     if any(environ.get(k)!=v for k,v in _EXPECTED.items()):
         return False
+    if short_request(environ,origins,host_values):
+        return True
     if environ.get('RAILWAY_PUBLIC_DOMAIN')!=HOST:
         return False
     if not isinstance(origins,Mapping) or origins.get(HOST)!=ORIGIN:
