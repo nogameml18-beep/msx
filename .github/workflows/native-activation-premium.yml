@@ -22,7 +22,9 @@ jobs:
       - name: Native MSX protocol and activation regression tests
         env:
           WV_MSX_VISUAL_JSON: msx-visual
-        run: node test_msx_plugin.cjs
+        run: |
+          node test_msx_plugin.cjs
+          WV_CINEMA_ONLY=1 node test_msx_plugin.cjs
       - uses: actions/upload-artifact@v4
         if: success()
         with:
@@ -44,3 +46,5 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: python -m unittest -v test_browser_player
+      - name: Single Cinema interface integration
+        run: WV_CINEMA_ONLY=1 python -m unittest -v test_browser_player
