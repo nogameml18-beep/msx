@@ -62,7 +62,7 @@
         ids.forEach(function(id){var n=$(id);n.onclick=s.handlers[id].click;n.onchange=s.handlers[id].change});
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
         else if(s.audio)Promise.resolve(s.audio.close()).catch(function(){});
-        if(s.subtitleWrap)s.subtitleWrap.remove();else s.canvas.remove();$('video').classList.remove('hidden');
+        if(s.subtitleWrap)s.subtitleWrap.remove();else s.canvas.remove();$('video').classList.remove('hidden');mediaLoadingState($('video'),'ready');
     }
     detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
     stop=function(){expectedRetry=null;expectedAudio=null;dispose(true);return originalStop()};
@@ -73,7 +73,7 @@
     function error(s,cause){
         var permanent=!!(s.capabilityError&&cause instanceof s.capabilityError);
         if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
-        s.failed=true;updateTsReport(s);if(lastMedia===s.metric)s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';clearCinemaIdle();clearMarathon();
+        s.failed=true;mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric)s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';clearCinemaIdle();clearMarathon();
         if(s.engine&&s.engine.confirmedPosition>=10){
             retryPosition=s.engine.confirmedPosition;
             saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:s.engine.duration,completed:false});
@@ -121,10 +121,11 @@
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
         var v=$('video'),started=performance.now(),metric={format:'TS Cinema',state:'opening',capable:!!(window.isSecureContext&&typeof window.VideoDecoder==='function'&&typeof window.AudioDecoder==='function'&&typeof window.AudioContext==='function')};
         lastMedia=metric;
+        beginFullLoading(v,chosen.name);
         // Missing browser APIs are a permanent capability limitation, not a
         // transient network error. Do not retry or substitute another source.
         if(!metric.capable){
-            metric.state='unsupported';
+            metric.state='unsupported';mediaLoadingState(v,'ready');
             clearPlaybackRetry();clearCinemaIdle();clearMarathon();
             v.classList.add('hidden');v.controls=false;
             $('mediaTracks').disabled=true;
@@ -220,7 +221,11 @@
                 })
             };
             await engine.play();if(!valid())return;
-            metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
+            // Do not reveal the canvas or report startup before a decoded frame is drawn.
+            var frameDeadline=performance.now()+8000;
+            while(valid()&&!engine.drawn){if(engine.error)throw engine.error;if(performance.now()>frameDeadline)throw Error('TS first frame timeout');await new Promise(function(resolve){setTimeout(resolve,25)})}
+            if(!valid())return;
+            mediaLoadingState(v,'ready');metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
             wakeCinema();
             resumeSeek=0;retryPosition=requested;
             $('playMsg').textContent=s.audioUnavailable?'Faixa de áudio anterior indisponível; usando faixa compatível.':'';
