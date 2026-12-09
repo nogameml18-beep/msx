@@ -36,7 +36,7 @@ class XHR {
     if(responseOverride&&this.url===responseOverride.path){result=responseOverride.body;if(responseOverride.status)this.status=responseOverride.status;}this.responseText=responseOverride&&this.url===responseOverride.path&&typeof responseOverride.raw==='string'?responseOverride.raw:JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
-vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
+vm.runInNewContext(process.env.WV_CINEMA_ONLY==='1'?script.replace('var cinemaOnly=false;','var cinemaOnly=true;'):script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   if(result===null)return result;
   const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas','Catálogo M3U','Categorias'];
@@ -74,6 +74,31 @@ function grid(data){
   }
 }
 (async()=>{
+  if(process.env.WV_CINEMA_ONLY==='1'){
+    const before=requests.length;
+    for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){
+      const screen=await call(id);grid(screen);
+      const controls=screen.items.filter(i=>i.action);
+      assert.equal(controls.length,1);
+      assert.equal(controls[0].title,'Entrar');
+      assert.equal(controls[0].focus,true);
+      assert.equal(controls[0].action,'link:https://example.invalid/tv?from=msx');
+      assert.ok(!screen.items.some(i=>String(i.title).includes('experimental')));
+    }
+    assert.ok(requests.slice(before).every(([url])=>url==='/api/device/status'));
+    statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
+    const pending=await call('home');
+    assert.ok(pending.items.some(i=>i.title==='Ativar por MAC'));
+    assert.ok(!pending.items.some(i=>String(i.action).startsWith('link:')));
+    const mac=await call('activate');
+    assert.ok(mac.items.some(i=>i.title==='123456'));
+    statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
+    const denied=await call('xp123');
+    assert.ok(denied.items.some(i=>i.title==='Acesso bloqueado'));
+    assert.ok(!denied.items.some(i=>String(i.action).startsWith('link:')));
+    console.log('WV_CINEMA_ONLY_NATIVE PASS');
+    return;
+  }
   let home=await call('home');grid(home);const homeItems=home.pages[0].items;visual('home-empty-ranking',home);
   const named=(items,title)=>items.find(i=>i.title===title);
   assert.equal(home.compress,true);assert.equal(home.type,'list');assert.deepEqual(Array.from(homeItems.filter(i=>i.focus===true),i=>i.title),['Início']);assert.equal(homeItems[0].type,'default');assert.equal(homeItems[0].title,'Início');assert.equal(homeItems[0].layout,'0,0,2,1');assert.equal(home.headline,'WhoVision');assert.ok(!homeItems.some(i=>i.headline==='WhoVision'));
