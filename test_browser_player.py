@@ -240,6 +240,28 @@ class BrowserTests(unittest.TestCase):
                         secure.keyboard.press('Escape')
                         expect(dialog).to_be_hidden()
                         self.assertEqual(secure.url,entry_url)
+                        # Holding the remote Back key must not repeatedly toggle the dialog.
+                        # Cancel must return focus to the original Home control, not the nav bar.
+                        home_action=secure.locator('.homeHero .primary')
+                        home_action.focus()
+                        expect(home_action).to_be_focused()
+                        secure.keyboard.press('Escape')
+                        expect(dialog).to_be_visible()
+                        expect(secure.locator('#cinemaExitCancel')).to_be_focused()
+                        secure.evaluate("""() => {
+                          for(let i=0;i<5;i++){
+                            const event=new KeyboardEvent('keydown',{key:'Escape',repeat:true,bubbles:true,cancelable:true});
+                            document.activeElement.dispatchEvent(event);
+                            if(!event.defaultPrevented)throw Error('Repeated Back was not consumed');
+                          }
+                        }""")
+                        expect(dialog).to_be_visible()
+                        expect(secure.locator('#cinemaExitCancel')).to_be_focused()
+                        secure.keyboard.press('Enter')
+                        expect(dialog).to_be_hidden()
+                        expect(home_action).to_be_focused()
+                        self.assertEqual(secure.url,entry_url)
+                        print('WV_CINEMA_EXIT_REPEAT_FOCUS PASS',flush=True)
                         capture(secure,'remote-back-home-720p')
                         secure.keyboard.press('Escape')
                         expect(dialog).to_be_visible()
