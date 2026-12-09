@@ -207,16 +207,32 @@ class GatewayBrowser(unittest.TestCase):
                     before=len(media_requests)
                     # Select by the provider identity rather than assuming sort order.
                     channel_name='Canal teste '+str(channel+2)
+                    # Delay only the authorized play API to expose the startup state deterministically.
+                    play_calls=[]
+                    def delay_play(route):
+                        play_calls.append(1)
+                        import time
+                        time.sleep(0.45)
+                        route.continue_()
+                    page.route('**/api/device/xtream/play',delay_play)
                     page.get_by_role('button',name=channel_name,exact=True).click()
+                    expect(page.locator('.wvPreviewStage .wvMediaLoading')).to_be_visible()
+                    expect(page.locator('.wvPreviewStage .wvLoadingTitle')).to_have_text(channel_name)
+                    expect(page.locator('.wvPreviewStage .previewVideo')).to_have_css('opacity','0')
                     try:
                         page.wait_for_function("()=>{const v=document.querySelector('.previewVideo');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
                     except Exception:
                         print('WV_LIVE_GATEWAY_FAILURE '+json.dumps({'format':fmt,'originEvents':origin_events[-25:],'gatewayResponses':media_requests[before:][-30:],'state':page.evaluate("()=>{const v=document.querySelector('.previewVideo');return {time:v?.currentTime,ready:v?.readyState,paused:v?.paused,error:v?.error?.code,metric:v?._wvMetric,visible:!!v&&!v.classList.contains('hidden'),status:document.querySelector('.liveCinema [role=status]')?.textContent}}")}),flush=True)
                         raise
+                    expect(page.locator('.wvPreviewStage .wvMediaLoading')).to_be_hidden()
+                    expect(page.locator('.wvPreviewStage .previewVideo')).to_have_css('opacity','1')
+                    self.assertEqual(len(play_calls),1)
+                    page.unroute('**/api/device/xtream/play',delay_play)
                     expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
                     page.get_by_role('button',name='▶ Tela cheia',exact=True).click()
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
                     expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                    expect(page.locator('.wvFullLoading')).to_be_hidden()
                     self.assertTrue(any(p=='https' and f==fmt and st in (200,206) for p,f,st in media_requests[before:]))
                     page.keyboard.press('Escape')
                     page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
