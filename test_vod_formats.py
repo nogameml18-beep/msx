@@ -260,6 +260,9 @@ class VODFormats(unittest.TestCase):
                         expect(canvas).to_be_visible(timeout=35000)
                         page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs?.confirmedPosition>1",timeout=35000)
                         expect(page.locator('#mediaSeek')).to_be_enabled()
+                        self.assertGreater(canvas.evaluate("(c)=>c._wvTs.drawn"),0)
+                        expect(page.locator('.wvFullLoading:visible')).to_have_count(0)
+                        print('WV_TS_FIRST_FRAME_AND_LOADING_RELEASE PASS',flush=True)
                         if candidate:
                             audit_geometry('direct-ts-player',['#experimentalTsCanvas','#mediaSeek','#mediaBack10','#mediaForward10','#mediaToggle','#mediaTracks'])
                             self.assertEqual(ctx.request.get(base+'/lab-ts/unknown.mjs').status,404)
