@@ -226,6 +226,12 @@ class BrowserTests(unittest.TestCase):
                         secure.locator('#topNav [data-nav=movie]').click()
                         expect(secure.locator('#topNav [data-nav=movie]')).to_have_attribute('aria-current','page')
                         secure.wait_for_timeout(300)
+                        secure.evaluate("""() => {
+                          window.__wvHistoryAudit={pushes:0,forwards:0,length:history.length};
+                          const push=history.pushState.bind(history),forward=history.forward.bind(history);
+                          history.pushState=function(...args){window.__wvHistoryAudit.pushes++;return push(...args)};
+                          history.forward=function(){window.__wvHistoryAudit.forwards++;return forward()};
+                        }""")
                         secure.evaluate("window.history.back()")
                         expect(secure.locator('#topNav [data-nav=home]')).to_have_attribute('aria-current','page')
                         self.assertEqual(secure.url,entry_url)
@@ -236,6 +242,10 @@ class BrowserTests(unittest.TestCase):
                         expect(secure.locator('#cinemaExitCancel')).to_be_focused()
                         secure.wait_for_function("window.history.state && window.history.state.wvCinemaBack===1")
                         self.assertEqual(secure.url,entry_url)
+                        self.assertEqual(secure.evaluate("window.__wvHistoryAudit.pushes"),0)
+                        self.assertEqual(secure.evaluate("window.__wvHistoryAudit.forwards"),2)
+                        self.assertTrue(secure.evaluate("history.length===window.__wvHistoryAudit.length"))
+                        print('WV_CINEMA_HISTORY_RESTORE_NO_NEW_ENTRY PASS',flush=True)
                         capture(secure,'exit-confirmation-720p')
                         secure.keyboard.press('Enter')
                         expect(dialog).to_be_hidden()
@@ -321,8 +331,32 @@ class BrowserTests(unittest.TestCase):
                         self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
                         secure.evaluate("window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));delete navigator.userAgent")
                         self.assertIsNone(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')"))
+                        secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()))")
+                        confirmed_root=secure.evaluate(native_root)
+                        self.assertEqual(confirmed_root['action'],'system:tvx:exit')
+                        self.assertFalse(confirmed_root['restore'])
+                        self.assertIsNone(secure.evaluate("localStorage.getItem('wv_cinema_confirmed_exit_v1')"))
+                        self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
+                        secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()-16000))")
+                        self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
+                        print('WV_FIRETV_CONFIRMED_EXIT_NATIVE_ACTION_SIMULATION PASS',flush=True)
                         print('WV_FIRETV_UNCONFIRMED_NATIVE_RETURN_FALLBACK_SIMULATION PASS',flush=True)
                         print('WV_FIRETV_BACK_CODE4_SIMULATION PASS',flush=True)
+                        # Even if focus remains on Home, a scrolled page must first return to the top.
+                        secure.evaluate("""() => {
+                          document.querySelector('#topNav [data-nav=home]').focus({preventScroll:true});
+                          window.scrollTo(0,document.documentElement.scrollHeight);
+                        }""")
+                        secure.wait_for_function("(document.scrollingElement || document.documentElement).scrollTop > 2")
+                        secure.evaluate(fire_back)
+                        expect(dialog).to_be_hidden()
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        secure.wait_for_function("[document.scrollingElement,document.body,document.getElementById('catalog'),document.getElementById('content')].every(n=>!n||n.scrollTop<=2)")
+                        secure.evaluate(fire_back)
+                        expect(dialog).to_be_visible()
+                        secure.keyboard.press('Enter')
+                        expect(dialog).to_be_hidden()
+                        print('WV_CINEMA_BOTTOM_TO_TOP_BEFORE_EXIT PASS',flush=True)
                         print('WV_CINEMA_HOME_TWO_STAGE_BACK PASS',flush=True)
                         print('WV_CINEMA_EXIT_REPEAT_FOCUS PASS',flush=True)
                         capture(secure,'remote-back-home-720p')
