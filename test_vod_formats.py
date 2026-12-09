@@ -510,6 +510,24 @@ class VODFormats(unittest.TestCase):
                                 page.keyboard.press('Escape')
                                 print('WV_CANDIDATE_RESUME '+json.dumps({'id':ident,'checkpoint':position,'resume':True}),flush=True)
                             print('WV_CANDIDATE_THREE_FORMATS '+json.dumps({'hls':True,'directTs':True,'mp4':True,'sharedControls':True,'actualServerRoute':True}),flush=True)
+                            # Exercise the web Cinema route used by MSX, with the
+                            # same already activated synthetic device token.
+                            # This tests the route, not a physical MSX WebView.
+                            page.evaluate("""()=>{const t=localStorage.getItem('wv_device_token');if(!t)throw Error('Missing activated fixture token');localStorage.setItem('wv_native_token',t)}""")
+                            page.goto(base+'/tv?from=msx')
+                            expect(page.locator('#catalog')).to_be_visible(timeout=15000)
+                            expect(page.locator('#exitMsx')).to_be_visible()
+                            start(2)
+                            expect(canvas).to_be_visible(timeout=35000)
+                            page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs?.confirmedPosition>1",timeout=35000)
+                            page.locator('#mediaToggle').click()
+                            page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs?.paused")
+                            page.locator('#mediaForward10').click()
+                            page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs?.confirmedPosition>=10",timeout=15000)
+                            page.keyboard.press('Escape')
+                            print('WV_MSX_CINEMA_ROUTE '+json.dumps({'fromMsx':True,'activatedDevice':True,'directTs':True,'seek':True,'browserOnly':True}),flush=True)
+                            page.goto(base+'/tv')
+                            expect(page.locator('#catalog')).to_be_visible(timeout=15000)
                             # A missing decoder is permanent, not a transient network fault.
                             page.evaluate("Object.defineProperty(window,'VideoDecoder',{value:undefined,configurable:true})")
                             before=len([p for p,status in evidence if p=='/vod-fixture/direct.ts'])
