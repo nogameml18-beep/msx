@@ -52,10 +52,11 @@
             root.classList.add('cinemaIdle');
         },4000);
     };
+    function clearOpeningDeadline(s){clearTimeout(s.openingTimer);s.openingTimer=null}
     function dispose(save){
         var s=session;session=null;
         if(!s)return;
-        updateTsReport(s);if(lastMedia===s.metric&&!s.failed)s.metric.state='closed';
+        clearOpeningDeadline(s);updateTsReport(s);if(lastMedia===s.metric&&!s.failed)s.metric.state='closed';
         if(save&&!s.ended&&s.engine&&s.engine.ready&&s.engine.confirmedPosition>=10)
             saveConfirmedVodCheckpoint(s.scope,{position:s.engine.confirmedPosition,duration:s.engine.duration,completed:false});
         if(s.binding)s.binding.dispose(false);
@@ -73,7 +74,7 @@
     function error(s,cause){
         var permanent=!!(s.capabilityError&&cause instanceof s.capabilityError);
         if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
-        s.failed=true;mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric)s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';clearCinemaIdle();clearMarathon();
+        s.failed=true;clearOpeningDeadline(s);mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric)s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';clearCinemaIdle();clearMarathon();
         if(s.engine&&s.engine.confirmedPosition>=10){
             retryPosition=s.engine.confirmedPosition;
             saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:s.engine.duration,completed:false});
@@ -138,6 +139,7 @@
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
         var s={scope:scope,canvas:canvas,metric:metric,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false,audioPreference:audioPreference};
         session=s;
+        s.openingTimer=setTimeout(function(){error(s,Error('TS opening timeout'))},25000);
         ids.forEach(function(id){var n=$(id);s.handlers[id]={click:n.onclick,change:n.onchange};n.onclick=null;n.onchange=null});
         var valid=function(){return session===s&&!s.failed&&validVodCheckpointScope(scope)};
         var requested=Number(resumeSeek||retryPosition||0);
@@ -225,7 +227,7 @@
             var frameDeadline=performance.now()+8000;
             while(valid()&&!engine.drawn){if(engine.error)throw engine.error;if(performance.now()>frameDeadline)throw Error('TS first frame timeout');await new Promise(function(resolve){setTimeout(resolve,25)})}
             if(!valid())return;
-            mediaLoadingState(v,'ready');metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
+            clearOpeningDeadline(s);mediaLoadingState(v,'ready');metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
             wakeCinema();
             resumeSeek=0;retryPosition=requested;
             $('playMsg').textContent=s.audioUnavailable?'Faixa de áudio anterior indisponível; usando faixa compatível.':'';
