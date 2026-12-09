@@ -350,6 +350,27 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#wvQuickCategory')).to_be_focused()
                         page.keyboard.press('Enter')
                         expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                        # Failed category loading must restore the last valid channel list.
+                        failed=[]
+                        page_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/page'
+                        def fail_category(route):
+                            failed.append(1)
+                            route.fulfill(status=503,content_type='application/json',body=json.dumps({'error':'Temporary fixture outage'}))
+                        page.route(page_pattern,fail_category)
+                        try:
+                            guide.locator('.wvQuickCategoryRow').first.focus()
+                            page.keyboard.press('Enter')
+                            expect(guide.locator('.wvQuickStatus')).to_contain_text('Categoria anterior preservada')
+                            expect(guide.locator('.wvQuickChannel').first).to_be_visible()
+                            expect(guide.locator('.wvQuickChannel[aria-current=true]')).to_have_attribute('aria-label',channel_name)
+                            self.assertEqual(len(failed),1)
+                            self.assertEqual(calls,[])
+                        finally:
+                            page.unroute(page_pattern,fail_category)
+                        page.locator('#wvQuickCategory').focus()
+                        page.keyboard.press('Enter')
+                        expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                        print('WV_LIVE_GUIDE_CATEGORY_ROLLBACK PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream'}),flush=True)
                         # Enter on the category returns to its channels without tuning.
                         guide.locator('.wvQuickCategoryRow').first.focus()
                         page.keyboard.press('Enter')
