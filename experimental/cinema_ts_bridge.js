@@ -148,7 +148,7 @@
             var factory=null,configureTrack=null;
             if(window.__wvLabBoundedSource){
                 var rangeModule=await import('/lab-ts/ts_range_source.mjs');if(!valid())return;
-                factory=rangeModule.createTsRangeSource;
+                var ticket=chosen.relayTicket;factory=ticket?function(lib,address,options){return rangeModule.createTsRangeSource(lib,address,Object.assign({},options,{relayTicket:ticket}))}:rangeModule.createTsRangeSource;
                 if(window.__wvLabSeekChunk){var probe=await import('/lab-ts/ts_seek_probe.mjs');if(!valid())return;configureTrack=function(track){probe.configureTsSeekChunk(track,window.__wvLabSeekChunk)}}
             }
             var observer=null;
