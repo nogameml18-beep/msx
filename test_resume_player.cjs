@@ -241,7 +241,9 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  c.profileId='p2';pending.shift().resolve({token:'old'});await flush();assert.equal(pending.length,0);
  c.play(item);pending.shift().resolve({token:'fresh'});await flush();assert.equal(pending[0].path,'xtream/play');assert.equal(pending[0].data.token,'t1');
  pending.shift().reject(Error('fixture-sensitive-timeout'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'Não foi possível abrir a reprodução. Tente novamente.');assert.equal(nodes.detailPlaybackStatus.hidden,false);assert.equal(nodes.detailPlay.focused,true);
- c.play({seq:1,version:'r1'});assert.equal(pending[0].path,'catalog/play');c.token='t2';pending.shift().reject(Error('obsolete'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'');assert.equal(nodes.detailPlaybackStatus.hidden,true);
+ c.play({seq:1,version:'r1'});assert.equal(pending[0].path,'catalog/play');assert.equal(nodes.detailPlaybackStatus.textContent,'Preparando reprodução…');assert.equal(nodes.detailPlaybackStatus.hidden,false);
+ // Model the new detail view after changing devices; the old rejection must not overwrite it.
+ c.token='t2';const obsolete=pending.shift();c.details({kind:'movie',name:'Novo dispositivo'});obsolete.reject(Error('obsolete'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'');assert.equal(nodes.detailPlaybackStatus.hidden,true);assert.equal(c.chosen.name,'Novo dispositivo');
  c.play(item);const delayed=pending.shift();c.details({kind:'movie',name:'Outro título'});delayed.resolve({token:'obsolete'});await flush();assert.equal(pending.length,0);assert.equal(c.chosen.name,'Outro título');
  console.log('Initial playback timeout and profile/device/session isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
