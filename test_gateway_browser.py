@@ -140,6 +140,13 @@ class GatewayBrowser(unittest.TestCase):
                         document.activeElement.dispatchEvent(event);
                         if(!event.defaultPrevented)throw Error('Fire TV Back not consumed: '+type);
                     }}""",repeat)
+                def legacy_key(code,key='Unidentified',repeat=False):
+                    page.evaluate("""(args)=>{
+                        const event=new KeyboardEvent('keydown',{key:args.key,bubbles:true,cancelable:true,repeat:args.repeat});
+                        Object.defineProperty(event,'keyCode',{value:args.code});
+                        document.activeElement.dispatchEvent(event);
+                        if(!event.defaultPrevented)throw Error('Remote navigation not consumed: '+args.code);
+                    }""",{'code':code,'key':key,'repeat':repeat})
                 page.goto(base+'/tv')
                 self.assertTrue(page.evaluate("window.isSecureContext && location.protocol==='https:' && typeof VideoDecoder==='function'"))
                 expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
@@ -356,7 +363,7 @@ class GatewayBrowser(unittest.TestCase):
                         page.keyboard.press('Enter')
                         expect(page.locator('#wvEpgFull')).to_be_visible()
                         expect(page.locator('#wvEpgFull .wvEpgDetails')).to_contain_text('Documentário')
-                        page.keyboard.press('ArrowDown')
+                        legacy_key(40)
                         self.assertTrue(page.evaluate("document.activeElement.closest('.wvEpgRow')?.dataset.row==='1'"))
                         page.locator('#wvEpgFull').get_by_role('button',name='+ 30 min',exact=True).click()
                         self.assertLessEqual(len(epg_calls),2)
@@ -382,6 +389,19 @@ class GatewayBrowser(unittest.TestCase):
                         expect(page.locator('#play')).to_be_visible()
                         self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
                         print('WV_FIRETV_LIVE_GUIDE_BACK PASS',flush=True)
+                        page.locator('#video').focus()
+                        legacy_key(37)
+                        expect(page.locator('#wvQuickGuide')).to_be_visible()
+                        expect(page.locator('#wvQuickGuide')).not_to_have_class(re.compile(r'wvGuideRight'))
+                        legacy_key(40,'Down')
+                        expect(page.locator('#wvQuickGuide').get_by_role('button',name='Canal teste 3',exact=True)).to_be_focused()
+                        page.locator('#wvQuickGuide').get_by_role('button',name='Fechar guia',exact=True).focus()
+                        legacy_key(13,repeat=True)
+                        expect(page.locator('#wvQuickGuide')).to_be_visible()
+                        legacy_key(13,'OK')
+                        expect(page.locator('#wvQuickGuide')).to_have_count(0)
+                        self.assertEqual(zap_calls,[])
+                        print('WV_MSX_LEGACY_REMOTE PASS',flush=True)
                         expect(page.locator('#play')).to_be_visible()
                         page.locator('#video').focus()
                         page.keyboard.press('ArrowUp')
