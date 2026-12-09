@@ -26,6 +26,7 @@ jobs:
           node test_msx_plugin.cjs
           WV_CINEMA_ONLY=1 node test_msx_plugin.cjs
           node test_cinema_warmup.cjs
+          node test_cinema_relay_client.mjs
       - uses: actions/upload-artifact@v4
         if: success()
         with:
