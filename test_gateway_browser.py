@@ -149,6 +149,8 @@ class GatewayBrowser(unittest.TestCase):
                     rows=['#EXTM3U']
                     for ident,protocol,ext in ((1,'http','m3u8'),(2,'http','ts'),(3,'https','m3u8'),(4,'https','ts'),(5,'http','mp4')):
                         rows.extend([f'#EXTINF:-1 group-title="Filmes",Filme {ident}',f'{protocol}://provider.invalid/movie/test/fake/{ident}.{ext}'])
+                    for ident,ext in ((2,'ts'),(3,'m3u8')):
+                        rows.extend([f'#EXTINF:-1 group-title="TV aberta",Canal M3U {ident}',f'http://provider.invalid/live/test/fake/{ident}.{ext}'])
                     imported=jobs.store.import_stream(server.device_code(mac),io.BytesIO(('\n'.join(rows)+'\n').encode()))
                     self.assertTrue(imported['version'])
                 else:
@@ -204,6 +206,27 @@ class GatewayBrowser(unittest.TestCase):
                     expect(page.locator('#catalog')).to_be_visible()
                     print('WV_GATEWAY_PLAYBACK '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
                 if direct_m3u:
+                    page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
+                    page.locator('#content .tile').filter(has=page.get_by_text('Canal M3U 2',exact=True)).first.click()
+                    page.locator('#detailPlay').click()
+                    page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 2')
+                    expect(page.locator('#wvLiveInfo .wvLivePrograms')).to_contain_text('Programação não disponível')
+                    expect(page.locator('#wvLiveInfo .wvLiveProgress')).to_be_hidden()
+                    page.locator('#video').focus()
+                    page.keyboard.press('ArrowRight')
+                    expect(page.locator('#wvQuickGuide .wvQuickChannel')).to_have_count(2)
+                    page.keyboard.press('Tab')
+                    self.assertTrue(page.evaluate("document.getElementById('wvQuickGuide').contains(document.activeElement)"))
+                    page.locator('#wvQuickGuide').get_by_role('button',name='Canal M3U 3',exact=True).click()
+                    expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 3',timeout=20000)
+                    page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    page.locator('#wvLiveInfo').get_by_role('button',name='Último canal').click()
+                    expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 2',timeout=20000)
+                    page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#catalog')).to_be_visible()
+                    print('WV_LIVE_M3U_ZAP '+json.dumps({'guide':True,'ts':True,'hls':True,'last_channel':True,'missing_epg':True}),flush=True)
                     self.assertEqual(direct_requests,[])
                     self.assertEqual(errors,[])
                     ctx.close();browser.close();return
