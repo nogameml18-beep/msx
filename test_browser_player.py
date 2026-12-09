@@ -299,6 +299,29 @@ class BrowserTests(unittest.TestCase):
                         secure.keyboard.press('Enter')
                         expect(dialog).to_be_hidden()
                         self.assertEqual(secure.url,entry_url)
+                        # Simulate an Android host navigating away without a DOM Back event.
+                        # The native MSX container itself is not available in Chromium.
+                        secure.evaluate("""() => {
+                          Object.defineProperty(navigator,'userAgent',{value:'Mozilla/5.0 (Linux; Android 9; AFTMM)',configurable:true});
+                          window.dispatchEvent(new Event('pagehide'));
+                        }""")
+                        self.assertGreater(int(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')")),0)
+                        plugin=server.ASSETS['plugin.html']
+                        welcome=plugin[plugin.index('function cinemaWelcome('):plugin.index('function home(d,cb)',plugin.index('function cinemaWelcome('))]
+                        native_root="() => { var state='active'; "+welcome+"; var result; cinemaWelcome({},function(d){result=d});return result; }"
+                        fallback=secure.evaluate(native_root)
+                        self.assertEqual(fallback['headline'],'Deseja sair?')
+                        self.assertNotIn('action',fallback)
+                        self.assertEqual(fallback['pages'][0]['items'][2]['title'],'Não, continuar')
+                        self.assertEqual(fallback['pages'][0]['items'][-1]['action'],'exit')
+                        self.assertEqual(fallback['pages'][0]['items'][-1]['title'],'Sim, sair')
+                        self.assertIsNone(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')"))
+                        self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
+                        secure.evaluate("localStorage.setItem('wv_cinema_unconfirmed_return_v1',String(Date.now()-31000))")
+                        self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
+                        secure.evaluate("window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));delete navigator.userAgent")
+                        self.assertIsNone(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')"))
+                        print('WV_FIRETV_UNCONFIRMED_NATIVE_RETURN_FALLBACK_SIMULATION PASS',flush=True)
                         print('WV_FIRETV_BACK_CODE4_SIMULATION PASS',flush=True)
                         print('WV_CINEMA_HOME_TWO_STAGE_BACK PASS',flush=True)
                         print('WV_CINEMA_EXIT_REPEAT_FOCUS PASS',flush=True)
