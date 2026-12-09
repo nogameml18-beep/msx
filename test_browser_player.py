@@ -623,6 +623,19 @@ class BrowserTests(unittest.TestCase):
 
                     self.assertTrue(page.evaluate("parseFloat(document.querySelector('.epgProgress span').style.width)>45 && parseFloat(document.querySelector('.epgProgress span').style.width)<55"))
                     page.wait_for_function("document.querySelector('.previewVideo') && document.querySelector('.previewVideo').currentTime > 0.2")
+                    # The guide must advance without a new provider request or
+                    # replacing/restarting the selected live video.
+                    page.evaluate("()=>{window.__epgOriginalNow=Date.now;window.__epgVideo=document.querySelector('.previewVideo');Date.now=()=>window.__epgOriginalNow()+901000}")
+                    try:
+                        expect(page.locator('.epgGuide .onAir')).to_contain_text('Documentário',timeout=8000)
+                        expect(selected_channel.locator('.channelNow')).to_have_text('Documentário')
+                        expect(page.locator('.epgGuide .onAir')).to_have_count(1)
+                        self.assertEqual(len(epg_requests),1)
+                        self.assertTrue(page.evaluate("document.querySelector('.previewVideo')===window.__epgVideo"))
+                    finally:
+                        page.evaluate("()=>{Date.now=window.__epgOriginalNow;delete window.__epgOriginalNow;delete window.__epgVideo}")
+                    expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias',timeout=8000)
+                    print('WV_LIVE_EPG_CLOCK '+json.dumps({'programTransition':True,'channelLabel':True,'sameVideo':True,'noExtraRequest':True}),flush=True)
                     # Keep the preview clean without removing accessible playback controls.
                     expect(page.locator('.previewControls')).to_have_attribute('aria-pressed','false')
                     self.assertFalse(page.evaluate("document.querySelector('.previewVideo').controls"))
