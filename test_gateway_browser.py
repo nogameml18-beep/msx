@@ -27,6 +27,53 @@ from test_browser_player import provider
 from test_vod_formats import generate
 
 class GatewayBrowser(unittest.TestCase):
+    def test_epg_cache_and_inflight_reuse(self):
+        html=server.ASSETS['tv.html']
+        code=html[html.index('var liveEpgCache='):html.index('function openLiveEpg()')]
+        harness=r"""
+const assert=require('node:assert/strict');
+let now=100000,liveZapScope={token:'fixture'},requests=[],draws=[];
+Date.now=()=>now;
+function liveZapValid(){return true}
+function normalizeLiveInfo(rows){return rows}
+function boundedCheck(path,data){return new Promise(resolve=>requests.push({data,resolve}))}
+function job(key,label,scope=liveZapScope,valid=()=>true){return {key,scope,item:{version:'v',category:'c',id:key},valid,draw:rows=>draws.push([label,rows])}}
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+(async()=>{
+ queueLiveEpg(job('a','old'));queueLiveEpg(job('b','b'));queueLiveEpg(job('c','c'));pumpLiveEpg();
+ assert.equal(requests.length,2);
+ queueLiveEpg(job('a','new'));pumpLiveEpg();
+ assert.equal(requests.length,2);
+ requests[0].resolve([{title:'News'}]);await flush();
+ assert.deepEqual(draws,[['new',[{title:'News'}]]]);
+ assert.equal(requests.length,3);
+ assert.ok(cachedLiveEpg('a'));
+ requests[1].resolve([]);requests[2].resolve([]);await flush();
+ assert.equal(liveEpgInFlight,0);
+ queueLiveEpg(job('d','oldscope'));pumpLiveEpg();
+ liveZapScope={token:'new'};liveEpgCache=Object.create(null);liveEpgPending=Object.create(null);
+ queueLiveEpg(job('d','newscope'));pumpLiveEpg();
+ requests[3].resolve([{title:'Old scope'}]);await flush();
+ assert.equal(cachedLiveEpg('d'),undefined);
+ assert.ok(liveEpgPending.d);
+ requests[4].resolve([{title:'New scope'}]);await flush();
+ assert.deepEqual(cachedLiveEpg('d').rows,[{title:'New scope'}]);
+ assert.equal(liveEpgInFlight,0);
+ for(let i=0;i<60;i++){now++;storeLiveEpg('k'+i,[])}
+ assert.equal(Object.keys(liveEpgCache).length,48);
+ assert.equal(cachedLiveEpg('k0'),undefined);
+ assert.ok(cachedLiveEpg('k59'));
+ now+=60000;assert.equal(cachedLiveEpg('k59'),undefined);
+ assert.equal(Object.keys(liveEpgCache).length,0);
+ console.log('WV_EPG_BOUNDED_CACHE_AND_REUSE PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        # The scheduler and helpers are extracted from the actual embedded app.
+        result=subprocess.run(['node','-e',code+'\n'+harness],capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('WV_EPG_BOUNDED_CACHE_AND_REUSE PASS',result.stdout)
+        print(result.stdout.strip(),flush=True)
+
     def test_four_transports(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             folder=Path(tmp)
