@@ -7,7 +7,31 @@
     var originalStart=startFullMedia,originalDetach=detachMedia,originalStop=stop,
         originalRefresh=refreshTransport,originalFit=applyTransportFit,originalRetry=retryPlayback,session=null,expectedRetry=null,expectedAudio=null;
     var ids=['mediaBack10','mediaForward10','mediaSeek','mediaToggle','mediaTracks'];
-    var originalCanHide=cinemaCanHide,originalWake=wakeCinema;
+    var originalCanHide=cinemaCanHide,originalWake=wakeCinema,originalReport=diagnosticReport;
+    function updateTsReport(s){
+        if(!s||lastMedia!==s.metric)return;
+        var e=s.engine,m=s.metric;
+        if(e){
+            var r=e.rangeMetrics;
+            m.cachePeak=r&&Number.isFinite(r.peakCacheBytes)?r.peakCacheBytes:null;
+            m.readPeak=r&&Number.isFinite(r.peakActiveReads)?r.peakActiveReads:null;
+            m.subtitleErrors=e.subtitleErrors;
+        }
+    }
+    diagnosticReport=function(m){
+        if(!m||m.format!=='TS Cinema')return originalReport(m);
+        updateTsReport(session);
+        var value=function(n){return Number.isFinite(n)&&n>=0?n:null};
+        var ms=value(m.openMs),cache=value(m.cachePeak),reads=value(m.readPeak);
+        var states={opening:'Abertura em andamento',playing:'Reprodução iniciada',unsupported:'Dispositivo incompatível',source:'Fonte incompatível',duration:'Duração indisponível',transient:'Falha de reprodução',closed:'Sessão encerrada'};
+        return ['WhoVision · Cinema TS candidato','Motor: MPEG-TS · WebCodecs','Tipo: Sob demanda',
+          'Estado: '+(states[m.state]||'Não identificado'),
+          'Tempo de abertura: '+(ms===null?'Não disponível':(ms/1000).toFixed(2)+' s'),
+          'Pico de cache externo: '+(cache===null?'Não disponível':(cache/1048576).toFixed(2)+' MiB'),
+          'Pico de leituras simultâneas: '+(reads===null?'Não disponível':reads),
+          'Falhas de legenda: '+(value(m.subtitleErrors)===null?'Não disponível':m.subtitleErrors),
+          'APIs de decodificação: '+(m.capable?'Presentes':'Indisponíveis')].join('\n');
+    };
     cinemaCanHide=function(){
         if(!session)return originalCanHide();
         var e=session.engine;
@@ -31,6 +55,7 @@
     function dispose(save){
         var s=session;session=null;
         if(!s)return;
+        updateTsReport(s);if(lastMedia===s.metric&&!s.failed)s.metric.state='closed';
         if(save&&!s.ended&&s.engine&&s.engine.ready&&s.engine.confirmedPosition>=10)
             saveConfirmedVodCheckpoint(s.scope,{position:s.engine.confirmedPosition,duration:s.engine.duration,completed:false});
         if(s.binding)s.binding.dispose(false);
@@ -48,7 +73,7 @@
     function error(s,cause){
         var permanent=!!(s.capabilityError&&cause instanceof s.capabilityError);
         if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
-        s.failed=true;clearCinemaIdle();clearMarathon();
+        s.failed=true;updateTsReport(s);if(lastMedia===s.metric)s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';clearCinemaIdle();clearMarathon();
         if(s.engine&&s.engine.confirmedPosition>=10){
             retryPosition=s.engine.confirmedPosition;
             saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:s.engine.duration,completed:false});
@@ -94,10 +119,12 @@
         expectedRetry=null;expectedAudio=null;dispose(true);originalDetach($('video'));resumeReady=false;
         resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
-        var v=$('video');
+        var v=$('video'),started=performance.now(),metric={format:'TS Cinema',state:'opening',capable:!!(window.isSecureContext&&typeof window.VideoDecoder==='function'&&typeof window.AudioDecoder==='function'&&typeof window.AudioContext==='function')};
+        lastMedia=metric;
         // Missing browser APIs are a permanent capability limitation, not a
         // transient network error. Do not retry or substitute another source.
-        if(!window.isSecureContext||typeof window.VideoDecoder!=='function'||typeof window.AudioDecoder!=='function'||typeof window.AudioContext!=='function'){
+        if(!metric.capable){
+            metric.state='unsupported';
             clearPlaybackRetry();clearCinemaIdle();clearMarathon();
             v.classList.add('hidden');v.controls=false;
             $('mediaTracks').disabled=true;
@@ -108,7 +135,7 @@
         canvas.width=1280;canvas.height=720;canvas.tabIndex=0;canvas.setAttribute('aria-label','Vídeo');
         canvas.style.cssText='display:block;width:100%;max-height:70vh;background:black;object-fit:contain;';
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
-        var s={scope:scope,canvas:canvas,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false,audioPreference:audioPreference};
+        var s={scope:scope,canvas:canvas,metric:metric,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false,audioPreference:audioPreference};
         session=s;
         ids.forEach(function(id){var n=$(id);s.handlers[id]={click:n.onclick,change:n.onchange};n.onclick=null;n.onchange=null});
         var valid=function(){return session===s&&!s.failed&&validVodCheckpointScope(scope)};
@@ -193,6 +220,7 @@
                 })
             };
             await engine.play();if(!valid())return;
+            metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
             wakeCinema();
             resumeSeek=0;retryPosition=requested;
             $('playMsg').textContent=s.audioUnavailable?'Faixa de áudio anterior indisponível; usando faixa compatível.':'';
