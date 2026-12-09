@@ -153,7 +153,7 @@ class GatewayBrowser(unittest.TestCase):
                 for ident,protocol,fmt in ((1,'http','hls'),(2,'http','ts'),(3,'https','hls'),(4,'https','ts')):
                     before=len(origin_events);r_before=len(media_requests)
                     page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
-                    page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
+                    page.locator('#content .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
