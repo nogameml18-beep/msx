@@ -85,7 +85,9 @@ jobs:
           password="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
           echo "::add-mask::$password"
           # Simulate platform identities only; no real Railway or customer data.
-          cid="$(docker run -d --network none -e WV_CINEMA_TS_CANDIDATE=0 -e WV_CINEMA_TS_HOMOLOGATION=1 -e RAILWAY_PROJECT_ID=30097b25-3176-475d-b148-0f7bebb4e3bc -e RAILWAY_ENVIRONMENT_ID=12ad4c39-d385-47b3-92ab-277c369f6b49 -e RAILWAY_SERVICE_ID=47214e19-ab0b-40f1-86c1-db38ee95ac2e -e RAILWAY_ENVIRONMENT_NAME=homologacao -e RAILWAY_PUBLIC_DOMAIN=whovision-teste-homologacao.up.railway.app -e RAILWAY_VOLUME_MOUNT_PATH=/tmp -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
+          source_key="$(python -c 'import secrets; print(secrets.token_urlsafe(32)+"=")')"
+          echo "::add-mask::$source_key"
+          cid="$(docker run -d --network none -e WV_CINEMA_TS_CANDIDATE=0 -e WV_CINEMA_TS_HOMOLOGATION=1 -e WV_SOURCE_KEY="$source_key" -e RAILWAY_PROJECT_ID=30097b25-3176-475d-b148-0f7bebb4e3bc -e RAILWAY_ENVIRONMENT_ID=12ad4c39-d385-47b3-92ab-277c369f6b49 -e RAILWAY_SERVICE_ID=47214e19-ab0b-40f1-86c1-db38ee95ac2e -e RAILWAY_ENVIRONMENT_NAME=homologacao -e RAILWAY_PUBLIC_DOMAIN=whovision-teste-homologacao.up.railway.app -e RAILWAY_VOLUME_MOUNT_PATH=/tmp -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           # Wait for the service before exec; inspect an early exit explicitly.
           for attempt in $(seq 1 30); do
