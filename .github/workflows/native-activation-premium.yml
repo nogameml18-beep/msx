@@ -25,6 +25,7 @@ jobs:
         run: |
           node test_msx_plugin.cjs
           WV_CINEMA_ONLY=1 node test_msx_plugin.cjs
+          node test_cinema_warmup.cjs
       - uses: actions/upload-artifact@v4
         if: success()
         with:
@@ -44,7 +45,7 @@ jobs:
       - run: sh build_media_assets.sh
       - run: pip install -r requirements.txt playwright
       - name: Verify bounded HTTP media transport (offline)
-        run: python -m unittest -v test_cinema_http_transport
+        run: python -m unittest -v test_cinema_http_transport test_xtream_direct
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: python -m unittest -v test_browser_player
