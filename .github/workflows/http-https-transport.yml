@@ -1,7 +1,7 @@
 name: HTTP HTTPS transport regression
 on:
   push:
-    branches: ['fix/transporte-http-https']
+    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4']
   workflow_dispatch:
 permissions:
   contents: read
