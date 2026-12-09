@@ -87,7 +87,7 @@ function grid(data){
     }
     assert.ok(requests.slice(before).every(([url])=>url==='/api/device/status'));
     statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
-    const pending=await call('home');
+    const pending=await call('home');pending.items=pending.pages[0].items;
     assert.ok(pending.items.some(i=>i.title==='Ativar por MAC'));
     grid(pending);
     assert.equal(pending.items.find(i=>i.id==='wv_cinema_setup').action,'link:https://example.invalid/tv?from=msx');
