@@ -144,14 +144,22 @@ class GatewayBrowser(unittest.TestCase):
                     response=ctx.request.post(base+'/api/admin/'+path,data=data,headers={'Cookie':cookie})
                     self.assertIn(response.status,(200,202))
                 admin('update',{'action':'activate','code':mac,'name':'Fixture','days':30})
-                admin('playlists',{'action':'add','code':mac,'name':'Fixture','url':'http://provider.invalid/get.php?username=test&password=fake&type=m3u_plus&output=mpegts'})
-                self.assertTrue(jobs.process_one())
+                direct_m3u=os.environ.get('WV_DIRECT_M3U_FIXTURE')=='1'
+                if direct_m3u:
+                    rows=['#EXTM3U']
+                    for ident,protocol,ext in ((1,'http','m3u8'),(2,'http','ts'),(3,'https','m3u8'),(4,'https','ts'),(5,'http','mp4')):
+                        rows.extend([f'#EXTINF:-1 group-title="Filmes",Filme {ident}',f'{protocol}://provider.invalid/movie/test/fake/{ident}.{ext}'])
+                    imported=jobs.store.import_stream(server.device_code(mac),io.BytesIO(('\n'.join(rows)+'\n').encode()))
+                    self.assertTrue(imported['version'])
+                else:
+                    admin('playlists',{'action':'add','code':mac,'name':'Fixture','url':'http://provider.invalid/get.php?username=test&password=fake&type=m3u_plus&output=mpegts'})
+                    self.assertTrue(jobs.process_one())
                 page.locator('#check').click()
                 expect(page.locator('#catalog')).to_be_visible()
                 for ident,protocol,fmt in ((1,'http','hls'),(2,'http','ts'),(3,'https','hls'),(4,'https','ts'),(5,'http','mp4')):
                     before=len(origin_events);r_before=len(media_requests)
                     page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
-                    page.locator('.vodGrid .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
+                    page.locator('#content .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
@@ -187,7 +195,11 @@ class GatewayBrowser(unittest.TestCase):
                     else:self.assertTrue(any(n.endswith('.mp4') and r for p,n,r in events))
                     page.keyboard.press('Escape')
                     expect(page.locator('#catalog')).to_be_visible()
-                    print('WV_GATEWAY_PLAYBACK '+json.dumps({'origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
+                    print('WV_GATEWAY_PLAYBACK '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
+                if direct_m3u:
+                    self.assertEqual(direct_requests,[])
+                    self.assertEqual(errors,[])
+                    ctx.close();browser.close();return
                 # The live preview and fullscreen must not use the VOD Range engine.
                 page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
                 expect(page.locator('.channelButton')).to_have_count(3)
