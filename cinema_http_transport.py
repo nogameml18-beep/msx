@@ -137,7 +137,7 @@ class Grant:
 
 class PilotGrants:
     def __init__(self,clock=time.monotonic):
-        self.clock=clock;self.lock=threading.Lock();self.rows={};self.used={};self.inflight=0;self.devices=set();self.window=clock();self.window_bytes=0
+        self.clock=clock;self.lock=threading.Lock();self.rows={};self.used={};self.identity={};self.inflight=0;self.devices=set();self.window=clock();self.window_bytes=0
 
     @staticmethod
     def key(ticket):
@@ -148,7 +148,7 @@ class PilotGrants:
         now=self.clock()
         for key,row in list(self.rows.items()):
             if row.deadline<=now:
-                self.rows.pop(key,None);self.used.pop(key,None)
+                self.rows.pop(key,None);self.used.pop(key,None);self.identity.pop(key,None)
 
     def issue(self,code,tokenhash,owner,revision,url,*,mode='xtream',allow_https=False):
         u,_=validate_url(url)
@@ -161,11 +161,24 @@ class PilotGrants:
             self.sweep()
             for old,row in list(self.rows.items()):
                 if row.code==code:
-                    self.rows.pop(old,None);self.used.pop(old,None)
+                    self.rows.pop(old,None);self.used.pop(old,None);self.identity.pop(old,None)
             if len(self.rows)>=PILOT_GRANTS:raise RuntimeError('Limite de sessões de mídia')
             self.rows[key]=Grant(code,tokenhash,owner,revision,url,self.clock()+PILOT_SECONDS,mode)
             self.used[key]=0
         return ticket
+
+    def check_response(self,ticket,row,total,etag=None):
+        """Pin length and any strong validator across reads; never expose origin ETags."""
+        key=self.key(ticket)
+        if not isinstance(total,int) or total<=0:raise ValueError('Tamanho de mídia inválido')
+        strong=hashlib.sha256(etag.encode('latin-1')).hexdigest() if isinstance(etag,str) and len(etag)<=512 and re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]*"',etag) else None
+        with self.lock:
+            if self.rows.get(key) is not row or row.deadline<=self.clock():raise PermissionError('Sessão de mídia inválida')
+            previous=self.identity.get(key)
+            if previous is not None and (previous[0]!=total or previous[1] is not None and previous[1]!=strong):
+                raise ValueError('Origem de mídia alterada durante a reprodução')
+            self.identity[key]=(total,strong)
+        return '"'+strong+'"' if strong is not None else None
 
     @contextlib.contextmanager
     def lease(self,ticket,range_header,authorize):

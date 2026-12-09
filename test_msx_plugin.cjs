@@ -83,6 +83,9 @@ function grid(data){
       assert.equal(controls[0].title,'Entrar');
       assert.equal(controls[0].focus,true);
       assert.equal(controls[0].action,'link:https://example.invalid/tv?from=msx');
+      assert.equal(screen.action,controls[0].action);
+      assert.equal(screen.background,'https://example.invalid/msx/cinema-bg.png');
+      visual('cinema-entry-active',screen);
       assert.ok(!screen.items.some(i=>String(i.title).includes('experimental')));
     }
     assert.ok(requests.slice(before).every(([url])=>url==='/api/device/status'));
@@ -92,6 +95,9 @@ function grid(data){
     grid(pending);
     assert.equal(pending.items.find(i=>i.id==='wv_cinema_setup').action,'link:https://example.invalid/tv?from=msx');
     assert.ok(!pending.items.some(i=>i.title==='123456'));
+    assert.ok(pending.items.some(i=>i.title==='02:00:00:00:00:01'));
+    assert.equal(pending.action,undefined);
+    visual('cinema-entry-pending',pending);
     assert.ok(!pending.items.some(i=>String(i.action).startsWith('video:')));
     const mac=await call('activate');
     assert.ok(mac.items.some(i=>i.title==='123456'));
@@ -99,6 +105,7 @@ function grid(data){
     const denied=await call('xp123');
     assert.ok(denied.items.some(i=>i.title==='Acesso bloqueado'));
     assert.ok(!denied.items.some(i=>String(i.action).startsWith('link:')));
+    assert.equal(denied.action,undefined);
     console.log('WV_CINEMA_ONLY_NATIVE PASS');
     return;
   }
