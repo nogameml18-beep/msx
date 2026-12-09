@@ -340,6 +340,12 @@ class DirectTests(unittest.TestCase):
                 self.assertTrue(d.playback('a','v1',source,live['token']).endswith('.ts' if output=='mpegts' else '.m3u8'))
                 self.assertTrue(d.playback('a','v1',source,movie['token']).endswith('.mp4'))
                 self.assertTrue(d.playback('a','v1',source,episode['token']).endswith('.mkv'))
+                self.assertEqual(live['media_format'],'ts' if output=='mpegts' else 'm3u8')
+                self.assertEqual(movie['media_format'],'mp4')
+                self.assertEqual(series['media_format'],'')
+                self.assertEqual(episode['media_format'],'mkv')
+                resolved=d.resolve_item('a','v1',source,'live','1',live['id'])
+                self.assertEqual(resolved['media_format'],live['media_format'])
         with self.assertRaises(ValueError):
             source_from_m3u('http://origin.example/get.php?username=alice&password=fixture&type=m3u_plus&output=unknown')
     def test_pagination_and_isolation(self):
