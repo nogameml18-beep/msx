@@ -1737,6 +1737,30 @@ class BrowserTSRandomAccess(unittest.TestCase):
                         }""")
                         print('WV_TS_SUBTITLE_CURSOR '+json.dumps(result),flush=True)
                         self.assertEqual(result['cases'],10)
+                    with self.subTest(mode='range-disposal-contract'):
+                        result=page.evaluate("""async ()=>{
+                            const {createTsRangeSource}=await import('/ts_range_source.mjs');
+                            class Contract {constructor(options){this.options=options}}
+                            const c=createTsRangeSource({CustomSource:Contract},location.origin+'/bounded.ts',{blockSize:32768});
+                            await c.source.options.getSize();
+                            await c.source.options.read(0,188);
+                            const pending=c.source.options.read(65536,131072).then(()=>false,()=>true);
+                            c.source.options.dispose();
+                            let cases=0;
+                            const check=x=>{if(!x)throw Error('Disposed range '+cases);cases++};
+                            check(await pending);
+                            for(const action of [()=>c.source.options.getSize(),()=>c.source.options.read(0,0),()=>c.source.options.read(0,188),()=>c.readPrefix()]){
+                                let rejected=false;try{await action()}catch(e){rejected=e.message==='Source disposed'}check(rejected);
+                            }
+                            check(c.readCached(0,188)===null&&c.cachedRanges().length===0);
+                            const calls=c.received.calls;
+                            c.source.options.dispose();
+                            await new Promise(r=>setTimeout(r,100));
+                            check(c.received.calls===calls&&c.cachedRanges().length===0);
+                            return {cases};
+                        }""")
+                        self.assertEqual(result['cases'],7)
+                        print('WV_TS_RANGE_DISPOSAL '+json.dumps(result),flush=True)
                     with self.subTest(mode='subtitle-cache-only'):
                         result=page.evaluate("""async ()=>{
                             const {createTsRangeSource}=await import('/ts_range_source.mjs');
