@@ -27,25 +27,36 @@ def allowed(handler, railway, public, origins):
 
 def response(path, html, base):
     root=Path(base)/'experimental'
+    prefix='/lab-ts/'
+    name=path[len(prefix):] if path.startswith(prefix) else None
+    # Unknown routes always remain 404, even when candidate assets are absent.
+    if path!='/tv' and name!='mediabunny.mjs' and name not in MODULES:
+        return None
     bundle=Path(os.environ.get('WV_MEDIABUNNY_BUNDLE',''))
-    if not bundle.is_file():
-        return (503,{'error':'Motor TS local indisponível'},'application/json; charset=utf-8')
+    def available(asset):
+        try:
+            return asset.is_file() and asset.stat().st_size>0
+        except OSError:
+            return False
+    unavailable=(503,{'error':'Motor TS local indisponível'},'application/json; charset=utf-8')
+    if not available(bundle):
+        return unavailable
     if path=='/tv':
         if html.count(MARKER)!=1:
             return (503,{'error':'Integração Cinema local incompatível'},'application/json; charset=utf-8')
-        bridge=(root/'cinema_ts_bridge.js').read_text(encoding='utf-8')
+        bridge_path=root/'cinema_ts_bridge.js'
+        if not available(bridge_path) or not all(available(root/module) for module in MODULES):
+            return unavailable
+        try:
+            bridge=bridge_path.read_text(encoding='utf-8')
+        except (OSError,UnicodeError):
+            return unavailable
         flags='window.__wvLabBoundedSource=true;window.__wvLabSeekChunk=524288;window.__wvLabDvbMenu=true;\n'
         return (200,html.replace(MARKER,flags+bridge+'\n'+MARKER,1),'text/html; charset=utf-8')
-    prefix='/lab-ts/'
-    if not path.startswith(prefix):
-        return None
-    name=path[len(prefix):]
-    if name=='mediabunny.mjs':
-        asset=bundle
-    elif name in MODULES:
-        asset=root/name
-    else:
-        return None
-    if not asset.is_file():
-        return (503,{'error':'Módulo Cinema local indisponível'},'application/json; charset=utf-8')
-    return (200,asset.read_bytes(),'application/javascript; charset=utf-8')
+    asset=bundle if name=='mediabunny.mjs' else root/name
+    if not available(asset):
+        return unavailable
+    try:
+        return (200,asset.read_bytes(),'application/javascript; charset=utf-8')
+    except OSError:
+        return unavailable
