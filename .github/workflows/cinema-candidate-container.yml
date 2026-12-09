@@ -20,8 +20,8 @@ jobs:
           set -euo pipefail
           password="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
           echo "::add-mask::$password"
-          cid="$(docker run -d --rm --network none -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
-          trap 'docker stop "$cid" >/dev/null 2>&1 || true' EXIT
+          cid="$(docker run -d --network none -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           docker exec -i "$cid" python - <<'PY'
           import hashlib, json, time, urllib.request, urllib.error
           from pathlib import Path
@@ -58,8 +58,8 @@ jobs:
           print('WV_CINEMA_CONTAINER '+json.dumps({'localOnly':True,'packagedModules':len(MODULES),'bundleDigest':True,'sourceAndLicense':True,'unknownAssetsDenied':True,'testFixturesExcluded':True}))
           PY
           # Same image, explicitly disabled: verify the normal page and no TS modules.
-          docker stop "$cid" >/dev/null
-          cid="$(docker run -d --rm --network none -e WV_CINEMA_TS_CANDIDATE=0 -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
+          docker rm -f "$cid" >/dev/null
+          cid="$(docker run -d --network none -e WV_CINEMA_TS_CANDIDATE=0 -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
           docker exec -i "$cid" python - <<'PY'
           import time,urllib.request,urllib.error
           base='http://127.0.0.1:8080'
@@ -78,10 +78,26 @@ jobs:
           else: raise AssertionError('Disabled candidate exposed')
           print('WV_CINEMA_CONTAINER_DISABLED PASS')
           PY
-          # Simulate the exact platform identity in an offline container. No
-          # connection to Railway, no real customer data or DNS changes.
-          docker stop "$cid" >/dev/null
-          cid="$(docker run -d --rm --network none -e WV_CINEMA_TS_CANDIDATE=0 -e WV_CINEMA_TS_HOMOLOGATION=1 -e RAILWAY_PROJECT_ID=30097b25-3176-475d-b148-0f7bebb4e3bc -e RAILWAY_ENVIRONMENT_ID=12ad4c39-d385-47b3-92ab-277c369f6b49 -e RAILWAY_SERVICE_ID=47214e19-ab0b-40f1-86c1-db38ee95ac2e -e RAILWAY_ENVIRONMENT_NAME=homologacao -e RAILWAY_PUBLIC_DOMAIN=whovision-teste-homologacao.up.railway.app -e RAILWAY_VOLUME_MOUNT_PATH=/tmp -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
+      - name: Verify homologation routes in a separate offline container
+        shell: bash
+        run: |
+          set -euo pipefail
+          password="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::$password"
+          # Simulate platform identities only; no real Railway or customer data.
+          cid="$(docker run -d --network none -e WV_CINEMA_TS_CANDIDATE=0 -e WV_CINEMA_TS_HOMOLOGATION=1 -e RAILWAY_PROJECT_ID=30097b25-3176-475d-b148-0f7bebb4e3bc -e RAILWAY_ENVIRONMENT_ID=12ad4c39-d385-47b3-92ab-277c369f6b49 -e RAILWAY_SERVICE_ID=47214e19-ab0b-40f1-86c1-db38ee95ac2e -e RAILWAY_ENVIRONMENT_NAME=homologacao -e RAILWAY_PUBLIC_DOMAIN=whovision-teste-homologacao.up.railway.app -e RAILWAY_VOLUME_MOUNT_PATH=/tmp -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          # Wait for the service before exec; inspect an early exit explicitly.
+          for attempt in $(seq 1 30); do
+            running="$(docker inspect --format '{{.State.Running}}' "$cid" 2>/dev/null || true)"
+            if [ "$running" != true ]; then
+              docker logs "$cid" 2>&1 || true
+              echo "Homologation fixture container exited before startup"
+              exit 1
+            fi
+            if docker exec "$cid" python -c 'import socket; socket.create_connection(("127.0.0.1",8080),1).close()' 2>/dev/null; then break; fi
+            sleep 1
+          done
           docker exec -i "$cid" python - <<'PY'
           import hashlib,json,time,http.client
           from cinema_homologation import HOST,PUBLIC_FILES
