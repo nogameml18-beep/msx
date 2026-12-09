@@ -49,6 +49,8 @@ jobs:
         run: python -m unittest -v test_cinema_http_transport test_xtream_direct test_cinema_relay_endpoint
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Measure actual isolated MPEG-TS range transport
+        run: python -m unittest -v test_cinema_relay_wire
       - run: python -m unittest -v test_browser_player
       - name: Single Cinema interface integration
         env:
