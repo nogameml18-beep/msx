@@ -1,11 +1,12 @@
 /** Experimental bounded HTTP Range source. No persistent cache or URL logging. */
-export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCache=1048576,prefetch='fileSystem',onSourceError=null}={}){
+export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCache=1048576,prefetch='fileSystem',onSourceError=null,maxActiveReads=8}={}){
+    if(!Number.isInteger(maxActiveReads)||maxActiveReads<1||maxActiveReads>16)throw Error('Invalid concurrent read policy');
     if(![32768,65536,131072].includes(blockSize)||![524288,1048576].includes(innerCache)||!['none','fileSystem','network'].includes(prefetch))throw Error('Invalid range cache policy');
     const parsed=new URL(url,location.href);
     if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password||!/\.ts$/i.test(parsed.pathname)||(location.protocol==='https:'&&parsed.protocol!=='https:'))throw Error('Invalid TS range source');
     url=parsed.href;
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
-    const controller=new AbortController(), blockLimit=blockSize, cacheLimit=8*1024*1024-innerCache, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0};
+    const controller=new AbortController(), blockLimit=blockSize, cacheLimit=8*1024*1024-innerCache, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0,activeReads:0,peakActiveReads:0,rejectedReads:0,peakPendingBlocks:0};
     const blocks=new Map(),pending=new Map(),seen=new Set();let cachedBytes=0,queue=Promise.resolve();
     let total=null,strongEtag=null;
     async function range(start,end){
@@ -73,7 +74,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
             received.peakCacheBytes=Math.max(received.peakCacheBytes,cachedBytes);
             return bytes;
         });
-        pending.set(start,job);queue=job.catch(()=>{});
+        pending.set(start,job);received.peakPendingBlocks=Math.max(received.peakPendingBlocks,pending.size);queue=job.catch(()=>{});
         try{return await job}finally{pending.delete(start)}
     }
     let sizeRequest=null;
@@ -93,6 +94,10 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
         },
         getSize:size,
         read:async(start,end)=>{
+            assertActive();
+            if(received.activeReads>=maxActiveReads){received.rejectedReads++;throw Error('TS concurrent read limit exceeded');}
+            received.activeReads++;received.peakActiveReads=Math.max(received.peakActiveReads,received.activeReads);
+            try{
             const length=await size();
             assertActive();
             if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>length||end-start>4*1024*1024)throw Error('Invalid or oversized read');
@@ -104,7 +109,8 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
                 if(count<=0)throw Error('Empty block');
                 out.set(bytes.subarray(begin,begin+count),offset-start);offset+=count;
             }
-            return out
+            return out;
+            }finally{received.activeReads--;}
         },dispose:()=>{controller.abort();blocks.clear();pending.clear();seen.clear();cachedBytes=0;sizeRequest=null}
     });
     // Nonblocking cache-only reader for subtitle analysis. Never requests bytes,
