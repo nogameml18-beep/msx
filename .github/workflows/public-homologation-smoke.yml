@@ -1,0 +1,54 @@
+name: Public homologation read-only smoke
+on:
+  push:
+    branches: [verificacao-publica-homologacao-153]
+    paths: [.github/workflows/public-homologation-smoke.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check only public health, entry routes and pinned distribution assets
+        run: |
+          python - <<'PY'
+          import hashlib,json,ssl,urllib.request,urllib.error
+          hosts=['whovision-teste-homologacao.up.railway.app','app.whovision.online']
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+          def get(host,path,limit=2*1024*1024):
+              try:
+                  with opener.open('https://'+host+path,timeout=10) as r:
+                      data=r.read(limit+1)
+                      if len(data)>limit:return r.status,b'',False
+                      return r.status,data,True
+              except urllib.error.HTTPError as e:
+                  status=e.code;e.close();return status,b'',True
+              except OSError:return 0,b'',False
+          report={}
+          for host in hosts:
+              results={}
+              for path in ('/health','/msx/start.json','/tv','/lab-ts/mediabunny.mjs','/lab-ts/NOTICE.txt','/lab-ts/unknown.mjs'):
+                  status,body,bounded=get(host,path)
+                  entry={'status':status,'bounded':bounded}
+                  if path=='/health':
+                      try:entry['ok']=json.loads(body).get('ok') is True
+                      except (ValueError,AttributeError):entry['ok']=False
+                  if path=='/msx/start.json':
+                      try:entry['originCorrect']=json.loads(body).get('parameter')=='content:request:interaction:home@https://'+host+'/msx/plugin.html'
+                      except (ValueError,AttributeError):entry['originCorrect']=False
+                  if path=='/tv':entry['candidate']=b'window.__wvLabBoundedSource=true;' in body
+                  if path.endswith('mediabunny.mjs'):entry['digestCorrect']=hashlib.sha256(body).hexdigest()=='10d057e8c1083f9bcdbf7e7bd3a4bc48f71484c199574aabf8eaa60d9efd6b66'
+                  if path.endswith('NOTICE.txt'):entry['licenseNotice']=b'MPL-2.0' in body
+                  results[path]=entry
+              report[host]=results
+          print('WV_PUBLIC_HOMOLOGATION '+json.dumps(report),flush=True)
+          test,custom=[report[h] for h in hosts]
+          assert all(r['/health']['status']==200 and r['/health']['ok'] and r['/msx/start.json']['originCorrect'] and r['/tv']['status']==200 and r['/lab-ts/unknown.mjs']['status']==404 for r in (test,custom)), 'Public entry check failed'
+          assert test['/tv']['candidate'] and test['/lab-ts/mediabunny.mjs']['status']==200 and test['/lab-ts/mediabunny.mjs']['digestCorrect'] and test['/lab-ts/NOTICE.txt']['status']==200 and test['/lab-ts/NOTICE.txt']['licenseNotice'], 'Cinema is not confirmed active on homologation host'
+          assert not custom['/tv']['candidate'] and custom['/lab-ts/mediabunny.mjs']['status']==404 and custom['/lab-ts/NOTICE.txt']['status']==404, 'Custom domain isolation failed'
+          print('WV_PUBLIC_HOMOLOGATION PASS')
+          PY
