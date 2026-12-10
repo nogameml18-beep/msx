@@ -109,9 +109,9 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 
 /* Search must never paint a response from an obsolete profile, device or catalog. */
 (async()=>{
-  function element(tag,cls,text){return {tag,cls,textContent:text||'',children:[],hidden:false,appendChild(child){this.children.push(child);return child},get firstElementChild(){return this.children[0]},focus(){}}}
+  function element(tag,cls,text){return {tag,cls,textContent:text||'',children:[],hidden:false,dataset:{},setAttribute(){},appendChild(child){this.children.push(child);return child},get firstElementChild(){return this.children[0]},focus(){}}}
   const pending=[];
-  const scope=vm.createContext({query:'filme',v3:{direct:true,version:'r1'},token:'device-token',profileDevice:'device1',profileId:'principal',el:element,btn:(text,fn,cls)=>Object.assign(element('button',cls,text),{onclick:fn}),tile:i=>element('tile','tile',i.name),setTimeout:()=>{},boundedCheck:(path,data,ms)=>new Promise(resolve=>pending.push({path,data,ms,resolve})),console});
+  const scope=vm.createContext({query:'filme',current:'movie',searchScopeOverride:null,itemKey:i=>[i.kind,i.category,i.id].join('|'),v3:{direct:true,version:'r1'},token:'device-token',profileDevice:'device1',profileId:'principal',el:element,btn:(text,fn,cls)=>Object.assign(element('button',cls,text),{onclick:fn}),tile:i=>element('tile','tile',i.name),setTimeout:()=>{},boundedCheck:(path,data,ms)=>new Promise(resolve=>pending.push({path,data,ms,resolve})),console});
   vm.runInContext(js.slice(js.indexOf('function searchWords('),js.indexOf('function directEpisodes(')),scope);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   function reply(name,version='r1'){return {version,items:[{id:'1',kind:'movie',category:'1',name,category_name:'Filmes'}],next:null}}
