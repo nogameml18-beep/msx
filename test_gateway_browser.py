@@ -241,6 +241,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     for ident,ext in ((2,'ts'),(3,'m3u8')):
                         rows.extend([f'#EXTINF:-1 group-title="TV aberta",Canal M3U {ident}',f'http://provider.invalid/live/test/fake/{ident}.{ext}'])
                     rows.extend(['#EXTINF:-1 group-title="Esportes",Canal M3U 4','http://provider.invalid/live/test/fake/4.ts'])
+                    rows.extend(['#EXTINF:-1 group-title="Séries",Série de ação 2','http://provider.invalid/series/test/fake/8.mp4'])
                     # Synthetic category spanning two actual catalogue pages; never tuned.
                     for n in range(1,66):
                         rows.extend([f'#EXTINF:-1 group-title="ZZ Laboratorio",Canal Lab {n:03d}',f'http://provider.invalid/live/test/fake/{100+n}.ts'])
@@ -251,6 +252,53 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     self.assertTrue(jobs.process_one())
                 page.locator('#check').click()
                 expect(page.locator('#catalog')).to_be_visible()
+                if homologation:
+                    # The same magnifier searches the selected content type, not Live by default.
+                    def search_in(tab,term,expected):
+                        page.locator('#topNav').get_by_role('button',name=tab,exact=True).click()
+                        page.locator('#searchShortcut').click()
+                        page.locator('#search').fill(term)
+                        expect(page.locator('#content .caption').filter(has_text='busca concluída')).to_be_visible(timeout=30000)
+                        expect(page.locator('#content .tile').filter(has_text=expected).first).to_be_visible()
+                    if not direct_m3u:
+                        search_in('Início','ação','Série de ação')
+                        expect(page.locator('#content .tile').filter(has_text='Canal teste 2')).to_be_visible()
+                        expect(page.locator('#content .tile').filter(has_text='Filme 1').first).to_be_visible()
+                    else:
+                        # The shared query must yield all three content kinds in
+                        # an indexed M3U catalogue, not just the first kind.
+                        search_in('Início','2','Filme 2')
+                        for name in ('Filme 2','Série de ação 2','Canal M3U 2'):
+                            expect(page.locator('#content .tile').filter(has=page.get_by_text(name,exact=True)).first).to_be_visible()
+                        for tab,name in (('Filmes','Filme 2'),('Séries','Série de ação 2'),('Ao vivo','Canal M3U 2')):
+                            search_in(tab,'2',name)
+                            titles=page.locator('#content .tile .name').all_text_contents()
+                            self.assertIn(name,titles)
+                            prefix={'Filmes':'Filme','Séries':'Série','Ao vivo':'Canal'}[tab]
+                            self.assertTrue(all(title.startswith(prefix) for title in titles),titles)
+                        print('WV_SEARCH_M3U_SHARED_TERM_SCOPE PASS',flush=True)
+                    page.locator('#topNav').get_by_role('button',name='Início',exact=True).click()
+                    home_tile=page.locator('#content .rail .tile').last
+                    expect(home_tile).to_be_visible(timeout=20000)
+                    home_tile.scroll_into_view_if_needed()
+                    home_tile.focus()
+                    page.evaluate("window.scrollTo(0,document.documentElement.scrollHeight)")
+                    legacy_key(461,'Unidentified')
+                    expect(page.locator('#topNav [data-nav=home]')).to_be_focused()
+                    page.wait_for_function("()=>Math.abs(window.scrollY)<=2&&Math.abs(document.scrollingElement.scrollTop)<=2&&['catalog','content'].every(id=>Math.abs(document.getElementById(id).scrollTop)<=2)&&Array.from(document.querySelectorAll('#content .rail,#content .continueRail')).every(r=>Math.abs(r.scrollLeft)<=2)")
+                    print('WV_HOME_BACK_TOP PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','legacyKey':461,'focus':True}),flush=True)
+                    search_in('Início','Filme','Filme 1')
+                    search_in('Filmes','Filme','Filme 1')
+                    self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#content .tile')).every(b=>b.textContent.includes('Filme'))"))
+                    search_in('Séries','ação','Série de ação')
+                    self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#content .tile')).every(b=>!b.textContent.includes('Canal'))"))
+                    if not direct_m3u:
+                        page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
+                        field=page.get_by_role('textbox',name='Filtrar categorias')
+                        field.fill('Filme 2')
+                        field.press('Enter')
+                        expect(page.locator('#content .tile').filter(has_text='Filme 2').first).to_be_visible(timeout=30000)
+                    print('WV_SEARCH_SCOPED PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','home':True,'movies':True,'series':True,'categoryField':not direct_m3u}),flush=True)
                 for ident,protocol,fmt in ((1,'http','hls'),(2,'http','ts'),(3,'https','hls'),(4,'https','ts'),(5,'http','mp4')):
                     before=len(origin_events);r_before=len(media_requests)
                     page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
