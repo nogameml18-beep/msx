@@ -322,7 +322,7 @@ class XtreamDirect:
                     'token':self._token(owner,revision,kind,ident,ext)}
         raise ValueError('Conteúdo não está mais disponível nesta lista')
 
-    def search(self,owner,revision,source,query,cursor=None,limit=60):
+    def search(self,owner,revision,source,query,cursor=None,limit=60,kind=None):
         """Search every category progressively, at most one category per request.
         Cursor encodes position only; all categories are checked against current credentials.
         """
@@ -331,7 +331,9 @@ class XtreamDirect:
         limit=max(1,min(100,int(limit)))
         cursor=cursor or {}
         if not isinstance(cursor,dict):raise ValueError('Posição inválida')
-        kinds=list(KINDS);ki=int(cursor.get('kind',0));ci=int(cursor.get('category',0));offset=int(cursor.get('offset',0))
+        if kind is not None and (not isinstance(kind,str) or kind not in KINDS):raise ValueError('Tipo de busca inválido')
+        kinds=[kind] if kind is not None else list(KINDS)
+        ki=int(cursor.get('kind',0));ci=int(cursor.get('category',0));offset=int(cursor.get('offset',0))
         if not 0<=ki<len(kinds) or ci<0 or offset<0:raise ValueError('Posição inválida')
         while ki<len(kinds):
             kind=kinds[ki];cats=self.categories(owner,revision,source,kind)

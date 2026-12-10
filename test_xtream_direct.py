@@ -383,6 +383,19 @@ class DirectTests(unittest.TestCase):
         with self.assertRaises(ValueError):d.resolve_item('a','v1',self.a,'movie','1','999999')
         self.assertIsNotNone(d.search('a','v1',self.a,'x')['next'])
         with self.assertRaises(ValueError):d.search('a','v1',self.a,'!')
+    def test_scoped_search_never_crosses_content_type(self):
+        d=self.direct
+        cursor=None;results=[];calls=0
+        while True:
+            p=d.search('a','v1',self.a,'Filme',cursor,limit=17,kind='movie')
+            self.assertTrue(all(i['kind']=='movie' for i in p['items']))
+            results.extend(p['items']);cursor=p['next'];calls+=1
+            self.assertLess(calls,100)
+            if cursor is None:break
+        self.assertEqual(len({(i['category'],i['id']) for i in results}),len(results))
+        self.assertEqual(len(results),123)
+        with self.assertRaises(ValueError):d.search('a','v1',self.a,'Filme',kind='unknown')
+        with self.assertRaises(ValueError):d.search('a','v1',self.a,'Filme',kind='movie',cursor={'kind':1})
     def test_live_search_normalized_fragments(self):
         from xtream_direct import search_terms,matches_title
         for q in ('acao','heroi','herói ação','CAO RÓI','çã'):
