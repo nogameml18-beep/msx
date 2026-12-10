@@ -7,7 +7,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     const get=id=>{const n=root.querySelector('#'+id);if(!n)throw Error('Missing Cinema control '+id);return n};
     const bar=get('mediaSeek'),back=get('mediaBack10'),forward=get('mediaForward10'),toggle=get('mediaToggle'),
         elapsed=get('mediaElapsed'),duration=get('mediaDuration');
-    let disposed=false,busy=false,serial=0,lastSaved=null,lastSavedDrawn=-1,ended=false,endedAtDrawn=-1,raf=0,lastUpdate=0;
+    let pendingRelative=0,disposed=false,busy=false,serial=0,lastSaved=null,lastSavedDrawn=-1,ended=false,endedAtDrawn=-1,raf=0,lastUpdate=0;
     const valid=()=>!disposed&&isCurrent(scope);
     const clock=n=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'—';
     function checkpoint(force=false){
@@ -21,7 +21,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     function refresh(){
         const ready=valid()&&engine.ready&&!engine.closed&&!engine.error&&Number.isFinite(engine.duration)&&engine.duration>0;
         const usable=ready&&!busy;
-        bar.disabled=back.disabled=forward.disabled=toggle.disabled=!usable;
+        bar.disabled=!ready;back.disabled=forward.disabled=toggle.disabled=!usable;
         bar.max=String(ready?Math.floor(engine.duration):0);
         if(root.activeElement!==bar||!usable)bar.value=String(ready?Math.floor(engine.currentTime):0);
         elapsed.textContent=clock(engine.currentTime);
@@ -53,10 +53,11 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
         }catch(e){
             if(valid()&&id===serial)onError(e);
         }finally{
-            if(valid()&&id===serial){busy=false;refresh();onCommandComplete(scope)}
+            if(valid()&&id===serial){busy=false;refresh();onCommandComplete(scope);if(pendingRelative){const delta=pendingRelative;pendingRelative=0;seekRelative(delta)}}
         }
     }
     function seek(seconds){return command(()=>engine.seek(Math.max(0,Math.min(engine.duration-.1,seconds))))}
+    function seekRelative(delta){if(!valid()||!engine.ready||engine.closed||engine.error||!Number.isFinite(delta))return;if(busy){pendingRelative=Math.max(-3600,Math.min(3600,pendingRelative+delta));return}return seek(engine.currentTime+delta)}
     const handlers=[
         [back,'click',()=>seek(engine.currentTime-10)],
         [forward,'click',()=>seek(engine.currentTime+10)],
@@ -74,5 +75,5 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     }
     for(const [node,event,fn] of handlers)node.addEventListener(event,fn);
     refresh();raf=requestAnimationFrame(loop);
-    return {dispose,refresh,seek,selectAudio:index=>command(()=>engine.selectAudio(index))};
+    return {dispose,refresh,seek,seekRelative,selectAudio:index=>command(()=>engine.selectAudio(index))};
 }
