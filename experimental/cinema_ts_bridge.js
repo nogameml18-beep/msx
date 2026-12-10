@@ -69,6 +69,8 @@
     stop=function(){expectedRetry=null;expectedAudio=null;dispose(true);return originalStop()};
     retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope)){expectedRetry=session.scope.item;expectedAudio=session.engine&&session.engine.audioTracks[session.engine.track]||session.audioPreference||null;if(session.engine&&session.engine.confirmedPosition>=10){retryPosition=session.engine.confirmedPosition;saveConfirmedVodCheckpoint(session.scope,{position:retryPosition,duration:session.engine.duration,completed:false})}}return originalRetry()};
     refreshTransport=function(){if(session){if(session.binding)session.binding.refresh();return}return originalRefresh()};
+    var originalVodRemoteSeek=vodRemoteSeek;
+    vodRemoteSeek=function(delta){if(session){if(session.binding)session.binding.seekRelative(delta);return}return originalVodRemoteSeek(delta)};
     ['loadedmetadata','durationchange','timeupdate','playing','pause','ended','error','progress','emptied'].forEach(function(event){$('video').removeEventListener(event,originalRefresh);$('video').addEventListener(event,refreshTransport)});
     applyTransportFit=function(){originalFit();if(session)session.canvas.style.objectFit=['contain','cover','fill'][transportFit]};
     function error(s,cause){

@@ -721,6 +721,12 @@ class BrowserTests(unittest.TestCase):
                     page.set_viewport_size({'width':854,'height':400})
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth+1"))
                     page.set_viewport_size({'width':1280,'height':720})
+                    # Category field also accepts a title with OK, without changing its filtering behaviour while typing.
+                    page.get_by_role('textbox',name='Filtrar categorias').fill('acao 63')
+                    page.get_by_role('textbox',name='Filtrar categorias').press('Enter')
+                    expect(page.locator('#content .tile').filter(has_text='Filme 63')).to_be_visible(timeout=15000)
+                    expect(page.locator('#search')).to_have_value('acao 63')
+                    print('WV_CATEGORY_FIELD_TITLE_SEARCH PASS',flush=True)
                     # Search must preserve access to all results while bounding DOM nodes.
                     if not page.locator('#search').is_visible():page.locator('#searchShortcut').click()
                     page.locator('#search').fill('Filme')
