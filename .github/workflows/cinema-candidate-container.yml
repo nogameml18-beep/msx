@@ -1,7 +1,7 @@
 name: Cinema candidate container qualification
 on:
   push:
-    branches: [whovision-cinema-v1, homologacao-ativacao-premium, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home]
+    branches: [whovision-cinema-v1, homologacao-ativacao-premium, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical]
     paths: [Dockerfile.cinema-candidate, Dockerfile.cinema-homologation, requirements.txt, build_media_assets.sh, build_cinema_ts_assets.sh, cinema_candidate.py, cinema_homologation.py, server.py, test_cinema_candidate.py, test_gateway_browser.py, test_browser_player.py, test_vod_formats.py, test_resume_player.cjs, 'experimental/**', .github/workflows/cinema-candidate-container.yml]
   workflow_dispatch:
 permissions:
@@ -199,7 +199,7 @@ jobs:
           print('WV_HOMOLOGATION_VOLUME_REUSE '+json.dumps({'databases':2,'integrity':True,'markersPreserved':True,'recreatedContainer':True,'optOutRollback':True,'msxEntryPreserved':True}))
           PY
       - name: Qualify HTTP TS seek and resume and both Live catalogs using packaged homologation runtime
-        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home'
+        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical'
         shell: bash
         run: |
           set -euo pipefail
