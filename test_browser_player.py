@@ -630,6 +630,28 @@ class BrowserTests(unittest.TestCase):
                     films.first.focus();page.keyboard.press('ArrowLeft')
                     expect(films.first).to_be_focused()
                     page.keyboard.press('ArrowRight');expect(films.nth(1)).to_be_focused()
+                    # Burst of actual legacy key events must move once per event
+                    # without rescanning the entire document or the current rail.
+                    result=page.evaluate("""() => {
+                        const first=document.activeElement, rail=first.closest('.rail');
+                        const cards=Array.from(rail.querySelectorAll('.tile'));
+                        const start=cards.indexOf(first), docQuery=document.querySelectorAll, railQuery=rail.querySelectorAll;
+                        let globalScans=0,railScans=0,moves=0;
+                        document.querySelectorAll=function(...args){globalScans++;return docQuery.apply(this,args)};
+                        rail.querySelectorAll=function(...args){railScans++;return railQuery.apply(this,args)};
+                        try{
+                          for(const [delta,code] of [[1,39],[1,39],[-1,37],[-1,37]]){
+                            const before=cards.indexOf(document.activeElement);
+                            const e=new KeyboardEvent('keydown',{key:'Unidentified',bubbles:true,cancelable:true,repeat:true});
+                            Object.defineProperty(e,'keyCode',{value:code});
+                            document.activeElement.dispatchEvent(e);
+                            if(e.defaultPrevented&&cards.indexOf(document.activeElement)===before+delta)moves++;
+                          }
+                          return {globalScans,railScans,moves,restored:cards.indexOf(document.activeElement)===start};
+                        }finally{document.querySelectorAll=docQuery;rail.querySelectorAll=railQuery}
+                    }""")
+                    self.assertEqual(result,{'globalScans':0,'railScans':0,'moves':4,'restored':True})
+                    print('WV_REMOTE_RAIL_FAST_PATH PASS '+json.dumps(result),flush=True)
                     page.keyboard.press('ArrowDown')
                     expect(page.locator('.homeSection').filter(has=page.get_by_role('heading',name='Séries em destaque')).locator('.tile:focus')).to_have_count(1)
                     page.keyboard.press('ArrowUp')
