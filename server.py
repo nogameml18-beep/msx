@@ -439,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve_hls_pilot(self,path):
         if not self.hls_pilot_enabled():return self.send(404,{'error':'Não encontrado'})
-        from hls_http_transport import PREFIX,upstream,rewrite_manifest,bounded_read,MANIFEST_MAX,MEDIA_MAX,browser_range,stream_media,OriginFailure
+        from hls_http_transport import PREFIX,upstream,rewrite_manifest,bounded_read,MANIFEST_MAX,MEDIA_MAX,browser_range,stream_media,OriginFailure,stream_failure_reason
         parts=path[len(PREFIX):].split('/')
         if len(parts)!=2 or urlsplit(self.path).query:return self.send(400,{'error':'Requisição HLS inválida'})
         origins=self.headers.get_all('Origin',[]);sites=self.headers.get_all('Sec-Fetch-Site',[])
@@ -492,7 +492,12 @@ class Handler(BaseHTTPRequestHandler):
                     chunks=stream_media(response,charge,lambda:self.authorized_hls(row),live=live_ts) if live_ts or mp4 else bounded_read(response,MEDIA_MAX,charge)
                     for chunk in chunks:self.wfile.write(chunk)
         except (PermissionError,RuntimeError,ValueError,OSError) as error:
-            if started:self.close_connection=True;return
+            if started:
+                self.close_connection=True
+                if parts[1].endswith(('.mp4','.mkv')):
+                    reason=stream_failure_reason(error)
+                    if reason:print('WV_MEDIA_STREAM '+json.dumps({'format':'mkv' if parts[1].endswith('.mkv') else 'mp4','reason':reason}),flush=True)
+                return
             if isinstance(error,PermissionError):return self.send(403,{'error':'Sessão HLS não autorizada'})
             if isinstance(error,RuntimeError):return self.send(429,{'error':'Limite do transporte HLS atingido'})
             code=error.code if isinstance(error,OriginFailure) else 'INVALID_MEDIA_RESPONSE'
