@@ -147,7 +147,14 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
             @contextlib.contextmanager
             def catalog(url):
                 with provider(url) as source: rows=json.load(source)
-                if parse_qs(urlsplit(url).query).get('action')==['get_vod_streams']:
+                action=parse_qs(urlsplit(url).query).get('action')
+                if action==['get_live_categories']:
+                    rows.append({'category_id':'2','category_name':'ZZ Laboratorio'})
+                elif action==['get_live_streams']:
+                    # Distinct Xtream category, returned by the synthetic provider API.
+                    # Keep the original three channels in category 1 unchanged.
+                    rows.extend({'stream_id':100+n,'category_id':'2','name':f'Canal Lab {n:03d}'} for n in range(1,66))
+                if action==['get_vod_streams']:
                     for row in rows:
                         if row['stream_id'] in (1,2,3,4):
                             row['container_extension']='m3u8' if row['stream_id'] in (1,3) else 'ts'
@@ -524,6 +531,82 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         print('WV_LIVE_MENU_FOCUS_AND_PENDING_ZAP PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','backRestoresOpener':True,'noBackgroundPlay':True}),flush=True)
                     finally:
                         page.unroute(route_pattern,record_play)
+                def verify_live_guide_pagination(channel_name):
+                    page_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/page'
+                    play_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/play'
+                    play_calls=[]
+                    def observe_pagination_play(route):
+                        play_calls.append(1)
+                        route.continue_()
+                    page.route(play_pattern,observe_pagination_play)
+                    page.evaluate("""()=>{
+                        const v=document.getElementById('video');
+                        window.wvPaginationVideo=v;window.wvPaginationMediaEvents=[];
+                        window.wvPaginationObserve=e=>window.wvPaginationMediaEvents.push(e.type);
+                        for(const event of ['pause','emptied','loadstart','error'])v.addEventListener(event,window.wvPaginationObserve);
+                    }""")
+                    try:
+                        # Navigate a real 65-channel category without tuning any of its items.
+                        page.locator('#video').focus()
+                        page.keyboard.press('ArrowRight')
+                        guide=page.locator('#wvQuickGuide')
+                        page.locator('#wvQuickCategory').focus()
+                        page.keyboard.press('Enter')
+                        guide.get_by_role('button',name='ZZ Laboratorio',exact=True).focus()
+                        page.keyboard.press('Enter')
+                        channels=guide.locator('.wvQuickChannel')
+                        expect(channels).to_have_count(60)
+                        first_page=channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))")
+                        self.assertEqual(len(set(first_page)),60)
+                        next_page=guide.get_by_role('button',name='Mais canais',exact=True)
+                        prev_page=guide.locator('.wvQuickFooter').get_by_role('button',name='Anterior',exact=True,include_hidden=True)
+                        expect(next_page).to_be_visible()
+                        expect(prev_page).to_be_hidden()
+                        failures=[]
+                        def fail_next(route):
+                            failures.append(1)
+                            route.fulfill(status=503,content_type='application/json',body=json.dumps({'error':'Temporary fixture outage'}))
+                        page.route(page_pattern,fail_next)
+                        try:
+                            next_page.focus()
+                            page.keyboard.press('Enter')
+                            expect(guide.locator('.wvQuickStatus')).to_contain_text('Categoria anterior preservada')
+                            expect(channels).to_have_count(60)
+                            self.assertEqual(channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))"),first_page)
+                            expect(next_page).to_be_visible()
+                            expect(prev_page).to_be_hidden()
+                            expect(channels.first).to_be_focused()
+                            self.assertEqual(len(failures),1)
+                        finally:
+                            page.unroute(page_pattern,fail_next)
+                        next_page.focus()
+                        page.keyboard.press('Enter')
+                        expect(channels).to_have_count(5)
+                        second_page=channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))")
+                        self.assertEqual(len(set(first_page+second_page)),65)
+                        expect(prev_page).to_be_visible()
+                        expect(next_page).to_be_hidden()
+                        prev_page.focus()
+                        page.keyboard.press('Enter')
+                        expect(channels).to_have_count(60)
+                        self.assertEqual(channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))"),first_page)
+                        fire_back()
+                        expect(guide).to_have_count(0)
+                        expect(page.locator('#video')).to_be_focused()
+                        expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text(channel_name)
+                        self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
+                        self.assertEqual(set(first_page+second_page),{f'Canal Lab {n:03d}' for n in range(1,66)})
+                        self.assertTrue(page.evaluate("()=>{const v=document.getElementById('video');return v===window.wvPaginationVideo&&v.readyState>=2&&!v.paused&&!v.error}"))
+                        self.assertEqual(play_calls,[],'Guide pagination must not request a new playback authorization')
+                        self.assertEqual(page.evaluate('window.wvPaginationMediaEvents'),[],'Guide pagination interrupted the playing video')
+                        print('WV_LIVE_GUIDE_PAGINATION PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','channels':65,'pages':[60,5],'rollback503':True,'sameChannel':True,'focusRestored':True,'newPlayRequests':0,'mediaInterruptions':0}),flush=True)
+                    finally:
+                        page.unroute(play_pattern,observe_pagination_play)
+                        page.evaluate("""()=>{
+                            const v=window.wvPaginationVideo;
+                            for(const event of ['pause','emptied','loadstart','error'])v.removeEventListener(event,window.wvPaginationObserve);
+                            delete window.wvPaginationVideo;delete window.wvPaginationObserve;delete window.wvPaginationMediaEvents;
+                        }""")
                 if direct_m3u:
                     page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
                     categories=page.locator('.liveCategories .categoryButton')
@@ -583,55 +666,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.locator('#wvLiveInfo').get_by_role('button',name='Último canal').click()
                     expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 2',timeout=20000)
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
-                    # Navigate a real 65-channel category without tuning any of its items.
-                    page.locator('#video').focus()
-                    page.keyboard.press('ArrowRight')
-                    guide=page.locator('#wvQuickGuide')
-                    page.locator('#wvQuickCategory').focus()
-                    page.keyboard.press('Enter')
-                    guide.get_by_role('button',name='ZZ Laboratorio',exact=True).focus()
-                    page.keyboard.press('Enter')
-                    channels=guide.locator('.wvQuickChannel')
-                    expect(channels).to_have_count(60)
-                    first_page=channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))")
-                    self.assertEqual(len(set(first_page)),60)
-                    next_page=guide.get_by_role('button',name='Mais canais',exact=True)
-                    prev_page=guide.locator('.wvQuickFooter').get_by_role('button',name='Anterior',exact=True,include_hidden=True)
-                    expect(next_page).to_be_visible()
-                    expect(prev_page).to_be_hidden()
-                    failures=[]
-                    def fail_next(route):
-                        failures.append(1)
-                        route.fulfill(status=503,content_type='application/json',body=json.dumps({'error':'Temporary fixture outage'}))
-                    page.route('**/api/device/catalog/page',fail_next)
-                    try:
-                        next_page.focus()
-                        page.keyboard.press('Enter')
-                        expect(guide.locator('.wvQuickStatus')).to_contain_text('Categoria anterior preservada')
-                        expect(channels).to_have_count(60)
-                        self.assertEqual(channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))"),first_page)
-                        expect(next_page).to_be_visible()
-                        expect(prev_page).to_be_hidden()
-                        self.assertEqual(len(failures),1)
-                    finally:
-                        page.unroute('**/api/device/catalog/page',fail_next)
-                    next_page.focus()
-                    page.keyboard.press('Enter')
-                    expect(channels).to_have_count(5)
-                    second_page=channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))")
-                    self.assertEqual(len(set(first_page+second_page)),65)
-                    expect(prev_page).to_be_visible()
-                    expect(next_page).to_be_hidden()
-                    prev_page.focus()
-                    page.keyboard.press('Enter')
-                    expect(channels).to_have_count(60)
-                    self.assertEqual(channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))"),first_page)
-                    fire_back()
-                    expect(guide).to_have_count(0)
-                    expect(page.locator('#video')).to_be_focused()
-                    expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 2')
-                    self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
-                    print('WV_LIVE_GUIDE_PAGINATION PASS '+json.dumps({'catalog':'m3u','channels':65,'pages':[60,5],'rollback503':True,'sameChannel':True}),flush=True)
+                    verify_live_guide_pagination('Canal M3U 2')
                     page.keyboard.press('Escape')
                     expect(page.locator('#catalog')).to_be_visible()
                     print('WV_LIVE_M3U_ZAP '+json.dumps({'guide':True,'ts':True,'hls':True,'last_channel':True,'missing_epg':True}),flush=True)
@@ -820,6 +855,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#video')).to_be_focused()
                         expect(page.locator('#play')).to_be_visible()
                         print('WV_LIVE_REMOTE_MODE_ISOLATION PASS',flush=True)
+                        # The M3U path alone cannot qualify Xtream's offset API.
+                        verify_live_guide_pagination(channel_name)
+                        self.assertEqual(zap_calls,[])
                         expect(page.locator('#play')).to_be_visible()
                         page.locator('#video').focus()
                         page.keyboard.press('ArrowUp')
