@@ -1,7 +1,7 @@
 name: Admin verification
 on:
   push:
-    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente, estabilidade-player-soak-v1, whovision-cinema-v1, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home]
+    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente, estabilidade-player-soak-v1, whovision-cinema-v1, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical]
   workflow_dispatch:
 permissions:
   contents: read
