@@ -283,6 +283,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
                     pos='confirmedPosition' if fmt=='ts' else 'currentTime'
                     page.wait_for_function(f"({engine})?.{pos}>1",timeout=35000)
+                    if fmt=='ts':
+                        self.assertTrue(page.evaluate("()=>{const v=document.getElementById('video');return v.paused&&!v._wvMediaEngine&&!v.getAttribute('src')&&!!document.querySelector('#experimentalTsCanvas')?._wvTs}"))
+                        print('WV_CINEMA_ASSISTIR_ENGINE '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'engine':'TS Cinema / WebCodecs','legacy':False}),flush=True)
                     expect(page.locator('.wvFullLoading')).to_be_hidden()
                     if fmt=='ts':
                         states=page.evaluate("()=>{window.wvTsLoadingObserver.disconnect();return window.wvTsLoadingEvents}")
@@ -350,6 +353,71 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#catalog')).to_be_visible()
                         print('WV_HOMOLOGATION_HTTP_TS_RESUME '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','checkpoint':saved[0]['position'],'resumed':resumed,'sameProfile':True,'confirmedForwardBack':True}),flush=True)
                     print('WV_GATEWAY_PLAYBACK '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
+                if homologation:
+                    # A short-host Cinema page remains Cinema even when TS opt-in is off.
+                    # Use actual handler and actual authorized HTTP/HTTPS sources.
+                    def select_ts(ident):
+                        page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
+                        page.locator('#content .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
+                        page.locator('#detailPlay').click()
+                        expect(page.locator('#play')).to_be_visible()
+                    def assert_no_legacy():
+                        expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                        expect(page.locator('#video')).not_to_have_attribute('src',re.compile('.+'))
+                        self.assertTrue(page.evaluate("()=>{const v=document.getElementById('video');return v.paused&&!v._wvMediaEngine}"))
+                        expect(page.locator('#mediaSeek')).to_be_disabled()
+                    catalog_name='m3u' if direct_m3u else 'xtream'
+                    with patch.dict(os.environ,{'WV_CINEMA_TS_HOMOLOGATION':'0'}):
+                        disabled=page.reload()
+                        self.assertIn('var cinemaOnly=true;',disabled.text())
+                        self.assertNotIn('window.__wvLabBoundedSource=true;',disabled.text())
+                        self.assertEqual(ctx.request.get(base+'/lab-ts/mediabunny.mjs').status,404)
+                        expect(page.locator('#catalog')).to_be_visible()
+                        for ident in (2,4):
+                            select_ts(ident)
+                            expect(page.locator('#playMsg')).to_contain_text('Motor Cinema MPEG-TS indisponível')
+                            assert_no_legacy()
+                            self.assertEqual(page.locator('#video').evaluate("v=>v._wvMetric.format"),'TS Cinema indisponível')
+                            page.keyboard.press('Escape')
+                            expect(page.locator('#catalog')).to_be_visible()
+                        print('WV_CINEMA_TS_NO_LEGACY_FLAG_OFF PASS '+json.dumps({'catalog':catalog_name,'http':True,'https':True,'warning':True}),flush=True)
+                    enabled=page.reload()
+                    self.assertIn('window.__wvLabBoundedSource=true;',enabled.text())
+                    expect(page.locator('#catalog')).to_be_visible()
+                    page.evaluate("()=>{window.wvSavedVideoDecoder=window.VideoDecoder;window.VideoDecoder=undefined}")
+                    try:
+                        select_ts(2)
+                        expect(page.locator('#playMsg')).to_contain_text('não oferece os recursos necessários para reproduzir MPEG-TS')
+                        assert_no_legacy()
+                        expect(page.locator('#playRetry')).to_be_hidden()
+                        page.keyboard.press('Escape')
+                        expect(page.locator('#catalog')).to_be_visible()
+                    finally:
+                        page.evaluate("()=>{window.VideoDecoder=window.wvSavedVideoDecoder;delete window.wvSavedVideoDecoder}")
+                    print('WV_CINEMA_TS_NO_LEGACY_API_MISSING PASS '+json.dumps({'catalog':catalog_name,'warning':True,'retry':False}),flush=True)
+                    # Fresh page/module cache: fail the real engine module download.
+                    page.reload()
+                    expect(page.locator('#catalog')).to_be_visible()
+                    module_failures=[]
+                    def fail_ts_module(route):
+                        module_failures.append(1)
+                        route.fulfill(status=503,content_type='text/plain',body='Fixture module unavailable')
+                    page.route('**/lab-ts/mediabunny.mjs',fail_ts_module)
+                    try:
+                        select_ts(2)
+                        expect(page.locator('#playMsg')).to_contain_text('Falha no motor TS experimental',timeout=15000)
+                        self.assertGreaterEqual(len(module_failures),1)
+                        self.assertTrue(page.evaluate("()=>{const v=document.getElementById('video');return v.paused&&!v._wvMediaEngine&&!v.getAttribute('src')}"))
+                        expect(page.locator('#mediaSeek')).to_be_disabled()
+                        page.keyboard.press('Escape')
+                        expect(page.locator('#catalog')).to_be_visible()
+                        expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                    finally:
+                        page.unroute('**/lab-ts/mediabunny.mjs',fail_ts_module)
+                    print('WV_CINEMA_TS_NO_LEGACY_MODULE_UNAVAILABLE PASS '+json.dumps({'catalog':catalog_name,'warning':True,'legacy':False}),flush=True)
+                    # A fresh document clears the failed dynamic import before other tests.
+                    page.reload()
+                    expect(page.locator('#catalog')).to_be_visible()
                 # Fault injection: suspend never resolves, as may happen in a
                 # defective media environment. Compress only the startup timer.
                 page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
