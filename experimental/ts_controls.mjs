@@ -46,14 +46,14 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     }
     async function command(fn){
         if(!valid()||busy||!engine.ready||engine.closed||engine.error)return;
-        busy=true;const id=++serial;refresh();
+        const focused=root.activeElement;busy=true;const id=++serial;refresh();
         try{
             onCommand(scope);await fn();
             if(valid()&&id===serial){if(ended&&engine.drawn>endedAtDrawn&&engine.confirmedPosition<engine.duration-.5)ended=false;checkpoint(true)}
         }catch(e){
             if(valid()&&id===serial)onError(e);
         }finally{
-            if(valid()&&id===serial){busy=false;refresh();onCommandComplete(scope)}
+            if(valid()&&id===serial){busy=false;refresh();if(focused===bar&&root.activeElement===root.body&&!bar.disabled&&typeof bar.focus==='function')bar.focus();onCommandComplete(scope)}
         }
     }
     function seek(seconds){return command(()=>engine.seek(Math.max(0,Math.min(engine.duration-.1,seconds))))}
