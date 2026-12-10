@@ -76,6 +76,29 @@ class HlsTransportTests(unittest.TestCase):
         self.assertEqual(b''.join(hls.stream_media(Reply(b'abcdef'),charged.append,lambda:True)),b'abcdef')
         self.assertEqual(sum(charged),6)
         with self.assertRaises(ValueError):list(hls.stream_media(Reply(b'abc'),lambda n:None,lambda:True))
+    def test_progressive_failure_reasons_and_unchanged_budgets(self):
+        self.assertEqual(hls.SESSION_BYTES,1024**3)
+        self.assertEqual(hls.HOURLY_BYTES,2*1024**3)
+        sessions=hls.HlsSessions()
+        ticket,ident=sessions.issue('device','hash','owner','revision','m3u','http://example.invalid/a.mp4',kind='mp4').split('/')[-2:]
+        with sessions.lease(ticket,ident,lambda row:True) as (row,url,manifest):
+            with patch.object(hls,'SESSION_BYTES',4),patch.object(hls,'HOURLY_BYTES',6):
+                sessions.charge(row,4)
+                with self.assertRaises(hls.MediaLimit) as err:sessions.charge(row,1)
+                self.assertEqual(hls.stream_failure_reason(err.exception),'SESSION_BYTE_LIMIT')
+                self.assertEqual((row.used,sessions.used),(4,4))
+            with patch.object(hls,'SESSION_BYTES',100),patch.object(hls,'HOURLY_BYTES',6):
+                with self.assertRaises(hls.MediaLimit) as err:sessions.charge(row,3)
+                self.assertEqual(hls.stream_failure_reason(err.exception),'HOURLY_BYTE_LIMIT')
+        class Reply(io.BytesIO):
+            def getheader(self,name):return '6' if name=='Content-Length' else None
+        with self.assertRaises(hls.OriginFailure) as err:list(hls.stream_media(Reply(b'abc'),lambda n:None,lambda:True))
+        self.assertEqual(hls.stream_failure_reason(err.exception),'INCOMPLETE_MEDIA')
+        self.assertIsNone(hls.stream_failure_reason(BrokenPipeError('private url')))
+        self.assertIsNone(hls.stream_failure_reason(ConnectionResetError('private url')))
+        self.assertEqual(hls.stream_failure_reason(hls.OriginFailure('private url')),'INVALID_MEDIA_RESPONSE')
+        self.assertEqual(hls.stream_failure_reason(PermissionError('private url')),'AUTHORIZATION_ENDED')
+        print('WV_PROGRESSIVE_STREAM_DIAGNOSTICS PASS',flush=True)
     def test_bounded_reader(self):
         class Reply(io.BytesIO):
             def getheader(self,name):return None
