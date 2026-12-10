@@ -490,7 +490,11 @@ class Handler(BaseHTTPRequestHandler):
                     for key,value in headers.items():self.send_header(key,value)
                     started=True;self.end_headers();self.close_connection=True
                     chunks=stream_media(response,charge,lambda:self.authorized_hls(row),live=live_ts) if live_ts or mp4 else bounded_read(response,MEDIA_MAX,charge)
-                    for chunk in chunks:self.wfile.write(chunk)
+                    for chunk in chunks:
+                        try:self.wfile.write(chunk)
+                        except (BrokenPipeError,ConnectionResetError):
+                            # Browser seek/stop can cancel an outstanding range normally.
+                            return
         except (PermissionError,RuntimeError,ValueError,OSError) as error:
             if started:
                 self.close_connection=True
