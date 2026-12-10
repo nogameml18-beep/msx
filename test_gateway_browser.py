@@ -77,6 +77,13 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
     def test_four_transports(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             folder=Path(tmp)
+            homologation=os.environ.get('WV_HOMOLOGATION_IMAGE_E2E')=='1'
+            if homologation:
+                from cinema_homologation import SHORT_HOST, SHORT_ORIGIN, eligible
+                self.assertEqual(Path(server.__file__).resolve(),Path('/app/server.py'))
+                self.assertTrue(server.RAILWAY and server.TS_PILOT is not None and server.HLS_PILOT is not None)
+                self.assertTrue(eligible(os.environ,server.PUBLIC_ORIGINS,[SHORT_HOST]))
+                self.assertEqual(os.environ.get('WV_CINEMA_TS_CANDIDATE'),'0')
             generate(folder)
             cert,key=folder/'cert.pem',folder/'key.pem'
             subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=provider.invalid','-addext','subjectAltName=DNS:provider.invalid,IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -112,8 +119,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     self.end_headers()
                     try:self.wfile.write(data[start:end+1])
                     except (BrokenPipeError,ConnectionResetError):pass
-            def listener(handler,tls=False):
-                srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler)
+            def listener(handler,tls=False,port=0):
+                cls=server.BoundedHTTPServer if homologation and handler is server.Handler else http.server.ThreadingHTTPServer
+                srv=cls(('127.0.0.1',port),handler)
                 if tls:srv.socket=tls_context.wrap_socket(srv.socket,server_side=True)
                 thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
                 stack.callback(srv.server_close);stack.callback(thread.join,2);stack.callback(srv.shutdown)
@@ -132,12 +140,21 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
             stack.enter_context(patch.object(hls,'public_addresses',addresses))
             stack.enter_context(patch.object(socket,'create_connection',routed))
             stack.enter_context(patch.object(ssl,'create_default_context',return_value=trusted))
-            stack.enter_context(patch.multiple(server,DB=folder/'legacy.sqlite3',PASSWORD='fixture-test-password',ADMIN_EMAIL='admin@example.invalid',RAILWAY=False,PUBLIC='',PUBLIC_ORIGINS={},TS_PILOT=ts.PilotGrants(),HLS_PILOT=hls.HlsSessions()))
+            fixture_state=dict(DB=folder/'legacy.sqlite3',PASSWORD='fixture-test-password',ADMIN_EMAIL='admin@example.invalid')
+            if not homologation:fixture_state.update(RAILWAY=False,PUBLIC='',PUBLIC_ORIGINS={},TS_PILOT=ts.PilotGrants(),HLS_PILOT=hls.HlsSessions())
+            stack.enter_context(patch.multiple(server,**fixture_state))
             server.SESSIONS.clear();server.ATTEMPTS.clear();server.init()
             @contextlib.contextmanager
             def catalog(url):
                 with provider(url) as source: rows=json.load(source)
-                if parse_qs(urlsplit(url).query).get('action')==['get_vod_streams']:
+                action=parse_qs(urlsplit(url).query).get('action')
+                if action==['get_live_categories']:
+                    rows.append({'category_id':'2','category_name':'ZZ Laboratorio'})
+                elif action==['get_live_streams']:
+                    # Distinct Xtream category, returned by the synthetic provider API.
+                    # Keep the original three channels in category 1 unchanged.
+                    rows.extend({'stream_id':100+n,'category_id':'2','name':f'Canal Lab {n:03d}'} for n in range(1,66))
+                if action==['get_vod_streams']:
                     for row in rows:
                         if row['stream_id'] in (1,2,3,4):
                             row['container_extension']='m3u8' if row['stream_id'] in (1,3) else 'ts'
@@ -165,8 +182,10 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         result=cinema_candidate.response(path,html,Path(server.__file__).parent,verified_bundle=bundle)
                         if result:return self.send(*result)
                     return super().do_GET()
-            front=listener(Front,True)
-            base='https://127.0.0.1:'+str(front.server_port)
+            # In the deployment-image gate use the original handler, not the
+            # laboratory renderer or forced pilot methods. TLS is local only.
+            front=listener(server.Handler if homologation else Front,True,443 if homologation else 0)
+            base=SHORT_ORIGIN if homologation else 'https://127.0.0.1:'+str(front.server_port)
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(channel='chromium')
                 ctx=browser.new_context(viewport={'width':1280,'height':720},ignore_https_errors=True)
@@ -194,8 +213,17 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         document.activeElement.dispatchEvent(event);
                         if(!event.defaultPrevented)throw Error('Remote navigation not consumed: '+args.code);
                     }""",{'code':code,'key':key,'repeat':repeat})
-                page.goto(base+'/tv')
+                initial=page.goto(base+'/tv')
                 self.assertTrue(page.evaluate("window.isSecureContext && location.protocol==='https:' && typeof VideoDecoder==='function'"))
+                if homologation:
+                    import hashlib
+                    self.assertEqual(initial.status,200)
+                    self.assertIn('var cinemaOnly=true;',initial.text())
+                    self.assertIn('window.__wvLabBoundedSource=true;',initial.text())
+                    module=ctx.request.get(base+'/lab-ts/mediabunny.mjs')
+                    self.assertEqual(module.status,200)
+                    self.assertEqual(hashlib.sha256(module.body()).hexdigest(),'10d057e8c1083f9bcdbf7e7bd3a4bc48f71484c199574aabf8eaa60d9efd6b66')
+                    print('WV_HOMOLOGATION_IMAGE_ENGINE_ACTIVE PASS',flush=True)
                 expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                 mac=page.locator('#code').inner_text()
                 login=ctx.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
@@ -213,6 +241,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     for ident,ext in ((2,'ts'),(3,'m3u8')):
                         rows.extend([f'#EXTINF:-1 group-title="TV aberta",Canal M3U {ident}',f'http://provider.invalid/live/test/fake/{ident}.{ext}'])
                     rows.extend(['#EXTINF:-1 group-title="Esportes",Canal M3U 4','http://provider.invalid/live/test/fake/4.ts'])
+                    # Synthetic category spanning two actual catalogue pages; never tuned.
+                    for n in range(1,66):
+                        rows.extend([f'#EXTINF:-1 group-title="ZZ Laboratorio",Canal Lab {n:03d}',f'http://provider.invalid/live/test/fake/{100+n}.ts'])
                     imported=jobs.store.import_stream(server.device_code(mac),io.BytesIO(('\n'.join(rows)+'\n').encode()))
                     self.assertTrue(imported['version'])
                 else:
@@ -229,6 +260,22 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         resolve_calls.append(1)
                         route.continue_()
                     page.route('**/api/device/xtream/resolve',observe_resolve)
+                    if fmt=='ts':
+                        # Observe the real Premium loader lifecycle, including the
+                        # frame count at the instant the loading panel is hidden.
+                        page.evaluate("""()=>{
+                            const root=document.getElementById('play');
+                            const events=window.wvTsLoadingEvents=[];
+                            const observer=new MutationObserver(()=>{
+                                const panel=root.querySelector('.wvFullLoading');
+                                if(!panel)return;
+                                const open=!panel.hidden;
+                                if(!events.length||events[events.length-1].open!==open)
+                                    events.push({open,drawn:root.querySelector('#experimentalTsCanvas')?._wvTs?.drawn||0});
+                            });
+                            observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
+                            window.wvTsLoadingObserver=observer;
+                        }""")
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
                     self.assertEqual(resolve_calls,[],'Valid signed catalog token should avoid redundant resolve')
@@ -236,14 +283,33 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
                     pos='confirmedPosition' if fmt=='ts' else 'currentTime'
                     page.wait_for_function(f"({engine})?.{pos}>1",timeout=35000)
+                    if fmt=='ts':
+                        self.assertTrue(page.evaluate("()=>{const v=document.getElementById('video');return v.paused&&!v._wvMediaEngine&&!v.getAttribute('src')&&!!document.querySelector('#experimentalTsCanvas')?._wvTs}"))
+                        print('WV_CINEMA_ASSISTIR_ENGINE '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'engine':'TS Cinema / WebCodecs','legacy':False}),flush=True)
+                    expect(page.locator('.wvFullLoading')).to_be_hidden()
+                    if fmt=='ts':
+                        states=page.evaluate("()=>{window.wvTsLoadingObserver.disconnect();return window.wvTsLoadingEvents}")
+                        self.assertTrue(any(e['open'] for e in states),states)
+                        opened=next(i for i,e in enumerate(states) if e['open'])
+                        closed=next((e for e in states[opened+1:] if not e['open']),None)
+                        self.assertIsNotNone(closed,states)
+                        self.assertGreater(closed['drawn'],0,states)
+                        expect(page.locator('#mediaTracks')).to_be_enabled()
+                        expect(page.locator('#mediaToggle')).to_be_enabled()
+                        print('WV_PREMIUM_TS_LOADING '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'firstFrame':True,'loaderHidden':True}),flush=True)
                     page.locator('#mediaToggle').click()
                     page.wait_for_function(f"({engine})?.paused")
                     expect(page.locator('#mediaSeek')).to_be_enabled()
                     old=page.evaluate(f"({engine}).currentTime")
                     page.locator('#mediaForward10').click()
                     page.wait_for_function(f"(old)=>Math.abs(({engine}).currentTime-(old+10))<1",arg=old,timeout=15000)
+                    if homologation and fmt=='ts':
+                        page.wait_for_function(f"(old)=>Math.abs(({engine}).confirmedPosition-(old+10))<1.5",arg=old,timeout=15000)
+                        expect(page.locator('#mediaSeek')).to_be_enabled()
                     page.locator('#mediaBack10').click()
                     page.wait_for_function(f"(old)=>Math.abs(({engine}).currentTime-old)<1",arg=old,timeout=15000)
+                    if homologation and fmt=='ts':
+                        page.wait_for_function(f"(old)=>Math.abs(({engine}).confirmedPosition-old)<1.5",arg=old,timeout=15000)
                     # A TS seek publishes its position before the async command
                     # releases the controls. Wait for readiness, like a real remote user.
                     expect(page.locator('#mediaSeek')).to_be_enabled()
@@ -264,13 +330,355 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     if fmt=='ts':self.assertTrue(any(r for p,n,r in events))
                     elif fmt=='hls':self.assertTrue(any(n.endswith('.ts') for p,n,r in events))
                     else:self.assertTrue(any(n.endswith('.mp4') and r for p,n,r in events))
+                    checkpoint=page.evaluate(f"({engine})?.{pos}")
                     page.keyboard.press('Escape')
                     expect(page.locator('#catalog')).to_be_visible()
+                    if homologation and fmt=='ts' and protocol=='http':
+                        # Closing the player and reloading must retain the actual
+                        # decoded checkpoint in the selected profile, not start at zero.
+                        expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                        record="""()=>Object.keys(localStorage).filter(k=>k.includes('wv_resume_v1')).flatMap(k=>Object.values(JSON.parse(localStorage.getItem(k)||'{}')).filter(r=>r.name==='Filme 2').map(r=>({key:k,position:r.position})))"""
+                        saved=page.evaluate(record)
+                        self.assertEqual(len(saved),1,saved)
+                        self.assertGreaterEqual(saved[0]['position'],checkpoint-1.5)
+                        page.reload()
+                        tile=page.locator('.continueTile').filter(has_text='Filme 2')
+                        expect(tile).to_be_visible(timeout=15000)
+                        self.assertEqual(page.evaluate(record),saved)
+                        tile.click()
+                        if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                        page.wait_for_function("p=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs;return e?.drawn>0&&e.confirmedPosition>=p-1.5&&e.confirmedPosition<=p+4}",arg=saved[0]['position'],timeout=15000)
+                        resumed=page.evaluate("document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition")
+                        page.keyboard.press('Escape')
+                        expect(page.locator('#catalog')).to_be_visible()
+                        print('WV_HOMOLOGATION_HTTP_TS_RESUME '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','checkpoint':saved[0]['position'],'resumed':resumed,'sameProfile':True,'confirmedForwardBack':True}),flush=True)
                     print('WV_GATEWAY_PLAYBACK '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'format':fmt,'played':True,'pause':True,'forward10':True,'back10':True,'seek':True,'frontendHTTPS':True,'originRequests':len(events)}),flush=True)
+                if homologation:
+                    # A short-host Cinema page remains Cinema even when TS opt-in is off.
+                    # Use actual handler and actual authorized HTTP/HTTPS sources.
+                    def select_ts(ident):
+                        page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
+                        page.locator('#content .tile').filter(has=page.get_by_text('Filme '+str(ident),exact=True)).first.click()
+                        page.locator('#detailPlay').click()
+                        expect(page.locator('#play')).to_be_visible()
+                    def assert_no_legacy():
+                        expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                        expect(page.locator('#video')).not_to_have_attribute('src',re.compile('.+'))
+                        self.assertTrue(page.evaluate("()=>{const v=document.getElementById('video');return v.paused&&!v._wvMediaEngine}"))
+                        expect(page.locator('#mediaSeek')).to_be_disabled()
+                    catalog_name='m3u' if direct_m3u else 'xtream'
+                    with patch.dict(os.environ,{'WV_CINEMA_TS_HOMOLOGATION':'0'}):
+                        disabled=page.reload()
+                        self.assertIn('var cinemaOnly=true;',disabled.text())
+                        self.assertNotIn('window.__wvLabBoundedSource=true;',disabled.text())
+                        self.assertEqual(ctx.request.get(base+'/lab-ts/mediabunny.mjs').status,404)
+                        expect(page.locator('#catalog')).to_be_visible()
+                        for ident in (2,4):
+                            select_ts(ident)
+                            expect(page.locator('#playMsg')).to_contain_text('Motor Cinema MPEG-TS indisponível')
+                            assert_no_legacy()
+                            self.assertEqual(page.locator('#video').evaluate("v=>v._wvMetric.format"),'TS Cinema indisponível')
+                            page.keyboard.press('Escape')
+                            expect(page.locator('#catalog')).to_be_visible()
+                        print('WV_CINEMA_TS_NO_LEGACY_FLAG_OFF PASS '+json.dumps({'catalog':catalog_name,'http':True,'https':True,'warning':True}),flush=True)
+                    enabled=page.reload()
+                    self.assertIn('window.__wvLabBoundedSource=true;',enabled.text())
+                    expect(page.locator('#catalog')).to_be_visible()
+                    page.evaluate("()=>{window.wvSavedVideoDecoder=window.VideoDecoder;window.VideoDecoder=undefined}")
+                    try:
+                        select_ts(2)
+                        expect(page.locator('#playMsg')).to_contain_text('não oferece os recursos necessários para reproduzir MPEG-TS')
+                        assert_no_legacy()
+                        expect(page.locator('#playRetry')).to_be_hidden()
+                        page.keyboard.press('Escape')
+                        expect(page.locator('#catalog')).to_be_visible()
+                    finally:
+                        page.evaluate("()=>{window.VideoDecoder=window.wvSavedVideoDecoder;delete window.wvSavedVideoDecoder}")
+                    print('WV_CINEMA_TS_NO_LEGACY_API_MISSING PASS '+json.dumps({'catalog':catalog_name,'warning':True,'retry':False}),flush=True)
+                    # Fresh page/module cache: fail the real engine module download.
+                    page.reload()
+                    expect(page.locator('#catalog')).to_be_visible()
+                    module_failures=[]
+                    def fail_ts_module(route):
+                        module_failures.append(1)
+                        route.fulfill(status=503,content_type='text/plain',body='Fixture module unavailable')
+                    page.route('**/lab-ts/mediabunny.mjs',fail_ts_module)
+                    try:
+                        select_ts(2)
+                        expect(page.locator('#playMsg')).to_contain_text('Falha no motor TS experimental',timeout=15000)
+                        self.assertGreaterEqual(len(module_failures),1)
+                        self.assertTrue(page.evaluate("()=>{const v=document.getElementById('video');return v.paused&&!v._wvMediaEngine&&!v.getAttribute('src')}"))
+                        expect(page.locator('#mediaSeek')).to_be_disabled()
+                        page.keyboard.press('Escape')
+                        expect(page.locator('#catalog')).to_be_visible()
+                        expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                    finally:
+                        page.unroute('**/lab-ts/mediabunny.mjs',fail_ts_module)
+                    print('WV_CINEMA_TS_NO_LEGACY_MODULE_UNAVAILABLE PASS '+json.dumps({'catalog':catalog_name,'warning':True,'legacy':False}),flush=True)
+                    # A fresh document clears the failed dynamic import before other tests.
+                    page.reload()
+                    expect(page.locator('#catalog')).to_be_visible()
+                # Fault injection: suspend never resolves, as may happen in a
+                # defective media environment. Compress only the startup timer.
+                page.locator('#topNav').get_by_role('button',name='Filmes',exact=True).click()
+                page.locator('#content .tile').filter(has=page.get_by_text('Filme 2',exact=True)).first.click()
+                page.evaluate("""()=>{
+                    const original=window.setTimeout,proto=window.AudioContext.prototype;
+                    window.wvOriginalTimeout=original;window.wvOriginalSuspend=proto.suspend;
+                    window.wvOpeningFaults=0;
+                    proto.suspend=function(){window.wvOpeningFaults++;return new Promise(()=>{})};
+                    window.setTimeout=function(fn,ms,...args){return original.call(window,fn,ms===25000?2000:ms,...args)};
+                }""")
+                try:
+                    page.locator('#detailPlay').click()
+                    expect(page.locator('#experimentalTsCanvas')).to_have_count(1)
+                    expect(page.locator('.wvFullLoading')).to_be_visible()
+                    for control in ('#mediaToggle','#mediaSeek','#mediaBack10','#mediaForward10','#mediaTracks'):
+                        expect(page.locator(control)).to_be_disabled()
+                    expect(page.locator('#playMsg')).to_contain_text('Reconectando (1/2)',timeout=10000)
+                    self.assertGreater(page.evaluate('window.wvOpeningFaults'),0)
+                    expect(page.locator('.wvFullLoading')).to_be_hidden()
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#catalog')).to_be_visible()
+                    page.wait_for_timeout(1800)
+                    expect(page.locator('#experimentalTsCanvas')).to_have_count(0)
+                    expect(page.locator('#play')).to_be_hidden()
+                    self.assertEqual(page.evaluate('window.wvOpeningFaults'),1)
+                finally:
+                    page.evaluate("()=>{window.setTimeout=window.wvOriginalTimeout;window.AudioContext.prototype.suspend=window.wvOriginalSuspend}")
+                print('WV_TS_OPENING_DEADLINE_CANCEL PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream'}),flush=True)
+                def live_visual_evidence(state):
+                    # Real Premium render, synthetic authorized catalogue only.
+                    if os.environ.get('GITHUB_ACTIONS')!='true':return
+                    import base64
+                    frame=page.screenshot(type='jpeg',quality=55,animations='disabled')
+                    print('WV_LIVE_PREMIUM_JPEG '+('m3u' if direct_m3u else 'xtream')+'-'+state+'-720p '+base64.b64encode(frame).decode('ascii'),flush=True)
+                def verify_live_remote_isolation(channel_name):
+                    # A queued channel switch must not fire behind an open guide.
+                    calls=[]
+                    route_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/play'
+                    def record_play(route):
+                        calls.append(1);route.continue_()
+                    page.route(route_pattern,record_play)
+                    try:
+                        page.locator('#video').focus()
+                        page.evaluate("""()=>{
+                            for(const key of ['ArrowUp','ArrowRight']){
+                                const e=new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true});
+                                document.activeElement.dispatchEvent(e);
+                                if(!e.defaultPrevented)throw Error('Remote action not consumed: '+key);
+                            }
+                        }""")
+                        guide=page.locator('#wvQuickGuide')
+                        expect(guide).to_be_visible()
+                        page.wait_for_timeout(300)
+                        live_visual_evidence('guide-right')
+                        expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text(channel_name)
+                        page.locator('#wvQuickCategory').focus()
+                        page.keyboard.press('ArrowRight')
+                        self.assertTrue(page.evaluate("document.activeElement.classList.contains('wvQuickChannel')"))
+                        page.keyboard.press('ArrowLeft')
+                        expect(page.locator('#wvQuickCategory')).to_be_focused()
+                        page.keyboard.press('Enter')
+                        expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                        live_visual_evidence('categories')
+                        # Failed category loading must restore the last valid channel list.
+                        failed=[]
+                        page_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/page'
+                        def fail_category(route):
+                            failed.append(1)
+                            route.fulfill(status=503,content_type='application/json',body=json.dumps({'error':'Temporary fixture outage'}))
+                        page.route(page_pattern,fail_category)
+                        try:
+                            guide.locator('.wvQuickCategoryRow').first.focus()
+                            page.keyboard.press('Enter')
+                            expect(guide.locator('.wvQuickStatus')).to_contain_text('Categoria anterior preservada')
+                            expect(guide.locator('.wvQuickChannel').first).to_be_visible()
+                            expect(guide.locator('.wvQuickChannel[aria-current=true]')).to_have_attribute('aria-label',channel_name)
+                            self.assertEqual(len(failed),1)
+                            self.assertEqual(calls,[])
+                        finally:
+                            page.unroute(page_pattern,fail_category)
+                        page.locator('#wvQuickCategory').focus()
+                        page.keyboard.press('Enter')
+                        expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                        print('WV_LIVE_GUIDE_CATEGORY_ROLLBACK PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream'}),flush=True)
+                        # Keep the old page response pending while returning to categories.
+                        held=[]
+                        def hold_category(route):
+                            held.append(route)
+                        page.route(page_pattern,hold_category)
+                        try:
+                            guide.locator('.wvQuickCategoryRow').first.focus()
+                            page.keyboard.press('Enter')
+                            expect(guide.locator('.wvQuickStatus')).to_have_text('Carregando canais…')
+                            for _ in range(100):
+                                if held:break
+                                page.wait_for_timeout(20)
+                            self.assertEqual(len(held),1)
+                            expect(guide.locator('#wvQuickCategory')).to_be_focused()
+                            page.keyboard.press('Enter')
+                            expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                            guide.get_by_role('button',name='Fechar guia',exact=True).focus()
+                            with page.expect_response(lambda r:r.url.endswith('/page') and r.request.method=='POST') as completed:
+                                held.pop().continue_()
+                            self.assertEqual(completed.value.status,200)
+                            page.wait_for_timeout(150)
+                            expect(guide.locator('.wvQuickCategoryRow').first).to_be_visible()
+                            expect(guide.locator('.wvQuickChannel')).to_have_count(0)
+                            expect(guide.get_by_role('button',name='Fechar guia',exact=True)).to_be_focused()
+                            self.assertEqual(calls,[])
+                        finally:
+                            for pending in held:pending.abort()
+                            page.unroute(page_pattern,hold_category)
+                        print('WV_LIVE_GUIDE_STALE_PAGE_IGNORED PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','focusPreserved':True}),flush=True)
+                        # Enter on the category returns to its channels without tuning.
+                        guide.locator('.wvQuickCategoryRow').first.focus()
+                        page.keyboard.press('Enter')
+                        expect(guide.locator('.wvQuickChannel').first).to_be_visible()
+                        # Even if the host loses focus, OK must not activate a background control.
+                        page.locator('#video').focus()
+                        page.keyboard.press('Enter')
+                        self.assertTrue(page.evaluate("document.getElementById('wvQuickGuide').contains(document.activeElement)"))
+                        legacy_key(427);legacy_key(428);legacy_key(458)
+                        fire_back()
+                        expect(guide).to_have_count(0)
+                        expect(page.locator('#video')).to_be_focused()
+                        page.keyboard.press('ArrowLeft')
+                        expect(guide).to_be_visible()
+                        fire_back()
+                        expect(page.locator('#video')).to_be_focused()
+                        # Open from an explicit control: Back restores that control.
+                        page.keyboard.press('Enter')
+                        opener=page.locator('#wvLiveInfo').get_by_role('button',name='Guia de canais',exact=True)
+                        expect(opener).to_be_focused()
+                        page.keyboard.press('Enter')
+                        expect(guide).to_be_visible()
+                        fire_back()
+                        expect(opener).to_be_focused()
+                        options=page.locator('#wvLiveOptions')
+                        options.focus()
+                        page.keyboard.press('Enter')
+                        expect(page.locator('#mediaFit')).to_be_visible()
+                        live_visual_evidence('options')
+                        # Visible upper-bar options must remain accessible by remote.
+                        page.keyboard.press('ArrowUp')
+                        expect(page.locator('#playFav')).to_be_focused()
+                        page.keyboard.press('ArrowUp')
+                        timer=page.locator('#sleepSelect')
+                        expect(timer).to_be_focused()
+                        expect(timer).to_have_value('0')
+                        legacy_key(40,'Down')
+                        expect(timer).to_have_value('15')
+                        page.keyboard.press('ArrowUp')
+                        expect(timer).to_have_value('0')
+                        page.keyboard.press('ArrowRight')
+                        expect(page.locator('#playFav')).to_be_focused()
+                        page.keyboard.press('ArrowRight')
+                        expect(options).to_be_focused()
+                        self.assertEqual(calls,[])
+                        print('WV_LIVE_OPTIONS_TOP_CONTROLS PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','timerReset':True}),flush=True)
+                        for key in ('ArrowRight','ArrowDown','ArrowLeft','ArrowUp'):
+                            page.keyboard.press(key)
+                            self.assertTrue(page.evaluate("document.activeElement.id==='wvLiveOptions'||!!document.activeElement.closest('.transportButtons')"))
+                        legacy_key(427);legacy_key(428);legacy_key(458)
+                        expect(guide).to_have_count(0)
+                        expect(page.locator('#wvEpgFull')).to_have_count(0)
+                        fire_back()
+                        expect(options).to_be_focused()
+                        expect(page.locator('#mediaFit')).to_be_hidden()
+                        fire_back()
+                        expect(page.locator('#video')).to_be_focused()
+                        expect(page.locator('#play')).to_be_visible()
+                        expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text(channel_name)
+                        self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
+                        self.assertEqual(calls,[])
+                        # Restore the visible controls for the following existing EPG assertions.
+                        page.keyboard.press('Enter')
+                        expect(opener).to_be_focused()
+                        print('WV_LIVE_MENU_FOCUS_AND_PENDING_ZAP PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','backRestoresOpener':True,'noBackgroundPlay':True}),flush=True)
+                    finally:
+                        page.unroute(route_pattern,record_play)
+                def verify_live_guide_pagination(channel_name):
+                    page_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/page'
+                    play_pattern='**/api/device/'+('catalog' if direct_m3u else 'xtream')+'/play'
+                    play_calls=[]
+                    def observe_pagination_play(route):
+                        play_calls.append(1)
+                        route.continue_()
+                    page.route(play_pattern,observe_pagination_play)
+                    page.evaluate("""()=>{
+                        const v=document.getElementById('video');
+                        window.wvPaginationVideo=v;window.wvPaginationMediaEvents=[];
+                        window.wvPaginationObserve=e=>window.wvPaginationMediaEvents.push(e.type);
+                        for(const event of ['pause','emptied','loadstart','error'])v.addEventListener(event,window.wvPaginationObserve);
+                    }""")
+                    try:
+                        # Navigate a real 65-channel category without tuning any of its items.
+                        page.locator('#video').focus()
+                        page.keyboard.press('ArrowRight')
+                        guide=page.locator('#wvQuickGuide')
+                        page.locator('#wvQuickCategory').focus()
+                        page.keyboard.press('Enter')
+                        guide.get_by_role('button',name='ZZ Laboratorio',exact=True).focus()
+                        page.keyboard.press('Enter')
+                        channels=guide.locator('.wvQuickChannel')
+                        expect(channels).to_have_count(60)
+                        first_page=channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))")
+                        self.assertEqual(len(set(first_page)),60)
+                        next_page=guide.get_by_role('button',name='Mais canais',exact=True)
+                        prev_page=guide.locator('.wvQuickFooter').get_by_role('button',name='Anterior',exact=True,include_hidden=True)
+                        expect(next_page).to_be_visible()
+                        expect(prev_page).to_be_hidden()
+                        failures=[]
+                        def fail_next(route):
+                            failures.append(1)
+                            route.fulfill(status=503,content_type='application/json',body=json.dumps({'error':'Temporary fixture outage'}))
+                        page.route(page_pattern,fail_next)
+                        try:
+                            next_page.focus()
+                            page.keyboard.press('Enter')
+                            expect(guide.locator('.wvQuickStatus')).to_contain_text('Categoria anterior preservada')
+                            expect(channels).to_have_count(60)
+                            self.assertEqual(channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))"),first_page)
+                            expect(next_page).to_be_visible()
+                            expect(prev_page).to_be_hidden()
+                            expect(channels.first).to_be_focused()
+                            self.assertEqual(len(failures),1)
+                        finally:
+                            page.unroute(page_pattern,fail_next)
+                        next_page.focus()
+                        page.keyboard.press('Enter')
+                        expect(channels).to_have_count(5)
+                        second_page=channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))")
+                        self.assertEqual(len(set(first_page+second_page)),65)
+                        expect(prev_page).to_be_visible()
+                        expect(next_page).to_be_hidden()
+                        prev_page.focus()
+                        page.keyboard.press('Enter')
+                        expect(channels).to_have_count(60)
+                        self.assertEqual(channels.evaluate_all("nodes=>nodes.map(n=>n.getAttribute('aria-label'))"),first_page)
+                        fire_back()
+                        expect(guide).to_have_count(0)
+                        expect(page.locator('#video')).to_be_focused()
+                        expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text(channel_name)
+                        self.assertTrue(page.evaluate("!document.getElementById('video').paused"))
+                        self.assertEqual(set(first_page+second_page),{f'Canal Lab {n:03d}' for n in range(1,66)})
+                        self.assertTrue(page.evaluate("()=>{const v=document.getElementById('video');return v===window.wvPaginationVideo&&v.readyState>=2&&!v.paused&&!v.error}"))
+                        self.assertEqual(play_calls,[],'Guide pagination must not request a new playback authorization')
+                        self.assertEqual(page.evaluate('window.wvPaginationMediaEvents'),[],'Guide pagination interrupted the playing video')
+                        print('WV_LIVE_GUIDE_PAGINATION PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','channels':65,'pages':[60,5],'rollback503':True,'sameChannel':True,'focusRestored':True,'newPlayRequests':0,'mediaInterruptions':0}),flush=True)
+                    finally:
+                        page.unroute(play_pattern,observe_pagination_play)
+                        page.evaluate("""()=>{
+                            const v=window.wvPaginationVideo;
+                            for(const event of ['pause','emptied','loadstart','error'])v.removeEventListener(event,window.wvPaginationObserve);
+                            delete window.wvPaginationVideo;delete window.wvPaginationObserve;delete window.wvPaginationMediaEvents;
+                        }""")
                 if direct_m3u:
                     page.locator('#topNav').get_by_role('button',name='Ao vivo',exact=True).click()
                     categories=page.locator('.liveCategories .categoryButton')
-                    expect(categories).to_have_count(2)
+                    expect(categories).to_have_count(3)
                     page.evaluate("window.wvCategoryList=document.querySelector('.liveCategories .liveScroll')")
                     page.locator('.liveCategories').get_by_role('button',name='Esportes',exact=True).click()
                     expect(page.locator('.channelButton')).to_have_count(1)
@@ -283,9 +691,11 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     expect(page.locator('.previewVideo')).to_have_count(1)
                     expect(page.get_by_role('button',name='▶ Tela cheia',exact=True)).to_have_count(0)
                     page.wait_for_function("()=>{const v=document.querySelector('.previewVideo');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    live_visual_evidence('preview')
                     page.keyboard.press('Enter')
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
                     expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 2')
+                    verify_live_remote_isolation('Canal M3U 2')
                     expect(page.locator('#wvLiveInfo .wvLivePrograms')).to_contain_text('Programação não disponível')
                     expect(page.locator('#wvLiveInfo .wvLiveProgress')).to_be_hidden()
                     page.locator('#wvLiveInfo').get_by_role('button',name='Programação',exact=True).click()
@@ -324,6 +734,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.locator('#wvLiveInfo').get_by_role('button',name='Último canal').click()
                     expect(page.locator('#wvLiveInfo .wvLiveName')).to_have_text('Canal M3U 2',timeout=20000)
                     page.wait_for_function("()=>{const v=document.getElementById('video');return v&&v.readyState>=2&&v.currentTime>0.2&&!v.paused}",timeout=35000)
+                    verify_live_guide_pagination('Canal M3U 2')
                     page.keyboard.press('Escape')
                     expect(page.locator('#catalog')).to_be_visible()
                     print('WV_LIVE_M3U_ZAP '+json.dumps({'guide':True,'ts':True,'hls':True,'last_channel':True,'missing_epg':True}),flush=True)
@@ -371,6 +782,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.route('**/api/device/xtream/play',observe_play)
                     expect(page.get_by_role('button',name='▶ Tela cheia',exact=True)).to_have_count(0)
                     expect(page.locator('.previewHint')).to_contain_text('OK novamente')
+                    if channel==0:live_visual_evidence('preview')
                     import time
                     started=time.monotonic()
                     page.get_by_role('button',name=channel_name,exact=True).focus()
@@ -408,6 +820,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     page.keyboard.press('Enter')
                     expect(page.locator('#wvLiveInfo')).to_be_visible()
                     if channel==0:
+                        verify_live_remote_isolation(channel_name)
                         # Browsing the quick guide must not replace the playing stream.
                         zap_calls=[]
                         def observe_zap(route):
@@ -510,6 +923,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#video')).to_be_focused()
                         expect(page.locator('#play')).to_be_visible()
                         print('WV_LIVE_REMOTE_MODE_ISOLATION PASS',flush=True)
+                        # The M3U path alone cannot qualify Xtream's offset API.
+                        verify_live_guide_pagination(channel_name)
+                        self.assertEqual(zap_calls,[])
                         expect(page.locator('#play')).to_be_visible()
                         page.locator('#video').focus()
                         page.keyboard.press('ArrowUp')

@@ -286,6 +286,29 @@ class BrowserTests(unittest.TestCase):
                         expect(dialog).to_be_hidden()
                         expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
                         self.assertEqual(secure.url,entry_url)
+                        # Native Enter autorepeat must not activate a different button after focus moves.
+                        secure.keyboard.press('Escape')
+                        expect(dialog).to_be_visible()
+                        expect(secure.locator('#cinemaExitCancel')).to_be_focused()
+                        secure.evaluate("""() => {
+                          window.__wvOkAudit={cancel:0,home:0};
+                          document.getElementById('cinemaExitCancel').addEventListener('click',()=>window.__wvOkAudit.cancel++);
+                          document.querySelector('#topNav [data-nav=home]').addEventListener('click',()=>window.__wvOkAudit.home++);
+                        }""")
+                        secure.keyboard.down('Enter')
+                        expect(dialog).to_be_hidden()
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        for _ in range(5):
+                            secure.keyboard.down('Enter')
+                        secure.keyboard.up('Enter')
+                        self.assertEqual(secure.evaluate("window.__wvOkAudit"),{'cancel':1,'home':0})
+                        self.assertEqual(secure.url,entry_url)
+                        # A fresh press is not blocked; repeats never submit another button.
+                        secure.keyboard.press('Escape')
+                        expect(dialog).to_be_visible()
+                        secure.keyboard.press('Enter')
+                        expect(dialog).to_be_hidden()
+                        print('WV_CINEMA_NATIVE_ENTER_REPEAT_SINGLE_ACTION PASS',flush=True)
                         # Fire TV Back arrives as Android key code 4, not Escape.
                         fire_back = """(repeat=false) => {
                           for (const type of ['keydown','keyup']) {
@@ -309,6 +332,30 @@ class BrowserTests(unittest.TestCase):
                         secure.keyboard.press('Enter')
                         expect(dialog).to_be_hidden()
                         self.assertEqual(secure.url,entry_url)
+                        # A single physical Back may arrive as both a DOM key and a host history transition.
+                        # The history guard must restore its existing entry, not invoke Back a second time.
+                        home_action.scroll_into_view_if_needed()
+                        home_action.focus()
+                        expect(home_action).to_be_focused()
+                        secure.wait_for_function("window.history.state && window.history.state.wvCinemaBack===1")
+                        audit=secure.evaluate("({...window.__wvHistoryAudit})")
+                        secure.evaluate("""() => {
+                          const event=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+                          document.activeElement.dispatchEvent(event);
+                          if(!event.defaultPrevented)throw Error('Back was not consumed');
+                          window.history.back();
+                        }""")
+                        secure.wait_for_function("(before)=>window.__wvHistoryAudit.forwards===before+1 && history.state && history.state.wvCinemaBack===1",arg=audit['forwards'])
+                        expect(dialog).to_be_hidden()
+                        expect(secure.locator('#topNav [data-nav=home]')).to_be_focused()
+                        self.assertEqual(secure.url,entry_url)
+                        self.assertEqual(secure.evaluate("window.__wvHistoryAudit.pushes"),audit['pushes'])
+                        self.assertEqual(secure.evaluate("history.length"),audit['length'])
+                        secure.keyboard.press('Escape')
+                        expect(dialog).to_be_visible()
+                        secure.keyboard.press('Enter')
+                        expect(dialog).to_be_hidden()
+                        print('WV_CINEMA_BACK_DOM_AND_HISTORY_SINGLE_DISPATCH PASS',flush=True)
                         # Simulate an Android host navigating away without a DOM Back event.
                         # The native MSX container itself is not available in Chromium.
                         secure.evaluate("""() => {
@@ -339,6 +386,36 @@ class BrowserTests(unittest.TestCase):
                         self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
                         secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()-16000))")
                         self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
+                        # MSX validation setting is host-wide: changing it must require an explicit choice.
+                        startup="(value) => new Promise(resolve => { var state='active'; "+welcome+"; var TVXInteractionPlugin={requestData:function(id,cb){if(id!=='info')throw Error('Unexpected request');if(value!=='timeout')cb(value===null?{}:{info:{application:{settings:{validateLinks:value}}}})}}; cinemaWelcomeWithSettings({},resolve); })"
+                        secure.evaluate("localStorage.removeItem('wv_direct_launch_approved_v1')")
+                        setup=secure.evaluate(startup,1)
+                        self.assertNotIn('action',setup)
+                        direct_button=next(i for i in setup['pages'][0]['items'] if i.get('id')=='wv_direct_launch')
+                        self.assertEqual(direct_button['action'],'[interaction:commit:message:wv-direct-launch-approved|silent:settings:validate_links:0|link:'+fake_origin+'/tv?from=msx]')
+                        self.assertIn('todo o MSX',setup['pages'][0]['items'][1]['text'])
+                        self.assertIn('Links incompatíveis podem travar o MSX',setup['pages'][0]['items'][1]['text'])
+                        self.assertEqual(setup['pages'][0]['items'][2]['action'],'link:'+fake_origin+'/tv?from=msx')
+                        self.assertIsNone(secure.evaluate("localStorage.getItem('wv_direct_launch_approved_v1')"))
+                        # Duplicate host replies must not emit two startup actions or bypass the first result.
+                        duplicate_reply="() => new Promise(resolve => { var state='active'; "+welcome+"; var results=[]; var TVXInteractionPlugin={requestData:function(id,cb){cb({info:{application:{settings:{validateLinks:1}}}});cb({info:{application:{settings:{validateLinks:0}}}})}}; cinemaWelcomeWithSettings({},function(d){results.push(d)}); setTimeout(function(){resolve(results)},50); })"
+                        replies=secure.evaluate(duplicate_reply)
+                        self.assertEqual(len(replies),1)
+                        self.assertNotIn('action',replies[0])
+                        self.assertTrue(any(i.get('id')=='wv_direct_launch' for i in replies[0]['pages'][0]['items']))
+                        print('WV_MSX_STARTUP_DUPLICATE_REPLY_SINGLE_DISPATCH PASS',flush=True)
+                        self.assertEqual(secure.evaluate(startup,0)['action'],'link:'+fake_origin+'/tv?from=msx')
+                        self.assertEqual(secure.evaluate(startup,False)['action'],'link:'+fake_origin+'/tv?from=msx')
+                        self.assertNotIn('action',secure.evaluate(startup,True))
+                        self.assertNotIn('action',secure.evaluate(startup,None))
+                        self.assertNotIn('action',secure.evaluate(startup,'timeout'))
+                        secure.evaluate("localStorage.setItem('wv_direct_launch_approved_v1','1')")
+                        self.assertEqual(secure.evaluate(startup,None)['action'],'link:'+fake_origin+'/tv?from=msx')
+                        self.assertNotIn('action',secure.evaluate(startup,1))
+                        secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()))")
+                        self.assertEqual(secure.evaluate(startup,1)['action'],'system:tvx:exit')
+                        secure.evaluate("localStorage.removeItem('wv_direct_launch_approved_v1')")
+                        print('WV_MSX_DIRECT_LAUNCH_EXPLICIT_CONSENT_SIMULATION PASS',flush=True)
                         print('WV_FIRETV_CONFIRMED_EXIT_NATIVE_ACTION_SIMULATION PASS',flush=True)
                         print('WV_FIRETV_UNCONFIRMED_NATIVE_RETURN_FALLBACK_SIMULATION PASS',flush=True)
                         print('WV_FIRETV_BACK_CODE4_SIMULATION PASS',flush=True)

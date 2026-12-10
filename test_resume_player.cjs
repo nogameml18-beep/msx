@@ -3,6 +3,9 @@ const raw=fs.readFileSync('server.py','utf8').split('\n').find(l=>l.startsWith("
 const html=JSON.parse(raw.slice("ASSETS['tv.html'] = ".length));
 const js=html.split('<script>')[1].split('</script>')[0];
 new vm.Script(js);
+// Keep isolated VM fixtures wired to the actual UI helpers used by the player.
+const loadingHelpers=js.slice(js.indexOf('function mediaLoadingState('),js.indexOf('function bufferProfile('));
+assert.ok(loadingHelpers.includes('function beginFullLoading('));
 const diagnostic=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function diagnosticReason('),js.indexOf('function technicalSettings(')),diagnostic);
 const report=diagnostic.diagnosticReport({format:'HTML5',failure:'FORMAT',openMs:500,waits:2,mode:'stable',live:false,stallMs:100,maxBufferAhead:4,width:1920,height:1080,url:'https://secret.invalid/user/password',token:'private-token',title:'private-title'});assert.ok(report.includes('WV-FORMAT'));assert.ok(report.includes('1920 × 1080'));assert.ok(!/secret|private|https:/.test(report));assert.ok(diagnostic.diagnosticReport({format:'https://private.invalid',failure:'__proto__'}).includes('Não identificado'));assert.ok(diagnostic.diagnosticReport({}).includes('Nenhuma reprodução'));assert.ok(diagnostic.diagnosticReport({format:'HTML5',mode:'__proto__'}).includes('Modo de buffer: Normal'));
 const bounded=vm.createContext({Promise,Error,setTimeout,clearTimeout,AbortController,post:()=>new Promise(()=>{})});vm.runInContext(js.slice(js.indexOf('function boundedCheck('),js.indexOf('var pendingSync=')),bounded);
@@ -78,12 +81,16 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   function emit(name){for(const [fn,once] of Array.from(listeners.get(name)||[])){if(once)listeners.get(name).delete(fn);fn()}}
   function tick(ms){for(const [id,timer] of Array.from(timers)){if(timer.ms===ms){timers.delete(id);timer.fn()}}}
   function count(ms){return Array.from(timers.values()).filter(t=>t.ms===ms).length}
-  const media=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++nextTimer,{fn,ms});return nextTimer},clearTimeout:id=>timers.delete(id),lastMedia:null});
-  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),media);
+  const media=vm.createContext({cinemaOnly:false,URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++nextTimer,{fn,ms});return nextTimer},clearTimeout:id=>timers.delete(id),lastMedia:null});
+  vm.runInContext(loadingHelpers+js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),media);
   function open(){media.attachMedia(v,'https://example.invalid/video.mp4',false,()=>{},(message,transient)=>failures.push({message,transient}));emit('playing')}
-  open();assert.equal(count(25000),0);
+  // Exercise the real loading helper against a minimal DOM-shaped panel.
+  const classes=new Set(),parentClasses=new Set(),loadingStatus={textContent:''};
+  const toggle=(set,name,on)=>on?set.add(name):set.delete(name);
+  v._wvLoading={hidden:false,parentNode:{classList:{toggle:(name,on)=>toggle(parentClasses,name,on)}},classList:{toggle:(name,on)=>toggle(classes,name,on)},querySelector:()=>loadingStatus};
+  open();assert.equal(count(25000),0);assert.equal(v._wvLoading.hidden,true);assert.equal(parentClasses.has('wvOpening'),false);
   v.onwaiting();v.onwaiting();assert.equal(count(20000),1);
-  tick(20000);assert.equal(failures.length,1);assert.equal(failures[0].transient,true);assert.equal(v._wvMetric.failure,'STALL');assert.equal(count(20000),0);
+  tick(20000);assert.equal(failures.length,1);assert.equal(failures[0].transient,true);assert.equal(v._wvMetric.failure,'STALL');assert.equal(count(20000),0);assert.equal(v._wvLoading.hidden,false);assert.equal(classes.has('wvFailed'),true);assert.equal(parentClasses.has('wvOpening'),true);assert.match(loadingStatus.textContent,/sem dados/);
   v.onwaiting();assert.equal(count(20000),0);
   open();v.onwaiting();emit('playing');tick(20000);assert.equal(failures.length,1);
   v.onwaiting();v.paused=true;emit('pause');tick(20000);assert.equal(failures.length,1);
@@ -125,7 +132,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 (async()=>{
   const pending=[],started=[],nodes={video:{currentTime:120},playRetry:{disabled:false},playMsg:{textContent:''}};
   const timers=new Map();let timerId=0;
-  const r=vm.createContext({active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'t1',rev:'r1',playSerial:0,resumeReady:true,retryPosition:0,retryBusy:false,playbackRetryTimer:null,autoRetryCount:0,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(id){timers.delete(id)},setTimeout(fn,ms){timers.set(++timerId,{fn,ms});return timerId},saveResume(){},detachMedia(){},show(){},stop(){r.playing=false},sync(){},startFullMedia:url=>started.push(url),boundedCheck:(path,data,timeout)=>new Promise((resolve,reject)=>pending.push({path,data,timeout,resolve,reject}))});
+  const r=vm.createContext({cinemaOnly:false,active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'t1',rev:'r1',playSerial:0,resumeReady:true,retryPosition:0,retryBusy:false,playbackRetryTimer:null,autoRetryCount:0,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(id){timers.delete(id)},setTimeout(fn,ms){timers.set(++timerId,{fn,ms});return timerId},saveResume(){},detachMedia(){},show(){},stop(){r.playing=false},sync(){},startFullMedia:url=>started.push(url),boundedCheck:(path,data,timeout)=>new Promise((resolve,reject)=>pending.push({path,data,timeout,resolve,reject}))});
   vm.runInContext(js.slice(js.indexOf('function retryPlayback()'),js.indexOf('var marathonSession=')),r);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   r.retryPlayback();assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
@@ -166,8 +173,8 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   Engine.prototype.attachMedia=Engine.prototype.attachMediaElement=Engine.prototype.loadSource=Engine.prototype.load=function(){};
   Engine.isSupported=()=>true;Engine.Events={ERROR:'error',MANIFEST_PARSED:'manifest'};Engine.ErrorTypes={NETWORK_ERROR:'net'};
   const mpegts={isSupported:()=>true,getFeatureList:()=>({mseLivePlayback:true}),createPlayer:()=>new Engine(),Events:{ERROR:'error'},ErrorTypes:{NETWORK_ERROR:'net'}};
-  const m=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),lastMedia:null,loadMediaLibrary:()=>Promise.resolve(),Hls:Engine,mpegts,window:{Hls:Engine,mpegts}});
-  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),m);
+  const m=vm.createContext({cinemaOnly:false,URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),lastMedia:null,loadMediaLibrary:()=>Promise.resolve(),Hls:Engine,mpegts,window:{Hls:Engine,mpegts}});
+  vm.runInContext(loadingHelpers+js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),m);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   function attach(ext){m.attachMedia(v,'https://example.invalid/media.'+ext,ext==='ts',()=>{},(...args)=>failures.push(args))}
   function assertClean(){assert.equal(timers.size,0);assert.equal(activeEngines,0);assert.equal(v._wvMediaEngine,null);assert.equal(v._wvBufferCleanup,null);assert.equal(v.onwaiting,null);assert.equal(v.src,undefined);for(const l of listeners.values())assert.equal(l.size,0)}
@@ -209,8 +216,8 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   Hls.isSupported=()=>true;Hls.Events={ERROR:'error',MANIFEST_PARSED:'manifest'};Hls.ErrorTypes={NETWORK_ERROR:'network',MEDIA_ERROR:'media'};
   Hls.prototype.on=function(n,fn){this.events[n]=fn};Hls.prototype.attachMedia=Hls.prototype.loadSource=Hls.prototype.destroy=function(){};
   Hls.prototype.recoverMediaError=function(){recoveries++};
-  const m=vm.createContext({URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),lastMedia:null,loadMediaLibrary:()=>Promise.resolve(),Hls,window:{Hls}});
-  vm.runInContext(js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),m);
+  const m=vm.createContext({cinemaOnly:false,URL,location:{protocol:'https:'},$:()=>v,preferences:()=>({buffer:'normal',fit:'contain',timing:false}),bufferProfile:()=>({}),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),lastMedia:null,loadMediaLibrary:()=>Promise.resolve(),Hls,window:{Hls}});
+  vm.runInContext(loadingHelpers+js.slice(js.indexOf('function detachMedia('),js.indexOf('var playbackRetryTimer=')),m);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   function emit(n){for(const fn of Array.from(listeners.get(n)||[]))fn()}
   function timer(ms){return Array.from(timers.values()).find(t=>t.ms===ms)}
@@ -226,7 +233,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 /* Initial playback authorization must also be bounded and scoped. */
 (async()=>{
  const pending=[],nodes={detailPlaybackStatus:{textContent:'',hidden:true},detail:{classList:{contains:()=>false}},detailPlay:{focus(){this.focused=true}}},shown=[];
- const c=vm.createContext({active:true,v3:{version:'r1'},rev:'r1',token:'t1',profileId:'p1',profileDevice:'d1',playSerial:0,chosen:null,$:id=>nodes[id],show:(...a)=>shown.push(a),boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,data,ms,resolve,reject}))});
+ const c=vm.createContext({cinemaOnly:false,warmMediaEngine(){},active:true,v3:{version:'r1'},rev:'r1',token:'t1',profileId:'p1',profileDevice:'d1',playSerial:0,chosen:null,$:id=>nodes[id],show:(...a)=>shown.push(a),boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,data,ms,resolve,reject}))});
  vm.runInContext(js.slice(js.indexOf('function detailPlaybackStatus('),js.indexOf('function details(i)'))+js.slice(js.indexOf('function play(i)'),js.indexOf('function pageV3(')),c);
  c.details=i=>{c.playSerial++;c.chosen=i;c.detailPlaybackStatus('')};
  const flush=()=>new Promise(r=>setImmediate(r)), item={direct:true,kind:'movie',id:'1',category:'7',version:'r1'};
@@ -234,14 +241,16 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  c.profileId='p2';pending.shift().resolve({token:'old'});await flush();assert.equal(pending.length,0);
  c.play(item);pending.shift().resolve({token:'fresh'});await flush();assert.equal(pending[0].path,'xtream/play');assert.equal(pending[0].data.token,'t1');
  pending.shift().reject(Error('fixture-sensitive-timeout'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'Não foi possível abrir a reprodução. Tente novamente.');assert.equal(nodes.detailPlaybackStatus.hidden,false);assert.equal(nodes.detailPlay.focused,true);
- c.play({seq:1,version:'r1'});assert.equal(pending[0].path,'catalog/play');c.token='t2';pending.shift().reject(Error('obsolete'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'');assert.equal(nodes.detailPlaybackStatus.hidden,true);
+ c.play({seq:1,version:'r1'});assert.equal(pending[0].path,'catalog/play');assert.equal(nodes.detailPlaybackStatus.textContent,'Preparando reprodução…');assert.equal(nodes.detailPlaybackStatus.hidden,false);
+ // Model the new detail view after changing devices; the old rejection must not overwrite it.
+ c.token='t2';const obsolete=pending.shift();c.details({kind:'movie',name:'Novo dispositivo'});obsolete.reject(Error('obsolete'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'');assert.equal(nodes.detailPlaybackStatus.hidden,true);assert.equal(c.chosen.name,'Novo dispositivo');
  c.play(item);const delayed=pending.shift();c.details({kind:'movie',name:'Outro título'});delayed.resolve({token:'obsolete'});await flush();assert.equal(pending.length,0);assert.equal(c.chosen.name,'Outro título');
  console.log('Initial playback timeout and profile/device/session isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
 /* Registration cannot hold startup forever; stale summary cannot be rendered. */
 (async()=>{
- const nodes={},pending=[],rendered=[];const c=vm.createContext({busy:false,token:'',active:false,v3:null,rev:'',licenseInfo:{},items:[],playing:false,msxCinema:false,refreshExpiry(){},localStorage:{setItem(){},removeItem(){}},$:id=>nodes[id]||(nodes[id]={textContent:''}),show(){},stop(){},initProfiles(){},applyScreen(){},resetPage(){},render(){rendered.push(1)},boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,ms,resolve,reject})),licenseCheck:()=>Promise.resolve({status:'active',code:'device',revision:'r1',catalog_v3:true,catalog_mode:'m3u'})});
+ const nodes={},pending=[],rendered=[];const c=vm.createContext({cinemaOnly:false,premiumEntryLogin(){},busy:false,token:'',active:false,v3:null,rev:'',licenseInfo:{},items:[],playing:false,msxCinema:false,refreshExpiry(){},localStorage:{setItem(){},removeItem(){}},$:id=>nodes[id]||(nodes[id]={textContent:''}),show(){},stop(){},initProfiles(){},applyScreen(){},resetPage(){},render(){rendered.push(1)},boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,ms,resolve,reject})),licenseCheck:()=>Promise.resolve({status:'active',code:'device',revision:'r1',catalog_v3:true,catalog_mode:'m3u'})});
  vm.runInContext(js.slice(js.indexOf('var pendingSync=false'),js.indexOf('var transportFit=0;')),c);
  const flush=()=>new Promise(r=>setImmediate(r));
  c.sync(true);assert.equal(pending[0].path,'register');assert.equal(pending[0].ms,8000);pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(c.busy,false);
@@ -249,12 +258,55 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  c.sync(true);await flush();pending.shift().resolve({version:'r1',groups:[]});await flush();assert.equal(c.rev,'r1');assert.equal(rendered.length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 
+/* Cinema: a transient summary failure must not invalidate a just-verified, unchanged catalog. */
+(async()=>{
+ const flush=()=>new Promise(r=>setImmediate(r));
+ for(const scenario of ['timeout','502','503','504','401','403','500','license-timeout','blocked','expired','changed','permission','token-change','no-cache','stale','success','legacy']){
+  const nodes={},stops=[],catalog={version:'r1'},selection={kind:'movie'},media={checkpoint:18};
+  const c=vm.createContext({cinemaOnly:scenario!=='legacy',msxCinema:true,token:'fixture',busy:false,active:true,v3:catalog,rev:'r1',licenseInfo:{provider_login:false},items:[],playing:true,chosen:selection,lastMedia:media,group:'Filmes',refreshExpiry(){},premiumEntryLogin(){},$:id=>nodes[id]||(nodes[id]={textContent:''}),show(){},stop(){stops.push(1);c.playing=false},initProfiles(){},applyScreen(){},resetPage(){},render(){},
+   licenseCheck:()=>scenario==='license-timeout'?Promise.reject(Object.assign(Error('timeout'),{timeout:true})):Promise.resolve({status:scenario==='blocked'?'blocked':scenario==='expired'?'expired':'active',revision:scenario==='changed'?'r2':'r1',code:'fixture',catalog_v3:true,catalog_mode:'m3u',provider_login:scenario==='permission'}),
+   boundedCheck:()=>{if(scenario==='success'||scenario==='stale')return Promise.resolve({version:scenario==='stale'?'old':'r1'});if(scenario==='token-change')c.token='new';if(scenario==='no-cache')c.v3=null;return Promise.reject(Object.assign(Error('fixture'),/^\d+$/.test(scenario)?{code:Number(scenario)}:{timeout:true}))}});
+  vm.runInContext(js.slice(js.indexOf('var pendingSync=false'),js.indexOf('var transportFit=0;')),c);
+  c.sync(true);await flush();assert.equal(c.busy,false,scenario);
+  if(['timeout','502','503','504'].includes(scenario)){assert.equal(c.active,true,scenario);assert.equal(c.playing,true,scenario);assert.equal(c.v3,catalog,scenario);assert.equal(c.chosen,selection,scenario);assert.equal(c.lastMedia,media,scenario);assert.equal(c.group,'Filmes',scenario);assert.equal(stops.length,0,scenario)}
+  else if(scenario==='success'){assert.equal(c.active,true);assert.equal(c.playing,true);assert.equal(c.rev,'r1');assert.equal(stops.length,0)}
+  else{assert.equal(c.active,false,scenario);assert.equal(c.playing,false,scenario);assert.equal(c.v3,null,scenario);assert.ok(stops.length>0,scenario)}
+ }
+ console.log('WV_CINEMA_VERIFIED_CATALOG_TRANSIENT_RECOVERY PASS (17 cases)');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Cinema: playlist refresh callbacks belong to the initiating device and token. */
+(async()=>{
+ const flush=()=>new Promise(r=>setImmediate(r));
+ for(const scenario of ['normal','duplicate','changed','token-only','late-poll','late-error','late-timer','failure','blocked']){
+  const pending=[],timers=[],requests=[];let renders=0,syncs=0;
+  const c=vm.createContext({refreshBusy:false,refreshNote:'',active:true,profileDevice:'a',token:'token-a',current:'provider',settingsScreen(){renders++},sync(){syncs++},
+   post(path,data){requests.push({path,data});return new Promise((ok,fail)=>pending.push({ok,fail}))},setTimeout(fn){timers.push(fn)}});
+  vm.runInContext(js.slice(js.indexOf('function refreshPlaylist()'),js.indexOf('function settingsScreen()')),c);
+  c.refreshPlaylist();
+  if(scenario==='normal'||scenario==='duplicate'){if(scenario==='duplicate')c.refreshPlaylist();pending.shift().ok({state:'ready'});await flush()}
+  else if(scenario==='changed'){c.profileDevice='b';c.token='token-b';pending.shift().ok({state:'ready'});await flush()}
+  else if(scenario==='token-only'){c.token='token-b';pending.shift().ok({state:'ready'});await flush()}
+  else if(scenario==='late-error'){c.profileDevice='b';c.token='token-b';pending.shift().fail(Error('old-session-error'));await flush()}
+  else if(scenario==='blocked'){c.active=false;pending.shift().ok({state:'ready'});await flush()}
+  else{pending.shift().ok({state:'running',playlist:'p',id:'job-a'});await flush();assert.equal(requests[1].data.token,'token-a');
+   if(scenario==='late-poll'){c.profileDevice='b';c.token='token-b';pending.shift().ok({state:'running',count:999});await flush()}
+   else if(scenario==='late-timer'){pending.shift().ok({state:'running',count:10});await flush();c.token='token-b';timers.shift()();await flush()}
+   else{pending.shift().ok({state:'failed'});await flush()}}
+  assert.equal(c.refreshBusy,false,scenario);assert.equal(timers.length,0,scenario);assert.equal(pending.length,0,scenario);
+  if(scenario==='normal'||scenario==='duplicate'){assert.equal(syncs,1,scenario);assert.equal(requests.length,1,scenario);assert.equal(renders,2,scenario)}
+  else{assert.equal(syncs,0,scenario);assert.equal(requests.length,['late-poll','late-timer','failure'].includes(scenario)?2:1,scenario);if(scenario==='failure')assert.match(c.refreshNote,/preservado/);else assert.equal(c.refreshNote,'',scenario);if(scenario==='late-poll')assert.equal(renders,1,scenario)}
+ }
+ console.log('WV_CINEMA_REFRESH_SESSION_ISOLATION PASS (9 cases)');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
 /* Live preview requests have deadlines and cannot follow an obsolete selection. */
 {
  const start=js.indexOf('function preview(i,b)'),end=js.indexOf("\\ndirectPost('categories',{kind:'live'})",start);
  const preview=js.slice(start,end<0?js.indexOf('function recommendationPlan(',start):end);
  assert.ok(preview.includes("request('epg',{category:i.category,id:i.id},8000)"));
- assert.ok(preview.includes("request('play',{item_token:d.token},15000)"));
+ assert.ok(preview.includes("request('play',{item_token:d.token,relay_hls:cinemaOnly},15000)"));
+ assert.ok(preview.includes("request('play',{item_token:i.token,relay_hls:true},15000)"));
  assert.ok(preview.includes('token===deviceToken&&v3.version===version&&profileId===profile&&profileDevice===device'));
  assert.ok(preview.includes('if(!selected())return null;return request('));
 }
@@ -321,8 +373,8 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 /* Same authorized HLS source: one native-to-MSE retry, then normal fallback. */
 {
  const nodes={},calls=[],v={currentTime:15,classList:{remove(){}},controls:false};
- const ctx=vm.createContext({URL,location:{protocol:'https:'},$:id=>id==='video'?v:(nodes[id]||(nodes[id]={classList:{contains:()=>false},focus(){}})),playing:true,active:true,chosen:{kind:'movie'},resumeReady:true,retryPosition:0,autoRetryCount:2,msxCinema:false,resetTransport(){},show(){},clearCinemaIdle(){},clearMarathon(){},saveResume(){},attachMedia:(video,url,live,msg,fail,force)=>calls.push({url,live,fail,force})});
- vm.runInContext(js.slice(js.indexOf('function vodCandidates('),js.indexOf('function retryPlayback(')),ctx);
+ const ctx=vm.createContext({cinemaOnly:false,URL,location:{protocol:'https:'},$:id=>id==='video'?v:(nodes[id]||(nodes[id]={classList:{contains:()=>false},focus(){}})),playing:true,active:true,chosen:{kind:'movie'},resumeReady:true,retryPosition:0,autoRetryCount:2,msxCinema:false,resetTransport(){},show(){},clearCinemaIdle(){},clearMarathon(){},saveResume(){},attachMedia:(video,url,live,msg,fail,force)=>calls.push({url,live,fail,force})});
+ vm.runInContext(loadingHelpers+js.slice(js.indexOf('function vodCandidates('),js.indexOf('function retryPlayback(')),ctx);
  const url='https://example.invalid/title.m3u8';
  ctx.startFullMedia(url);assert.equal(calls.length,1);assert.equal(calls[0].force,undefined);
  v._wvMetric={format:'HLS nativo',failure:'DECODE'};calls[0].fail('fixture',false);

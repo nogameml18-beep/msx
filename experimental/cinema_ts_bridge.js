@@ -52,17 +52,18 @@
             root.classList.add('cinemaIdle');
         },4000);
     };
+    function clearOpeningDeadline(s){clearTimeout(s.openingTimer);s.openingTimer=null}
     function dispose(save){
         var s=session;session=null;
         if(!s)return;
-        updateTsReport(s);if(lastMedia===s.metric&&!s.failed)s.metric.state='closed';
+        clearOpeningDeadline(s);updateTsReport(s);if(lastMedia===s.metric&&!s.failed)s.metric.state='closed';
         if(save&&!s.ended&&s.engine&&s.engine.ready&&s.engine.confirmedPosition>=10)
             saveConfirmedVodCheckpoint(s.scope,{position:s.engine.confirmedPosition,duration:s.engine.duration,completed:false});
         if(s.binding)s.binding.dispose(false);
         ids.forEach(function(id){var n=$(id);n.onclick=s.handlers[id].click;n.onchange=s.handlers[id].change});
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
         else if(s.audio)Promise.resolve(s.audio.close()).catch(function(){});
-        if(s.subtitleWrap)s.subtitleWrap.remove();else s.canvas.remove();$('video').classList.remove('hidden');
+        if(s.subtitleWrap)s.subtitleWrap.remove();else s.canvas.remove();$('video').classList.remove('hidden');mediaLoadingState($('video'),'ready');
     }
     detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
     stop=function(){expectedRetry=null;expectedAudio=null;dispose(true);return originalStop()};
@@ -73,7 +74,7 @@
     function error(s,cause){
         var permanent=!!(s.capabilityError&&cause instanceof s.capabilityError);
         if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
-        s.failed=true;updateTsReport(s);if(lastMedia===s.metric)s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';clearCinemaIdle();clearMarathon();
+        s.failed=true;clearOpeningDeadline(s);mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric)s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';clearCinemaIdle();clearMarathon();
         if(s.engine&&s.engine.confirmedPosition>=10){
             retryPosition=s.engine.confirmedPosition;
             saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:s.engine.duration,completed:false});
@@ -121,10 +122,11 @@
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
         var v=$('video'),started=performance.now(),metric={format:'TS Cinema',state:'opening',capable:!!(window.isSecureContext&&typeof window.VideoDecoder==='function'&&typeof window.AudioDecoder==='function'&&typeof window.AudioContext==='function')};
         lastMedia=metric;
+        beginFullLoading(v,chosen.name);
         // Missing browser APIs are a permanent capability limitation, not a
         // transient network error. Do not retry or substitute another source.
         if(!metric.capable){
-            metric.state='unsupported';
+            metric.state='unsupported';mediaLoadingState(v,'ready');
             clearPlaybackRetry();clearCinemaIdle();clearMarathon();
             v.classList.add('hidden');v.controls=false;
             $('mediaTracks').disabled=true;
@@ -137,6 +139,8 @@
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
         var s={scope:scope,canvas:canvas,metric:metric,handlers:{},engine:null,binding:null,audio:null,ended:false,failed:false,audioPreference:audioPreference};
         session=s;
+        $('mediaTracks').disabled=true;
+        s.openingTimer=setTimeout(function(){error(s,Error('TS opening timeout'))},25000);
         ids.forEach(function(id){var n=$(id);s.handlers[id]={click:n.onclick,change:n.onchange};n.onclick=null;n.onchange=null});
         var valid=function(){return session===s&&!s.failed&&validVodCheckpointScope(scope)};
         var requested=Number(resumeSeek||retryPosition||0);
@@ -185,6 +189,12 @@
             if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&Number.isInteger(audioPreference.pid)&&t.pid===audioPreference.pid&&t.language===audioPreference.language});if(!match)match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;else s.audioUnavailable=true;}
             if(requested>0&&requested<engine.duration-.5)await engine.seek(requested);
             if(!valid())return;
+            await engine.play();if(!valid())return;
+            // Do not reveal the canvas or report startup before a decoded frame is drawn.
+            var frameDeadline=performance.now()+8000;
+            while(valid()&&!engine.drawn){if(engine.error)throw engine.error;if(performance.now()>frameDeadline)throw Error('TS first frame timeout');await new Promise(function(resolve){setTimeout(resolve,25)})}
+            if(!valid())return;
+            $('mediaTracks').disabled=false;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
                 onCheckpoint:function(k,row){if(s.ended&&!row.completed&&engine.currentTime<engine.duration-.5){s.ended=false;clearMarathon()}if(!s.ended)saveConfirmedVodCheckpoint(k,row)},
                 onError:function(cause){error(s,cause)},
@@ -219,8 +229,8 @@
                     c.appendChild(el('p','caption','A reprodução de legendas incorporadas em TS ainda não está disponível neste motor experimental.'))
                 })
             };
-            await engine.play();if(!valid())return;
-            metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
+            if(!valid())return;
+            clearOpeningDeadline(s);mediaLoadingState(v,'ready');metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
             wakeCinema();
             resumeSeek=0;retryPosition=requested;
             $('playMsg').textContent=s.audioUnavailable?'Faixa de áudio anterior indisponível; usando faixa compatível.':'';
