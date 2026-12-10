@@ -25,6 +25,19 @@ class DirectTests(unittest.TestCase):
         self.direct=XtreamDirect(opener,cache_bytes=50000)
         self.a=source_from_m3u('http://origin.example/get.php?username=alice&password=secret&type=m3u_plus&output=mpegts')
         self.b=source_from_m3u('http://origin.example/get.php?username=bob&password=other&type=m3u_plus&output=mpegts')
+    def test_search_scope_does_not_scan_live_before_movies_or_series(self):
+        d=self.direct
+        movie=d.search('a','v1',self.a,'Filme 1',kind='movie',limit=5)
+        self.assertTrue(movie['items'])
+        self.assertTrue(all(i['kind']=='movie' for i in movie['items']))
+        self.assertTrue(all('live' not in action for _,action,_ in self.calls))
+        series=d.search('a','v1',self.a,'serie',kind='series')
+        self.assertEqual([i['kind'] for i in series['items']],['series'])
+        with self.assertRaises(ValueError):
+            d.search('a','v1',self.a,'Filme',cursor=movie['next'],kind='series')
+        with self.assertRaises(ValueError):
+            d.search('a','v1',self.a,'Filme',kind='invalid')
+    
     def test_vod_alternatives_require_explicit_same_identity(self):
         from unittest.mock import patch
         d=self.direct
