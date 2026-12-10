@@ -58,6 +58,11 @@ class Session:
     used:int=0
     key:str=''
 
+class MediaLimit(RuntimeError):
+    def __init__(self,code):
+        self.code=code
+        super().__init__('Limite do transporte atingido')
+
 class HlsSessions:
     def __init__(self,clock=time.monotonic):
         self.clock=clock
@@ -120,8 +125,9 @@ class HlsSessions:
         with self.lock:
             self._sweep()
             if self.sessions.get(row.key) is not row:raise PermissionError('Sessão inválida')
-            if row.deadline<=self.clock() or row.used+n>SESSION_BYTES or self.used+n>HOURLY_BYTES:
-                raise RuntimeError('Limite de banda')
+            if row.deadline<=self.clock():raise MediaLimit('SESSION_TIME_LIMIT')
+            if row.used+n>SESSION_BYTES:raise MediaLimit('SESSION_BYTE_LIMIT')
+            if self.used+n>HOURLY_BYTES:raise MediaLimit('HOURLY_BYTE_LIMIT')
             row.used+=n
             self.used+=n
 
@@ -260,6 +266,18 @@ def upstream(url,range_header=None,*,progressive=False):
     finally:
         if conn:conn.close()
 
+def stream_failure_reason(error):
+    # Fixed vocabulary only: never copy raw exception text or media URLs.
+    if isinstance(error,MediaLimit) and error.code in ('SESSION_TIME_LIMIT','SESSION_BYTE_LIMIT','HOURLY_BYTE_LIMIT','STREAM_TIME_LIMIT'):
+        return error.code
+    if isinstance(error,PermissionError):return 'AUTHORIZATION_ENDED'
+    if isinstance(error,OriginFailure) and error.code in ('INCOMPLETE_MEDIA','INVALID_MEDIA_RESPONSE','ORIGIN_TIMEOUT','TLS_FAILURE','ORIGIN_IO'):
+        return error.code
+    if isinstance(error,(BrokenPipeError,ConnectionResetError)):return None
+    if isinstance(error,OSError):return 'STREAM_IO'
+    if isinstance(error,RuntimeError):return 'STREAM_LIMIT'
+    return 'INVALID_MEDIA_RESPONSE'
+
 def bounded_read(response,limit,charge):
     length=response.getheader('Content-Length')
     if length is not None:
@@ -314,16 +332,16 @@ def stream_media(response,charge,authorize,*,live=False):
     read=getattr(response,'read1',response.read)
     while remaining is None or remaining>0:
         now=time.monotonic()
-        if now>=deadline:raise RuntimeError('Limite de tempo')
+        if now>=deadline:raise MediaLimit('STREAM_TIME_LIMIT')
         if now>=next_check:
             if not authorize():raise PermissionError('Sessão inválida')
             next_check=now+5
         chunk=read(CHUNK if remaining is None else min(CHUNK,remaining))
         if not chunk:
-            if remaining:raise ValueError('Recurso incompleto')
+            if remaining:raise OriginFailure('INCOMPLETE_MEDIA')
             return
         if remaining is not None:
-            if len(chunk)>remaining:raise ValueError('Recurso inválido')
+            if len(chunk)>remaining:raise OriginFailure('INVALID_MEDIA_RESPONSE')
             remaining-=len(chunk)
         charge(len(chunk))
         yield chunk
