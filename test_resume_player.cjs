@@ -7,6 +7,15 @@ new vm.Script(js);
 const loadingHelpers=js.slice(js.indexOf('function mediaLoadingState('),js.indexOf('function bufferProfile('));
 assert.ok(loadingHelpers.includes('function beginFullLoading('));
 const diagnostic=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function diagnosticReason('),js.indexOf('function technicalSettings(')),diagnostic);
+const legacyHardware=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function legacyFireStick('),js.indexOf('function attachMedia(')),legacyHardware);
+assert.ok(legacyHardware.legacyFireStick('Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LMY47O)'));
+assert.ok(legacyHardware.vodDecodeMessage(3,false,'AFTM').includes('1080p'));
+assert.ok(legacyHardware.vodDecodeMessage(4,false,'AFTM').includes('SDR'));
+for(const ua of ['AFTMM','AFTM123','AFTKA','LG webOS','Samsung Tizen','']){assert.ok(!legacyHardware.legacyFireStick(ua));assert.ok(!legacyHardware.vodDecodeMessage(3,false,ua).includes('2014'))}
+assert.ok(!legacyHardware.vodDecodeMessage(2,false,'AFTM').includes('2014'));
+assert.ok(!legacyHardware.vodDecodeMessage(3,true,'AFTM').includes('2014'));
+console.log('WV_LEGACY_AFTM_GUIDANCE PASS');
+
 const codecReport=diagnostic.localDecodeCapabilities({canPlayType(type){if(type.includes('avc1'))return 'probably';if(type.includes('hvc1'))return 'maybe';if(type.includes('dvhe'))throw Error('https://private.invalid');return ''}});assert.ok(codecReport.includes('AVC/H.264: provável'));assert.ok(codecReport.includes('HEVC Main 10: possível'));assert.ok(codecReport.includes('Dolby Vision perfil 5: não consultável'));assert.ok(codecReport.includes('Dolby Vision perfil 8: não declarado'));assert.ok(codecReport.includes('não é teste de reprodução'));assert.ok(!/private|https:/.test(codecReport));console.log('WV_LOCAL_CODEC_HINTS PASS');
 const report=diagnostic.diagnosticReport({format:'HTML5',failure:'FORMAT',openMs:500,waits:2,mode:'stable',live:false,stallMs:100,maxBufferAhead:4,width:1920,height:1080,url:'https://secret.invalid/user/password',token:'private-token',title:'private-title'});assert.ok(report.includes('WV-FORMAT'));assert.ok(report.includes('1920 × 1080'));assert.ok(!/secret|private|https:/.test(report));assert.ok(diagnostic.diagnosticReport({format:'https://private.invalid',failure:'__proto__'}).includes('Não identificado'));assert.ok(diagnostic.diagnosticReport({}).includes('Nenhuma reprodução'));assert.ok(diagnostic.diagnosticReport({format:'HTML5',mode:'__proto__'}).includes('Modo de buffer: Normal'));
 const bounded=vm.createContext({Promise,Error,setTimeout,clearTimeout,AbortController,post:()=>new Promise(()=>{})});vm.runInContext(js.slice(js.indexOf('function boundedCheck('),js.indexOf('var pendingSync=')),bounded);
