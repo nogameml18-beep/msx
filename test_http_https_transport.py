@@ -69,6 +69,27 @@ class HlsTransportTests(unittest.TestCase):
             self.assertTrue(first.endswith('.mp4'))
             sessions.issue('device','hash','owner','revision','m3u',base+'a.mkv',kind='mkv')
             with self.assertRaises(PermissionError):sessions.charge(row,1)
+    def test_large_progressive_offsets_without_large_transfer(self):
+        # A synthetic 12 GiB file: simulate a small read near its end.
+        # The byte budget counts transferred bytes, not the file size or offset.
+        total=12*1024**3
+        start=total-65536
+        payload=b'x'*65536
+        class Reply(io.BytesIO):
+            status=206
+            def getheader(self,name,default=None):
+                return {'Content-Range':f'bytes {start}-{total-1}/{total}',
+                        'Content-Length':str(len(payload))}.get(name,default)
+        sessions=hls.HlsSessions()
+        for ext in ('mp4','mkv'):
+            ticket,ident=sessions.issue('device','hash','owner','revision','m3u','http://example.invalid/a.'+ext,kind=ext).split('/')[-2:]
+            with sessions.lease(ticket,ident,lambda row:True) as (row,url,manifest):
+                response=Reply(payload)
+                self.assertEqual(hls.progressive_range(response,f'bytes={start}-'),(start,total-1,total))
+                self.assertEqual(b''.join(hls.stream_media(response,lambda n:sessions.charge(row,n),lambda:True)),payload)
+                self.assertEqual(row.used,len(payload))
+        self.assertEqual(sessions.used,2*len(payload))
+        print('WV_LARGE_PROGRESSIVE_RANGE PASS',flush=True)
     def test_stream_reader(self):
         class Reply(io.BytesIO):
             def getheader(self,name):return '6' if name=='Content-Length' else None
