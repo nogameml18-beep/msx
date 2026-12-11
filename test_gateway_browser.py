@@ -260,16 +260,25 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         page.locator('#search').fill(term)
                         expect(page.locator('#content .caption').filter(has_text='busca concluída')).to_be_visible(timeout=30000)
                         expect(page.locator('#content .tile').filter(has_text=expected).first).to_be_visible()
+                    def assert_home_groups(expected):
+                        for kind,title,name in expected:
+                            section=page.locator('#content [data-result-kind='+kind+']')
+                            expect(section.get_by_role('heading',name=title,exact=True)).to_be_visible()
+                            expect(section.locator('.tile').filter(has_text=name).first).to_be_visible()
+                        self.assertEqual(page.locator('#content .searchGroup:not([hidden])').count(),3)
+                        self.assertEqual(page.locator('#content .searchGroup:not([hidden])').evaluate_all('(nodes)=>nodes.map(n=>n.dataset.resultKind)'),['movie','series','live'])
                     if not direct_m3u:
                         search_in('Início','ação','Série de ação')
                         expect(page.locator('#content .tile').filter(has_text='Canal teste 2')).to_be_visible()
                         expect(page.locator('#content .tile').filter(has_text='Filme 1').first).to_be_visible()
+                        assert_home_groups([('movie','Filmes','Filme 1'),('series','Séries','Série de ação'),('live','Canais','Canal teste 2')])
                     else:
                         # The shared query must yield all three content kinds in
                         # an indexed M3U catalogue, not just the first kind.
                         search_in('Início','2','Filme 2')
                         for name in ('Filme 2','Série de ação 2','Canal M3U 2'):
                             expect(page.locator('#content .tile').filter(has=page.get_by_text(name,exact=True)).first).to_be_visible()
+                        assert_home_groups([('movie','Filmes','Filme 2'),('series','Séries','Série de ação 2'),('live','Canais','Canal M3U 2')])
                         for tab,name in (('Filmes','Filme 2'),('Séries','Série de ação 2'),('Ao vivo','Canal M3U 2')):
                             search_in(tab,'2',name)
                             titles=page.locator('#content .tile .name').all_text_contents()
@@ -303,7 +312,12 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     search_in('Início','Filme','Filme 1')
                     search_in('Filmes','Filme','Filme 1')
                     self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#content .tile')).every(b=>b.textContent.includes('Filme'))"))
+                    expect(page.locator('#content [data-search-kind]')).to_have_count(1)
+                    expect(page.locator('#content [data-search-kind=movie]')).to_be_visible()
                     search_in('Séries','ação','Série de ação')
+                    expect(page.locator('#content [data-search-kind]')).to_have_count(1)
+                    expect(page.locator('#content [data-search-kind=series]')).to_be_visible()
+                    print('WV_HOME_GROUPS_AND_FIXED_SEARCH_SCOPE PASS',flush=True)
                     self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#content .tile')).every(b=>!b.textContent.includes('Canal'))"))
                     for tab,term,expected in (('Filmes','Filme 2','Filme 2'),('Séries','ação','Série de ação')):
                         page.locator('#topNav').get_by_role('button',name=tab,exact=True).click()
