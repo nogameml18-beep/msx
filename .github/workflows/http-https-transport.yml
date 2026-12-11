@@ -1,7 +1,7 @@
 name: HTTP HTTPS transport regression
 on:
   push:
-    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/cinema-abertura-premium', 'fix/cinema-transicao-rapida', 'fix/cinema-startup-sem-flash', 'fix/cinema-reproducao-estavel', 'feat/live-premium-overlay', 'feat/live-premium-zapping', 'feat/live-premium-epg', 'feat/live-premium-limpo-categorias', 'fix/firetv-back-confirmation', 'fix/live-premium-integracao-firetv', 'fix/firetv-native-return', 'fix/live-premium-controle-universal', 'fix/msx-controle-universal-legado', 'fix/firetv-history-transition', 'fix/msx-premium-integracao-navegacao', 'fix/firetv-single-exit', 'fix/live-epg-cache-limitado', 'fix/msx-abertura-direta-integrada', 'fix/msx-integracao-epg-abertura-direta', 'fix/msx-remote-search-home', 'fix/msx-search-remote-physical']
+    branches: ['fix/transporte-http-https', 'fix/gateway-live-mp4', 'fix/gateway-integracao-homologacao', 'fix/gateway-origem-502', 'fix/cinema-abertura-premium', 'fix/cinema-transicao-rapida', 'fix/cinema-startup-sem-flash', 'fix/cinema-reproducao-estavel', 'feat/live-premium-overlay', 'feat/live-premium-zapping', 'feat/live-premium-epg', 'feat/live-premium-limpo-categorias', 'fix/firetv-back-confirmation', 'fix/live-premium-integracao-firetv', 'fix/firetv-native-return', 'fix/live-premium-controle-universal', 'fix/msx-controle-universal-legado', 'fix/firetv-history-transition', 'fix/msx-premium-integracao-navegacao', 'fix/firetv-single-exit', 'fix/live-epg-cache-limitado', 'fix/msx-abertura-direta-integrada', 'fix/msx-integracao-epg-abertura-direta', 'fix/msx-remote-search-home', 'fix/msx-search-remote-physical', 'fix/msx-physical-remote-regression']
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,12 +34,12 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: MSX remote and Cinema browser regression
-        if: github.ref_name == 'fix/firetv-back-confirmation' || github.ref_name == 'fix/live-premium-integracao-firetv' || github.ref_name == 'fix/firetv-native-return' || github.ref_name == 'fix/live-premium-controle-universal' || github.ref_name == 'fix/msx-controle-universal-legado' || github.ref_name == 'fix/firetv-history-transition' || github.ref_name == 'fix/msx-premium-integracao-navegacao' || github.ref_name == 'fix/firetv-single-exit' || github.ref_name == 'fix/live-epg-cache-limitado' || github.ref_name == 'fix/msx-abertura-direta-integrada' || github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical'
+        if: github.ref_name == 'fix/firetv-back-confirmation' || github.ref_name == 'fix/live-premium-integracao-firetv' || github.ref_name == 'fix/firetv-native-return' || github.ref_name == 'fix/live-premium-controle-universal' || github.ref_name == 'fix/msx-controle-universal-legado' || github.ref_name == 'fix/firetv-history-transition' || github.ref_name == 'fix/msx-premium-integracao-navegacao' || github.ref_name == 'fix/firetv-single-exit' || github.ref_name == 'fix/live-epg-cache-limitado' || github.ref_name == 'fix/msx-abertura-direta-integrada' || github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'fix/msx-physical-remote-regression'
         run: WV_CINEMA_ONLY=1 python -m unittest -v test_browser_player
         env:
           WV_VISUAL_EVIDENCE_DIR: cinema-visual-evidence
       - name: Preserve Cinema browser screenshots (synthetic test catalog)
-        if: always() && (github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical')
+        if: always() && (github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'fix/msx-physical-remote-regression')
         uses: actions/upload-artifact@v4
         with:
           name: whovision-cinema-visual-evidence
@@ -51,7 +51,7 @@ jobs:
       - name: Direct M3U catalogue playback in secure browser
         run: WV_DIRECT_M3U_FIXTURE=1 WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
       - name: Integrated HTTPS TS random access qualification (opt-in, isolated)
-        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical'
+        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'fix/msx-physical-remote-regression'
         env:
           WV_CINEMA_TS_CANDIDATE: '1'
           WV_TS_E2E: '1'
