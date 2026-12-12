@@ -533,3 +533,21 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   session.scope=scope;session.engine.confirmedPosition=NaN;assert.equal(c.rememberTsRetry(session),false);assert.equal(c.retryPosition,22);
   console.log('WV_TS_RETRY_EARLY_CONFIRMED_POSITION PASS');
 }
+
+/* Native VOD controls: no redundant writes, no partial seek to a range edge. */
+{
+  let writes=0,wakes=0;
+  function node(){const n={attrs:{},setAttribute(k,v){writes++;this.attrs[k]=v},getAttribute(k){return this.attrs[k]||null}};
+    for(const k of ['disabled','max','value','textContent']){let v=k==='disabled'?false:'';Object.defineProperty(n,k,{get:()=>v,set:x=>{writes++;v=x}})}return n}
+  const nodes=Object.fromEntries(['mediaSeek','mediaBack10','mediaForward10','mediaToggle','mediaElapsed','mediaDuration'].map(k=>[k,node()]));
+  nodes.mediaToggle.firstElementChild=node();nodes.mediaToggle.lastElementChild=node();
+  const video=nodes.video={currentTime:20,duration:90,readyState:4,paused:true,ended:false,seeking:false,error:null,classList:{contains:()=>false},seekable:{length:2,start:i=>[0,40][i],end:i=>[21,90][i]}};
+  const c=vm.createContext({playing:true,active:true,chosen:{kind:'movie'},resumeReady:true,retryPosition:18,$:id=>nodes[id],document:{activeElement:null},mediaClock:n=>String(Math.floor(n)),wakeCinema:()=>wakes++});
+  vm.runInContext(js.slice(js.indexOf('function transportSeekable('),js.indexOf('function applyTransportFit(')),c);
+  c.refreshTransport();writes=0;for(let i=0;i<20;i++)c.refreshTransport();assert.equal(writes,0);
+  video.currentTime=21;c.refreshTransport();assert.equal(writes,2);
+  assert.equal(c.seekTransport(31),false);assert.equal(video.currentTime,21);assert.equal(c.retryPosition,18);assert.equal(wakes,0);
+  assert.equal(c.seekTransport(45),true);assert.equal(video.currentTime,45);assert.equal(c.retryPosition,21);assert.equal(wakes,1);
+  video._wvMetric={linearOnly:true};assert.equal(c.seekTransport(55),false);assert.equal(video.currentTime,45);
+  console.log('WV_NATIVE_VOD_IDLE_WRITES_AND_EXACT_SEEK PASS');
+}
