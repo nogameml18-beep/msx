@@ -38,6 +38,19 @@ const configContext=vm.createContext({});vm.runInContext(js.slice(js.indexOf('fu
 for(const mode of ['fast','normal','stable']){const vod=configContext.bufferProfile(mode,false),live=configContext.bufferProfile(mode,true);assert.ok(live.target<vod.target&&vod.target<=vod.max&&vod.cleanupMin<vod.cleanupMax);assert.ok(vod.bytes<=32*1024*1024)}
 assert.equal(configContext.bufferProfile('invalid',true).target,12);assert.equal(configContext.bufferProfile('fast',false).stash,false);assert.equal(configContext.bufferProfile('stable',false).stash,true);
 const home=js.slice(js.indexOf('function directHome('),js.indexOf('function searchWords('));assert.ok(/c\.appendChild\(hero\);\s*continueRow\(c\);var recommended=/.test(home),'unified history rail immediately below hero, followed by rankings');
+(async()=>{
+  const pending=[],calls=[];
+  const ctx=vm.createContext({active:true,playing:false,v3:{version:'r1'},requestSerial:1,profileId:'p1',profileDevice:'d1',token:'t1',boundedCheck:(path,args,ms)=>new Promise(resolve=>{calls.push({path,id:args.id,ms});pending.push(resolve)})});
+  vm.runInContext(js.slice(js.indexOf('var homeCoverActive='),js.indexOf('function continueRow(')),ctx);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const item=id=>({direct:true,kind:'movie',category:'1',id});
+  const a=ctx.homeCoverRequest(item('1'),()=>true),dup=ctx.homeCoverRequest(item('1'),()=>true),b=ctx.homeCoverRequest(item('2'),()=>true),old=ctx.homeCoverRequest(item('3'),()=>true);
+  await flush();assert.equal(a,dup);assert.equal(calls.length,2);assert.equal(ctx.homeCoverActive,2);assert.ok(calls.every(x=>x.ms===8000));
+  ctx.requestSerial=2;const next=ctx.homeCoverRequest(item('4'),()=>true);assert.equal(await old,null);await flush();assert.equal(calls.length,2);
+  pending.shift()({logo:'a'});await flush();assert.equal(calls.length,3);assert.equal(calls[2].id,'4');assert.equal(ctx.homeCoverActive,2);
+  pending.shift()({logo:'b'});pending.shift()({logo:'c'});await Promise.all([a,b,next]);await flush();assert.equal(ctx.homeCoverActive,0);
+  console.log('WV_HOME_COVER_BUDGET PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
 const rc=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function recommendationPlan('),js.indexOf('function recommendedRow(')),rc);
 const rp=rc.recommendationPlan([{kind:'movie',category:'7',id:'12'}],[{kind:'episode',category:'8',series_id:'9',id:'10'}],[{kind:'movie',category:'7',id:'12'}]);assert.equal(rp.groups.length,2);assert.equal(rp.groups[0].score,3);assert.equal(rp.groups[1].kind,'series');const candidates=rc.recommendationCandidates(rp,rp.groups[0],[{kind:'movie',category:'7',id:'12'},{kind:'movie',category:'7',id:'13'},{kind:'movie',category:'8',id:'14'},{kind:'movie',category:'7',id:'13'}]);assert.equal(candidates.length,1);assert.equal(candidates[0].id,'13');
 vm.runInContext(js.slice(js.indexOf('function surpriseShuffle('),js.indexOf('function surpriseScreen(')),rc);const sg=rc.surpriseGroups('movie',[{id:'7',name:'Ação'},{id:'9',name:'Comédia'},{id:'10',name:'Drama'}],rp);assert.equal(sg[0].category,'7');assert.equal(sg[0].personal,true);assert.equal(sg.length,3);assert.equal(rc.surpriseGroups('series',[],rp).length,0);
@@ -99,7 +112,7 @@ ctx.v3.version='a';video.currentTime=3599;ctx.saveResume(true);assert.equal(Obje
 ctx.chosen={kind:'live',direct:true,version:'a',id:'1',category:'7'};video.currentTime=150;ctx.saveResume(true);assert.equal(Object.keys(JSON.parse(storage.wv_resume_v1)).length,0);
 ctx.chosen={kind:'episode',direct:true,version:'a',id:'22',series_id:'8',category:'7',seriesName:'Series',season:'1',episode:'2',name:'Episode',token:'old-secret'};ctx.saveResume(true);
 saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(saved[key].series_id,'8');assert.ok(!storage.wv_resume_v1.includes('old-secret'));
-(async()=>{ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);let release;ctx.boundedCheck=()=>new Promise(r=>{release=r});ctx.resumeItem(saved[key]);ctx.profileId='other';release({token:'stale'});await new Promise(r=>setImmediate(r));assert.equal(plays.length,2);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{for(let i=0;i<5;i++)ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);console.log('WV_EPISODE_RESUME_SINGLE_FLIGHT PASS');assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);let release;ctx.boundedCheck=()=>new Promise(r=>{release=r});ctx.resumeItem(saved[key]);ctx.profileId='other';release({token:'stale'});await new Promise(r=>setImmediate(r));assert.equal(plays.length,2);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
 
 /* Actual attachMedia implementation, with a deterministic fake video and timer. */
 {
@@ -287,6 +300,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  // Model the new detail view after changing devices; the old rejection must not overwrite it.
  c.token='t2';const obsolete=pending.shift();c.details({kind:'movie',name:'Novo dispositivo'});obsolete.reject(Error('obsolete'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'');assert.equal(nodes.detailPlaybackStatus.hidden,true);assert.equal(c.chosen.name,'Novo dispositivo');
  c.play(item);const delayed=pending.shift();c.details({kind:'movie',name:'Outro título'});delayed.resolve({token:'obsolete'});await flush();assert.equal(pending.length,0);assert.equal(c.chosen.name,'Outro título');
+ c.cinemaOnly=true;c.resumeKey=i=>[i.version,i.kind,i.category,i.series_id,i.id].join('|');c.itemKey=c.resumeKey;c.pendingVodOpen=null;const episode={direct:true,kind:'episode',id:'22',series_id:'8',category:'7',version:'r1',token:'episode-token'};for(let i=0;i<5;i++)c.play(episode);assert.equal(pending.length,1);assert.equal(pending[0].path,'xtream/play');pending.shift().reject(Error('fixture'));await flush();assert.equal(c.pendingVodOpen,null);c.play(episode);assert.equal(pending.length,1);pending.shift().reject(Error('fixture'));await flush();console.log('WV_EPISODE_PLAY_SINGLE_FLIGHT PASS');
  console.log('Initial playback timeout and profile/device/session isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 

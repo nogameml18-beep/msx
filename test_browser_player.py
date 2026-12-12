@@ -929,8 +929,10 @@ class BrowserTests(unittest.TestCase):
                     recent_card=page.locator('.continueTile').filter(has_text='Filme 63')
                     expect(recent_card).to_contain_text('Faltam')
                     expect(recent_card.locator('.continueFill')).to_be_visible()
-                    expect(page.locator('[data-personal=recent]')).to_have_count(0)
+                    expect(page.locator('[data-personal=recent]')).to_have_count(1)
+                    expect(page.locator('[data-personal=recent] .personalPoster')).to_have_count(0)
                     expect(recent_card).to_have_count(1)
+                    print('WV_HOME_SINGLE_HISTORY_RAIL PASS',flush=True)
                     # Isolated synthetic rank rows; production still requires recorded views.
                     def rank_fixture(route):
                         kind=route.request.post_data_json['kind']
