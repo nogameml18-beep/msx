@@ -390,6 +390,10 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#mediaToggle')).to_be_enabled()
                         print('WV_PREMIUM_TS_LOADING '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'firstFrame':True,'loaderHidden':True}),flush=True)
                     if homologation:
+                        # A burst of physical remote commands must keep the original playback session.
+                        page.evaluate("""()=>{const v=document.getElementById('video');window.__wvRemoteSession={video:v,epoch:v._wvMediaEpoch,mediaEngine:v._wvMediaEngine,ts:document.querySelector('#experimentalTsCanvas')?._wvTs}}""")
+                        initial_play_calls=len(play_calls)
+                        page.on('request',observe_play_request)
                         # Device OK variants must toggle playback, never select Back.
                         page.wait_for_function("document.getElementById('play').classList.contains('cinemaIdle')",timeout=10000)
                         legacy_key(13,'Unidentified')
@@ -442,6 +446,11 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         legacy_key(37,repeat=True)
                         page.wait_for_function(f"start=>Math.abs(({engine}).{pos}-start)<1.5",arg=baseline,timeout=15000)
                         expect(page.locator('#mediaToggle')).to_be_enabled()
+                        page.remove_listener('request',observe_play_request)
+                        self.assertEqual(len(play_calls),initial_play_calls,'Remote commands must not authorize the movie again')
+                        self.assertTrue(page.evaluate("""()=>{const v=document.getElementById('video'),s=window.__wvRemoteSession;return s.video===v&&s.epoch===v._wvMediaEpoch&&s.mediaEngine===v._wvMediaEngine&&s.ts===document.querySelector('#experimentalTsCanvas')?._wvTs}"""),'Remote commands must preserve the original playback session')
+                        page.evaluate('delete window.__wvRemoteSession')
+                        print('WV_REMOTE_BURST_SAME_SESSION PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','format':fmt,'origin':protocol,'newAuthorizations':0}),flush=True)
                         print('WV_CINEMA_REMOTE_OK_AND_SEEK PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','format':fmt,'origin':protocol,'step':10,'repeat':True}),flush=True)
                     else:
                         page.locator('#mediaToggle').click()

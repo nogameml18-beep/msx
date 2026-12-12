@@ -171,7 +171,11 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const r=vm.createContext({cinemaOnly:false,active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'t1',rev:'r1',playSerial:0,resumeReady:true,retryPosition:0,retryBusy:false,playbackRetryTimer:null,autoRetryCount:0,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(id){timers.delete(id)},setTimeout(fn,ms){timers.set(++timerId,{fn,ms});return timerId},saveResume(){},detachMedia(){},show(){},stop(){r.playing=false},sync(){},startFullMedia:url=>started.push(url),boundedCheck:(path,data,timeout)=>new Promise((resolve,reject)=>pending.push({path,data,timeout,resolve,reject}))});
   vm.runInContext(js.slice(js.indexOf('function retryPlayback()'),js.indexOf('var marathonSession=')),r);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
-  r.retryPlayback();assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
+  // A failed, unfinished seek must not replace the pre-seek retry checkpoint.
+  r.retryPosition=120;nodes.video.currentTime=3500;nodes.video.seeking=true;
+  r.retryPlayback();assert.equal(r.retryPosition,120);assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
+  nodes.video.currentTime=120;nodes.video.seeking=false;
+  console.log('WV_RETRY_PENDING_SEEK_GUARD PASS');
   pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(r.retryBusy,false);assert.equal(nodes.playRetry.disabled,false);assert.equal(r.lastMedia.failure,'SERVICE');
   assert.equal(r.autoRetryCount,1);assert.equal(timers.size,1);
   let scheduled=timers.get(r.playbackRetryTimer);assert.equal(scheduled.ms,1500);timers.delete(r.playbackRetryTimer);scheduled.fn();
