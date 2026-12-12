@@ -196,3 +196,7 @@ jobs:
           node-version: '22'
       - name: Native MSX interaction, layout, playback and isolation
         run: node test_msx_plugin.cjs
+      - name: Cinema-only native activation and direct entry
+        run: node test_msx_plugin.cjs
+        env:
+          WV_CINEMA_ONLY: '1'
