@@ -25,6 +25,8 @@ EXPECTED = {
     "personal-watching": "Continuar assistindo",
     "cinema-entry-pending": "Abrir login e ativação",
     "cinema-entry-mac": "Código de vínculo",
+    "cinema-entry-consent": "Entrar mantendo validação",
+    "cinema-entry-exit": "Não, continuar",
 }
 ART = """<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#433b80"/><stop offset="1" stop-color="#112335"/></linearGradient></defs><rect width="600" height="900" fill="url(#g)"/><circle cx="300" cy="350" r="130" fill="#7c65a5"/><path d="M0 750L300 430 600 750V900H0Z" fill="#141b29"/></svg>"""
 BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><defs><linearGradient id="g"><stop stop-color="#101019"/><stop offset="1" stop-color="#283b65"/></linearGradient></defs><rect width="1920" height="1080" fill="url(#g)"/><circle cx="1420" cy="470" r="280" fill="#645386"/><path d="M0 1080L1100 540 1920 900V1080Z" fill="#182037"/></svg>"""
@@ -87,8 +89,13 @@ def run():
                       }
                       return result;
                     }""")
-                    if name in ("cinema-entry-pending", "cinema-entry-mac"):
-                        required = (["Bem-vindo ao WhoVision", "Informe o MAC", "Endereço MAC", "02:00:00:00:00:01", "Abrir login e ativação", "Ativar por MAC"] if name == "cinema-entry-pending" else ["Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "123456", "Verificar ativação", "Voltar"])
+                    if name in ("cinema-entry-pending", "cinema-entry-mac", "cinema-entry-consent", "cinema-entry-exit"):
+                        required = {
+                            "cinema-entry-pending": ["Bem-vindo ao WhoVision", "Informe o MAC", "Endereço MAC", "02:00:00:00:00:01", "Abrir login e ativação", "Ativar por MAC"],
+                            "cinema-entry-mac": ["Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "123456", "Verificar ativação", "Voltar"],
+                            "cinema-entry-consent": ["Entre direto no WhoVision", "Configure uma vez", "Ativar abertura direta", "Entrar mantendo validação", "Fechar Media Station X"],
+                            "cinema-entry-exit": ["O Media Station X retornou", "Não, continuar", "Sim, sair"],
+                        }[name]
                         bounds = []
                         for needle in required:
                             found = [r for r in data if needle.casefold() in r["text"].casefold()]
