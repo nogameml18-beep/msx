@@ -478,3 +478,25 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   assert.deepEqual(seeks,[65,45]);assert.equal(checkpoints[0].position,45);binding.dispose(false);assert.equal(callbacks.size,0);
   console.log('WV_TS_CONTROL_IDLE_WRITES_AND_FAILED_QUEUE PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Actual TS engine seek completion is tied to a drawn frame from the new session. */
+(async()=>{
+  let now=0,scheduled=[],resumes=0,failures=[];
+  const c=vm.createContext({performance:{now:()=>now},setTimeout:fn=>{scheduled.push(fn)},console});
+  vm.runInContext(fs.readFileSync('experimental/ts_transport.mjs','utf8').replace(/export class /g,'class ')+'\nthis.TsTransport=TsTransport;',c);
+  const e=new c.TsTransport({}, {getContext:()=>({})},{resume:async()=>{resumes++}});
+  e.ready=true;e.duration=90;e.paused=false;e.confirmedPosition=20;
+  e.startAt=async target=>{e.session={target,firstDrawn:false};return e.session};
+  e.failSource=err=>{failures.push(err);e.error=err;e.session=null};
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  let completed=false;
+  const first=e.seek(45.25).then(()=>{completed=true});
+  await flush();assert.equal(completed,false);assert.equal(e.confirmedPosition,20);assert.equal(resumes,0);
+  e.session.firstDrawn=true;e.confirmedPosition=45.3;scheduled.shift()();await first;
+  assert.equal(completed,true);assert.equal(resumes,1);
+  const canceled=e.seek(60);const rejected=assert.rejects(canceled,/TS seek canceled/);await flush();e.intent++;scheduled.shift()();await rejected;
+  assert.equal(resumes,1);assert.equal(e.confirmedPosition,45.3);
+  const timeout=e.seek(70);const timed=assert.rejects(timeout,/TS seek first frame timeout/);await flush();now=8001;scheduled.shift()();await timed;
+  assert.equal(failures.length,1);assert.equal(e.confirmedPosition,45.3);assert.equal(resumes,1);
+  console.log('WV_TS_SEEK_WAIT_FOR_DRAWN_FRAME PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
