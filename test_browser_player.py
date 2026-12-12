@@ -728,7 +728,7 @@ class BrowserTests(unittest.TestCase):
                             let scans=0,moves=0;
                             document.querySelectorAll=function(...args){scans++;return scan.apply(this,args)};
                             try {
-                                for(const [code,target] of [[39,tiles[1]],[37,tiles[0]]]){
+                                for(const [code,target] of [[39,tiles[1]],[37,tiles[0]],[40,tiles[6]],[38,tiles[0]]]){
                                     const key=new KeyboardEvent('keydown',{key:code===39?'Unknown':'Process',bubbles:true,cancelable:true});
                                     Object.defineProperty(key,'keyCode',{value:code});
                                     document.activeElement.dispatchEvent(key);
@@ -737,7 +737,7 @@ class BrowserTests(unittest.TestCase):
                                 return {scans,moves};
                             } finally {document.querySelectorAll=scan}
                         }""")
-                        self.assertEqual(grid_nav,{'scans':0,'moves':2},f'Grid navigation {width}x{height}, Cinema only={os.environ.get("WV_CINEMA_ONLY")=="1"}')
+                        self.assertEqual(grid_nav,{'scans':0,'moves':4},f'Grid navigation {width}x{height}, Cinema only={os.environ.get("WV_CINEMA_ONLY")=="1"}')
                         print('WV_REMOTE_GRID_FAST_PATH PASS '+json.dumps({'width':width,**grid_nav}),flush=True)
                     page.set_viewport_size({'width':1280,'height':720})
                     expect(page.locator('.vodCategoryCount')).to_have_text('1 categoria')
@@ -941,7 +941,9 @@ class BrowserTests(unittest.TestCase):
                         page.set_viewport_size({'width':width,'height':height})
                         page.evaluate('window.scrollTo(0,0)')
                         fold=page.evaluate("""()=>{const history=document.querySelector('.continueSection'),r=document.querySelector('.homeRankings'),movie=r.children[0],series=r.children[1],card=movie.querySelector('.tile .poster');return {historyFirst:history.nextElementSibling===r,movieFirst:movie.querySelector('h2').textContent.startsWith('Top 10 filmes'),seriesNext:series.querySelector('h2').textContent.startsWith('Top 10 séries'),posterVisible:card.getBoundingClientRect().bottom<=innerHeight+1,overflow:document.documentElement.scrollWidth>innerWidth+1}}""")
-                        self.assertEqual(fold,{'historyFirst':True,'movieFirst':True,'seriesNext':True,'posterVisible':True,'overflow':False},f'Home fold {width}x{height}')
+                        geometry=page.evaluate("""()=>Object.fromEntries(['.top','.homeHero','.continueSection','.homeRankings .rankRail .poster'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,{top:Math.round(r.top),bottom:Math.round(r.bottom),height:Math.round(r.height)}]}))""")
+                        print('WV_HOME_FOLD_GEOMETRY '+json.dumps({'width':width,'height':height,'geometry':geometry}),flush=True)
+                        self.assertEqual(fold,{'historyFirst':True,'movieFirst':True,'seriesNext':True,'posterVisible':True,'overflow':False},f'Home fold {width}x{height}: {geometry}')
                         capture(page,f'home-history-rankings-{height}p')
                         print('WV_HOME_HISTORY_RANKINGS_FOLD PASS '+json.dumps({'width':width,'height':height,**fold}),flush=True)
                     page.set_viewport_size({'width':1280,'height':720})
