@@ -325,6 +325,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(field).to_be_enabled()
                         expect(page.locator('#content .tile').first).to_be_visible(timeout=30000)
                         initial_titles=page.locator('#content .tile .name').all_text_contents()
+                        field.focus()
                         field.evaluate("(e)=>{e.value='categoria-inexistente-987';e.dispatchEvent(new KeyboardEvent('keyup',{key:'Process',bubbles:true}))}")
                         if page.locator('.vodCategories').count():
                             expect(page.locator('.vodCategories .categoryButton')).to_have_count(0)

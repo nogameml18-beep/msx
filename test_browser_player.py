@@ -916,6 +916,13 @@ class BrowserTests(unittest.TestCase):
                     page.wait_for_function("document.getElementById('video').currentTime >= 15")
                     page.evaluate("document.getElementById('video').pause()")
                     page.locator('#back').click()
+                    # Ranking fixture: use real catalog resolution and the isolated view table.
+                    owner=jobs.selected_owner(mac)
+                    revision=jobs.direct_source(owner)['revision']
+                    with jobs.store.connect() as db:
+                        day=int(time.time())//86400
+                        for kind,ident in (('movie','63'),('series','8')):
+                            db.execute('INSERT OR REPLACE INTO direct_views(owner,revision,kind,category,item,day,views) VALUES(?,?,?,?,?,?,?)',(owner,revision,kind,'1',ident,day,10))
                     nav('Início')
                     expect(page.locator('.continueSection')).to_be_visible()
                     expect(page.locator('.continueTile')).to_contain_text('Filme 63')
@@ -926,6 +933,15 @@ class BrowserTests(unittest.TestCase):
                     expect(recent_card.locator('.continueFill')).to_be_visible()
                     expect(page.locator('[data-personal=recent] .personalPoster')).to_have_count(0)
                     print('WV_HOME_SINGLE_HISTORY_RAIL PASS',flush=True)
+                    expect(page.locator('.homeRankings .rankRail')).to_have_count(2)
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        page.evaluate('window.scrollTo(0,0)')
+                        fold=page.evaluate("""()=>{const history=document.querySelector('.continueSection'),r=document.querySelector('.homeRankings'),movie=r.children[0],series=r.children[1],card=movie.querySelector('.tile .poster');return {historyFirst:history.nextElementSibling===r,movieFirst:movie.querySelector('h2').textContent.startsWith('Top 10 filmes'),seriesNext:series.querySelector('h2').textContent.startsWith('Top 10 séries'),posterVisible:card.getBoundingClientRect().bottom<=innerHeight+1,overflow:document.documentElement.scrollWidth>innerWidth+1}}""")
+                        self.assertEqual(fold,{'historyFirst':True,'movieFirst':True,'seriesNext':True,'posterVisible':True,'overflow':False},f'Home fold {width}x{height}')
+                        capture(page,f'home-history-rankings-{height}p')
+                        print('WV_HOME_HISTORY_RANKINGS_FOLD PASS '+json.dumps({'width':width,'height':height,**fold}),flush=True)
+                    page.set_viewport_size({'width':1280,'height':720})
                     expect(page.locator('[data-personal=fav] .personalPoster').filter(has_text='Filme 63')).to_be_visible()
                     recent_card.click()
                     expect(page.locator('#play')).to_be_visible()

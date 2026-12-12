@@ -115,7 +115,14 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const classes=new Set(),parentClasses=new Set(),loadingStatus={textContent:''};
   const toggle=(set,name,on)=>on?set.add(name):set.delete(name);
   v._wvLoading={hidden:false,parentNode:{classList:{toggle:(name,on)=>toggle(parentClasses,name,on)}},classList:{toggle:(name,on)=>toggle(classes,name,on)},querySelector:()=>loadingStatus};
-  open();assert.equal(count(25000),0);assert.equal(v._wvLoading.hidden,true);assert.equal(parentClasses.has('wvOpening'),false);
+  let pendingFrame=null,cancelledFrames=0;v.requestVideoFrameCallback=fn=>{pendingFrame=fn;return 1};v.cancelVideoFrameCallback=()=>{cancelledFrames++;pendingFrame=null};
+  open();assert.equal(v._wvMetric.firstFrameMs,undefined);pendingFrame();assert.equal(typeof v._wvMetric.firstFrameMs,'number');
+  assert.ok(diagnostic.diagnosticReport(v._wvMetric).includes('Primeiro quadro (desde anexação do motor):'));
+  assert.ok(!diagnostic.diagnosticReport({format:'HTML5',retryCauses:['NETWORK','https://private.invalid']}).includes('private.invalid'));
+  assert.ok(diagnostic.diagnosticReport({format:'HTML5',retryCauses:['NETWORK','https://private.invalid']}).includes('Reconexões: NETWORK'));
+  open();const staleFrame=pendingFrame,oldMetric=v._wvMetric;media.detachMedia(v);assert.ok(cancelledFrames>0);staleFrame();assert.equal(oldMetric.firstFrameMs,undefined);open();
+  console.log('WV_FIRST_FRAME_AND_RETRY_DIAGNOSTICS PASS');
+  assert.equal(count(25000),0);assert.equal(v._wvLoading.hidden,true);assert.equal(parentClasses.has('wvOpening'),false);
   assert.equal(v._wvMetric.initialWidth,1280);assert.equal(v._wvMetric.initialHeight,720);
   const initialMetric=v._wvMetric;v.videoWidth=3840;v.videoHeight=2160;emit('resize');
   assert.equal(initialMetric.width,3840);assert.equal(initialMetric.height,2160);assert.equal(initialMetric.initialWidth,1280);
@@ -172,8 +179,8 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   vm.runInContext(js.slice(js.indexOf('function retryPlayback()'),js.indexOf('var marathonSession=')),r);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   // A failed, unfinished seek must not replace the pre-seek retry checkpoint.
-  r.retryPosition=120;nodes.video.currentTime=3500;nodes.video.seeking=true;
-  r.retryPlayback();assert.equal(r.retryPosition,120);assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
+  r.retryPosition=120;nodes.video.currentTime=3500;nodes.video.seeking=true;r.lastMedia.failure='NETWORK';
+  r.retryPlayback();assert.equal(r.retryPosition,120);assert.deepEqual(Array.from(r.chosen._wvRetryCauses),['NETWORK']);assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
   nodes.video.currentTime=120;nodes.video.seeking=false;
   console.log('WV_RETRY_PENDING_SEEK_GUARD PASS');
   pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(r.retryBusy,false);assert.equal(nodes.playRetry.disabled,false);assert.equal(r.lastMedia.failure,'SERVICE');
