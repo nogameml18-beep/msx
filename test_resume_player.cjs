@@ -38,6 +38,19 @@ const configContext=vm.createContext({});vm.runInContext(js.slice(js.indexOf('fu
 for(const mode of ['fast','normal','stable']){const vod=configContext.bufferProfile(mode,false),live=configContext.bufferProfile(mode,true);assert.ok(live.target<vod.target&&vod.target<=vod.max&&vod.cleanupMin<vod.cleanupMax);assert.ok(vod.bytes<=32*1024*1024)}
 assert.equal(configContext.bufferProfile('invalid',true).target,12);assert.equal(configContext.bufferProfile('fast',false).stash,false);assert.equal(configContext.bufferProfile('stable',false).stash,true);
 const home=js.slice(js.indexOf('function directHome('),js.indexOf('function searchWords('));assert.ok(/c\.appendChild\(hero\);\s*continueRow\(c\);/.test(home),'single history rail immediately below hero');assert.ok(/c\.appendChild\(topSections\);c\.appendChild\(recommended\);homePersonalRows\(c,true\);/.test(home),'rankings before favorites and recommendations');assert.equal((home.match(/continueRow\(c\)/g)||[]).length,1);
+(async()=>{
+  const pending=[],calls=[];
+  const ctx=vm.createContext({active:true,playing:false,v3:{version:'r1'},requestSerial:1,profileId:'p1',profileDevice:'d1',token:'t1',boundedCheck:(path,args,ms)=>new Promise(resolve=>{calls.push({path,id:args.id,ms});pending.push(resolve)})});
+  vm.runInContext(js.slice(js.indexOf('var homeCoverActive='),js.indexOf('function continueRow(')),ctx);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const item=id=>({direct:true,kind:'movie',category:'1',id});
+  const a=ctx.homeCoverRequest(item('1'),()=>true),dup=ctx.homeCoverRequest(item('1'),()=>true),b=ctx.homeCoverRequest(item('2'),()=>true),old=ctx.homeCoverRequest(item('3'),()=>true);
+  await flush();assert.equal(a,dup);assert.equal(calls.length,2);assert.equal(ctx.homeCoverActive,2);assert.ok(calls.every(x=>x.ms===8000));
+  ctx.requestSerial=2;const next=ctx.homeCoverRequest(item('4'),()=>true);assert.equal(await old,null);await flush();assert.equal(calls.length,2);
+  pending.shift()({logo:'a'});await flush();assert.equal(calls.length,3);assert.equal(calls[2].id,'4');assert.equal(ctx.homeCoverActive,2);
+  pending.shift()({logo:'b'});pending.shift()({logo:'c'});await Promise.all([a,b,next]);await flush();assert.equal(ctx.homeCoverActive,0);
+  console.log('WV_HOME_COVER_BUDGET PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
 const rc=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function recommendationPlan('),js.indexOf('function recommendedRow(')),rc);
 const rp=rc.recommendationPlan([{kind:'movie',category:'7',id:'12'}],[{kind:'episode',category:'8',series_id:'9',id:'10'}],[{kind:'movie',category:'7',id:'12'}]);assert.equal(rp.groups.length,2);assert.equal(rp.groups[0].score,3);assert.equal(rp.groups[1].kind,'series');const candidates=rc.recommendationCandidates(rp,rp.groups[0],[{kind:'movie',category:'7',id:'12'},{kind:'movie',category:'7',id:'13'},{kind:'movie',category:'8',id:'14'},{kind:'movie',category:'7',id:'13'}]);assert.equal(candidates.length,1);assert.equal(candidates[0].id,'13');
 vm.runInContext(js.slice(js.indexOf('function surpriseShuffle('),js.indexOf('function surpriseScreen(')),rc);const sg=rc.surpriseGroups('movie',[{id:'7',name:'Ação'},{id:'9',name:'Comédia'},{id:'10',name:'Drama'}],rp);assert.equal(sg[0].category,'7');assert.equal(sg[0].personal,true);assert.equal(sg.length,3);assert.equal(rc.surpriseGroups('series',[],rp).length,0);

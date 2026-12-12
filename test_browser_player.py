@@ -920,7 +920,7 @@ class BrowserTests(unittest.TestCase):
                     page.evaluate("document.getElementById('video').pause()")
                     page.locator('#back').click()
                     # Ranking fixture: use real catalog resolution and the isolated view table.
-                    owner=jobs.selected_owner(mac)
+                    owner=jobs.selected_owner(server.device_code(mac))
                     revision=jobs.direct_source(owner)[0]
                     with jobs.store.connect() as db:
                         day=int(time.time())//86400
