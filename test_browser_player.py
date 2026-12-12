@@ -793,12 +793,15 @@ class BrowserTests(unittest.TestCase):
                     page.set_viewport_size({'width':854,'height':400})
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth+1"))
                     page.set_viewport_size({'width':1280,'height':720})
-                    # Category field also accepts a title with OK, without changing its filtering behaviour while typing.
-                    page.get_by_role('textbox',name='Filtrar categorias').fill('acao 63')
-                    page.get_by_role('textbox',name='Filtrar categorias').press('Enter')
-                    expect(page.locator('#content .tile').filter(has_text='Filme 63')).to_be_visible(timeout=15000)
-                    expect(page.locator('#search')).to_have_value('acao 63')
-                    print('WV_CATEGORY_FIELD_TITLE_SEARCH PASS',flush=True)
+                    # Category field is exclusively for categories, even when OK is pressed.
+                    category_field=page.get_by_role('textbox',name='Filtrar categorias')
+                    category_field.fill('acao 63')
+                    category_field.press('Enter')
+                    expect(page.locator('.vodCategories .categoryButton')).to_have_count(0)
+                    expect(page.locator('.vodGrid .tile')).to_have_count(3)
+                    expect(page.locator('#search')).to_have_value('')
+                    expect(page.get_by_role('heading',name='Pesquisar no catálogo')).to_have_count(0)
+                    print('WV_CATEGORY_FIELD_ONLY_CATEGORIES PASS',flush=True)
                     # Search must preserve access to all results while bounding DOM nodes.
                     if not page.locator('#search').is_visible():page.locator('#searchShortcut').click()
                     page.locator('#search').fill('Filme')
@@ -918,7 +921,7 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#back').click()
                     # Ranking fixture: use real catalog resolution and the isolated view table.
                     owner=jobs.selected_owner(mac)
-                    revision=jobs.direct_source(owner)['revision']
+                    revision=jobs.direct_source(owner)[0]
                     with jobs.store.connect() as db:
                         day=int(time.time())//86400
                         for kind,ident in (('movie','63'),('series','8')):
