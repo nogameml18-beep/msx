@@ -2,6 +2,7 @@
 No provider accounts, public URLs, production or physical-device claims.
 """
 import contextlib
+import http.client as http_client
 import io
 import json
 import os
@@ -38,6 +39,25 @@ def generate(folder):
     lines=(folder/'high.m3u8').read_text().splitlines()
     (folder/'live.m3u8').write_text('\n'.join(line for line in lines if not line.startswith(('#EXT-X-PLAYLIST-TYPE:','#EXT-X-ENDLIST')))+'\n')
     subprocess.run(['ffmpeg','-v','error','-i',str(folder/'high.mp4'),'-c','copy','-f','mpegts',str(folder/'direct.ts')],check=True)
+
+
+class FixtureTLSHTTPServer(ThreadingHTTPServer):
+    """Negotiate TLS in each worker, not in the accept loop of the fixture."""
+    request_queue_size=64
+
+    def __init__(self,address,handler,context):
+        self.tls_context=context
+        super().__init__(address,handler)
+
+    def process_request_thread(self,request,client_address):
+        try:
+            request.settimeout(5)
+            secured=self.tls_context.wrap_socket(request,server_side=True)
+        except (OSError,ssl.SSLError):
+            request.close()
+            return
+        secured.settimeout(None)
+        super().process_request_thread(secured,client_address)
 
 
 class VODFormats(unittest.TestCase):
@@ -146,14 +166,15 @@ class VODFormats(unittest.TestCase):
                         for ep in episodes:ep['container_extension']='ts'
                 yield io.BytesIO(json.dumps(data).encode())
             jobs=CatalogJobs(folder/'catalog.sqlite3',opener=variants);server.CATALOG_V3=jobs
-            http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
             if tls:
                 cert,key=folder/'tls-cert.pem',folder/'tls-key.pem'
                 subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
                 context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 context.minimum_version=ssl.TLSVersion.TLSv1_2
                 context.load_cert_chain(cert,key)
-                http.socket=context.wrap_socket(http.socket,server_side=True)
+                http=FixtureTLSHTTPServer(('127.0.0.1',0),Handler,context)
+            else:
+                http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
             thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
             base=f'{"https" if tls else "http"}://127.0.0.1:{http.server_port}'
             original=jobs.direct.playback
@@ -175,6 +196,18 @@ class VODFormats(unittest.TestCase):
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
             jobs.direct.playback=fixture
             try:
+                if tls:
+                    # A preconnected socket with no ClientHello must not prevent a
+                    # second, certificate-verified client from reaching the fixture.
+                    with socket.create_connection(('127.0.0.1',http.server_port),timeout=3):
+                        probe=http_client.HTTPSConnection('127.0.0.1',http.server_port,timeout=3,context=ssl.create_default_context(cafile=str(cert)))
+                        try:
+                            probe.request('GET','/health')
+                            reply=probe.getresponse()
+                            self.assertEqual(reply.status,200)
+                            self.assertTrue(json.loads(reply.read())['ok'])
+                        finally:probe.close()
+                    print('WV_TLS_ACCEPT_ISOLATION PASS',flush=True)
                 with sync_playwright() as pw:
                     browser=pw.chromium.launch(channel='chromium')
                     ctx=browser.new_context(viewport={'width':1280,'height':720},ignore_https_errors=tls)
