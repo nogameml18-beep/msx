@@ -89,6 +89,9 @@ ctx.resumeReady=true;ctx.saveResume(true);
 
 let saved=JSON.parse(storage.wv_resume_v1),key=Object.keys(saved)[0];
 assert.equal(saved[key].position,120);assert.equal(saved[key].duration,3600);
+video.seeking=true;video.currentTime=3599;assert.equal(ctx.saveResume(true),false);assert.equal(JSON.parse(storage.wv_resume_v1)[key].position,120);assert.equal(JSON.parse(storage.wv_recent_v1)[key].completed,false);
+video.seeking=false;video.currentTime=150;ctx.saveResume(true);assert.equal(JSON.parse(storage.wv_resume_v1)[key].position,150);video.currentTime=120;ctx.saveResume(true);
+console.log('WV_UNCONFIRMED_SEEK_CHECKPOINT_GUARD PASS');
 assert.ok(!storage.wv_resume_v1.includes('private.invalid')&&!storage.wv_resume_v1.includes('secret-token'));
 ctx.resumeItem(saved[key]);assert.equal(plays[0].resumeAt,120);
 ctx.v3.version='b';ctx.resumeItem(saved[key]);assert.equal(plays.length,1);
