@@ -393,9 +393,11 @@ class BrowserTests(unittest.TestCase):
                         self.assertNotIn('action',setup)
                         direct_button=next(i for i in setup['pages'][0]['items'] if i.get('id')=='wv_direct_launch')
                         self.assertEqual(direct_button['action'],'[interaction:commit:message:wv-direct-launch-approved|silent:settings:validate_links:0|link:'+fake_origin+'/tv?from=msx]')
-                        self.assertIn('todo o MSX',setup['pages'][0]['items'][1]['text'])
-                        self.assertIn('Links incompatíveis podem travar o MSX',setup['pages'][0]['items'][1]['text'])
-                        self.assertEqual(setup['pages'][0]['items'][2]['action'],'link:'+fake_origin+'/tv?from=msx')
+                        setup_items={i.get('id'):i for i in setup['pages'][0]['items']}
+                        self.assertIn('todo o MSX',setup_items['wv_entry_description']['text'])
+                        self.assertIn('Links incompatíveis podem travar o MSX',setup_items['wv_entry_risk']['text'])
+                        self.assertIn('Reative a validação nas configurações do MSX',setup_items['wv_entry_reenable']['text'])
+                        self.assertEqual(setup_items['wv_cinema_enter']['action'],'link:'+fake_origin+'/tv?from=msx')
                         self.assertIsNone(secure.evaluate("localStorage.getItem('wv_direct_launch_approved_v1')"))
                         # Duplicate host replies must not emit two startup actions or bypass the first result.
                         duplicate_reply="() => new Promise(resolve => { var state='active'; "+welcome+"; var results=[]; var TVXInteractionPlugin={requestData:function(id,cb){cb({info:{application:{settings:{validateLinks:1}}}});cb({info:{application:{settings:{validateLinks:0}}}})}}; cinemaWelcomeWithSettings({},function(d){results.push(d)}); setTimeout(function(){resolve(results)},50); })"

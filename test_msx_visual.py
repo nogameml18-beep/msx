@@ -93,7 +93,7 @@ def run():
                         required = {
                             "cinema-entry-pending": ["Bem-vindo ao WhoVision", "Informe o MAC", "Endereço MAC", "02:00:00:00:00:01", "Abrir login e ativação", "Ativar por MAC"],
                             "cinema-entry-mac": ["Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "123456", "Verificar ativação", "Voltar"],
-                            "cinema-entry-consent": ["Entre direto no WhoVision", "Configure uma vez", "Ativar abertura direta", "Entrar mantendo validação", "Fechar Media Station X"],
+                            "cinema-entry-consent": ["Entre direto no WhoVision", "Desativa a confirmação de links externos em todo o MSX.", "Links incompatíveis podem travar o MSX.", "Reative a validação nas configurações do MSX.", "Ativar abertura direta", "Entrar mantendo validação", "Fechar Media Station X"],
                             "cinema-entry-exit": ["O Media Station X retornou", "Não, continuar", "Sim, sair"],
                         }[name]
                         bounds = []

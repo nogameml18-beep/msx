@@ -98,7 +98,9 @@ function grid(data){
     assert.ok(ci.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
     assert.equal(ci.find(i=>i.id==='wv_cinema_enter').action,'link:https://example.invalid/tv?from=msx');
     assert.ok(ci.find(i=>i.id==='wv_direct_launch').action.includes('silent:settings:validate_links:0'));
-    assert.ok(ci.find(i=>i.id==='wv_entry_description').text.includes('Links incompatíveis podem travar o MSX'));
+    assert.ok(ci.find(i=>i.id==='wv_entry_description').text.includes('todo o MSX'));
+    assert.ok(ci.find(i=>i.id==='wv_entry_risk').text.includes('Links incompatíveis podem travar o MSX'));
+    assert.ok(ci.find(i=>i.id==='wv_entry_reenable').text.includes('Reative a validação nas configurações do MSX'));
     assert.equal(ci.filter(i=>i.focus===true).length,1);visual('cinema-entry-consent',consent);
     validateLinks=0;storage.wv_cinema_unconfirmed_return_v1=String(Date.now());
     const exit=await call('home');grid(exit);const ei=exit.pages[0].items;
