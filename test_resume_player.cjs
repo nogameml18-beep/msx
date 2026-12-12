@@ -189,7 +189,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   r.retryPosition=120;nodes.video.currentTime=3500;nodes.video.seeking=true;
   r.retryPlayback();assert.equal(r.retryPosition,120);assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
   nodes.video.currentTime=120;nodes.video.seeking=false;
-  assert.equal(r.chosen._wvRetryAudit.count,1);assert.equal(r.chosen._wvRetryAudit.cause,'UNKNOWN');
+  assert.equal(r.chosen._wvRetryAudit.count,1);assert.equal(r.chosen._wvRetryAudit.cause,'UNKNOWN');assert.deepEqual(Array.from(r.chosen._wvRetryAudit.recent),['UNKNOWN']);
   console.log('WV_RETRY_PENDING_SEEK_GUARD PASS');
   pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(r.retryBusy,false);assert.equal(nodes.playRetry.disabled,false);assert.equal(r.lastMedia.failure,'SERVICE');
   assert.equal(r.autoRetryCount,1);assert.equal(timers.size,1);
@@ -494,4 +494,23 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const timeout=e.seek(70);const timed=assert.rejects(timeout,/TS seek first frame timeout/);await flush();now=8001;scheduled.shift()();await timed;
   assert.equal(failures.length,1);assert.equal(e.confirmedPosition,45.3);assert.equal(resumes,1);
   console.log('WV_TS_SEEK_WAIT_FOR_DRAWN_FRAME PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Retry diagnostics preserve a bounded, sanitized sequence, not source data. */
+(async()=>{
+  const nodes={video:{currentTime:0},playRetry:{disabled:false},playMsg:{textContent:''}};
+  const r=vm.createContext({cinemaOnly:false,active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'fixture-token',rev:'r1',playSerial:0,resumeReady:false,retryPosition:0,retryBusy:false,playbackRetryTimer:null,autoRetryCount:0,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(){},saveResume(){},detachMedia(){},show(){},boundedCheck:()=>new Promise(()=>{})});
+  vm.runInContext(js.slice(js.indexOf('function retryPlayback()'),js.indexOf('var marathonSession=')),r);
+  for(const code of ['NETWORK','STALL','TIMEOUT','DECODE','TS_TRANSPORT','https://secret.invalid/token','AUTH']){
+    r.retryBusy=false;r.lastMedia={failure:code};r.retryPlayback();
+  }
+  assert.equal(r.chosen._wvRetryAudit.count,7);
+  assert.deepEqual(Array.from(r.chosen._wvRetryAudit.recent),['TIMEOUT','DECODE','TS_TRANSPORT','UNKNOWN','AUTH']);
+  assert.deepEqual(Array.from(r.lastMedia.retryCauses),Array.from(r.chosen._wvRetryAudit.recent));
+  const report=diagnostic.retryDiagnostic(r.lastMedia);
+  assert.ok(report.includes('WV-TIME → WV-DECODE → WV-TS → Não identificada → WV-AUTH'));
+  assert.ok(!/secret|https:|token/.test(report));
+  const poisoned=diagnostic.retryDiagnostic({retryCount:2,retryCause:'AUTH',retryCauses:['https://secret.invalid','AUTH','__proto__']});
+  assert.ok(!/secret|https:|__proto__/.test(poisoned));
+  console.log('WV_RETRY_CAUSE_HISTORY_BOUNDED PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});

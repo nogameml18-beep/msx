@@ -125,7 +125,7 @@
         resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
         var v=$('video'),started=performance.now(),metric={format:'TS Cinema',state:'opening',capable:!!(window.isSecureContext&&typeof window.VideoDecoder==='function'&&typeof window.AudioDecoder==='function'&&typeof window.AudioContext==='function')};
-        if(chosen._wvRetryAudit){metric.retryCount=chosen._wvRetryAudit.count;metric.retryCause=chosen._wvRetryAudit.cause}
+        if(chosen._wvRetryAudit){metric.retryCount=chosen._wvRetryAudit.count;metric.retryCause=chosen._wvRetryAudit.cause;metric.retryCauses=Array.isArray(chosen._wvRetryAudit.recent)?chosen._wvRetryAudit.recent.slice(-5):[]}
         lastMedia=metric;
         beginFullLoading(v,chosen.name);
         // Missing browser APIs are a permanent capability limitation, not a
