@@ -943,7 +943,7 @@ class BrowserTests(unittest.TestCase):
                             page.set_viewport_size({'width':width,'height':height})
                             page.evaluate('window.scrollTo(0,0)')
                             layout=page.evaluate("""()=>{const a=document.querySelector('.continueSection'),r=document.querySelectorAll('.homeRankings .section'),first=r[0].querySelector('.tile'),h=r[0].querySelector('h2');return {order:a.getBoundingClientRect().bottom<=r[0].getBoundingClientRect().top&&r[0].getBoundingClientRect().bottom<=r[1].getBoundingClientRect().top,history:a.getBoundingClientRect().bottom<=innerHeight,topHeading:h.getBoundingClientRect().bottom<=innerHeight,firstCard:first.getBoundingClientRect().bottom<=innerHeight,scroll:document.documentElement.scrollWidth<=innerWidth+1}}""")
-                            self.assertTrue(all(layout.values()),(width,height,layout))
+                            self.assertTrue(all(layout.values()),(width,height,layout,page.evaluate("()=>{const sels=['.top','.homeHero','.continueSection','.homeRankings .section','.homeRankings .tile'];return sels.map(s=>{const r=document.querySelector(s).getBoundingClientRect();return [s,Math.round(r.top),Math.round(r.bottom),Math.round(r.height)]})}")))
                             print('WV_HOME_HISTORY_TOP10_LAYOUT PASS '+json.dumps({'width':width,'height':height,'syntheticRanks':True,**layout}),flush=True)
                         page.set_viewport_size({'width':1280,'height':720})
                     finally:
