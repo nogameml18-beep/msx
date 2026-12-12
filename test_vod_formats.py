@@ -71,6 +71,9 @@ class VODFormats(unittest.TestCase):
             candidate=bounded and os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1'
             tls=candidate and os.environ.get('WV_TS_TLS')=='1'
             seek_chunk=int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0
+            if candidate:
+                # Real UHD SDR sample; no HDR output claim from headless Chromium.
+                subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=3840x2160:r=5','-t','4','-c:v','libx264','-threads','2','-preset','ultrafast','-profile:v','high','-level:v','5.1','-pix_fmt','yuv420p','-movflags','+faststart',str(folder/'uhd.mp4')],check=True,timeout=60)
             if bounded:
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
                 if dvb_menu:
@@ -117,7 +120,7 @@ class VODFormats(unittest.TestCase):
                     if not path.startswith('/vod-fixture/'):
                         return super().do_GET()
                     name=path.split('/')[-1]
-                    if not re.fullmatch(r'(?:master|low|high|direct|active|live)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
+                    if not re.fullmatch(r'(?:master|low|high|direct|active|live|uhd)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
                         self.send_error(404);return
                     if bounded and name=='active.ts':
                         with active_lock:
@@ -160,6 +163,7 @@ class VODFormats(unittest.TestCase):
                     if bounded:
                         for row in data:
                             if row['stream_id']==5:row['container_extension']='ts'
+                            if candidate and row['stream_id']==6:row['container_extension']='mp4'
                     data.sort(key=lambda row:row['stream_id'])
                 if experimental and parse_qs(urlsplit(url).query).get('action')==['get_series_info']:
                     for episodes in data['episodes'].values():
@@ -192,6 +196,7 @@ class VODFormats(unittest.TestCase):
                 if tls and kind=='movie' and ident=='2' and active_fault['http_only']:
                     return 'http://http-only.example.invalid/vod-fixture/direct.ts'
                 if experimental and kind=='episode':return base+'/vod-fixture/direct.ts'
+                if candidate and kind=='movie' and ident=='6':return base+'/vod-fixture/uhd.mp4'
                 if ident=='4':return base+'/vod-fixture/'+('direct.ts' if ext=='ts' else 'high.mp4')
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
             jobs.direct.playback=fixture
@@ -565,6 +570,12 @@ class VODFormats(unittest.TestCase):
                                 page.keyboard.press('Escape')
                                 print('WV_CANDIDATE_RESUME '+json.dumps({'id':ident,'checkpoint':position,'resume':True}),flush=True)
                             print('WV_CANDIDATE_THREE_FORMATS '+json.dumps({'hls':True,'directTs':True,'mp4':True,'sharedControls':True,'actualServerRoute':True}),flush=True)
+                            start(6)
+                            opened(('HTML5',))
+                            self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                            self.assertTrue(any(p=='/vod-fixture/uhd.mp4' and status in (200,206) for p,status in evidence))
+                            page.keyboard.press('Escape')
+                            print('WV_UHD_SDR_DECODE PASS '+json.dumps({'width':3840,'height':2160,'hdrOutputVerified':False}),flush=True)
                             # Exercise the web Cinema route used by MSX, with the
                             # same already activated synthetic device token.
                             # This tests the route, not a physical MSX WebView.

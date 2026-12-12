@@ -15,6 +15,15 @@ for(const ua of ['AFTMM','AFTM123','AFTKA','LG webOS','Samsung Tizen','']){asser
 assert.ok(!legacyHardware.vodDecodeMessage(2,false,'AFTM').includes('2014'));
 assert.ok(!legacyHardware.vodDecodeMessage(3,true,'AFTM').includes('2014'));
 console.log('WV_LEGACY_AFTM_GUIDANCE PASS');
+const quality=(mode,live,ua,high)=>JSON.parse(JSON.stringify(legacyHardware.hlsVodQuality({quality:mode},live,ua,high)));
+assert.deepEqual(quality('auto',false,'LG webOS',true),{capLevelToPlayerSize:true});
+assert.deepEqual(quality('uhd',false,'Samsung Tizen',true),{capLevelToPlayerSize:false,videoPreference:{preferHDR:true}});
+assert.deepEqual(quality('uhd',false,'Android TV',false),{capLevelToPlayerSize:false});
+assert.deepEqual(quality('uhd',true,'Android TV',true),{capLevelToPlayerSize:true});
+assert.deepEqual(quality('uhd',false,'AFTM',true),{capLevelToPlayerSize:true});
+assert.ok(diagnostic.diagnosticReport({format:'HLS.js',quality:'uhd',sourceRange:'PQ',width:3840,height:2160}).includes('não comprova saída HDR'));
+assert.ok(!diagnostic.diagnosticReport({format:'HLS.js',sourceRange:'https://private.invalid'}).includes('private'));
+console.log('WV_UHD_HDR_POLICY PASS');
 
 const codecReport=diagnostic.localDecodeCapabilities({canPlayType(type){if(type.includes('avc1'))return 'probably';if(type.includes('hvc1'))return 'maybe';if(type.includes('dvhe'))throw Error('https://private.invalid');return ''}});assert.ok(codecReport.includes('AVC/H.264: provável'));assert.ok(codecReport.includes('HEVC Main 10: possível'));assert.ok(codecReport.includes('Dolby Vision perfil 5: não consultável'));assert.ok(codecReport.includes('Dolby Vision perfil 8: não declarado'));assert.ok(codecReport.includes('não é teste de reprodução'));assert.ok(!/private|https:/.test(codecReport));console.log('WV_LOCAL_CODEC_HINTS PASS');
 const report=diagnostic.diagnosticReport({format:'HTML5',failure:'FORMAT',openMs:500,waits:2,mode:'stable',live:false,stallMs:100,maxBufferAhead:4,width:1920,height:1080,url:'https://secret.invalid/user/password',token:'private-token',title:'private-title'});assert.ok(report.includes('WV-FORMAT'));assert.ok(report.includes('1920 × 1080'));assert.ok(!/secret|private|https:/.test(report));assert.ok(diagnostic.diagnosticReport({format:'https://private.invalid',failure:'__proto__'}).includes('Não identificado'));assert.ok(diagnostic.diagnosticReport({}).includes('Nenhuma reprodução'));assert.ok(diagnostic.diagnosticReport({format:'HTML5',mode:'__proto__'}).includes('Modo de buffer: Normal'));
