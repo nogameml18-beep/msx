@@ -176,6 +176,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   r.retryPosition=120;nodes.video.currentTime=3500;nodes.video.seeking=true;
   r.retryPlayback();assert.equal(r.retryPosition,120);assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
   nodes.video.currentTime=120;nodes.video.seeking=false;
+  assert.equal(r.chosen._wvRetryAudit.count,1);assert.equal(r.chosen._wvRetryAudit.cause,'UNKNOWN');
   console.log('WV_RETRY_PENDING_SEEK_GUARD PASS');
   pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(r.retryBusy,false);assert.equal(nodes.playRetry.disabled,false);assert.equal(r.lastMedia.failure,'SERVICE');
   assert.equal(r.autoRetryCount,1);assert.equal(timers.size,1);

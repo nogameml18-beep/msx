@@ -323,6 +323,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         page.locator('#topNav').get_by_role('button',name=tab,exact=True).click()
                         field=page.get_by_role('textbox',name='Filtrar categorias')
                         expect(field).to_be_enabled()
+                        field.focus()
                         field.evaluate('(e,v)=>{e.value=v;e.dispatchEvent(new KeyboardEvent("keyup",{key:"Process",bubbles:true}))}',term)
                         legacy_key(13,'Unknown')
                         expect(page.locator('#search')).to_have_value('')
@@ -393,6 +394,11 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#mediaToggle')).to_be_enabled()
                         print('WV_PREMIUM_TS_LOADING '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'firstFrame':True,'loaderHidden':True}),flush=True)
                     if homologation:
+                        if fmt=='ts' or page.locator('#video').evaluate("v=>typeof v.requestVideoFrameCallback==='function'"):
+                            page.wait_for_function('Number.isFinite(lastMedia.firstFrameMs)&&Number.isFinite(lastMedia.actionFirstFrameMs)',timeout=10000)
+                            timing=page.evaluate('()=>({frameMs:lastMedia.firstFrameMs,actionMs:lastMedia.actionFirstFrameMs})')
+                            self.assertGreaterEqual(timing['actionMs'],timing['frameMs'])
+                            print('WV_CINEMA_FIRST_FRAME '+json.dumps({'format':fmt,'origin':protocol,**timing}),flush=True)
                         # A burst of physical remote commands must keep the original playback session.
                         page.evaluate("""()=>{const v=document.getElementById('video');window.__wvRemoteSession={video:v,epoch:v._wvMediaEpoch,mediaEngine:v._wvMediaEngine,ts:document.querySelector('#experimentalTsCanvas')?._wvTs}}""")
                         initial_play_calls=len(play_calls)

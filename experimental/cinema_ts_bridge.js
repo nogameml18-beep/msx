@@ -22,15 +22,17 @@
         if(!m||m.format!=='TS Cinema')return originalReport(m);
         updateTsReport(session);
         var value=function(n){return Number.isFinite(n)&&n>=0?n:null};
-        var ms=value(m.openMs),cache=value(m.cachePeak),reads=value(m.readPeak);
+        var ms=value(m.openMs),first=value(m.firstFrameMs),action=value(m.actionFirstFrameMs),cache=value(m.cachePeak),reads=value(m.readPeak);
         var states={opening:'Abertura em andamento',playing:'Reprodução iniciada',unsupported:'Dispositivo incompatível',source:'Fonte incompatível',duration:'Duração indisponível',transient:'Falha de reprodução',closed:'Sessão encerrada'};
         return ['WhoVision · Cinema TS candidato','Motor: MPEG-TS · WebCodecs','Tipo: Sob demanda',
           'Estado: '+(states[m.state]||'Não identificado'),
           'Tempo de abertura: '+(ms===null?'Não disponível':(ms/1000).toFixed(2)+' s'),
+          'Primeiro quadro desenhado (observado): '+(first===null?'Não disponível':(first/1000).toFixed(2)+' s'),
+          'Comando até primeiro quadro observado: '+(action===null?'Não disponível':(action/1000).toFixed(2)+' s'),retryDiagnostic(m),
           'Pico de cache externo: '+(cache===null?'Não disponível':(cache/1048576).toFixed(2)+' MiB'),
           'Pico de leituras simultâneas: '+(reads===null?'Não disponível':reads),
           'Falhas de legenda: '+(value(m.subtitleErrors)===null?'Não disponível':m.subtitleErrors),
-          'APIs de decodificação: '+(m.capable?'Presentes':'Indisponíveis')].join('\n');
+          'APIs de decodificação: '+(m.capable?'Presentes':'Indisponíveis')].filter(Boolean).join('\n');
     };
     cinemaCanHide=function(){
         if(!session)return originalCanHide();
@@ -76,7 +78,7 @@
     function error(s,cause){
         var permanent=!!(s.capabilityError&&cause instanceof s.capabilityError);
         if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
-        s.failed=true;clearOpeningDeadline(s);mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric)s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';clearCinemaIdle();clearMarathon();
+        s.failed=true;clearOpeningDeadline(s);mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric){s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';s.metric.failure=permanent?'FORMAT':'TS_TRANSPORT'}clearCinemaIdle();clearMarathon();
         if(s.engine&&s.engine.confirmedPosition>=10){
             retryPosition=s.engine.confirmedPosition;
             saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:s.engine.duration,completed:false});
@@ -123,6 +125,7 @@
         resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
         var v=$('video'),started=performance.now(),metric={format:'TS Cinema',state:'opening',capable:!!(window.isSecureContext&&typeof window.VideoDecoder==='function'&&typeof window.AudioDecoder==='function'&&typeof window.AudioContext==='function')};
+        if(chosen._wvRetryAudit){metric.retryCount=chosen._wvRetryAudit.count;metric.retryCause=chosen._wvRetryAudit.cause}
         lastMedia=metric;
         beginFullLoading(v,chosen.name);
         // Missing browser APIs are a permanent capability limitation, not a
@@ -196,6 +199,7 @@
             var frameDeadline=performance.now()+8000;
             while(valid()&&!engine.drawn){if(engine.error)throw engine.error;if(performance.now()>frameDeadline)throw Error('TS first frame timeout');await new Promise(function(resolve){setTimeout(resolve,25)})}
             if(!valid())return;
+            metric.firstFrameMs=performance.now()-started;if(Number.isFinite(chosen._wvOpenStarted))metric.actionFirstFrameMs=Math.max(metric.firstFrameMs,Date.now()-chosen._wvOpenStarted);
             $('mediaTracks').disabled=false;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
                 onCheckpoint:function(k,row){if(s.ended&&!row.completed&&engine.currentTime<engine.duration-.5){s.ended=false;clearMarathon()}if(!s.ended)saveConfirmedVodCheckpoint(k,row)},
