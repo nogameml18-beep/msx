@@ -294,7 +294,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 (async()=>{
  const pending=[],nodes={detailPlaybackStatus:{textContent:'',hidden:true},detail:{classList:{contains:()=>false}},detailPlay:{focus(){this.focused=true}}},shown=[];
  const c=vm.createContext({cinemaOnly:false,warmMediaEngine(){},active:true,v3:{version:'r1'},rev:'r1',token:'t1',profileId:'p1',profileDevice:'d1',playSerial:0,chosen:null,$:id=>nodes[id],show:(...a)=>shown.push(a),boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,data,ms,resolve,reject}))});
- vm.runInContext(js.slice(js.indexOf('function detailPlaybackStatus('),js.indexOf('function details(i)'))+js.slice(js.indexOf('function play(i)'),js.indexOf('function pageV3(')),c);
+ vm.runInContext(js.slice(js.indexOf('function detailPlaybackStatus('),js.indexOf('function details(i)'))+js.slice(js.indexOf('function play(i,openStarted)'),js.indexOf('function pageV3(')),c);
  c.details=i=>{c.playSerial++;c.chosen=i;c.detailPlaybackStatus('')};
  const flush=()=>new Promise(r=>setImmediate(r)), item={direct:true,kind:'movie',id:'1',category:'7',version:'r1'};
  c.play(item);assert.equal(pending[0].path,'xtream/resolve');assert.equal(pending[0].ms,30000);

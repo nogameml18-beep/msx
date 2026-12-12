@@ -104,7 +104,7 @@ def run():
                             r = max(found, key=lambda x: x["w"] * x["h"])
                             assert r["x"] >= 0 and r["y"] >= 0 and r["x"] + r["w"] <= width + 1 and r["y"] + r["h"] <= height + 1, f"Clipped activation text: {needle}"
                             if needle.startswith(('Informe o MAC', 'Desativa a confirmação', 'Links incompatíveis', 'Reative a validação', 'O Media Station X retornou')):
-                                rgb = [float(x) for x in re.findall(r'[\\d.]+', r['color'])[:3]]
+                                rgb = [float(x) for x in re.findall(r'[0-9.]+', r['color'])[:3]]
                                 assert len(rgb) == 3 and min(rgb) >= 200, f'Low contrast activation instruction: {needle} / {r["color"]}'
                             bounds.append((needle, r))
                         for index, (a, r) in enumerate(bounds):
