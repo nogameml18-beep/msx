@@ -521,6 +521,37 @@ class VODFormats(unittest.TestCase):
                             print('WV_TS_CINEMA_SEEK_BANDWIDTH '+json.dumps({'seekChunk':seek_chunk,'bytes':traffic['bytes'],'sourceBytes':size,'calls':traffic['calls'],'peakCacheBytes':traffic['peakCacheBytes']}),flush=True)
                             self.assertLessEqual(traffic['bytes'],size)
                             self.assertLessEqual(traffic['peakCacheBytes'],7*1024*1024)
+                            # Regression: reconnect after a failed distant seek must
+                            # restore the last rendered early frame, not the old
+                            # persistent checkpoint (45s) or the failed target.
+                            page.evaluate("window.__wvEarlyEngine=document.querySelector('#experimentalTsCanvas')._wvTs")
+                            try:
+                                drawn=canvas.evaluate('(c)=>c._wvTs.drawn')
+                                page.locator('#mediaSeek').evaluate("(e)=>{e.value='4';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                                page.wait_for_function("drawn=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return e===window.__wvEarlyEngine&&e.paused&&e.drawn>drawn&&Math.abs(e.confirmedPosition-4)<.2&&!document.getElementById('mediaForward10').disabled}",arg=drawn,timeout=20000)
+                                early=canvas.evaluate('(c)=>c._wvTs.confirmedPosition')
+                                with active_lock:
+                                    blocked_before=active_fault['blocked']
+                                    auth_before=active_fault['authorizations']
+                                    active_fault['offline']=True
+                                page.locator('#mediaSeek').evaluate("(e)=>{e.value='80';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                                page.wait_for_function("""early=>{
+                                    const old=window.__wvEarlyEngine,e=document.querySelector('#experimentalTsCanvas')?._wvTs;
+                                    return old&&old.closed&&e&&e!==old&&e.drawn>3&&e.confirmedPosition>=early+.3
+                                }""",arg=early,timeout=60000)
+                                recovery=page.evaluate("""()=>({checkpoint:window.__wvEarlyEngine.confirmedPosition,
+                                    resumed:document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition})""")
+                                self.assertAlmostEqual(recovery['checkpoint'],early,delta=.2)
+                                self.assertLess(recovery['resumed'],early+3)
+                                with active_lock:
+                                    blocked=active_fault['blocked']-blocked_before
+                                    authorized=active_fault['authorizations']-auth_before
+                                self.assertGreater(blocked,0)
+                                self.assertEqual(authorized,1)
+                                print('WV_TS_EARLY_RETRY_REAL PASS '+json.dumps({**recovery,'early':early,'failedTarget':80,'blockedRequests':blocked,'freshAuthorizations':authorized}),flush=True)
+                            finally:
+                                with active_lock:active_fault['offline']=False
+                                page.evaluate('delete window.__wvEarlyEngine')
                             page.keyboard.press('Escape')
                         if dvb_menu:
                             overlay=page.locator('#experimentalTsSubtitleCanvas')
