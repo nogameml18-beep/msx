@@ -609,12 +609,26 @@ class VODFormats(unittest.TestCase):
                             quality.click()
                             expect(quality).to_contain_text('4K / HDR')
                             page.keyboard.press('Escape')
-                            start(8)
-                            opened(('HLS.js',))
-                            self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
-                            self.assertTrue(page.locator('#video').evaluate('(v)=>v._wvMediaEngine.autoLevelEnabled && v._wvMediaEngine.config.capLevelToPlayerSize===false'))
-                            self.assertTrue(any(p.startswith('/vod-fixture/uhd-') and p.endswith('.ts') and status in (200,206) for p,status in evidence))
-                            page.keyboard.press('Escape')
+                            # Native HLS is a valid production choice. Test it when declared,
+                            # then isolate the library branch without altering app behavior.
+                            native=page.locator('#video').evaluate("v=>v.canPlayType('application/vnd.apple.mpegurl')")
+                            if native:
+                                start(8)
+                                opened(('HLS nativo',))
+                                self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                                page.keyboard.press('Escape')
+                                print('WV_UHD_NATIVE_HLS_DECODE PASS',flush=True)
+                            before=len(evidence)
+                            page.evaluate("""()=>{const v=document.getElementById('video');const original=v.canPlayType;v.canPlayType=function(type){if(type==='application/vnd.apple.mpegurl')return '';return original.call(this,type)}}""")
+                            try:
+                                start(8)
+                                opened(('HLS.js',))
+                                self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                                self.assertTrue(page.locator('#video').evaluate('(v)=>v._wvMediaEngine.autoLevelEnabled && v._wvMediaEngine.config.capLevelToPlayerSize===false'))
+                                self.assertTrue(any(p.startswith('/vod-fixture/uhd-') and p.endswith('.ts') and status in (200,206) for p,status in evidence[before:]))
+                                page.keyboard.press('Escape')
+                            finally:
+                                page.locator('#video').evaluate('v=>{delete v.canPlayType}')
                             page.locator('#settingsShortcut').click()
                             page.get_by_role('button',name=re.compile('Player e buffer')).click()
                             expect(quality).to_contain_text('4K / HDR')
