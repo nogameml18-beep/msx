@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import pathlib
+import re
 import sys
 from urllib.parse import urlencode
 from PIL import Image
@@ -85,7 +86,7 @@ def run():
                         const range = document.createRange(); range.selectNodeContents(n);
                         const box = range.getBoundingClientRect();
                         if (box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight)
-                          result.push({text: text.slice(0,180), x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height)});
+                          result.push({text: text.slice(0,180), x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height), color: getComputedStyle(n.parentElement).color, fontSize: getComputedStyle(n.parentElement).fontSize});
                       }
                       return result;
                     }""")
@@ -102,6 +103,9 @@ def run():
                             assert found, f"Missing visible activation text: {needle}"
                             r = max(found, key=lambda x: x["w"] * x["h"])
                             assert r["x"] >= 0 and r["y"] >= 0 and r["x"] + r["w"] <= width + 1 and r["y"] + r["h"] <= height + 1, f"Clipped activation text: {needle}"
+                            if needle.startswith(('Informe o MAC', 'Desativa a confirmação', 'Links incompatíveis', 'Reative a validação', 'O Media Station X retornou')):
+                                rgb = [float(x) for x in re.findall(r'[\\d.]+', r['color'])[:3]]
+                                assert len(rgb) == 3 and min(rgb) >= 200, f'Low contrast activation instruction: {needle} / {r["color"]}'
                             bounds.append((needle, r))
                         for index, (a, r) in enumerate(bounds):
                             for b, q in bounds[index+1:]:
@@ -109,6 +113,7 @@ def run():
                                 overlap_y = min(r["y"]+r["h"], q["y"]+q["h"]) - max(r["y"], q["y"])
                                 assert overlap_x <= 0 or overlap_y <= 0, f"Overlapping activation texts: {a} / {b}"
                         print("WV_MSX_ACTIVATION_GEOMETRY PASS", label, flush=True)
+                        print("WV_MSX_ACTIVATION_LEGIBILITY PASS", label, flush=True)
                     screenshot = page.screenshot(path=str(OUT / (label + ".png")), animations="disabled")
                     report.append({"screen": label, "rendered": True, "visibleTextBounds": data})
                     print("WV_RENDERED", label, flush=True)
