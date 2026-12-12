@@ -232,11 +232,14 @@ class VODFormats(unittest.TestCase):
                     browser=pw.chromium.launch(channel='chromium')
                     ctx=browser.new_context(viewport={'width':1280,'height':720},ignore_https_errors=tls)
                     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-                    evidence=[]
+                    evidence=[];range_evidence=[]
                     def record(response):
                         path=urlsplit(response.url).path
                         if path.startswith('/vod-fixture/') or path in ('/media/hls.min.js','/media/mpegts.min.js'):
                             evidence.append((path,response.status))
+                        if path=='/vod-fixture/active.ts' and response.status==206:
+                            content_range=response.headers.get('content-range','')
+                            if re.fullmatch(r'bytes \d+-\d+/\d+',content_range):range_evidence.append(content_range)
                     page.on('response',record)
                     page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
                     page.goto(base+'/tv')
@@ -497,9 +500,22 @@ class VODFormats(unittest.TestCase):
                             page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
                             page.locator('#mediaToggle').click()
                             page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused")
-                            for target in (65,15,45):
-                                page.locator('#mediaSeek').evaluate("(e,t)=>{e.value=String(t);e.dispatchEvent(new Event('change',{bubbles:true}))}",target)
-                                page.wait_for_function("t=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return Math.abs(e.confirmedPosition-t)<.2&&!document.getElementById('mediaSeek').disabled}",arg=target,timeout=20000)
+                            range_before=len(range_evidence);authorizations=[]
+                            def observe_authorization(req):
+                                if urlsplit(req.url).path in ('/api/device/xtream/play','/api/device/catalog/play'):authorizations.append(1)
+                            page.on('request',observe_authorization)
+                            page.evaluate("window.__wvSeekEngine=document.querySelector('#experimentalTsCanvas')._wvTs")
+                            try:
+                                for target in (65,15,45):
+                                    drawn=canvas.evaluate('(c)=>c._wvTs.drawn')
+                                    page.locator('#mediaSeek').evaluate("(e,t)=>{e.value=String(t);e.dispatchEvent(new Event('change',{bubbles:true}))}",target)
+                                    page.wait_for_function("([t,drawn])=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return e===window.__wvSeekEngine&&e.paused&&e.drawn>drawn&&Math.abs(e.confirmedPosition-t)<.2&&!document.getElementById('mediaForward10').disabled}",arg=[target,drawn],timeout=20000)
+                                self.assertGreater(len(range_evidence),range_before,'At least one real HTTP 206 range must arrive during distant seeks')
+                                self.assertEqual(authorizations,[],'Distant seek must keep the existing authorization')
+                                print('WV_TS_DISTANT_SEEK_CONFIRMED PASS '+json.dumps({'targets':[65,15,45],'newRanges':len(range_evidence)-range_before,'newAuthorizations':0,'sameEngine':True}),flush=True)
+                            finally:
+                                page.remove_listener('request',observe_authorization)
+                                page.evaluate('delete window.__wvSeekEngine')
                             traffic=canvas.evaluate('(c)=>c._wvTs.rangeMetrics')
                             size=(folder/'active.ts').stat().st_size
                             print('WV_TS_CINEMA_SEEK_BANDWIDTH '+json.dumps({'seekChunk':seek_chunk,'bytes':traffic['bytes'],'sourceBytes':size,'calls':traffic['calls'],'peakCacheBytes':traffic['peakCacheBytes']}),flush=True)
