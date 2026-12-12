@@ -566,3 +566,23 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   video._wvMetric={linearOnly:true};assert.equal(c.seekTransport(55),false);assert.equal(video.currentTime,45);
   console.log('WV_NATIVE_VOD_IDLE_WRITES_AND_EXACT_SEEK PASS');
 }
+
+/* Removing a continuation must keep the independent history accurate and
+   never mutate another profile or display a removal that failed to persist. */
+{
+  let focused=null,writes=0,canWrite=false;
+  function node(tag,cls,txt){return {tag,cls,textContent:txt||'',children:[],dataset:{},style:{},isConnected:true,appendChild(n){n.parent=this;this.children.push(n);return n},setAttribute(){},focus(){focused=this},remove(){this.isConnected=false;this.parent.children=this.parent.children.filter(n=>n!==this)}}}
+  const find=(n,cls)=>n.cls===cls?n:n.children.map(c=>find(c,cls)).find(Boolean);
+  const key='fixture',item={direct:true,version:'r1',kind:'movie',name:'Filme',category:'1',id:'1',duration:120,position:90,updated:2};
+  let resume={[key]:item},recent={[key]:{...item,position:30,updated:1}};
+  const root=node('div','root');
+  const c=vm.createContext({v3:{version:'r1'},active:true,playing:false,requestSerial:1,profileId:'A',profileDevice:'dev',token:'fixture',readResume:()=>({...resume}),readRecent:()=>({...recent}),writeResume:d=>{writes++;if(!canWrite)return false;resume=d;return true},el:node,btn:(txt,fn,cls)=>Object.assign(node('button',cls,txt),{onclick:fn}),itemKey:()=>key,homeCoverRequest:()=>Promise.resolve(null)});
+  vm.runInContext(js.slice(js.indexOf('function continueRow('),js.indexOf('function homePersonalRows(')),c);
+  c.continueRow(root);
+  const remove=find(root,'resumeRemove'),card=find(root,'continueTile'),bar=find(root,'continueFill');
+  assert.equal(bar.style.width,'75%');
+  c.profileId='B';remove.onclick();assert.equal(writes,0);assert.ok(resume[key]);
+  c.profileId='A';remove.onclick();assert.equal(writes,1);assert.equal(remove.isConnected,true);assert.equal(bar.style.width,'75%');
+  canWrite=true;remove.onclick();assert.equal(writes,2);assert.equal(resume[key],undefined);assert.equal(recent[key].position,30);assert.equal(bar.style.width,'25%');assert.equal(focused,card);assert.equal(remove.isConnected,false);
+  console.log('WV_HOME_REMOVE_RESUME_SCOPE_AND_PROGRESS PASS');
+}
