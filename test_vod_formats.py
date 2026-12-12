@@ -74,6 +74,15 @@ class VODFormats(unittest.TestCase):
             if candidate:
                 # Real UHD SDR sample; no HDR output claim from headless Chromium.
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=3840x2160:r=5','-t','4','-c:v','libx264','-threads','2','-preset','ultrafast','-profile:v','high','-level:v','5.1','-pix_fmt','yuv420p','-movflags','+faststart',str(folder/'uhd.mp4')],check=True,timeout=60)
+                # HDR10 / PQ source with real 10-bit HEVC samples and static metadata.
+                subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=gray:s=3840x2160:r=2,format=yuv420p10le','-t','4','-c:v','libx265','-preset','ultrafast','-profile:v','main10','-threads','2','-x265-params','pools=2:frame-threads=1:level-idc=5.1:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400:log-level=error','-tag:v','hvc1','-movflags','+faststart',str(folder/'hdr10.mp4')],check=True,timeout=90)
+                hdr=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_streams','-show_frames','-read_intervals','%+#1','-of','json',str(folder/'hdr10.mp4')],timeout=20))
+                stream=hdr['streams'][0]
+                self.assertEqual((stream['codec_name'],stream['profile'],stream['pix_fmt'],stream['width'],stream['height'],stream['color_primaries'],stream['color_transfer'],stream['color_space']),('hevc','Main 10','yuv420p10le',3840,2160,'bt2020','smpte2084','bt2020nc'))
+                side={item['side_data_type'] for frame in hdr.get('frames',[]) for item in frame.get('side_data_list',[])}
+                self.assertIn('Mastering display metadata',side)
+                self.assertIn('Content light level metadata',side)
+                print('WV_HDR10_SOURCE_METADATA PASS '+json.dumps({'codec':'HEVC Main 10','width':3840,'height':2160,'transfer':'PQ','primaries':'BT.2020','outputVerified':False}),flush=True)
             if bounded:
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
                 if dvb_menu:
@@ -120,7 +129,7 @@ class VODFormats(unittest.TestCase):
                     if not path.startswith('/vod-fixture/'):
                         return super().do_GET()
                     name=path.split('/')[-1]
-                    if not re.fullmatch(r'(?:master|low|high|direct|active|live|uhd)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
+                    if not re.fullmatch(r'(?:master|low|high|direct|active|live|uhd|hdr10)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
                         self.send_error(404);return
                     if bounded and name=='active.ts':
                         with active_lock:
@@ -163,7 +172,7 @@ class VODFormats(unittest.TestCase):
                     if bounded:
                         for row in data:
                             if row['stream_id']==5:row['container_extension']='ts'
-                            if candidate and row['stream_id']==6:row['container_extension']='mp4'
+                            if candidate and row['stream_id'] in (6,7):row['container_extension']='mp4'
                     data.sort(key=lambda row:row['stream_id'])
                 if experimental and parse_qs(urlsplit(url).query).get('action')==['get_series_info']:
                     for episodes in data['episodes'].values():
@@ -197,6 +206,7 @@ class VODFormats(unittest.TestCase):
                     return 'http://http-only.example.invalid/vod-fixture/direct.ts'
                 if experimental and kind=='episode':return base+'/vod-fixture/direct.ts'
                 if candidate and kind=='movie' and ident=='6':return base+'/vod-fixture/uhd.mp4'
+                if candidate and kind=='movie' and ident=='7':return base+'/vod-fixture/hdr10.mp4'
                 if ident=='4':return base+'/vod-fixture/'+('direct.ts' if ext=='ts' else 'high.mp4')
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
             jobs.direct.playback=fixture
@@ -576,6 +586,16 @@ class VODFormats(unittest.TestCase):
                             self.assertTrue(any(p=='/vod-fixture/uhd.mp4' and status in (200,206) for p,status in evidence))
                             page.keyboard.press('Escape')
                             print('WV_UHD_SDR_DECODE PASS '+json.dumps({'width':3840,'height':2160,'hdrOutputVerified':False}),flush=True)
+                            declared=page.locator('#video').evaluate('v=>v.canPlayType(\'video/mp4; codecs="hvc1.2.4.L153.B0"\')')
+                            if declared in ('maybe','probably'):
+                                start(7)
+                                opened(('HTML5',))
+                                self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                                self.assertTrue(any(p=='/vod-fixture/hdr10.mp4' and status in (200,206) for p,status in evidence))
+                                page.keyboard.press('Escape')
+                                print('WV_HDR10_DECODE PASS '+json.dumps({'codec':'HEVC Main 10','resolution':'3840x2160','physicalHdrOutputVerified':False}),flush=True)
+                            else:
+                                print('WV_HDR10_DECODE UNVERIFIED: browser does not declare HEVC Main 10 support; physical HDR qualification remains required',flush=True)
                             # Exercise the web Cinema route used by MSX, with the
                             # same already activated synthetic device token.
                             # This tests the route, not a physical MSX WebView.
