@@ -55,6 +55,15 @@
         },4000);
     };
     function clearOpeningDeadline(s){clearTimeout(s.openingTimer);s.openingTimer=null}
+    // A confirmed frame at the beginning is a valid in-session recovery point.
+    // The minimum position for persistent history must not affect reconnection.
+    function rememberTsRetry(s){
+        var e=s&&s.engine;
+        if(!s||!validVodCheckpointScope(s.scope)||!e||!(e.drawn>0)||!Number.isFinite(e.confirmedPosition)||!Number.isFinite(e.duration)||e.duration<=0||e.confirmedPosition<0||e.confirmedPosition>e.duration)return false;
+        retryPosition=e.confirmedPosition;
+        if(retryPosition>=10)saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:e.duration,completed:false});
+        return true;
+    }
     function dispose(save){
         var s=session;session=null;
         if(!s)return;
@@ -69,7 +78,7 @@
     }
     detachMedia=function(v){if(v===$('video'))dispose(true);return originalDetach(v)};
     stop=function(){expectedRetry=null;expectedAudio=null;dispose(true);return originalStop()};
-    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope)){expectedRetry=session.scope.item;expectedAudio=session.engine&&session.engine.audioTracks[session.engine.track]||session.audioPreference||null;if(session.engine&&session.engine.confirmedPosition>=10){retryPosition=session.engine.confirmedPosition;saveConfirmedVodCheckpoint(session.scope,{position:retryPosition,duration:session.engine.duration,completed:false})}}return originalRetry()};
+    retryPlayback=function(){if(session&&validVodCheckpointScope(session.scope)){expectedRetry=session.scope.item;expectedAudio=session.engine&&session.engine.audioTracks[session.engine.track]||session.audioPreference||null;rememberTsRetry(session)}return originalRetry()};
     refreshTransport=function(){if(session){if(session.binding)session.binding.refresh();return}return originalRefresh()};
     var originalVodRemoteSeek=vodRemoteSeek;
     vodRemoteSeek=function(delta){if(session){if(session.binding)session.binding.seekRelative(delta);return}return originalVodRemoteSeek(delta)};
@@ -79,10 +88,7 @@
         var permanent=!!(s.capabilityError&&cause instanceof s.capabilityError);
         if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
         s.failed=true;clearOpeningDeadline(s);mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric){s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';s.metric.failure=permanent?'FORMAT':'TS_TRANSPORT'}clearCinemaIdle();clearMarathon();
-        if(s.engine&&s.engine.confirmedPosition>=10){
-            retryPosition=s.engine.confirmedPosition;
-            saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:s.engine.duration,completed:false});
-        }
+        rememberTsRetry(s);
         if(s.binding){s.binding.dispose(false);s.binding=null}
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
         else if(s.audio)Promise.resolve(s.audio.close()).catch(function(){});
@@ -238,7 +244,7 @@
             if(!valid())return;
             clearOpeningDeadline(s);mediaLoadingState(v,'ready');metric.openMs=performance.now()-started;metric.state='playing';updateTsReport(s);
             wakeCinema();
-            resumeSeek=0;retryPosition=requested;
+            resumeSeek=0;rememberTsRetry(s);
             $('playMsg').textContent=s.audioUnavailable?'Faixa de áudio anterior indisponível; usando faixa compatível.':'';
             if(chosen&&chosen.viewTicket&&v3&&v3.direct&&chosen.version===v3.version){
                 var ticket=chosen.viewTicket;chosen.viewTicket=null;directPost('view',{ticket:ticket}).catch(function(){});

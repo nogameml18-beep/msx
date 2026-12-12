@@ -514,3 +514,22 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   assert.ok(!/secret|https:|__proto__/.test(poisoned));
   console.log('WV_RETRY_CAUSE_HISTORY_BOUNDED PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Real bridge recovery helper: early confirmed frames override an older retry
+   point, while an unopened or obsolete decoder must not change it. */
+{
+  const persisted=[],scope={item:'fixture'};
+  const c=vm.createContext({retryPosition:45,validVodCheckpointScope:s=>s===scope,saveConfirmedVodCheckpoint:(s,row)=>persisted.push(row.position)});
+  const bridge=fs.readFileSync('experimental/cinema_ts_bridge.js','utf8');
+  const a=bridge.indexOf('function rememberTsRetry('),z=bridge.indexOf('function dispose(save)',a);
+  assert.ok(a>=0&&z>a);vm.runInContext(bridge.slice(a,z),c);
+  const session={scope,engine:{drawn:0,confirmedPosition:0,duration:90}};
+  assert.equal(c.rememberTsRetry(session),false);assert.equal(c.retryPosition,45);
+  session.engine.drawn=1;session.engine.confirmedPosition=4.2;
+  assert.equal(c.rememberTsRetry(session),true);assert.equal(c.retryPosition,4.2);assert.deepEqual(persisted,[]);
+  session.engine.confirmedPosition=0;assert.equal(c.rememberTsRetry(session),true);assert.equal(c.retryPosition,0);
+  session.engine.confirmedPosition=22;assert.equal(c.rememberTsRetry(session),true);assert.equal(c.retryPosition,22);assert.deepEqual(persisted,[22]);
+  session.scope={};session.engine.confirmedPosition=2;assert.equal(c.rememberTsRetry(session),false);assert.equal(c.retryPosition,22);
+  session.scope=scope;session.engine.confirmedPosition=NaN;assert.equal(c.rememberTsRetry(session),false);assert.equal(c.retryPosition,22);
+  console.log('WV_TS_RETRY_EARLY_CONFIRMED_POSITION PASS');
+}
