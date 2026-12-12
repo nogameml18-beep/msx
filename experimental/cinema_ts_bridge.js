@@ -138,7 +138,7 @@
             $('playMsg').textContent='Este dispositivo não oferece os recursos necessários para reproduzir MPEG-TS com avanço e retrocesso.';
             $('back').focus();return;
         }
-        var canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';
+        var canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';canvas._wvMetric=metric;
         canvas.width=1280;canvas.height=720;canvas.tabIndex=0;canvas.setAttribute('aria-label','Vídeo');
         canvas.style.cssText='display:block;width:100%;max-height:70vh;background:black;object-fit:contain;';
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;

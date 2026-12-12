@@ -395,8 +395,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         print('WV_PREMIUM_TS_LOADING '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'firstFrame':True,'loaderHidden':True}),flush=True)
                     if homologation:
                         if fmt=='ts' or page.locator('#video').evaluate("v=>typeof v.requestVideoFrameCallback==='function'"):
-                            page.wait_for_function('Number.isFinite(lastMedia.firstFrameMs)&&Number.isFinite(lastMedia.actionFirstFrameMs)',timeout=10000)
-                            timing=page.evaluate('()=>({frameMs:lastMedia.firstFrameMs,actionMs:lastMedia.actionFirstFrameMs})')
+                            metrics="document.getElementById('experimentalTsCanvas')._wvMetric" if fmt=='ts' else "document.getElementById('video')._wvMetric"
+                            page.wait_for_function(f'Number.isFinite(({metrics}).firstFrameMs)&&Number.isFinite(({metrics}).actionFirstFrameMs)',timeout=10000)
+                            timing=page.evaluate(f'()=>({{frameMs:({metrics}).firstFrameMs,actionMs:({metrics}).actionFirstFrameMs}})')
                             self.assertGreaterEqual(timing['actionMs'],timing['frameMs'])
                             print('WV_CINEMA_FIRST_FRAME '+json.dumps({'format':fmt,'origin':protocol,**timing}),flush=True)
                         # A burst of physical remote commands must keep the original playback session.
