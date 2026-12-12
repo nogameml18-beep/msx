@@ -113,6 +113,15 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const toggle=(set,name,on)=>on?set.add(name):set.delete(name);
   v._wvLoading={hidden:false,parentNode:{classList:{toggle:(name,on)=>toggle(parentClasses,name,on)}},classList:{toggle:(name,on)=>toggle(classes,name,on)},querySelector:()=>loadingStatus};
   open();assert.equal(count(25000),0);assert.equal(v._wvLoading.hidden,true);assert.equal(parentClasses.has('wvOpening'),false);
+  assert.equal(v._wvMetric.initialWidth,1280);assert.equal(v._wvMetric.initialHeight,720);
+  const initialMetric=v._wvMetric;v.videoWidth=3840;v.videoHeight=2160;emit('resize');
+  assert.equal(initialMetric.width,3840);assert.equal(initialMetric.height,2160);assert.equal(initialMetric.initialWidth,1280);
+  assert.ok(diagnostic.diagnosticReport(initialMetric).includes('Resolução inicial: 1280 × 720'));
+  assert.ok(diagnostic.diagnosticReport(initialMetric).includes('Resolução: 3840 × 2160'));
+  v.videoWidth=0;v.videoHeight=0;emit('resize');assert.equal(initialMetric.width,3840);
+  media.detachMedia(v);assert.equal((listeners.get('resize')||new Map()).size,0);
+  v.videoWidth=1920;v.videoHeight=1080;emit('resize');assert.equal(initialMetric.width,3840);open();assert.equal(v._wvMetric.initialWidth,1920);
+  console.log('WV_VOD_RESOLUTION_TRACKING PASS');
   v.onwaiting();v.onwaiting();assert.equal(count(20000),1);
   tick(20000);assert.equal(failures.length,1);assert.equal(failures[0].transient,true);assert.equal(v._wvMetric.failure,'STALL');assert.equal(count(20000),0);assert.equal(v._wvLoading.hidden,false);assert.equal(classes.has('wvFailed'),true);assert.equal(parentClasses.has('wvOpening'),true);assert.match(loadingStatus.textContent,/sem dados/);
   v.onwaiting();assert.equal(count(20000),0);
@@ -121,7 +130,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   v.paused=false;v.onwaiting();v.seeking=true;emit('seeking');tick(20000);assert.equal(failures.length,1);v.seeking=false;
   v.onwaiting();v.readyState=3;tick(20000);assert.equal(failures.length,1);v.readyState=2;
   v.onwaiting();v.currentTime+=1;tick(20000);assert.equal(failures.length,1);
-  v.onwaiting();media.detachMedia(v);assert.equal(count(20000),0);assert.equal(v.onwaiting,null);for(const event of ['progress','playing','pause','seeking','ended','error'])assert.equal((listeners.get(event)||new Map()).size,0);
+  v.onwaiting();media.detachMedia(v);assert.equal(count(20000),0);assert.equal(v.onwaiting,null);for(const event of ['progress','playing','pause','seeking','ended','error','resize'])assert.equal((listeners.get(event)||new Map()).size,0);
   open();v.onwaiting();v.ended=true;emit('ended');tick(20000);assert.equal(failures.length,1);v.ended=false;media.detachMedia(v);
   let attempts=0;v.play=function(){attempts++;return Promise.resolve()};
   media.attachMedia(v,'http://example.invalid/fixture.mp4',false,()=>{},(message,transient)=>failures.push({message,transient}));
