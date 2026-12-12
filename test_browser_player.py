@@ -729,7 +729,7 @@ class BrowserTests(unittest.TestCase):
                             document.querySelectorAll=function(...args){scans++;return scan.apply(this,args)};
                             try {
                                 for(const [code,target] of [[39,tiles[1]],[37,tiles[0]]]){
-                                    const key=new KeyboardEvent('keydown',{key:'Unidentified',bubbles:true,cancelable:true});
+                                    const key=new KeyboardEvent('keydown',{key:code===39?'Unknown':'Process',bubbles:true,cancelable:true});
                                     Object.defineProperty(key,'keyCode',{value:code});
                                     document.activeElement.dispatchEvent(key);
                                     if(key.defaultPrevented&&document.activeElement===target)moves++;
@@ -793,12 +793,16 @@ class BrowserTests(unittest.TestCase):
                     page.set_viewport_size({'width':854,'height':400})
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth+1"))
                     page.set_viewport_size({'width':1280,'height':720})
-                    # Category field also accepts a title with OK, without changing its filtering behaviour while typing.
-                    page.get_by_role('textbox',name='Filtrar categorias').fill('acao 63')
-                    page.get_by_role('textbox',name='Filtrar categorias').press('Enter')
-                    expect(page.locator('#content .tile').filter(has_text='Filme 63')).to_be_visible(timeout=15000)
-                    expect(page.locator('#search')).to_have_value('acao 63')
-                    print('WV_CATEGORY_FIELD_TITLE_SEARCH PASS',flush=True)
+                    # Legacy keyboard commit filters categories only; OK must not search titles.
+                    field=page.get_by_role('textbox',name='Filtrar categorias')
+                    field.evaluate("e=>{e.value='acao 63';e.dispatchEvent(new KeyboardEvent('keyup',{key:'Process',bubbles:true}))}")
+                    expect(page.locator('.vodCategoryCount')).to_have_text('0 de 1 categorias')
+                    field.press('Enter')
+                    expect(page.locator('.vodGrid .tile')).to_have_count(3)
+                    expect(page.locator('#search')).to_have_value('')
+                    field.fill('aventura')
+                    expect(page.locator('.vodCategoryCount')).to_have_text('1 categoria')
+                    print('WV_CATEGORY_FIELD_ISOLATED PASS',flush=True)
                     # Search must preserve access to all results while bounding DOM nodes.
                     if not page.locator('#search').is_visible():page.locator('#searchShortcut').click()
                     page.locator('#search').fill('Filme')
@@ -920,9 +924,30 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.continueSection')).to_be_visible()
                     expect(page.locator('.continueTile')).to_contain_text('Filme 63')
                     self.assertTrue(page.evaluate("document.querySelector('.homeHero').nextElementSibling.classList.contains('continueSection')"))
-                    recent_card=page.locator('[data-personal=recent] .personalPoster').filter(has_text='Filme 63')
-                    expect(recent_card).to_contain_text('Parou em 0 min')
-                    expect(recent_card.locator('.personalProgress span')).to_be_visible()
+                    recent_card=page.locator('.continueTile').filter(has_text='Filme 63')
+                    expect(recent_card).to_contain_text('Faltam')
+                    expect(recent_card.locator('.continueFill')).to_be_visible()
+                    expect(page.locator('[data-personal=recent]')).to_have_count(0)
+                    expect(recent_card).to_have_count(1)
+                    # Isolated synthetic rank rows; production still requires recorded views.
+                    def rank_fixture(route):
+                        kind=route.request.post_data_json['kind']
+                        rows=[{'kind':kind,'id':str(n),'category':'1','name':('Filme ' if kind=='movie' else 'Série ')+str(n),'views':11-n} for n in range(1,11)]
+                        route.fulfill(status=200,content_type='application/json',body=json.dumps(rows))
+                    page.route('**/api/device/xtream/top',rank_fixture)
+                    try:
+                        nav('Início')
+                        expect(page.locator('.homeRankings .rankRail')).to_have_count(2)
+                        expect(page.locator('.continueTile').filter(has_text='Filme 63')).to_have_count(1)
+                        for width,height in ((1280,720),(1920,1080)):
+                            page.set_viewport_size({'width':width,'height':height})
+                            page.evaluate('window.scrollTo(0,0)')
+                            layout=page.evaluate("""()=>{const a=document.querySelector('.continueSection'),r=document.querySelectorAll('.homeRankings .section'),first=r[0].querySelector('.tile'),h=r[0].querySelector('h2');return {order:a.getBoundingClientRect().bottom<=r[0].getBoundingClientRect().top&&r[0].getBoundingClientRect().bottom<=r[1].getBoundingClientRect().top,history:a.getBoundingClientRect().bottom<=innerHeight,topHeading:h.getBoundingClientRect().bottom<=innerHeight,firstCard:first.getBoundingClientRect().bottom<=innerHeight,scroll:document.documentElement.scrollWidth<=innerWidth+1}}""")
+                            self.assertTrue(all(layout.values()),(width,height,layout))
+                            print('WV_HOME_HISTORY_TOP10_LAYOUT PASS '+json.dumps({'width':width,'height':height,'syntheticRanks':True,**layout}),flush=True)
+                        page.set_viewport_size({'width':1280,'height':720})
+                    finally:
+                        page.unroute('**/api/device/xtream/top',rank_fixture)
                     expect(page.locator('[data-personal=fav] .personalPoster').filter(has_text='Filme 63')).to_be_visible()
                     recent_card.click()
                     expect(page.locator('#play')).to_be_visible()

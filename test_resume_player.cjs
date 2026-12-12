@@ -37,7 +37,7 @@ const bounded=vm.createContext({Promise,Error,setTimeout,clearTimeout,AbortContr
 const configContext=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function bufferProfile('),js.indexOf('function detachMedia(')),configContext);
 for(const mode of ['fast','normal','stable']){const vod=configContext.bufferProfile(mode,false),live=configContext.bufferProfile(mode,true);assert.ok(live.target<vod.target&&vod.target<=vod.max&&vod.cleanupMin<vod.cleanupMax);assert.ok(vod.bytes<=32*1024*1024)}
 assert.equal(configContext.bufferProfile('invalid',true).target,12);assert.equal(configContext.bufferProfile('fast',false).stash,false);assert.equal(configContext.bufferProfile('stable',false).stash,true);
-const home=js.slice(js.indexOf('function directHome('),js.indexOf('function searchWords('));assert.ok(/c\.appendChild\(hero\);\s*continueRow\(c\);homePersonalRows\(c\);/.test(home),'resume rail immediately below hero, followed by personal rails');
+const home=js.slice(js.indexOf('function directHome('),js.indexOf('function searchWords('));assert.ok(/c\.appendChild\(hero\);\s*continueRow\(c\);var recommended=/.test(home),'unified history rail immediately below hero, followed by rankings');
 const rc=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function recommendationPlan('),js.indexOf('function recommendedRow(')),rc);
 const rp=rc.recommendationPlan([{kind:'movie',category:'7',id:'12'}],[{kind:'episode',category:'8',series_id:'9',id:'10'}],[{kind:'movie',category:'7',id:'12'}]);assert.equal(rp.groups.length,2);assert.equal(rp.groups[0].score,3);assert.equal(rp.groups[1].kind,'series');const candidates=rc.recommendationCandidates(rp,rp.groups[0],[{kind:'movie',category:'7',id:'12'},{kind:'movie',category:'7',id:'13'},{kind:'movie',category:'8',id:'14'},{kind:'movie',category:'7',id:'13'}]);assert.equal(candidates.length,1);assert.equal(candidates[0].id,'13');
 vm.runInContext(js.slice(js.indexOf('function surpriseShuffle('),js.indexOf('function surpriseScreen(')),rc);const sg=rc.surpriseGroups('movie',[{id:'7',name:'Ação'},{id:'9',name:'Comédia'},{id:'10',name:'Drama'}],rp);assert.equal(sg[0].category,'7');assert.equal(sg[0].personal,true);assert.equal(sg.length,3);assert.equal(rc.surpriseGroups('series',[],rp).length,0);
@@ -115,14 +115,15 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const classes=new Set(),parentClasses=new Set(),loadingStatus={textContent:''};
   const toggle=(set,name,on)=>on?set.add(name):set.delete(name);
   v._wvLoading={hidden:false,parentNode:{classList:{toggle:(name,on)=>toggle(parentClasses,name,on)}},classList:{toggle:(name,on)=>toggle(classes,name,on)},querySelector:()=>loadingStatus};
-  open();assert.equal(count(25000),0);assert.equal(v._wvLoading.hidden,true);assert.equal(parentClasses.has('wvOpening'),false);
+  let frameCallback=null,canceled=0;v.requestVideoFrameCallback=fn=>{frameCallback=fn;return 42};v.cancelVideoFrameCallback=id=>{assert.equal(id,42);canceled++};
+  open();assert.equal(v._wvMetric.firstFrameMs,undefined);frameCallback();assert.ok(Number.isFinite(v._wvMetric.firstFrameMs));assert.equal(count(25000),0);assert.equal(v._wvLoading.hidden,true);assert.equal(parentClasses.has('wvOpening'),false);
   assert.equal(v._wvMetric.initialWidth,1280);assert.equal(v._wvMetric.initialHeight,720);
   const initialMetric=v._wvMetric;v.videoWidth=3840;v.videoHeight=2160;emit('resize');
   assert.equal(initialMetric.width,3840);assert.equal(initialMetric.height,2160);assert.equal(initialMetric.initialWidth,1280);
   assert.ok(diagnostic.diagnosticReport(initialMetric).includes('Resolução inicial: 1280 × 720'));
   assert.ok(diagnostic.diagnosticReport(initialMetric).includes('Resolução: 3840 × 2160'));
   v.videoWidth=0;v.videoHeight=0;emit('resize');assert.equal(initialMetric.width,3840);
-  media.detachMedia(v);assert.equal((listeners.get('resize')||new Map()).size,0);
+  media.detachMedia(v);assert.equal((listeners.get('resize')||new Map()).size,0);open();const staleFrame=frameCallback,staleMetric=v._wvMetric;media.detachMedia(v);assert.ok(canceled>0);staleFrame();assert.equal(staleMetric.firstFrameMs,undefined);
   v.videoWidth=1920;v.videoHeight=1080;emit('resize');assert.equal(initialMetric.width,3840);open();assert.equal(v._wvMetric.initialWidth,1920);
   console.log('WV_VOD_RESOLUTION_TRACKING PASS');
   v.onwaiting();v.onwaiting();assert.equal(count(20000),1);
