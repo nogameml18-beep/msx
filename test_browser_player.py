@@ -719,6 +719,27 @@ class BrowserTests(unittest.TestCase):
                     nav('Filmes')
                     expect(page.locator('.vodGrid .tile')).to_have_count(60)
                     expect(page.locator('.vodCount')).to_have_text('1–60 de 63 títulos')
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        page.locator('.vodGrid .tile').first.focus()
+                        grid_nav=page.evaluate("""() => {
+                            const tiles=Array.from(document.querySelectorAll('.vodGrid .tile'));
+                            const scan=document.querySelectorAll;
+                            let scans=0,moves=0;
+                            document.querySelectorAll=function(...args){scans++;return scan.apply(this,args)};
+                            try {
+                                for(const [code,target] of [[39,tiles[1]],[37,tiles[0]]]){
+                                    const key=new KeyboardEvent('keydown',{key:'Unidentified',bubbles:true,cancelable:true});
+                                    Object.defineProperty(key,'keyCode',{value:code});
+                                    document.activeElement.dispatchEvent(key);
+                                    if(key.defaultPrevented&&document.activeElement===target)moves++;
+                                }
+                                return {scans,moves};
+                            } finally {document.querySelectorAll=scan}
+                        }""")
+                        self.assertEqual(grid_nav,{'scans':0,'moves':2})
+                        print('WV_REMOTE_GRID_FAST_PATH PASS '+json.dumps({'width':width,**grid_nav}),flush=True)
+                    page.set_viewport_size({'width':1280,'height':720})
                     expect(page.locator('.vodCategoryCount')).to_have_text('1 categoria')
                     for width,height in ((1280,720),(1920,1080)):
                         page.set_viewport_size({'width':width,'height':height})
