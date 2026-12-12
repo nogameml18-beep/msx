@@ -74,6 +74,9 @@ class VODFormats(unittest.TestCase):
             if candidate:
                 # Real UHD SDR sample; no HDR output claim from headless Chromium.
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=3840x2160:r=5','-t','4','-c:v','libx264','-threads','2','-preset','ultrafast','-profile:v','high','-level:v','5.1','-pix_fmt','yuv420p','-movflags','+faststart',str(folder/'uhd.mp4')],check=True,timeout=60)
+                # A real HLS UHD variant exercises the configured HLS.js path.
+                subprocess.run(['ffmpeg','-v','error','-i',str(folder/'uhd.mp4'),'-c','copy','-hls_time','2','-hls_playlist_type','vod','-hls_segment_filename',str(folder/'uhd-%03d.ts'),str(folder/'uhd.m3u8')],check=True,timeout=30)
+                (folder/'uhd-master.m3u8').write_text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=3840x2160,VIDEO-RANGE=SDR\nuhd.m3u8\n')
                 # HDR10 / PQ source with real 10-bit HEVC samples and static metadata.
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=gray:s=3840x2160:r=2,format=yuv420p10le','-t','4','-c:v','libx265','-preset','ultrafast','-profile:v','main10','-threads','2','-x265-params','pools=2:frame-threads=1:level-idc=5.1:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400:log-level=error','-tag:v','hvc1','-movflags','+faststart',str(folder/'hdr10.mp4')],check=True,timeout=90)
                 hdr=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_streams','-show_frames','-read_intervals','%+#1','-of','json',str(folder/'hdr10.mp4')],timeout=20))
@@ -129,7 +132,7 @@ class VODFormats(unittest.TestCase):
                     if not path.startswith('/vod-fixture/'):
                         return super().do_GET()
                     name=path.split('/')[-1]
-                    if not re.fullmatch(r'(?:master|low|high|direct|active|live|uhd|hdr10)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
+                    if not re.fullmatch(r'(?:master|low|high|direct|active|live|uhd|uhd-master|hdr10)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
                         self.send_error(404);return
                     if bounded and name=='active.ts':
                         with active_lock:
@@ -173,6 +176,7 @@ class VODFormats(unittest.TestCase):
                         for row in data:
                             if row['stream_id']==5:row['container_extension']='ts'
                             if candidate and row['stream_id'] in (6,7):row['container_extension']='mp4'
+                            if candidate and row['stream_id']==8:row['container_extension']='m3u8'
                     data.sort(key=lambda row:row['stream_id'])
                 if experimental and parse_qs(urlsplit(url).query).get('action')==['get_series_info']:
                     for episodes in data['episodes'].values():
@@ -207,6 +211,7 @@ class VODFormats(unittest.TestCase):
                 if experimental and kind=='episode':return base+'/vod-fixture/direct.ts'
                 if candidate and kind=='movie' and ident=='6':return base+'/vod-fixture/uhd.mp4'
                 if candidate and kind=='movie' and ident=='7':return base+'/vod-fixture/hdr10.mp4'
+                if candidate and kind=='movie' and ident=='8':return base+'/vod-fixture/uhd-master.m3u8'
                 if ident=='4':return base+'/vod-fixture/'+('direct.ts' if ext=='ts' else 'high.mp4')
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
             jobs.direct.playback=fixture
@@ -596,6 +601,27 @@ class VODFormats(unittest.TestCase):
                                 print('WV_HDR10_DECODE PASS '+json.dumps({'codec':'HEVC Main 10','resolution':'3840x2160','physicalHdrOutputVerified':False}),flush=True)
                             else:
                                 print('WV_HDR10_DECODE UNVERIFIED: browser does not declare HEVC Main 10 support; physical HDR qualification remains required',flush=True)
+                            # Use the actual profile setting, then verify HLS.js configuration and decoded dimensions.
+                            page.locator('#settingsShortcut').click()
+                            page.get_by_role('button',name=re.compile('Player e buffer')).click()
+                            quality=page.get_by_role('button',name=re.compile('Qualidade dos filmes e séries'))
+                            expect(quality).to_contain_text('Automática')
+                            quality.click()
+                            expect(quality).to_contain_text('4K / HDR')
+                            page.keyboard.press('Escape')
+                            start(8)
+                            opened(('HLS.js',))
+                            self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                            self.assertTrue(page.locator('#video').evaluate('(v)=>v._wvMediaEngine.autoLevelEnabled && v._wvMediaEngine.config.capLevelToPlayerSize===false'))
+                            self.assertTrue(any(p.startswith('/vod-fixture/uhd-') and p.endswith('.ts') and status in (200,206) for p,status in evidence))
+                            page.keyboard.press('Escape')
+                            page.locator('#settingsShortcut').click()
+                            page.get_by_role('button',name=re.compile('Player e buffer')).click()
+                            expect(quality).to_contain_text('4K / HDR')
+                            quality.click()
+                            expect(quality).to_contain_text('Automática')
+                            page.keyboard.press('Escape')
+                            print('WV_UHD_HLS_DECODE PASS '+json.dumps({'width':3840,'height':2160,'adaptive':True,'profileSetting':True,'hdrOutputVerified':False}),flush=True)
                             # Exercise the web Cinema route used by MSX, with the
                             # same already activated synthetic device token.
                             # This tests the route, not a physical MSX WebView.
