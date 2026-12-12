@@ -573,6 +573,35 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#exitMsx')).to_be_hidden()
                     def nav(name):
                         page.locator('#topNav').get_by_role('button',name=name,exact=False).click()
+                    # Delay the second Home rail to exercise incremental banner updates.
+                    nav('Filmes')
+                    pending_series=[]
+                    def delay_home_series(route):
+                        payload=route.request.post_data_json or {}
+                        if payload.get('kind')=='series':pending_series.append(route)
+                        else:route.continue_()
+                    page.route('**/api/device/xtream/page',delay_home_series)
+                    try:
+                        nav('Início')
+                        initial_dots=page.locator('.homeHero .dots button')
+                        expect(initial_dots).to_have_count(4)
+                        initial_dots.first.focus()
+                        page.evaluate("window.__wvHeroDot=document.activeElement;window.__wvHeroTitle=document.querySelector('.homeHero h1')")
+                        # Poll through Playwright so its synchronous event loop dispatches routes.
+                        for _ in range(40):
+                            if pending_series:break
+                            page.wait_for_timeout(50)
+                        self.assertTrue(pending_series,'Expected deferred series page')
+                        for route in pending_series:route.continue_()
+                        expect(initial_dots.nth(4)).to_be_visible()
+                        self.assertTrue(page.evaluate("document.activeElement===window.__wvHeroDot && document.querySelector('.homeHero h1')===window.__wvHeroTitle"))
+                        initial_dots.nth(4).focus();page.keyboard.press('Enter')
+                        expect(page.locator('.homeHero h1')).to_have_text('Série de ação')
+                        expect(initial_dots.nth(4)).to_be_focused()
+                        initial_dots.first.focus();page.keyboard.press('Enter')
+                        print('WV_HOME_HERO_INCREMENTAL PASS',flush=True)
+                    finally:
+                        page.unroute('**/api/device/xtream/page',delay_home_series)
                     # 720p and 1080p TV layout: no horizontal page overflow, usable rails and remote focus.
                     expect(page.locator('.homeHero')).to_be_visible()
                     # Wide landscape device from the physical test: header and hero
