@@ -436,7 +436,13 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  const ctx=vm.createContext({playing:true,chosen:{kind:'movie'},resumeReady:false,resumeSeek:45});
  vm.runInContext(js.slice(js.indexOf('function applyVodResume('),js.indexOf("$('video').onloadedmetadata=function(){applyVodResume",js.indexOf('function applyVodResume('))),ctx);
  ctx.applyVodResume(v);assert.equal(ctx.resumeSeek,45);assert.equal(ctx.resumeReady,false);
- v.seekable={length:1,start:()=>0,end:()=>90};ctx.applyVodResume(v);assert.equal(v.currentTime,45);assert.equal(ctx.resumeReady,true);
+ v.seekable={length:1,start:()=>0,end:()=>90};ctx.applyVodResume(v);assert.equal(v.currentTime,45);assert.equal(ctx.resumeReady,false);assert.equal(ctx.resumeSeek,45);
+ const pending=v._wvResumePending;
+ v.currentTime=12;ctx.applyVodResume(v);assert.equal(v.currentTime,12);assert.equal(v._wvResumePending,pending);
+ v.readyState=2;ctx.applyVodResume(v,true);assert.equal(ctx.resumeReady,false);
+ v.currentTime=45;v.seeking=true;ctx.applyVodResume(v,true);assert.equal(ctx.resumeReady,false);
+ v.seeking=false;ctx.applyVodResume(v,true);assert.equal(ctx.resumeReady,true);assert.equal(ctx.resumeSeek,0);assert.equal(v._wvResumePending,null);
+ console.log('WV_NATIVE_RESUME_WAIT_FOR_SEEKED PASS');
  ctx.resumeReady=false;ctx.resumeSeek=50;v._wvMetric={format:'mpegts.js',linearOnly:true};ctx.applyVodResume(v);assert.equal(ctx.resumeSeek,50);assert.equal(ctx.resumeReady,false);assert.equal(v.currentTime,45);
  console.log('Deferred VOD resume and linear TS progress protection passed');
 }
