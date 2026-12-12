@@ -61,15 +61,14 @@
         var e=s&&s.engine;
         if(!s||!validVodCheckpointScope(s.scope)||!e||!(e.drawn>0)||!Number.isFinite(e.confirmedPosition)||!Number.isFinite(e.duration)||e.duration<=0||e.confirmedPosition<0||e.confirmedPosition>e.duration)return false;
         retryPosition=e.confirmedPosition;
-        if(retryPosition>=10)saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:e.duration,completed:false});
+        saveConfirmedVodCheckpoint(s.scope,{position:retryPosition,duration:e.duration,completed:false});
         return true;
     }
     function dispose(save){
         var s=session;session=null;
         if(!s)return;
         clearOpeningDeadline(s);updateTsReport(s);if(lastMedia===s.metric&&!s.failed)s.metric.state='closed';
-        if(save&&!s.ended&&s.engine&&s.engine.ready&&s.engine.confirmedPosition>=10)
-            saveConfirmedVodCheckpoint(s.scope,{position:s.engine.confirmedPosition,duration:s.engine.duration,completed:false});
+        if(save&&!s.ended)rememberTsRetry(s);
         if(s.binding)s.binding.dispose(false);
         ids.forEach(function(id){var n=$(id);n.onclick=s.handlers[id].click;n.onchange=s.handlers[id].change});
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});

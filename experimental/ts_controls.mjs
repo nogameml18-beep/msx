@@ -11,7 +11,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     const valid=()=>!disposed&&isCurrent(scope);
     const clock=n=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'—';
     function checkpoint(force=false){
-        if(!valid()||!engine.ready||!Number.isFinite(engine.confirmedPosition)||(!ended&&engine.confirmedPosition<10)||!engine.drawn)return;
+        if(!valid()||!engine.ready||!Number.isFinite(engine.confirmedPosition)||(!force&&!ended&&engine.confirmedPosition<10)||!engine.drawn)return;
         if(!ended&&lastSavedDrawn===engine.drawn)return;
         const position=engine.confirmedPosition;
         if(force||lastSaved===null||Math.abs(lastSaved-position)>=5){
