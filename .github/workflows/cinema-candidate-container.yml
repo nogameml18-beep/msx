@@ -1,8 +1,8 @@
 name: Cinema candidate container qualification
 on:
   push:
-    branches: [whovision-cinema-v1, homologacao-ativacao-premium, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical]
-    paths: [Dockerfile.cinema-candidate, Dockerfile.cinema-homologation, requirements.txt, build_media_assets.sh, build_cinema_ts_assets.sh, cinema_candidate.py, cinema_homologation.py, server.py, test_cinema_candidate.py, test_gateway_browser.py, test_browser_player.py, test_vod_formats.py, test_resume_player.cjs, hls_http_transport.py, cinema_http_transport.py, test_http_https_transport.py, test_hls_relay_endpoint.py, test_cinema_http_transport.py, test_cinema_relay_endpoint.py, 'experimental/**', .github/workflows/cinema-candidate-container.yml]
+    branches: [whovision-cinema-v1, homologacao-ativacao-premium, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical, feat/home-ranking-referencia-video, fix/msx-physical-remote-regression, fix/msx-consolidado-36-37]
+    paths: [Dockerfile.cinema-candidate, Dockerfile.cinema-homologation, requirements.txt, build_media_assets.sh, build_cinema_ts_assets.sh, cinema_candidate.py, cinema_homologation.py, server.py, test_cinema_candidate.py, test_gateway_browser.py, test_browser_player.py, test_vod_formats.py, test_resume_player.cjs, test_msx_plugin.cjs, test_msx_visual.py, .github/workflows/msx-visual.yml, hls_http_transport.py, cinema_http_transport.py, test_http_https_transport.py, test_hls_relay_endpoint.py, test_cinema_http_transport.py, test_cinema_relay_endpoint.py, 'experimental/**', .github/workflows/cinema-candidate-container.yml, .github/workflows/admin-verification.yml, .github/workflows/http-https-transport.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -199,7 +199,7 @@ jobs:
           print('WV_HOMOLOGATION_VOLUME_REUSE '+json.dumps({'databases':2,'integrity':True,'markersPreserved':True,'recreatedContainer':True,'optOutRollback':True,'msxEntryPreserved':True}))
           PY
       - name: Qualify HTTP TS seek and resume and both Live catalogs using packaged homologation runtime
-        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical'
+        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'feat/home-ranking-referencia-video' || github.ref_name == 'fix/msx-physical-remote-regression' || github.ref_name == 'fix/msx-consolidado-36-37'
         shell: bash
         run: |
           set -euo pipefail

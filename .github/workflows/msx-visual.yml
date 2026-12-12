@@ -1,7 +1,7 @@
 name: MSX visual renderer
 on:
   push:
-    branches: [whovision-cinema-v1]
+    branches: [whovision-cinema-v1, feat/home-ranking-referencia-video, fix/msx-consolidado-36-37]
     paths: ['server.py', 'test_msx_plugin.cjs', 'test_msx_visual.py', '.github/workflows/msx-visual.yml']
   workflow_dispatch:
 permissions:
@@ -23,6 +23,11 @@ jobs:
       - name: Generate isolated real native interaction JSON
         run: node test_msx_plugin.cjs
         env:
+          WV_MSX_VISUAL_JSON: msx-visual-json
+      - name: Generate Cinema activation fixtures
+        run: node test_msx_plugin.cjs
+        env:
+          WV_CINEMA_ONLY: '1'
           WV_MSX_VISUAL_JSON: msx-visual-json
       - run: python -m pip install playwright pillow
       - run: python -m playwright install --with-deps chromium

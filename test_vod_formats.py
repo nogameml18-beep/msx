@@ -2,6 +2,7 @@
 No provider accounts, public URLs, production or physical-device claims.
 """
 import contextlib
+import http.client as http_client
 import io
 import json
 import os
@@ -40,6 +41,25 @@ def generate(folder):
     subprocess.run(['ffmpeg','-v','error','-i',str(folder/'high.mp4'),'-c','copy','-f','mpegts',str(folder/'direct.ts')],check=True)
 
 
+class FixtureTLSHTTPServer(ThreadingHTTPServer):
+    """Negotiate TLS in each worker, not in the accept loop of the fixture."""
+    request_queue_size=64
+
+    def __init__(self,address,handler,context):
+        self.tls_context=context
+        super().__init__(address,handler)
+
+    def process_request_thread(self,request,client_address):
+        try:
+            request.settimeout(5)
+            secured=self.tls_context.wrap_socket(request,server_side=True)
+        except (OSError,ssl.SSLError):
+            request.close()
+            return
+        secured.settimeout(None)
+        super().process_request_thread(secured,client_address)
+
+
 class VODFormats(unittest.TestCase):
     def test_real_formats(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -51,6 +71,21 @@ class VODFormats(unittest.TestCase):
             candidate=bounded and os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1'
             tls=candidate and os.environ.get('WV_TS_TLS')=='1'
             seek_chunk=int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0
+            if candidate:
+                # Real UHD SDR sample; no HDR output claim from headless Chromium.
+                subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=3840x2160:r=5','-t','4','-c:v','libx264','-threads','2','-preset','ultrafast','-profile:v','high','-level:v','5.1','-pix_fmt','yuv420p','-movflags','+faststart',str(folder/'uhd.mp4')],check=True,timeout=60)
+                # A real HLS UHD variant exercises the configured HLS.js path.
+                subprocess.run(['ffmpeg','-v','error','-i',str(folder/'uhd.mp4'),'-c','copy','-hls_time','2','-hls_playlist_type','vod','-hls_segment_filename',str(folder/'uhd-%03d.ts'),str(folder/'uhd.m3u8')],check=True,timeout=30)
+                (folder/'uhd-master.m3u8').write_text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=3840x2160,VIDEO-RANGE=SDR\nuhd.m3u8\n')
+                # HDR10 / PQ source with real 10-bit HEVC samples and static metadata.
+                subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=gray:s=3840x2160:r=2,format=yuv420p10le','-t','4','-c:v','libx265','-preset','ultrafast','-profile:v','main10','-threads','2','-x265-params','pools=2:frame-threads=1:level-idc=5.1:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400:log-level=error','-tag:v','hvc1','-movflags','+faststart',str(folder/'hdr10.mp4')],check=True,timeout=90)
+                hdr=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_streams','-show_frames','-read_intervals','%+#1','-of','json',str(folder/'hdr10.mp4')],timeout=20))
+                stream=hdr['streams'][0]
+                self.assertEqual((stream['codec_name'],stream['profile'],stream['pix_fmt'],stream['width'],stream['height'],stream['color_primaries'],stream['color_transfer'],stream['color_space']),('hevc','Main 10','yuv420p10le',3840,2160,'bt2020','smpte2084','bt2020nc'))
+                side={item['side_data_type'] for frame in hdr.get('frames',[]) for item in frame.get('side_data_list',[])}
+                self.assertIn('Mastering display metadata',side)
+                self.assertIn('Content light level metadata',side)
+                print('WV_HDR10_SOURCE_METADATA PASS '+json.dumps({'codec':'HEVC Main 10','width':3840,'height':2160,'transfer':'PQ','primaries':'BT.2020','outputVerified':False}),flush=True)
             if bounded:
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
                 if dvb_menu:
@@ -97,7 +132,7 @@ class VODFormats(unittest.TestCase):
                     if not path.startswith('/vod-fixture/'):
                         return super().do_GET()
                     name=path.split('/')[-1]
-                    if not re.fullmatch(r'(?:master|low|high|direct|active|live)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
+                    if not re.fullmatch(r'(?:master|low|high|direct|active|live|uhd|uhd-master|hdr10)(?:-\d{3})?\.(?:m3u8|mp4|ts)',name):
                         self.send_error(404);return
                     if bounded and name=='active.ts':
                         with active_lock:
@@ -140,20 +175,23 @@ class VODFormats(unittest.TestCase):
                     if bounded:
                         for row in data:
                             if row['stream_id']==5:row['container_extension']='ts'
+                            if candidate and row['stream_id'] in (6,7):row['container_extension']='mp4'
+                            if candidate and row['stream_id']==8:row['container_extension']='m3u8'
                     data.sort(key=lambda row:row['stream_id'])
                 if experimental and parse_qs(urlsplit(url).query).get('action')==['get_series_info']:
                     for episodes in data['episodes'].values():
                         for ep in episodes:ep['container_extension']='ts'
                 yield io.BytesIO(json.dumps(data).encode())
             jobs=CatalogJobs(folder/'catalog.sqlite3',opener=variants);server.CATALOG_V3=jobs
-            http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
             if tls:
                 cert,key=folder/'tls-cert.pem',folder/'tls-key.pem'
                 subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
                 context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 context.minimum_version=ssl.TLSVersion.TLSv1_2
                 context.load_cert_chain(cert,key)
-                http.socket=context.wrap_socket(http.socket,server_side=True)
+                http=FixtureTLSHTTPServer(('127.0.0.1',0),Handler,context)
+            else:
+                http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
             thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
             base=f'{"https" if tls else "http"}://127.0.0.1:{http.server_port}'
             original=jobs.direct.playback
@@ -171,19 +209,37 @@ class VODFormats(unittest.TestCase):
                 if tls and kind=='movie' and ident=='2' and active_fault['http_only']:
                     return 'http://http-only.example.invalid/vod-fixture/direct.ts'
                 if experimental and kind=='episode':return base+'/vod-fixture/direct.ts'
+                if candidate and kind=='movie' and ident=='6':return base+'/vod-fixture/uhd.mp4'
+                if candidate and kind=='movie' and ident=='7':return base+'/vod-fixture/hdr10.mp4'
+                if candidate and kind=='movie' and ident=='8':return base+'/vod-fixture/uhd-master.m3u8'
                 if ident=='4':return base+'/vod-fixture/'+('direct.ts' if ext=='ts' else 'high.mp4')
                 return base+'/vod-fixture/'+{'1':'master.m3u8','2':'direct.ts','3':'high.mp4'}.get(ident,'high.mp4')
             jobs.direct.playback=fixture
             try:
+                if tls:
+                    # A preconnected socket with no ClientHello must not prevent a
+                    # second, certificate-verified client from reaching the fixture.
+                    with socket.create_connection(('127.0.0.1',http.server_port),timeout=3):
+                        probe=http_client.HTTPSConnection('127.0.0.1',http.server_port,timeout=3,context=ssl.create_default_context(cafile=str(cert)))
+                        try:
+                            probe.request('GET','/health')
+                            reply=probe.getresponse()
+                            self.assertEqual(reply.status,200)
+                            self.assertTrue(json.loads(reply.read())['ok'])
+                        finally:probe.close()
+                    print('WV_TLS_ACCEPT_ISOLATION PASS',flush=True)
                 with sync_playwright() as pw:
                     browser=pw.chromium.launch(channel='chromium')
                     ctx=browser.new_context(viewport={'width':1280,'height':720},ignore_https_errors=tls)
                     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-                    evidence=[]
+                    evidence=[];range_evidence=[]
                     def record(response):
                         path=urlsplit(response.url).path
                         if path.startswith('/vod-fixture/') or path in ('/media/hls.min.js','/media/mpegts.min.js'):
                             evidence.append((path,response.status))
+                        if path=='/vod-fixture/active.ts' and response.status==206:
+                            content_range=response.headers.get('content-range','')
+                            if re.fullmatch(r'bytes \d+-\d+/\d+',content_range):range_evidence.append(content_range)
                     page.on('response',record)
                     page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
                     page.goto(base+'/tv')
@@ -444,14 +500,58 @@ class VODFormats(unittest.TestCase):
                             page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
                             page.locator('#mediaToggle').click()
                             page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused")
-                            for target in (65,15,45):
-                                page.locator('#mediaSeek').evaluate("(e,t)=>{e.value=String(t);e.dispatchEvent(new Event('change',{bubbles:true}))}",target)
-                                page.wait_for_function("t=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return Math.abs(e.confirmedPosition-t)<.2&&!document.getElementById('mediaSeek').disabled}",arg=target,timeout=20000)
+                            range_before=len(range_evidence);authorizations=[]
+                            def observe_authorization(req):
+                                if urlsplit(req.url).path in ('/api/device/xtream/play','/api/device/catalog/play'):authorizations.append(1)
+                            page.on('request',observe_authorization)
+                            page.evaluate("window.__wvSeekEngine=document.querySelector('#experimentalTsCanvas')._wvTs")
+                            try:
+                                for target in (65,15,45):
+                                    drawn=canvas.evaluate('(c)=>c._wvTs.drawn')
+                                    page.locator('#mediaSeek').evaluate("(e,t)=>{e.value=String(t);e.dispatchEvent(new Event('change',{bubbles:true}))}",target)
+                                    page.wait_for_function("([t,drawn])=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return e===window.__wvSeekEngine&&e.paused&&e.drawn>drawn&&Math.abs(e.confirmedPosition-t)<.2&&!document.getElementById('mediaForward10').disabled}",arg=[target,drawn],timeout=20000)
+                                self.assertGreater(len(range_evidence),range_before,'At least one real HTTP 206 range must arrive during distant seeks')
+                                self.assertEqual(authorizations,[],'Distant seek must keep the existing authorization')
+                                print('WV_TS_DISTANT_SEEK_CONFIRMED PASS '+json.dumps({'targets':[65,15,45],'newRanges':len(range_evidence)-range_before,'newAuthorizations':0,'sameEngine':True}),flush=True)
+                            finally:
+                                page.remove_listener('request',observe_authorization)
+                                page.evaluate('delete window.__wvSeekEngine')
                             traffic=canvas.evaluate('(c)=>c._wvTs.rangeMetrics')
                             size=(folder/'active.ts').stat().st_size
                             print('WV_TS_CINEMA_SEEK_BANDWIDTH '+json.dumps({'seekChunk':seek_chunk,'bytes':traffic['bytes'],'sourceBytes':size,'calls':traffic['calls'],'peakCacheBytes':traffic['peakCacheBytes']}),flush=True)
                             self.assertLessEqual(traffic['bytes'],size)
                             self.assertLessEqual(traffic['peakCacheBytes'],7*1024*1024)
+                            # Regression: reconnect after a failed distant seek must
+                            # restore the last rendered early frame, not the old
+                            # persistent checkpoint (45s) or the failed target.
+                            page.evaluate("window.__wvEarlyEngine=document.querySelector('#experimentalTsCanvas')._wvTs")
+                            try:
+                                drawn=canvas.evaluate('(c)=>c._wvTs.drawn')
+                                page.locator('#mediaSeek').evaluate("(e)=>{e.value='4';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                                page.wait_for_function("drawn=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return e===window.__wvEarlyEngine&&e.paused&&e.drawn>drawn&&Math.abs(e.confirmedPosition-4)<.2&&!document.getElementById('mediaForward10').disabled}",arg=drawn,timeout=20000)
+                                early=canvas.evaluate('(c)=>c._wvTs.confirmedPosition')
+                                with active_lock:
+                                    blocked_before=active_fault['blocked']
+                                    auth_before=active_fault['authorizations']
+                                    active_fault['offline']=True
+                                page.locator('#mediaSeek').evaluate("(e)=>{e.value='80';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                                page.wait_for_function("""early=>{
+                                    const old=window.__wvEarlyEngine,e=document.querySelector('#experimentalTsCanvas')?._wvTs;
+                                    return old&&old.closed&&e&&e!==old&&e.drawn>3&&e.confirmedPosition>=early+.3
+                                }""",arg=early,timeout=60000)
+                                recovery=page.evaluate("""()=>({checkpoint:window.__wvEarlyEngine.confirmedPosition,
+                                    resumed:document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition})""")
+                                self.assertAlmostEqual(recovery['checkpoint'],early,delta=.2)
+                                self.assertLess(recovery['resumed'],early+3)
+                                with active_lock:
+                                    blocked=active_fault['blocked']-blocked_before
+                                    authorized=active_fault['authorizations']-auth_before
+                                self.assertGreater(blocked,0)
+                                self.assertEqual(authorized,1)
+                                print('WV_TS_EARLY_RETRY_REAL PASS '+json.dumps({**recovery,'early':early,'failedTarget':80,'blockedRequests':blocked,'freshAuthorizations':authorized}),flush=True)
+                            finally:
+                                with active_lock:active_fault['offline']=False
+                                page.evaluate('delete window.__wvEarlyEngine')
                             page.keyboard.press('Escape')
                         if dvb_menu:
                             overlay=page.locator('#experimentalTsSubtitleCanvas')
@@ -532,6 +632,57 @@ class VODFormats(unittest.TestCase):
                                 page.keyboard.press('Escape')
                                 print('WV_CANDIDATE_RESUME '+json.dumps({'id':ident,'checkpoint':position,'resume':True}),flush=True)
                             print('WV_CANDIDATE_THREE_FORMATS '+json.dumps({'hls':True,'directTs':True,'mp4':True,'sharedControls':True,'actualServerRoute':True}),flush=True)
+                            start(6)
+                            opened(('HTML5',))
+                            self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                            self.assertTrue(any(p=='/vod-fixture/uhd.mp4' and status in (200,206) for p,status in evidence))
+                            page.keyboard.press('Escape')
+                            print('WV_UHD_SDR_DECODE PASS '+json.dumps({'width':3840,'height':2160,'hdrOutputVerified':False}),flush=True)
+                            declared=page.locator('#video').evaluate('v=>v.canPlayType(\'video/mp4; codecs="hvc1.2.4.L153.B0"\')')
+                            if declared in ('maybe','probably'):
+                                start(7)
+                                opened(('HTML5',))
+                                self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                                self.assertTrue(any(p=='/vod-fixture/hdr10.mp4' and status in (200,206) for p,status in evidence))
+                                page.keyboard.press('Escape')
+                                print('WV_HDR10_DECODE PASS '+json.dumps({'codec':'HEVC Main 10','resolution':'3840x2160','physicalHdrOutputVerified':False}),flush=True)
+                            else:
+                                print('WV_HDR10_DECODE UNVERIFIED: browser does not declare HEVC Main 10 support; physical HDR qualification remains required',flush=True)
+                            # Use the actual profile setting, then verify HLS.js configuration and decoded dimensions.
+                            page.locator('#settingsShortcut').click()
+                            page.get_by_role('button',name=re.compile('Player e buffer')).click()
+                            quality=page.get_by_role('button',name=re.compile('Qualidade dos filmes e séries'))
+                            expect(quality).to_contain_text('Automática')
+                            quality.click()
+                            expect(quality).to_contain_text('4K / HDR')
+                            page.keyboard.press('Escape')
+                            # Native HLS is a valid production choice. Test it when declared,
+                            # then isolate the library branch without altering app behavior.
+                            native=page.locator('#video').evaluate("v=>v.canPlayType('application/vnd.apple.mpegurl')")
+                            if native:
+                                start(8)
+                                opened(('HLS nativo',))
+                                self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                                page.keyboard.press('Escape')
+                                print('WV_UHD_NATIVE_HLS_DECODE PASS',flush=True)
+                            before=len(evidence)
+                            page.evaluate("""()=>{const v=document.getElementById('video');const original=v.canPlayType;v.canPlayType=function(type){if(type==='application/vnd.apple.mpegurl')return '';return original.call(this,type)}}""")
+                            try:
+                                start(8)
+                                opened(('HLS.js',))
+                                self.assertEqual(page.locator('#video').evaluate('(v)=>[v.videoWidth,v.videoHeight]'),[3840,2160])
+                                self.assertTrue(page.locator('#video').evaluate('(v)=>v._wvMediaEngine.autoLevelEnabled && v._wvMediaEngine.config.capLevelToPlayerSize===false'))
+                                self.assertTrue(any(p.startswith('/vod-fixture/uhd-') and p.endswith('.ts') and status in (200,206) for p,status in evidence[before:]))
+                                page.keyboard.press('Escape')
+                            finally:
+                                page.locator('#video').evaluate('v=>{delete v.canPlayType}')
+                            page.locator('#settingsShortcut').click()
+                            page.get_by_role('button',name=re.compile('Player e buffer')).click()
+                            expect(quality).to_contain_text('4K / HDR')
+                            quality.click()
+                            expect(quality).to_contain_text('Automática')
+                            page.keyboard.press('Escape')
+                            print('WV_UHD_HLS_DECODE PASS '+json.dumps({'width':3840,'height':2160,'adaptive':True,'profileSetting':True,'hdrOutputVerified':False}),flush=True)
                             # Exercise the web Cinema route used by MSX, with the
                             # same already activated synthetic device token.
                             # This tests the route, not a physical MSX WebView.

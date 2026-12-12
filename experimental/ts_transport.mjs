@@ -125,7 +125,7 @@ export class TsTransport {
         if(this.closed||epoch!==this.epoch)throw Error('TS start canceled');
         const s={epoch:this.epoch,target,input:this.makeInput(),frames:[],nodes:new Set(),
             base:this.audio.currentTime+.1,audioUntil:target,lastFrame:target,videoDone:false,
-            audioDone:false,started:false,raf:0,peakFrames:0,peakNodes:0};
+            audioDone:false,started:false,firstDrawn:false,raf:0,peakFrames:0,peakNodes:0};
         this.session=s;
         const valid=()=>!this.closed&&this.session===s&&s.epoch===this.epoch;
         const fail=e=>{
@@ -191,9 +191,12 @@ export class TsTransport {
                     while(s.frames.length&&s.frames[0].t<=now+.015){
                         if(last)last.frame.close();last=s.frames.shift();
                     }
+                    // A paused seek may land between sample timestamps. Present the
+                    // first actual sample rather than wait for a suspended audio clock.
+                    if(!last&&this.paused&&!s.firstDrawn&&s.frames.length)last=s.frames.shift();
                     if(last){
                         try{this.ctx.drawImage(last.frame,0,0,this.canvas.width,this.canvas.height);
-                            this.drawn++;s.lastFrame=last.t;this.confirmedPosition=Math.max(0,Math.min(this.duration,last.t));
+                            this.drawn++;s.firstDrawn=true;s.lastFrame=last.t;this.confirmedPosition=Math.max(0,Math.min(this.duration,last.t));
                             this.notifySubtitle('frame',{epoch:s.epoch,mediaSeconds:this.confirmedPosition,videoTimestamp:first+last.t,sourceWidth:last.frame.displayWidth,sourceHeight:last.frame.displayHeight},s);
                         }finally{last.frame.close()}
                     }
@@ -223,7 +226,15 @@ export class TsTransport {
         if(!Number.isFinite(seconds)||!this.ready||this.closed)throw Error('Invalid seek');
         const intent=++this.intent,wasPaused=this.paused;
         this.paused=true;const s=await this.startAt(Math.max(0,Math.min(this.duration-.1,seconds)));
-        if(intent!==this.intent||this.session!==s||this.error)throw this.error||Error('TS seek canceled');
+        const valid=()=>!this.closed&&intent===this.intent&&this.session===s&&!this.error;
+        const deadline=performance.now()+8000;
+        // Do not release the control queue or persist a target until a real
+        // frame from this exact decoder session has been presented.
+        while(valid()&&!s.firstDrawn){
+            if(performance.now()>=deadline){const e=Error('TS seek first frame timeout');this.failSource(e);throw e}
+            await wait(12);
+        }
+        if(!valid())throw this.error||Error('TS seek canceled');
         if(!wasPaused){this.paused=false;await this.audio.resume()}
     }
     async selectAudio(index){
