@@ -18,17 +18,20 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
             lastSaved=position;lastSavedDrawn=engine.drawn;onCheckpoint(scope,{position,duration:engine.duration,completed:ended});
         }
     }
+    // Avoid repeated DOM mutations on resource-constrained TV WebViews.
+    function put(node,property,value){if(node[property]!==value)node[property]=value}
     function refresh(){
         const ready=valid()&&engine.ready&&!engine.closed&&!engine.error&&Number.isFinite(engine.duration)&&engine.duration>0;
         const usable=ready&&!busy;
-        bar.disabled=!ready;back.disabled=forward.disabled=toggle.disabled=!usable;
-        bar.max=String(ready?Math.floor(engine.duration):0);
-        if(root.activeElement!==bar||!usable)bar.value=String(ready?Math.floor(engine.currentTime):0);
-        elapsed.textContent=clock(engine.currentTime);
-        duration.textContent=ready?clock(engine.duration):'—';
-        toggle.setAttribute('aria-label',engine.paused?'Reproduzir':'Pausar');
-        toggle.firstElementChild.textContent=engine.paused?'▶':'Ⅱ';
-        toggle.lastElementChild.textContent=engine.paused?'Reproduzir':'Pausar';
+        put(bar,'disabled',!ready);for(const button of [back,forward,toggle])put(button,'disabled',!usable);
+        put(bar,'max',String(ready?Math.floor(engine.duration):0));
+        if(root.activeElement!==bar||!usable)put(bar,'value',String(ready?Math.floor(engine.currentTime):0));
+        put(elapsed,'textContent',clock(engine.currentTime));
+        put(duration,'textContent',ready?clock(engine.duration):'—');
+        const label=engine.paused?'Reproduzir':'Pausar';
+        if(toggle.getAttribute('aria-label')!==label)toggle.setAttribute('aria-label',label);
+        put(toggle.firstElementChild,'textContent',engine.paused?'▶':'Ⅱ');
+        put(toggle.lastElementChild,'textContent',label);
     }
     function loop(now){
         if(!valid()){dispose(false);return}
@@ -36,7 +39,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
             lastUpdate=now;
             if(engine.error){checkpoint(true);const error=engine.error;dispose(false);onError(error);return}
             if(ended&&engine.drawn>endedAtDrawn&&engine.confirmedPosition<engine.duration-.5)ended=false;
-            if(engine.ready&&engine.currentTime>=engine.duration-.03&&engine.paused&&engine.confirmedPosition>=engine.duration-.5&&!ended){
+            if(!busy&&engine.ready&&engine.currentTime>=engine.duration-.03&&engine.paused&&engine.confirmedPosition>=engine.duration-.5&&!ended){
                 ended=true;endedAtDrawn=engine.drawn;checkpoint(true);onEnded(scope);
                 if(!valid())return;
             }else if(!busy)checkpoint();
@@ -51,7 +54,8 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
             onCommand(scope);await fn();
             if(valid()&&id===serial){if(ended&&engine.drawn>endedAtDrawn&&engine.confirmedPosition<engine.duration-.5)ended=false;checkpoint(true)}
         }catch(e){
-            if(valid()&&id===serial)onError(e);
+            // An unconfirmed seek must not launch the queued relative or absolute seek.
+            if(valid()&&id===serial){pendingAbsolute=null;pendingRelative=0;onError(e)}
         }finally{
             if(valid()&&id===serial){busy=false;refresh();onCommandComplete(scope);if(pendingAbsolute!==null||pendingRelative){const target=(pendingAbsolute===null?engine.currentTime:pendingAbsolute)+pendingRelative;pendingAbsolute=null;pendingRelative=0;seek(target)}}
         }

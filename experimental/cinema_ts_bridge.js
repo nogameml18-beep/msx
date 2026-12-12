@@ -27,6 +27,9 @@
         return ['WhoVision · Cinema TS candidato','Motor: MPEG-TS · WebCodecs','Tipo: Sob demanda',
           'Estado: '+(states[m.state]||'Não identificado'),
           'Tempo de abertura: '+(ms===null?'Não disponível':(ms/1000).toFixed(2)+' s'),
+          'Primeiro quadro (desde anexação do motor): '+(value(m.firstFrameMs)===null?'Não disponível':(m.firstFrameMs/1000).toFixed(2)+' s'),
+          'Comando até primeiro quadro observado: '+(value(m.actionFirstFrameMs)===null?'Não disponível':(m.actionFirstFrameMs/1000).toFixed(2)+' s'),
+          'Reconexões: '+(Array.isArray(m.retryCauses)?m.retryCauses.filter(function(code){return ['NETWORK','TIMEOUT','STALL','DECODE','FORMAT','HTTP','ADDRESS','ENGINE','AUTOPLAY','AUTH','REVISION','SERVICE','START','TS_TRANSIENT','MANUAL'].indexOf(code)>=0}).slice(-5).join(', '):''),
           'Pico de cache externo: '+(cache===null?'Não disponível':(cache/1048576).toFixed(2)+' MiB'),
           'Pico de leituras simultâneas: '+(reads===null?'Não disponível':reads),
           'Falhas de legenda: '+(value(m.subtitleErrors)===null?'Não disponível':m.subtitleErrors),
@@ -122,7 +125,7 @@
         expectedRetry=null;expectedAudio=null;dispose(true);originalDetach($('video'));resumeReady=false;
         resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
         var scope=captureVodCheckpointScope();if(!scope){$('playMsg').textContent='Sessão TS inválida.';return}
-        var v=$('video'),started=performance.now(),metric={format:'TS Cinema',state:'opening',capable:!!(window.isSecureContext&&typeof window.VideoDecoder==='function'&&typeof window.AudioDecoder==='function'&&typeof window.AudioContext==='function')};
+        var v=$('video'),started=performance.now(),metric={format:'TS Cinema',state:'opening',retryCauses:chosen._wvRetryCauses||[],capable:!!(window.isSecureContext&&typeof window.VideoDecoder==='function'&&typeof window.AudioDecoder==='function'&&typeof window.AudioContext==='function')};
         lastMedia=metric;
         beginFullLoading(v,chosen.name);
         // Missing browser APIs are a permanent capability limitation, not a
@@ -135,7 +138,7 @@
             $('playMsg').textContent='Este dispositivo não oferece os recursos necessários para reproduzir MPEG-TS com avanço e retrocesso.';
             $('back').focus();return;
         }
-        var canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';
+        var canvas=document.createElement('canvas');canvas.id='experimentalTsCanvas';canvas._wvMetric=metric;
         canvas.width=1280;canvas.height=720;canvas.tabIndex=0;canvas.setAttribute('aria-label','Vídeo');
         canvas.style.cssText='display:block;width:100%;max-height:70vh;background:black;object-fit:contain;';
         v.insertAdjacentElement('afterend',canvas);v.classList.add('hidden');v.controls=false;
@@ -195,7 +198,7 @@
             // Do not reveal the canvas or report startup before a decoded frame is drawn.
             var frameDeadline=performance.now()+8000;
             while(valid()&&!engine.drawn){if(engine.error)throw engine.error;if(performance.now()>frameDeadline)throw Error('TS first frame timeout');await new Promise(function(resolve){setTimeout(resolve,25)})}
-            if(!valid())return;
+            if(!valid())return;metric.firstFrameMs=Math.max(0,performance.now()-started);if(Number.isFinite(chosen._wvOpenStarted))metric.actionFirstFrameMs=Math.max(metric.firstFrameMs,Date.now()-chosen._wvOpenStarted);
             $('mediaTracks').disabled=false;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,
                 onCheckpoint:function(k,row){if(s.ended&&!row.completed&&engine.currentTime<engine.duration-.5){s.ended=false;clearMarathon()}if(!s.ended)saveConfirmedVodCheckpoint(k,row)},

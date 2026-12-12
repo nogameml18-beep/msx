@@ -393,9 +393,11 @@ class BrowserTests(unittest.TestCase):
                         self.assertNotIn('action',setup)
                         direct_button=next(i for i in setup['pages'][0]['items'] if i.get('id')=='wv_direct_launch')
                         self.assertEqual(direct_button['action'],'[interaction:commit:message:wv-direct-launch-approved|silent:settings:validate_links:0|link:'+fake_origin+'/tv?from=msx]')
-                        self.assertIn('todo o MSX',setup['pages'][0]['items'][1]['text'])
-                        self.assertIn('Links incompatíveis podem travar o MSX',setup['pages'][0]['items'][1]['text'])
-                        self.assertEqual(setup['pages'][0]['items'][2]['action'],'link:'+fake_origin+'/tv?from=msx')
+                        setup_items={i.get('id'):i for i in setup['pages'][0]['items']}
+                        self.assertIn('todo o MSX',setup_items['wv_entry_description']['text'])
+                        self.assertIn('Links incompatíveis podem travar o MSX',setup_items['wv_entry_risk']['text'])
+                        self.assertIn('Reative a validação nas configurações do MSX',setup_items['wv_entry_reenable']['text'])
+                        self.assertEqual(setup_items['wv_cinema_enter']['action'],'link:'+fake_origin+'/tv?from=msx')
                         self.assertIsNone(secure.evaluate("localStorage.getItem('wv_direct_launch_approved_v1')"))
                         # Duplicate host replies must not emit two startup actions or bypass the first result.
                         duplicate_reply="() => new Promise(resolve => { var state='active'; "+welcome+"; var results=[]; var TVXInteractionPlugin={requestData:function(id,cb){cb({info:{application:{settings:{validateLinks:1}}}});cb({info:{application:{settings:{validateLinks:0}}}})}}; cinemaWelcomeWithSettings({},function(d){results.push(d)}); setTimeout(function(){resolve(results)},50); })"
@@ -573,6 +575,35 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#exitMsx')).to_be_hidden()
                     def nav(name):
                         page.locator('#topNav').get_by_role('button',name=name,exact=False).click()
+                    # Delay the second Home rail to exercise incremental banner updates.
+                    nav('Filmes')
+                    pending_series=[]
+                    def delay_home_series(route):
+                        payload=route.request.post_data_json or {}
+                        if payload.get('kind')=='series':pending_series.append(route)
+                        else:route.continue_()
+                    page.route('**/api/device/xtream/page',delay_home_series)
+                    try:
+                        nav('Início')
+                        initial_dots=page.locator('.homeHero .dots button')
+                        expect(initial_dots).to_have_count(4)
+                        initial_dots.first.focus()
+                        page.evaluate("window.__wvHeroDot=document.activeElement;window.__wvHeroTitle=document.querySelector('.homeHero h1')")
+                        # Poll through Playwright so its synchronous event loop dispatches routes.
+                        for _ in range(40):
+                            if pending_series:break
+                            page.wait_for_timeout(50)
+                        self.assertTrue(pending_series,'Expected deferred series page')
+                        for route in pending_series:route.continue_()
+                        expect(initial_dots.nth(4)).to_be_visible()
+                        self.assertTrue(page.evaluate("document.activeElement===window.__wvHeroDot && document.querySelector('.homeHero h1')===window.__wvHeroTitle"))
+                        initial_dots.nth(4).focus();page.keyboard.press('Enter')
+                        expect(page.locator('.homeHero h1')).to_have_text('Série de ação')
+                        expect(initial_dots.nth(4)).to_be_focused()
+                        initial_dots.first.focus();page.keyboard.press('Enter')
+                        print('WV_HOME_HERO_INCREMENTAL PASS',flush=True)
+                    finally:
+                        page.unroute('**/api/device/xtream/page',delay_home_series)
                     # 720p and 1080p TV layout: no horizontal page overflow, usable rails and remote focus.
                     expect(page.locator('.homeHero')).to_be_visible()
                     # Wide landscape device from the physical test: header and hero
@@ -690,6 +721,27 @@ class BrowserTests(unittest.TestCase):
                     nav('Filmes')
                     expect(page.locator('.vodGrid .tile')).to_have_count(60)
                     expect(page.locator('.vodCount')).to_have_text('1–60 de 63 títulos')
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        page.locator('.vodGrid .tile').first.focus()
+                        grid_nav=page.evaluate("""() => {
+                            const tiles=Array.from(document.querySelectorAll('.vodGrid .tile'));
+                            const scan=document.querySelectorAll;
+                            let scans=0,moves=0;
+                            document.querySelectorAll=function(...args){scans++;return scan.apply(this,args)};
+                            try {
+                                for(const [code,target] of [[39,tiles[1]],[37,tiles[0]],[40,tiles[6]],[38,tiles[0]]]){
+                                    const key=new KeyboardEvent('keydown',{key:code===39?'Unknown':'Process',bubbles:true,cancelable:true});
+                                    Object.defineProperty(key,'keyCode',{value:code});
+                                    document.activeElement.dispatchEvent(key);
+                                    if(key.defaultPrevented&&document.activeElement===target)moves++;
+                                }
+                                return {scans,moves};
+                            } finally {document.querySelectorAll=scan}
+                        }""")
+                        self.assertEqual(grid_nav,{'scans':0,'moves':4},f'Grid navigation {width}x{height}, Cinema only={os.environ.get("WV_CINEMA_ONLY")=="1"}')
+                        print('WV_REMOTE_GRID_FAST_PATH PASS '+json.dumps({'width':width,**grid_nav}),flush=True)
+                    page.set_viewport_size({'width':1280,'height':720})
                     expect(page.locator('.vodCategoryCount')).to_have_text('1 categoria')
                     for width,height in ((1280,720),(1920,1080)):
                         page.set_viewport_size({'width':width,'height':height})
@@ -743,12 +795,15 @@ class BrowserTests(unittest.TestCase):
                     page.set_viewport_size({'width':854,'height':400})
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth+1"))
                     page.set_viewport_size({'width':1280,'height':720})
-                    # Category field also accepts a title with OK, without changing its filtering behaviour while typing.
-                    page.get_by_role('textbox',name='Filtrar categorias').fill('acao 63')
-                    page.get_by_role('textbox',name='Filtrar categorias').press('Enter')
-                    expect(page.locator('#content .tile').filter(has_text='Filme 63')).to_be_visible(timeout=15000)
-                    expect(page.locator('#search')).to_have_value('acao 63')
-                    print('WV_CATEGORY_FIELD_TITLE_SEARCH PASS',flush=True)
+                    # Category field is exclusively for categories, even when OK is pressed.
+                    category_field=page.get_by_role('textbox',name='Filtrar categorias')
+                    category_field.fill('acao 63')
+                    category_field.press('Enter')
+                    expect(page.locator('.vodCategories .categoryButton')).to_have_count(0)
+                    expect(page.locator('.vodGrid .tile')).to_have_count(3)
+                    expect(page.locator('#search')).to_have_value('')
+                    expect(page.get_by_role('heading',name='Pesquisar no catálogo')).to_have_count(0)
+                    print('WV_CATEGORY_FIELD_ONLY_CATEGORIES PASS',flush=True)
                     # Search must preserve access to all results while bounding DOM nodes.
                     if not page.locator('#search').is_visible():page.locator('#searchShortcut').click()
                     page.locator('#search').fill('Filme')
@@ -866,13 +921,34 @@ class BrowserTests(unittest.TestCase):
                     page.wait_for_function("document.getElementById('video').currentTime >= 15")
                     page.evaluate("document.getElementById('video').pause()")
                     page.locator('#back').click()
+                    # Ranking fixture: use real catalog resolution and the isolated view table.
+                    owner=jobs.selected_owner(server.device_code(mac))
+                    revision=jobs.direct_source(owner)[0]
+                    with jobs.store.connect() as db:
+                        day=int(time.time())//86400
+                        for kind,ident in (('movie','63'),('series','8')):
+                            db.execute('INSERT OR REPLACE INTO direct_views(owner,revision,kind,category,item,day,views) VALUES(?,?,?,?,?,?,?)',(owner,revision,kind,'1',ident,day,10))
                     nav('Início')
                     expect(page.locator('.continueSection')).to_be_visible()
                     expect(page.locator('.continueTile')).to_contain_text('Filme 63')
                     self.assertTrue(page.evaluate("document.querySelector('.homeHero').nextElementSibling.classList.contains('continueSection')"))
-                    recent_card=page.locator('[data-personal=recent] .personalPoster').filter(has_text='Filme 63')
-                    expect(recent_card).to_contain_text('Parou em 0 min')
-                    expect(recent_card.locator('.personalProgress span')).to_be_visible()
+                    recent_card=page.locator('[data-personal=recent] .continueTile').filter(has_text='Filme 63')
+                    expect(recent_card).to_have_count(1)
+                    expect(page.locator('[data-personal=recent]')).to_have_count(1)
+                    expect(recent_card.locator('.continueFill')).to_be_visible()
+                    expect(page.locator('[data-personal=recent] .personalPoster')).to_have_count(0)
+                    print('WV_HOME_SINGLE_HISTORY_RAIL PASS',flush=True)
+                    expect(page.locator('.homeRankings .rankRail')).to_have_count(2)
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        page.evaluate('window.scrollTo(0,0)')
+                        fold=page.evaluate("""()=>{const history=document.querySelector('.continueSection'),r=document.querySelector('.homeRankings'),movie=r.children[0],series=r.children[1],card=movie.querySelector('.tile .poster');return {historyFirst:history.nextElementSibling===r,movieFirst:movie.querySelector('h2').textContent.startsWith('Top 10 filmes'),seriesNext:series.querySelector('h2').textContent.startsWith('Top 10 séries'),posterVisible:card.getBoundingClientRect().bottom<=innerHeight+1,overflow:document.documentElement.scrollWidth>innerWidth+1}}""")
+                        geometry=page.evaluate("""()=>Object.fromEntries(['.top','.homeHero','.continueSection','.homeRankings .rankRail .poster'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,{top:Math.round(r.top),bottom:Math.round(r.bottom),height:Math.round(r.height)}]}))""")
+                        print('WV_HOME_FOLD_GEOMETRY '+json.dumps({'width':width,'height':height,'geometry':geometry}),flush=True)
+                        self.assertEqual(fold,{'historyFirst':True,'movieFirst':True,'seriesNext':True,'posterVisible':True,'overflow':False},f'Home fold {width}x{height}: {geometry}')
+                        capture(page,f'home-history-rankings-{height}p')
+                        print('WV_HOME_HISTORY_RANKINGS_FOLD PASS '+json.dumps({'width':width,'height':height,**fold}),flush=True)
+                    page.set_viewport_size({'width':1280,'height':720})
                     expect(page.locator('[data-personal=fav] .personalPoster').filter(has_text='Filme 63')).to_be_visible()
                     recent_card.click()
                     expect(page.locator('#play')).to_be_visible()
@@ -909,7 +985,7 @@ class BrowserTests(unittest.TestCase):
                     page.get_by_role('button',name='Segundo',exact=False).first.click()
                     expect(page.get_by_role('heading',name='Filmes em destaque')).to_be_visible()
                     expect(page.locator('.continueSection')).to_have_count(0)
-                    expect(page.locator('[data-personal=recent] .personalPoster')).to_have_count(0)
+                    expect(page.locator('[data-personal=recent] .continueTile')).to_have_count(0)
                     expect(page.locator('[data-personal=fav] .personalPoster')).to_have_count(0)
                     expect(page.locator('#settingsModal')).to_be_hidden()
                     expect(page.locator('#settingsModalBody')).to_be_empty()

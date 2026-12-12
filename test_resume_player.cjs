@@ -15,6 +15,20 @@ for(const ua of ['AFTMM','AFTM123','AFTKA','LG webOS','Samsung Tizen','']){asser
 assert.ok(!legacyHardware.vodDecodeMessage(2,false,'AFTM').includes('2014'));
 assert.ok(!legacyHardware.vodDecodeMessage(3,true,'AFTM').includes('2014'));
 console.log('WV_LEGACY_AFTM_GUIDANCE PASS');
+const quality=(mode,live,ua,high)=>JSON.parse(JSON.stringify(legacyHardware.hlsVodQuality({quality:mode},live,ua,high)));
+assert.deepEqual(quality('auto',false,'LG webOS',true),{capLevelToPlayerSize:true});
+assert.deepEqual(quality('uhd',false,'Samsung Tizen',true),{capLevelToPlayerSize:false,videoPreference:{preferHDR:true}});
+assert.deepEqual(quality('uhd',false,'Android TV',false),{capLevelToPlayerSize:false});
+assert.deepEqual(quality('uhd',true,'Android TV',true),{capLevelToPlayerSize:true});
+assert.deepEqual(quality('uhd',false,'AFTM',true),{capLevelToPlayerSize:true});
+assert.ok(diagnostic.diagnosticReport({format:'HLS.js',quality:'uhd',sourceRange:'PQ',width:3840,height:2160}).includes('não comprova saída HDR'));
+assert.ok(!diagnostic.diagnosticReport({format:'HLS.js',sourceRange:'https://private.invalid'}).includes('private'));
+console.log('WV_UHD_HDR_POLICY PASS');
+assert.equal(diagnostic.localHdrDisplayHint(),'não consultável');
+diagnostic.matchMedia=q=>({matches:q==='(dynamic-range: high)'});assert.equal(diagnostic.localHdrDisplayHint(),'alta faixa dinâmica declarada');
+diagnostic.matchMedia=q=>({matches:q==='(dynamic-range: standard)'});assert.equal(diagnostic.localHdrDisplayHint(),'faixa padrão declarada');
+diagnostic.matchMedia=()=>{throw Error('private')};assert.equal(diagnostic.localHdrDisplayHint(),'não consultável');
+console.log('WV_HDR_DISPLAY_HINT PASS');
 
 const codecReport=diagnostic.localDecodeCapabilities({canPlayType(type){if(type.includes('avc1'))return 'probably';if(type.includes('hvc1'))return 'maybe';if(type.includes('dvhe'))throw Error('https://private.invalid');return ''}});assert.ok(codecReport.includes('AVC/H.264: provável'));assert.ok(codecReport.includes('HEVC Main 10: possível'));assert.ok(codecReport.includes('Dolby Vision perfil 5: não consultável'));assert.ok(codecReport.includes('Dolby Vision perfil 8: não declarado'));assert.ok(codecReport.includes('não é teste de reprodução'));assert.ok(!/private|https:/.test(codecReport));console.log('WV_LOCAL_CODEC_HINTS PASS');
 const report=diagnostic.diagnosticReport({format:'HTML5',failure:'FORMAT',openMs:500,waits:2,mode:'stable',live:false,stallMs:100,maxBufferAhead:4,width:1920,height:1080,url:'https://secret.invalid/user/password',token:'private-token',title:'private-title'});assert.ok(report.includes('WV-FORMAT'));assert.ok(report.includes('1920 × 1080'));assert.ok(!/secret|private|https:/.test(report));assert.ok(diagnostic.diagnosticReport({format:'https://private.invalid',failure:'__proto__'}).includes('Não identificado'));assert.ok(diagnostic.diagnosticReport({}).includes('Nenhuma reprodução'));assert.ok(diagnostic.diagnosticReport({format:'HTML5',mode:'__proto__'}).includes('Modo de buffer: Normal'));
@@ -23,7 +37,20 @@ const bounded=vm.createContext({Promise,Error,setTimeout,clearTimeout,AbortContr
 const configContext=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function bufferProfile('),js.indexOf('function detachMedia(')),configContext);
 for(const mode of ['fast','normal','stable']){const vod=configContext.bufferProfile(mode,false),live=configContext.bufferProfile(mode,true);assert.ok(live.target<vod.target&&vod.target<=vod.max&&vod.cleanupMin<vod.cleanupMax);assert.ok(vod.bytes<=32*1024*1024)}
 assert.equal(configContext.bufferProfile('invalid',true).target,12);assert.equal(configContext.bufferProfile('fast',false).stash,false);assert.equal(configContext.bufferProfile('stable',false).stash,true);
-const home=js.slice(js.indexOf('function directHome('),js.indexOf('function searchWords('));assert.ok(/c\.appendChild\(hero\);\s*continueRow\(c\);homePersonalRows\(c\);/.test(home),'resume rail immediately below hero, followed by personal rails');
+const home=js.slice(js.indexOf('function directHome('),js.indexOf('function searchWords('));assert.ok(/c\.appendChild\(hero\);\s*continueRow\(c\);/.test(home),'single history rail immediately below hero');assert.ok(/c\.appendChild\(topSections\);c\.appendChild\(recommended\);homePersonalRows\(c,true\);/.test(home),'rankings before favorites and recommendations');assert.equal((home.match(/continueRow\(c\)/g)||[]).length,1);
+(async()=>{
+  const pending=[],calls=[];
+  const ctx=vm.createContext({active:true,playing:false,v3:{version:'r1'},requestSerial:1,profileId:'p1',profileDevice:'d1',token:'t1',boundedCheck:(path,args,ms)=>new Promise(resolve=>{calls.push({path,id:args.id,ms});pending.push(resolve)})});
+  vm.runInContext(js.slice(js.indexOf('var homeCoverActive='),js.indexOf('function continueRow(')),ctx);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const item=id=>({direct:true,kind:'movie',category:'1',id});
+  const a=ctx.homeCoverRequest(item('1'),()=>true),dup=ctx.homeCoverRequest(item('1'),()=>true),b=ctx.homeCoverRequest(item('2'),()=>true),old=ctx.homeCoverRequest(item('3'),()=>true);
+  await flush();assert.equal(a,dup);assert.equal(calls.length,2);assert.equal(ctx.homeCoverActive,2);assert.ok(calls.every(x=>x.ms===8000));
+  ctx.requestSerial=2;const next=ctx.homeCoverRequest(item('4'),()=>true);assert.equal(await old,null);await flush();assert.equal(calls.length,2);
+  pending.shift()({logo:'a'});await flush();assert.equal(calls.length,3);assert.equal(calls[2].id,'4');assert.equal(ctx.homeCoverActive,2);
+  pending.shift()({logo:'b'});pending.shift()({logo:'c'});await Promise.all([a,b,next]);await flush();assert.equal(ctx.homeCoverActive,0);
+  console.log('WV_HOME_COVER_BUDGET PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
 const rc=vm.createContext({});vm.runInContext(js.slice(js.indexOf('function recommendationPlan('),js.indexOf('function recommendedRow(')),rc);
 const rp=rc.recommendationPlan([{kind:'movie',category:'7',id:'12'}],[{kind:'episode',category:'8',series_id:'9',id:'10'}],[{kind:'movie',category:'7',id:'12'}]);assert.equal(rp.groups.length,2);assert.equal(rp.groups[0].score,3);assert.equal(rp.groups[1].kind,'series');const candidates=rc.recommendationCandidates(rp,rp.groups[0],[{kind:'movie',category:'7',id:'12'},{kind:'movie',category:'7',id:'13'},{kind:'movie',category:'8',id:'14'},{kind:'movie',category:'7',id:'13'}]);assert.equal(candidates.length,1);assert.equal(candidates[0].id,'13');
 vm.runInContext(js.slice(js.indexOf('function surpriseShuffle('),js.indexOf('function surpriseScreen(')),rc);const sg=rc.surpriseGroups('movie',[{id:'7',name:'Ação'},{id:'9',name:'Comédia'},{id:'10',name:'Drama'}],rp);assert.equal(sg[0].category,'7');assert.equal(sg[0].personal,true);assert.equal(sg.length,3);assert.equal(rc.surpriseGroups('series',[],rp).length,0);
@@ -75,6 +102,9 @@ ctx.resumeReady=true;ctx.saveResume(true);
 
 let saved=JSON.parse(storage.wv_resume_v1),key=Object.keys(saved)[0];
 assert.equal(saved[key].position,120);assert.equal(saved[key].duration,3600);
+video.seeking=true;video.currentTime=3599;assert.equal(ctx.saveResume(true),false);assert.equal(JSON.parse(storage.wv_resume_v1)[key].position,120);assert.equal(JSON.parse(storage.wv_recent_v1)[key].completed,false);
+video.seeking=false;video.currentTime=150;ctx.saveResume(true);assert.equal(JSON.parse(storage.wv_resume_v1)[key].position,150);video.currentTime=120;ctx.saveResume(true);
+console.log('WV_UNCONFIRMED_SEEK_CHECKPOINT_GUARD PASS');
 assert.ok(!storage.wv_resume_v1.includes('private.invalid')&&!storage.wv_resume_v1.includes('secret-token'));
 ctx.resumeItem(saved[key]);assert.equal(plays[0].resumeAt,120);
 ctx.v3.version='b';ctx.resumeItem(saved[key]);assert.equal(plays.length,1);
@@ -82,7 +112,7 @@ ctx.v3.version='a';video.currentTime=3599;ctx.saveResume(true);assert.equal(Obje
 ctx.chosen={kind:'live',direct:true,version:'a',id:'1',category:'7'};video.currentTime=150;ctx.saveResume(true);assert.equal(Object.keys(JSON.parse(storage.wv_resume_v1)).length,0);
 ctx.chosen={kind:'episode',direct:true,version:'a',id:'22',series_id:'8',category:'7',seriesName:'Series',season:'1',episode:'2',name:'Episode',token:'old-secret'};ctx.saveResume(true);
 saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(saved[key].series_id,'8');assert.ok(!storage.wv_resume_v1.includes('old-secret'));
-(async()=>{ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);let release;ctx.boundedCheck=()=>new Promise(r=>{release=r});ctx.resumeItem(saved[key]);ctx.profileId='other';release({token:'stale'});await new Promise(r=>setImmediate(r));assert.equal(plays.length,2);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{for(let i=0;i<5;i++)ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);console.log('WV_EPISODE_RESUME_SINGLE_FLIGHT PASS');assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);let release;ctx.boundedCheck=()=>new Promise(r=>{release=r});ctx.resumeItem(saved[key]);ctx.profileId='other';release({token:'stale'});await new Promise(r=>setImmediate(r));assert.equal(plays.length,2);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
 
 /* Actual attachMedia implementation, with a deterministic fake video and timer. */
 {
@@ -98,7 +128,23 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const classes=new Set(),parentClasses=new Set(),loadingStatus={textContent:''};
   const toggle=(set,name,on)=>on?set.add(name):set.delete(name);
   v._wvLoading={hidden:false,parentNode:{classList:{toggle:(name,on)=>toggle(parentClasses,name,on)}},classList:{toggle:(name,on)=>toggle(classes,name,on)},querySelector:()=>loadingStatus};
-  open();assert.equal(count(25000),0);assert.equal(v._wvLoading.hidden,true);assert.equal(parentClasses.has('wvOpening'),false);
+  let pendingFrame=null,cancelledFrames=0;v.requestVideoFrameCallback=fn=>{pendingFrame=fn;return 1};v.cancelVideoFrameCallback=()=>{cancelledFrames++;pendingFrame=null};
+  open();assert.equal(v._wvMetric.firstFrameMs,undefined);pendingFrame();assert.equal(typeof v._wvMetric.firstFrameMs,'number');
+  assert.ok(diagnostic.diagnosticReport(v._wvMetric).includes('Primeiro quadro (desde anexação do motor):'));
+  assert.ok(!diagnostic.diagnosticReport({format:'HTML5',retryCauses:['NETWORK','https://private.invalid']}).includes('private.invalid'));
+  assert.ok(diagnostic.diagnosticReport({format:'HTML5',retryCauses:['NETWORK','https://private.invalid']}).includes('Reconexões: NETWORK'));
+  open();const staleFrame=pendingFrame,oldMetric=v._wvMetric;media.detachMedia(v);assert.ok(cancelledFrames>0);staleFrame();assert.equal(oldMetric.firstFrameMs,undefined);open();
+  console.log('WV_FIRST_FRAME_AND_RETRY_DIAGNOSTICS PASS');
+  assert.equal(count(25000),0);assert.equal(v._wvLoading.hidden,true);assert.equal(parentClasses.has('wvOpening'),false);
+  assert.equal(v._wvMetric.initialWidth,1280);assert.equal(v._wvMetric.initialHeight,720);
+  const initialMetric=v._wvMetric;v.videoWidth=3840;v.videoHeight=2160;emit('resize');
+  assert.equal(initialMetric.width,3840);assert.equal(initialMetric.height,2160);assert.equal(initialMetric.initialWidth,1280);
+  assert.ok(diagnostic.diagnosticReport(initialMetric).includes('Resolução inicial: 1280 × 720'));
+  assert.ok(diagnostic.diagnosticReport(initialMetric).includes('Resolução: 3840 × 2160'));
+  v.videoWidth=0;v.videoHeight=0;emit('resize');assert.equal(initialMetric.width,3840);
+  media.detachMedia(v);assert.equal((listeners.get('resize')||new Map()).size,0);
+  v.videoWidth=1920;v.videoHeight=1080;emit('resize');assert.equal(initialMetric.width,3840);open();assert.equal(v._wvMetric.initialWidth,1920);
+  console.log('WV_VOD_RESOLUTION_TRACKING PASS');
   v.onwaiting();v.onwaiting();assert.equal(count(20000),1);
   tick(20000);assert.equal(failures.length,1);assert.equal(failures[0].transient,true);assert.equal(v._wvMetric.failure,'STALL');assert.equal(count(20000),0);assert.equal(v._wvLoading.hidden,false);assert.equal(classes.has('wvFailed'),true);assert.equal(parentClasses.has('wvOpening'),true);assert.match(loadingStatus.textContent,/sem dados/);
   v.onwaiting();assert.equal(count(20000),0);
@@ -107,7 +153,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   v.paused=false;v.onwaiting();v.seeking=true;emit('seeking');tick(20000);assert.equal(failures.length,1);v.seeking=false;
   v.onwaiting();v.readyState=3;tick(20000);assert.equal(failures.length,1);v.readyState=2;
   v.onwaiting();v.currentTime+=1;tick(20000);assert.equal(failures.length,1);
-  v.onwaiting();media.detachMedia(v);assert.equal(count(20000),0);assert.equal(v.onwaiting,null);for(const event of ['progress','playing','pause','seeking','ended','error'])assert.equal((listeners.get(event)||new Map()).size,0);
+  v.onwaiting();media.detachMedia(v);assert.equal(count(20000),0);assert.equal(v.onwaiting,null);for(const event of ['progress','playing','pause','seeking','ended','error','resize'])assert.equal((listeners.get(event)||new Map()).size,0);
   open();v.onwaiting();v.ended=true;emit('ended');tick(20000);assert.equal(failures.length,1);v.ended=false;media.detachMedia(v);
   let attempts=0;v.play=function(){attempts++;return Promise.resolve()};
   media.attachMedia(v,'http://example.invalid/fixture.mp4',false,()=>{},(message,transient)=>failures.push({message,transient}));
@@ -145,7 +191,11 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const r=vm.createContext({cinemaOnly:false,active:true,playing:true,chosen:{kind:'movie',seq:1,version:'r1'},token:'t1',rev:'r1',playSerial:0,resumeReady:true,retryPosition:0,retryBusy:false,playbackRetryTimer:null,autoRetryCount:0,lastMedia:{},$:id=>nodes[id],clearMarathon(){},clearTimeout(id){timers.delete(id)},setTimeout(fn,ms){timers.set(++timerId,{fn,ms});return timerId},saveResume(){},detachMedia(){},show(){},stop(){r.playing=false},sync(){},startFullMedia:url=>started.push(url),boundedCheck:(path,data,timeout)=>new Promise((resolve,reject)=>pending.push({path,data,timeout,resolve,reject}))});
   vm.runInContext(js.slice(js.indexOf('function retryPlayback()'),js.indexOf('var marathonSession=')),r);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
-  r.retryPlayback();assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
+  // A failed, unfinished seek must not replace the pre-seek retry checkpoint.
+  r.retryPosition=120;nodes.video.currentTime=3500;nodes.video.seeking=true;r.lastMedia.failure='NETWORK';
+  r.retryPlayback();assert.equal(r.retryPosition,120);assert.deepEqual(Array.from(r.chosen._wvRetryCauses),['NETWORK']);assert.equal(nodes.playRetry.disabled,true);assert.equal(pending[0].timeout,8000);
+  nodes.video.currentTime=120;nodes.video.seeking=false;
+  console.log('WV_RETRY_PENDING_SEEK_GUARD PASS');
   pending.shift().reject(Object.assign(Error('timeout'),{timeout:true}));await flush();assert.equal(r.retryBusy,false);assert.equal(nodes.playRetry.disabled,false);assert.equal(r.lastMedia.failure,'SERVICE');
   assert.equal(r.autoRetryCount,1);assert.equal(timers.size,1);
   let scheduled=timers.get(r.playbackRetryTimer);assert.equal(scheduled.ms,1500);timers.delete(r.playbackRetryTimer);scheduled.fn();
@@ -244,7 +294,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 (async()=>{
  const pending=[],nodes={detailPlaybackStatus:{textContent:'',hidden:true},detail:{classList:{contains:()=>false}},detailPlay:{focus(){this.focused=true}}},shown=[];
  const c=vm.createContext({cinemaOnly:false,warmMediaEngine(){},active:true,v3:{version:'r1'},rev:'r1',token:'t1',profileId:'p1',profileDevice:'d1',playSerial:0,chosen:null,$:id=>nodes[id],show:(...a)=>shown.push(a),boundedCheck:(path,data,ms)=>new Promise((resolve,reject)=>pending.push({path,data,ms,resolve,reject}))});
- vm.runInContext(js.slice(js.indexOf('function detailPlaybackStatus('),js.indexOf('function details(i)'))+js.slice(js.indexOf('function play(i)'),js.indexOf('function pageV3(')),c);
+ vm.runInContext(js.slice(js.indexOf('function detailPlaybackStatus('),js.indexOf('function details(i)'))+js.slice(js.indexOf('function play(i,openStarted)'),js.indexOf('function pageV3(')),c);
  c.details=i=>{c.playSerial++;c.chosen=i;c.detailPlaybackStatus('')};
  const flush=()=>new Promise(r=>setImmediate(r)), item={direct:true,kind:'movie',id:'1',category:'7',version:'r1'};
  c.play(item);assert.equal(pending[0].path,'xtream/resolve');assert.equal(pending[0].ms,30000);
@@ -255,6 +305,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  // Model the new detail view after changing devices; the old rejection must not overwrite it.
  c.token='t2';const obsolete=pending.shift();c.details({kind:'movie',name:'Novo dispositivo'});obsolete.reject(Error('obsolete'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'');assert.equal(nodes.detailPlaybackStatus.hidden,true);assert.equal(c.chosen.name,'Novo dispositivo');
  c.play(item);const delayed=pending.shift();c.details({kind:'movie',name:'Outro título'});delayed.resolve({token:'obsolete'});await flush();assert.equal(pending.length,0);assert.equal(c.chosen.name,'Outro título');
+ c.cinemaOnly=true;c.resumeKey=i=>[i.version,i.kind,i.category,i.series_id,i.id].join('|');c.itemKey=c.resumeKey;c.pendingVodOpen=null;const episode={direct:true,kind:'episode',id:'22',series_id:'8',category:'7',version:'r1',token:'episode-token'};for(let i=0;i<5;i++)c.play(episode);assert.equal(pending.length,1);assert.equal(pending[0].path,'xtream/play');pending.shift().reject(Error('fixture'));await flush();assert.equal(c.pendingVodOpen,null);c.play(episode);assert.equal(pending.length,1);pending.shift().reject(Error('fixture'));await flush();console.log('WV_EPISODE_PLAY_SINGLE_FLIGHT PASS');
  console.log('Initial playback timeout and profile/device/session isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
@@ -401,3 +452,51 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  assert.equal(calls.at(-1).url,primary);assert.notEqual(calls.at(-1).force,true);
  console.log('Same-source native HLS fallback is bounded and preserves position');
 }
+
+/* TS transport adapter: avoid redundant DOM writes and discard queued commands after error. */
+(async()=>{
+  let writes=0,raf=0,callbacks=new Map(),failures=[],seeks=[],pending=[],checkpoints=[],ended=0;
+  function node(){const n={attrs:{},listeners:{},setAttribute(k,v){writes++;this.attrs[k]=v},getAttribute(k){return this.attrs[k]||null},addEventListener(k,v){this.listeners[k]=v},removeEventListener(k){delete this.listeners[k]}};
+    for(const k of ['disabled','max','value','textContent']){let value=k==='disabled'?false:'';Object.defineProperty(n,k,{get:()=>value,set:v=>{writes++;value=v}})}return n}
+  const nodes=Object.fromEntries(['mediaSeek','mediaBack10','mediaForward10','mediaToggle','mediaElapsed','mediaDuration'].map(k=>[k,node()]));
+  nodes.mediaToggle.firstElementChild=node();nodes.mediaToggle.lastElementChild=node();
+  const root={querySelector:k=>nodes[k.slice(1)],activeElement:null};
+  const engine={ready:true,closed:false,error:null,duration:90,currentTime:20,confirmedPosition:20,drawn:1,paused:true,
+    seek(target){seeks.push(target);return new Promise((resolve,reject)=>pending.push({resolve,reject,target}))}};
+  const c=vm.createContext({requestAnimationFrame:fn=>{callbacks.set(++raf,fn);return raf},cancelAnimationFrame:id=>callbacks.delete(id)});
+  vm.runInContext(fs.readFileSync('experimental/ts_controls.mjs','utf8').replace('export function bindTsControls','function bindTsControls'),c);
+  const binding=c.bindTsControls({engine,root,scope:{},isCurrent:()=>true,onError:e=>failures.push(e),onEnded:()=>ended++,onCheckpoint:(_s,r)=>checkpoints.push(r)});
+  writes=0;for(let i=0;i<20;i++)binding.refresh();assert.equal(writes,0,'unchanged state must not mutate DOM');
+  engine.currentTime=21;binding.refresh();assert.equal(writes,2,'only elapsed label and progress need updating');
+  const first=binding.seek(65);binding.seekRelative(10);binding.seek(89);binding.seekRelative(-10);assert.deepEqual(seeks,[65]);
+  // Stale final frame while a seek is pending must not trigger marathon/end.
+  engine.currentTime=90;engine.confirmedPosition=89.9;
+  const tick=Array.from(callbacks.entries())[0];callbacks.delete(tick[0]);tick[1](200);assert.equal(ended,0);
+  engine.currentTime=20;engine.confirmedPosition=20;pending.shift().reject(Error('fixture seek failure'));await first;
+  assert.equal(failures.length,1);assert.deepEqual(seeks,[65]);assert.equal(checkpoints.length,0);
+  const next=binding.seek(45);const p=pending.shift();engine.currentTime=p.target;engine.confirmedPosition=p.target;engine.drawn++;p.resolve();await next;
+  assert.deepEqual(seeks,[65,45]);assert.equal(checkpoints[0].position,45);binding.dispose(false);assert.equal(callbacks.size,0);
+  console.log('WV_TS_CONTROL_IDLE_WRITES_AND_FAILED_QUEUE PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+/* Actual TS engine seek completion is tied to a drawn frame from the new session. */
+(async()=>{
+  let now=0,scheduled=[],resumes=0,failures=[];
+  const c=vm.createContext({performance:{now:()=>now},setTimeout:fn=>{scheduled.push(fn)},console});
+  vm.runInContext(fs.readFileSync('experimental/ts_transport.mjs','utf8').replace(/export class /g,'class ')+'\nthis.TsTransport=TsTransport;',c);
+  const e=new c.TsTransport({}, {getContext:()=>({})},{resume:async()=>{resumes++}});
+  e.ready=true;e.duration=90;e.paused=false;e.confirmedPosition=20;
+  e.startAt=async target=>{e.session={target,firstDrawn:false};return e.session};
+  e.failSource=err=>{failures.push(err);e.error=err;e.session=null};
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  let completed=false;
+  const first=e.seek(45.25).then(()=>{completed=true});
+  await flush();assert.equal(completed,false);assert.equal(e.confirmedPosition,20);assert.equal(resumes,0);
+  e.session.firstDrawn=true;e.confirmedPosition=45.3;scheduled.shift()();await first;
+  assert.equal(completed,true);assert.equal(resumes,1);
+  const canceled=e.seek(60);const rejected=assert.rejects(canceled,/TS seek canceled/);await flush();e.intent++;scheduled.shift()();await rejected;
+  assert.equal(resumes,1);assert.equal(e.confirmedPosition,45.3);
+  const timeout=e.seek(70);const timed=assert.rejects(timeout,/TS seek first frame timeout/);await flush();now=8001;scheduled.shift()();await timed;
+  assert.equal(failures.length,1);assert.equal(e.confirmedPosition,45.3);assert.equal(resumes,1);
+  console.log('WV_TS_SEEK_WAIT_FOR_DRAWN_FRAME PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
