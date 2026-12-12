@@ -23,6 +23,8 @@ EXPECTED = {
     "categories": "Categoria 12",
     "personal-recent": "Visto por último",
     "personal-watching": "Continuar assistindo",
+    "cinema-entry-pending": "Abrir login e ativação",
+    "cinema-entry-mac": "Código de vínculo",
 }
 ART = """<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#433b80"/><stop offset="1" stop-color="#112335"/></linearGradient></defs><rect width="600" height="900" fill="url(#g)"/><circle cx="300" cy="350" r="130" fill="#7c65a5"/><path d="M0 750L300 430 600 750V900H0Z" fill="#141b29"/></svg>"""
 BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><defs><linearGradient id="g"><stop stop-color="#101019"/><stop offset="1" stop-color="#283b65"/></linearGradient></defs><rect width="1920" height="1080" fill="url(#g)"/><circle cx="1420" cy="470" r="280" fill="#645386"/><path d="M0 1080L1100 540 1920 900V1080Z" fill="#182037"/></svg>"""
@@ -85,6 +87,21 @@ def run():
                       }
                       return result;
                     }""")
+                    if name in ("cinema-entry-pending", "cinema-entry-mac"):
+                        required = (["Bem-vindo ao WhoVision", "Informe o MAC", "Endereço MAC", "02:00:00:00:00:01", "Abrir login e ativação", "Ativar por MAC"] if name == "cinema-entry-pending" else ["Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "123456", "Verificar ativação", "Voltar"])
+                        bounds = []
+                        for needle in required:
+                            found = [r for r in data if needle.casefold() in r["text"].casefold()]
+                            assert found, f"Missing visible activation text: {needle}"
+                            r = max(found, key=lambda x: x["w"] * x["h"])
+                            assert r["x"] >= 0 and r["y"] >= 0 and r["x"] + r["w"] <= width + 1 and r["y"] + r["h"] <= height + 1, f"Clipped activation text: {needle}"
+                            bounds.append((needle, r))
+                        for index, (a, r) in enumerate(bounds):
+                            for b, q in bounds[index+1:]:
+                                overlap_x = min(r["x"]+r["w"], q["x"]+q["w"]) - max(r["x"], q["x"])
+                                overlap_y = min(r["y"]+r["h"], q["y"]+q["h"]) - max(r["y"], q["y"])
+                                assert overlap_x <= 0 or overlap_y <= 0, f"Overlapping activation texts: {a} / {b}"
+                        print("WV_MSX_ACTIVATION_GEOMETRY PASS", label, flush=True)
                     screenshot = page.screenshot(path=str(OUT / (label + ".png")), animations="disabled")
                     report.append({"screen": label, "rendered": True, "visibleTextBounds": data})
                     print("WV_RENDERED", label, flush=True)
