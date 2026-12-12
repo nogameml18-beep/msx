@@ -729,7 +729,7 @@ class BrowserTests(unittest.TestCase):
                             document.querySelectorAll=function(...args){scans++;return scan.apply(this,args)};
                             try {
                                 for(const [code,target] of [[39,tiles[1]],[37,tiles[0]]]){
-                                    const key=new KeyboardEvent('keydown',{key:'Unidentified',bubbles:true,cancelable:true});
+                                    const key=new KeyboardEvent('keydown',{key:code===39?'Unknown':'Process',bubbles:true,cancelable:true});
                                     Object.defineProperty(key,'keyCode',{value:code});
                                     document.activeElement.dispatchEvent(key);
                                     if(key.defaultPrevented&&document.activeElement===target)moves++;
@@ -920,9 +920,12 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.continueSection')).to_be_visible()
                     expect(page.locator('.continueTile')).to_contain_text('Filme 63')
                     self.assertTrue(page.evaluate("document.querySelector('.homeHero').nextElementSibling.classList.contains('continueSection')"))
-                    recent_card=page.locator('[data-personal=recent] .personalPoster').filter(has_text='Filme 63')
-                    expect(recent_card).to_contain_text('Parou em 0 min')
-                    expect(recent_card.locator('.personalProgress span')).to_be_visible()
+                    recent_card=page.locator('[data-personal=recent] .continueTile').filter(has_text='Filme 63')
+                    expect(recent_card).to_have_count(1)
+                    expect(page.locator('[data-personal=recent]')).to_have_count(1)
+                    expect(recent_card.locator('.continueFill')).to_be_visible()
+                    expect(page.locator('[data-personal=recent] .personalPoster')).to_have_count(0)
+                    print('WV_HOME_SINGLE_HISTORY_RAIL PASS',flush=True)
                     expect(page.locator('[data-personal=fav] .personalPoster').filter(has_text='Filme 63')).to_be_visible()
                     recent_card.click()
                     expect(page.locator('#play')).to_be_visible()
@@ -959,7 +962,7 @@ class BrowserTests(unittest.TestCase):
                     page.get_by_role('button',name='Segundo',exact=False).first.click()
                     expect(page.get_by_role('heading',name='Filmes em destaque')).to_be_visible()
                     expect(page.locator('.continueSection')).to_have_count(0)
-                    expect(page.locator('[data-personal=recent] .personalPoster')).to_have_count(0)
+                    expect(page.locator('[data-personal=recent] .continueTile')).to_have_count(0)
                     expect(page.locator('[data-personal=fav] .personalPoster')).to_have_count(0)
                     expect(page.locator('#settingsModal')).to_be_hidden()
                     expect(page.locator('#settingsModalBody')).to_be_empty()
