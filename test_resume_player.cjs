@@ -112,7 +112,7 @@ ctx.v3.version='a';video.currentTime=3599;ctx.saveResume(true);assert.equal(Obje
 ctx.chosen={kind:'live',direct:true,version:'a',id:'1',category:'7'};video.currentTime=150;ctx.saveResume(true);assert.equal(Object.keys(JSON.parse(storage.wv_resume_v1)).length,0);
 ctx.chosen={kind:'episode',direct:true,version:'a',id:'22',series_id:'8',category:'7',seriesName:'Series',season:'1',episode:'2',name:'Episode',token:'old-secret'};ctx.saveResume(true);
 saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(saved[key].series_id,'8');assert.ok(!storage.wv_resume_v1.includes('old-secret'));
-(async()=>{ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);let release;ctx.boundedCheck=()=>new Promise(r=>{release=r});ctx.resumeItem(saved[key]);ctx.profileId='other';release({token:'stale'});await new Promise(r=>setImmediate(r));assert.equal(plays.length,2);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{for(let i=0;i<5;i++)ctx.resumeItem(saved[key]);await new Promise(r=>setImmediate(r));assert.deepEqual(called,['resolve','episodes']);console.log('WV_EPISODE_RESUME_SINGLE_FLIGHT PASS');assert.equal(plays[1].token,'fresh-episode');assert.equal(plays[1].resumeAt,150);let release;ctx.boundedCheck=()=>new Promise(r=>{release=r});ctx.resumeItem(saved[key]);ctx.profileId='other';release({token:'stale'});await new Promise(r=>setImmediate(r));assert.equal(plays.length,2);console.log('Resume playback, version isolation, episode reauthorization and credential exclusion passed');})().catch(e=>{console.error(e);process.exitCode=1});
 
 /* Actual attachMedia implementation, with a deterministic fake video and timer. */
 {
@@ -305,6 +305,7 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  // Model the new detail view after changing devices; the old rejection must not overwrite it.
  c.token='t2';const obsolete=pending.shift();c.details({kind:'movie',name:'Novo dispositivo'});obsolete.reject(Error('obsolete'));await flush();assert.equal(nodes.detailPlaybackStatus.textContent,'');assert.equal(nodes.detailPlaybackStatus.hidden,true);assert.equal(c.chosen.name,'Novo dispositivo');
  c.play(item);const delayed=pending.shift();c.details({kind:'movie',name:'Outro título'});delayed.resolve({token:'obsolete'});await flush();assert.equal(pending.length,0);assert.equal(c.chosen.name,'Outro título');
+ c.cinemaOnly=true;c.resumeKey=i=>[i.version,i.kind,i.category,i.series_id,i.id].join('|');c.itemKey=c.resumeKey;c.pendingVodOpen=null;const episode={direct:true,kind:'episode',id:'22',series_id:'8',category:'7',version:'r1',token:'episode-token'};for(let i=0;i<5;i++)c.play(episode);assert.equal(pending.length,1);assert.equal(pending[0].path,'xtream/play');pending.shift().reject(Error('fixture'));await flush();assert.equal(c.pendingVodOpen,null);c.play(episode);assert.equal(pending.length,1);pending.shift().reject(Error('fixture'));await flush();console.log('WV_EPISODE_PLAY_SINGLE_FLIGHT PASS');
  console.log('Initial playback timeout and profile/device/session isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
