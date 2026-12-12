@@ -356,8 +356,20 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                             observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
                             window.wvTsLoadingObserver=observer;
                         }""")
-                    page.locator('#detailPlay').click()
+                    play_calls=[]
+                    def observe_play_request(request):
+                        if request.url.split('?')[0].endswith(('/api/device/xtream/play','/api/device/catalog/play')):
+                            play_calls.append(request.url)
+                    if homologation:
+                        page.on('request',observe_play_request)
+                        page.locator('#detailPlay').evaluate('(b)=>{for(let n=0;n<5;n++)b.click()}')
+                    else:
+                        page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
+                    if homologation:
+                        page.remove_listener('request',observe_play_request)
+                        self.assertEqual(len(play_calls),1,'Repeated Assistir must authorize the movie only once')
+                        print('WV_VOD_OPEN_SINGLE_FLIGHT PASS '+json.dumps({'format':fmt,'origin':protocol,'requests':len(play_calls)}),flush=True)
                     self.assertEqual(resolve_calls,[],'Valid signed catalog token should avoid redundant resolve')
                     page.unroute('**/api/device/xtream/resolve',observe_resolve)
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
