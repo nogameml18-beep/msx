@@ -24,15 +24,18 @@
         var value=function(n){return Number.isFinite(n)&&n>=0?n:null};
         var ms=value(m.openMs),first=value(m.firstFrameMs),action=value(m.actionFirstFrameMs),cache=value(m.cachePeak),reads=value(m.readPeak);
         var states={opening:'Abertura em andamento',playing:'Reprodução iniciada',unsupported:'Dispositivo incompatível',source:'Fonte incompatível',duration:'Duração indisponível',transient:'Falha de reprodução',closed:'Sessão encerrada'};
+        var reason=typeof m.failure==='string'?diagnosticReason(m.failure):null;
         return ['WhoVision · Cinema TS candidato','Motor: MPEG-TS · WebCodecs','Tipo: Sob demanda',
-          'Estado: '+(states[m.state]||'Não identificado'),
+          'Estado: '+(Object.prototype.hasOwnProperty.call(states,m.state)?states[m.state]:'Não identificado'),
+          reason?'Causa: '+reason[0]+' · '+reason[1]:'',
+          m.failure==='HTTP'?'Orientação: solicite uma fonte HTTPS autorizada ao provedor.':m.failure==='ADDRESS'?'Orientação: solicite a revisão da lista ao responsável.':'',
           'Tempo de abertura: '+(ms===null?'Não disponível':(ms/1000).toFixed(2)+' s'),
           'Primeiro quadro desenhado (observado): '+(first===null?'Não disponível':(first/1000).toFixed(2)+' s'),
           'Comando até primeiro quadro observado: '+(action===null?'Não disponível':(action/1000).toFixed(2)+' s'),retryDiagnostic(m),
           'Pico de cache externo: '+(cache===null?'Não disponível':(cache/1048576).toFixed(2)+' MiB'),
           'Pico de leituras simultâneas: '+(reads===null?'Não disponível':reads),
           'Falhas de legenda: '+(value(m.subtitleErrors)===null?'Não disponível':m.subtitleErrors),
-          'APIs de decodificação: '+(m.capable?'Presentes':'Indisponíveis')].filter(Boolean).join('\n');
+          'APIs de decodificação: '+(m.capable===true?'Presentes':m.capable===false?'Indisponíveis':'Não consultadas')].filter(Boolean).join('\n');
     };
     cinemaCanHide=function(){
         if(!session)return originalCanHide();

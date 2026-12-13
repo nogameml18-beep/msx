@@ -628,3 +628,20 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  c.chosen=episode;c.startFullMedia('https://fixture.invalid/movie.ts');assert.equal(network,1);
  console.log('WV_TS_ROUTE_NO_SILENT_FALLBACK PASS');
 }
+
+/* The real TS report must expose safe reason codes even before opening a decoder. */
+{
+ const bridge=fs.readFileSync('experimental/cinema_ts_bridge.js','utf8');
+ const start=bridge.indexOf('diagnosticReport=function(m){'),end=bridge.indexOf('cinemaCanHide=function()',start);
+ assert.ok(start>=0&&end>start);
+ const ctx=vm.createContext({session:null,updateTsReport(){},originalReport:diagnostic.diagnosticReport,diagnosticReason:diagnostic.diagnosticReason,retryDiagnostic:diagnostic.retryDiagnostic});
+ vm.runInContext(bridge.slice(start,end),ctx);
+ const blocked=ctx.diagnosticReport({format:'TS Cinema',state:'source',failure:'HTTP',url:'http://secret.invalid/user/password',token:'private-token'});
+ assert.ok(blocked.includes('WV-HTTPS'));assert.ok(blocked.includes('APIs de decodificação: Não consultadas'));
+ assert.ok(blocked.includes('fonte HTTPS autorizada'));assert.ok(!/secret|password|private-token|player nativo|http:\/\//i.test(blocked));
+ const address=ctx.diagnosticReport({format:'TS Cinema',state:'source',failure:'ADDRESS'});assert.ok(address.includes('WV-URL'));
+ const transport=ctx.diagnosticReport({format:'TS Cinema',state:'transient',failure:'TS_TRANSPORT',capable:true,retryCount:2,retryCause:'TS_TRANSPORT'});assert.ok(transport.includes('WV-TS'));assert.ok(transport.includes('Reaberturas nesta sessão: 2'));
+ const invalid=ctx.diagnosticReport({format:'TS Cinema',state:'__proto__',failure:'https://secret.invalid',capable:false});assert.ok(invalid.includes('Estado: Não identificado'));assert.ok(!/secret|__proto__|object Object/.test(invalid));assert.ok(invalid.includes('Indisponíveis'));
+ assert.ok(ctx.diagnosticReport({format:'HTML5',failure:'HTTP'}).includes('WV-HTTPS'));
+ console.log('WV_TS_DIAGNOSTIC_SAFE_REASON PASS');
+}
