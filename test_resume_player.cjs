@@ -606,8 +606,9 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  assert.ok(start>=0&&end>start);
  const movie={kind:'movie'},episode={kind:'episode'},live={kind:'live'};
  let native=0,detached=0,focus=0,network=0;
- const nodes={video:{classList:{add(){}},controls:true},mediaTracks:{},playMsg:{},back:{focus(){focus++}}};
- const c=vm.createContext({URL,location:{href:'https://fixture.invalid/tv',protocol:'https:'},chosen:movie,expectedRetry:null,expectedAudio:null,resumeReady:true,lastMedia:null,$:id=>nodes[id],originalStart(){native++},originalDetach(){detached++},dispose(){},clearPlaybackRetry(){},clearCinemaIdle(){},clearMarathon(){},resetTransport(){},show(){},mediaLoadingState(){},network:()=>network++});
+ const nodes={video:{classList:{add(){}},controls:true},mediaTracks:{},playMsg:{},nativeSelectionHint:{hidden:false},back:{focus(){focus++}}};
+ const visibility={};
+ const c=vm.createContext({URL,location:{href:'https://fixture.invalid/tv',protocol:'https:'},chosen:movie,expectedRetry:null,expectedAudio:null,resumeReady:true,lastMedia:null,$:id=>nodes[id],originalStart(){native++},originalDetach(){detached++},dispose(){},clearPlaybackRetry(){},clearCinemaIdle(){},clearMarathon(){},resetTransport(){},show(id,visible){visibility[id]=visible},mediaLoadingState(){},network:()=>network++});
  vm.runInContext(bridge.slice(start,end)+'network();}',c);
  const parse=u=>new URL(u);
  assert.equal(c.tsRoute(movie,parse('https://fixture.invalid/movie.ts'),false,true),'cinema');
@@ -616,8 +617,9 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  assert.equal(c.tsRoute(live,parse('http://fixture.invalid/live.ts'),false,true),'native');
  c.startFullMedia('http://fixture.invalid/movie.ts');
  assert.equal(c.lastMedia.failure,'HTTP');assert.equal(c.resumeReady,false);assert.equal(nodes.mediaTracks.disabled,true);
+ assert.equal(visibility.playBlocked,true);assert.equal(visibility.playNativeReturn,false);assert.equal(visibility.playRetry,false);assert.equal(nodes.nativeSelectionHint.hidden,true);
  c.startFullMedia('https://user:password@fixture.invalid/movie.ts');
- assert.equal(c.lastMedia.failure,'ADDRESS');assert.ok(!nodes.playMsg.textContent.includes('password'));
+ assert.equal(c.lastMedia.failure,'ADDRESS');assert.ok(!nodes.playMsg.textContent.includes('password'));assert.equal(visibility.playBlocked,false);assert.equal(visibility.playNativeReturn,false);
  c.expectedRetry=movie;c.startFullMedia('https://fixture.invalid/movie.mp4');
  assert.equal(c.lastMedia.failure,'ADDRESS');assert.equal(c.expectedRetry,null);
  assert.equal(native,0);assert.equal(network,0);assert.equal(detached,3);assert.equal(focus,3);

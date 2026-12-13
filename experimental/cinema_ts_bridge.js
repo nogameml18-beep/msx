@@ -129,7 +129,8 @@
         expectedRetry=null;expectedAudio=null;dispose(false);
         var v=$('video');originalDetach(v);resumeReady=false;
         clearPlaybackRetry();clearCinemaIdle();clearMarathon();
-        resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
+        resetTransport();show('playRetry',false);show('playBlocked',reason==='insecure');show('playNativeReturn',false);
+        $('nativeSelectionHint').hidden=true;
         v.classList.add('hidden');v.controls=false;$('mediaTracks').disabled=true;
         lastMedia={format:'TS Cinema',state:'source',failure:reason==='insecure'?'HTTP':'ADDRESS'};
         mediaLoadingState(v,'ready');
