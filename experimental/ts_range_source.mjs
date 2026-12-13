@@ -1,4 +1,5 @@
 /** Experimental bounded HTTP Range source. No persistent cache or URL logging. */
+import {TsCapabilityError} from './ts_transport.mjs';
 export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCache=1048576,prefetch='fileSystem',onSourceError=null,maxActiveReads=8,relayTicket=null}={}){
     if(!Number.isInteger(maxActiveReads)||maxActiveReads<1||maxActiveReads>16)throw Error('Invalid concurrent read policy');
     if(![32768,65536,131072].includes(blockSize)||![524288,1048576].includes(innerCache)||!['none','fileSystem','network'].includes(prefetch))throw Error('Invalid range cache policy');
@@ -27,6 +28,9 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
            !Number.isSafeInteger(Number(match[3]))||Number(match[3])<end||
            (total!==null&&Number(match[3])!==total)||Number(response.headers.get('Content-Length'))!==end-start){
             if(response.body)await response.body.cancel();
+            // An initial 200 or malformed 206 proves the exact byte-range contract
+            // is not available. Do not classify 4xx/5xx or interrupted reads as permanent.
+            if(total===null&&(response.status===200||response.status===206))throw new TsCapabilityError('RANGE_UNAVAILABLE');
             throw Error('Origin did not provide the exact bounded range');
         }
         const etag=response.headers.get('ETag');

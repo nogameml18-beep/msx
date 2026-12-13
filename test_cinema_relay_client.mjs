@@ -57,3 +57,18 @@ console.log('WV_TS_RELAY_CLIENT PASS');
     assert.equal(calls.length,4);fresh.source.config.dispose();
     console.log('WV_TS_RANGE_FAIL_FAST_QUEUE PASS');
 }
+
+/* Unsupported initial range contract is permanent; transient HTTP failures
+   remain eligible for the existing bounded reauthorization path. */
+{
+ const cases=[{status:200,headers:{'Content-Length':'1'},permanent:true},{status:206,headers:{'Content-Range':'bytes 0-0/*','Content-Length':'1'},permanent:true},{status:503,headers:{},permanent:false}];
+ for(const test of cases){
+  let calls=0;
+  globalThis.fetch=async()=>{calls++;return new Response(new Uint8Array([1]),{status:test.status,headers:test.headers})};
+  const candidate=createTsRangeSource(lib,'https://upstream.example.invalid/movie.ts');
+  await assert.rejects(candidate.source.config.getSize(),e=>test.permanent?e.name==='TsCapabilityError'&&e.code==='RANGE_UNAVAILABLE':e.name!=='TsCapabilityError');
+  await assert.rejects(candidate.source.config.getSize());assert.equal(calls,1);
+  candidate.source.config.dispose();
+ }
+ console.log('WV_TS_RANGE_CAPABILITY_CLASSIFICATION PASS');
+}

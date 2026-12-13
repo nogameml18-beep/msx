@@ -24,7 +24,7 @@
         var value=function(n){return Number.isFinite(n)&&n>=0?n:null};
         var ms=value(m.openMs),first=value(m.firstFrameMs),action=value(m.actionFirstFrameMs),cache=value(m.cachePeak),reads=value(m.readPeak);
         var states={opening:'Abertura em andamento',playing:'Reprodução iniciada',unsupported:'Dispositivo incompatível',source:'Fonte incompatível',duration:'Duração indisponível',transient:'Falha de reprodução',closed:'Sessão encerrada'};
-        var reason=typeof m.failure==='string'?diagnosticReason(m.failure):null;
+        var reason=m.failure==='TS_RANGE'?['WV-TS-RANGE','Fonte sem intervalos de bytes utilizáveis']:typeof m.failure==='string'?diagnosticReason(m.failure):null;
         return ['WhoVision · Cinema TS candidato','Motor: MPEG-TS · WebCodecs','Tipo: Sob demanda',
           'Estado: '+(Object.prototype.hasOwnProperty.call(states,m.state)?states[m.state]:'Não identificado'),
           reason?'Causa: '+reason[0]+' · '+reason[1]:'',
@@ -89,14 +89,14 @@
     function error(s,cause){
         var permanent=!!(s.capabilityError&&cause instanceof s.capabilityError);
         if(session!==s||s.failed||!validVodCheckpointScope(s.scope))return;
-        s.failed=true;clearOpeningDeadline(s);mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric){s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';s.metric.failure=permanent?'FORMAT':'TS_TRANSPORT'}clearCinemaIdle();clearMarathon();
+        s.failed=true;clearOpeningDeadline(s);mediaLoadingState($('video'),'ready');updateTsReport(s);if(lastMedia===s.metric){s.metric.state=permanent?(cause.code==='UNKNOWN_DURATION'?'duration':'source'):'transient';s.metric.failure=permanent?(cause.code==='RANGE_UNAVAILABLE'?'TS_RANGE':'FORMAT'):'TS_TRANSPORT'}clearCinemaIdle();clearMarathon();
         rememberTsRetry(s);
         if(s.binding){s.binding.dispose(false);s.binding=null}
         if(s.engine)Promise.resolve(s.engine.close()).catch(function(){});
         else if(s.audio)Promise.resolve(s.audio.close()).catch(function(){});
         if(permanent){
             clearPlaybackRetry();show('playRetry',false);$('mediaTracks').disabled=true;
-            $('playMsg').textContent=cause.code==='UNKNOWN_DURATION'?'A fonte MPEG-TS não informa uma duração utilizável para avanço e retomada.':'A fonte MPEG-TS não possui faixas de vídeo e áudio compatíveis com este dispositivo.';
+            $('playMsg').textContent=cause.code==='RANGE_UNAVAILABLE'?'A fonte MPEG-TS não oferece os intervalos de bytes necessários para avanço e retomada.':cause.code==='UNKNOWN_DURATION'?'A fonte MPEG-TS não informa uma duração utilizável para avanço e retomada.':'A fonte MPEG-TS não possui faixas de vídeo e áudio compatíveis com este dispositivo.';
             $('back').focus();return;
         }
         show('playRetry',true);
