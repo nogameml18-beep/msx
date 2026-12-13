@@ -114,17 +114,35 @@
     function tsEnded(){return !!(session&&session.ended&&validVodCheckpointScope(session.scope))}
     vodMediaEnded=function(){return session?tsEnded():originalMediaEnded()};
 
+    // Classify before any decoder or network operation. A TS retry is never
+    // allowed to become a different format, even if the authorization changes.
+    function tsRoute(item,parsed,retrying,secure){
+        if(!item||item.kind==='live')return 'native';
+        var ts=!!(parsed&&/\.ts$/i.test(parsed.pathname));
+        if(retrying&&!ts)return 'changed';
+        if(!ts)return 'native';
+        if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)return 'address';
+        if(secure&&parsed.protocol!=='https:')return 'insecure';
+        return 'cinema';
+    }
+    function rejectTsRoute(reason){
+        expectedRetry=null;expectedAudio=null;dispose(false);
+        var v=$('video');originalDetach(v);resumeReady=false;
+        clearPlaybackRetry();clearCinemaIdle();clearMarathon();
+        resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);
+        v.classList.add('hidden');v.controls=false;$('mediaTracks').disabled=true;
+        lastMedia={format:'TS Cinema',state:'source',failure:reason==='insecure'?'HTTP':'ADDRESS'};
+        mediaLoadingState(v,'ready');
+        $('playMsg').textContent=reason==='changed'?'A fonte MPEG-TS original não está mais disponível. Volte ao catálogo.':reason==='insecure'?'A fonte MPEG-TS exige transporte HTTPS autorizado. Não foi possível abrir esta fonte.':'Endereço MPEG-TS incompatível. Volte ao catálogo.';
+        $('back').focus();
+    }
     startFullMedia=function(url,forceLibrary,preferredUrl){
         var parsed;try{parsed=new URL(url,location.href)}catch(e){}
         if(expectedRetry&&expectedRetry!==chosen){expectedRetry=null;expectedAudio=null}
-        if(expectedRetry===chosen&&chosen&&(!parsed||!/\.ts$/i.test(parsed.pathname))){
-            expectedRetry=null;expectedAudio=null;dispose(false);clearPlaybackRetry();show('playRetry',false);
-            $('playMsg').textContent='A fonte MPEG-TS original não está mais disponível. Volte ao catálogo.';return;
-        }
+        var route=tsRoute(chosen,parsed,!!(expectedRetry&&expectedRetry===chosen),location.protocol==='https:');
+        if(route==='native'){$('mediaTracks').disabled=false;return originalStart(url,forceLibrary,preferredUrl)}
+        if(route!=='cinema'){rejectTsRoute(route);return}
         $('mediaTracks').disabled=false;
-        if(!chosen||chosen.kind==='live'||!parsed||!/\.ts$/i.test(parsed.pathname)||
-           !['http:','https:'].includes(parsed.protocol)||(location.protocol==='https:'&&parsed.protocol!=='https:'))
-            return originalStart(url,forceLibrary,preferredUrl);
         var audioPreference=expectedRetry===chosen?expectedAudio:null;
         expectedRetry=null;expectedAudio=null;dispose(true);originalDetach($('video'));resumeReady=false;
         resetTransport();show('playRetry',false);show('playBlocked',false);show('playNativeReturn',false);

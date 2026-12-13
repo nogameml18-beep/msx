@@ -598,3 +598,31 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   canWrite=true;remove.onclick();assert.equal(writes,2);assert.equal(resume[key],undefined);assert.equal(recent[key].position,30);assert.equal(bar.style.width,'25%');assert.equal(focused,card);assert.equal(remove.isConnected,false);
   console.log('WV_HOME_REMOVE_RESUME_SCOPE_AND_PROGRESS PASS');
 }
+
+/* The candidate must never hand rejected original TS to the default engine. */
+{
+ const bridge=fs.readFileSync('experimental/cinema_ts_bridge.js','utf8');
+ const start=bridge.indexOf('function tsRoute('),end=bridge.indexOf('var audioPreference=expectedRetry===chosen?',start);
+ assert.ok(start>=0&&end>start);
+ const movie={kind:'movie'},episode={kind:'episode'},live={kind:'live'};
+ let native=0,detached=0,focus=0,network=0;
+ const nodes={video:{classList:{add(){}},controls:true},mediaTracks:{},playMsg:{},back:{focus(){focus++}}};
+ const c=vm.createContext({URL,location:{href:'https://fixture.invalid/tv',protocol:'https:'},chosen:movie,expectedRetry:null,expectedAudio:null,resumeReady:true,lastMedia:null,$:id=>nodes[id],originalStart(){native++},originalDetach(){detached++},dispose(){},clearPlaybackRetry(){},clearCinemaIdle(){},clearMarathon(){},resetTransport(){},show(){},mediaLoadingState(){},network:()=>network++});
+ vm.runInContext(bridge.slice(start,end)+'network();}',c);
+ const parse=u=>new URL(u);
+ assert.equal(c.tsRoute(movie,parse('https://fixture.invalid/movie.ts'),false,true),'cinema');
+ assert.equal(c.tsRoute(episode,parse('https://fixture.invalid/movie.ts'),true,true),'cinema');
+ assert.equal(c.tsRoute(movie,parse('http://fixture.invalid/movie.ts'),false,false),'cinema');
+ assert.equal(c.tsRoute(live,parse('http://fixture.invalid/live.ts'),false,true),'native');
+ c.startFullMedia('http://fixture.invalid/movie.ts');
+ assert.equal(c.lastMedia.failure,'HTTP');assert.equal(c.resumeReady,false);assert.equal(nodes.mediaTracks.disabled,true);
+ c.startFullMedia('https://user:password@fixture.invalid/movie.ts');
+ assert.equal(c.lastMedia.failure,'ADDRESS');assert.ok(!nodes.playMsg.textContent.includes('password'));
+ c.expectedRetry=movie;c.startFullMedia('https://fixture.invalid/movie.mp4');
+ assert.equal(c.lastMedia.failure,'ADDRESS');assert.equal(c.expectedRetry,null);
+ assert.equal(native,0);assert.equal(network,0);assert.equal(detached,3);assert.equal(focus,3);
+ c.startFullMedia('https://fixture.invalid/movie.m3u8');assert.equal(native,1);
+ c.chosen=live;c.startFullMedia('https://fixture.invalid/live.ts');assert.equal(native,2);
+ c.chosen=episode;c.startFullMedia('https://fixture.invalid/movie.ts');assert.equal(network,1);
+ console.log('WV_TS_ROUTE_NO_SILENT_FALLBACK PASS');
+}
