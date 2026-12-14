@@ -956,10 +956,15 @@ class BrowserTests(unittest.TestCase):
                     recent_card.click()
                     expect(page.locator('#play')).to_be_visible()
                     page.wait_for_function("document.getElementById('video').currentTime >= 14")
-                    # Simulate a transient HTML5 network error and verify real playback resumes.
+                    # Simulate a transient HTML5 network error and a late playing event.
+                    # A failed media epoch must not cancel its own scheduled recovery.
                     page.evaluate("""() => {const v=document.getElementById('video');v.pause();
                         Object.defineProperty(v,'error',{configurable:true,value:{code:2}});
-                        v.dispatchEvent(new Event('error'));delete v.error;}""")
+                        v.dispatchEvent(new Event('error'));delete v.error;
+                        if(!document.getElementById('playMsg').textContent.includes('Reconectando'))throw Error('Network error did not schedule retry');
+                        v.dispatchEvent(new Event('playing'));
+                        if(!document.getElementById('playMsg').textContent.includes('Reconectando'))throw Error('Late playing event canceled recovery');
+                    }""")
                     expect(page.locator('#playMsg')).to_contain_text('Reconectando')
                     page.wait_for_function("document.getElementById('video').currentTime >= 14 && !document.getElementById('video').paused && document.getElementById('playRetry').classList.contains('hidden')")
                     # Unsupported format: no automatic retry, explicit retry button remains available.
