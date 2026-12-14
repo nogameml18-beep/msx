@@ -821,6 +821,10 @@ class VODFormats(unittest.TestCase):
                             before=len([p for p,status in evidence if p=='/vod-fixture/direct.ts'])
                             start(2)
                             expect(page.locator('#playMsg')).to_contain_text('Este dispositivo não oferece os recursos necessários')
+                            # The hidden HTML5 element is not the active TS engine.
+                            # A late event must not clear the permanent capability error.
+                            page.locator('#video').evaluate("v=>v.dispatchEvent(new Event('playing'))")
+                            expect(page.locator('#playMsg')).to_contain_text('Este dispositivo não oferece os recursos necessários')
                             expect(canvas).to_have_count(0)
                             expect(page.locator('#mediaSeek')).to_be_disabled()
                             expect(page.locator('#mediaTracks')).to_be_disabled()

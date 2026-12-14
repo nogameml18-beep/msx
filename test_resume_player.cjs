@@ -592,6 +592,8 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   assert.equal(c.seekTransport(31),false);assert.equal(video.currentTime,21);assert.equal(c.retryPosition,18);assert.equal(wakes,0);
   assert.equal(c.seekTransport(45),true);assert.equal(video.currentTime,45);assert.equal(c.retryPosition,21);assert.equal(wakes,1);
   video._wvMetric={linearOnly:true};assert.equal(c.seekTransport(55),false);assert.equal(video.currentTime,45);
+  video._wvMetric=null;video.classList={contains:k=>k==='hidden'};assert.equal(c.seekTransport(55),false);c.refreshTransport();assert.equal(nodes.mediaSeek.disabled,true);assert.equal(video.currentTime,45);
+  video.classList={contains:()=>false};video.error={code:2};assert.equal(c.seekTransport(55),false);c.refreshTransport();assert.equal(nodes.mediaSeek.disabled,true);assert.equal(video.currentTime,45);
   console.log('WV_NATIVE_VOD_IDLE_WRITES_AND_EXACT_SEEK PASS');
 }
 
