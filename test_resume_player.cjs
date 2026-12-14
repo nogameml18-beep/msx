@@ -497,7 +497,23 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   engine.currentTime=20;engine.confirmedPosition=20;pending.shift().reject(Error('fixture seek failure'));await first;
   assert.equal(failures.length,1);assert.deepEqual(seeks,[65]);assert.equal(checkpoints.length,0);
   const next=binding.seek(45);const p=pending.shift();engine.currentTime=p.target;engine.confirmedPosition=p.target;engine.drawn++;p.resolve();await next;
-  assert.deepEqual(seeks,[65,45]);assert.equal(checkpoints[0].position,45);binding.dispose(false);assert.equal(callbacks.size,0);
+  assert.deepEqual(seeks,[65,45]);assert.equal(checkpoints[0].position,45);
+  // Repeated keydown events coalesce; keyup drops repeats not yet submitted.
+  const confirm=()=>{const p=pending.shift();engine.currentTime=p.target;engine.confirmedPosition=p.target;engine.drawn++;p.resolve()};
+  const held=binding.seekRelative(10);
+  for(let i=0;i<20;i++)binding.seekRelative(10,true);
+  binding.releaseRemoteSeek();confirm();await held;
+  assert.deepEqual(seeks,[65,45,55]);assert.equal(pending.length,0);
+  // If still held, only one more ten-second step can be queued.
+  const continuous=binding.seekRelative(-10);
+  for(let i=0;i<20;i++)binding.seekRelative(-10,true);
+  confirm();await continuous;assert.deepEqual(seeks,[65,45,55,45,35]);
+  binding.releaseRemoteSeek();confirm();await new Promise(r=>setImmediate(r));assert.equal(pending.length,0);
+  // Separate physical taps remain queued even if release fires.
+  const tap=binding.seekRelative(10);binding.seekRelative(10);binding.releaseRemoteSeek();
+  confirm();await tap;assert.deepEqual(seeks,[65,45,55,45,35,45,55]);confirm();await new Promise(r=>setImmediate(r));
+  console.log('WV_TS_REMOTE_REPEAT_RELEASE PASS');
+  binding.dispose(false);assert.equal(callbacks.size,0);
   console.log('WV_TS_CONTROL_IDLE_WRITES_AND_FAILED_QUEUE PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
