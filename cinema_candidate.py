@@ -16,8 +16,15 @@ MODULES=frozenset(name+'.mjs' for name in (
     'dvb_subtitle_clut','dvb_subtitle_region','dvb_subtitle_pixels','ts_subtitle_timeline'
 ))
 
+def requested(environ):
+    # Explicit opt-out remains authoritative. The local Cinema-only route can
+    # use the reviewed runtime without a second, laboratory-only mode flag.
+    opt=environ.get('WV_CINEMA_TS_CANDIDATE')
+    return opt=='1' or (opt is None and environ.get('WV_CINEMA_ONLY')=='1' and bool(environ.get('WV_MEDIABUNNY_BUNDLE')))
+
+
 def allowed(handler, railway, public, origins):
-    if railway or public or origins or os.environ.get('WV_CINEMA_TS_CANDIDATE')!='1':
+    if railway or public or origins or not requested(os.environ):
         return False
     try:
         return (ipaddress.ip_address(handler.server.server_address[0]).is_loopback

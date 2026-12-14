@@ -491,6 +491,8 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   writes=0;for(let i=0;i<20;i++)binding.refresh();assert.equal(writes,0,'unchanged state must not mutate DOM');
   engine.currentTime=21;binding.refresh();assert.equal(writes,2,'only elapsed label and progress need updating');
   const first=binding.seek(65);binding.seekRelative(10);binding.seek(89);binding.seekRelative(-10);assert.deepEqual(seeks,[65]);
+  // A target clock jump without a rendered frame must not advance the UI.
+  engine.currentTime=65;binding.refresh();assert.equal(nodes.mediaSeek.value,'20');assert.equal(nodes.mediaElapsed.textContent,'0:20');
   // Stale final frame while a seek is pending must not trigger marathon/end.
   engine.currentTime=90;engine.confirmedPosition=89.9;
   const tick=Array.from(callbacks.entries())[0];callbacks.delete(tick[0]);tick[1](200);assert.equal(ended,0);

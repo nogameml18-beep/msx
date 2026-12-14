@@ -25,8 +25,11 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
         const usable=ready&&!busy;
         put(bar,'disabled',!ready);for(const button of [back,forward,toggle])put(button,'disabled',!usable);
         put(bar,'max',String(ready?Math.floor(engine.duration):0));
-        if(root.activeElement!==bar||!usable)put(bar,'value',String(ready?Math.floor(engine.currentTime):0));
-        put(elapsed,'textContent',clock(engine.currentTime));
+        // The decoder clock can move to a requested target before a frame exists.
+        // Keep the visible position on the last actually presented frame while seeking.
+        const displayed=busy?engine.confirmedPosition:engine.currentTime;
+        if(root.activeElement!==bar||!usable)put(bar,'value',String(ready?Math.floor(displayed):0));
+        put(elapsed,'textContent',clock(displayed));
         put(duration,'textContent',ready?clock(engine.duration):'—');
         const label=engine.paused?'Reproduzir':'Pausar';
         if(toggle.getAttribute('aria-label')!==label)toggle.setAttribute('aria-label',label);

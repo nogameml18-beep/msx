@@ -68,7 +68,9 @@ class VODFormats(unittest.TestCase):
             experimental=os.environ.get('WV_TS_E2E')=='1'
             bounded=experimental and os.environ.get('WV_TS_BOUNDED')=='1'
             dvb_menu=bounded and os.environ.get('WV_TS_DVB_MENU')=='1'
-            candidate=bounded and os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1'
+            from cinema_candidate import requested
+            candidate=bounded and requested(os.environ)
+            standard_local=candidate and os.environ.get('WV_CINEMA_ONLY')=='1' and os.environ.get('WV_CINEMA_TS_CANDIDATE') is None
             tls=candidate and os.environ.get('WV_TS_TLS')=='1'
             seek_chunk=int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0
             if candidate:
@@ -87,7 +89,7 @@ class VODFormats(unittest.TestCase):
                 self.assertIn('Content light level metadata',side)
                 print('WV_HDR10_SOURCE_METADATA PASS '+json.dumps({'codec':'HEVC Main 10','width':3840,'height':2160,'transfer':'PQ','primaries':'BT.2020','outputVerified':False}),flush=True)
             if bounded:
-                subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
+                subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i',r'aevalsrc=0.1*sin(2*PI*(440*t+220*max(t-30\,0))):s=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
                 if dvb_menu:
                     from experimental.dvb_ts_fixture import make_dvb_fixture
                     multiplexed,_=make_dvb_fixture((folder/'active.ts').read_bytes())
@@ -245,7 +247,13 @@ class VODFormats(unittest.TestCase):
                             if re.fullmatch(r'bytes \d+-\d+/\d+',content_range):range_evidence.append(content_range)
                     page.on('response',record)
                     page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
-                    page.goto(base+'/tv')
+                    initial=page.goto(base+'/tv')
+                    if standard_local:
+                        self.assertEqual(initial.status,200)
+                        self.assertIn('var cinemaOnly=true;',initial.text())
+                        self.assertIn('window.__wvLabBoundedSource=true;',initial.text())
+                        self.assertTrue(page.evaluate('window.isSecureContext && typeof VideoDecoder===\'function\''))
+                        print('WV_STANDARD_LOCAL_CINEMA_ROUTE PASS',flush=True)
                     if tls:
                         self.assertTrue(page.evaluate("location.protocol==='https:' && window.isSecureContext && typeof VideoDecoder==='function'"))
                         print('WV_CINEMA_TLS_CONTEXT PASS',flush=True)
@@ -329,6 +337,10 @@ class VODFormats(unittest.TestCase):
                             report=page.locator('.diagnosticReport').input_value()
                             self.assertIn('Motor: MPEG-TS · WebCodecs',report)
                             self.assertIn('Estado: Reprodução iniciada',report)
+                            if standard_local:
+                                self.assertTrue(canvas.evaluate("c=>c._wvTs.url.startsWith(location.origin+'/vod-fixture/direct.ts')"))
+                                self.assertTrue(any(p=='/vod-fixture/direct.ts' and status==206 for p,status in evidence))
+                                print('WV_STANDARD_LOCAL_TS_BYTES PASS',flush=True)
                             self.assertRegex(report,r'Pico de cache externo: [0-9]+\.[0-9]+ MiB')
                             self.assertRegex(report,r'Pico de leituras simultâneas: [1-8]')
                             for forbidden in (base,'/vod-fixture/','Filme 2','http://','https://'):
@@ -507,18 +519,40 @@ class VODFormats(unittest.TestCase):
                             def observe_authorization(req):
                                 if urlsplit(req.url).path in ('/api/device/xtream/play','/api/device/catalog/play'):authorizations.append(1)
                             page.on('request',observe_authorization)
-                            page.evaluate("window.__wvSeekEngine=document.querySelector('#experimentalTsCanvas')._wvTs")
+                            page.evaluate("""()=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;
+                                window.__wvSeekEngine=e;
+                                const analyser=e.audio.createAnalyser();analyser.fftSize=2048;
+                                analyser.connect(e.audio.destination);e.destination=analyser;
+                                window.__wvSeekAnalyser=analyser;}""")
                             try:
                                 for target in (65,15,45):
                                     drawn=canvas.evaluate('(c)=>c._wvTs.drawn')
                                     page.locator('#mediaSeek').evaluate("(e,t)=>{e.value=String(t);e.dispatchEvent(new Event('change',{bubbles:true}))}",target)
                                     page.wait_for_function("([t,drawn])=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return e===window.__wvSeekEngine&&e.paused&&e.drawn>drawn&&Math.abs(e.confirmedPosition-t)<.2&&!document.getElementById('mediaForward10').disabled}",arg=[target,drawn],timeout=20000)
+                                    # Time-coded audio: the first track is 440 Hz before 30s and
+                                    # 660 Hz after 30s. Observe the decoded PCM from the actual
+                                    # Web Audio graph, rather than trusting the timeline or metadata.
+                                    if target in (15,45):
+                                        page.locator('#mediaToggle').click()
+                                        page.wait_for_function("""([target,hz])=>{const e=window.__wvSeekEngine,a=window.__wvSeekAnalyser;
+                                            if(e.paused||e.confirmedPosition<target+.3||e.confirmedPosition>target+3)return false;
+                                            const pcm=new Float32Array(a.fftSize);a.getFloatTimeDomainData(pcm);
+                                            const rms=Math.sqrt(pcm.reduce((s,x)=>s+x*x,0)/pcm.length);
+                                            const bins=new Float32Array(a.frequencyBinCount);a.getFloatFrequencyData(bins);
+                                            const step=e.audio.sampleRate/a.fftSize;
+                                            let peak=Math.ceil(200/step);
+                                            for(let i=peak+1;i<=Math.floor(1200/step);i++)if(bins[i]>bins[peak])peak=i;
+                                            return rms>.005&&Math.abs(peak*step-hz)<35;
+                                        }""",arg=[target,440 if target==15 else 660],timeout=10000)
+                                        page.locator('#mediaToggle').click()
+                                        page.wait_for_function('window.__wvSeekEngine.paused')
+                                        print('WV_TS_SEEK_DECODED_AUDIO PASS '+json.dumps({'target':target,'expectedHz':440 if target==15 else 660}),flush=True)
                                 self.assertGreater(len(range_evidence),range_before,'At least one real HTTP 206 range must arrive during distant seeks')
                                 self.assertEqual(authorizations,[],'Distant seek must keep the existing authorization')
                                 print('WV_TS_DISTANT_SEEK_CONFIRMED PASS '+json.dumps({'targets':[65,15,45],'newRanges':len(range_evidence)-range_before,'newAuthorizations':0,'sameEngine':True}),flush=True)
                             finally:
                                 page.remove_listener('request',observe_authorization)
-                                page.evaluate('delete window.__wvSeekEngine')
+                                page.evaluate("delete window.__wvSeekEngine;delete window.__wvSeekAnalyser")
                             traffic=canvas.evaluate('(c)=>c._wvTs.rangeMetrics')
                             size=(folder/'active.ts').stat().st_size
                             print('WV_TS_CINEMA_SEEK_BANDWIDTH '+json.dumps({'seekChunk':seek_chunk,'bytes':traffic['bytes'],'sourceBytes':size,'calls':traffic['calls'],'peakCacheBytes':traffic['peakCacheBytes']}),flush=True)
