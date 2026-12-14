@@ -456,6 +456,40 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         legacy_key(37,repeat=True)
                         page.wait_for_function(f"start=>Math.abs(({engine}).{pos}-start)<1.5",arg=baseline,timeout=15000)
                         expect(page.locator('#mediaToggle')).to_be_enabled()
+                        if fmt=='ts':
+                            # Exercise actual DOM key handlers on the packaged Cinema
+                            # runtime while a real asynchronous seek is in flight.
+                            # Dispatch in one task so slow/fast runners cannot finish
+                            # decoding between the repeated keydown events.
+                            start_pos=page.evaluate(f"({engine}).confirmedPosition")
+                            for key,code,delta in (('ArrowRight',39,10),('ArrowLeft',37,-10)):
+                                drawn=page.evaluate(f"({engine}).drawn")
+                                page.evaluate("""([key,code])=>{
+                                    const bar=document.getElementById('mediaSeek');
+                                    const forward=document.getElementById('mediaForward10');
+                                    bar.focus();
+                                    const send=(type,repeat)=>{
+                                        const event=new KeyboardEvent(type,{key:'Unidentified',bubbles:true,cancelable:true,repeat});
+                                        Object.defineProperty(event,'keyCode',{value:code});
+                                        bar.dispatchEvent(event);
+                                        if(type==='keydown'&&!event.defaultPrevented)throw Error('Remote command not consumed');
+                                    };
+                                    send('keydown',false);
+                                    if(!forward.disabled)throw Error('Expected a real seek in flight');
+                                    for(let i=0;i<20;i++)send('keydown',true);
+                                    send('keyup',false);
+                                }""",[key,code])
+                                target=start_pos+delta
+                                page.wait_for_function(f"([t,d])=>{{const e=({engine});return e&&e.paused&&e.drawn>d&&Math.abs(e.confirmedPosition-t)<.25&&!document.getElementById('mediaForward10').disabled}}",arg=[target,drawn],timeout=20000)
+                                observed=page.evaluate(f"()=>({{position:({engine}).confirmedPosition,drawn:({engine}).drawn}})")
+                                # A queued repeat must not start after the first
+                                # confirmed frame. Paused playback must stay put.
+                                page.wait_for_timeout(500)
+                                self.assertEqual(page.evaluate(f"({engine}).drawn"),observed['drawn'])
+                                self.assertAlmostEqual(page.evaluate(f"({engine}).confirmedPosition"),observed['position'],delta=.01)
+                                self.assertAlmostEqual(observed['position'],target,delta=.25)
+                                start_pos=observed['position']
+                            print('WV_TS_REMOTE_RELEASE_REAL PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'repeatEventsPerDirection':20,'steps':[10,-10],'paused':True,'decodedFrames':True,'noQueuedSeekAfterRelease':True}),flush=True)
                         page.remove_listener('request',observe_play_request)
                         self.assertEqual(len(play_calls),initial_play_calls,'Remote commands must not authorize the movie again')
                         self.assertTrue(page.evaluate("""()=>{const v=document.getElementById('video'),s=window.__wvRemoteSession;return s.video===v&&s.epoch===v._wvMediaEpoch&&s.mediaEngine===v._wvMediaEngine&&s.ts===document.querySelector('#experimentalTsCanvas')?._wvTs}"""),'Remote commands must preserve the original playback session')
