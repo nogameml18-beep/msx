@@ -628,6 +628,19 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  console.log('WV_HISTORY_RETURN_FRESH_LOGICAL_FOCUS PASS');
 })();
 
+/* Full history screen: new checkpoint, same title focus, stale profile click rejected. */
+(()=>{
+ const make=(tag,cls='',text='')=>({tag,cls,text,dataset:{},children:[],isConnected:true,classList:{contains:c=>cls.split(' ').includes(c)},appendChild(n){this.children.push(n)},get firstElementChild(){return this.children[0]||null},set textContent(t){this.children.forEach(n=>n.isConnected=false);this.children=[]},focus(){}});
+ const root=make('div'),catalog=make('div');let chosen=null,focused=null,checkpoint=25;
+ const record=()=>({kind:'movie',version:'r1',id:'2',name:'Filme 2',position:checkpoint,duration:36,updated:2});
+ const ctx=vm.createContext({heroTimer:null,requestSerial:0,profileId:'A',profileDevice:'dev',token:'t',v3:{version:'r1'},current:'recent',active:true,playing:false,$:id=>id==='content'?root:catalog,el:make,btn:(text,fn,cls)=>Object.assign(make('button',cls,text),{onclick:fn}),currentProfile:()=>({name:'A'}),readRecent:()=>({movie:record()}),readResume:()=>({movie:record()}),resumeKey:()=> 'movie',resumeItem:i=>{chosen=i},usableFocus:n=>!!n,remoteFocus:n=>{focused=n},focusFirst(){}});
+ vm.runInContext(js.slice(js.indexOf('function historyReturnTarget('),js.indexOf('var homeCoverActive=')),ctx);
+ ctx.recentScreen('movie');const old=focused;assert.ok(ctx.historyReturnTarget(old,record()));old.onclick();assert.equal(chosen.position,25);
+ checkpoint=12;ctx.recentScreen('movie');assert.notEqual(focused,old);focused.onclick();assert.equal(chosen.position,12);
+ ctx.profileId='B';chosen=null;focused.onclick();assert.equal(chosen,null);
+ console.log('WV_FULL_HISTORY_RETURN_FRESH_SCOPE PASS');
+})();
+
 /* Retry diagnostics preserve a bounded, sanitized sequence, not source data. */
 (async()=>{
   const nodes={video:{currentTime:0},playRetry:{disabled:false},playMsg:{textContent:''}};
