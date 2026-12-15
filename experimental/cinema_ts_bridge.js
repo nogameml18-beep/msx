@@ -8,6 +8,27 @@
         originalRefresh=refreshTransport,originalFit=applyTransportFit,originalRetry=retryPlayback,session=null,expectedRetry=null,expectedAudio=null;
     var ids=['mediaBack10','mediaForward10','mediaSeek','mediaToggle','mediaTracks'];
     var originalCanHide=cinemaCanHide,originalWake=wakeCinema,originalReport=diagnosticReport;
+    // Keep the injected classic script parseable by older TV engines. Modern
+    // syntax belongs to the lazy module, which is never fetched for HLS/MP4/Live.
+    var runtimePromise=null;
+    function loadTsRuntime(){
+        if(typeof window.__wvTsLoadModules==='function')return Promise.resolve(window.__wvTsLoadModules);
+        if(runtimePromise)return runtimePromise;
+        runtimePromise=new Promise(function(resolve,reject){
+            var script=document.createElement('script'),timer;
+            function finish(error){
+                clearTimeout(timer);script.onload=null;script.onerror=null;
+                if(error){script.remove();reject(error)}
+                else resolve(window.__wvTsLoadModules);
+            }
+            script.type='module';script.src='/lab-ts/ts_runtime_loader.mjs';
+            script.onload=function(){finish(typeof window.__wvTsLoadModules==='function'?null:Error('TS module loader unavailable'))};
+            script.onerror=function(){finish(Error('TS module loader failed'))};
+            timer=setTimeout(function(){finish(Error('TS module loader timeout'))},8000);
+            document.head.appendChild(script);
+        }).catch(function(error){runtimePromise=null;throw error});
+        return runtimePromise;
+    }
     function updateTsReport(s){
         if(!s||lastMedia!==s.metric)return;
         var e=s.engine,m=s.metric;
@@ -181,19 +202,20 @@
         $('playMsg').textContent='Preparando TS experimental…';
         try{s.audio=new AudioContext()}catch(e){error(s);return}
         // The real title authorization has already completed in play()/retryPlayback().
-        Promise.all([import('/lab-ts/mediabunny.mjs'),import('/lab-ts/ts_transport.mjs'),import('/lab-ts/ts_controls.mjs')]).then(async function(parts){
-            if(!valid())return;
-            var factory=null,configureTrack=null;
-            if(window.__wvLabBoundedSource){
-                var rangeModule=await import('/lab-ts/ts_range_source.mjs');if(!valid())return;
+        var parts,engine;
+        loadTsRuntime().then(function(load){
+            if(!valid())return null;
+            return load(!!window.__wvLabBoundedSource,!!window.__wvLabSeekChunk,window.__wvLabDvbMenu===true);
+        }).then(function(runtime){
+            if(!runtime||!valid())return;
+            parts=runtime.parts;
+            var factory=null,configureTrack=null,rangeModule=runtime.range,probe=runtime.probe;
+            if(rangeModule){
                 var ticket=chosen.relayTicket;factory=ticket?function(lib,address,options){return rangeModule.createTsRangeSource(lib,address,Object.assign({},options,{relayTicket:ticket}))}:rangeModule.createTsRangeSource;
-                if(window.__wvLabSeekChunk){var probe=await import('/lab-ts/ts_seek_probe.mjs');if(!valid())return;configureTrack=function(track){probe.configureTsSeekChunk(track,window.__wvLabSeekChunk)}}
+                if(probe)configureTrack=function(track){probe.configureTsSeekChunk(track,window.__wvLabSeekChunk)};
             }
-            var observer=null;
-            // Explicit test harness opt-in. Default playback remains unchanged.
-            if(factory&&window.__wvLabDvbMenu===true){
-                var modules=await Promise.all([import('/lab-ts/ts_dvb_auto_observer.mjs'),import('/lab-ts/ts_subtitle_preferences.mjs'),import('/lab-ts/ts_subtitle_menu.mjs')]);
-                if(!valid())return;
+            var observer=null,modules=runtime.subtitles;
+            if(factory&&modules){
                 var wrap=document.createElement('div'),overlay=document.createElement('canvas');
                 wrap.style.cssText='position:relative;width:100%;';
                 canvas.insertAdjacentElement('beforebegin',wrap);wrap.appendChild(canvas);
@@ -217,17 +239,29 @@
                 s.subtitleMenu=modules[2].bindSubtitleMenu({observer:observer,preferences:prefs,scope:scope,isCurrent:valid});
             }
             s.capabilityError=parts[1].TsCapabilityError;
-            var engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory,configureTrack,observer);
+            engine=s.engine=new parts[1].TsTransport(parts[0],canvas,s.audio,s.audio.destination,factory,configureTrack,observer);
             canvas._wvTs=engine; // lab assertion only; never persisted
-            await engine.open(url);if(!valid())return;
+            return engine.open(url);
+        }).then(function(){
+            if(!valid()||!engine)return;
             if(audioPreference){var match=engine.audioTracks.find(function(t){return t.supported&&Number.isInteger(audioPreference.pid)&&t.pid===audioPreference.pid&&t.language===audioPreference.language});if(!match)match=engine.audioTracks.find(function(t){return t.supported&&t.index===audioPreference.index&&t.language===audioPreference.language});if(!match&&audioPreference.language&&audioPreference.language!=='und')match=engine.audioTracks.find(function(t){return t.supported&&t.language===audioPreference.language});if(match)engine.track=match.index;else s.audioUnavailable=true;}
-            if(requested>0&&requested<engine.duration-.5)await engine.seek(requested);
-            if(!valid())return;
-            await engine.play();if(!valid())return;
-            // Do not reveal the canvas or report startup before a decoded frame is drawn.
+            if(requested>0&&requested<engine.duration-.5)return engine.seek(requested);
+        }).then(function(){
+            if(!valid()||!engine)return;
+            return engine.play();
+        }).then(function(){
+            if(!valid()||!engine)return;
+            // Do not report startup before a decoded frame is drawn.
             var frameDeadline=performance.now()+8000;
-            while(valid()&&!engine.drawn){if(engine.error)throw engine.error;if(performance.now()>frameDeadline)throw Error('TS first frame timeout');await new Promise(function(resolve){setTimeout(resolve,25)})}
-            if(!valid())return;
+            function waitFrame(){
+                if(!valid()||engine.drawn)return;
+                if(engine.error)throw engine.error;
+                if(performance.now()>frameDeadline)throw Error('TS first frame timeout');
+                return new Promise(function(resolve){setTimeout(resolve,25)}).then(waitFrame);
+            }
+            return waitFrame();
+        }).then(function(){
+            if(!valid()||!engine)return;
             metric.firstFrameMs=performance.now()-started;if(Number.isFinite(chosen._wvOpenStarted))metric.actionFirstFrameMs=Math.max(metric.firstFrameMs,Date.now()-chosen._wvOpenStarted);
             $('mediaTracks').disabled=false;
             s.binding=parts[2].bindTsControls({engine:engine,scope:scope,isCurrent:valid,

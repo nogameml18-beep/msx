@@ -602,6 +602,23 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   console.log('WV_RETRY_CAUSE_HISTORY_BOUNDED PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
+/* Keep unsupported browsers out of the modern parser: lazy fixed module loader. */
+(async()=>{
+ const bridge=fs.readFileSync('experimental/cinema_ts_bridge.js','utf8');
+ new vm.Script(bridge);
+ assert.ok(!/\b(?:import\s*\(|async\s+function|await\s+)/.test(bridge));
+ const a=bridge.indexOf('    var runtimePromise=null;'),b=bridge.indexOf('    function updateTsReport(',a);
+ assert.ok(a>=0&&b>a);
+ const scripts=[],timers=new Map();let seq=0;
+ const c=vm.createContext({window:{},document:{createElement:()=>({remove(){this.removed=true}}),head:{appendChild:s=>scripts.push(s)}},setTimeout:fn=>{timers.set(++seq,fn);return seq},clearTimeout:id=>timers.delete(id)});
+ vm.runInContext(bridge.slice(a,b),c);
+ const p=c.loadTsRuntime();assert.equal(p,c.loadTsRuntime());assert.equal(scripts.length,1);
+ assert.equal(scripts[0].type,'module');assert.equal(scripts[0].src,'/lab-ts/ts_runtime_loader.mjs');
+ const rejected=assert.rejects(p,/TS module loader failed/);scripts[0].onerror();await rejected;assert.ok(scripts[0].removed);assert.equal(timers.size,0);
+ const q=c.loadTsRuntime();assert.equal(scripts.length,2);c.window.__wvTsLoadModules=()=>{};scripts[1].onload();assert.equal(await q,c.window.__wvTsLoadModules);assert.equal(await c.loadTsRuntime(),c.window.__wvTsLoadModules);assert.equal(timers.size,0);
+ console.log('WV_TS_LAZY_MODULE_CLASSIC_BRIDGE PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
 /* Real bridge recovery helper: early confirmed frames override an older retry
    point, while an unopened or obsolete decoder must not change it. */
 {

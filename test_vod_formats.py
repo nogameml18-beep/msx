@@ -130,7 +130,7 @@ class VODFormats(unittest.TestCase):
                         return self.send(200,lab_html,'text/html; charset=utf-8')
                     if dvb_menu and not candidate and path in tuple('/lab-ts/'+name+'.mjs' for name in ('ts_dvb_auto_observer','ts_subtitle_preferences','ts_subtitle_menu','ts_dvb_cache_discovery','ts_dvb_seek_locator','ts_video_pts','dvb_subtitle_pipeline','ts_subtitle_cache_reader','dvb_subtitle_overlay','ts_subtitle_pes','dvb_subtitle_page','dvb_subtitle_segments','dvb_subtitle_clut','dvb_subtitle_region','dvb_subtitle_pixels','ts_subtitle_timeline')):
                         return self.send(200,(lab/path.rsplit('/',1)[1]).read_bytes(),'application/javascript; charset=utf-8')
-                    if experimental and not candidate and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs','/lab-ts/ts_range_source.mjs','/lab-ts/ts_languages.mjs','/lab-ts/ts_seek_probe.mjs'):
+                    if experimental and not candidate and path in ('/lab-ts/mediabunny.mjs','/lab-ts/ts_transport.mjs','/lab-ts/ts_controls.mjs','/lab-ts/ts_runtime_loader.mjs','/lab-ts/ts_range_source.mjs','/lab-ts/ts_languages.mjs','/lab-ts/ts_seek_probe.mjs'):
                         file=bundle if path.endswith('mediabunny.mjs') else lab/path.rsplit('/',1)[1]
                         return self.send(200,file.read_bytes(),'application/javascript; charset=utf-8')
                     if not path.startswith('/vod-fixture/'):

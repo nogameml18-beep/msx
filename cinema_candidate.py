@@ -9,7 +9,7 @@ from pathlib import Path
 
 MARKER="nav();sync(true);setInterval(function(){sync(false)},15000)"
 MODULES=frozenset(name+'.mjs' for name in (
-    'ts_transport','ts_controls','ts_range_source','ts_languages','ts_seek_probe',
+    'ts_transport','ts_controls','ts_runtime_loader','ts_range_source','ts_languages','ts_seek_probe',
     'ts_dvb_auto_observer','ts_subtitle_preferences','ts_subtitle_menu','ts_dvb_cache_discovery',
     'ts_dvb_seek_locator','ts_video_pts','dvb_subtitle_pipeline','ts_subtitle_cache_reader',
     'dvb_subtitle_overlay','ts_subtitle_pes','dvb_subtitle_page','dvb_subtitle_segments',
