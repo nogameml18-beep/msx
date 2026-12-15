@@ -1,7 +1,7 @@
 name: Admin verification
 on:
   push:
-    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente, estabilidade-player-soak-v1, whovision-cinema-v1, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical, feat/home-ranking-referencia-video, fix/msx-physical-remote-regression, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec']
+    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente, estabilidade-player-soak-v1, whovision-cinema-v1, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical, feat/home-ranking-referencia-video, fix/msx-physical-remote-regression, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec', 'fix/msx-uwp-entry-ecfd220']
   workflow_dispatch:
 permissions:
   contents: read
@@ -155,7 +155,7 @@ jobs:
         env:
           WV_VISUAL_EVIDENCE_DIR: visual-evidence
       - name: Qualify the actual packaged default VOD route
-        if: (github.ref_name == 'fix/msx-consolidado-36-37' || github.ref_name == 'fix/msx-integration-38-39-73875b1-858a1ba' || github.ref_name == 'fix/msx-checkpoint-storage-result-35bddec')
+        if: (github.ref_name == 'fix/msx-consolidado-36-37' || github.ref_name == 'fix/msx-integration-38-39-73875b1-858a1ba' || github.ref_name == 'fix/msx-checkpoint-storage-result-35bddec' || github.ref_name == 'fix/msx-uwp-entry-ecfd220')
         run: |
           set -eu
           sh build_cinema_ts_assets.sh vendor/cinema-ts
@@ -163,7 +163,7 @@ jobs:
           # No mode, candidate, bundle override or laboratory flags.
           python -m unittest -v test_vod_formats
       - name: Unpackaged VOD gate on older development branches
-        if: (github.ref_name != 'fix/msx-consolidado-36-37' && github.ref_name != 'fix/msx-integration-38-39-73875b1-858a1ba' && github.ref_name != 'fix/msx-checkpoint-storage-result-35bddec')
+        if: (github.ref_name != 'fix/msx-consolidado-36-37' && github.ref_name != 'fix/msx-integration-38-39-73875b1-858a1ba' && github.ref_name != 'fix/msx-checkpoint-storage-result-35bddec' && github.ref_name != 'fix/msx-uwp-entry-ecfd220')
         run: python -m unittest -v test_vod_formats
       - name: Print compact previews of actual fixture screenshots
         if: always()
