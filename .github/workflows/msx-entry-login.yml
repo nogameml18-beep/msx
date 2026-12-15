@@ -1,7 +1,7 @@
 name: Entry login and activation qualification
 on:
   push:
-    branches: [fix/msx-entry-login-session, 'fix/msx-integration-38-39-73875b1-858a1ba']
+    branches: [fix/msx-entry-login-session, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec']
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,7 +1,7 @@
 name: MSX visual renderer
 on:
   push:
-    branches: [whovision-cinema-v1, feat/home-ranking-referencia-video, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba']
+    branches: [whovision-cinema-v1, feat/home-ranking-referencia-video, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec']
     paths: ['test_browser_player.py', '.github/workflows/admin-verification.yml', '.github/workflows/cinema-candidate-container.yml', '.github/workflows/http-https-transport.yml', 'server.py', 'test_msx_plugin.cjs', 'test_msx_visual.py', 'test_resume_player.cjs', 'test_vod_formats.py', 'experimental/**', 'cinema_candidate.py', 'cinema_homologation.py', '.github/workflows/msx-visual.yml']
   workflow_dispatch:
 permissions:
