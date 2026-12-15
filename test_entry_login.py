@@ -129,8 +129,17 @@ class EntryTests(unittest.TestCase):
                     login('alice')
                     expect(page.locator('#activation')).to_be_hidden(timeout=15000)
                     expect(page.locator('#catalog')).to_be_visible()
-                    page.reload()
+                    # Delay real status response to inspect the unresolved startup state.
+                    def delayed_status(route):
+                        time.sleep(1)
+                        route.continue_()
+                    page.route('**/api/device/status',delayed_status)
+                    page.reload(wait_until='domcontentloaded')
+                    expect(page.locator('#activation')).to_be_hidden()
                     expect(page.locator('#activation')).to_be_hidden(timeout=15000)
+                    expect(page.locator('#catalog')).to_be_visible(timeout=15000)
+                    expect(page.locator('#entryChecking')).to_be_hidden()
+                    page.unroute('**/api/device/status',delayed_status)
                     self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
                     self.assertEqual(registrations, [])
                     # A single transient background failure must not reopen login.
