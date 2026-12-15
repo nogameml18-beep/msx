@@ -403,6 +403,11 @@ function grid(data){
   poll();assert.equal(actions.length,changeActions+3);
   statusOverride=null;poll();assert.equal(actions.length,changeActions+4);
   await call('home');
+  // Transient background failure and recovery must not navigate away.
+  const stableActions=actions.length;
+  statusOverride={status:503,body:{error:'synthetic temporary failure'}};
+  poll();assert.equal(actions.length,stableActions);
+  statusOverride=null;poll();assert.equal(actions.length,stableActions);
   // A periodic check must not reject an action arriving while the network is slow.
   handler.ready();holdStatus=true;poll();assert.equal(held.length,1);
   const qBefore=requests.length,actionBefore=actions.length;
