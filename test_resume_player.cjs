@@ -123,15 +123,20 @@ ctx.resumeReady=true;ctx.saveResume(true);
 {
  const stored={},item={direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'Fixture'};
  let deny='';
- const c=vm.createContext({profileKey:k=>k,localStorage:{getItem:k=>stored[k],setItem(k,v){if(deny==='all'||deny===k)throw Error('fixture quota');stored[k]=v}}});
+ const c=vm.createContext({profileKey:k=>k,lastMedia:{format:'HTML5'},localStorage:{getItem:k=>stored[k],setItem(k,v){if(deny==='all'||deny===k)throw Error('fixture quota');stored[k]=v}}});
  vm.runInContext(js.slice(js.indexOf('function resumeKey('),js.indexOf('var pendingEpisodeResume='))+'\nvar lastResumeWrite=0;',c);
  const key='x|a|movie|7|12',save=(pos,complete=false)=>c.persistVodCheckpoint(item,pos,90,complete,true);
  assert.equal(save(25),true);
  deny='all';assert.equal(save(40),false);assert.equal(c.readResume()[key].position,25);
+ assert.equal(c.lastMedia.checkpointStorageFailed,true);
+ assert.ok(diagnostic.diagnosticReport(c.lastMedia).includes('não foi possível confirmar a gravação local do progresso'));
+ assert.ok(!diagnostic.diagnosticReport(c.lastMedia).includes('fixture quota'));
  deny='wv_recent_v1';assert.equal(save(45),false);assert.equal(c.readResume()[key].position,45);
  deny='wv_resume_v1';assert.equal(save(55),false);assert.equal(c.readResume()[key].position,45);
  assert.equal(save(90,true),false);assert.equal(c.readResume()[key].position,45);
  deny='';assert.equal(save(60),true);assert.equal(c.readResume()[key].position,60);
+ assert.equal(c.lastMedia.checkpointStorageFailed,false);
+ assert.ok(!diagnostic.diagnosticReport(c.lastMedia).includes('não foi possível confirmar a gravação local do progresso'));
  assert.equal(save(90,true),true);assert.equal(c.readResume()[key],undefined);assert.equal(c.readRecent()[key].completed,true);
  console.log('WV_CHECKPOINT_STORAGE_FAILURE_RESULT PASS');
 }
