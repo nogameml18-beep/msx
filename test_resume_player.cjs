@@ -630,16 +630,35 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
 
 /* Full history screen: new checkpoint, same title focus, stale profile click rejected. */
 (()=>{
- const make=(tag,cls='',text='')=>({tag,cls,text,dataset:{},children:[],isConnected:true,classList:{contains:c=>cls.split(' ').includes(c)},appendChild(n){this.children.push(n)},get firstElementChild(){return this.children[0]||null},set textContent(t){this.children.forEach(n=>n.isConnected=false);this.children=[]},focus(){}});
+ const make=(tag,cls='',text='')=>({tag,cls,text,dataset:{},children:[],isConnected:true,classList:{contains:c=>cls.split(' ').includes(c)},appendChild(n){this.children.push(n)},get firstElementChild(){return this.children[0]||null},set textContent(t){this.children.forEach(n=>n.isConnected=false);this.children=[]},focus(){},addEventListener(){}});
  const root=make('div'),catalog=make('div');let chosen=null,focused=null,checkpoint=25;
  const record=()=>({kind:'movie',version:'r1',id:'2',name:'Filme 2',position:checkpoint,duration:36,updated:2});
- const ctx=vm.createContext({heroTimer:null,requestSerial:0,profileId:'A',profileDevice:'dev',token:'t',v3:{version:'r1'},current:'recent',active:true,playing:false,$:id=>id==='content'?root:catalog,el:make,btn:(text,fn,cls)=>Object.assign(make('button',cls,text),{onclick:fn}),currentProfile:()=>({name:'A'}),readRecent:()=>({movie:record()}),readResume:()=>({movie:record()}),resumeKey:()=> 'movie',resumeItem:i=>{chosen=i},usableFocus:n=>!!n,remoteFocus:n=>{focused=n},focusFirst(){}});
+ const ctx=vm.createContext({heroTimer:null,requestSerial:0,profileId:'A',profileDevice:'dev',token:'t',v3:{version:'r1'},current:'recent',active:true,playing:false,$:id=>id==='content'?root:catalog,el:make,btn:(text,fn,cls)=>Object.assign(make('button',cls,text),{onclick:fn}),currentProfile:()=>({name:'A'}),readRecent:()=>({movie:record()}),readResume:()=>({movie:record()}),resumeKey:()=> 'movie',resumeItem:i=>{chosen=i},usableFocus:n=>!!n,remoteFocus:n=>{focused=n},focusFirst(){},homeCoverRequest:()=>Promise.resolve(null)});
  vm.runInContext(js.slice(js.indexOf('function historyReturnTarget('),js.indexOf('var homeCoverActive=')),ctx);
  ctx.recentScreen('movie');const old=focused;assert.ok(ctx.historyReturnTarget(old,record()));old.onclick();assert.equal(chosen.position,25);
  checkpoint=12;ctx.recentScreen('movie');assert.notEqual(focused,old);focused.onclick();assert.equal(chosen.position,12);
  ctx.profileId='B';chosen=null;focused.onclick();assert.equal(chosen,null);
  console.log('WV_FULL_HISTORY_RETURN_FRESH_SCOPE PASS');
 })();
+
+/* History artwork: one authorized request per card; no stale or insecure cover. */
+(async()=>{
+ const pending=[],calls=[],images=[];
+ let valid=true;
+ const button=()=>({isConnected:true,handlers:{},addEventListener(name,fn){this.handlers[name]=fn}});
+ const art=()=>({isConnected:true,children:[],appendChild(img){this.children.push(img)}});
+ const c=vm.createContext({homeCoverRequest:(i,guard)=>new Promise(resolve=>{calls.push({i,guard});pending.push(resolve)}),coverImage:url=>{images.push(url);return {url}}});
+ vm.runInContext(js.slice(js.indexOf('function bindRecentCover('),js.indexOf('function recentScreen(')),c);
+ const b=button(),a=art();c.bindRecentCover({id:'1'},b,a,()=>valid,true);
+ await Promise.resolve();assert.equal(calls.length,1);b.handlers.focus();b.handlers.pointerenter();assert.equal(calls.length,1);
+ pending.shift()({logo:'https://example.invalid/cover.jpg'});await Promise.resolve();assert.equal(a.children.length,1);
+ const lazy=button(),lazyArt=art();c.bindRecentCover({id:'2'},lazy,lazyArt,()=>valid,false);await Promise.resolve();assert.equal(calls.length,1);
+ lazy.handlers.focus();assert.equal(calls.length,2);valid=false;assert.equal(calls[1].guard(),false);
+ pending.shift()({logo:'https://example.invalid/stale.jpg'});await Promise.resolve();assert.equal(lazyArt.children.length,0);
+ valid=true;const bad=button(),badArt=art();c.bindRecentCover({id:'3'},bad,badArt,()=>valid,false);bad.handlers.focus();pending.shift()({logo:'http://example.invalid/insecure.jpg'});await Promise.resolve();assert.equal(badArt.children.length,0);
+ assert.deepEqual(images,['https://example.invalid/cover.jpg']);
+ console.log('WV_RECENT_AUTHORIZED_COVER_LAZY_SCOPE PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
 
 /* Retry diagnostics preserve a bounded, sanitized sequence, not source data. */
 (async()=>{
