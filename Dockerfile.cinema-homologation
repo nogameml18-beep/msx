@@ -1,4 +1,4 @@
-# Dedicated homologation image. Production Dockerfile remains unchanged.
+# Dedicated homologation image retained for controlled rollback and comparison.
 FROM node:22-alpine AS media
 WORKDIR /build
 COPY build_media_assets.sh build_cinema_ts_assets.sh ./

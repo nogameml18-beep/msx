@@ -42,13 +42,18 @@ class CandidateGuard(unittest.TestCase):
             root=Path(tmp)
             bundle=root/'vendor'/'cinema-ts'/'mediabunny.mjs'
             bundle.parent.mkdir(parents=True)
-            with patch.dict(os.environ,{'WV_CINEMA_ONLY':'1'},clear=True):
+            with patch.dict(os.environ,{},clear=True):
                 self.assertFalse(candidate.allowed(handler,False,'',{},base=root))
                 bundle.write_text('export {};')
                 self.assertTrue(candidate.allowed(handler,False,'',{},base=root))
                 self.assertFalse(candidate.allowed(handler,True,'',{},base=root))
                 self.assertFalse(candidate.allowed(handler,False,'https://example.invalid',{},base=root))
                 self.assertFalse(candidate.allowed(handler,False,'',{'example.invalid':'https://example.invalid'},base=root))
+                for bind,client in (('0.0.0.0','127.0.0.1'),('127.0.0.1','192.168.1.10')):
+                    other=SimpleNamespace(server=SimpleNamespace(server_address=(bind,8080)),client_address=(client,10000))
+                    self.assertFalse(candidate.allowed(other,False,'',{},base=root))
+                with patch.dict(os.environ,{'WV_MEDIABUNNY_BUNDLE':str(bundle)}):
+                    self.assertFalse(candidate.allowed(handler,False,'',{},base=root))
                 self.assertEqual(candidate.response('/lab-ts/mediabunny.mjs','',root)[1],b'export {};')
                 self.assertEqual(candidate.response('/tv',candidate.MARKER,root)[0],503)
                 with patch.dict(os.environ,{'WV_CINEMA_TS_CANDIDATE':'0'}):

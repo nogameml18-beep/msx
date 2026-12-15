@@ -28,8 +28,9 @@ def requested(environ,base=None):
     # installation uses its packaged TS engine, not the linear VOD player.
     opt=environ.get('WV_CINEMA_TS_CANDIDATE')
     if opt is not None:return opt=='1'
-    if environ.get('WV_CINEMA_ONLY')!='1':return False
-    if environ.get('WV_MEDIABUNNY_BUNDLE'):return True
+    if environ.get('WV_CINEMA_ONLY')=='0':return False
+    # A custom path is an explicit lab override, not a default installation.
+    if environ.get('WV_MEDIABUNNY_BUNDLE'):return environ.get('WV_CINEMA_ONLY')=='1'
     return bundle_path(environ,base or Path(__file__).resolve().parent).is_file()
 
 

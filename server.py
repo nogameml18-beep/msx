@@ -512,12 +512,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(502,{'error':'Origem de mídia indisponível','diagnostic':code})
         finally:BACKUP_GATE.leave()
 
+    def local_cinema_enabled(self):
+        if RAILWAY or PUBLIC or PUBLIC_ORIGINS:return False
+        opt=os.environ.get('WV_CINEMA_TS_CANDIDATE')
+        if opt is not None and opt!='1':return False
+        if opt is None and not (os.environ.get('WV_MEDIABUNNY_BUNDLE') or (BASE/'vendor'/'cinema-ts'/'mediabunny.mjs').is_file()):
+            return False
+        from cinema_candidate import allowed
+        return allowed(self,RAILWAY,PUBLIC,PUBLIC_ORIGINS,base=BASE)
+
     def player_asset(self,name):
         html=ASSETS[name]
-        if RAILWAY and os.environ.get('WV_SHORT_TEST_HOST')=='1' and name in ('tv.html','plugin.html'):
-            from cinema_homologation import short_request
-            if short_request(os.environ,PUBLIC_ORIGINS,self.headers.get_all('Host',[])):
+        if name not in ('tv.html','plugin.html'):return html
+        if RAILWAY and (os.environ.get('WV_SHORT_TEST_HOST')=='1' or os.environ.get('WV_CINEMA_TS_HOMOLOGATION')=='1'):
+            from cinema_homologation import short_request, eligible
+            hosts=self.headers.get_all('Host',[])
+            if short_request(os.environ,PUBLIC_ORIGINS,hosts) or eligible(os.environ,PUBLIC_ORIGINS,hosts):
                 html=html.replace('var cinemaOnly=false;','var cinemaOnly=true;',1)
+        # Only implicit, packaged local selection changes the interface.
+        # Explicit lab opt-in retains its historical regression-test surface.
+        elif os.environ.get('WV_CINEMA_TS_CANDIDATE') is None and self.local_cinema_enabled():
+            html=html.replace('var cinemaOnly=false;','var cinemaOnly=true;',1)
         return html
     def origin(self):
         if PUBLIC_ORIGINS:
@@ -999,11 +1014,10 @@ class Handler(BaseHTTPRequestHandler):
                     candidate=homologation_response(path,self.player_asset('tv.html'),BASE)
                     if candidate is not None:return self.send(*candidate)
             # Local release-candidate qualification, never an automatic public rollout.
-            if (path=='/tv' or path.startswith('/lab-ts/')) and not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS and (os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1' or (os.environ.get('WV_CINEMA_TS_CANDIDATE') is None and os.environ.get('WV_CINEMA_ONLY')=='1' and (os.environ.get('WV_MEDIABUNNY_BUNDLE') or (BASE/'vendor'/'cinema-ts'/'mediabunny.mjs').is_file()))):
-                from cinema_candidate import allowed, response
-                if allowed(self,RAILWAY,PUBLIC,PUBLIC_ORIGINS,base=BASE):
-                    candidate=response(path,ASSETS['tv.html'],BASE)
-                    if candidate is not None:return self.send(*candidate)
+            if (path=='/tv' or path.startswith('/lab-ts/')) and self.local_cinema_enabled():
+                from cinema_candidate import response
+                candidate=response(path,self.player_asset('tv.html'),BASE)
+                if candidate is not None:return self.send(*candidate)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
                 if not asset.is_file():return self.send(404,{'error':'Motor de mídia indisponível'})

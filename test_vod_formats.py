@@ -65,14 +65,16 @@ class VODFormats(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)
             generate(folder)
-            experimental=os.environ.get('WV_TS_E2E')=='1'
-            bounded=experimental and os.environ.get('WV_TS_BOUNDED')=='1'
-            dvb_menu=bounded and os.environ.get('WV_TS_DVB_MENU')=='1'
             from cinema_candidate import requested, bundle_path
+            packaged=(server.BASE/'vendor'/'cinema-ts'/'mediabunny.mjs').is_file()
+            implicit=packaged and os.environ.get('WV_CINEMA_TS_CANDIDATE') is None and requested(os.environ,server.BASE)
+            experimental=implicit or os.environ.get('WV_TS_E2E')=='1'
+            bounded=implicit or (experimental and os.environ.get('WV_TS_BOUNDED')=='1')
+            dvb_menu=implicit or (bounded and os.environ.get('WV_TS_DVB_MENU')=='1')
             candidate=bounded and requested(os.environ,server.BASE)
-            standard_local=candidate and os.environ.get('WV_CINEMA_ONLY')=='1' and os.environ.get('WV_CINEMA_TS_CANDIDATE') is None
+            standard_local=candidate and os.environ.get('WV_CINEMA_TS_CANDIDATE') is None
             tls=candidate and os.environ.get('WV_TS_TLS')=='1'
-            seek_chunk=int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0
+            seek_chunk=524288 if implicit else (int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0)
             if candidate:
                 # Real UHD SDR sample; no HDR output claim from headless Chromium.
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=3840x2160:r=5','-t','4','-c:v','libx264','-threads','2','-preset','ultrafast','-profile:v','high','-level:v','5.1','-pix_fmt','yuv420p','-movflags','+faststart',str(folder/'uhd.mp4')],check=True,timeout=60)
@@ -252,6 +254,7 @@ class VODFormats(unittest.TestCase):
                         self.assertEqual(initial.status,200)
                         self.assertIn('var cinemaOnly=true;',initial.text())
                         self.assertIn('window.__wvLabBoundedSource=true;',initial.text())
+                        self.assertIn('var cinemaOnly=true;',ctx.request.get(base+'/msx/plugin.html').text())
                         self.assertTrue(page.evaluate('window.isSecureContext && typeof VideoDecoder===\'function\''))
                         print('WV_STANDARD_LOCAL_CINEMA_ROUTE PASS',flush=True)
                     if tls:
