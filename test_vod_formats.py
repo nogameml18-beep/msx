@@ -68,8 +68,8 @@ class VODFormats(unittest.TestCase):
             experimental=os.environ.get('WV_TS_E2E')=='1'
             bounded=experimental and os.environ.get('WV_TS_BOUNDED')=='1'
             dvb_menu=bounded and os.environ.get('WV_TS_DVB_MENU')=='1'
-            from cinema_candidate import requested
-            candidate=bounded and requested(os.environ)
+            from cinema_candidate import requested, bundle_path
+            candidate=bounded and requested(os.environ,server.BASE)
             standard_local=candidate and os.environ.get('WV_CINEMA_ONLY')=='1' and os.environ.get('WV_CINEMA_TS_CANDIDATE') is None
             tls=candidate and os.environ.get('WV_TS_TLS')=='1'
             seek_chunk=int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0
@@ -98,7 +98,7 @@ class VODFormats(unittest.TestCase):
             active_fault={'offline':False,'blocked':0,'authorizations':0,'http_only':False,'no_ranges':False,'no_range_calls':0}
             active_lock=threading.Lock()
             if experimental:
-                bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
+                bundle=bundle_path(os.environ,server.BASE)
                 self.assertTrue(bundle.is_file())
                 lab=Path(__file__).resolve().parent/'experimental'
                 html=server.ASSETS['tv.html']

@@ -999,9 +999,9 @@ class Handler(BaseHTTPRequestHandler):
                     candidate=homologation_response(path,self.player_asset('tv.html'),BASE)
                     if candidate is not None:return self.send(*candidate)
             # Local release-candidate qualification, never an automatic public rollout.
-            if (path=='/tv' or path.startswith('/lab-ts/')) and not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS and (os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1' or (os.environ.get('WV_CINEMA_TS_CANDIDATE') is None and os.environ.get('WV_CINEMA_ONLY')=='1' and os.environ.get('WV_MEDIABUNNY_BUNDLE'))):
+            if (path=='/tv' or path.startswith('/lab-ts/')) and not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS and (os.environ.get('WV_CINEMA_TS_CANDIDATE')=='1' or (os.environ.get('WV_CINEMA_TS_CANDIDATE') is None and os.environ.get('WV_CINEMA_ONLY')=='1' and (os.environ.get('WV_MEDIABUNNY_BUNDLE') or (BASE/'vendor'/'cinema-ts'/'mediabunny.mjs').is_file()))):
                 from cinema_candidate import allowed, response
-                if allowed(self,RAILWAY,PUBLIC,PUBLIC_ORIGINS):
+                if allowed(self,RAILWAY,PUBLIC,PUBLIC_ORIGINS,base=BASE):
                     candidate=response(path,ASSETS['tv.html'],BASE)
                     if candidate is not None:return self.send(*candidate)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):

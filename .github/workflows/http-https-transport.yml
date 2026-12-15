@@ -75,7 +75,7 @@ jobs:
         run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
       - name: Direct M3U catalogue playback in secure browser
         run: WV_DIRECT_M3U_FIXTURE=1 WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_gateway_browser
-      - name: Standard local Cinema direct TS qualification (real HTTP media, no relay)
+      - name: Standard packaged Cinema direct TS qualification (real HTTP media, no relay or runtime flags)
         if: github.ref_name == 'fix/msx-consolidado-36-37'
         env:
           WV_CINEMA_ONLY: '1'
@@ -83,7 +83,12 @@ jobs:
           WV_TS_BOUNDED: '1'
           WV_TS_SEEK_CHUNK: '524288'
           WV_TS_DVB_MENU: '1'
-        run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python -m unittest -v test_vod_formats.VODFormats.test_real_formats
+        run: |
+          set -eu
+          test ! -e vendor/cinema-ts
+          cp -a "$RUNNER_TEMP/wv-ts-lab" vendor/cinema-ts
+          trap 'rm -rf vendor/cinema-ts' EXIT
+          python -m unittest -v test_vod_formats.VODFormats.test_real_formats
       - name: Integrated HTTPS TS random access qualification (opt-in, isolated)
         if: ${{ !cancelled() && (github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'feat/home-ranking-referencia-video' || github.ref_name == 'fix/msx-physical-remote-regression' || github.ref_name == 'fix/msx-consolidado-36-37') }}
         env:

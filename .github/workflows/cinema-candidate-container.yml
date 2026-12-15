@@ -23,8 +23,10 @@ jobs:
           cid="$(docker run -d --network none -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           docker exec -i "$cid" python - <<'PY'
-          import hashlib, json, time, urllib.request, urllib.error
+          import hashlib, json, os, time, urllib.request, urllib.error
           from pathlib import Path
+          assert os.environ.get('WV_CINEMA_ONLY')=='1'
+          assert 'WV_CINEMA_TS_CANDIDATE' not in os.environ and 'WV_MEDIABUNNY_BUNDLE' not in os.environ
           from cinema_candidate import MODULES
           base='http://127.0.0.1:8080'
           for i in range(40):
@@ -38,6 +40,7 @@ jobs:
           with urllib.request.urlopen(base+'/tv',timeout=5) as r:
               html=r.read()
               assert b'window.__wvLabBoundedSource=true;' in html and b'AutomaticDvbObserver' in html
+              assert b'var cinemaOnly=true;' in html
           for name in sorted(MODULES):
               with urllib.request.urlopen(base+'/lab-ts/'+name,timeout=5) as r:
                   assert r.headers.get_content_type()=='application/javascript'
@@ -55,6 +58,7 @@ jobs:
           assert (root/'mediabunny-1.66.5.tgz').stat().st_size>0
           assert (root/'NOTICE.txt').stat().st_size>0
           assert not (Path('/app/experimental')/'dvb_ts_fixture.py').exists()
+          print('WV_CINEMA_PACKAGED_DEFAULT PASS')
           print('WV_CINEMA_CONTAINER '+json.dumps({'localOnly':True,'packagedModules':len(MODULES),'bundleDigest':True,'sourceAndLicense':True,'unknownAssetsDenied':True,'testFixturesExcluded':True}))
           PY
           # Same image, explicitly disabled: verify the normal page and no TS modules.

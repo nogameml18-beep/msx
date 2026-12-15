@@ -31,9 +31,34 @@ class CandidateGuard(unittest.TestCase):
             self.assertFalse(candidate.allowed(handler,True,'',{}))
             self.assertFalse(candidate.allowed(handler,False,'https://example.invalid',{}))
             self.assertFalse(candidate.allowed(handler,False,'',{'example.invalid':'https://example.invalid'}))
-        for override in ({'WV_CINEMA_TS_CANDIDATE':'0'},{'WV_CINEMA_ONLY':'0'},{'WV_MEDIABUNNY_BUNDLE':''}):
-            with patch.dict(os.environ,{**env,**override},clear=True):
-                self.assertFalse(candidate.allowed(handler,False,'',{}))
+        with tempfile.TemporaryDirectory() as tmp:
+            for override in ({'WV_CINEMA_TS_CANDIDATE':'0'},{'WV_CINEMA_ONLY':'0'},{'WV_MEDIABUNNY_BUNDLE':''}):
+                with patch.dict(os.environ,{**env,**override},clear=True):
+                    self.assertFalse(candidate.allowed(handler,False,'',{},base=tmp))
+
+    def test_packaged_default_without_laboratory_flags(self):
+        handler=SimpleNamespace(server=SimpleNamespace(server_address=('127.0.0.1',8080)),client_address=('127.0.0.1',10000))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            bundle=root/'vendor'/'cinema-ts'/'mediabunny.mjs'
+            bundle.parent.mkdir(parents=True)
+            with patch.dict(os.environ,{'WV_CINEMA_ONLY':'1'},clear=True):
+                self.assertFalse(candidate.allowed(handler,False,'',{},base=root))
+                bundle.write_text('export {};')
+                self.assertTrue(candidate.allowed(handler,False,'',{},base=root))
+                self.assertFalse(candidate.allowed(handler,True,'',{},base=root))
+                self.assertFalse(candidate.allowed(handler,False,'https://example.invalid',{},base=root))
+                self.assertFalse(candidate.allowed(handler,False,'',{'example.invalid':'https://example.invalid'},base=root))
+                self.assertEqual(candidate.response('/lab-ts/mediabunny.mjs','',root)[1],b'export {};')
+                self.assertEqual(candidate.response('/tv',candidate.MARKER,root)[0],503)
+                with patch.dict(os.environ,{'WV_CINEMA_TS_CANDIDATE':'0'}):
+                    self.assertFalse(candidate.allowed(handler,False,'',{},base=root))
+                with patch.dict(os.environ,{'WV_CINEMA_ONLY':'0'}):
+                    self.assertFalse(candidate.allowed(handler,False,'',{},base=root))
+                bundle.write_text('')
+                self.assertEqual(candidate.response('/lab-ts/mediabunny.mjs','',root)[0],503)
+                bundle.unlink()
+                self.assertFalse(candidate.allowed(handler,False,'',{},base=root))
 
     def test_asset_and_html_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

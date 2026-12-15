@@ -16,15 +16,25 @@ MODULES=frozenset(name+'.mjs' for name in (
     'dvb_subtitle_clut','dvb_subtitle_region','dvb_subtitle_pixels','ts_subtitle_timeline'
 ))
 
-def requested(environ):
-    # Explicit opt-out remains authoritative. The local Cinema-only route can
-    # use the reviewed runtime without a second, laboratory-only mode flag.
+def bundle_path(environ,base):
+    # Packaged builds resolve the fixed asset without a laboratory environment
+    # variable. An explicit override is retained for isolated qualification.
+    override=environ.get('WV_MEDIABUNNY_BUNDLE')
+    return Path(override) if override else Path(base)/'vendor'/'cinema-ts'/'mediabunny.mjs'
+
+
+def requested(environ,base=None):
+    # Explicit opt-out remains authoritative. A normal local Cinema-only
+    # installation uses its packaged TS engine, not the linear VOD player.
     opt=environ.get('WV_CINEMA_TS_CANDIDATE')
-    return opt=='1' or (opt is None and environ.get('WV_CINEMA_ONLY')=='1' and bool(environ.get('WV_MEDIABUNNY_BUNDLE')))
+    if opt is not None:return opt=='1'
+    if environ.get('WV_CINEMA_ONLY')!='1':return False
+    if environ.get('WV_MEDIABUNNY_BUNDLE'):return True
+    return bundle_path(environ,base or Path(__file__).resolve().parent).is_file()
 
 
-def allowed(handler, railway, public, origins):
-    if railway or public or origins or not requested(os.environ):
+def allowed(handler, railway, public, origins, *, base=None):
+    if railway or public or origins or not requested(os.environ,base):
         return False
     try:
         return (ipaddress.ip_address(handler.server.server_address[0]).is_loopback
@@ -39,7 +49,7 @@ def response(path, html, base, *, verified_bundle=None):
     # Unknown routes always remain 404, even when candidate assets are absent.
     if path!='/tv' and name!='mediabunny.mjs' and name not in MODULES:
         return None
-    bundle=Path(verified_bundle) if verified_bundle is not None else Path(os.environ.get('WV_MEDIABUNNY_BUNDLE',''))
+    bundle=Path(verified_bundle) if verified_bundle is not None else bundle_path(os.environ,base)
     def available(asset):
         try:
             return asset.is_file() and asset.stat().st_size>0
