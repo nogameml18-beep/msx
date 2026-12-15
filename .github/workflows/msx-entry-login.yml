@@ -1,0 +1,49 @@
+name: Entry login and activation qualification
+on:
+  push:
+    branches: [fix/msx-entry-login-session, 'fix/msx-integration-38-39-73875b1-858a1ba']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 588e5f72644f9bd9f2aa5f00b47985dea63e52c9
+          path: baseline
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Capture previous browser entry without altering original revision
+        run: |
+          cp test_entry_login.py baseline/
+          cd baseline
+          WV_ENTRY_BASELINE=1 WV_ENTRY_EVIDENCE_DIR=../entry-evidence python -m unittest -v test_entry_login
+      - name: Syntax and native protocol regression
+        run: |
+          python -m py_compile server.py test_entry_login.py
+          WV_ENTRY_FIRST=1 node test_msx_plugin.cjs
+          WV_ENTRY_FIRST=1 WV_CINEMA_ONLY=1 node test_msx_plugin.cjs
+          node test_msx_plugin.cjs
+          WV_CINEMA_ONLY=1 node test_msx_plugin.cjs
+      - name: Browser entry lifecycle with unchanged engine selection
+        run: |
+          python -m unittest -v test_entry_login
+          WV_CINEMA_ONLY=1 python -m unittest -v test_entry_login
+      - name: Preserve masked before and after evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: whovision-entry-evidence
+          path: entry-evidence/*.png
+          if-no-files-found: error
+          retention-days: 14
