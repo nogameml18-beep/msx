@@ -594,6 +594,23 @@ class VODFormats(unittest.TestCase):
                                 page.locator('#mediaSeek').evaluate("(e)=>{e.value='4';e.dispatchEvent(new Event('change',{bubbles:true}))}")
                                 page.wait_for_function("drawn=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return e===window.__wvEarlyEngine&&e.paused&&e.drawn>drawn&&Math.abs(e.confirmedPosition-4)<.2&&!document.getElementById('mediaForward10').disabled}",arg=drawn,timeout=20000)
                                 early=canvas.evaluate('(c)=>c._wvTs.confirmedPosition')
+                                # A delayed event from the hidden HTML5 element must never
+                                # overwrite the genuine TS checkpoint or retry position.
+                                record="""()=>Object.keys(localStorage).filter(k=>k.includes('wv_resume_v1')).flatMap(k=>Object.values(JSON.parse(localStorage.getItem(k)||'{}')).filter(r=>r.name==='Filme 5').map(r=>r.position))"""
+                                saved_before=page.evaluate(record)
+                                self.assertEqual(len(saved_before),1)
+                                self.assertAlmostEqual(saved_before[0],early,delta=.2)
+                                page.locator('#video').evaluate("""v=>{
+                                    if(!v.classList.contains('hidden'))throw Error('Unexpected active HTML5 element');
+                                    const stale={readyState:2,currentTime:70,duration:90,seeking:false,ended:false,paused:true,error:null};
+                                    const descriptors=Object.fromEntries(Object.keys(stale).map(k=>[k,Object.getOwnPropertyDescriptor(v,k)]));
+                                    try{
+                                        for(const [k,value] of Object.entries(stale))Object.defineProperty(v,k,{value,configurable:true});
+                                        for(const event of ['loadedmetadata','seeked','timeupdate','pause'])v.dispatchEvent(new Event(event));
+                                    }finally{for(const k of Object.keys(stale)){if(descriptors[k])Object.defineProperty(v,k,descriptors[k]);else delete v[k]}}
+                                }""")
+                                self.assertEqual(page.evaluate(record),saved_before)
+                                print('WV_TS_HIDDEN_NATIVE_CHECKPOINT_ISOLATION PASS',flush=True)
                                 with active_lock:
                                     blocked_before=active_fault['blocked']
                                     auth_before=active_fault['authorizations']
@@ -849,8 +866,28 @@ class VODFormats(unittest.TestCase):
                                 self.assertIn(metric['format'],formats)
                                 self.assertTrue(metric['live'])
                                 expect(page.locator('.epgGuide .onAir')).to_contain_text('Notícias')
-                                page.get_by_role('button',name='▶ Tela cheia',exact=True).click()
+                                if standard_local:
+                                    expect(page.get_by_role('button',name='▶ Tela cheia',exact=True)).to_have_count(0)
+                                    selected=page.locator('.channelButton').nth(channel)
+                                    expect(selected).to_have_class(re.compile(r'\bselected\b'))
+                                    selected.focus()
+                                    page.keyboard.press('Enter')
+                                else:
+                                    page.get_by_role('button',name='▶ Tela cheia',exact=True).click()
                                 opened(formats)
+                                if standard_local:
+                                    expect(page.locator('#wvLiveInfo')).to_be_visible()
+                                    # The Cinema-only full-screen controls open on entry.
+                                    page.keyboard.press('Escape')
+                                    expect(page.locator('#play')).to_be_visible()
+                                    expect(page.locator('#video')).to_be_focused()
+                                    for key in ('ArrowLeft','ArrowRight'):
+                                        page.keyboard.press(key)
+                                        expect(page.locator('#wvQuickGuide')).to_be_visible()
+                                        page.keyboard.press('Escape')
+                                        expect(page.locator('#wvQuickGuide')).to_have_count(0)
+                                        expect(page.locator('#video')).to_be_focused()
+                                    print('WV_STANDARD_LOCAL_LIVE_REMOTE PASS',flush=True)
                                 expect(canvas).to_have_count(0)
                                 self.assertTrue(page.locator('#video').evaluate("v=>v._wvMetric.live"))
                                 page.keyboard.press('Escape')

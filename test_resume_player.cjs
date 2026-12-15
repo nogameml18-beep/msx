@@ -78,6 +78,10 @@ ctx.resumeReady=true;ctx.saveResume(true);
  assert.equal(c.saveConfirmedVodCheckpoint(scope,{position:45,duration:90,completed:false}),true);
  const key='x|a|movie|7|12',aKey='wv_resume_v1:dev:A',bKey='wv_resume_v1:dev:B';
  assert.equal(JSON.parse(shared[aKey])[key].position,45);
+ // Inactive HTML5 timeupdate/pause cannot replace the decoded TS checkpoint.
+ c.resumeReady=true;v.classList={contains:k=>k==='hidden'};v.currentTime=70;
+ assert.equal(c.saveResume(true),false);assert.equal(JSON.parse(shared[aKey])[key].position,45);
+ v.classList={contains:()=>false};c.resumeReady=false;
  assert.ok(!JSON.stringify(shared).includes('private'));
  assert.equal(c.saveConfirmedVodCheckpoint(scope,{position:20,duration:90,completed:true}),false);
  assert.equal(c.saveConfirmedVodCheckpoint(scope,{position:100,duration:90,completed:false}),false);
@@ -435,6 +439,9 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  const v={readyState:1,duration:90,currentTime:0,seekable:{length:0},_wvMetric:{format:'HLS.js'}};
  let timerId=0,failures=0;const timers=new Map();v._wvResumeFailure=()=>failures++;const ctx=vm.createContext({active:true,playing:true,chosen:{kind:'movie'},resumeReady:false,resumeSeek:45,setTimeout:(fn,ms)=>{assert.equal(ms,8000);timers.set(++timerId,fn);return timerId},clearTimeout:id=>timers.delete(id)});
  vm.runInContext(js.slice(js.indexOf('function applyVodResume('),js.indexOf("$('video').onloadedmetadata=function(){applyVodResume",js.indexOf('function applyVodResume('))),ctx);
+ v.classList={contains:k=>k==='hidden'};v.readyState=2;v.seekable={length:1,start:()=>0,end:()=>90};
+ ctx.applyVodResume(v,true);assert.equal(ctx.resumeSeek,45);assert.equal(ctx.resumeReady,false);assert.equal(v.currentTime,0);assert.equal(timers.size,0);
+ v.classList={contains:()=>false};v.readyState=1;v.seekable={length:0};
  ctx.applyVodResume(v);assert.equal(ctx.resumeSeek,45);assert.equal(ctx.resumeReady,false);
  v.seekable={length:1,start:()=>0,end:()=>90};ctx.applyVodResume(v);assert.equal(v.currentTime,45);assert.equal(ctx.resumeReady,false);assert.equal(ctx.resumeSeek,45);
  const pending=v._wvResumePending;
