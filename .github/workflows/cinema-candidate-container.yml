@@ -247,15 +247,25 @@ jobs:
               finally:conn.close()
           print('WV_HOMOLOGATION_VOLUME_REUSE '+json.dumps({'databases':2,'integrity':True,'markersPreserved':True,'recreatedContainer':True,'optOutRollback':True,'msxEntryPreserved':True}))
           PY
-      - name: Qualify HTTP TS seek and resume and both Live catalogs using standard packaged runtime
+      - name: Qualify HTTP TS seek and resume and both Live catalogs using packaged runtimes
         if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'feat/home-ranking-referencia-video' || github.ref_name == 'fix/msx-physical-remote-regression' || (github.ref_name == 'fix/msx-consolidado-36-37' || github.ref_name == 'fix/msx-integration-38-39-73875b1-858a1ba')
         shell: bash
         run: |
           set -euo pipefail
           # The same deployment image is the parent; add only test tooling and fixtures
           # outside /app. No product file is mounted or replaced.
-          docker build -t whovision-homologation-test:ci -f - . <<'DOCKER'
-          FROM whovision-cinema-homologation:ci
+          images=(whovision-cinema-homologation:ci)
+          # Railway uses the dedicated Dockerfile, whose default local TS opt-out
+          # differs from the standard image. Keep the standard test and qualify
+          # the actual Railway parent separately with explicit homologation flags.
+          if [ "${GITHUB_REF_NAME}" = 'fix/msx-integration-38-39-73875b1-858a1ba' ]; then
+            docker build -f Dockerfile.cinema-homologation -t whovision-railway-dedicated:ci .
+            images+=(whovision-railway-dedicated:ci)
+          fi
+          for parent in "${images[@]}"; do
+          docker build --build-arg WV_TEST_PARENT="$parent" -t whovision-homologation-test:ci -f - . <<'DOCKER'
+          ARG WV_TEST_PARENT
+          FROM ${WV_TEST_PARENT}
           RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg openssl && rm -rf /var/lib/apt/lists/*
           RUN pip install --no-cache-dir playwright && python -m playwright install --with-deps chromium
           COPY test_gateway_browser.py test_browser_player.py test_vod_formats.py /fixtures/
@@ -264,10 +274,10 @@ jobs:
           manifest() {
             docker run --rm --network none --entrypoint sh "$1" -c 'find /app -type f -print0 | sort -z | xargs -0 sha256sum'
           }
-          manifest whovision-cinema-homologation:ci > "$RUNNER_TEMP/homologation-runtime.sha"
+          manifest "$parent" > "$RUNNER_TEMP/homologation-runtime.sha"
           manifest whovision-homologation-test:ci > "$RUNNER_TEMP/homologation-test-runtime.sha"
           cmp "$RUNNER_TEMP/homologation-runtime.sha" "$RUNNER_TEMP/homologation-test-runtime.sha"
-          echo "WV_HOMOLOGATION_RUNTIME_MATCH PASS $(docker image inspect --format '{{.Id}}' whovision-cinema-homologation:ci)"
+          echo "WV_HOMOLOGATION_RUNTIME_MATCH PASS $parent $(docker image inspect --format '{{.Id}}' "$parent")"
           key="$(python -c 'import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')"
           echo "::add-mask::$key"
           for catalog in 0 1; do
@@ -284,4 +294,6 @@ jobs:
               -e WV_PUBLIC_URLS=https://whovision-teste-homologacao.up.railway.app,https://app.whovision.online \
               -e WV_SOURCE_KEY="$key" -e NO_PROXY=t.whovision.online,127.0.0.1 \
               whovision-homologation-test:ci python -m unittest -v test_gateway_browser.GatewayBrowser.test_four_transports
+          done
+          echo "WV_PACKAGED_BOTH_CATALOGS PASS $parent"
           done
