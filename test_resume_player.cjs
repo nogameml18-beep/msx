@@ -583,6 +583,35 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   console.log('WV_TS_SEEK_TIMESTAMP_DISCONTINUITY_GUARD PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
+/* Actual transport backpressure: paused queues do not poll or grow;
+   consumption wakes producers and cancellation releases both blocked tasks. */
+(async()=>{
+  let callbacks=new Map(),raf=0,closed=0,generated=0,disposed=0;
+  const video={getFirstTimestamp:async()=>100},track={canDecode:async()=>true};
+  const lib={VideoSampleSink:class{async *samples(start){for(let i=0;i<60;i++){generated++;yield {timestamp:start+i*.1,toVideoFrame:()=>({close(){closed++}}),close(){}}}}},AudioBufferSink:class{async *buffers(start){for(let i=0;i<60;i++)yield {timestamp:start+i*.1,buffer:{duration:.1}}}}};
+  const audio={currentTime:0,suspend:async()=>{},resume:async()=>{},createBufferSource:()=>({connect(){},disconnect(){},start(){},stop(){}})};
+  const c=vm.createContext({performance:{now:()=>0},setTimeout,requestAnimationFrame:fn=>{callbacks.set(++raf,fn);return raf},cancelAnimationFrame:id=>callbacks.delete(id)});
+  vm.runInContext(fs.readFileSync('experimental/ts_transport.mjs','utf8').replace(/export class /g,'class ')+'\nthis.TsTransport=TsTransport;',c);
+  const e=new c.TsTransport(lib,{width:16,height:16,getContext:()=>({drawImage(){}})},audio);
+  e.duration=90;e.ready=true;e.makeInput=()=>({getPrimaryVideoTrack:async()=>video,getAudioTracks:async()=>[track],dispose(){disposed++}});
+  const s=await e.startAt(20,true);
+  const spin=async pred=>{for(let i=0;i<100&&!pred();i++)await new Promise(r=>setTimeout(r,1));assert.ok(pred())};
+  await spin(()=>s.waiters.video&&s.waiters.audio);
+  const tick=()=>{const [id,fn]=callbacks.entries().next().value;callbacks.delete(id);fn()};
+  tick();await spin(()=>s.waiters.video&&s.frames.length===8);
+  const waits=[s.queueWaits.video,s.queueWaits.audio],count=generated;
+  for(let i=0;i<20;i++){tick();await Promise.resolve()}
+  assert.deepEqual([s.queueWaits.video,s.queueWaits.audio],waits);
+  assert.equal(generated,count);assert.equal(s.frames.length,8);
+  assert.ok(s.nodes.size<=96);
+  e.paused=false;audio.currentTime=.6;tick();
+  await spin(()=>s.queueWaits.video>waits[0]&&s.queueWaits.audio>waits[1]);
+  assert.ok(s.peakFrames<=8&&s.peakNodes<=96);
+  e.stopSession();await Promise.all(s.tasks);
+  assert.equal(s.waiters.video,null);assert.equal(s.waiters.audio,null);assert.equal(s.frames.length,0);assert.equal(s.nodes.size,0);assert.equal(callbacks.size,0);assert.equal(disposed,1);assert.ok(closed>0);
+  console.log('WV_TS_BACKPRESSURE_NO_PAUSED_POLL PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
 /* Retry diagnostics preserve a bounded, sanitized sequence, not source data. */
 (async()=>{
   const nodes={video:{currentTime:0},playRetry:{disabled:false},playMsg:{textContent:''}};

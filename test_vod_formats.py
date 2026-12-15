@@ -559,6 +559,14 @@ class VODFormats(unittest.TestCase):
                                     drawn=canvas.evaluate('(c)=>c._wvTs.drawn')
                                     page.locator('#mediaSeek').evaluate("(e,t)=>{e.value=String(t);e.dispatchEvent(new Event('change',{bubbles:true}))}",target)
                                     page.wait_for_function("([t,drawn])=>{const e=document.querySelector('#experimentalTsCanvas')._wvTs;return e===window.__wvSeekEngine&&e.paused&&e.drawn>drawn&&Math.abs(e.confirmedPosition-t)<.2&&!document.getElementById('mediaForward10').disabled}",arg=[target,drawn],timeout=20000)
+                                    if target==65 and candidate:
+                                        # Actual paused decoder reaches bounded backpressure without
+                                        # repeatedly waking either producer or increasing its queues.
+                                        page.wait_for_function("()=>{const s=window.__wvSeekEngine.session;return s.waiters.video&&s.waiters.audio}",timeout=10000)
+                                        queues=page.evaluate("()=>{const s=window.__wvSeekEngine.session;return [s.queueWaits.video,s.queueWaits.audio,s.frames.length,s.nodes.size]}")
+                                        page.wait_for_timeout(500)
+                                        self.assertEqual(page.evaluate("()=>{const s=window.__wvSeekEngine.session;return [s.queueWaits.video,s.queueWaits.audio,s.frames.length,s.nodes.size]}"),queues)
+                                        print('WV_TS_PAUSED_QUEUE_STABLE_REAL PASS '+json.dumps({'frames':queues[2],'audioNodes':queues[3],'producerWakeupsDuringPause':0}),flush=True)
                                     # Time-coded audio: the first track is 440 Hz before 30s and
                                     # 660 Hz after 30s. Observe the decoded PCM from the actual
                                     # Web Audio graph, rather than trusting the timeline or metadata.
