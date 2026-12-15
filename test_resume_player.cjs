@@ -119,6 +119,23 @@ ctx.resumeReady=true;ctx.saveResume(true);
  console.log('Confirmed-frame history boundary: isolated profiles, stale scope, completion and no persisted credentials');
 }
 
+// A denied storage write must not be reported as a confirmed persisted checkpoint.
+{
+ const stored={},item={direct:true,version:'a',kind:'movie',id:'12',category:'7',name:'Fixture'};
+ let deny='';
+ const c=vm.createContext({profileKey:k=>k,localStorage:{getItem:k=>stored[k],setItem(k,v){if(deny==='all'||deny===k)throw Error('fixture quota');stored[k]=v}}});
+ vm.runInContext(js.slice(js.indexOf('function resumeKey('),js.indexOf('var pendingEpisodeResume='))+'\nvar lastResumeWrite=0;',c);
+ const key='x|a|movie|7|12',save=(pos,complete=false)=>c.persistVodCheckpoint(item,pos,90,complete,true);
+ assert.equal(save(25),true);
+ deny='all';assert.equal(save(40),false);assert.equal(c.readResume()[key].position,25);
+ deny='wv_recent_v1';assert.equal(save(45),false);assert.equal(c.readResume()[key].position,45);
+ deny='wv_resume_v1';assert.equal(save(55),false);assert.equal(c.readResume()[key].position,45);
+ assert.equal(save(90,true),false);assert.equal(c.readResume()[key].position,45);
+ deny='';assert.equal(save(60),true);assert.equal(c.readResume()[key].position,60);
+ assert.equal(save(90,true),true);assert.equal(c.readResume()[key],undefined);assert.equal(c.readRecent()[key].completed,true);
+ console.log('WV_CHECKPOINT_STORAGE_FAILURE_RESULT PASS');
+}
+
 let saved=JSON.parse(storage.wv_resume_v1),key=Object.keys(saved)[0];
 assert.equal(saved[key].position,120);assert.equal(saved[key].duration,3600);
 video.seeking=true;video.currentTime=3599;assert.equal(ctx.saveResume(true),false);assert.equal(JSON.parse(storage.wv_resume_v1)[key].position,120);assert.equal(JSON.parse(storage.wv_recent_v1)[key].completed,false);
