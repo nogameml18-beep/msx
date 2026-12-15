@@ -349,16 +349,43 @@ class VODFormats(unittest.TestCase):
                             print('WV_TS_DIAGNOSTIC '+json.dumps({'engine':True,'cache':True,'concurrency':True,'privacy':True}),flush=True)
                             # Cinema mode must consult the TS engine, not the hidden HTML video.
                             cinema=page.locator('#cinemaToggle')
-                            if cinema.get_attribute('aria-pressed')!='true':
+                            if standard_local:
+                                expect(cinema).to_be_hidden()
+                                expect(cinema).to_have_attribute('aria-pressed','true')
+                            elif cinema.get_attribute('aria-pressed')!='true':
                                 cinema.click()
                             page.wait_for_function("document.querySelector('#play').classList.contains('cinemaIdle')",timeout=8000)
                             expect(canvas).to_be_focused()
-                            page.keyboard.press('ArrowRight')
-                            expect(page.locator('#play')).not_to_have_class(re.compile(r'\bcinemaIdle\b'))
-                            expect(page.locator('#back')).to_be_focused()
-                            # Disable Cinema mode for the other transport checks.
-                            cinema.click()
-                            expect(cinema).to_have_attribute('aria-pressed','false')
+                            if standard_local:
+                                before=canvas.evaluate("c=>{const e=c._wvTs;window.__wvIdleEngine=e;return [e.currentTime,e.drawn]}")
+                                page.keyboard.press('ArrowRight')
+                                expect(page.locator('#play')).not_to_have_class(re.compile(r'\bcinemaIdle\b'))
+                                expect(page.locator('#mediaSeek')).to_be_focused()
+                                page.wait_for_function("""([p,d])=>{const e=window.__wvIdleEngine;
+                                    return e===document.querySelector('#experimentalTsCanvas')._wvTs&&e.drawn>d&&
+                                    e.confirmedPosition>=p+9.5&&e.confirmedPosition<p+12&&!document.getElementById('mediaToggle').disabled;
+                                }""",arg=before,timeout=15000)
+                                # A vertical command moves focus, never starts another decoder session.
+                                page.evaluate("window.__wvIdleSession=window.__wvIdleEngine.session")
+                                page.keyboard.press('ArrowDown')
+                                expect(page.locator('#mediaToggle')).to_be_focused()
+                                page.keyboard.press('ArrowUp')
+                                expect(page.locator('#mediaSeek')).to_be_focused()
+                                self.assertTrue(page.evaluate("window.__wvIdleEngine.session===window.__wvIdleSession"))
+                                page.keyboard.press('Enter')
+                                page.wait_for_function("window.__wvIdleEngine.paused&&!document.getElementById('mediaToggle').disabled")
+                                expect(page.locator('#mediaToggle')).to_be_focused()
+                                page.keyboard.press('Enter')
+                                page.wait_for_function("!window.__wvIdleEngine.paused&&!document.getElementById('mediaToggle').disabled")
+                                page.evaluate("delete window.__wvIdleEngine;delete window.__wvIdleSession")
+                                print('WV_STANDARD_LOCAL_TS_IDLE_REMOTE PASS',flush=True)
+                            else:
+                                page.keyboard.press('ArrowRight')
+                                expect(page.locator('#play')).not_to_have_class(re.compile(r'\bcinemaIdle\b'))
+                                expect(page.locator('#back')).to_be_focused()
+                                # Only the non-Cinema-only fixture has a visible mode switch.
+                                cinema.click()
+                                expect(cinema).to_have_attribute('aria-pressed','false')
                             print('WV_TS_CINEMA_IDLE '+json.dumps({'autoHide':True,'visibleCanvasFocus':True,'remoteWake':True}),flush=True)
                         page.locator('#mediaToggle').click()
                         page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused")

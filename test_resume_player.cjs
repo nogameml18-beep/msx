@@ -498,7 +498,10 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const tick=Array.from(callbacks.entries())[0];callbacks.delete(tick[0]);tick[1](200);assert.equal(ended,0);
   engine.currentTime=20;engine.confirmedPosition=20;pending.shift().reject(Error('fixture seek failure'));await first;
   assert.equal(failures.length,1);assert.deepEqual(seeks,[65]);assert.equal(checkpoints.length,0);
+  root.activeElement=nodes.mediaSeek;
   const next=binding.seek(45);const p=pending.shift();engine.currentTime=p.target;engine.confirmedPosition=p.target;engine.drawn++;p.resolve();await next;
+  assert.equal(nodes.mediaSeek.value,'45','focused seek bar must show the confirmed target when the command finishes');
+  assert.equal(nodes.mediaElapsed.textContent,'0:45');root.activeElement=null;
   assert.deepEqual(seeks,[65,45]);assert.equal(checkpoints[0].position,45);
   // Repeated keydown events coalesce; keyup drops repeats not yet submitted.
   const confirm=()=>{const p=pending.shift();engine.currentTime=p.target;engine.confirmedPosition=p.target;engine.drawn++;p.resolve()};
