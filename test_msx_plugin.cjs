@@ -103,6 +103,9 @@ function grid(data){
     const winPending=await call('home');grid(winPending);assert.equal(winPending.headline,'WhoVision | Ativação');assert.ok(!JSON.stringify(winPending).includes('link:'));assert.ok(winPending.items.some(i=>i.title==='02:00:00:00:00:01'));assert.ok(winPending.items.some(i=>i.title==='123456'));assert.ok(winPending.items.some(i=>i.id==='wv_activation_check'));
     assert.equal(storage.wv_native_token,nativeBefore);assert.ok(requests.slice(startWindows).every(([url])=>url==='/api/device/status'));
     console.log('WV_MSX_UWP_NO_EXTERNAL_LINK_OR_SETTINGS_CHANGE PASS');
+    statusOverride=null;
+    for(const missing of [null,undefined,'','  ','unknown','undefined','null',42]){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision | Compatibilidade');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Verificar novamente'));}
+    console.log('WV_MSX_UNKNOWN_PLATFORM_NO_EXTERNAL_LINK PASS');
     entryPlatform='tizen';validateLinks=0;statusOverride=null;
     const before=requests.length;
     for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){
