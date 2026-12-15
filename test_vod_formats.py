@@ -877,16 +877,27 @@ class VODFormats(unittest.TestCase):
                                 opened(formats)
                                 if standard_local:
                                     expect(page.locator('#wvLiveInfo')).to_be_visible()
-                                    # The Cinema-only full-screen controls open on entry.
+                                    # Fresh authorization and preview handoff may enter
+                                    # fullscreen with different initial control states.
+                                    # Explicitly open controls before testing Back.
+                                    if not page.locator('#play').evaluate("e=>e.classList.contains('wvLiveControlMode')"):
+                                        page.locator('#video').focus()
+                                        page.keyboard.press('Enter')
+                                    expect(page.locator('#play')).to_have_class(re.compile(r'\bwvLiveControlMode\b'))
                                     page.keyboard.press('Escape')
                                     expect(page.locator('#play')).to_be_visible()
                                     expect(page.locator('#video')).to_be_focused()
+                                    page.evaluate("window.__wvLiveEpoch=document.getElementById('video')._wvMediaEpoch")
                                     for key in ('ArrowLeft','ArrowRight'):
                                         page.keyboard.press(key)
                                         expect(page.locator('#wvQuickGuide')).to_be_visible()
+                                        page.keyboard.press('ArrowDown')
+                                        page.keyboard.press('ArrowUp')
+                                        self.assertTrue(page.evaluate("document.getElementById('video')._wvMediaEpoch===window.__wvLiveEpoch"))
                                         page.keyboard.press('Escape')
                                         expect(page.locator('#wvQuickGuide')).to_have_count(0)
                                         expect(page.locator('#video')).to_be_focused()
+                                    page.evaluate("delete window.__wvLiveEpoch")
                                     print('WV_STANDARD_LOCAL_LIVE_REMOTE PASS',flush=True)
                                 expect(canvas).to_have_count(0)
                                 self.assertTrue(page.locator('#video').evaluate("v=>v._wvMetric.live"))

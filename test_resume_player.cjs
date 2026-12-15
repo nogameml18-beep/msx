@@ -606,7 +606,10 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   const c=vm.createContext({playing:true,active:true,chosen:{kind:'movie'},resumeReady:true,retryPosition:18,$:id=>nodes[id],document:{activeElement:null},mediaClock:n=>String(Math.floor(n)),wakeCinema:()=>wakes++});
   vm.runInContext(js.slice(js.indexOf('function transportSeekable('),js.indexOf('function applyTransportFit(')),c);
   c.refreshTransport();writes=0;for(let i=0;i<20;i++)c.refreshTransport();assert.equal(writes,0);
-  video.currentTime=21;c.refreshTransport();assert.equal(writes,2);
+  c.document.activeElement=nodes.mediaSeek;
+  video.currentTime=21;c.refreshTransport();assert.equal(writes,2);assert.equal(nodes.mediaSeek.value,'21');
+  nodes.mediaSeek._wvNativeEditing=true;nodes.mediaSeek.value='70';video.currentTime=20;c.refreshTransport();assert.equal(nodes.mediaSeek.value,'70');
+  nodes.mediaSeek._wvNativeEditing=false;video.currentTime=21;c.refreshTransport();assert.equal(nodes.mediaSeek.value,'21');
   assert.equal(c.seekTransport(31),false);assert.equal(video.currentTime,21);assert.equal(c.retryPosition,18);assert.equal(wakes,0);
   assert.equal(c.seekTransport(45),true);assert.equal(video.currentTime,45);assert.equal(c.retryPosition,21);assert.equal(wakes,1);
   video._wvMetric={linearOnly:true};assert.equal(c.seekTransport(55),false);assert.equal(video.currentTime,45);

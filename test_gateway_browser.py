@@ -523,13 +523,13 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         raise
                     page.locator('#mediaToggle').click()
                     page.wait_for_function(f"({engine})?.{pos}>18",timeout=15000)
-                    if homologation and fmt=='ts':
-                        # A selected range must keep following playback until a
-                        # genuine input event starts an edit; focus is not an edit.
+                    if homologation:
+                        # All three VOD formats keep tracking playback while
+                        # the remote leaves focus on the timeline.
                         page.locator('#mediaSeek').focus()
                         initial_bar=int(page.locator('#mediaSeek').input_value())
                         page.wait_for_function(f"start=>{{const e=({engine}),bar=document.getElementById('mediaSeek');return !e.paused&&document.activeElement===bar&&Number(bar.value)>=start+1&&Math.abs(Number(bar.value)-e.currentTime)<1.5}}",arg=initial_bar,timeout=5000)
-                        print('WV_TS_FOCUSED_PROGRESS_REAL PASS '+json.dumps({'origin':protocol,'catalog':'m3u' if direct_m3u else 'xtream','initial':initial_bar,'current':int(page.locator('#mediaSeek').input_value())}),flush=True)
+                        print(('WV_TS_FOCUSED_PROGRESS_REAL PASS ' if fmt=='ts' else 'WV_NATIVE_FOCUSED_PROGRESS_REAL PASS ')+json.dumps({'format':fmt,'origin':protocol,'catalog':'m3u' if direct_m3u else 'xtream','initial':initial_bar,'current':int(page.locator('#mediaSeek').input_value())}),flush=True)
                     events=origin_events[before:]
                     self.assertTrue(events)
                     self.assertTrue(all(p==protocol for p,n,r in events),events)
