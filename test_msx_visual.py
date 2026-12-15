@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import pathlib
+import re
 import sys
 from urllib.parse import urlencode
 from PIL import Image
@@ -23,6 +24,10 @@ EXPECTED = {
     "categories": "Categoria 12",
     "personal-recent": "Visto por último",
     "personal-watching": "Continuar assistindo",
+    "cinema-entry-pending": "Abrir login e ativação",
+    "cinema-entry-mac": "Código de vínculo",
+    "cinema-entry-consent": "Entrar mantendo validação",
+    "cinema-entry-exit": "Não, continuar",
 }
 ART = """<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#433b80"/><stop offset="1" stop-color="#112335"/></linearGradient></defs><rect width="600" height="900" fill="url(#g)"/><circle cx="300" cy="350" r="130" fill="#7c65a5"/><path d="M0 750L300 430 600 750V900H0Z" fill="#141b29"/></svg>"""
 BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><defs><linearGradient id="g"><stop stop-color="#101019"/><stop offset="1" stop-color="#283b65"/></linearGradient></defs><rect width="1920" height="1080" fill="url(#g)"/><circle cx="1420" cy="470" r="280" fill="#645386"/><path d="M0 1080L1100 540 1920 900V1080Z" fill="#182037"/></svg>"""
@@ -81,10 +86,34 @@ def run():
                         const range = document.createRange(); range.selectNodeContents(n);
                         const box = range.getBoundingClientRect();
                         if (box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight)
-                          result.push({text: text.slice(0,180), x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height)});
+                          result.push({text: text.slice(0,180), x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height), color: getComputedStyle(n.parentElement).color, fontSize: getComputedStyle(n.parentElement).fontSize});
                       }
                       return result;
                     }""")
+                    if name in ("cinema-entry-pending", "cinema-entry-mac", "cinema-entry-consent", "cinema-entry-exit"):
+                        required = {
+                            "cinema-entry-pending": ["Bem-vindo ao WhoVision", "Informe o MAC", "Endereço MAC", "02:00:00:00:00:01", "Abrir login e ativação", "Ativar por MAC"],
+                            "cinema-entry-mac": ["Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "123456", "Verificar ativação", "Voltar"],
+                            "cinema-entry-consent": ["Entre direto no WhoVision", "Desativa a confirmação de links externos em todo o MSX.", "Links incompatíveis podem travar o MSX.", "Reative a validação nas configurações do MSX.", "Ativar abertura direta", "Entrar mantendo validação", "Fechar Media Station X"],
+                            "cinema-entry-exit": ["O Media Station X retornou", "Não, continuar", "Sim, sair"],
+                        }[name]
+                        bounds = []
+                        for needle in required:
+                            found = [r for r in data if needle.casefold() in r["text"].casefold()]
+                            assert found, f"Missing visible activation text: {needle}"
+                            r = max(found, key=lambda x: x["w"] * x["h"])
+                            assert r["x"] >= 0 and r["y"] >= 0 and r["x"] + r["w"] <= width + 1 and r["y"] + r["h"] <= height + 1, f"Clipped activation text: {needle}"
+                            if needle.startswith(('Informe o MAC', 'Desativa a confirmação', 'Links incompatíveis', 'Reative a validação', 'O Media Station X retornou')):
+                                rgb = [float(x) for x in re.findall(r'[0-9.]+', r['color'])[:3]]
+                                assert len(rgb) == 3 and min(rgb) >= 200, f'Low contrast activation instruction: {needle} / {r["color"]}'
+                            bounds.append((needle, r))
+                        for index, (a, r) in enumerate(bounds):
+                            for b, q in bounds[index+1:]:
+                                overlap_x = min(r["x"]+r["w"], q["x"]+q["w"]) - max(r["x"], q["x"])
+                                overlap_y = min(r["y"]+r["h"], q["y"]+q["h"]) - max(r["y"], q["y"])
+                                assert overlap_x <= 0 or overlap_y <= 0, f"Overlapping activation texts: {a} / {b}"
+                        print("WV_MSX_ACTIVATION_GEOMETRY PASS", label, flush=True)
+                        print("WV_MSX_ACTIVATION_LEGIBILITY PASS", label, flush=True)
                     screenshot = page.screenshot(path=str(OUT / (label + ".png")), animations="disabled")
                     report.append({"screen": label, "rendered": True, "visibleTextBounds": data})
                     print("WV_RENDERED", label, flush=True)

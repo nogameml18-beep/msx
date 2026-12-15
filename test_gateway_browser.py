@@ -260,16 +260,25 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         page.locator('#search').fill(term)
                         expect(page.locator('#content .caption').filter(has_text='busca concluída')).to_be_visible(timeout=30000)
                         expect(page.locator('#content .tile').filter(has_text=expected).first).to_be_visible()
+                    def assert_home_groups(expected):
+                        for kind,title,name in expected:
+                            section=page.locator('#content [data-result-kind='+kind+']')
+                            expect(section.get_by_role('heading',name=title,exact=True)).to_be_visible()
+                            expect(section.locator('.tile').filter(has_text=name).first).to_be_visible()
+                        self.assertEqual(page.locator('#content .searchGroup:not([hidden])').count(),3)
+                        self.assertEqual(page.locator('#content .searchGroup:not([hidden])').evaluate_all('(nodes)=>nodes.map(n=>n.dataset.resultKind)'),['movie','series','live'])
                     if not direct_m3u:
                         search_in('Início','ação','Série de ação')
                         expect(page.locator('#content .tile').filter(has_text='Canal teste 2')).to_be_visible()
                         expect(page.locator('#content .tile').filter(has_text='Filme 1').first).to_be_visible()
+                        assert_home_groups([('movie','Filmes','Filme 1'),('series','Séries','Série de ação'),('live','Canais','Canal teste 2')])
                     else:
                         # The shared query must yield all three content kinds in
                         # an indexed M3U catalogue, not just the first kind.
                         search_in('Início','2','Filme 2')
                         for name in ('Filme 2','Série de ação 2','Canal M3U 2'):
                             expect(page.locator('#content .tile').filter(has=page.get_by_text(name,exact=True)).first).to_be_visible()
+                        assert_home_groups([('movie','Filmes','Filme 2'),('series','Séries','Série de ação 2'),('live','Canais','Canal M3U 2')])
                         for tab,name in (('Filmes','Filme 2'),('Séries','Série de ação 2'),('Ao vivo','Canal M3U 2')):
                             search_in(tab,'2',name)
                             titles=page.locator('#content .tile .name').all_text_contents()
@@ -297,21 +306,30 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                     expect(page.locator('#content .grid .tile').first).to_be_focused()
                     page.locator('#topNav').get_by_role('button',name='Séries',exact=True).click()
                     page.locator('#searchShortcut').click()
-                    page.locator('#search').evaluate("(e)=>{e.value='ação';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                    page.locator('#search').evaluate("(e)=>{e.value='ação';e.dispatchEvent(new KeyboardEvent('keyup',{key:'Process',bubbles:true}))}")
                     expect(page.locator('#content .tile').filter(has_text='Série de ação').first).to_be_visible(timeout=30000)
                     print('WV_TV_SEARCH_COMMIT PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','legacyOK':True,'change':True,'resultFocus':True}),flush=True)
                     search_in('Início','Filme','Filme 1')
                     search_in('Filmes','Filme','Filme 1')
                     self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#content .tile')).every(b=>b.textContent.includes('Filme'))"))
+                    expect(page.locator('#content [data-search-kind]')).to_have_count(1)
+                    expect(page.locator('#content [data-search-kind=movie]')).to_be_visible()
                     search_in('Séries','ação','Série de ação')
+                    expect(page.locator('#content [data-search-kind]')).to_have_count(1)
+                    expect(page.locator('#content [data-search-kind=series]')).to_be_visible()
+                    print('WV_HOME_GROUPS_AND_FIXED_SEARCH_SCOPE PASS',flush=True)
                     self.assertTrue(page.evaluate("Array.from(document.querySelectorAll('#content .tile')).every(b=>!b.textContent.includes('Canal'))"))
                     for tab,term,expected in (('Filmes','Filme 2','Filme 2'),('Séries','ação','Série de ação')):
                         page.locator('#topNav').get_by_role('button',name=tab,exact=True).click()
                         field=page.get_by_role('textbox',name='Filtrar categorias')
                         expect(field).to_be_enabled()
-                        field.fill(term)
-                        expect(page.get_by_role('button',name='Pesquisar títulos',exact=True)).to_be_visible()
-                        legacy_key(13,'Unidentified')
+                        field.focus()
+                        field.evaluate('(e,v)=>{e.value=v;e.dispatchEvent(new KeyboardEvent("keyup",{key:"Process",bubbles:true}))}',term)
+                        legacy_key(13,'Unknown')
+                        expect(page.locator('#search')).to_have_value('')
+                        page.locator('#searchShortcut').click()
+                        page.locator('#search').fill(term)
+                        legacy_key(13,'Unknown')
                         expect(page.locator('#content .tile').filter(has_text=expected).first).to_be_visible(timeout=30000)
                         expect(page.locator('#content .caption').filter(has_text='busca concluída')).to_be_visible(timeout=30000)
                         titles=page.locator('#content .tile .name').all_text_contents()
@@ -342,8 +360,20 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                             observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
                             window.wvTsLoadingObserver=observer;
                         }""")
-                    page.locator('#detailPlay').click()
+                    play_calls=[]
+                    def observe_play_request(request):
+                        if request.url.split('?')[0].endswith(('/api/device/xtream/play','/api/device/catalog/play')):
+                            play_calls.append(request.url)
+                    if homologation:
+                        page.on('request',observe_play_request)
+                        page.locator('#detailPlay').evaluate('(b)=>{for(let n=0;n<5;n++)b.click()}')
+                    else:
+                        page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
+                    if homologation:
+                        page.remove_listener('request',observe_play_request)
+                        self.assertEqual(len(play_calls),1,'Repeated Assistir must authorize the movie only once')
+                        print('WV_VOD_OPEN_SINGLE_FLIGHT PASS '+json.dumps({'format':fmt,'origin':protocol,'requests':len(play_calls)}),flush=True)
                     self.assertEqual(resolve_calls,[],'Valid signed catalog token should avoid redundant resolve')
                     page.unroute('**/api/device/xtream/resolve',observe_resolve)
                     engine="document.querySelector('#experimentalTsCanvas')?._wvTs" if fmt=='ts' else "document.getElementById('video')"
@@ -364,6 +394,16 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         expect(page.locator('#mediaToggle')).to_be_enabled()
                         print('WV_PREMIUM_TS_LOADING '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'firstFrame':True,'loaderHidden':True}),flush=True)
                     if homologation:
+                        if fmt=='ts' or page.locator('#video').evaluate("v=>typeof v.requestVideoFrameCallback==='function'"):
+                            metrics="document.getElementById('experimentalTsCanvas')._wvMetric" if fmt=='ts' else "document.getElementById('video')._wvMetric"
+                            page.wait_for_function(f'Number.isFinite(({metrics}).firstFrameMs)&&Number.isFinite(({metrics}).actionFirstFrameMs)',timeout=10000)
+                            timing=page.evaluate(f'()=>({{frameMs:({metrics}).firstFrameMs,actionMs:({metrics}).actionFirstFrameMs}})')
+                            self.assertGreaterEqual(timing['actionMs'],timing['frameMs'])
+                            print('WV_CINEMA_FIRST_FRAME '+json.dumps({'format':fmt,'origin':protocol,**timing}),flush=True)
+                        # A burst of physical remote commands must keep the original playback session.
+                        page.evaluate("""()=>{const v=document.getElementById('video');window.__wvRemoteSession={video:v,epoch:v._wvMediaEpoch,mediaEngine:v._wvMediaEngine,ts:document.querySelector('#experimentalTsCanvas')?._wvTs}}""")
+                        initial_play_calls=len(play_calls)
+                        page.on('request',observe_play_request)
                         # Device OK variants must toggle playback, never select Back.
                         page.wait_for_function("document.getElementById('play').classList.contains('cinemaIdle')",timeout=10000)
                         legacy_key(13,'Unidentified')
@@ -380,8 +420,27 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         page.wait_for_function(f"({engine})?.paused")
                         expect(page.locator('#play')).to_be_visible()
                         expect(page.locator('#mediaToggle')).to_be_enabled()
-                        page.locator('#mediaSeek').focus()
+                        # Real remote sequence: OK leaves focus on pause, then Right.
+                        expect(page.locator('#mediaToggle')).to_be_focused()
                         baseline=page.evaluate(f"({engine}).currentTime")
+                        legacy_key(39,'Unknown')
+                        page.wait_for_function(f"start=>Math.abs(({engine}).{pos}-(start+10))<1.5",arg=baseline,timeout=15000)
+                        expect(page.locator('#mediaSeek')).to_be_focused()
+                        legacy_key(37,'Process')
+                        page.wait_for_function(f"start=>Math.abs(({engine}).{pos}-start)<1.5",arg=baseline,timeout=15000)
+                        baseline=page.evaluate(f"({engine}).currentTime")
+                        print('WV_MSX_LEGACY_OK_SEEK PASS '+json.dumps({'format':fmt,'origin':protocol}),flush=True)
+                        # Vertical arrows move focus, never trigger the native range step.
+                        page.keyboard.press('ArrowDown')
+                        expect(page.locator('#mediaToggle')).to_be_focused()
+                        page.keyboard.press('ArrowUp')
+                        expect(page.locator('#mediaSeek')).to_be_focused()
+                        legacy_key(40)
+                        expect(page.locator('#mediaToggle')).to_be_focused()
+                        legacy_key(38)
+                        expect(page.locator('#mediaSeek')).to_be_focused()
+                        self.assertAlmostEqual(page.evaluate(f"({engine}).currentTime"),baseline,delta=0.25)
+                        print('WV_VOD_VERTICAL_FOCUS PASS '+json.dumps({'format':fmt,'origin':protocol,'noSeek':True}),flush=True)
                         legacy_key(39)
                         page.wait_for_function(f"start=>Math.abs(({engine}).{pos}-(start+10))<1.5",arg=baseline,timeout=15000)
                         expect(page.locator('#mediaToggle')).to_be_enabled()
@@ -397,6 +456,45 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         legacy_key(37,repeat=True)
                         page.wait_for_function(f"start=>Math.abs(({engine}).{pos}-start)<1.5",arg=baseline,timeout=15000)
                         expect(page.locator('#mediaToggle')).to_be_enabled()
+                        if fmt=='ts':
+                            # Exercise actual DOM key handlers on the packaged Cinema
+                            # runtime while a real asynchronous seek is in flight.
+                            # Dispatch in one task so slow/fast runners cannot finish
+                            # decoding between the repeated keydown events.
+                            start_pos=page.evaluate(f"({engine}).confirmedPosition")
+                            for key,code,delta in (('ArrowRight',39,10),('ArrowLeft',37,-10)):
+                                drawn=page.evaluate(f"({engine}).drawn")
+                                page.evaluate("""([key,code])=>{
+                                    const bar=document.getElementById('mediaSeek');
+                                    const forward=document.getElementById('mediaForward10');
+                                    bar.focus();
+                                    const send=(type,repeat)=>{
+                                        const event=new KeyboardEvent(type,{key:'Unidentified',bubbles:true,cancelable:true,repeat});
+                                        Object.defineProperty(event,'keyCode',{value:code});
+                                        bar.dispatchEvent(event);
+                                        if(type==='keydown'&&!event.defaultPrevented)throw Error('Remote command not consumed');
+                                    };
+                                    send('keydown',false);
+                                    if(!forward.disabled)throw Error('Expected a real seek in flight');
+                                    for(let i=0;i<20;i++)send('keydown',true);
+                                    send('keyup',false);
+                                }""",[key,code])
+                                target=start_pos+delta
+                                page.wait_for_function(f"([t,d])=>{{const e=({engine});return e&&e.paused&&e.drawn>d&&Math.abs(e.confirmedPosition-t)<.25&&!document.getElementById('mediaForward10').disabled}}",arg=[target,drawn],timeout=20000)
+                                observed=page.evaluate(f"()=>({{position:({engine}).confirmedPosition,drawn:({engine}).drawn}})")
+                                # A queued repeat must not start after the first
+                                # confirmed frame. Paused playback must stay put.
+                                page.wait_for_timeout(500)
+                                self.assertEqual(page.evaluate(f"({engine}).drawn"),observed['drawn'])
+                                self.assertAlmostEqual(page.evaluate(f"({engine}).confirmedPosition"),observed['position'],delta=.01)
+                                self.assertAlmostEqual(observed['position'],target,delta=.25)
+                                start_pos=observed['position']
+                            print('WV_TS_REMOTE_RELEASE_REAL PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','origin':protocol,'repeatEventsPerDirection':20,'steps':[10,-10],'paused':True,'decodedFrames':True,'noQueuedSeekAfterRelease':True}),flush=True)
+                        page.remove_listener('request',observe_play_request)
+                        self.assertEqual(len(play_calls),initial_play_calls,'Remote commands must not authorize the movie again')
+                        self.assertTrue(page.evaluate("""()=>{const v=document.getElementById('video'),s=window.__wvRemoteSession;return s.video===v&&s.epoch===v._wvMediaEpoch&&s.mediaEngine===v._wvMediaEngine&&s.ts===document.querySelector('#experimentalTsCanvas')?._wvTs}"""),'Remote commands must preserve the original playback session')
+                        page.evaluate('delete window.__wvRemoteSession')
+                        print('WV_REMOTE_BURST_SAME_SESSION PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','format':fmt,'origin':protocol,'newAuthorizations':0}),flush=True)
                         print('WV_CINEMA_REMOTE_OK_AND_SEEK PASS '+json.dumps({'catalog':'m3u' if direct_m3u else 'xtream','format':fmt,'origin':protocol,'step':10,'repeat':True}),flush=True)
                     else:
                         page.locator('#mediaToggle').click()
@@ -425,6 +523,13 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
                         raise
                     page.locator('#mediaToggle').click()
                     page.wait_for_function(f"({engine})?.{pos}>18",timeout=15000)
+                    if homologation:
+                        # All three VOD formats keep tracking playback while
+                        # the remote leaves focus on the timeline.
+                        page.locator('#mediaSeek').focus()
+                        initial_bar=int(page.locator('#mediaSeek').input_value())
+                        page.wait_for_function(f"start=>{{const e=({engine}),bar=document.getElementById('mediaSeek');return !e.paused&&document.activeElement===bar&&Number(bar.value)>=start+1&&Math.abs(Number(bar.value)-e.currentTime)<1.5}}",arg=initial_bar,timeout=5000)
+                        print(('WV_TS_FOCUSED_PROGRESS_REAL PASS ' if fmt=='ts' else 'WV_NATIVE_FOCUSED_PROGRESS_REAL PASS ')+json.dumps({'format':fmt,'origin':protocol,'catalog':'m3u' if direct_m3u else 'xtream','initial':initial_bar,'current':int(page.locator('#mediaSeek').input_value())}),flush=True)
                     events=origin_events[before:]
                     self.assertTrue(events)
                     self.assertTrue(all(p==protocol for p,n,r in events),events)

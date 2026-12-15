@@ -106,11 +106,23 @@ export class TsTransport {
         const confirmed=this.confirmedPosition;
         this.intent++;this.paused=true;this.stopSession();this.position=confirmed;this.releaseSource();this.audio.suspend().catch(()=>{});
     }
+    // Each queue has one producer. Wait for consumption rather than polling
+    // a full queue every 12ms, especially while the audio clock is paused.
+    waitQueue(s,kind){
+        return new Promise(resolve=>{s.queueWaits[kind]++;s.waiters[kind]=resolve});
+    }
+    wakeQueue(s,kind){
+        const resolve=s.waiters[kind];if(resolve){s.waiters[kind]=null;resolve()}
+    }
+    audioQueueFull(s){return s.nodes.size>=96||s.audioUntil>this.currentTime+1.25}
     stopSession(){
         this.position=this.currentTime;this.epoch++;
         if(this.probe){const input=this.probe;this.probe=null;input.dispose()}
         const s=this.session;this.session=null;
         if(!s)return;
+        // Release suspended iterators on cancellation; their validity checks
+        // close any held sample instead of creating another frame/node.
+        this.wakeQueue(s,'video');this.wakeQueue(s,'audio');
         this.notifySubtitle('stop',{epoch:s.epoch,reason:'session-end'},s);
         cancelAnimationFrame(s.raf);
         for(const frame of s.frames)frame.frame.close();
@@ -118,14 +130,15 @@ export class TsTransport {
         for(const node of s.nodes){node.onended=null;try{node.stop()}catch{}node.disconnect();}
         s.nodes.clear();s.input.dispose();
     }
-    async startAt(target){
+    async startAt(target,strictSeek=false){
         this.stopSession();this.position=target;this.error=null;
         const epoch=this.epoch;
         await this.audio.suspend();
         if(this.closed||epoch!==this.epoch)throw Error('TS start canceled');
         const s={epoch:this.epoch,target,input:this.makeInput(),frames:[],nodes:new Set(),
             base:this.audio.currentTime+.1,audioUntil:target,lastFrame:target,videoDone:false,
-            audioDone:false,started:false,raf:0,peakFrames:0,peakNodes:0};
+            audioDone:false,started:false,firstDrawn:false,raf:0,peakFrames:0,peakNodes:0,
+            waiters:{video:null,audio:null},queueWaits:{video:0,audio:0}};
         this.session=s;
         const valid=()=>!this.closed&&this.session===s&&s.epoch===this.epoch;
         const fail=e=>{
@@ -150,7 +163,7 @@ export class TsTransport {
                 for await(const sample of new VideoSampleSink(video).samples(start)){
                     try{
                         if(!valid())return;
-                        while(valid()&&s.frames.length>=8)await wait(12);
+                        while(valid()&&s.frames.length>=8)await this.waitQueue(s,'video');
                         if(!valid())return;
                         s.frames.push({frame:sample.toVideoFrame(),t:sample.timestamp-first});
                         s.peakFrames=Math.max(s.peakFrames,s.frames.length);
@@ -163,12 +176,12 @@ export class TsTransport {
                     if(!valid())return;
                     const t=item.timestamp-first,skip=Math.max(0,target-t);
                     if(skip>=item.buffer.duration)continue;
-                    while(valid()&&(s.nodes.size>=96||s.audioUntil>this.currentTime+1.25))await wait(12);
+                    while(valid()&&this.audioQueueFull(s))await this.waitQueue(s,'audio');
                     if(!valid())return;
                     const when=s.base+Math.max(0,t-target);
                     if(s.started&&when<this.audio.currentTime-.08)throw Error('TS audio buffer underrun');
                     const node=this.audio.createBufferSource();node.buffer=item.buffer;node.connect(this.destination);
-                    s.nodes.add(node);node.onended=()=>{s.nodes.delete(node);node.disconnect()};
+                    s.nodes.add(node);node.onended=()=>{s.nodes.delete(node);node.disconnect();if(valid()&&!this.audioQueueFull(s))this.wakeQueue(s,'audio')};
                     try{node.start(when,skip)}catch(e){s.nodes.delete(node);node.disconnect();throw e}
                     s.audioUntil=Math.max(s.audioUntil,t+item.buffer.duration);
                     s.peakNodes=Math.max(s.peakNodes,s.nodes.size);
@@ -191,12 +204,25 @@ export class TsTransport {
                     while(s.frames.length&&s.frames[0].t<=now+.015){
                         if(last)last.frame.close();last=s.frames.shift();
                     }
+                    // A paused seek may land between sample timestamps. Present the
+                    // first actual sample rather than wait for a suspended audio clock.
+                    if(!last&&this.paused&&!s.firstDrawn&&s.frames.length)last=s.frames.shift();
                     if(last){
-                        try{this.ctx.drawImage(last.frame,0,0,this.canvas.width,this.canvas.height);
-                            this.drawn++;s.lastFrame=last.t;this.confirmedPosition=Math.max(0,Math.min(this.duration,last.t));
+                        try{
+                            // A discontinuity or bad index can yield a real frame
+                            // far from the requested timestamp. Never publish it
+                            // as a successful seek or overwrite the last checkpoint.
+                            // One second accommodates low frame rates and rounding.
+                            if(strictSeek&&!s.firstDrawn&&(!Number.isFinite(last.t)||Math.abs(last.t-target)>1)){
+                                fail(Error('TS seek frame outside requested position'));return;
+                            }
+                            this.ctx.drawImage(last.frame,0,0,this.canvas.width,this.canvas.height);
+                            this.drawn++;s.firstDrawn=true;s.lastFrame=last.t;this.confirmedPosition=Math.max(0,Math.min(this.duration,last.t));
                             this.notifySubtitle('frame',{epoch:s.epoch,mediaSeconds:this.confirmedPosition,videoTimestamp:first+last.t,sourceWidth:last.frame.displayWidth,sourceHeight:last.frame.displayHeight},s);
                         }finally{last.frame.close()}
                     }
+                    if(s.frames.length<8)this.wakeQueue(s,'video');
+                    if(!this.audioQueueFull(s))this.wakeQueue(s,'audio');
                     this.notifySubtitle('clock',{epoch:s.epoch,mediaSeconds:now,paused:this.paused},s);
                     if(!this.paused&&now>target+.25&&(
                         (!s.audioDone&&now>s.audioUntil+.1)||
@@ -222,8 +248,16 @@ export class TsTransport {
     async seek(seconds){
         if(!Number.isFinite(seconds)||!this.ready||this.closed)throw Error('Invalid seek');
         const intent=++this.intent,wasPaused=this.paused;
-        this.paused=true;const s=await this.startAt(Math.max(0,Math.min(this.duration-.1,seconds)));
-        if(intent!==this.intent||this.session!==s||this.error)throw this.error||Error('TS seek canceled');
+        this.paused=true;const s=await this.startAt(Math.max(0,Math.min(this.duration-.1,seconds)),true);
+        const valid=()=>!this.closed&&intent===this.intent&&this.session===s&&!this.error;
+        const deadline=performance.now()+8000;
+        // Do not release the control queue or persist a target until a real
+        // frame from this exact decoder session has been presented.
+        while(valid()&&!s.firstDrawn){
+            if(performance.now()>=deadline){const e=Error('TS seek first frame timeout');this.failSource(e);throw e}
+            await wait(12);
+        }
+        if(!valid())throw this.error||Error('TS seek canceled');
         if(!wasPaused){this.paused=false;await this.audio.resume()}
     }
     async selectAudio(index){

@@ -1,4 +1,5 @@
 /** Experimental bounded HTTP Range source. No persistent cache or URL logging. */
+import {TsCapabilityError} from './ts_transport.mjs';
 export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCache=1048576,prefetch='fileSystem',onSourceError=null,maxActiveReads=8,relayTicket=null}={}){
     if(!Number.isInteger(maxActiveReads)||maxActiveReads<1||maxActiveReads>16)throw Error('Invalid concurrent read policy');
     if(![32768,65536,131072].includes(blockSize)||![524288,1048576].includes(innerCache)||!['none','fileSystem','network'].includes(prefetch))throw Error('Invalid range cache policy');
@@ -10,14 +11,14 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
     const options={credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
     const controller=new AbortController(), blockLimit=blockSize, cacheLimit=8*1024*1024-innerCache, received={bytes:0,calls:0,hits:0,peakCacheBytes:0,evictions:0,activeReads:0,peakActiveReads:0,rejectedReads:0,peakPendingBlocks:0};
     const blocks=new Map(),pending=new Map(),seen=new Set();let cachedBytes=0,queue=Promise.resolve();
-    let total=null,strongEtag=null;
+    let total=null,strongEtag=null,terminalError=null;
     async function range(start,end){
-        if(controller.signal.aborted)throw Error('Source disposed');
+        assertActive();
         const request=new AbortController();
         const abort=()=>request.abort();
         controller.signal.addEventListener('abort',abort,{once:true});
         const timer=setTimeout(()=>request.abort(),8000);
-        try{return await readRange(start,end,request.signal)}finally{clearTimeout(timer);controller.signal.removeEventListener('abort',abort)}
+        try{return await readRange(start,end,request.signal)}catch(e){if(!controller.signal.aborted&&!terminalError)terminalError=e instanceof Error?e:Error('TS range failed');throw terminalError||e}finally{clearTimeout(timer);controller.signal.removeEventListener('abort',abort)}
     }
     async function readRange(start,end,signal){
         const headers={Range:'bytes='+start+'-'+(end-1)};if(relayTicket)headers['X-WV-Media-Grant']=relayTicket;
@@ -27,6 +28,9 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
            !Number.isSafeInteger(Number(match[3]))||Number(match[3])<end||
            (total!==null&&Number(match[3])!==total)||Number(response.headers.get('Content-Length'))!==end-start){
             if(response.body)await response.body.cancel();
+            // An initial 200 or malformed 206 proves the exact byte-range contract
+            // is not available. Do not classify 4xx/5xx or interrupted reads as permanent.
+            if(total===null&&(response.status===200||response.status===206))throw new TsCapabilityError('RANGE_UNAVAILABLE');
             throw Error('Origin did not provide the exact bounded range');
         }
         const etag=response.headers.get('ETag');
@@ -49,7 +53,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
         received.calls++;
         return bytes;
     }
-    function assertActive(){if(controller.signal.aborted)throw Error('Source disposed');}
+    function assertActive(){if(controller.signal.aborted)throw Error('Source disposed');if(terminalError)throw terminalError;}
     async function block(start){
         assertActive();
         if(blocks.has(start)){
@@ -58,7 +62,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
         if(pending.has(start)){received.hits++;return pending.get(start)}
         // Serialize network reads and coalesce overlapping requests.
         const job=queue.then(async()=>{
-            if(controller.signal.aborted)throw Error('Source disposed');
+            assertActive();
             const bytes=await range(start,Math.min(total,start+blockLimit));
             if(seen.has(start)){received.repeatedBytes=(received.repeatedBytes||0)+bytes.length;const repeated=received.repeatedBlocks||(received.repeatedBlocks=[]);if(repeated.length<256)repeated.push(start/blockLimit);}
             else if(seen.size<65536){seen.add(start);received.uniqueBytes=(received.uniqueBytes||0)+bytes.length;}else received.telemetryTruncated=true;
@@ -82,7 +86,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
     }
     let sizeRequest=null;
     function size(){
-        if(controller.signal.aborted)return Promise.reject(Error('Source disposed'));
+        try{assertActive()}catch(e){return Promise.reject(e)}
         if(total!==null)return Promise.resolve(total);
         if(!sizeRequest)sizeRequest=range(0,1).then(()=>total);
         return sizeRequest;
@@ -120,7 +124,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
     // changes eviction order, or waits for in-flight network operations.
     function readCached(start,end){
         if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end-start>1048576)throw Error('Invalid cached read');
-        if(controller.signal.aborted||total===null||end>total)return null;
+        if(controller.signal.aborted||terminalError||total===null||end>total)return null;
         const slices=[];
         for(let offset=start;offset<end;){
             const aligned=Math.floor(offset/blockLimit)*blockLimit,bytes=blocks.get(aligned);
@@ -135,7 +139,7 @@ export function createTsRangeSource({CustomSource},url,{blockSize=131072,innerCa
     }
     // Snapshot only: no network requests, no LRU changes, no retained byte copies.
     function cachedRanges(){
-        if(controller.signal.aborted)return [];
+        if(controller.signal.aborted||terminalError)return [];
         const ranges=[];
         for(const [start,bytes] of [...blocks.entries()].sort((a,b)=>a[0]-b[0])){
             const end=start+bytes.length,previous=ranges[ranges.length-1];

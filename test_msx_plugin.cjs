@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let failSave=false,historyWrites=0,rankFixture=false,rankFail=false,responseOverride=null,recentFixture=false;
+let validateLinks=0,failSave=false,historyWrites=0,rankFixture=false,rankFail=false,responseOverride=null,recentFixture=false;
 let handler, poll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 class XHR {
   open(method,url){if(setupFailure){setupFailure=false;throw Error('synthetic network setup failure')}this.url=url;}
@@ -36,7 +36,7 @@ class XHR {
     if(responseOverride&&this.url===responseOverride.path){result=responseOverride.body;if(responseOverride.status)this.status=responseOverride.status;}this.responseText=responseOverride&&this.url===responseOverride.path&&typeof responseOverride.raw==='string'?responseOverride.raw:JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
-vm.runInNewContext(process.env.WV_CINEMA_ONLY==='1'?script.replace('var cinemaOnly=false;','var cinemaOnly=true;'):script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)}},setInterval:f=>{poll=f;return 1}});
+vm.runInNewContext(process.env.WV_CINEMA_ONLY==='1'?script.replace('var cinemaOnly=false;','var cinemaOnly=true;'):script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)},requestData(key,cb){assert.equal(key,'info');cb({application:{settings:{validateLinks:validateLinks}}})}},setTimeout,clearTimeout,setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   if(result===null)return result;
   const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas','Catálogo M3U','Categorias'];
@@ -91,6 +91,25 @@ function grid(data){
       assert.ok(!screen.items.some(i=>String(i.title).includes('experimental')));
     }
     assert.ok(requests.slice(before).every(([url])=>url==='/api/device/status'));
+    validateLinks=1;
+    const consent=await call('home');grid(consent);
+    const ci=consent.pages[0].items;
+    assert.equal(consent.action,undefined);assert.equal(consent.restore,true);
+    assert.ok(ci.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
+    assert.equal(ci.find(i=>i.id==='wv_cinema_enter').action,'link:https://example.invalid/tv?from=msx');
+    assert.ok(ci.find(i=>i.id==='wv_direct_launch').action.includes('silent:settings:validate_links:0'));
+    assert.ok(ci.find(i=>i.id==='wv_entry_description').text.includes('todo o MSX'));
+    assert.ok(ci.find(i=>i.id==='wv_entry_risk').text.includes('Links incompatíveis podem travar o MSX'));
+    assert.ok(ci.find(i=>i.id==='wv_entry_reenable').text.includes('Reative a validação nas configurações do MSX'));
+    assert.equal(ci.filter(i=>i.focus===true).length,1);visual('cinema-entry-consent',consent);
+    validateLinks=0;storage.wv_cinema_unconfirmed_return_v1=String(Date.now());
+    const exit=await call('home');grid(exit);const ei=exit.pages[0].items;
+    assert.equal(exit.headline,'Deseja sair?');assert.equal(exit.action,undefined);assert.equal(exit.restore,true);
+    assert.ok(ei.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
+    assert.equal(ei.find(i=>i.id==='wv_cinema_enter').title,'Não, continuar');assert.equal(ei.find(i=>i.id==='wv_cinema_enter').action,'link:https://example.invalid/tv?from=msx');
+    assert.equal(ei.find(i=>i.id==='wv_cinema_exit').title,'Sim, sair');assert.equal(ei.find(i=>i.id==='wv_cinema_exit').action,'exit');visual('cinema-entry-exit',exit);
+    storage.wv_cinema_confirmed_exit_v1=String(Date.now());const closed=await call('home');assert.equal(closed.action,'system:tvx:exit');assert.equal(closed.restore,false);
+    console.log('WV_MSX_ENTRY_CONSENT_AND_EXIT_LAYOUT PASS');
     statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
     const pending=await call('home');pending.items=pending.pages[0].items;
     assert.ok(pending.items.some(i=>i.title==='Ativar por MAC'));
@@ -98,11 +117,22 @@ function grid(data){
     assert.equal(pending.items.find(i=>i.id==='wv_cinema_setup').action,'link:https://example.invalid/tv?from=msx');
     assert.ok(!pending.items.some(i=>i.title==='123456'));
     assert.ok(pending.items.some(i=>i.title==='02:00:00:00:00:01'));
+    assert.equal(pending.items.filter(i=>i.focus===true).length,1);
+    assert.equal(pending.items.find(i=>i.id==='wv_activation_mac_label').title,'Endereço MAC');
+    assert.equal(pending.items.find(i=>i.id==='wv_activation_mac_value').layout,'4,4,8,1');
+    assert.equal(pending.items.filter(i=>i.action).length,2);
+    assert.ok(pending.items.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
+    assert.equal(action(pending.items.find(i=>i.id==='wv_activation_mac')),'activate');
     assert.equal(pending.action,undefined);
     visual('cinema-entry-pending',pending);
     assert.ok(!pending.items.some(i=>String(i.action).startsWith('video:')));
     const mac=await call('activate');
-    assert.ok(mac.items.some(i=>i.title==='123456'));
+    assert.ok(mac.items.some(i=>i.title==='123456'));grid(mac);
+    assert.ok(mac.items.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
+    assert.equal(mac.items.filter(i=>i.focus===true).length,1);
+    assert.equal(action(mac.items.find(i=>i.id==='wv_activation_check')),'home');
+    visual('cinema-entry-mac',mac);
+    console.log('WV_MSX_ACTIVATION_SINGLE_FIELD_LAYOUT PASS');
     statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
     const denied=await call('xp123');
     assert.ok(denied.items.some(i=>i.title==='Acesso bloqueado'));

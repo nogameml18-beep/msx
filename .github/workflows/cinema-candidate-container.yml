@@ -1,8 +1,8 @@
 name: Cinema candidate container qualification
 on:
   push:
-    branches: [whovision-cinema-v1, homologacao-ativacao-premium, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical]
-    paths: [Dockerfile.cinema-candidate, Dockerfile.cinema-homologation, requirements.txt, build_media_assets.sh, build_cinema_ts_assets.sh, cinema_candidate.py, cinema_homologation.py, server.py, test_cinema_candidate.py, test_gateway_browser.py, test_browser_player.py, test_vod_formats.py, test_resume_player.cjs, hls_http_transport.py, cinema_http_transport.py, test_http_https_transport.py, test_hls_relay_endpoint.py, test_cinema_http_transport.py, test_cinema_relay_endpoint.py, 'experimental/**', .github/workflows/cinema-candidate-container.yml]
+    branches: [whovision-cinema-v1, homologacao-ativacao-premium, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical, feat/home-ranking-referencia-video, fix/msx-physical-remote-regression, fix/msx-consolidado-36-37]
+    paths: [Dockerfile, Dockerfile.cinema-candidate, Dockerfile.cinema-homologation, requirements.txt, build_media_assets.sh, build_cinema_ts_assets.sh, cinema_candidate.py, cinema_homologation.py, server.py, test_cinema_candidate.py, test_gateway_browser.py, test_browser_player.py, test_vod_formats.py, test_resume_player.cjs, test_msx_plugin.cjs, test_msx_visual.py, .github/workflows/msx-visual.yml, hls_http_transport.py, cinema_http_transport.py, test_http_https_transport.py, test_hls_relay_endpoint.py, test_cinema_http_transport.py, test_cinema_relay_endpoint.py, 'experimental/**', .github/workflows/cinema-candidate-container.yml, .github/workflows/admin-verification.yml, .github/workflows/http-https-transport.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,8 +23,10 @@ jobs:
           cid="$(docker run -d --network none -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           docker exec -i "$cid" python - <<'PY'
-          import hashlib, json, time, urllib.request, urllib.error
+          import hashlib, json, os, time, urllib.request, urllib.error
           from pathlib import Path
+          assert os.environ.get('WV_CINEMA_ONLY')=='1'
+          assert 'WV_CINEMA_TS_CANDIDATE' not in os.environ and 'WV_MEDIABUNNY_BUNDLE' not in os.environ
           from cinema_candidate import MODULES
           base='http://127.0.0.1:8080'
           for i in range(40):
@@ -38,6 +40,7 @@ jobs:
           with urllib.request.urlopen(base+'/tv',timeout=5) as r:
               html=r.read()
               assert b'window.__wvLabBoundedSource=true;' in html and b'AutomaticDvbObserver' in html
+              assert b'var cinemaOnly=true;' in html
           for name in sorted(MODULES):
               with urllib.request.urlopen(base+'/lab-ts/'+name,timeout=5) as r:
                   assert r.headers.get_content_type()=='application/javascript'
@@ -55,9 +58,10 @@ jobs:
           assert (root/'mediabunny-1.66.5.tgz').stat().st_size>0
           assert (root/'NOTICE.txt').stat().st_size>0
           assert not (Path('/app/experimental')/'dvb_ts_fixture.py').exists()
+          print('WV_CINEMA_PACKAGED_DEFAULT PASS')
           print('WV_CINEMA_CONTAINER '+json.dumps({'localOnly':True,'packagedModules':len(MODULES),'bundleDigest':True,'sourceAndLicense':True,'unknownAssetsDenied':True,'testFixturesExcluded':True}))
           PY
-          # Same image, explicitly disabled: verify the normal page and no TS modules.
+          # Same image, explicitly disabled: verify the page and no TS modules.
           docker rm -f "$cid" >/dev/null
           cid="$(docker run -d --network none -e WV_CINEMA_TS_CANDIDATE=0 -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-candidate:ci)"
           docker exec -i "$cid" python - <<'PY'
@@ -78,9 +82,9 @@ jobs:
           else: raise AssertionError('Disabled candidate exposed')
           print('WV_CINEMA_CONTAINER_DISABLED PASS')
           PY
-      - name: Build dedicated homologation deployment image
-        run: docker build -f Dockerfile.cinema-homologation -t whovision-cinema-homologation:ci .
-      - name: Verify homologation routes in a separate offline container
+      - name: Build standard deployment image (same runtime used for homologation qualification)
+        run: docker build -t whovision-cinema-homologation:ci .
+      - name: Verify standard image defaults, homologation routes and rollback in offline containers
         shell: bash
         run: |
           set -euo pipefail
@@ -95,6 +99,49 @@ jobs:
           }
           cid=""
           trap 'if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi; docker volume rm "$volume" >/dev/null 2>&1 || true' EXIT
+          # The ordinary wildcard-bound image must not expose the bundled runtime.
+          cid="$(docker run -d --network none -e WV_DB=/tmp/wv-standard.sqlite3 -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-homologation:ci)"
+          docker exec -i "$cid" python - <<'PY'
+          import hashlib,time,urllib.request,urllib.error
+          from pathlib import Path
+          root=Path('/app/vendor/cinema-ts')
+          assert hashlib.sha256((root/'mediabunny.mjs').read_bytes()).hexdigest()=='10d057e8c1083f9bcdbf7e7bd3a4bc48f71484c199574aabf8eaa60d9efd6b66'
+          for _ in range(40):
+              try:
+                  with urllib.request.urlopen('http://127.0.0.1:8080/tv',timeout=2) as r:
+                      assert b'window.__wvLabBoundedSource=true;' not in r.read()
+                  break
+              except OSError:time.sleep(.5)
+          else:raise AssertionError('Default server unavailable')
+          try:
+              urllib.request.urlopen('http://127.0.0.1:8080/lab-ts/mediabunny.mjs',timeout=5)
+          except urllib.error.HTTPError as e:assert e.code==404
+          else:raise AssertionError('Unapproved standard image exposed TS runtime')
+          print('WV_STANDARD_IMAGE_DEFAULT_GUARD PASS')
+          PY
+          docker rm -f "$cid" >/dev/null
+          # On an explicit loopback bind, the same image selects Cinema automatically.
+          cid="$(docker run -d --network none -e WV_BIND=127.0.0.1 -e WV_DB=/tmp/wv-standard.sqlite3 -e WV_ADMIN_EMAIL=fixture@example.invalid -e WV_ADMIN_PASSWORD="$password" whovision-cinema-homologation:ci)"
+          docker exec -i "$cid" python - <<'PY'
+          import os,time,urllib.request
+          for key in ('WV_CINEMA_ONLY','WV_CINEMA_TS_CANDIDATE','WV_MEDIABUNNY_BUNDLE'):
+              assert key not in os.environ,key
+          base='http://127.0.0.1:8080'
+          for _ in range(40):
+              try:
+                  with urllib.request.urlopen(base+'/tv',timeout=2) as r:
+                      html=r.read()
+                      assert b'var cinemaOnly=true;' in html and b'window.__wvLabBoundedSource=true;' in html
+                  break
+              except OSError:time.sleep(.5)
+          else:raise AssertionError('Packaged default Cinema unavailable')
+          with urllib.request.urlopen(base+'/msx/plugin.html',timeout=5) as r:
+              assert b'var cinemaOnly=true;' in r.read()
+          with urllib.request.urlopen(base+'/lab-ts/mediabunny.mjs',timeout=5) as r:
+              assert r.status==200 and len(r.read())>0
+          print('WV_STANDARD_IMAGE_LOOPBACK_CINEMA PASS')
+          PY
+          docker rm -f "$cid" >/dev/null
           cid="$(run_homologation)"
           # Wait for the service before exec; inspect an early exit explicitly.
           for attempt in $(seq 1 30); do
@@ -131,6 +178,8 @@ jobs:
           assert not Path('/tmp/wv-cinema-candidate.sqlite3').exists()
           status,html,_=request('/tv')
           assert status==200 and b'window.__wvLabBoundedSource=true;' in html and b'MPL-2.0' in html
+          assert b'var cinemaOnly=true;' in html
+          assert b'var cinemaOnly=true;' in request('/msx/plugin.html',HOST)[1]
           status,html,_=request('/tv','app.whovision.online')
           assert status==200 and b'window.__wvLabBoundedSource=true;' not in html
           status,html,_=request('/tv',SHORT_HOST)
@@ -198,8 +247,8 @@ jobs:
               finally:conn.close()
           print('WV_HOMOLOGATION_VOLUME_REUSE '+json.dumps({'databases':2,'integrity':True,'markersPreserved':True,'recreatedContainer':True,'optOutRollback':True,'msxEntryPreserved':True}))
           PY
-      - name: Qualify HTTP TS seek and resume and both Live catalogs using packaged homologation runtime
-        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical'
+      - name: Qualify HTTP TS seek and resume and both Live catalogs using standard packaged runtime
+        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'feat/home-ranking-referencia-video' || github.ref_name == 'fix/msx-physical-remote-regression' || github.ref_name == 'fix/msx-consolidado-36-37'
         shell: bash
         run: |
           set -euo pipefail
