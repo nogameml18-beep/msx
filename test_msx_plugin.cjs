@@ -5,7 +5,7 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let validateLinks=0,failSave=false,historyWrites=0,rankFixture=false,rankFail=false,responseOverride=null,recentFixture=false;
+let entryPlatform='tizen',validateLinks=0,failSave=false,historyWrites=0,rankFixture=false,rankFail=false,responseOverride=null,recentFixture=false;
 let handler, poll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 if(process.env.WV_ENTRY_FIRST==='1'){delete storage.wv_native_token;statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'12345678'}}}
 class XHR {
@@ -38,7 +38,7 @@ class XHR {
     if(responseOverride&&this.url===responseOverride.path){result=responseOverride.body;if(responseOverride.status)this.status=responseOverride.status;}this.responseText=responseOverride&&this.url===responseOverride.path&&typeof responseOverride.raw==='string'?responseOverride.raw:JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
-vm.runInNewContext(process.env.WV_CINEMA_ONLY==='1'?script.replace('var cinemaOnly=false;','var cinemaOnly=true;'):script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)},requestData(key,cb){assert.equal(key,'info');cb({application:{settings:{validateLinks:validateLinks}}})}},setTimeout,clearTimeout,setInterval:f=>{poll=f;return 1}});
+vm.runInNewContext(process.env.WV_CINEMA_ONLY==='1'?script.replace('var cinemaOnly=false;','var cinemaOnly=true;'):script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)},requestData(key,cb){assert.equal(key,'info');cb({platform:entryPlatform,application:{settings:{validateLinks:validateLinks}}})}},setTimeout,clearTimeout,setInterval:f=>{poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   if(result===null)return result;
   const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas','Catálogo M3U','Categorias'];
@@ -90,6 +90,20 @@ function grid(data){
     return;
   }
   if(process.env.WV_CINEMA_ONLY==='1'){
+    entryPlatform='uwp';
+    const nativeBefore=storage.wv_native_token, startWindows=requests.length;
+    for(const validation of [0,1]){
+      validateLinks=validation;
+      for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){
+        const win=await call(id);grid(win);assert.equal(win.headline,'WhoVision | Compatibilidade');assert.equal(win.action,undefined);
+        const serialized=JSON.stringify(win);assert.ok(!serialized.includes('link:'));assert.ok(!serialized.includes('validate_links'));assert.ok(!serialized.includes('device-token'));assert.equal(win.pages[0].items.filter(i=>i.focus===true).length,1);
+      }
+    }
+    statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
+    const winPending=await call('home');grid(winPending);assert.equal(winPending.headline,'WhoVision | Ativação');assert.ok(!JSON.stringify(winPending).includes('link:'));assert.ok(winPending.items.some(i=>i.title==='02:00:00:00:00:01'));assert.ok(winPending.items.some(i=>i.title==='123456'));assert.ok(winPending.items.some(i=>i.id==='wv_activation_check'));
+    assert.equal(storage.wv_native_token,nativeBefore);assert.ok(requests.slice(startWindows).every(([url])=>url==='/api/device/status'));
+    console.log('WV_MSX_UWP_NO_EXTERNAL_LINK_OR_SETTINGS_CHANGE PASS');
+    entryPlatform='tizen';validateLinks=0;statusOverride=null;
     const before=requests.length;
     for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){
       const screen=await call(id);grid(screen);
