@@ -435,6 +435,19 @@ class VODFormats(unittest.TestCase):
                         page.unroute('**/vod-fixture/direct.ts')
                         page.unroute('**/api/device/status')
                         page.unroute('**/api/device/xtream/play')
+                        if standard_local:
+                            page.wait_for_function("!document.getElementById('mediaToggle').disabled")
+                            page.locator('#mediaToggle').click()
+                            page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused&&!document.getElementById('mediaToggle').disabled")
+                            page.locator('#mediaSeek').evaluate("(e)=>{e.value='25';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                            page.wait_for_function("Math.abs(document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition-25)<.2&&!document.getElementById('mediaToggle').disabled")
+                            page.keyboard.press('Escape')
+                            expect(canvas).to_have_count(0)
+                            expect(resume).to_be_focused()
+                            self.assertGreater(float(resume.locator('.continueFill').evaluate("e=>parseFloat(e.style.width)")),65)
+                            resume.click()
+                            page.wait_for_function("()=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs;return e&&e.drawn>2&&e.confirmedPosition>=24.8&&e.confirmedPosition<28}",timeout=35000)
+                            print('WV_TS_HISTORY_FRESH_RESUME_NO_RELOAD PASS',flush=True)
                         page.keyboard.press('Escape')
                         # A failed open schedules recovery; leaving before the
                         # delay must cancel it, not reopen a title in another profile.

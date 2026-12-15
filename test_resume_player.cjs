@@ -612,6 +612,22 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   console.log('WV_TS_BACKPRESSURE_NO_PAUSED_POLL PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
+/* Return to the same logical history poster, even if the row is rebuilt/reordered. */
+(()=>{
+ const make=(key,top=100)=>({dataset:{personalKey:key},getBoundingClientRect:()=>({top}),focus(){focused=this}});
+ let focused=null,scrolled=0,remote=null,oldRemoved=false;
+ const original=make('movie-a'),other=make('movie-b'),replacement=make('movie-a',120),fallback=make('hero');
+ const old={contains:n=>n===original,querySelector:()=>({scrollLeft:80}),remove(){oldRemoved=true}};
+ const rail={scrollLeft:0,querySelectorAll:()=>[other,replacement]};
+ const hero={nextSibling:null,querySelector:()=>fallback};
+ const content={querySelector:sel=>sel==='.homeHero'?hero:sel==='.continueSection'?old:rail,insertBefore(){}};
+ const c=vm.createContext({document:{createDocumentFragment:()=>({})},window:{scrollBy:(x,y)=>scrolled=y},continueRow(){},usableFocus:n=>!!n,remoteFocus:n=>{remote=n}});
+ vm.runInContext(js.slice(js.indexOf('function refreshReturnedHistory('),js.indexOf('function continueRow(')),c);
+ assert.equal(c.refreshReturnedHistory(content,original),true);
+ assert.equal(focused,replacement);assert.equal(remote,replacement);assert.equal(rail.scrollLeft,80);assert.equal(scrolled,20);assert.equal(oldRemoved,true);
+ console.log('WV_HISTORY_RETURN_FRESH_LOGICAL_FOCUS PASS');
+})();
+
 /* Retry diagnostics preserve a bounded, sanitized sequence, not source data. */
 (async()=>{
   const nodes={video:{currentTime:0},playRetry:{disabled:false},playMsg:{textContent:''}};
