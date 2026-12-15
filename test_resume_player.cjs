@@ -501,7 +501,13 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   root.activeElement=nodes.mediaSeek;
   const next=binding.seek(45);const p=pending.shift();engine.currentTime=p.target;engine.confirmedPosition=p.target;engine.drawn++;p.resolve();await next;
   assert.equal(nodes.mediaSeek.value,'45','focused seek bar must show the confirmed target when the command finishes');
-  assert.equal(nodes.mediaElapsed.textContent,'0:45');root.activeElement=null;
+  assert.equal(nodes.mediaElapsed.textContent,'0:45');
+  engine.currentTime=46;binding.refresh();assert.equal(nodes.mediaSeek.value,'46','focus alone must not freeze playback progress');
+  nodes.mediaSeek.value='70';nodes.mediaSeek.listeners.input();engine.currentTime=47;binding.refresh();assert.equal(nodes.mediaSeek.value,'70','do not overwrite a real range edit');assert.equal(nodes.mediaElapsed.textContent,'0:47');
+  nodes.mediaSeek.listeners.pointercancel();assert.equal(nodes.mediaSeek.value,'47');
+  nodes.mediaSeek.value='71';nodes.mediaSeek.listeners.input();nodes.mediaSeek.listeners.blur();assert.equal(nodes.mediaSeek.value,'47');
+  assert.deepEqual(seeks,[65,45],'cancelled edits never seek');
+  engine.currentTime=45;binding.refresh();root.activeElement=null;
   assert.deepEqual(seeks,[65,45]);assert.equal(checkpoints[0].position,45);
   // Repeated keydown events coalesce; keyup drops repeats not yet submitted.
   const confirm=()=>{const p=pending.shift();engine.currentTime=p.target;engine.confirmedPosition=p.target;engine.drawn++;p.resolve()};

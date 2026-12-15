@@ -7,7 +7,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     const get=id=>{const n=root.querySelector('#'+id);if(!n)throw Error('Missing Cinema control '+id);return n};
     const bar=get('mediaSeek'),back=get('mediaBack10'),forward=get('mediaForward10'),toggle=get('mediaToggle'),
         elapsed=get('mediaElapsed'),duration=get('mediaDuration');
-    let pendingRelative=0,pendingAbsolute=null,pendingRepeat=0,disposed=false,busy=false,serial=0,lastSaved=null,lastSavedDrawn=-1,ended=false,endedAtDrawn=-1,raf=0,lastUpdate=0;
+    let pendingRelative=0,pendingAbsolute=null,pendingRepeat=0,disposed=false,busy=false,editingBar=false,serial=0,lastSaved=null,lastSavedDrawn=-1,ended=false,endedAtDrawn=-1,raf=0,lastUpdate=0;
     const valid=()=>!disposed&&isCurrent(scope);
     const clock=n=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'—';
     function checkpoint(force=false){
@@ -20,7 +20,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     }
     // Avoid repeated DOM mutations on resource-constrained TV WebViews.
     function put(node,property,value){if(node[property]!==value)node[property]=value}
-    function refresh(forcePosition=false){
+    function refresh(){
         const ready=valid()&&engine.ready&&!engine.closed&&!engine.error&&Number.isFinite(engine.duration)&&engine.duration>0;
         const usable=ready&&!busy;
         put(bar,'disabled',!ready);for(const button of [back,forward,toggle])put(button,'disabled',!usable);
@@ -28,7 +28,10 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
         // The decoder clock can move to a requested target before a frame exists.
         // Keep the visible position on the last actually presented frame while seeking.
         const displayed=busy?engine.confirmedPosition:engine.currentTime;
-        if(forcePosition||root.activeElement!==bar||!usable)put(bar,'value',String(ready?Math.floor(displayed):0));
+        // Focus alone is not editing: remote users can leave focus on the bar
+        // while the movie plays. Preserve only an actual uncommitted range edit.
+        if(!ready)editingBar=false;
+        if(!editingBar)put(bar,'value',String(ready?Math.floor(displayed):0));
         put(elapsed,'textContent',clock(displayed));
         put(duration,'textContent',ready?clock(engine.duration):'—');
         const label=engine.paused?'Reproduzir':'Pausar';
@@ -60,7 +63,7 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
             // An unconfirmed seek must not launch the queued relative or absolute seek.
             if(valid()&&id===serial){pendingAbsolute=null;pendingRelative=0;pendingRepeat=0;onError(e)}
         }finally{
-            if(valid()&&id===serial){busy=false;refresh(true);onCommandComplete(scope);if(pendingAbsolute!==null||pendingRelative||pendingRepeat){const target=(pendingAbsolute===null?engine.currentTime:pendingAbsolute)+pendingRelative+pendingRepeat;pendingAbsolute=null;pendingRelative=0;pendingRepeat=0;seek(target)}}
+            if(valid()&&id===serial){busy=false;refresh();onCommandComplete(scope);if(pendingAbsolute!==null||pendingRelative||pendingRepeat){const target=(pendingAbsolute===null?engine.currentTime:pendingAbsolute)+pendingRelative+pendingRepeat;pendingAbsolute=null;pendingRelative=0;pendingRepeat=0;seek(target)}}
         }
     }
     function seek(seconds){if(!valid()||!engine.ready||engine.closed||engine.error||!Number.isFinite(seconds))return;if(busy){pendingAbsolute=seconds;pendingRelative=0;pendingRepeat=0;return}return command(()=>engine.seek(Math.max(0,Math.min(engine.duration-.1,seconds))))}
@@ -69,7 +72,10 @@ export function bindTsControls({engine,root=document,scope,isCurrent,onCheckpoin
     const handlers=[
         [back,'click',()=>seekRelative(-10)],
         [forward,'click',()=>seekRelative(10)],
-        [bar,'change',()=>seek(Number(bar.value))],
+        [bar,'input',()=>{if(valid()&&!bar.disabled)editingBar=true}],
+        [bar,'change',()=>{const target=Number(bar.value);editingBar=false;seek(target);refresh()}],
+        [bar,'blur',()=>{editingBar=false;refresh()}],
+        [bar,'pointercancel',()=>{editingBar=false;refresh()}],
         [toggle,'click',()=>command(()=>engine.paused?engine.play():engine.pause())]
     ];
     function dispose(save=true){
