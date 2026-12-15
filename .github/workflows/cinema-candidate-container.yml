@@ -248,7 +248,7 @@ jobs:
           print('WV_HOMOLOGATION_VOLUME_REUSE '+json.dumps({'databases':2,'integrity':True,'markersPreserved':True,'recreatedContainer':True,'optOutRollback':True,'msxEntryPreserved':True}))
           PY
       - name: Qualify HTTP TS seek and resume and both Live catalogs using standard packaged runtime
-        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'feat/home-ranking-referencia-video' || github.ref_name == 'fix/msx-physical-remote-regression' || github.ref_name == 'fix/msx-consolidado-36-37'
+        if: github.ref_name == 'fix/msx-integracao-epg-abertura-direta' || github.ref_name == 'fix/msx-remote-search-home' || github.ref_name == 'fix/msx-search-remote-physical' || github.ref_name == 'feat/home-ranking-referencia-video' || github.ref_name == 'fix/msx-physical-remote-regression' || (github.ref_name == 'fix/msx-consolidado-36-37' || github.ref_name == 'fix/msx-integration-38-39-73875b1-858a1ba')
         shell: bash
         run: |
           set -euo pipefail
