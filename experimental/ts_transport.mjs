@@ -118,7 +118,7 @@ export class TsTransport {
         for(const node of s.nodes){node.onended=null;try{node.stop()}catch{}node.disconnect();}
         s.nodes.clear();s.input.dispose();
     }
-    async startAt(target){
+    async startAt(target,strictSeek=false){
         this.stopSession();this.position=target;this.error=null;
         const epoch=this.epoch;
         await this.audio.suspend();
@@ -195,7 +195,15 @@ export class TsTransport {
                     // first actual sample rather than wait for a suspended audio clock.
                     if(!last&&this.paused&&!s.firstDrawn&&s.frames.length)last=s.frames.shift();
                     if(last){
-                        try{this.ctx.drawImage(last.frame,0,0,this.canvas.width,this.canvas.height);
+                        try{
+                            // A discontinuity or bad index can yield a real frame
+                            // far from the requested timestamp. Never publish it
+                            // as a successful seek or overwrite the last checkpoint.
+                            // One second accommodates low frame rates and rounding.
+                            if(strictSeek&&!s.firstDrawn&&(!Number.isFinite(last.t)||Math.abs(last.t-target)>1)){
+                                fail(Error('TS seek frame outside requested position'));return;
+                            }
+                            this.ctx.drawImage(last.frame,0,0,this.canvas.width,this.canvas.height);
                             this.drawn++;s.firstDrawn=true;s.lastFrame=last.t;this.confirmedPosition=Math.max(0,Math.min(this.duration,last.t));
                             this.notifySubtitle('frame',{epoch:s.epoch,mediaSeconds:this.confirmedPosition,videoTimestamp:first+last.t,sourceWidth:last.frame.displayWidth,sourceHeight:last.frame.displayHeight},s);
                         }finally{last.frame.close()}
@@ -225,7 +233,7 @@ export class TsTransport {
     async seek(seconds){
         if(!Number.isFinite(seconds)||!this.ready||this.closed)throw Error('Invalid seek');
         const intent=++this.intent,wasPaused=this.paused;
-        this.paused=true;const s=await this.startAt(Math.max(0,Math.min(this.duration-.1,seconds)));
+        this.paused=true;const s=await this.startAt(Math.max(0,Math.min(this.duration-.1,seconds)),true);
         const valid=()=>!this.closed&&intent===this.intent&&this.session===s&&!this.error;
         const deadline=performance.now()+8000;
         // Do not release the control queue or persist a target until a real

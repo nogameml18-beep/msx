@@ -557,6 +557,32 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
   console.log('WV_TS_SEEK_WAIT_FOR_DRAWN_FRAME PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
+/* Exercise the actual TS startAt/render/seek path with a discontinuous sample.
+   The fake demuxer supplies timestamps; this is not a real-media qualification. */
+(async()=>{
+  let frames=new Map(),nextFrame=0,painted=0,closed=0,resumed=0,sourceReleased=0;
+  let timestamp=75;
+  const video={canDecode:async()=>true,getFirstTimestamp:async()=>100};
+  const track={canDecode:async()=>true};
+  const lib={VideoSampleSink:class{async *samples(){yield {timestamp:100+timestamp,toVideoFrame:()=>({close(){closed++}}),close(){}}}},AudioBufferSink:class{async *buffers(start){yield {timestamp:start,buffer:{duration:.5}}}}};
+  const audio={currentTime:0,suspend:async()=>{},resume:async()=>{resumed++},createBufferSource:()=>({connect(){},disconnect(){},start(){},stop(){}})};
+  const c=vm.createContext({performance:{now:()=>0},setTimeout,requestAnimationFrame:fn=>{frames.set(++nextFrame,fn);return nextFrame},cancelAnimationFrame:id=>frames.delete(id),console});
+  vm.runInContext(fs.readFileSync('experimental/ts_transport.mjs','utf8').replace(/export class /g,'class ')+'\nthis.TsTransport=TsTransport;',c);
+  const e=new c.TsTransport(lib,{width:16,height:16,getContext:()=>({drawImage(){painted++}})},audio);
+  e.ready=true;e.duration=90;e.paused=false;e.position=20;e.confirmedPosition=20;
+  e.makeInput=()=>({getPrimaryVideoTrack:async()=>video,getAudioTracks:async()=>[track],dispose(){}});
+  e.releaseSource=()=>{sourceReleased++};
+  const render=async()=>{for(let i=0;i<100&&!frames.size;i++)await new Promise(r=>setTimeout(r,5));assert.ok(frames.size,'decoder scheduled a frame');const [id,fn]=frames.entries().next().value;frames.delete(id);fn()};
+  const wrong=e.seek(45),rejected=assert.rejects(wrong,/TS seek frame outside requested position/);
+  await render();await rejected;
+  assert.equal(e.confirmedPosition,20);assert.equal(e.position,20);assert.equal(painted,0);assert.equal(closed,1);assert.equal(resumed,0);assert.equal(sourceReleased,1);assert.equal(e.paused,true);
+  timestamp=45.2;
+  const good=e.seek(45);await render();await good;
+  assert.ok(Math.abs(e.confirmedPosition-45.2)<.001);assert.equal(painted,1);assert.equal(closed,2);
+  e.stopSession();assert.equal(frames.size,0);
+  console.log('WV_TS_SEEK_TIMESTAMP_DISCONTINUITY_GUARD PASS');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
 /* Retry diagnostics preserve a bounded, sanitized sequence, not source data. */
 (async()=>{
   const nodes={video:{currentTime:0},playRetry:{disabled:false},playMsg:{textContent:''}};
