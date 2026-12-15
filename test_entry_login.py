@@ -133,6 +133,20 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#activation')).to_be_hidden(timeout=15000)
                     self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
                     self.assertEqual(registrations, [])
+                    # A single transient background failure must not reopen login.
+                    attempts=[]
+                    def transient(route):
+                        attempts.append(1)
+                        if len(attempts)==1: route.abort()
+                        else: route.continue_()
+                    page.route('**/api/device/status',transient)
+                    page.evaluate("window.dispatchEvent(new Event('online'))")
+                    page.wait_for_function("document.querySelector('#activation').classList.contains('hidden')")
+                    deadline=time.monotonic()+10
+                    while len(attempts)<2 and time.monotonic()<deadline: page.wait_for_timeout(100)
+                    self.assertGreaterEqual(len(attempts),2)
+                    expect(page.locator('#activation')).to_be_hidden()
+                    page.unroute('**/api/device/status',transient)
                     # Simulate only a network transport failure, not authorization.
                     page.route('**/api/device/status',lambda r:r.abort())
                     page.reload()
