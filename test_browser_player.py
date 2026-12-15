@@ -683,6 +683,28 @@ class BrowserTests(unittest.TestCase):
                     }""")
                     self.assertEqual(result,{'globalScans':0,'railScans':0,'moves':4,'restored':True})
                     print('WV_REMOTE_RAIL_FAST_PATH PASS '+json.dumps(result),flush=True)
+                    # Vertical repeated legacy remote keys cross the same two
+                    # rails without a document or descendant focus scan.
+                    vertical=page.evaluate("""() => {
+                        const first=document.activeElement,from=first.closest('.rail');
+                        const rails=Array.from(document.querySelectorAll('#content .rail,#content .continueRail')).filter(r=>r.getClientRects().length&&r.querySelector('.tile,.continueTile'));
+                        const to=rails[rails.indexOf(from)+1],docQuery=document.querySelectorAll,fromQuery=from.querySelectorAll,toQuery=to.querySelectorAll;
+                        let globalScans=0,railScans=0,moves=0;
+                        document.querySelectorAll=function(...args){globalScans++;return docQuery.apply(this,args)};
+                        from.querySelectorAll=function(...args){railScans++;return fromQuery.apply(this,args)};
+                        to.querySelectorAll=function(...args){railScans++;return toQuery.apply(this,args)};
+                        try{
+                            for(let n=0;n<12;n++){
+                                const key=new KeyboardEvent('keydown',{key:'Unidentified',bubbles:true,cancelable:true,repeat:true});
+                                Object.defineProperty(key,'keyCode',{value:n%2===0?40:38});
+                                document.activeElement.dispatchEvent(key);
+                                if(key.defaultPrevented&&(n%2===0?to:from).contains(document.activeElement))moves++;
+                            }
+                            return {globalScans,railScans,moves};
+                        }finally{document.querySelectorAll=docQuery;from.querySelectorAll=fromQuery;to.querySelectorAll=toQuery}
+                    }""")
+                    self.assertEqual(vertical,{'globalScans':0,'railScans':0,'moves':12})
+                    print('WV_HOME_VERTICAL_REMOTE_BURST PASS '+json.dumps(vertical),flush=True)
                     page.keyboard.press('ArrowDown')
                     expect(page.locator('.homeSection').filter(has=page.get_by_role('heading',name='Séries em destaque')).locator('.tile:focus')).to_have_count(1)
                     page.keyboard.press('ArrowUp')

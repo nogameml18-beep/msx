@@ -660,6 +660,24 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  console.log('WV_RECENT_AUTHORIZED_COVER_LAZY_SCOPE PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
+/* Home vertical remote navigation: visible cards only, no descendant scan. */
+(()=>{
+ const rect=(left,right)=>({left,right,width:right-left});
+ let checked=0;
+ const tile=(left,right,enabled=true)=>({enabled,classList:{contains:k=>k==='tile'},getBoundingClientRect:()=>rect(left,right)});
+ const cards=Array.from({length:60},(_,i)=>tile(i*100-2000,i*100-1910));
+ const rail={children:cards,classList:{contains:()=>false},getBoundingClientRect:()=>rect(0,500)};
+ const c=vm.createContext({usableFocus:n=>{checked++;return !!n&&n.enabled}});
+ vm.runInContext(js.slice(js.indexOf('function nearestVisibleHomeCard('),js.indexOf('function vodRemoteSeek(')),c);
+ assert.equal(c.nearestVisibleHomeCard(rail,245),cards[22]);assert.equal(checked,5);
+ cards[22].enabled=false;assert.equal(c.nearestVisibleHomeCard(rail,245),cards[21]);
+ const wrap=t=>({classList:{contains:k=>k==='continueCard'},getBoundingClientRect:t.getBoundingClientRect,querySelector:()=>t});
+ const history={children:cards.map(wrap),classList:{contains:k=>k==='continueRail'},getBoundingClientRect:rail.getBoundingClientRect};
+ assert.equal(c.nearestVisibleHomeCard(history,345),cards[23]);
+ rail.children.push({classList:{contains:()=>false}});assert.equal(c.nearestVisibleHomeCard(rail,345),null);
+ console.log('WV_HOME_VERTICAL_VISIBLE_CARD_FAST_PATH PASS');
+})();
+
 /* Retry diagnostics preserve a bounded, sanitized sequence, not source data. */
 (async()=>{
   const nodes={video:{currentTime:0},playRetry:{disabled:false},playMsg:{textContent:''}};
