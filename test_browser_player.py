@@ -465,6 +465,22 @@ class BrowserTests(unittest.TestCase):
                         native_exit.locator('#cinemaExitConfirm').click()
                         self.assertEqual(native_exit.evaluate('window.__exitCalls'),1)
                         self.assertEqual(native_exit.evaluate("localStorage.getItem('wv_native_token')"),web_token)
+                        # Simulate a cached document restored after committing
+                        # to exit; Chromium is not the physical native host.
+                        native_exit.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()))")
+                        with native_exit.expect_navigation(wait_until='domcontentloaded'):
+                            native_exit.evaluate("setTimeout(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})),0)")
+                        expect(native_exit.locator('#catalog')).to_be_visible()
+                        expect(native_exit.locator('#activation')).to_be_hidden()
+                        self.assertEqual(native_exit.evaluate("localStorage.getItem('wv_native_token')"),web_token)
+                        self.assertIsNone(native_exit.evaluate("localStorage.getItem('wv_cinema_confirmed_exit_v1')"))
+                        self.assertEqual(native_exit.evaluate('window.__exitCalls'),0)
+                        native_exit.locator('#topNav [data-nav=home]').focus()
+                        native_exit.keyboard.press('Escape')
+                        expect(native_exit.get_by_role('dialog',name='Deseja sair?')).to_be_visible()
+                        native_exit.keyboard.press('Enter')
+                        expect(native_exit.get_by_role('dialog',name='Deseja sair?')).to_be_hidden()
+                        print('WV_CINEMA_CACHED_EXIT_REENTRY PASS',flush=True)
                         native_exit.close()
                         reopened=ctx.new_page()
                         reopened.route(fake_origin+'/**',secure_fixture)

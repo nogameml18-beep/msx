@@ -678,6 +678,21 @@ saved=JSON.parse(storage.wv_resume_v1);key=Object.keys(saved)[0];assert.equal(sa
  console.log('WV_HOME_VERTICAL_VISIBLE_CARD_FAST_PATH PASS');
 })();
 
+/* Restore a cached, exited Cinema document through fresh session validation. */
+(()=>{
+ let reloads=0,removed=[];
+ const c=vm.createContext({cinemaOnly:true,msxCinema:true,cinemaBackLeaving:false,window:{location:{reload(){reloads++}}},localStorage:{removeItem:k=>removed.push(k)}});
+ vm.runInContext(js.slice(js.indexOf('function recoverExitedCinemaPage('),js.indexOf("window.addEventListener('pagehide',markUnexpectedCinemaReturn)")),c);
+ assert.equal(c.recoverExitedCinemaPage({persisted:true}),false);
+ c.cinemaBackLeaving=true;assert.equal(c.recoverExitedCinemaPage({persisted:false}),false);
+ c.msxCinema=false;assert.equal(c.recoverExitedCinemaPage({persisted:true}),false);
+ c.msxCinema=true;assert.equal(c.recoverExitedCinemaPage({persisted:true}),true);
+ assert.equal(reloads,1);assert.deepEqual(removed,['wv_cinema_confirmed_exit_v1','wv_cinema_unconfirmed_return_v1']);
+ c.localStorage.removeItem=()=>{throw Error('storage unavailable')};
+ assert.equal(c.recoverExitedCinemaPage({persisted:true}),true);assert.equal(reloads,2);
+ console.log('WV_CINEMA_CACHED_EXIT_RECOVERY_SCOPE PASS');
+})();
+
 /* Retry diagnostics preserve a bounded, sanitized sequence, not source data. */
 (async()=>{
   const nodes={video:{currentTime:0},playRetry:{disabled:false},playMsg:{textContent:''}};
