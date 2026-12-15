@@ -159,8 +159,10 @@ class EntryTests(unittest.TestCase):
                     expect(fresh_page.locator('#activation')).to_be_visible()
                     expect(fresh_page.locator('#state')).to_contain_text('Volte ao Media Station X e abra o WhoVision novamente.')
                     fresh_page.locator('#check').focus()
-                    fresh_page.keyboard.press('Escape')
-                    expect(fresh_page.locator('#entryExitMsx')).to_be_focused()
+                    for remote_key, code in [('Back', 4), ('ReturnBack', 461), ('Unidentified', 166), ('Escape', 27)]:
+                        fresh_page.locator('#check').focus()
+                        fresh_page.locator('#check').dispatch_event('keydown', {'key':remote_key,'keyCode':code,'bubbles':True,'cancelable':True})
+                        expect(fresh_page.locator('#entryExitMsx')).to_be_focused()
                     fresh_page.evaluate("localStorage.setItem('wv_native_token','invalid-fixture')")
                     fresh_page.locator('#check').click()
                     expect(fresh_page.locator('#state')).to_contain_text('Registro nativo não encontrado')
