@@ -7,6 +7,7 @@ const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
 let validateLinks=0,failSave=false,historyWrites=0,rankFixture=false,rankFail=false,responseOverride=null,recentFixture=false;
 let handler, poll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+if(process.env.WV_ENTRY_FIRST==='1'){delete storage.wv_native_token;statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'12345678'}}}
 class XHR {
   open(method,url){if(setupFailure){setupFailure=false;throw Error('synthetic network setup failure')}this.url=url;}
   setRequestHeader(){}
@@ -14,6 +15,7 @@ class XHR {
     const d=JSON.parse(body);requests.push([this.url,d]);let result;
     this.status=200;
     switch(this.url){
+      case '/api/device/register':assert.equal(process.env.WV_ENTRY_FIRST,'1');result={token:'device-token',code:'TEST',mac:'02:00:00:00:00:01'};break;
       case '/api/device/status':if(statusOverride){this.status=statusOverride.status;result=statusOverride.body;break}result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,playlist_id:mode==='xtream'?'test-x':'test-m',code:deviceCode,mac:'02:00:00:00:00:01'};break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
       case '/api/device/xtream/page':if(d.order==='recent'&&d.limit===8){const now=Math.floor(Date.now()/1000);result={version:'rev-x',count:recentFixture?4:0,next:null,items:recentFixture?[{kind:'movie',id:'501',category:'7',name:'Filme recente',added_at:now,logo:'https://example.invalid/recent.jpg'},{kind:'movie',id:'502',category:'7',name:'Filme antigo',added_at:now-40*86400},{kind:'movie',id:'503',category:'99',name:'Categoria externa',added_at:now},{kind:'movie',id:'504',category:'7',name:'Sem data'}]:[]};break}result={version:'rev-x',count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',logo:'https://example.invalid/cover.jpg',token:'private-ref'}]};if(recommendFixture&&d.kind==='movie'){result.items.push({kind:'movie',category:'7',id:'124',name:'Novo filme'},{kind:'movie',category:'99',id:'125',name:'Outra categoria'});result.count=3}break;
@@ -74,6 +76,19 @@ function grid(data){
   }
 }
 (async()=>{
+  if(process.env.WV_ENTRY_FIRST==='1'){
+    const entry=await call('home');grid(entry);
+    assert.equal(storage.wv_native_token,'device-token');
+    assert.equal(requests.filter(([u])=>u.endsWith('/register')).length,1);
+    assert.ok(entry.items.some(i=>i.id==='wv_cinema_setup'&&i.action==='link:https://example.invalid/tv?from=msx'));
+    assert.ok(entry.items.some(i=>i.id==='wv_activation_mac_value'));
+    assert.equal(entry.action,undefined);
+    const reopened=await call('home');grid(reopened);
+    assert.equal(requests.filter(([u])=>u.endsWith('/register')).length,1);
+    assert.equal(storage.wv_native_token,'device-token');
+    console.log('WV_MSX_FIRST_CONNECTION_AND_REGISTRATION_REUSE PASS');
+    return;
+  }
   if(process.env.WV_CINEMA_ONLY==='1'){
     const before=requests.length;
     for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){

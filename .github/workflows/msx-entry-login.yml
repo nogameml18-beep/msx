@@ -31,6 +31,8 @@ jobs:
       - name: Syntax and native protocol regression
         run: |
           python -m py_compile server.py test_entry_login.py
+          WV_ENTRY_FIRST=1 node test_msx_plugin.cjs
+          WV_ENTRY_FIRST=1 WV_CINEMA_ONLY=1 node test_msx_plugin.cjs
           node test_msx_plugin.cjs
           WV_CINEMA_ONLY=1 node test_msx_plugin.cjs
       - name: Browser entry lifecycle with unchanged engine selection

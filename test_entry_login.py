@@ -44,10 +44,11 @@ class EntryTests(unittest.TestCase):
                     # Register through the real native device endpoint and share its
                     # storage with the web entry, exactly as the native plugin does.
                     dev = ctx.request.post(base + '/api/device/register', data={}).json()
-                    ctx.add_init_script("localStorage.setItem('wv_native_token', " + __import__('json').dumps(dev['token']) + ")")
+                    # Seed once on the same origin, not on every navigation.
                     registrations = []
                     page.on('request', lambda r: registrations.append(1) if r.url.endswith('/api/device/register') else None)
                     page.goto(base + '/health')
+                    page.evaluate("(token)=>localStorage.setItem('wv_native_token',token)", dev['token'])
                     page.goto(base + '/tv?from=msx')
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                     expect(page.locator('#activation')).to_be_visible()
@@ -130,6 +131,7 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#catalog')).to_be_visible()
                     page.reload()
                     expect(page.locator('#activation')).to_be_hidden(timeout=15000)
+                    self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
                     self.assertEqual(registrations, [])
                     # Simulate only a network transport failure, not authorization.
                     page.route('**/api/device/status',lambda r:r.abort())
@@ -146,6 +148,20 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#activation')).to_be_visible()
                     expect(page.locator('#catalog')).to_be_hidden()
                     self.assertEqual(registrations, [])
+                    # Unshared or revoked registration cannot silently create a
+                    # second device. Returning with a valid token allows retry.
+                    fresh=browser.new_context(viewport={'width':1280,'height':720})
+                    fresh_page=fresh.new_page()
+                    fresh_regs=[]
+                    fresh_page.on('request',lambda r:fresh_regs.append(1) if r.url.endswith('/api/device/register') else None)
+                    fresh_page.goto(base+'/tv?from=msx')
+                    expect(fresh_page.locator('#activation')).to_be_visible()
+                    expect(fresh_page.locator('#state')).to_contain_text('Volte')
+                    fresh_page.evaluate("localStorage.setItem('wv_native_token','invalid-fixture')")
+                    fresh_page.locator('#check').click()
+                    expect(fresh_page.locator('#state')).to_contain_text('Registro nativo não encontrado')
+                    self.assertEqual(fresh_regs,[])
+                    fresh.close()
                     self.assertFalse(errors,errors)
                     browser.close()
             finally:
