@@ -1,0 +1,156 @@
+"""Entry-only browser regression against real routes and a disposable DB.
+Synthetic provider responses only. No live accounts, hosts, or screenshots of secrets.
+"""
+import os
+import re
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from http.server import ThreadingHTTPServer
+from playwright.sync_api import sync_playwright, expect
+from catalog_jobs import CatalogJobs
+from test_catalog_api import fake_open
+import server
+
+class EntryTests(unittest.TestCase):
+    def test_entry_lifecycle(self):
+        baseline = os.getenv('WV_ENTRY_BASELINE') == '1'
+        mode = 'before' if baseline else ('after-cinema' if os.getenv('WV_CINEMA_ONLY') == '1' else 'after-default')
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            server.DB = folder / 'devices.sqlite3'
+            server.PASSWORD = 'entry-test-fixture-password'
+            server.PUBLIC = ''; server.RAILWAY = False
+            server.SESSIONS.clear(); server.ATTEMPTS.clear(); server.init()
+            jobs = CatalogJobs(folder / 'catalog.sqlite3', opener=fake_open)
+            server.CATALOG_V3 = jobs
+            http = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            base = f'http://127.0.0.1:{http.server_port}'
+            try:
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch()
+                    ctx = browser.new_context(viewport={'width': 1280, 'height': 720})
+                    page = ctx.new_page()
+                    errors = []
+                    page.on('pageerror', lambda e: errors.append(type(e).__name__))
+                    start = ctx.request.get(base + '/msx/start.json').json()
+                    self.assertEqual(start['parameter'], 'content:request:interaction:home@' + base + '/msx/plugin.html')
+                    self.assertTrue(ctx.request.get(base + '/msx/plugin.html').ok)
+                    self.assertEqual(ctx.request.post(base + '/api/device/status', data={'token': 'invalid-fixture'}).status, 401)
+                    # Register through the real native device endpoint and share its
+                    # storage with the web entry, exactly as the native plugin does.
+                    dev = ctx.request.post(base + '/api/device/register', data={}).json()
+                    ctx.add_init_script("localStorage.setItem('wv_native_token', " + __import__('json').dumps(dev['token']) + ")")
+                    registrations = []
+                    page.on('request', lambda r: registrations.append(1) if r.url.endswith('/api/device/register') else None)
+                    page.goto(base + '/health')
+                    page.goto(base + '/tv?from=msx')
+                    expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
+                    expect(page.locator('#activation')).to_be_visible()
+                    out = Path(os.environ.get('WV_ENTRY_EVIDENCE_DIR', 'entry-evidence'))
+                    out.mkdir(parents=True, exist_ok=True)
+                    for width, height in ((1280, 720), (1920, 1080)):
+                        page.set_viewport_size({'width': width, 'height': height})
+                        if not baseline:
+                            expect(page.get_by_role('heading', name='Já é cliente?')).to_be_visible()
+                            expect(page.get_by_role('heading', name='Ative seu aparelho')).to_be_visible()
+                            expect(page.locator('#entryLoginMount input:disabled')).to_have_count(3)
+                            expect(page.locator('#pairing')).to_have_text(re.compile(r'^\d{6}$'))
+                            self.assertTrue(page.evaluate("""() => {
+                                const box = s => document.querySelector(s).getBoundingClientRect();
+                                const a=box('.entryLogin'), b=box('.entryRight'), m=box('#code'), p=box('#pairing'), c=box('#check');
+                                const mac=document.querySelector('#code');
+                                return a.right<=b.left && m.right<=p.left+1 &&
+                                    mac.scrollWidth<=mac.clientWidth+1 && c.bottom<=innerHeight+2 &&
+                                    document.documentElement.scrollWidth<=innerWidth+2;
+                            }"""))
+                            page.locator('#check').focus()
+                            expect(page.locator('#check')).to_be_focused()
+                        page.screenshot(path=str(out / f'{mode}-{width}x{height}.png'), animations='disabled',
+                                        mask=[page.locator('#code'),page.locator('#pairing'),page.locator('#device')])
+                    if baseline:
+                        browser.close()
+                        return
+                    page.set_viewport_size({'width':1280,'height':720})
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#entryExitMsx')).to_be_focused()
+                    page.locator('#entryExitMsx').click()
+                    expect(page).to_have_url(base+'/health')
+                    page.goto(base+'/tv?from=msx')
+                    expect(page.locator('#activation')).to_be_visible()
+                    expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
+                    self.assertEqual(registrations, [])
+                    # Server must reject an unauthenticated activation.
+                    unauth = ctx.request.post(base+'/api/admin/update', data={'action':'activate','code':dev['code'],'days':7})
+                    self.assertIn(unauth.status, (401,403))
+                    def api(path, payload):
+                        r = ctx.request.post(base+path, data=payload)
+                        self.assertIn(r.status, (200,202), path)
+                        return r.json()
+                    api('/api/admin/login', {'email':'admin@example.invalid','password':server.PASSWORD})
+                    api('/api/admin/provider', {'action':'add','url':'https://example.invalid'})
+                    api('/api/admin/update', {'action':'activate','code':dev['code'],'name':'Entry fixture','days':30})
+                    # Use the existing authorized-provider login permission.
+                    admin=ctx.new_page()
+                    admin.set_viewport_size({'width':390,'height':844})
+                    admin.goto(base+'/admin')
+                    expect(admin.locator('#app')).to_be_visible()
+                    admin.locator('#bottomNav button[data-page="clients"]').click()
+                    expect(admin.locator('.clientIdentity')).to_contain_text('Entry fixture')
+                    admin.locator('.clientIdentity').click()
+                    admin.once('dialog',lambda d:d.accept())
+                    admin.locator('[data-action="providerLogin"]').click()
+                    expect(admin.locator('[data-action="providerLogin"]')).to_have_text('Revogar conexão por provedor')
+                    admin.close()
+                    page.locator('#check').click()
+                    expect(page.locator('#providerLoginForm')).to_be_visible()
+                    page.locator('#connect-provider').focus()
+                    page.keyboard.press('ArrowDown')
+                    expect(page.locator('#connect-username')).to_be_focused()
+                    page.keyboard.press('ArrowDown')
+                    expect(page.locator('#connect-password')).to_be_focused()
+                    def login(user):
+                        page.locator('#connect-provider').fill('whovision')
+                        page.locator('#connect-username').fill(user)
+                        page.locator('#connect-password').fill('synthetic-fixture')
+                        with page.expect_response(lambda r:r.url.endswith('/api/device/provider/connect')) as response:
+                            page.locator('#providerLoginForm button').click()
+                        self.assertEqual(response.value.status,202)
+                        self.assertTrue(jobs.process_one())
+                    login('bad')
+                    expect(page.locator('#providerLoginForm [role=status]')).to_contain_text('Nenhum servidor aceitou',timeout=15000)
+                    expect(page.locator('#catalog')).to_be_hidden()
+                    expect(page.locator('#connect-password')).to_have_value('')
+                    login('alice')
+                    expect(page.locator('#activation')).to_be_hidden(timeout=15000)
+                    expect(page.locator('#catalog')).to_be_visible()
+                    page.reload()
+                    expect(page.locator('#activation')).to_be_hidden(timeout=15000)
+                    self.assertEqual(registrations, [])
+                    # Simulate only a network transport failure, not authorization.
+                    page.route('**/api/device/status',lambda r:r.abort())
+                    page.reload()
+                    expect(page.locator('#state')).to_contain_text('Reconecte ou tente novamente')
+                    expect(page.locator('#catalog')).to_be_hidden()
+                    page.unroute('**/api/device/status')
+                    page.locator('#check').click()
+                    expect(page.locator('#activation')).to_be_hidden(timeout=15000)
+                    with server.connect() as c:
+                        c.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())-1,dev['code']))
+                    page.reload()
+                    expect(page.locator('#state')).to_contain_text('Licença vencida')
+                    expect(page.locator('#activation')).to_be_visible()
+                    expect(page.locator('#catalog')).to_be_hidden()
+                    self.assertEqual(registrations, [])
+                    self.assertFalse(errors,errors)
+                    browser.close()
+            finally:
+                http.shutdown();http.server_close();thread.join()
+                jobs.close();server.CATALOG_V3=None
+
+if __name__ == '__main__':
+    unittest.main()
