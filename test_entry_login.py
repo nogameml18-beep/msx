@@ -59,7 +59,7 @@ class EntryTests(unittest.TestCase):
                             expect(page.get_by_role('heading', name='Já é cliente?')).to_be_visible()
                             expect(page.get_by_role('heading', name='Ative seu aparelho')).to_be_visible()
                             expect(page.locator('#entryLoginMount input:disabled')).to_have_count(3)
-                            expect(page.locator('#pairing')).to_have_text(re.compile(r'^\d{6}$'))
+                            page.wait_for_function("/^[0-9]{8}$/.test(document.querySelector('#pairing').textContent)")
                             self.assertTrue(page.evaluate("""() => {
                                 const box = s => document.querySelector(s).getBoundingClientRect();
                                 const a=box('.entryLogin'), b=box('.entryRight'), m=box('#code'), p=box('#pairing'), c=box('#check');
