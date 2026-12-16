@@ -39,7 +39,15 @@ class OfficialMsxAdapter(unittest.TestCase):
             # Explicit content item; never issue a global start action or external link.
             content={'type':'pages','headline':'Cinema — laboratório','cache':False,
                      'pages':[{'items':[{'type':'default','title':'Reproduzir teste Cinema',
-                      'layout':'2,3,12,2','focus':True,'action':'video:plugin:'+PLUGIN}]}]}
+                      'layout':'2,2,8,2','focus':True,'action':'video:plugin:'+PLUGIN}]}]}
+            # MSX default content grid is 12x6; compressed content is 16x8.
+            cols,rows=(16,8) if content.get('compress',False) else (12,6)
+            for page_data in content['pages']:
+                for item in page_data['items']:
+                    x,y,w,h=map(int,item['layout'].split(','))
+                    self.assertTrue(x>=0 and y>=0 and w>0 and h>0 and x+w<=cols and y+h<=rows,
+                                    'Fixture item exceeds MSX content grid: '+item['layout'])
+            print('WV_MSX_ADAPTER_ENTRY_GRID PASS',flush=True)
             requests=[];ranges=[]
             def fixture(route):
                 name=urlsplit(route.request.url).path.removeprefix(PREFIX)
