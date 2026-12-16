@@ -215,7 +215,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                         +'localStorage.setItem("__wv_lab_catalog_context_v1",JSON.stringify(ctx));'
                         +'localStorage.setItem("wv_native_profiles_v1:"+ctx.device,'+json.dumps(json.dumps(profiles))+');'
                         +'localStorage.setItem("wv_native_history_v1",'+json.dumps(json.dumps(history))+');'
-                        +'WvNativeCinemaLaunch.prepareCatalog({storage:localStorage,id:args.id,item:{kind:"movie",seq:args.selection.seq},'
+                        +'WvNativeCinemaLaunch.prepareCatalog({storage:localStorage,id:args.id,item:{kind:"movie",seq:args.selection.seq,name:"Filme teste"},'
                         +'getContext:()=>({active:true,scope,mode:ctx.mode,version:ctx.version}),request:()=>{throw Error("unexpected catalogue call")}})'
                         +'.catch(e=>{window.__wvLabPrepareFailure=e.message});')
                 context.add_init_script(script='if(window===window.top && location.origin==='+json.dumps(ORIGIN)+'){'+launch_module+';const args='+seed+';localStorage.setItem("wv_native_token",args.token);'+preparation+'}')
@@ -321,8 +321,28 @@ class OfficialMsxAdapter(unittest.TestCase):
                 frame.evaluate('() => {TVXVideoPlugin.setState(TVXVideoState.PLAYING,true); TVXVideoPlugin.applyState()}')
                 frame.wait_for_function('!lab.engine.paused && lab.player.getPosition()>5.2')
                 print('WV_MSX_OFFICIAL_SDK_DISPATCH_REAL_TS PASS',flush=True)
+                if resume_position is not None:
+                    # Pause and save a real frame, then seek to another position.
+                    # Stop must commit that last frame, not just the earlier pause.
+                    frame.evaluate('() => { TVXVideoPlugin.setState(TVXVideoState.PAUSED,true); TVXVideoPlugin.applyState(); }')
+                    frame.wait_for_function('lab.engine.paused')
+                    frame.evaluate('() => {TVXVideoPlugin.setPosition(24,false); TVXVideoPlugin.applyPosition()}')
+                    frame.wait_for_function('Math.abs(lab.player.getPosition()-24)<=1 && lab.calls.some(c=>c[0]==="setPosition" && c[1]===24)')
+                    expected_position=frame.evaluate('Math.floor(lab.engine.confirmedPosition)')
                 frame.evaluate('() => TVXVideoPlugin.stopPlayback()')
                 page.wait_for_function('(url)=>!Array.from(document.querySelectorAll("iframe")).some(f=>f.src.split("?")[0]===url)',arg=PLUGIN,timeout=15000)
+                if resume_position is not None:
+                    saved=json.loads(page.evaluate('localStorage.getItem("wv_native_history_v1")'))
+                    saved_rows=next(b['rows'] for b in saved if b['scope']==profile_scope)
+                    self.assertEqual(len(saved_rows),1)
+                    self.assertEqual(saved_rows[0]['position'],expected_position)
+                    self.assertEqual(saved_rows[0]['key'],'m|7')
+                    self.assertEqual(saved_rows[0]['name'],'Filme teste')
+                    self.assertEqual(next(b for b in saved if b['scope']==other_scope),history[1])
+                    recent=json.loads(page.evaluate('localStorage.getItem("wv_native_recent_v1")'))
+                    self.assertEqual(recent[0]['rows'][0]['position'],expected_position)
+                    self.assertFalse(recent[0]['rows'][0]['completed'])
+                    print('WV_MSX_OFFICIAL_STOP_HISTORY_CHECKPOINT PASS',flush=True)
                 print('WV_MSX_OFFICIAL_HOST_UNLOAD PASS',flush=True)
                 self.assertEqual(errors,[])
                 self.assertEqual(authorizations,[True])

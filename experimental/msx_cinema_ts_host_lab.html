@@ -15,16 +15,17 @@ TVXPluginTools.onReady(async function(){
         const id=new URL(location.href).searchParams.get('launch');
         // Fixture supplies catalogue context independently of the pending launch.
         // The selected profile is read using the existing native profile key.
-        const context=JSON.parse(localStorage.getItem('__wv_lab_catalog_context_v1')||'null');
-        let scope;
-        if(context){
+        function currentContext(){
+            const context=JSON.parse(localStorage.getItem('__wv_lab_catalog_context_v1')||'null');
+            if(!context)return null;
             const profiles=JSON.parse(localStorage.getItem('wv_native_profiles_v1:'+context.device)||'null');
             if(!profiles||!Array.isArray(profiles.profiles)||!profiles.profiles.some(p=>p.id===profiles.selected))throw Error('CATALOG_CHANGED');
             const parts=[context.device,context.list,context.version,context.mode];
             if(profiles.selected!=='principal')parts.push(profiles.selected);
-            scope=JSON.stringify(parts);
+            return {active:true,scope:JSON.stringify(parts),mode:context.mode,version:context.version};
         }
-        const {token,selection,resumePosition}=WvNativeCinemaLaunch.consume(localStorage,id,Date.now(),scope);
+        const scope=currentContext()?.scope;
+        const {token,selection,resumePosition,historyRecord}=WvNativeCinemaLaunch.consume(localStorage,id,Date.now(),scope);
         const controller=new AbortController();
         window.addEventListener('pagehide',()=>controller.abort(),{once:true});
         const media=await resolveNativeCinemaTs({origin:location.origin,request:fetch.bind(window),token,selection,signal:controller.signal});
@@ -32,7 +33,8 @@ TVXPluginTools.onReady(async function(){
         const audio = new AudioContext(), gain = audio.createGain();
         gain.connect(audio.destination);
         const engine = new TsTransport(lib,document.querySelector('canvas'),audio,gain,media.rangeSource(createTsRangeSource));
-        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain,{resumePosition});
+        const onCheckpoint=historyRecord?data=>WvNativeCinemaLaunch.saveCheckpoint({storage:localStorage,scope,token,record:historyRecord,getContext:currentContext,data}):undefined;
+        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain,{resumePosition,onCheckpoint});
         Object.assign(window.lab,{engine,player,audio,gain});
         for (const name of ['init','ready','play','pause','stop','setPosition','getUpdateData']) {
             const original=player[name];
