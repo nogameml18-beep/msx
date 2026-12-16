@@ -302,12 +302,23 @@ class EntryTests(unittest.TestCase):
                                 expect(notice).to_be_visible()
                                 expect(notice).to_contain_text('Lista do provedor (última consulta) — Vence em 1 dia')
                                 expect(notice).not_to_contain_text('Licença WhoVision — Vence')
-                                notice.get_by_role('button',name='Fechar',exact=True).click()
+                                notice.get_by_role('button',name='Entendi',exact=True).click()
                                 expect(notice).to_be_hidden()
                                 with screen.expect_response(lambda r:r.url.endswith('/api/device/status')):
                                     screen.locator('#refresh').click()
                                 expect(notice).to_be_hidden()
                                 print('WV_INDEPENDENT_LIST_EXPIRY_NOTICE PASS')
+                                # Reopening starts a new session; replace the list
+                                # while the notice is open, through the actual admin API.
+                                screen.reload()
+                                expect(notice).to_be_visible(timeout=15000)
+                                api('/api/admin/catalog/import',{'code':device['code'],'url':'https://example.invalid/get.php?username=alice&password=fixture&type=m3u_plus&output=m3u8'})
+                                self.assertTrue(jobs.process_one())
+                                renewed=api('/api/device/status',{'token':device['token']})
+                                self.assertEqual(renewed['playlist_expires'],1893456000)
+                                expect(notice).to_be_hidden(timeout=20000)
+                                expect(screen.locator('#catalog')).to_be_visible()
+                                print('WV_LIST_RENEWAL_DISMISSES_STALE_NOTICE PASS')
                             else:
                                 self.assertIsNone(state['playlist_expires'])
                                 expect(screen.locator('#settingsModal')).to_be_hidden()
