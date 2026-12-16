@@ -76,7 +76,6 @@ def run():
                         route.fulfill(status=200, content_type="image/svg+xml", body=out.getvalue(), headers={"Access-Control-Allow-Origin": "*"})
                         return
                     if route.request.url.endswith("/msx/cinema-bg.png"):
-                        import re
                         source = pathlib.Path("server.py").read_text()
                         match = re.search(r"base64\.b64decode\('([A-Za-z0-9+/=]+)'\),'image/png'", source)
                         if not match:
