@@ -62,18 +62,23 @@ class EntryTests(unittest.TestCase):
                             expect(page.get_by_role('heading', name='Ative seu aparelho')).to_be_visible()
                             expect(page.locator('#entryLoginMount input:disabled')).to_have_count(3)
                             page.wait_for_function("/^[0-9]{8}$/.test(document.querySelector('#pairing').textContent)")
-                            self.assertTrue(page.evaluate("""() => {
+                            expect(page.locator('#entryQr')).to_be_visible()
+                            page.wait_for_function("document.querySelector('#entryQr').naturalWidth>0")
+                            page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+                            layout=page.evaluate("""() => {
                                 const box = s => document.querySelector(s).getBoundingClientRect();
                                 const a=box('.entryLogin'), b=box('.entryRight'), m=box('#code'), p=box('#pairing'), c=box('#check');
                                 const mac=document.querySelector('#code'), q=box('#entryQr'), steps=box('.entrySteps'), foot=box('.entryFooter');
-                                return a.right<=b.left && m.right<=p.left+1 &&
-                                    mac.scrollWidth<=mac.clientWidth+1 && c.bottom<=innerHeight+2 &&
-                                    q.width>=90 && Math.abs(q.width-q.height)<=2 && q.right<=steps.left+1 &&
-                                    q.top>=m.bottom-1 && foot.bottom<=innerHeight+2 &&
-                                    document.documentElement.scrollWidth<=innerWidth+2;
-                            }"""))
-                            expect(page.locator('#entryQr')).to_be_visible()
-                            page.wait_for_function("document.querySelector('#entryQr').naturalWidth>0")
+                                return {
+                                    columns:a.right<=b.left,macKey:m.right<=p.left+1,
+                                    macFits:mac.scrollWidth<=mac.clientWidth+1,checkFits:c.bottom<=innerHeight+2,
+                                    qrSize:q.width>=90,qrSquare:Math.abs(q.width-q.height)<=2,qrSteps:q.right<=steps.left+1,
+                                    qrBelowMac:q.top>=m.bottom-1,footerFits:foot.bottom<=innerHeight+2,
+                                    viewportFits:document.documentElement.scrollWidth<=innerWidth+2,
+                                    measures:{width:innerWidth,height:innerHeight,qr:[q.x,q.y,q.width,q.height],mac:[m.x,m.y,m.width,m.height],stepsLeft:steps.left,checkBottom:c.bottom,footerBottom:foot.bottom,scrollWidth:document.documentElement.scrollWidth}
+                                };
+                            }""")
+                            self.assertTrue(all(v for k,v in layout.items() if k!='measures'),f'{mode} {width}x{height}: {layout}')
                             page.locator('#check').focus()
                             expect(page.locator('#check')).to_be_focused()
                         page.screenshot(path=str(out / f'{mode}-{width}x{height}.png'), animations='disabled',
