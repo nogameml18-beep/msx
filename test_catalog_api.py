@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer
@@ -19,7 +20,7 @@ def fake_open(url):
     if u.path=='/player_api.php':
         user=q['username'][0];action=q.get('action',[''])[0]
         category='1' if user=='alice' else '2'
-        if not action:result={'user_info':{'auth':0 if user=='bad' else 1,'status':'Active','exp_date':'1893456000' if user=='alice' else None}}
+        if not action:result={'user_info':{'auth':0 if user=='bad' else 1,'status':'Active','exp_date':'1893456000' if user=='alice' else str(int(time.time())+23*3600) if user=='expirytest' else None}}
         elif action.endswith('_categories'):result=[{'category_id':category,'category_name':'Categoria'}]
         elif action=='get_series':result=[{'series_id':8,'category_id':category,'name':'Series'}]
         elif action=='get_series_info':result={'episodes':{'1':[{'id':'9','title':'Pilot','episode_num':1,'container_extension':'mp4'}]}}

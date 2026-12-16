@@ -252,7 +252,7 @@ class EntryTests(unittest.TestCase):
                     # Use real API/worker operations, not a simulated status reply.
                     for order, source in (
                         ('license-first','https://example.invalid/catalog'),
-                        ('list-first','https://example.invalid/get.php?username=alice&password=fixture&type=m3u_plus&output=m3u8'),
+                        ('list-first','https://example.invalid/get.php?username=expirytest&password=fixture&type=m3u_plus&output=m3u8'),
                         ('back-to-back','https://example.invalid/catalog'),
                     ):
                         device=api('/api/device/register', {})
@@ -296,6 +296,21 @@ class EntryTests(unittest.TestCase):
                             self.assertTrue(state['catalog_ready'])
                             expect(screen.locator('#activation')).to_be_hidden(timeout=12000)
                             expect(screen.locator('#catalog')).to_be_visible(timeout=12000)
+                            if order=='list-first':
+                                self.assertGreater(state['expires'],state['playlist_expires'])
+                                notice=screen.locator('#settingsModal')
+                                expect(notice).to_be_visible()
+                                expect(notice).to_contain_text('Lista do provedor (última consulta) — Vence em 1 dia')
+                                expect(notice).not_to_contain_text('Licença WhoVision — Vence')
+                                notice.get_by_role('button',name='Fechar',exact=True).click()
+                                expect(notice).to_be_hidden()
+                                with screen.expect_response(lambda r:r.url.endswith('/api/device/status')):
+                                    screen.locator('#refresh').click()
+                                expect(notice).to_be_hidden()
+                                print('WV_INDEPENDENT_LIST_EXPIRY_NOTICE PASS')
+                            else:
+                                self.assertIsNone(state['playlist_expires'])
+                                expect(screen.locator('#settingsModal')).to_be_hidden()
                             self.assertEqual(extra_regs,[])
                             self.assertTrue(screen.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",device['token']))
                             screen.wait_for_function("(code)=>{try{const x=JSON.parse(localStorage.getItem('wv_entry_web_alive_v1'));return x.code===code&&Date.now()-x.at<10000}catch(e){return false}}",arg=device['code'])
