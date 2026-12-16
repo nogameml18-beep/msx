@@ -27,6 +27,13 @@ LAB_SELECTION = {'mode':'m3u','kind':'movie','version':'lab-revision','seq':7}
 
 class OfficialMsxAdapter(unittest.TestCase):
     def test_official_host(self):
+        self.qualify_host(auto_launch=False)
+
+    def test_official_host_documented_item_execution(self):
+        self.qualify_host(auto_launch=True)
+
+    def qualify_host(self, auto_launch):
+        evidence_suffix='auto' if auto_launch else 'manual'
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
         with tempfile.TemporaryDirectory() as tmp:
             media=Path(tmp)/'fixture.ts'
@@ -122,31 +129,40 @@ class OfficialMsxAdapter(unittest.TestCase):
                     route.fulfill(status=200,content_type='application/json',body=json.dumps(content),headers={'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'})
                 page.route('**/__wv_visual_fixture__*',start_fixture)
                 try:
-                    # Web-host laboratory only: disable the overlay remote and use mouse input.
-                    # Official URL parameters: remote=0, pointer=1, input=2.
-                    page.goto(ORIGIN+'/?'+urlencode({'start':'content:'+START,'remote':0,'pointer':1,'input':2}),wait_until='domcontentloaded',timeout=30000)
-                    page.wait_for_function("() => document.body && document.body.innerText.toLowerCase().includes('reproduzir teste cinema')",timeout=25000)
-                    self.assertIn('start.json',requests,'MSX did not request the start fixture')
-                    page.screenshot(path=str(EVIDENCE/'entry.png'))
-                    print('WV_MSX_OFFICIAL_ENTRY_RENDERED PASS',flush=True)
-                    self.assertTrue(page.evaluate('(id)=>JSON.parse(localStorage.getItem("wv_native_cinema_launch_v1")||"null")?.id===id',LAB_LAUNCH),'Launch must exist before item selection')
-                    # Select the actual visible item; body text alone does not prove focus.
-                    item=page.get_by_text('Reproduzir teste Cinema',exact=True).filter(visible=True)
-                    item.wait_for(state='visible',timeout=15000)
-                    self.assertEqual(item.count(),1,'Expected one visible playable item')
-                    # The MSX focus marker may legitimately receive the pointer
-                    # above the title. Use real browser input at its visible center
-                    # rather than forcing a DOM click or calling the playback API.
-                    box=item.bounding_box()
-                    self.assertIsNotNone(box,'Visible title has no layout box')
-                    x,y=box['x']+box['width']/2,box['y']+box['height']/2
-                    hit=page.evaluate("([x,y])=>{const e=document.elementFromPoint(x,y);return e?{tag:e.tagName,id:e.id,cls:typeof e.className==='string'?e.className:''}:null}",[x,y])
-                    self.assertIsNotNone(hit,'No visible pointer target')
-                    print('WV_MSX_OFFICIAL_POINTER_TARGET',json.dumps(hit),flush=True)
-                    page.mouse.click(x,y)
-                    print('WV_MSX_OFFICIAL_POINTER_SENT',flush=True)
+                    start='content:'+START
+                    if auto_launch:
+                        # Documented MSX focus separator, only in this isolated fixture.
+                        # This is not a user input or physical remote qualification.
+                        page.goto(ORIGIN+'/?'+urlencode({'start':start+'>index:0>execute'}),wait_until='domcontentloaded',timeout=30000)
+                        page.wait_for_function("() => document.body && document.body.innerText.toLowerCase().includes('reproduzir teste cinema') || document.querySelector('iframe')",timeout=25000)
+                        self.assertIn('start.json',requests)
+                        print('WV_MSX_DOCUMENTED_ITEM_EXECUTION_REQUESTED',flush=True)
+                    else:
+                        # Web-host laboratory only: disable the overlay remote and use mouse input.
+                        # Official URL parameters: remote=0, pointer=1, input=2.
+                        page.goto(ORIGIN+'/?'+urlencode({'start':'content:'+START,'remote':0,'pointer':1,'input':2}),wait_until='domcontentloaded',timeout=30000)
+                        page.wait_for_function("() => document.body && document.body.innerText.toLowerCase().includes('reproduzir teste cinema')",timeout=25000)
+                        self.assertIn('start.json',requests,'MSX did not request the start fixture')
+                        page.screenshot(path=str(EVIDENCE/f'entry-{evidence_suffix}.png'))
+                        print('WV_MSX_OFFICIAL_ENTRY_RENDERED PASS',flush=True)
+                        self.assertTrue(page.evaluate('(id)=>JSON.parse(localStorage.getItem("wv_native_cinema_launch_v1")||"null")?.id===id',LAB_LAUNCH),'Launch must exist before item selection')
+                        # Select the actual visible item; body text alone does not prove focus.
+                        item=page.get_by_text('Reproduzir teste Cinema',exact=True).filter(visible=True)
+                        item.wait_for(state='visible',timeout=15000)
+                        self.assertEqual(item.count(),1,'Expected one visible playable item')
+                        # The MSX focus marker may legitimately receive the pointer
+                        # above the title. Use real browser input at its visible center
+                        # rather than forcing a DOM click or calling the playback API.
+                        box=item.bounding_box()
+                        self.assertIsNotNone(box,'Visible title has no layout box')
+                        x,y=box['x']+box['width']/2,box['y']+box['height']/2
+                        hit=page.evaluate("([x,y])=>{const e=document.elementFromPoint(x,y);return e?{tag:e.tagName,id:e.id,cls:typeof e.className==='string'?e.className:''}:null}",[x,y])
+                        self.assertIsNotNone(hit,'No visible pointer target')
+                        print('WV_MSX_OFFICIAL_POINTER_TARGET',json.dumps(hit),flush=True)
+                        page.mouse.click(x,y)
+                        print('WV_MSX_OFFICIAL_POINTER_SENT',flush=True)
                 except Exception:
-                    page.screenshot(path=str(EVIDENCE/'entry-failed.png'))
+                    page.screenshot(path=str(EVIDENCE/f'entry-failed-{evidence_suffix}.png'))
                     print('WV_MSX_OFFICIAL_ENTRY_DIAGNOSTIC',json.dumps({'requests':requests,'body':page.locator('body').inner_text(timeout=3000)[:1200],'errors':errors[:10]},ensure_ascii=False),flush=True)
                     raise
                 frame=None
@@ -155,7 +171,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                     if frame:break
                     page.wait_for_timeout(200)
                 if frame is None:
-                    page.screenshot(path=str(EVIDENCE/'plugin-not-loaded.png'))
+                    page.screenshot(path=str(EVIDENCE/f'plugin-not-loaded-{evidence_suffix}.png'))
                     print('WV_MSX_OFFICIAL_PLUGIN_DIAGNOSTIC',json.dumps({'requests':requests,'frames':[urlsplit(f.url).path for f in page.frames],'errors':errors[:10]},ensure_ascii=False),flush=True)
                 self.assertIsNotNone(frame,'MSX did not load the video plugin iframe')
                 frame.wait_for_function('window.lab && (lab.failure || (lab.engine && lab.engine.drawn>0 && lab.player.getPosition()>0.2))',timeout=30000)
@@ -175,7 +191,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                 print('WV_MSX_OFFICIAL_AUTHORIZED_RANGE PASS: one synthetic session, grant on every media request',flush=True)
                 self.assertTrue(any(s==200 for s in sdk),sdk)
                 self.assertTrue(frame.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,160,90).data).some((x,i)=>i%4!==3&&x!==0)'))
-                page.screenshot(path=str(EVIDENCE/'real-frame.png'))
+                page.screenshot(path=str(EVIDENCE/f'real-frame-{evidence_suffix}.png'))
                 print('WV_MSX_OFFICIAL_HOST_REAL_FRAME PASS',flush=True)
                 # Exercise the documented SDK dispatch methods, not direct player calls.
                 # This is not a physical-remote or Windows UWP test.
