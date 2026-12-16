@@ -18,6 +18,11 @@ PREFIX = '/__wv_adapter_lab__/'
 PLUGIN = ORIGIN + PREFIX + 'player.html'
 START = ORIGIN + '/__wv_visual_fixture__.json'
 EVIDENCE = Path('msx-adapter-evidence')
+PLAY = ORIGIN + '/api/device/catalog/play'
+RANGE = ORIGIN + '/api/device/cinema-range.ts'
+LAB_TOKEN = 'synthetic-native-session-only'
+LAB_GRANT = 'A'*43
+LAB_SELECTION = {'mode':'m3u','kind':'movie','version':'lab-revision','seq':7}
 
 class OfficialMsxAdapter(unittest.TestCase):
     def test_official_host(self):
@@ -31,11 +36,12 @@ class OfficialMsxAdapter(unittest.TestCase):
                 '-b:a','64k','-f','mpegts',str(media)],check=True,timeout=45)
             assets={'player.html':(ROOT/'msx_cinema_ts_host_lab.html','text/html; charset=utf-8'),
                     'adapter.js':(ROOT/'msx_cinema_ts_adapter.cjs','application/javascript'),
+                    'session.js':(ROOT/'msx_cinema_ts_session.cjs','application/javascript'),
                     'mediabunny.mjs':(bundle,'application/javascript'),
                     'ts_transport.mjs':(ROOT/'ts_transport.mjs','application/javascript'),
                     'ts_range_source.mjs':(ROOT/'ts_range_source.mjs','application/javascript'),
                     'ts_languages.mjs':(ROOT/'ts_languages.mjs','application/javascript'),
-                    'fixture.ts':(media,'video/mp2t')}
+                    }
             # Explicit content item; never issue a global start action or external link.
             content={'type':'pages','headline':'Cinema — laboratório','cache':False,
                      'pages':[{'items':[{'type':'default','title':'Reproduzir teste Cinema',
@@ -48,7 +54,29 @@ class OfficialMsxAdapter(unittest.TestCase):
                     self.assertTrue(x>=0 and y>=0 and w>0 and h>0 and x+w<=cols and y+h<=rows,
                                     'Fixture item exceeds MSX content grid: '+item['layout'])
             print('WV_MSX_ADAPTER_ENTRY_GRID PASS',flush=True)
-            requests=[];ranges=[]
+            requests=[];ranges=[];authorizations=[];denials=[];authorized=False
+            def api(route):
+                nonlocal authorized
+                req=route.request
+                if req.url==PLAY:
+                    payload=req.post_data_json if req.method=='POST' else None
+                    expected={'token':LAB_TOKEN,'version':LAB_SELECTION['version'],'seq':LAB_SELECTION['seq'],'relay_ts':True}
+                    authorizations.append(payload==expected)
+                    if payload!=expected:
+                        denials.append('selection');route.fulfill(status=403,body='Denied');return
+                    authorized=True
+                    route.fulfill(status=200,content_type='application/json',body=json.dumps({'url':RANGE,'relay_ticket':LAB_GRANT}));return
+                if req.url!=RANGE or not authorized or req.headers.get('x-wv-media-grant')!=LAB_GRANT:
+                    denials.append('grant');route.fulfill(status=403,body='Denied');return
+                data=media.read_bytes()
+                match=re.fullmatch(r'bytes=(\d+)-(\d+)',req.headers.get('range',''))
+                if not match:
+                    denials.append('range');route.fulfill(status=416,body='Invalid range');return
+                start,end=map(int,match.groups())
+                if not 0<=start<=end<len(data):
+                    denials.append('range');route.fulfill(status=416,headers={'Content-Range':f'bytes */{len(data)}'},body=b'');return
+                ranges.append((start,end))
+                route.fulfill(status=206,headers={'Content-Type':'video/mp2t','Content-Range':f'bytes {start}-{end}/{len(data)}','Content-Length':str(end-start+1),'Accept-Ranges':'bytes','Cache-Control':'no-store'},body=data[start:end+1])
             def fixture(route):
                 name=urlsplit(route.request.url).path.removeprefix(PREFIX)
                 requests.append(name)
@@ -66,7 +94,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                     if start>end:
                         route.fulfill(status=416,headers={'Content-Range':f'bytes */{len(data)}'},body=b'');return
                     headers['Content-Range']=f'bytes {start}-{end}/{len(data)}'
-                    if name=='fixture.ts':ranges.append((start,end))
+
                 headers['Content-Length']=str(end-start+1)
                 route.fulfill(status=206 if match else 200,headers=headers,
                               body=b'' if route.request.method=='HEAD' else data[start:end+1])
@@ -78,6 +106,9 @@ class OfficialMsxAdapter(unittest.TestCase):
                 sdk=[];errors=[]
                 page.on('response',lambda r:sdk.append(r.status) if urlsplit(r.url).path=='/js/tvx-plugin.min.js' else None)
                 page.on('pageerror',lambda e:errors.append(str(e)))
+                # All synthetic API calls are intercepted. Never forward to the public host.
+                page.route(ORIGIN+'/api/device/**',api)
+                context.add_init_script(script="""if(location.origin===%s){localStorage.setItem('wv_adapter_lab_token',%s);localStorage.setItem('wv_adapter_lab_selection',%s)}""" % (json.dumps(ORIGIN),json.dumps(LAB_TOKEN),json.dumps(json.dumps(LAB_SELECTION))))
                 page.route(ORIGIN+PREFIX+'**',fixture)
                 # Reuse the entry fixture route already qualified by test_msx_visual.py.
                 def start_fixture(route):
@@ -111,8 +142,12 @@ class OfficialMsxAdapter(unittest.TestCase):
                 lifecycle=frame.evaluate('lab.calls.map(c=>c[0])')
                 for name in ('init','ready','play','getUpdateData'):self.assertIn(name,lifecycle)
                 self.assertIn('player.html',requests)
-                self.assertIn('fixture.ts',requests)
+                self.assertEqual(authorizations,[True])
+                self.assertEqual(denials,[])
                 self.assertTrue(ranges)
+                self.assertNotIn(LAB_TOKEN,frame.url)
+                self.assertNotIn(LAB_GRANT,frame.url)
+                print('WV_MSX_OFFICIAL_AUTHORIZED_RANGE PASS: one synthetic session, grant on every media request',flush=True)
                 self.assertTrue(any(s==200 for s in sdk),sdk)
                 self.assertTrue(frame.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,160,90).data).some((x,i)=>i%4!==3&&x!==0)'))
                 page.screenshot(path=str(EVIDENCE/'real-frame.png'))
@@ -132,6 +167,8 @@ class OfficialMsxAdapter(unittest.TestCase):
                 page.wait_for_function('(url)=>!Array.from(document.querySelectorAll("iframe")).some(f=>f.src.split("?")[0]===url)',arg=PLUGIN,timeout=15000)
                 print('WV_MSX_OFFICIAL_HOST_UNLOAD PASS',flush=True)
                 self.assertEqual(errors,[])
+                self.assertEqual(authorizations,[True])
+                self.assertEqual(denials,[])
                 context.close();browser.close()
 
 if __name__=='__main__':

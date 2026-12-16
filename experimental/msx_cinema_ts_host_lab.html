@@ -2,22 +2,31 @@
 <canvas id="screen"></canvas>
 <script src="/js/tvx-plugin.min.js"></script>
 <script src="./adapter.js"></script>
+<script src="./session.js"></script>
 <script type="module">
 import * as lib from './mediabunny.mjs';
 import {TsTransport} from './ts_transport.mjs';
 import {createTsRangeSource} from './ts_range_source.mjs';
 window.lab = {calls:[],failure:null};
-TVXPluginTools.onReady(function(){
+TVXPluginTools.onReady(async function(){
     try {
+        // Only synthetic values installed by this isolated browser test.
+        const token=localStorage.getItem('wv_adapter_lab_token');
+        const selection=JSON.parse(localStorage.getItem('wv_adapter_lab_selection')||'null');
+        const controller=new AbortController();
+        window.addEventListener('pagehide',()=>controller.abort(),{once:true});
+        const media=await resolveNativeCinemaTs({origin:location.origin,request:fetch.bind(window),token,selection,signal:controller.signal});
+        if(controller.signal.aborted)return;
         const audio = new AudioContext(), gain = audio.createGain();
         gain.connect(audio.destination);
-        const engine = new TsTransport(lib,document.querySelector('canvas'),audio,gain,createTsRangeSource);
-        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,new URL('./fixture.ts',location.href).href,gain);
+        const engine = new TsTransport(lib,document.querySelector('canvas'),audio,gain,media.rangeSource(createTsRangeSource));
+        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain);
         Object.assign(window.lab,{engine,player,audio,gain});
         for (const name of ['init','ready','play','pause','stop','setPosition','getUpdateData']) {
             const original=player[name];
             player[name]=function(...args){
                 lab.calls.push([name,...args]);
+                if(name==='stop')controller.abort();
                 return original.apply(player,args);
             };
         }
