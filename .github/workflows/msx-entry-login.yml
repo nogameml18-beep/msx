@@ -1,7 +1,7 @@
 name: Entry login and activation qualification
 on:
   push:
-    branches: [fix/msx-entry-login-session, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec', 'fix/msx-uwp-entry-ecfd220', 'fix/msx-cinema-poll-relaunch-0771b85']
+    branches: [fix/msx-entry-login-session, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec', 'fix/msx-uwp-entry-ecfd220', 'fix/msx-cinema-poll-relaunch-0771b85', 'fix/msx-entry-sync-panel-71cb0f8']
   workflow_dispatch:
 permissions:
   contents: read
