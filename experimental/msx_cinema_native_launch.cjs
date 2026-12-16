@@ -19,7 +19,7 @@
     if(!validId(id)||!Number.isSafeInteger(now)||now<0)fail('INVALID_LAUNCH');
     const item=selectionOf(selection);
     const entry={id,expires:now+TTL,selection:item};
-    if(context){entry.scope=context.scope;entry.resumePosition=context.resumePosition}
+    if(context){entry.scope=context.scope;entry.resumePosition=context.resumePosition;entry.historyRecord=context.historyRecord}
     storage.setItem(KEY,JSON.stringify(entry));
     return id;
   }
@@ -36,18 +36,67 @@
     if(entry.scope!==undefined&&entry.scope!==scope)fail('CATALOG_CHANGED');
     const result={token,selection};
     if(entry.scope!==undefined&&Number.isFinite(entry.resumePosition)&&entry.resumePosition>=10)result.resumePosition=entry.resumePosition;
+    if(entry.scope!==undefined&&entry.historyRecord){
+      const record=historyRecord(selection.mode,entry.historyRecord);
+      if(record&&record.kind===selection.kind&&(selection.mode!=='m3u'||record.seq===selection.seq)&&(selection.mode!=='xtream'||record.category===selection.category))result.historyRecord=record;
+    }
     return result;
+  }
+  function historyRecord(mode,item){
+    if(!item)return null;
+    const title=(value,max)=>String(value||'').replace(/[{}]/g,'').replace(/\s+/g,' ').trim().slice(0,max);
+    const identifier=value=>(typeof value==='string'||typeof value==='number')&&String(value).length>0&&String(value).length<=256&&!String(value).includes('|');
+    const name=title(item.name,200);
+    if(mode==='m3u'&&item.kind==='movie'&&Number.isSafeInteger(item.seq)&&item.seq>0)return {key:'m|'+item.seq,kind:'movie',seq:item.seq,name};
+    if(mode==='xtream'&&identifier(item.category)&&identifier(item.id)){
+      const category=String(item.category),id=String(item.id);
+      if(item.kind==='movie')return {key:['movie',category,id].join('|'),kind:'movie',category,id,name};
+      if(item.kind==='episode'&&identifier(item.series_id)){
+        const series_id=String(item.series_id);
+        return {key:['episode',category,series_id,id].join('|'),kind:'episode',category,id,series_id,name,series_name:title(item.series_name,120),season:title(item.season,20),episode:title(item.episode,20)};
+      }
+    }
+    return null;
+  }
+  // Commit only within the captured profile and existing native history keys.
+  // Storage is synchronous, but not transactional across independent frames.
+  function saveCheckpoint({storage,scope,token,record,getContext,data,now=Date.now}){
+    try{
+      const ctx=getContext(),parts=JSON.parse(scope);
+      if(!ctx||!ctx.active||ctx.scope!==scope||!Array.isArray(parts)||parts.length<4||parts.length>5||ctx.version!==parts[2]||ctx.mode!==parts[3]||storage.getItem(TOKEN)!==token||!token)return false;
+      const r=historyRecord(ctx.mode,record);
+      if(!r||!data||!Number.isFinite(data.position)||!Number.isFinite(data.duration)||data.duration<=0||data.position<0||data.position>data.duration||(!data.completed&&data.position<10))return false;
+      const position=Math.floor(data.position),duration=Math.floor(data.duration),completed=data.completed===true;
+      if(completed&&position<duration-1)return false;
+      const timestamp=now();if(!Number.isSafeInteger(timestamp)||timestamp<0)return false;
+      const hk='wv_native_history_v1',rk='wv_native_recent_v1';
+      function update(key,recent){
+        const buckets=JSON.parse(storage.getItem(key)||'[]');
+        if(!Array.isArray(buckets))throw Error('INVALID_HISTORY');
+        const matches=buckets.filter(b=>b&&b.scope===scope);
+        if(matches.length>1||matches.some(b=>!Array.isArray(b.rows)))throw Error('INVALID_HISTORY');
+        const rows=(matches[0]?.rows||[]).filter(x=>x&&x.key!==r.key);
+        if(recent||!completed)rows.unshift({...r,position,duration,...(recent?{completed,updated:timestamp}:{})});
+        const rest=buckets.filter(b=>b&&b.scope!==scope);
+        if(rows.length)rest.unshift({scope,rows:rows.slice(0,100)});
+        const counts=new Map();
+        return JSON.stringify(rest.filter(b=>{
+          try{const p=JSON.parse(b.scope);if(!Array.isArray(p)||p.length<4||p.length>5)return false;const k=JSON.stringify([p[0],p[4]||'principal']);const n=(counts.get(k)||0)+1;counts.set(k,n);return n<=12}catch(_){return false}
+        }));
+      }
+      // Validate both stores before writing. Never reset malformed history.
+      const history=update(hk,false),recent=update(rk,true);
+      storage.setItem(hk,history);storage.setItem(rk,recent);
+      return true;
+    }catch(_){return false}
   }
   // Read only the existing native Continue Watching bucket. Never create a
   // second history store or take a checkpoint from another profile/revision.
   function historyCheckpoint(storage,scope,mode,item){
     let parts,buckets;try{parts=JSON.parse(scope);buckets=JSON.parse(storage.getItem('wv_native_history_v1')||'[]')}catch(_){return 0}
     if(!Array.isArray(parts)||parts.length<4||parts.length>5||parts[3]!==mode||!Array.isArray(buckets)||!item)return 0;
-    let key;
-    if(mode==='m3u'&&item.kind==='movie'&&Number.isSafeInteger(item.seq)&&item.seq>0)key='m|'+item.seq;
-    else if(mode==='xtream'&&item.kind==='movie'&&item.category!==undefined&&item.id!==undefined)key=['movie',item.category,item.id].join('|');
-    else if(mode==='xtream'&&item.kind==='episode'&&item.category!==undefined&&item.series_id&&item.id)key=['episode',item.category,item.series_id,item.id].join('|');
-    else return 0;
+    const record=historyRecord(mode,item);if(!record)return 0;
+    const key=record.key;
     const bucket=buckets.find(b=>b&&b.scope===scope&&Array.isArray(b.rows));
     const matches=bucket?bucket.rows.filter(r=>r&&r.key===key&&r.kind===item.kind):[];
     if(matches.length!==1)return 0;
@@ -104,7 +153,7 @@
       selection={...selection,category,itemToken:selected.token};
     }else fail('INVALID_SELECTION');
     current();
-    return prepare(storage,id,selection,now(),{scope,resumePosition:historyCheckpoint(storage,scope,mode,item)});
+    return prepare(storage,id,selection,now(),{scope,resumePosition:historyCheckpoint(storage,scope,mode,item),historyRecord:historyRecord(mode,item)});
   }
-  return Object.freeze({prepare,consume,prepareCatalog,historyCheckpoint});
+  return Object.freeze({prepare,consume,prepareCatalog,historyCheckpoint,saveCheckpoint});
 });
