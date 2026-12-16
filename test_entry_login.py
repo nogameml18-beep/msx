@@ -68,14 +68,14 @@ class EntryTests(unittest.TestCase):
                             layout=page.evaluate("""() => {
                                 const box = s => document.querySelector(s).getBoundingClientRect();
                                 const a=box('.entryLogin'), b=box('.entryRight'), m=box('#code'), p=box('#pairing'), c=box('#check');
-                                const mac=document.querySelector('#code'), q=box('#entryQr'), steps=box('.entrySteps'), foot=box('.entryFooter');
+                                const mac=document.querySelector('#code'), q=box('#entryQr'), steps=box('.entrySteps'), foot=box('.entryFooter'), qrRow=box('.entryQrRow'), info=box('.entryInfo');
                                 return {
                                     columns:a.right<=b.left,macKey:m.right<=p.left+1,
                                     macFits:mac.scrollWidth<=mac.clientWidth+1,checkFits:c.bottom<=innerHeight+2,
                                     qrSize:q.width>=90,qrSquare:Math.abs(q.width-q.height)<=2,qrSteps:q.right<=steps.left+1,
-                                    qrBelowMac:q.top>=m.bottom-1,footerFits:foot.bottom<=innerHeight+2,
+                                    qrRowAboveInfo:qrRow.bottom<=info.top+1,qrWithinCard:q.left>=b.left&&q.right<=b.right,footerFits:foot.bottom<=innerHeight+2,
                                     viewportFits:document.documentElement.scrollWidth<=innerWidth+2,
-                                    measures:{width:innerWidth,height:innerHeight,qr:[q.x,q.y,q.width,q.height],mac:[m.x,m.y,m.width,m.height],stepsLeft:steps.left,checkBottom:c.bottom,footerBottom:foot.bottom,scrollWidth:document.documentElement.scrollWidth}
+                                    measures:{width:innerWidth,height:innerHeight,qr:[q.x,q.y,q.width,q.height],mac:[m.x,m.y,m.width,m.height],stepsLeft:steps.left,qrRowBottom:qrRow.bottom,infoTop:info.top,checkBottom:c.bottom,footerBottom:foot.bottom,scrollWidth:document.documentElement.scrollWidth}
                                 };
                             }""")
                             self.assertTrue(all(v for k,v in layout.items() if k!='measures'),f'{mode} {width}x{height}: {layout}')
@@ -90,7 +90,8 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#entryQr')).to_be_visible()
                     self.assertTrue(page.evaluate("""() => {
                         const a=document.querySelector('.entryLogin').getBoundingClientRect(),b=document.querySelector('.entryRight').getBoundingClientRect();
-                        return a.bottom<=b.top+1 && document.documentElement.scrollWidth<=innerWidth+2;
+                        const qr=document.querySelector('.entryQrRow').getBoundingClientRect(),info=document.querySelector('.entryInfo').getBoundingClientRect(),image=document.querySelector('#entryQr').getBoundingClientRect();
+                        return a.bottom<=b.top+1 && qr.bottom<=info.top+1 && image.width>=90 && Math.abs(image.width-image.height)<=2 && image.left>=b.left && image.right<=b.right && document.documentElement.scrollWidth<=innerWidth+2;
                     }"""))
                     page.locator('#check').scroll_into_view_if_needed()
                     expect(page.locator('#check')).to_be_in_viewport()
