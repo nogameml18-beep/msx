@@ -3,14 +3,14 @@ const create=require('./msx_cinema_ts_adapter.cjs');
 (async()=>{
   let checks=0;
   const check=(v,m)=>{assert.ok(v,m);checks++};
-  function fixture(){
+  function fixture(options){
     const events=[],engine={ready:false,duration:90,confirmedPosition:0,drawn:0,
       open:async function(url){events.push(['open',url]);this.ready=true},
       play:async function(){events.push(['play'])},pause:async function(){events.push(['pause'])},
       seek:async function(n){events.push(['seek',n]);this.drawn++;this.confirmedPosition=n},
       close:async function(){events.push(['close'])}};
     const host={startPlayback(){events.push(['start'])},setPosition(n){events.push(['confirmed',n])},error(){events.push(['error'])},setEnded(value,commit){events.push(['ended',value,commit])}};
-    const gain={gain:{value:1}};return {engine,events,gain,player:create(engine,host,'https://fixture.invalid/authorized.ts',gain)};
+    const gain={gain:{value:1}};return {engine,events,gain,player:create(engine,host,'https://fixture.invalid/authorized.ts',gain,options)};
   }
   let f=fixture();await f.player.ready();await f.player.ready();
   check(f.events.filter(x=>x[0]==='open').length===1,'open once');
@@ -60,6 +60,31 @@ const create=require('./msx_cinema_ts_adapter.cjs');
   check(endData.position===89.7,'final position remains actual decoded frame');
   await f.player.play();check(!f.events.some(x=>x[0]==='play'),'no accidental replay after EOF');
   await f.player.stop();f.player.getUpdateData();check(f.events.filter(x=>x[0]==='ended').length===1,'no late EOF');
+  f=fixture({resumePosition:35});let resume;
+  f.engine.seek=n=>new Promise(resolve=>{resume=()=>{f.engine.drawn++;f.engine.confirmedPosition=n;resolve()}});
+  const opening=f.player.ready();await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  check(typeof resume==='function','checkpoint seek begins during initialization');
+  check(!f.events.some(x=>x[0]==='start'),'no playback before confirmed resume');
+  check(f.player.getPosition()===0,'no fictitious checkpoint');
+  resume();await opening;
+  check(f.player.getPosition()===35,'actual checkpoint confirmed');
+  check(f.events.filter(x=>x[0]==='start').length===1,'resume starts once');
+  check(f.events.some(x=>x[0]==='confirmed'&&x[1]===35),'resume position announced');
+  for(const position of [0,9,85,100,NaN]){
+    f=fixture({resumePosition:position});await f.player.ready();
+    check(!f.events.some(x=>x[0]==='seek'),'invalid or completed checkpoint ignored');
+    check(f.events.some(x=>x[0]==='start'),'fresh playback retained');
+  }
+  f=fixture({resumePosition:35});f.engine.seek=async()=>{f.engine.drawn++;f.engine.confirmedPosition=4};
+  check(await f.player.ready()===false,'incorrect resume frame fails closed');
+  check(!f.events.some(x=>x[0]==='start'),'no start on unconfirmed resume');
+  f=fixture({resumePosition:35});let lateResume;
+  f.engine.seek=n=>new Promise(resolve=>{lateResume=()=>{f.engine.drawn++;f.engine.confirmedPosition=n;resolve()}});
+  const canceled=f.player.ready();await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  await f.player.stop();lateResume();await canceled;
+  check(!f.events.some(x=>x[0]==='start'||x[0]==='confirmed'),'stop cancels pending resume');
+  printResumeEvidence();
+  function printResumeEvidence(){console.log('WV_MSX_CINEMA_CONFIRMED_INITIAL_RESUME PASS')}
   console.log('WV_MSX_CINEMA_TS_ADAPTER_CONTRACT PASS '+checks+' assertions');
   return checks;
 })().catch(e=>{console.error(e);process.exitCode=1;throw e});

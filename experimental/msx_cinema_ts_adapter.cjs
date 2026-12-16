@@ -2,7 +2,7 @@
 (function(root,factory){
   if(typeof module==='object'&&module.exports)module.exports=factory;
   else root.createMsxCinemaTsPlayer=factory;
-})(typeof self!=='undefined'?self:this,function(engine,host,source,gain){
+})(typeof self!=='undefined'?self:this,function(engine,host,source,gain,options={}){
   'use strict';
   if(!engine||!host||typeof source!=='string'||!source)throw Error('Missing Cinema source');
   var queue=Promise.resolve(),closed=false,opened=false,started=false,failed=false,position=0,volume=100,muted=false,ended=false;
@@ -41,7 +41,19 @@
       return enqueue(function(){return engine.open(source).then(function(){
         if(closed)return;
         if(!engine.ready||!Number.isFinite(engine.duration)||engine.duration<=0)throw Error('Unavailable transport');
-        opened=true;host.startPlayback();
+        opened=true;
+        // An explicit, scoped checkpoint from the caller is optional. Never
+        // advertise a restored position until the actual target frame is drawn.
+        var initial=options.resumePosition;
+        if(!Number.isFinite(initial)||initial<10||initial>=engine.duration-5){host.startPlayback();return}
+        var previousDraws=engine.drawn;
+        return engine.seek(initial).then(function(){
+          if(closed)return;
+          if(!(engine.drawn>previousDraws)||!Number.isFinite(engine.confirmedPosition)||Math.abs(engine.confirmedPosition-initial)>1)throw Error('Unconfirmed resume');
+          position=engine.confirmedPosition;
+          host.startPlayback();
+          host.setPosition(position,true);
+        });
       })});
     },
     play:function(){return enqueue(function(){if(!opened)throw Error('Not ready');if(!ended)return engine.play()})},
