@@ -15,13 +15,15 @@
     else fail('INVALID_SELECTION');
     return result;
   }
-  function prepare(storage,id,selection,now=Date.now()){
+  function prepare(storage,id,selection,now=Date.now(),context=null){
     if(!validId(id)||!Number.isSafeInteger(now)||now<0)fail('INVALID_LAUNCH');
     const item=selectionOf(selection);
-    storage.setItem(KEY,JSON.stringify({id,expires:now+TTL,selection:item}));
+    const entry={id,expires:now+TTL,selection:item};
+    if(context){entry.scope=context.scope;entry.resumePosition=context.resumePosition}
+    storage.setItem(KEY,JSON.stringify(entry));
     return id;
   }
-  function consume(storage,id,now=Date.now()){
+  function consume(storage,id,now=Date.now(),scope){
     if(!validId(id)||!Number.isSafeInteger(now)||now<0)fail('INVALID_LAUNCH');
     let entry;try{entry=JSON.parse(storage.getItem(KEY)||'null')}catch(_){fail('INVALID_LAUNCH')}
     if(!entry||entry.id!==id)fail('LAUNCH_NOT_FOUND');
@@ -31,7 +33,27 @@
     const selection=selectionOf(entry.selection);
     const token=storage.getItem(TOKEN);
     if(typeof token!=='string'||!token||token.length>256)fail('SESSION_REQUIRED');
-    return {token,selection};
+    if(entry.scope!==undefined&&entry.scope!==scope)fail('CATALOG_CHANGED');
+    const result={token,selection};
+    if(entry.scope!==undefined&&Number.isFinite(entry.resumePosition)&&entry.resumePosition>=10)result.resumePosition=entry.resumePosition;
+    return result;
+  }
+  // Read only the existing native Continue Watching bucket. Never create a
+  // second history store or take a checkpoint from another profile/revision.
+  function historyCheckpoint(storage,scope,mode,item){
+    let parts,buckets;try{parts=JSON.parse(scope);buckets=JSON.parse(storage.getItem('wv_native_history_v1')||'[]')}catch(_){return 0}
+    if(!Array.isArray(parts)||parts.length<4||parts.length>5||parts[3]!==mode||!Array.isArray(buckets)||!item)return 0;
+    let key;
+    if(mode==='m3u'&&item.kind==='movie'&&Number.isSafeInteger(item.seq)&&item.seq>0)key='m|'+item.seq;
+    else if(mode==='xtream'&&item.kind==='movie'&&item.category!==undefined&&item.id!==undefined)key=['movie',item.category,item.id].join('|');
+    else if(mode==='xtream'&&item.kind==='episode'&&item.category!==undefined&&item.series_id&&item.id)key=['episode',item.category,item.series_id,item.id].join('|');
+    else return 0;
+    const bucket=buckets.find(b=>b&&b.scope===scope&&Array.isArray(b.rows));
+    const matches=bucket?bucket.rows.filter(r=>r&&r.key===key&&r.kind===item.kind):[];
+    if(matches.length!==1)return 0;
+    const row=matches[0];
+    if(row.completed===true||!Number.isFinite(row.position)||!Number.isFinite(row.duration)||row.position<10||row.position>=row.duration-5)return 0;
+    return row.position;
   }
   // Resolve the same catalogue identifiers used by native xplay, but do not
   // authorize playback until the video iframe consumes the one-shot launch.
@@ -82,7 +104,7 @@
       selection={...selection,category,itemToken:selected.token};
     }else fail('INVALID_SELECTION');
     current();
-    return prepare(storage,id,selection,now());
+    return prepare(storage,id,selection,now(),{scope,resumePosition:historyCheckpoint(storage,scope,mode,item)});
   }
-  return Object.freeze({prepare,consume,prepareCatalog});
+  return Object.freeze({prepare,consume,prepareCatalog,historyCheckpoint});
 });
