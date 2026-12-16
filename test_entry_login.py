@@ -334,6 +334,20 @@ class EntryTests(unittest.TestCase):
                     self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
                     self.assertEqual(registrations,[])
                     print('WV_EXPIRED_LICENSE_AUTO_RENEW_SAME_SESSION PASS')
+                    # Revocation and restoration must not recreate the device or expose the QR.
+                    api('/api/admin/update',{'action':'block','code':dev['code']})
+                    expect(page.locator('#state')).to_contain_text('Dispositivo bloqueado',timeout=25000)
+                    expect(page.locator('#catalog')).to_be_hidden()
+                    expect(page.locator('#activation')).to_be_visible()
+                    expect(page.locator('#entryQr')).to_be_hidden()
+                    self.assertEqual(registrations,[])
+                    self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
+                    api('/api/admin/update',{'action':'unblock','code':dev['code']})
+                    expect(page.locator('#activation')).to_be_hidden(timeout=25000)
+                    expect(page.locator('#catalog')).to_be_visible()
+                    self.assertEqual(registrations,[])
+                    self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
+                    print('WV_ADMIN_BLOCK_UNBLOCK_SAME_SESSION PASS')
                     # Panel-only activation and list binding on an already open TV.
                     # Use real API/worker operations, not a simulated status reply.
                     for order, source in (
@@ -371,6 +385,20 @@ class EntryTests(unittest.TestCase):
                                 if order=='license-first':
                                     expect(screen.locator('#state')).to_contain_text('Licença ativa. Aguardando a lista',timeout=12000)
                                     expect(screen.locator('#catalog')).to_be_hidden()
+                                    # The first import can fail after the license is released.
+                                    failed=api('/api/admin/catalog/import',{'code':device['code'],'url':'https://example.invalid/bad'})
+                                    self.assertTrue(jobs.process_one())
+                                    self.assertEqual(api('/api/admin/catalog/status',{'code':device['code'],'id':failed['id']})['state'],'failed')
+                                    with screen.expect_response(lambda r:r.url.endswith('/api/device/status'),timeout=12000) as observed:
+                                        pass
+                                    self.assertEqual(observed.value.json()['status'],'active')
+                                    self.assertFalse(observed.value.json()['catalog_ready'])
+                                    expect(screen.locator('#activation')).to_be_visible()
+                                    expect(screen.locator('#catalog')).to_be_hidden()
+                                    expect(screen.locator('#entryQr')).to_be_visible()
+                                    self.assertEqual(extra_regs,[])
+                                    self.assertTrue(screen.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",device['token']))
+                                    print('WV_FIRST_IMPORT_FAILURE_STAYS_IN_ENTRY PASS')
                                 import_list()
                                 state=api('/api/device/status',{'token':device['token']})
                                 self.assertEqual(state['status'],'active')
