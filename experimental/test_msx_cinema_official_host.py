@@ -2,7 +2,14 @@
 The app and SDK are real; only the test namespace is intercepted. No account,
 customer data, production service, or Windows-native claim.
 """
+import contextlib
+import http.client
+import io
 import json
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from unittest.mock import MagicMock, patch
 import os
 import re
 import subprocess
@@ -32,10 +39,13 @@ class OfficialMsxAdapter(unittest.TestCase):
     def test_official_host_documented_item_execution(self):
         self.qualify_host(auto_launch=True)
 
-    def qualify_host(self, auto_launch):
-        evidence_suffix='auto' if auto_launch else 'manual'
+    def test_official_host_real_handler(self):
+        self.qualify_host(auto_launch=False, real_backend=True)
+
+    def qualify_host(self, auto_launch, real_backend=False):
+        evidence_suffix='real-handler' if real_backend else ('auto' if auto_launch else 'manual')
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             media=Path(tmp)/'fixture.ts'
             subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10',
                 '-f','lavfi','-i','sine=frequency=440:sample_rate=44100',
@@ -64,6 +74,79 @@ class OfficialMsxAdapter(unittest.TestCase):
                                     'Fixture item exceeds MSX content grid: '+item['layout'])
             print('WV_MSX_ADAPTER_ENTRY_GRID PASS',flush=True)
             requests=[];ranges=[];authorizations=[];denials=[];authorized=False
+            real_grants=[]
+            if real_backend:
+                import cinema_homologation as h
+                import cinema_http_transport as transport
+                import server
+                grants=transport.PilotGrants()
+                catalog=MagicMock()
+                source='http://fixture.invalid/movie/user/fake/1.ts'
+                catalog.selected_owner.return_value='fixture-owner'
+                catalog.direct_source.return_value=None
+                catalog.store.playback_url.return_value=source
+                catalog.store.playback_kind.return_value='movie'
+                catalog._active.return_value={'id':LAB_SELECTION['version'],'mode':'m3u'}
+                env={**h._EXPECTED,'WV_SHORT_TEST_HOST':'1','WV_CINEMA_TS_HOMOLOGATION':'1','WV_HTTP_TS_PILOT':'1','RAILWAY_PUBLIC_DOMAIN':h.HOST}
+                stack.enter_context(patch.dict(os.environ,env))
+                stack.enter_context(patch.multiple(server,DB=Path(tmp)/'official-fixture.sqlite3',RAILWAY=True,PUBLIC='',PUBLIC_ORIGINS={h.SHORT_HOST:h.SHORT_ORIGIN},TS_PILOT=grants,CATALOG_V3=catalog))
+                server.init()
+                with server.connect() as db:
+                    now=int(time.time())
+                    db.execute('INSERT INTO devices(code,tokenhash,expires,seen) VALUES(?,?,?,?)',('FIXTURE',server.digest(LAB_TOKEN),now+3600,now))
+                @contextlib.contextmanager
+                def upstream(url,range_header):
+                    self.assertEqual(url,source)
+                    match=re.fullmatch(r'bytes=(\d+)-(\d+)',range_header)
+                    self.assertIsNotNone(match)
+                    data=media.read_bytes()
+                    start,end=map(int,match.groups())
+                    end=min(end,len(data)-1)
+                    self.assertTrue(0<=start<=end<len(data))
+                    class Reply(io.BytesIO):
+                        def getheaders(self):return [('ETag','"official-fixture-validator"')]
+                    yield Reply(data[start:end+1]),(start,end,len(data))
+                stack.enter_context(patch.object(transport,'open_range',side_effect=upstream))
+                listener=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+                thread=threading.Thread(target=listener.serve_forever,daemon=True);thread.start()
+                stack.callback(listener.server_close);stack.callback(thread.join,2);stack.callback(listener.shutdown)
+                def forward_real(route):
+                    # Test-only origin bridge: browser stays on the official web host;
+                    # only the two exact API paths are forwarded to loopback.
+                    req=route.request
+                    target=urlsplit(req.url)
+                    if req.url not in (PLAY,RANGE) or (req.url==PLAY and req.method!='POST') or (req.url==RANGE and req.method!='GET'):
+                        denials.append('unexpected request');route.fulfill(status=403,body='Denied');return
+                    headers={'Host':h.SHORT_HOST,'Origin':h.SHORT_ORIGIN}
+                    body=None
+                    if req.url==PLAY:
+                        expected={'token':LAB_TOKEN,'version':LAB_SELECTION['version'],'seq':LAB_SELECTION['seq'],'relay_ts':True}
+                        authorizations.append(req.post_data_json==expected)
+                        self.assertEqual(req.post_data_json,expected)
+                        headers['Content-Type']='application/json';body=json.dumps(req.post_data_json)
+                    else:
+                        supplied=req.headers.get('x-wv-media-grant','')
+                        self.assertEqual(len(real_grants),1)
+                        self.assertTrue(supplied==real_grants[0],'Range must carry the server-issued grant')
+                        headers.update({'Range':req.headers.get('range',''),'X-WV-Media-Grant':supplied})
+                    conn=http.client.HTTPConnection('127.0.0.1',listener.server_port,timeout=10)
+                    try:
+                        conn.request(req.method,target.path,body=body,headers=headers)
+                        response=conn.getresponse();status=response.status;data=response.read()
+                        result_headers={k:v for k,v in response.getheaders() if k.lower() in ('content-type','content-range','accept-ranges','cache-control','etag')}
+                    finally:conn.close()
+                    if req.url==PLAY:
+                        self.assertEqual(status,200,'Real handler rejected the fixture selection')
+                        result=json.loads(data)
+                        self.assertEqual(result['url'],h.SHORT_ORIGIN+'/api/device/cinema-range.ts')
+                        self.assertRegex(result['relay_ticket'],r'^[A-Za-z0-9_-]{43}$')
+                        real_grants.append(result['relay_ticket'])
+                        # Translate only the known origin for this isolated web fixture.
+                        result['url']=RANGE;data=json.dumps(result).encode()
+                    else:
+                        self.assertEqual(status,206,'Real handler rejected authorized Range')
+                        ranges.append(headers['Range'])
+                    route.fulfill(status=status,headers=result_headers,body=data)
             def api(route):
                 nonlocal authorized
                 req=route.request
@@ -121,7 +204,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                 page.on('response',lambda r:sdk.append(r.status) if urlsplit(r.url).path=='/js/tvx-plugin.min.js' else None)
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 # All synthetic API calls are intercepted. Never forward to the public host.
-                page.route(ORIGIN+'/api/device/**',api)
+                page.route(ORIGIN+'/api/device/**',forward_real if real_backend else api)
                 page.route(ORIGIN+PREFIX+'**',fixture)
                 # Reuse the entry fixture route already qualified by test_msx_visual.py.
                 def start_fixture(route):
@@ -176,6 +259,11 @@ class OfficialMsxAdapter(unittest.TestCase):
                 self.assertTrue(ranges)
                 self.assertNotIn(LAB_TOKEN,frame.url)
                 self.assertNotIn(LAB_GRANT,frame.url)
+                if real_backend:
+                    self.assertEqual(len(real_grants),1)
+                    self.assertFalse(real_grants[0] in frame.url,'Grant must not appear in iframe URL')
+                    with server.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],1)
+                    print('WV_MSX_OFFICIAL_REAL_HANDLER_AUTHORIZED_MEDIA PASS',flush=True)
                 self.assertIsNone(page.evaluate('localStorage.getItem("wv_native_cinema_launch_v1")'))
                 self.assertEqual(page.evaluate('localStorage.getItem("wv_native_token")'),LAB_TOKEN)
                 print('WV_MSX_OFFICIAL_SINGLE_LAUNCH_CONTEXT PASS',flush=True)

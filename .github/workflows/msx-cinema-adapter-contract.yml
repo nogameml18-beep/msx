@@ -49,7 +49,8 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: sh build_cinema_ts_assets.sh "$RUNNER_TEMP/wv-ts-lab"
-      - run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python experimental/test_msx_cinema_official_host.py -v
+      - run: pip install -r requirements.txt
+      - run: PYTHONPATH=. WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python experimental/test_msx_cinema_official_host.py -v
       - name: Preserve official host evidence
         if: always()
         uses: actions/upload-artifact@v4
