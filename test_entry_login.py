@@ -371,6 +371,20 @@ class EntryTests(unittest.TestCase):
                                 if order=='license-first':
                                     expect(screen.locator('#state')).to_contain_text('Licença ativa. Aguardando a lista',timeout=12000)
                                     expect(screen.locator('#catalog')).to_be_hidden()
+                                    # The first import can fail after the license is released.
+                                    failed=api('/api/admin/catalog/import',{'code':device['code'],'url':'https://example.invalid/bad'})
+                                    self.assertTrue(jobs.process_one())
+                                    self.assertEqual(api('/api/admin/catalog/status',{'code':device['code'],'id':failed['id']})['state'],'failed')
+                                    with screen.expect_response(lambda r:r.url.endswith('/api/device/status'),timeout=12000) as observed:
+                                        pass
+                                    self.assertEqual(observed.value.json()['status'],'active')
+                                    self.assertFalse(observed.value.json()['catalog_ready'])
+                                    expect(screen.locator('#activation')).to_be_visible()
+                                    expect(screen.locator('#catalog')).to_be_hidden()
+                                    expect(screen.locator('#entryQr')).to_be_visible()
+                                    self.assertEqual(extra_regs,[])
+                                    self.assertTrue(screen.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",device['token']))
+                                    print('WV_FIRST_IMPORT_FAILURE_STAYS_IN_ENTRY PASS')
                                 import_list()
                                 state=api('/api/device/status',{'token':device['token']})
                                 self.assertEqual(state['status'],'active')
