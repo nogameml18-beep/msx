@@ -369,7 +369,7 @@ class BrowserTests(unittest.TestCase):
                         self.assertGreater(int(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')")),0)
                         plugin=server.ASSETS['plugin.html']
                         welcome=plugin[plugin.index('function cinemaWelcome('):plugin.index('function home(d,cb)',plugin.index('function cinemaWelcome('))]
-                        native_root="() => { var state='active'; "+welcome+"; var result; cinemaWelcome({},function(d){result=d});return result; }"
+                        native_root="() => { var state='active'; "+welcome+"; var result; cinemaWelcome({},function(d){result=d},0);return result; }"
                         fallback=secure.evaluate(native_root)
                         self.assertEqual(fallback['headline'],'Deseja sair?')
                         self.assertNotIn('action',fallback)
@@ -391,7 +391,7 @@ class BrowserTests(unittest.TestCase):
                         secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()-16000))")
                         self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
                         # MSX validation setting is host-wide: changing it must require an explicit choice.
-                        startup="(value) => new Promise(resolve => { var state='active'; "+welcome+"; var TVXInteractionPlugin={requestData:function(id,cb){if(id!=='info')throw Error('Unexpected request');if(value!=='timeout')cb(value===null?{}:{info:{application:{settings:{validateLinks:value}}}})}}; cinemaWelcomeWithSettings({},resolve); })"
+                        startup="(value) => new Promise(resolve => { var state='active'; "+welcome+"; var TVXInteractionPlugin={requestData:function(id,cb){if(id!=='info')throw Error('Unexpected request');if(value!=='timeout')cb(value==='unknown-platform'?{}:{info:{platform:value==='uwp'?'uwp':'tizen',application:{settings:{validateLinks:value}}}})}}; cinemaWelcomeWithSettings({},resolve); })"
                         secure.evaluate("localStorage.removeItem('wv_direct_launch_approved_v1')")
                         setup=secure.evaluate(startup,1)
                         self.assertNotIn('action',setup)
@@ -404,7 +404,7 @@ class BrowserTests(unittest.TestCase):
                         self.assertEqual(setup_items['wv_cinema_enter']['action'],'link:'+fake_origin+'/tv?from=msx')
                         self.assertIsNone(secure.evaluate("localStorage.getItem('wv_direct_launch_approved_v1')"))
                         # Duplicate host replies must not emit two startup actions or bypass the first result.
-                        duplicate_reply="() => new Promise(resolve => { var state='active'; "+welcome+"; var results=[]; var TVXInteractionPlugin={requestData:function(id,cb){cb({info:{application:{settings:{validateLinks:1}}}});cb({info:{application:{settings:{validateLinks:0}}}})}}; cinemaWelcomeWithSettings({},function(d){results.push(d)}); setTimeout(function(){resolve(results)},50); })"
+                        duplicate_reply="() => new Promise(resolve => { var state='active'; "+welcome+"; var results=[]; var TVXInteractionPlugin={requestData:function(id,cb){cb({info:{platform:'tizen',application:{settings:{validateLinks:1}}}});cb({info:{platform:'tizen',application:{settings:{validateLinks:0}}}})}}; cinemaWelcomeWithSettings({},function(d){results.push(d)}); setTimeout(function(){resolve(results)},50); })"
                         replies=secure.evaluate(duplicate_reply)
                         self.assertEqual(len(replies),1)
                         self.assertNotIn('action',replies[0])
@@ -416,7 +416,16 @@ class BrowserTests(unittest.TestCase):
                         self.assertNotIn('action',secure.evaluate(startup,None))
                         self.assertNotIn('action',secure.evaluate(startup,'timeout'))
                         secure.evaluate("localStorage.setItem('wv_direct_launch_approved_v1','1')")
-                        self.assertEqual(secure.evaluate(startup,None)['action'],'link:'+fake_origin+'/tv?from=msx')
+                        for unknown in (None,'timeout','unknown-platform','uwp'):
+                            guarded=secure.evaluate(startup,unknown)
+                            self.assertNotIn('action',guarded)
+                            self.assertNotIn('validate_links:0',json.dumps(guarded))
+                            if unknown in ('timeout','unknown-platform','uwp'):
+                                self.assertNotIn('link:',json.dumps(guarded))
+                                self.assertEqual(guarded['headline'],'WhoVision | Compatibilidade')
+                            else:
+                                self.assertEqual(guarded['headline'],'WhoVision | Verificar abertura')
+                        print('WV_MSX_BROWSER_UNKNOWN_HOST_NO_AUTOLAUNCH PASS',flush=True)
                         self.assertNotIn('action',secure.evaluate(startup,1))
                         secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()))")
                         self.assertEqual(secure.evaluate(startup,1)['action'],'system:tvx:exit')
