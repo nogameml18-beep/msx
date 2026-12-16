@@ -1,0 +1,75 @@
+name: Experimental MSX Cinema TS adapter contract
+on:
+  push:
+    branches: ['fix/msx-uwp-cinema-adapter-71cb0f8', 'fix/msx-unificado-entry-uwp-8258a9d']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node experimental/test_msx_cinema_ts_adapter.cjs
+      - run: node experimental/test_msx_cinema_ts_session.cjs
+      - run: node experimental/test_msx_cinema_native_launch.cjs
+  real-ts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: sh build_cinema_ts_assets.sh "$RUNNER_TEMP/wv-ts-lab"
+      - run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python experimental/test_msx_cinema_ts_real.py -v
+  official-msx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: sh build_cinema_ts_assets.sh "$RUNNER_TEMP/wv-ts-lab"
+      - run: WV_MEDIABUNNY_BUNDLE="$RUNNER_TEMP/wv-ts-lab/mediabunny.mjs" python experimental/test_msx_cinema_official_host.py -v
+      - name: Preserve official host evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msx-cinema-adapter-host-evidence
+          path: msx-adapter-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+  real-session-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: PYTHONPATH=. python experimental/test_msx_cinema_ts_session_backend.py -v

@@ -1,7 +1,7 @@
 name: Admin verification
 on:
   push:
-    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente, estabilidade-player-soak-v1, whovision-cinema-v1, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical, feat/home-ranking-referencia-video, fix/msx-physical-remote-regression, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec', 'fix/msx-uwp-entry-ecfd220', 'fix/msx-entry-sync-panel-71cb0f8']
+    branches: [painel-admin-v2, creditos-revendas-v1, performance-carga-recorrente, estabilidade-player-soak-v1, whovision-cinema-v1, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical, feat/home-ranking-referencia-video, fix/msx-physical-remote-regression, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec', 'fix/msx-uwp-entry-ecfd220', 'fix/msx-entry-sync-panel-71cb0f8', 'fix/msx-unificado-entry-uwp-8258a9d']
   workflow_dispatch:
 permissions:
   contents: read
