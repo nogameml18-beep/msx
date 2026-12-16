@@ -32,3 +32,38 @@ rejects(()=>launch.prepare(s,id,{...selection,kind:'episode'},now),'INVALID_SELE
 launch.prepare(s,id,{...selection,kind:'series'},now);check(launch.consume(s,id,now).selection.kind==='series','M3U indexed series remains supported');
 s.setItem(key,'{bad');rejects(()=>launch.consume(s,id,now),'INVALID_LAUNCH');
 console.log('WV_MSX_NATIVE_LAUNCH_CONTRACT PASS '+checks+' assertions');
+
+(async()=>{
+  const context={active:true,scope:'device/list/profile',mode:'xtream',version:'rev'};
+  let calls=[],storage=fixture();
+  const movie={kind:'movie',id:'12',category:'8',token:'stale-token'};
+  const episode={kind:'episode',id:'91',series_id:'15',category:'8',token:'stale-token'};
+  const resolve=async(action,body)=>{
+    calls.push([action,body]);
+    if(action==='resolve')return {...body,token:'fresh-'+body.id};
+    if(action==='episodes')return [{id:'90',token:'other'},{id:'91',token:'fresh-episode'}];
+    throw Error('unexpected endpoint');
+  };
+  const args={storage,id,getContext:()=>context,request:resolve,now:()=>now};
+  await launch.prepareCatalog({...args,item:movie});
+  assert.deepEqual(calls,[['resolve',{kind:'movie',category:'8',id:'12'}]]);
+  assert.equal(launch.consume(storage,id,now).selection.itemToken,'fresh-12');
+  calls=[];await launch.prepareCatalog({...args,item:episode});
+  assert.deepEqual(calls,[['resolve',{kind:'series',category:'8',id:'15'}],['episodes',{item_token:'fresh-15'}]]);
+  assert.equal(launch.consume(storage,id,now).selection.itemToken,'fresh-episode');
+  calls=[];await assert.rejects(launch.prepareCatalog({...args,item:{...episode,kind:'series'}}),{message:'INVALID_SELECTION'});
+  assert.equal(calls.length,0);
+  await assert.rejects(launch.prepareCatalog({...args,item:episode,request:async(action,body)=>action==='resolve'?resolve(action,body):[{id:'90',token:'other'}]}),{message:'INVALID_SELECTION'});
+  assert.equal(storage.getItem(key),null);
+  await assert.rejects(launch.prepareCatalog({...args,item:movie,request:async(action,body)=>{const value=await resolve(action,body);context.scope='other-profile';return value}}),{message:'CATALOG_CHANGED'});
+  assert.equal(storage.getItem(key),null);
+  context.scope='device/list/profile';
+  await assert.rejects(launch.prepareCatalog({...args,item:movie,request:async(action,body)=>{const value=await resolve(action,body);storage.setItem(tokenKey,'new-session');return value}}),{message:'CATALOG_CHANGED'});
+  assert.equal(storage.getItem(key),null);
+  storage.setItem(tokenKey,'native-session');
+  context.mode='m3u';calls=[];
+  await launch.prepareCatalog({...args,item:{kind:'movie',seq:7}});
+  assert.equal(calls.length,0);
+  assert.deepEqual(launch.consume(storage,id,now).selection,{mode:'m3u',kind:'movie',version:'rev',seq:7});
+  console.log('WV_MSX_CATALOG_LAUNCH_SCOPE PASS');
+})().catch(e=>{console.error(e.message);process.exitCode=1});

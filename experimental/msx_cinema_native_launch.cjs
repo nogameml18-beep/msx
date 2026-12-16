@@ -33,5 +33,43 @@
     if(typeof token!=='string'||!token||token.length>256)fail('SESSION_REQUIRED');
     return {token,selection};
   }
-  return Object.freeze({prepare,consume});
+  // Resolve the same catalogue identifiers used by native xplay, but do not
+  // authorize playback until the video iframe consumes the one-shot launch.
+  async function prepareCatalog({storage,id,item,getContext,request,now=Date.now}){
+    if(!validId(id)||typeof getContext!=='function'||typeof request!=='function'||typeof now!=='function')fail('INVALID_LAUNCH');
+    const ctx=getContext();
+    if(!ctx||!ctx.active||typeof ctx.scope!=='string'||!ctx.scope||typeof ctx.version!=='string'||!ctx.version)fail('SESSION_REQUIRED');
+    const scope=ctx.scope,mode=ctx.mode,version=ctx.version;
+    const nativeToken=storage.getItem(TOKEN);
+    if(typeof nativeToken!=='string'||!nativeToken||nativeToken.length>256)fail('SESSION_REQUIRED');
+    function current(){
+      const c=getContext();
+      if(!c||!c.active||c.scope!==scope||c.mode!==mode||c.version!==version||storage.getItem(TOKEN)!==nativeToken)fail('CATALOG_CHANGED');
+    }
+    const identifier=v=>typeof v==='string'&&v.length>0&&v.length<=256;
+    const kind=item&&item.kind;
+    let selection={mode,kind,version};
+    if(mode==='m3u'){
+      selection.seq=item&&item.seq;
+    }else if(mode==='xtream'&&['movie','episode'].includes(kind)){
+      const category=item.category,mediaId=item.id,parentId=kind==='episode'?item.series_id:mediaId;
+      if(!identifier(category)||!identifier(mediaId)||!identifier(parentId))fail('INVALID_SELECTION');
+      const lookupKind=kind==='episode'?'series':'movie';
+      const resolved=await request('resolve',{kind:lookupKind,category,id:parentId});
+      current();
+      if(!resolved||String(resolved.id)!==parentId||String(resolved.category)!==category||resolved.kind!==lookupKind||typeof resolved.token!=='string'||!resolved.token||resolved.token.length>4096)fail('INVALID_SELECTION');
+      let selected=resolved;
+      if(kind==='episode'){
+        const rows=await request('episodes',{item_token:resolved.token});
+        current();
+        const matches=Array.isArray(rows)?rows.filter(r=>r&&String(r.id)===mediaId):[];
+        if(matches.length!==1)fail('INVALID_SELECTION');
+        selected=matches[0];
+      }
+      selection={...selection,category,itemToken:selected.token};
+    }else fail('INVALID_SELECTION');
+    current();
+    return prepare(storage,id,selection,now());
+  }
+  return Object.freeze({prepare,consume,prepareCatalog});
 });
