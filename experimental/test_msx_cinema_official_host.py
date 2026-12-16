@@ -138,29 +138,20 @@ class OfficialMsxAdapter(unittest.TestCase):
                         self.assertIn('start.json',requests)
                         print('WV_MSX_DOCUMENTED_ITEM_EXECUTION_REQUESTED',flush=True)
                     else:
-                        # Web-host laboratory only: disable the overlay remote and use mouse input.
-                        # Official URL parameters: remote=0, pointer=1, input=2.
-                        page.goto(ORIGIN+'/?'+urlencode({'start':'content:'+START,'remote':0,'pointer':1,'input':2}),wait_until='domcontentloaded',timeout=30000)
-                        page.wait_for_function("() => document.body && document.body.innerText.toLowerCase().includes('reproduzir teste cinema')",timeout=25000)
-                        self.assertIn('start.json',requests,'MSX did not request the start fixture')
-                        page.screenshot(path=str(EVIDENCE/f'entry-{evidence_suffix}.png'))
-                        print('WV_MSX_OFFICIAL_ENTRY_RENDERED PASS',flush=True)
-                        self.assertTrue(page.evaluate('(id)=>JSON.parse(localStorage.getItem("wv_native_cinema_launch_v1")||"null")?.id===id',LAB_LAUNCH),'Launch must exist before item selection')
-                        # Select the actual visible item; body text alone does not prove focus.
+                        # Focus the item without executing it; then send actual
+                        # keyboard input in the documented remote-only mode.
+                        page.goto(ORIGIN+'/?'+urlencode({'start':start+'>index:0','remote':0,'pointer':0,'input':1,'animate':0}),wait_until='domcontentloaded',timeout=30000)
                         item=page.get_by_text('Reproduzir teste Cinema',exact=True).filter(visible=True)
-                        item.wait_for(state='visible',timeout=15000)
-                        self.assertEqual(item.count(),1,'Expected one visible playable item')
-                        # The MSX focus marker may legitimately receive the pointer
-                        # above the title. Use real browser input at its visible center
-                        # rather than forcing a DOM click or calling the playback API.
-                        box=item.bounding_box()
-                        self.assertIsNotNone(box,'Visible title has no layout box')
-                        x,y=box['x']+box['width']/2,box['y']+box['height']/2
-                        hit=page.evaluate("([x,y])=>{const e=document.elementFromPoint(x,y);return e?{tag:e.tagName,id:e.id,cls:typeof e.className==='string'?e.className:''}:null}",[x,y])
-                        self.assertIsNotNone(hit,'No visible pointer target')
-                        print('WV_MSX_OFFICIAL_POINTER_TARGET',json.dumps(hit),flush=True)
-                        page.mouse.click(x,y)
-                        print('WV_MSX_OFFICIAL_POINTER_SENT',flush=True)
+                        item.wait_for(state='visible',timeout=25000)
+                        self.assertEqual(item.count(),1)
+                        self.assertIn('start.json',requests)
+                        self.assertTrue(page.evaluate('(id)=>JSON.parse(localStorage.getItem("wv_native_cinema_launch_v1")||"null")?.id===id',LAB_LAUNCH))
+                        self.assertEqual(authorizations,[],'Focus alone must not authorize playback')
+                        self.assertFalse(any(f.url.split('?')[0]==PLUGIN for f in page.frames),'Focus alone must not open the player')
+                        page.screenshot(path=str(EVIDENCE/f'entry-{evidence_suffix}.png'))
+                        print('WV_MSX_OFFICIAL_ENTRY_FOCUSED_NO_PLAYBACK PASS',flush=True)
+                        page.keyboard.press('Enter')
+                        print('WV_MSX_OFFICIAL_KEY_SENT',flush=True)
                 except Exception:
                     page.screenshot(path=str(EVIDENCE/f'entry-failed-{evidence_suffix}.png'))
                     print('WV_MSX_OFFICIAL_ENTRY_DIAGNOSTIC',json.dumps({'requests':requests,'body':page.locator('body').inner_text(timeout=3000)[:1200],'errors':errors[:10]},ensure_ascii=False),flush=True)
