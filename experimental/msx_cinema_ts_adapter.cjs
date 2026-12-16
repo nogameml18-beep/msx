@@ -5,7 +5,7 @@
 })(typeof self!=='undefined'?self:this,function(engine,host,source,gain){
   'use strict';
   if(!engine||!host||typeof source!=='string'||!source)throw Error('Missing Cinema source');
-  var queue=Promise.resolve(),closed=false,opened=false,started=false,failed=false,position=0,volume=100,muted=false;
+  var queue=Promise.resolve(),closed=false,opened=false,started=false,failed=false,position=0,volume=100,muted=false,ended=false;
   function applyVolume(){if(gain&&gain.gain)gain.gain.value=muted?0:volume/100}
   function stop(){
     if(closed)return Promise.resolve(false);
@@ -44,7 +44,7 @@
         opened=true;host.startPlayback();
       })});
     },
-    play:function(){return enqueue(function(){if(!opened)throw Error('Not ready');return engine.play()})},
+    play:function(){return enqueue(function(){if(!opened)throw Error('Not ready');if(!ended)return engine.play()})},
     pause:function(){return enqueue(function(){if(!opened)throw Error('Not ready');return engine.pause()})},
     stop:stop,
     getPosition:confirmed,
@@ -52,6 +52,7 @@
     setPosition:function(value){
       return enqueue(function(){
         if(!opened||!Number.isFinite(value)||value<0||value>engine.duration)throw Error('Invalid seek');
+        if(ended)return;
         var previousDraws=engine.drawn;
         return engine.seek(value).then(function(){
           if(closed)return;
@@ -70,7 +71,15 @@
     setSpeed:function(value){if(value!==1&&typeof host.setSpeed==='function')host.setSpeed(1,true)},
     getUpdateData:function(){
       if(engine.error&&!closed)fail();
-      return {position:confirmed(),duration:opened&&!closed?engine.duration:0,speed:1};
+      var data={position:confirmed(),duration:opened&&!closed?engine.duration:0,speed:1};
+      // The real transport releases its session at natural EOF and records the full duration.
+      // A paused near-end seek retains a decoder session; never report completion for that.
+      if(opened&&!closed&&!failed&&!ended&&engine.paused===true&&engine.session===null
+          &&engine.drawn>0&&engine.position===engine.duration&&data.duration>0
+          &&data.position>=data.duration-1&&typeof host.setEnded==='function'){
+        ended=true;host.setEnded(true,true);
+      }
+      return data;
     }
   };
 });

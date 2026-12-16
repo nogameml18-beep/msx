@@ -27,7 +27,8 @@ window.boot = async () => {
     const host = {
       startPlayback(){events.push(['start']);player.play()},
       setPosition(p,commit){events.push(['seek',p,commit,engine.drawn])},
-      error(){events.push(['error'])}
+      error(){events.push(['error'])},
+      setEnded(value,commit){events.push(['ended',value,commit])}
     };
     player = createMsxCinemaTsPlayer(engine,host,location.origin+'/fixture.ts',gain);
     window.lab = {engine,player,events,gain,audio};
@@ -114,6 +115,17 @@ class AdapterReal(unittest.TestCase):
                     self.assertEqual(page.evaluate('() => {lab.player.setMuted(true);return lab.gain.gain.value}'),0)
                     page.evaluate('() => {lab.player.setMuted(false);return lab.player.play()}')
                     page.wait_for_function('lab.engine.currentTime>5.5 && lab.player.getPosition()>5.2')
+                    # Seek close to EOF while paused; this must not complete the video.
+                    page.evaluate('() => lab.player.pause()')
+                    self.assertTrue(page.evaluate('() => lab.player.setPosition(lab.engine.duration-2)'))
+                    page.evaluate('lab.player.getUpdateData()')
+                    self.assertEqual(page.evaluate('lab.events.filter(e=>e[0]==="ended").length'),0)
+                    page.evaluate('() => lab.player.play()')
+                    page.wait_for_function('lab.engine.paused && lab.engine.session===null && lab.engine.position===lab.engine.duration',timeout=12000)
+                    self.assertTrue(page.evaluate('lab.engine.confirmedPosition>=lab.engine.duration-1'))
+                    page.evaluate('() => {lab.player.getUpdateData();lab.player.getUpdateData()}')
+                    self.assertEqual(page.evaluate('lab.events.filter(e=>e[0]==="ended")'),[['ended',True,True]])
+                    print('WV_MSX_ADAPTER_REAL_EOF PASS: decoded last frame, one completion, no early EOF',flush=True)
                     page.evaluate('() => lab.player.stop()')
                     self.assertTrue(page.evaluate('lab.engine.closed && lab.audio.state==="closed"'))
                     self.assertEqual(page.evaluate('lab.events.filter(e=>e[0]==="start").length'),1)

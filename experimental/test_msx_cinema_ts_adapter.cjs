@@ -9,7 +9,7 @@ const create=require('./msx_cinema_ts_adapter.cjs');
       play:async function(){events.push(['play'])},pause:async function(){events.push(['pause'])},
       seek:async function(n){events.push(['seek',n]);this.drawn++;this.confirmedPosition=n},
       close:async function(){events.push(['close'])}};
-    const host={startPlayback(){events.push(['start'])},setPosition(n){events.push(['confirmed',n])},error(){events.push(['error'])}};
+    const host={startPlayback(){events.push(['start'])},setPosition(n){events.push(['confirmed',n])},error(){events.push(['error'])},setEnded(value,commit){events.push(['ended',value,commit])}};
     const gain={gain:{value:1}};return {engine,events,gain,player:create(engine,host,'https://fixture.invalid/authorized.ts',gain)};
   }
   let f=fixture();await f.player.ready();await f.player.ready();
@@ -50,6 +50,16 @@ const create=require('./msx_cinema_ts_adapter.cjs');
   f.player.setVolume(75);check(f.gain.gain.value===0,'muted volume change');
   f.player.setMuted(false);check(f.gain.gain.value===0.75&&!f.player.isMuted(),'restore volume');
   check(f.player.getSpeed()===1,'no fake speed');
+  f=fixture();await f.player.ready();
+  Object.assign(f.engine,{drawn:4,confirmedPosition:89.7,position:89.7,paused:true,session:{}});
+  f.player.getUpdateData();check(!f.events.some(x=>x[0]==='ended'),'near end pause is not completion');
+  f.engine.position=90;f.player.getUpdateData();check(!f.events.some(x=>x[0]==='ended'),'active session is not completion');
+  f.engine.session=null;f.engine.confirmedPosition=50;f.player.getUpdateData();check(!f.events.some(x=>x[0]==='ended'),'no completion with stale frame');
+  f.engine.confirmedPosition=89.7;const endData=f.player.getUpdateData();f.player.getUpdateData();
+  check(f.events.filter(x=>x[0]==='ended'&&x[1]===true&&x[2]===true).length===1,'natural end once');
+  check(endData.position===89.7,'final position remains actual decoded frame');
+  await f.player.play();check(!f.events.some(x=>x[0]==='play'),'no accidental replay after EOF');
+  await f.player.stop();f.player.getUpdateData();check(f.events.filter(x=>x[0]==='ended').length===1,'no late EOF');
   console.log('WV_MSX_CINEMA_TS_ADAPTER_CONTRACT PASS '+checks+' assertions');
   return checks;
 })().catch(e=>{console.error(e);process.exitCode=1;throw e});
