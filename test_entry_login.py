@@ -95,6 +95,11 @@ class EntryTests(unittest.TestCase):
                     api('/api/admin/login', {'email':'admin@example.invalid','password':server.PASSWORD})
                     api('/api/admin/provider', {'action':'add','url':'https://example.invalid'})
                     api('/api/admin/update', {'action':'activate','code':dev['code'],'name':'Entry fixture','days':30})
+                    # Activation alone must not expose an empty Home; the open TV
+                    # discovers the panel action without pressing Verify.
+                    expect(page.locator('#state')).to_contain_text('Licença ativa. Aguardando a lista',timeout=12000)
+                    expect(page.locator('#activation')).to_be_visible()
+                    expect(page.locator('#catalog')).to_be_hidden()
                     # Use the existing authorized-provider login permission.
                     admin=ctx.new_page()
                     admin.set_viewport_size({'width':390,'height':844})
@@ -107,8 +112,7 @@ class EntryTests(unittest.TestCase):
                     admin.locator('[data-action="providerLogin"]').click()
                     expect(admin.locator('[data-action="providerLogin"]')).to_have_text('Revogar conexão por provedor')
                     admin.close()
-                    page.locator('#check').click()
-                    expect(page.locator('#providerLoginForm')).to_be_visible()
+                    expect(page.locator('#providerLoginForm')).to_be_visible(timeout=12000)
                     page.locator('#connect-provider').focus()
                     page.keyboard.press('ArrowDown')
                     expect(page.locator('#connect-username')).to_be_focused()
@@ -204,6 +208,58 @@ class EntryTests(unittest.TestCase):
                     self.assertEqual(fresh_regs,[])
                     print('WV_MSX_MISSING_CONTEXT_ENTRY_RECOVERY PASS')
                     fresh.close()
+                    # Panel-only activation and list binding on an already open TV.
+                    # Use real API/worker operations, not a simulated status reply.
+                    for order, source in (
+                        ('license-first','https://example.invalid/catalog'),
+                        ('list-first','https://example.invalid/get.php?username=alice&password=fixture&type=m3u_plus&output=m3u8'),
+                        ('back-to-back','https://example.invalid/catalog'),
+                    ):
+                        device=api('/api/device/register', {})
+                        tv=browser.new_context(viewport={'width':1280,'height':720})
+                        screen=tv.new_page()
+                        screen.on('pageerror', lambda e: errors.append(type(e).__name__))
+                        try:
+                            screen.goto(base+'/health')
+                            screen.evaluate("(token)=>localStorage.setItem('wv_native_token',token)",device['token'])
+                            extra_regs=[]
+                            screen.on('request',lambda r:extra_regs.append(1) if r.url.endswith('/api/device/register') else None)
+                            screen.goto(base+'/tv?from=msx')
+                            expect(screen.locator('#activation')).to_be_visible()
+                            expect(screen.locator('#catalog')).to_be_hidden()
+                            def activate():
+                                return api('/api/admin/update',{'action':'activate','code':device['code'],'name':'Panel '+order,'days':30})
+                            def import_list():
+                                return api('/api/admin/catalog/import',{'code':device['code'],'url':source})
+                            if order=='list-first':
+                                import_list()
+                                self.assertTrue(jobs.process_one())
+                                state=api('/api/device/status',{'token':device['token']})
+                                self.assertEqual(state['status'],'pending')
+                                self.assertFalse(state['catalog_ready'])
+                                expect(screen.locator('#catalog')).to_be_hidden()
+                                activate()
+                            else:
+                                activate()
+                                if order=='license-first':
+                                    expect(screen.locator('#state')).to_contain_text('Licença ativa. Aguardando a lista',timeout=12000)
+                                    expect(screen.locator('#catalog')).to_be_hidden()
+                                import_list()
+                                state=api('/api/device/status',{'token':device['token']})
+                                self.assertEqual(state['status'],'active')
+                                self.assertFalse(state['catalog_ready'])
+                                expect(screen.locator('#catalog')).to_be_hidden()
+                                self.assertTrue(jobs.process_one())
+                            state=api('/api/device/status',{'token':device['token']})
+                            self.assertEqual(state['status'],'active')
+                            self.assertTrue(state['catalog_ready'])
+                            expect(screen.locator('#activation')).to_be_hidden(timeout=12000)
+                            expect(screen.locator('#catalog')).to_be_visible(timeout=12000)
+                            self.assertEqual(extra_regs,[])
+                            self.assertTrue(screen.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",device['token']))
+                            print('WV_PANEL_AUTO_ENTRY '+order+' PASS')
+                        finally:
+                            tv.close()
                     self.assertFalse(errors,errors)
                     browser.close()
             finally:
