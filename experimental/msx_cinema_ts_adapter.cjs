@@ -2,10 +2,11 @@
 (function(root,factory){
   if(typeof module==='object'&&module.exports)module.exports=factory;
   else root.createMsxCinemaTsPlayer=factory;
-})(typeof self!=='undefined'?self:this,function(engine,host,source){
+})(typeof self!=='undefined'?self:this,function(engine,host,source,gain){
   'use strict';
   if(!engine||!host||typeof source!=='string'||!source)throw Error('Missing Cinema source');
-  var queue=Promise.resolve(),closed=false,opened=false,started=false,failed=false,position=0;
+  var queue=Promise.resolve(),closed=false,opened=false,started=false,failed=false,position=0,volume=100,muted=false;
+  function applyVolume(){if(gain&&gain.gain)gain.gain.value=muted?0:volume/100}
   function stop(){
     if(closed)return Promise.resolve(false);
     closed=true;opened=false;
@@ -51,15 +52,22 @@
     setPosition:function(value){
       return enqueue(function(){
         if(!opened||!Number.isFinite(value)||value<0||value>engine.duration)throw Error('Invalid seek');
+        var previousDraws=engine.drawn;
         return engine.seek(value).then(function(){
           if(closed)return;
           // TsTransport.seek resolves only after an actual target frame is drawn.
-          if(!(engine.drawn>0)||!Number.isFinite(engine.confirmedPosition)
+          if(!(engine.drawn>previousDraws)||!Number.isFinite(engine.confirmedPosition)
               ||Math.abs(engine.confirmedPosition-value)>1)throw Error('Unconfirmed seek');
           position=engine.confirmedPosition;host.setPosition(position,true);
         });
       });
     },
+    setVolume:function(value){if(Number.isFinite(value)){volume=Math.max(0,Math.min(100,value));applyVolume()}},
+    getVolume:function(){return volume},
+    setMuted:function(value){if(typeof value==='boolean'){muted=value;applyVolume()}},
+    isMuted:function(){return muted},
+    getSpeed:function(){return 1},
+    setSpeed:function(value){if(value!==1&&typeof host.setSpeed==='function')host.setSpeed(1,true)},
     getUpdateData:function(){
       if(engine.error&&!closed)fail();
       return {position:confirmed(),duration:opened&&!closed?engine.duration:0,speed:1};

@@ -10,7 +10,7 @@ const create=require('./msx_cinema_ts_adapter.cjs');
       seek:async function(n){events.push(['seek',n]);this.drawn++;this.confirmedPosition=n},
       close:async function(){events.push(['close'])}};
     const host={startPlayback(){events.push(['start'])},setPosition(n){events.push(['confirmed',n])},error(){events.push(['error'])}};
-    return {engine,events,player:create(engine,host,'https://fixture.invalid/authorized.ts')};
+    const gain={gain:{value:1}};return {engine,events,gain,player:create(engine,host,'https://fixture.invalid/authorized.ts',gain)};
   }
   let f=fixture();await f.player.ready();await f.player.ready();
   check(f.events.filter(x=>x[0]==='open').length===1,'open once');
@@ -41,6 +41,15 @@ const create=require('./msx_cinema_ts_adapter.cjs');
   f=fixture();f.engine.open=async()=>{throw Error('unsupported')};
   check(await f.player.ready()===false,'unsupported engine');
   check(!f.events.some(x=>x[0]==='start'),'no playback on failed open');
+  f=fixture();await f.player.ready();f.engine.drawn=1;f.engine.confirmedPosition=25;
+  f.engine.seek=async()=>{};
+  check(await f.player.setPosition(25)===false,'stale frame cannot acknowledge seek');
+  check(!f.events.some(x=>x[0]==='confirmed'),'no stale acknowledgement');
+  f=fixture();f.player.setVolume(35);check(f.gain.gain.value===0.35&&f.player.getVolume()===35,'gain tracks volume');
+  f.player.setMuted(true);check(f.gain.gain.value===0&&f.player.isMuted(),'mute');
+  f.player.setVolume(75);check(f.gain.gain.value===0,'muted volume change');
+  f.player.setMuted(false);check(f.gain.gain.value===0.75&&!f.player.isMuted(),'restore volume');
+  check(f.player.getSpeed()===1,'no fake speed');
   console.log('WV_MSX_CINEMA_TS_ADAPTER_CONTRACT PASS '+checks+' assertions');
   return checks;
 })().catch(e=>{console.error(e);process.exitCode=1;throw e});
