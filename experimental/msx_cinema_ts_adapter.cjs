@@ -6,10 +6,11 @@
   'use strict';
   options=options||{};
   if(!engine||!host||typeof source!=='string'||!source)throw Error('Missing Cinema source');
-  var queue=Promise.resolve(),closed=false,opened=false,started=false,failed=false,position=0,volume=100,muted=false,ended=false;
+  var queue=Promise.resolve(),closed=false,opened=false,started=false,failed=false,position=0,volume=100,muted=false,ended=false,seeking=false,lastCheckpoint='';
   function applyVolume(){if(gain&&gain.gain)gain.gain.value=muted?0:volume/100}
   function stop(){
     if(closed)return Promise.resolve(false);
+    checkpoint(ended);
     closed=true;opened=false;
     try{return Promise.resolve(engine.close()).catch(function(){return false})}
     catch(e){return Promise.resolve(false)}
@@ -34,6 +35,17 @@
       position=engine.confirmedPosition;
     return position;
   }
+  // Synchronous callback so the confirmed checkpoint can be committed before
+  // the host unloads the iframe. A failed history write must not break playback.
+  function checkpoint(complete){
+    if(typeof options.onCheckpoint!=='function'||!opened||closed||failed||seeking||engine.error||!(engine.drawn>0))return;
+    var p=engine.confirmedPosition,d=engine.duration;
+    if(!Number.isFinite(p)||!Number.isFinite(d)||d<=0||p<0||p>d||(!complete&&p<10))return;
+    var data={position:Math.floor(p),duration:Math.floor(d),completed:complete===true};
+    var key=[data.position,data.duration,data.completed].join('|');
+    if(key===lastCheckpoint)return;
+    try{if(options.onCheckpoint(data)!==false)lastCheckpoint=key}catch(_){}
+  }
   return {
     init:function(){},
     ready:function(){
@@ -48,7 +60,9 @@
         var initial=options.resumePosition;
         if(!Number.isFinite(initial)||initial<10||initial>=engine.duration-5){host.startPlayback();return}
         var previousDraws=engine.drawn;
+        seeking=true;
         return engine.seek(initial).then(function(){
+          seeking=false;
           if(closed)return;
           if(!(engine.drawn>previousDraws)||!Number.isFinite(engine.confirmedPosition)||Math.abs(engine.confirmedPosition-initial)>1)throw Error('Unconfirmed resume');
           position=engine.confirmedPosition;
@@ -58,7 +72,7 @@
       })});
     },
     play:function(){return enqueue(function(){if(!opened)throw Error('Not ready');if(!ended)return engine.play()})},
-    pause:function(){return enqueue(function(){if(!opened)throw Error('Not ready');return engine.pause()})},
+    pause:function(){return enqueue(function(){if(!opened)throw Error('Not ready');return Promise.resolve(engine.pause()).then(function(){checkpoint(ended)})})},
     stop:stop,
     getPosition:confirmed,
     getDuration:function(){return opened&&!closed?engine.duration:0},
@@ -67,7 +81,9 @@
         if(!opened||!Number.isFinite(value)||value<0||value>engine.duration)throw Error('Invalid seek');
         if(ended)return;
         var previousDraws=engine.drawn;
+        seeking=true;
         return engine.seek(value).then(function(){
+          seeking=false;
           if(closed)return;
           // TsTransport.seek resolves only after an actual target frame is drawn.
           if(!(engine.drawn>previousDraws)||!Number.isFinite(engine.confirmedPosition)
@@ -90,7 +106,7 @@
       if(opened&&!closed&&!failed&&!ended&&engine.paused===true&&engine.session===null
           &&engine.drawn>0&&engine.position===engine.duration&&data.duration>0
           &&data.position>=data.duration-1&&typeof host.setEnded==='function'){
-        ended=true;host.setEnded(true,true);
+        ended=true;checkpoint(true);host.setEnded(true,true);
       }
       return data;
     }
