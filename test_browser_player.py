@@ -369,6 +369,9 @@ class BrowserTests(unittest.TestCase):
                         self.assertGreater(int(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')")),0)
                         plugin=server.ASSETS['plugin.html']
                         welcome=plugin[plugin.index('function cinemaWelcome('):plugin.index('function home(d,cb)',plugin.index('function cinemaWelcome('))]
+                        # Include the real request builder used by compatibility/retry screens.
+                        request_builder=next(line for line in plugin.splitlines() if line.startswith('function req('))
+                        welcome="var base=location.protocol+'//'+location.host+'/msx/plugin.html'; "+request_builder+"; "+welcome
                         native_root="() => { var state='active'; "+welcome+"; var result; cinemaWelcome({},function(d){result=d},0);return result; }"
                         fallback=secure.evaluate(native_root)
                         self.assertEqual(fallback['headline'],'Deseja sair?')
@@ -391,7 +394,7 @@ class BrowserTests(unittest.TestCase):
                         secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()-16000))")
                         self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
                         # MSX validation setting is host-wide: changing it must require an explicit choice.
-                        startup="(value) => new Promise(resolve => { var state='active'; "+welcome+"; var TVXInteractionPlugin={requestData:function(id,cb){if(id!=='info')throw Error('Unexpected request');if(value!=='timeout')cb(value==='unknown-platform'?{}:{info:{platform:value==='uwp'?'uwp':'tizen',application:{settings:{validateLinks:value}}}})}}; cinemaWelcomeWithSettings({},resolve); })"
+                        startup="(value) => new Promise((resolve,reject) => { var deadline=setTimeout(()=>reject(Error('MSX startup fixture returned no response: '+String(value))),2500); var state='active'; "+welcome+"; var TVXInteractionPlugin={requestData:function(id,cb){if(id!=='info')throw Error('Unexpected request');if(value!=='timeout')cb(value==='unknown-platform'?{}:{info:{platform:value==='uwp'?'uwp':'tizen',application:{settings:{validateLinks:value}}}})}}; cinemaWelcomeWithSettings({},function(d){clearTimeout(deadline);resolve(d)}); })"
                         secure.evaluate("localStorage.removeItem('wv_direct_launch_approved_v1')")
                         setup=secure.evaluate(startup,1)
                         self.assertNotIn('action',setup)
@@ -425,6 +428,8 @@ class BrowserTests(unittest.TestCase):
                                 self.assertEqual(guarded['headline'],'WhoVision | Compatibilidade')
                             else:
                                 self.assertEqual(guarded['headline'],'WhoVision | Verificar abertura')
+                            retry=next(i for i in guarded['pages'][0]['items'] if i.get('id') in ('wv_entry_retry','wv_windows_check'))
+                            self.assertEqual(retry['action'],'content:request:interaction:home@'+fake_origin+'/msx/plugin.html')
                         print('WV_MSX_BROWSER_UNKNOWN_HOST_NO_AUTOLAUNCH PASS',flush=True)
                         self.assertNotIn('action',secure.evaluate(startup,1))
                         secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()))")
