@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:black;width:100%;height:100%}canvas{width:100%;height:100%;object-fit:contain}</style>
+<canvas id="screen"></canvas>
+<script src="/js/tvx-plugin.min.js"></script>
+<script src="./adapter.js"></script>
+<script type="module">
+import * as lib from './mediabunny.mjs';
+import {TsTransport} from './ts_transport.mjs';
+import {createTsRangeSource} from './ts_range_source.mjs';
+window.lab = {calls:[],failure:null};
+TVXPluginTools.onReady(function(){
+    try {
+        const audio = new AudioContext(), gain = audio.createGain();
+        gain.connect(audio.destination);
+        const engine = new TsTransport(lib,document.querySelector('canvas'),audio,gain,createTsRangeSource);
+        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,new URL('./fixture.ts',location.href).href,gain);
+        Object.assign(window.lab,{engine,player,audio,gain});
+        for (const name of ['init','ready','play','pause','stop','setPosition','getUpdateData']) {
+            const original=player[name];
+            player[name]=function(...args){
+                lab.calls.push([name,...args]);
+                return original.apply(player,args);
+            };
+        }
+        TVXVideoPlugin.setupPlayer(player);
+        TVXVideoPlugin.init();
+    } catch (e) { lab.failure=String(e); }
+});
+</script>
