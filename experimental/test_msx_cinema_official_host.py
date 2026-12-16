@@ -21,6 +21,7 @@ EVIDENCE = Path('msx-adapter-evidence')
 PLAY = ORIGIN + '/api/device/catalog/play'
 RANGE = ORIGIN + '/api/device/cinema-range.ts'
 LAB_TOKEN = 'synthetic-native-session-only'
+LAB_LAUNCH = 'a'*32
 LAB_GRANT = 'A'*43
 LAB_SELECTION = {'mode':'m3u','kind':'movie','version':'lab-revision','seq':7}
 
@@ -37,6 +38,7 @@ class OfficialMsxAdapter(unittest.TestCase):
             assets={'player.html':(ROOT/'msx_cinema_ts_host_lab.html','text/html; charset=utf-8'),
                     'adapter.js':(ROOT/'msx_cinema_ts_adapter.cjs','application/javascript'),
                     'session.js':(ROOT/'msx_cinema_ts_session.cjs','application/javascript'),
+                    'launch.js':(ROOT/'msx_cinema_native_launch.cjs','application/javascript'),
                     'mediabunny.mjs':(bundle,'application/javascript'),
                     'ts_transport.mjs':(ROOT/'ts_transport.mjs','application/javascript'),
                     'ts_range_source.mjs':(ROOT/'ts_range_source.mjs','application/javascript'),
@@ -45,7 +47,7 @@ class OfficialMsxAdapter(unittest.TestCase):
             # Explicit content item; never issue a global start action or external link.
             content={'type':'pages','headline':'Cinema — laboratório','cache':False,
                      'pages':[{'items':[{'type':'default','title':'Reproduzir teste Cinema',
-                      'layout':'2,2,8,2','focus':True,'action':'video:plugin:'+PLUGIN}]}]}
+                      'layout':'2,2,8,2','focus':True,'action':'video:plugin:'+PLUGIN+'?launch='+LAB_LAUNCH}]}]}
             # MSX default content grid is 12x6; compressed content is 16x8.
             cols,rows=(16,8) if content.get('compress',False) else (12,6)
             for page_data in content['pages']:
@@ -108,7 +110,6 @@ class OfficialMsxAdapter(unittest.TestCase):
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 # All synthetic API calls are intercepted. Never forward to the public host.
                 page.route(ORIGIN+'/api/device/**',api)
-                context.add_init_script(script="""if(location.origin===%s){localStorage.setItem('wv_adapter_lab_token',%s);localStorage.setItem('wv_adapter_lab_selection',%s)}""" % (json.dumps(ORIGIN),json.dumps(LAB_TOKEN),json.dumps(json.dumps(LAB_SELECTION))))
                 page.route(ORIGIN+PREFIX+'**',fixture)
                 # Reuse the entry fixture route already qualified by test_msx_visual.py.
                 def start_fixture(route):
@@ -121,6 +122,10 @@ class OfficialMsxAdapter(unittest.TestCase):
                     self.assertIn('start.json',requests,'MSX did not request the start fixture')
                     page.screenshot(path=str(EVIDENCE/'entry.png'))
                     print('WV_MSX_OFFICIAL_ENTRY_RENDERED PASS',flush=True)
+                    # Prepare the selection once in the host; do not seed every iframe.
+                    launch_module=(ROOT/'msx_cinema_native_launch.cjs').read_text()
+                    page.evaluate('(args)=>{'+launch_module+';localStorage.setItem("wv_native_token",args.token);WvNativeCinemaLaunch.prepare(localStorage,args.id,args.selection);}',
+                                  {'token':LAB_TOKEN,'id':LAB_LAUNCH,'selection':LAB_SELECTION})
                     # Use the focused native content item, not a case-sensitive text click.
                     page.keyboard.press('Enter')
                 except Exception:
@@ -147,6 +152,9 @@ class OfficialMsxAdapter(unittest.TestCase):
                 self.assertTrue(ranges)
                 self.assertNotIn(LAB_TOKEN,frame.url)
                 self.assertNotIn(LAB_GRANT,frame.url)
+                self.assertIsNone(page.evaluate('localStorage.getItem("wv_native_cinema_launch_v1")'))
+                self.assertEqual(page.evaluate('localStorage.getItem("wv_native_token")'),LAB_TOKEN)
+                print('WV_MSX_OFFICIAL_SINGLE_LAUNCH_CONTEXT PASS',flush=True)
                 print('WV_MSX_OFFICIAL_AUTHORIZED_RANGE PASS: one synthetic session, grant on every media request',flush=True)
                 self.assertTrue(any(s==200 for s in sdk),sdk)
                 self.assertTrue(frame.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,160,90).data).some((x,i)=>i%4!==3&&x!==0)'))

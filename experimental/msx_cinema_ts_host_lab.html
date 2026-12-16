@@ -3,6 +3,7 @@
 <script src="/js/tvx-plugin.min.js"></script>
 <script src="./adapter.js"></script>
 <script src="./session.js"></script>
+<script src="./launch.js"></script>
 <script type="module">
 import * as lib from './mediabunny.mjs';
 import {TsTransport} from './ts_transport.mjs';
@@ -10,9 +11,9 @@ import {createTsRangeSource} from './ts_range_source.mjs';
 window.lab = {calls:[],failure:null};
 TVXPluginTools.onReady(async function(){
     try {
-        // Only synthetic values installed by this isolated browser test.
-        const token=localStorage.getItem('wv_adapter_lab_token');
-        const selection=JSON.parse(localStorage.getItem('wv_adapter_lab_selection')||'null');
+        // Same-origin one-shot launch; the existing native token is never in the action URL.
+        const id=new URL(location.href).searchParams.get('launch');
+        const {token,selection}=WvNativeCinemaLaunch.consume(localStorage,id);
         const controller=new AbortController();
         window.addEventListener('pagehide',()=>controller.abort(),{once:true});
         const media=await resolveNativeCinemaTs({origin:location.origin,request:fetch.bind(window),token,selection,signal:controller.signal});

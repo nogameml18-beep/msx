@@ -15,6 +15,7 @@ jobs:
           node-version: '22'
       - run: node experimental/test_msx_cinema_ts_adapter.cjs
       - run: node experimental/test_msx_cinema_ts_session.cjs
+      - run: node experimental/test_msx_cinema_native_launch.cjs
   real-ts:
     runs-on: ubuntu-latest
     timeout-minutes: 8
