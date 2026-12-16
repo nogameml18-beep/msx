@@ -227,6 +227,7 @@ class EntryTests(unittest.TestCase):
                             screen.goto(base+'/tv?from=msx')
                             expect(screen.locator('#activation')).to_be_visible()
                             expect(screen.locator('#catalog')).to_be_hidden()
+                            screen.wait_for_function("(code)=>{try{return JSON.parse(localStorage.getItem('wv_entry_web_alive_v1')).code===code}catch(e){return false}}",arg=device['code'])
                             def activate():
                                 return api('/api/admin/update',{'action':'activate','code':device['code'],'name':'Panel '+order,'days':30})
                             def import_list():
@@ -257,6 +258,9 @@ class EntryTests(unittest.TestCase):
                             expect(screen.locator('#catalog')).to_be_visible(timeout=12000)
                             self.assertEqual(extra_regs,[])
                             self.assertTrue(screen.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",device['token']))
+                            screen.wait_for_function("(code)=>{try{const x=JSON.parse(localStorage.getItem('wv_entry_web_alive_v1'));return x.code===code&&Date.now()-x.at<10000}catch(e){return false}}",arg=device['code'])
+                            screen.goto(base+'/health')
+                            self.assertIsNone(screen.evaluate("localStorage.getItem('wv_entry_web_alive_v1')"))
                             print('WV_PANEL_AUTO_ENTRY '+order+' PASS')
                         finally:
                             tv.close()
