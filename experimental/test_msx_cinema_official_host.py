@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parent
 ORIGIN = 'https://msx.benzac.de'
 PREFIX = '/__wv_adapter_lab__/'
 PLUGIN = ORIGIN + PREFIX + 'player.html'
+START = ORIGIN + '/__wv_visual_fixture__.json'
+EVIDENCE = Path('msx-adapter-evidence')
 
 class OfficialMsxAdapter(unittest.TestCase):
     def test_official_host(self):
@@ -60,6 +62,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                 headers['Content-Length']=str(end-start+1)
                 route.fulfill(status=206 if match else 200,headers=headers,
                               body=b'' if route.request.method=='HEAD' else data[start:end+1])
+            EVIDENCE.mkdir(exist_ok=True)
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(channel='chromium',args=['--autoplay-policy=no-user-gesture-required'])
                 context=browser.new_context(viewport={'width':1280,'height':720})
@@ -68,13 +71,31 @@ class OfficialMsxAdapter(unittest.TestCase):
                 page.on('response',lambda r:sdk.append(r.status) if urlsplit(r.url).path=='/js/tvx-plugin.min.js' else None)
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 page.route(ORIGIN+PREFIX+'**',fixture)
-                page.goto(ORIGIN+'/?'+urlencode({'start':'content:'+ORIGIN+PREFIX+'start.json'}),wait_until='domcontentloaded',timeout=30000)
-                page.get_by_text('Reproduzir teste Cinema',exact=True).first.click()
+                # Reuse the entry fixture route already qualified by test_msx_visual.py.
+                def start_fixture(route):
+                    requests.append('start.json')
+                    route.fulfill(status=200,content_type='application/json',body=json.dumps(content),headers={'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'})
+                page.route('**/__wv_visual_fixture__*',start_fixture)
+                try:
+                    page.goto(ORIGIN+'/?'+urlencode({'start':'content:'+START}),wait_until='domcontentloaded',timeout=30000)
+                    page.wait_for_function("() => document.body && document.body.innerText.toLowerCase().includes('reproduzir teste cinema')",timeout=25000)
+                    self.assertIn('start.json',requests,'MSX did not request the start fixture')
+                    page.screenshot(path=str(EVIDENCE/'entry.png'))
+                    print('WV_MSX_OFFICIAL_ENTRY_RENDERED PASS',flush=True)
+                    # Use the focused native content item, not a case-sensitive text click.
+                    page.keyboard.press('Enter')
+                except Exception:
+                    page.screenshot(path=str(EVIDENCE/'entry-failed.png'))
+                    print('WV_MSX_OFFICIAL_ENTRY_DIAGNOSTIC',json.dumps({'requests':requests,'body':page.locator('body').inner_text(timeout=3000)[:1200],'errors':errors[:10]},ensure_ascii=False),flush=True)
+                    raise
                 frame=None
                 for _ in range(100):
                     frame=next((f for f in page.frames if f.url.split('?')[0]==PLUGIN),None)
                     if frame:break
                     page.wait_for_timeout(200)
+                if frame is None:
+                    page.screenshot(path=str(EVIDENCE/'plugin-not-loaded.png'))
+                    print('WV_MSX_OFFICIAL_PLUGIN_DIAGNOSTIC',json.dumps({'requests':requests,'frames':[urlsplit(f.url).path for f in page.frames],'errors':errors[:10]},ensure_ascii=False),flush=True)
                 self.assertIsNotNone(frame,'MSX did not load the video plugin iframe')
                 frame.wait_for_function('window.lab && (lab.failure || (lab.engine && lab.engine.drawn>0 && lab.player.getPosition()>0.2))',timeout=30000)
                 self.assertIsNone(frame.evaluate('lab.failure'))
@@ -86,6 +107,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                 self.assertTrue(ranges)
                 self.assertTrue(any(s==200 for s in sdk),sdk)
                 self.assertTrue(frame.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,160,90).data).some((x,i)=>i%4!==3&&x!==0)'))
+                page.screenshot(path=str(EVIDENCE/'real-frame.png'))
                 print('WV_MSX_OFFICIAL_HOST_REAL_FRAME PASS',flush=True)
                 # Exercise the documented SDK dispatch methods, not direct player calls.
                 # This is not a physical-remote or Windows UWP test.
