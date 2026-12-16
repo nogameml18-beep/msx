@@ -417,7 +417,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                         if second:break
                         page.wait_for_timeout(200)
                     self.assertIsNotNone(second,'MSX did not reopen the new one-shot launch')
-                    second.wait_for_function('p=>lab.failure || (lab.engine && lab.engine.drawn>0 && lab.engine.confirmedPosition>=p-1)',arg=expected_position,timeout=30000)
+                    second.wait_for_function('p=>window.lab && (lab.failure || (lab.engine && lab.engine.drawn>0 && lab.engine.confirmedPosition>=p-1))',arg=expected_position,timeout=30000)
                     self.assertIsNone(second.evaluate('lab.failure'))
                     self.assertAlmostEqual(second.evaluate('lab.engine.confirmedPosition'),expected_position,delta=2)
                     self.assertEqual(authorizations,[True,True])
