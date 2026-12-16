@@ -57,3 +57,18 @@ jobs:
           path: msx-adapter-evidence/
           if-no-files-found: warn
           retention-days: 14
+  real-session-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: PYTHONPATH=. python experimental/test_msx_cinema_ts_session_backend.py -v
