@@ -9,7 +9,7 @@ import json
 import threading
 import time
 from http.server import ThreadingHTTPServer
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 import os
 import re
 import subprocess
@@ -53,6 +53,7 @@ class OfficialMsxAdapter(unittest.TestCase):
 
     def qualify_host(self, auto_launch, real_backend=False, resume_position=None, switch_profile=False, missing_decoder=False):
         evidence_suffix='missing-decoder' if missing_decoder else ('profile-change' if switch_profile else ('real-handler-resume' if resume_position is not None else ('real-handler' if real_backend else ('auto' if auto_launch else 'manual'))))
+        selection=dict(LAB_SELECTION)
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             media=Path(tmp)/'fixture.ts'
@@ -89,15 +90,31 @@ class OfficialMsxAdapter(unittest.TestCase):
                 import cinema_http_transport as transport
                 import server
                 grants=transport.PilotGrants()
-                catalog=MagicMock()
+                from catalog_jobs import CatalogJobs
                 source='http://fixture.invalid/movie/user/fake/1.ts'
-                catalog.selected_owner.return_value='fixture-owner'
-                catalog.direct_source.return_value=None
-                catalog.store.playback_url.return_value=source
-                catalog.store.playback_kind.return_value='movie'
-                catalog._active.return_value={'id':LAB_SELECTION['version'],'mode':'m3u'}
+                catalog_url='https://fixture.invalid/catalog'
+                @contextlib.contextmanager
+                def synthetic_catalog(url):
+                    self.assertEqual(url,catalog_url)
+                    # Real importer and SQLite index; only the provider response is synthetic.
+                    payload='#EXTM3U\n'+''.join('#EXTINF:-1 group-title="Filmes",Outro filme '+str(i)+'\nhttp://fixture.invalid/movie/user/fake/other'+str(i)+'.ts\n' for i in range(1,7))
+                    payload+='#EXTINF:-1 group-title="Filmes",Filme teste\n'+source+'\n'
+                    yield io.BytesIO(payload.encode())
                 env={**h._EXPECTED,'WV_SHORT_TEST_HOST':'1','WV_CINEMA_TS_HOMOLOGATION':'1','WV_HTTP_TS_PILOT':'1','RAILWAY_PUBLIC_DOMAIN':h.HOST}
                 stack.enter_context(patch.dict(os.environ,env))
+                catalog=CatalogJobs(Path(tmp)/'catalog.sqlite3',opener=synthetic_catalog)
+                stack.callback(catalog.close)
+                imported=catalog.enqueue('FIXTURE',catalog_url)
+                self.assertTrue(catalog.process_one())
+                self.assertEqual(catalog.status('FIXTURE',imported['id'])['state'],'ready')
+                self.assertEqual(catalog.selected_owner('FIXTURE'),'FIXTURE')
+                result=catalog.store.page('FIXTURE',kind='movie',query='Filme teste')
+                self.assertEqual(len(result['items']),1)
+                item=result['items'][0]
+                self.assertEqual(item['seq'],7)
+                selection={'mode':'m3u','kind':item['kind'],'version':result['version'],'seq':item['seq']}
+                self.assertEqual(catalog.store.playback_url('FIXTURE',selection['version'],selection['seq']),source)
+                print('WV_MSX_REAL_IMPORTED_CATALOG_SELECTION PASS',flush=True)
                 stack.enter_context(patch.multiple(server,DB=Path(tmp)/'official-fixture.sqlite3',RAILWAY=True,PUBLIC='',PUBLIC_ORIGINS={h.SHORT_HOST:h.SHORT_ORIGIN},TS_PILOT=grants,CATALOG_V3=catalog))
                 server.init()
                 with server.connect() as db:
@@ -129,7 +146,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                     headers={'Host':h.SHORT_HOST,'Origin':h.SHORT_ORIGIN}
                     body=None
                     if req.url==PLAY:
-                        expected={'token':LAB_TOKEN,'version':LAB_SELECTION['version'],'seq':LAB_SELECTION['seq'],'relay_ts':True}
+                        expected={'token':LAB_TOKEN,'version':selection['version'],'seq':selection['seq'],'relay_ts':True}
                         authorizations.append(req.post_data_json==expected)
                         self.assertEqual(req.post_data_json,expected)
                         headers['Content-Type']='application/json';body=json.dumps(req.post_data_json)
@@ -161,7 +178,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                 req=route.request
                 if req.url==PLAY:
                     payload=req.post_data_json if req.method=='POST' else None
-                    expected={'token':LAB_TOKEN,'version':LAB_SELECTION['version'],'seq':LAB_SELECTION['seq'],'relay_ts':True}
+                    expected={'token':LAB_TOKEN,'version':selection['version'],'seq':selection['seq'],'relay_ts':True}
                     authorizations.append(payload==expected)
                     if payload!=expected:
                         denials.append('selection');route.fulfill(status=403,body='Denied');return
@@ -206,10 +223,10 @@ class OfficialMsxAdapter(unittest.TestCase):
                 # Seed only the top-level test host before rendering. A video iframe must
                 # consume the same one-shot context, never receive a fresh copy.
                 launch_module=(ROOT/'msx_cinema_native_launch.cjs').read_text()
-                seed=json.dumps({'token':LAB_TOKEN,'id':LAB_LAUNCH,'selection':LAB_SELECTION})
+                seed=json.dumps({'token':LAB_TOKEN,'id':LAB_LAUNCH,'selection':selection})
                 preparation='WvNativeCinemaLaunch.prepare(localStorage,args.id,args.selection);'
                 if resume_position is not None:
-                    fixture_context={'device':'FIXTURE','list':'fixture-list','version':LAB_SELECTION['version'],'mode':'m3u'}
+                    fixture_context={'device':'FIXTURE','list':'fixture-list','version':selection['version'],'mode':'m3u'}
                     profile_scope=json.dumps([fixture_context['device'],fixture_context['list'],fixture_context['version'],fixture_context['mode'],'profile-a'],separators=(',',':'))
                     other_scope=json.dumps([fixture_context['device'],fixture_context['list'],fixture_context['version'],fixture_context['mode'],'profile-b'],separators=(',',':'))
                     profiles={'selected':'profile-a','profiles':[{'id':'principal','name':'Principal'},{'id':'profile-a','name':'Perfil A'},{'id':'profile-b','name':'Perfil B'}]}
