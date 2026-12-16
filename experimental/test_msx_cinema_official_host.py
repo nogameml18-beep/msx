@@ -2,6 +2,7 @@
 The app and SDK are real; only the test namespace is intercepted. No account,
 customer data, production service, or Windows-native claim.
 """
+import base64
 import contextlib
 import http.client
 import io
@@ -101,6 +102,9 @@ class OfficialMsxAdapter(unittest.TestCase):
                     payload+='#EXTINF:-1 group-title="Filmes",Filme teste\n'+source+'\n'
                     yield io.BytesIO(payload.encode())
                 env={**h._EXPECTED,'WV_SHORT_TEST_HOST':'1','WV_CINEMA_TS_HOMOLOGATION':'1','WV_HTTP_TS_PILOT':'1','RAILWAY_PUBLIC_DOMAIN':h.HOST}
+                # SourceVault requires a key under the simulated Railway identity.
+                # Generate a fresh 32-byte key exclusively for this disposable fixture.
+                env['WV_SOURCE_KEY']=base64.urlsafe_b64encode(os.urandom(32)).decode('ascii')
                 stack.enter_context(patch.dict(os.environ,env))
                 catalog=CatalogJobs(Path(tmp)/'catalog.sqlite3',opener=synthetic_catalog)
                 stack.callback(catalog.close)
