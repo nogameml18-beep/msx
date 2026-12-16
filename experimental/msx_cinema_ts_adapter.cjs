@@ -2,8 +2,9 @@
 (function(root,factory){
   if(typeof module==='object'&&module.exports)module.exports=factory;
   else root.createMsxCinemaTsPlayer=factory;
-})(typeof self!=='undefined'?self:this,function(engine,host,source,gain,options={}){
+})(typeof self!=='undefined'?self:this,function(engine,host,source,gain,options){
   'use strict';
+  options=options||{};
   if(!engine||!host||typeof source!=='string'||!source)throw Error('Missing Cinema source');
   var queue=Promise.resolve(),closed=false,opened=false,started=false,failed=false,position=0,volume=100,muted=false,ended=false;
   function applyVolume(){if(gain&&gain.gain)gain.gain.value=muted?0:volume/100}
