@@ -196,8 +196,12 @@ class EntryTests(unittest.TestCase):
                     admin.goto(base+'/admin')
                     expect(admin.locator('#app')).to_be_visible()
                     admin.locator('#bottomNav button[data-page="clients"]').click()
-                    expect(admin.locator('.clientIdentity')).to_contain_text('Entry fixture')
-                    admin.locator('.clientIdentity').click()
+                    # The reseller claim fixture adds a second real TV. Select
+                    # the original registered device, never a positional row.
+                    original_client=admin.locator('.clientIdentity[data-code="'+dev['code']+'"]')
+                    expect(original_client).to_have_count(1)
+                    expect(original_client).to_contain_text('Entry fixture')
+                    original_client.click()
                     admin.once('dialog',lambda d:d.accept())
                     admin.locator('[data-action="providerLogin"]').click()
                     expect(admin.locator('[data-action="providerLogin"]')).to_have_text('Revogar conexão por provedor')
