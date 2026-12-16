@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
@@ -156,8 +156,8 @@ class OfficialMsxAdapter(unittest.TestCase):
                         headers['Content-Type']='application/json';body=json.dumps(req.post_data_json)
                     else:
                         supplied=req.headers.get('x-wv-media-grant','')
-                        self.assertEqual(len(real_grants),1)
-                        self.assertTrue(supplied==real_grants[0],'Range must carry the server-issued grant')
+                        self.assertEqual(len(real_grants),len(authorizations))
+                        self.assertTrue(supplied==real_grants[-1],'Range must carry the current server-issued grant')
                         headers.update({'Range':req.headers.get('range',''),'X-WV-Media-Grant':supplied})
                     conn=http.client.HTTPConnection('127.0.0.1',listener.server_port,timeout=10)
                     try:
@@ -242,7 +242,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                         +'WvNativeCinemaLaunch.prepareCatalog({storage:localStorage,id:args.id,item:{kind:"movie",seq:args.selection.seq,name:"Filme teste"},'
                         +'getContext:()=>({active:true,scope,mode:ctx.mode,version:ctx.version}),request:()=>{throw Error("unexpected catalogue call")}})'
                         +'.catch(e=>{window.__wvLabPrepareFailure=e.message});')
-                context.add_init_script(script='if(window===window.top && location.origin==='+json.dumps(ORIGIN)+'){'+launch_module+';const args='+seed+';localStorage.setItem("wv_native_token",args.token);'+preparation+'}')
+                context.add_init_script(script='if(window===window.top && location.origin==='+json.dumps(ORIGIN)+' && !sessionStorage.getItem("__wv_lab_seeded")){sessionStorage.setItem("__wv_lab_seeded","1");'+launch_module+';const args='+seed+';localStorage.setItem("wv_native_token",args.token);'+preparation+'}')
                 if missing_decoder:
                     context.add_init_script(script='if(window!==window.top && location.pathname==='+json.dumps(urlsplit(PLUGIN).path)+'){Object.defineProperty(window,"VideoDecoder",{value:undefined,configurable:true});}')
                 page=context.new_page();page.set_default_timeout(25000)
@@ -387,9 +387,54 @@ class OfficialMsxAdapter(unittest.TestCase):
                     self.assertEqual(recent[0]['rows'][0]['position'],expected_position)
                     self.assertFalse(recent[0]['rows'][0]['completed'])
                     print('WV_MSX_OFFICIAL_STOP_HISTORY_CHECKPOINT PASS',flush=True)
+                    # Re-open using the actual history written above, not a new fixture.
+                    # Keep the same origin, browser session, token, profile and catalogue.
+                    second_launch='b'*32
+                    self.assertIsNone(page.evaluate('localStorage.getItem("wv_native_cinema_launch_v1")'))
+                    self.assertEqual(page.evaluate('localStorage.getItem("wv_native_token")'),LAB_TOKEN)
+                    prepared=page.evaluate("""async ({id,seq})=>{
+                        const getContext=()=>{
+                            const ctx=JSON.parse(localStorage.getItem("__wv_lab_catalog_context_v1"));
+                            const profiles=JSON.parse(localStorage.getItem("wv_native_profiles_v1:"+ctx.device));
+                            return {active:true,scope:JSON.stringify([ctx.device,ctx.list,ctx.version,ctx.mode,profiles.selected]),mode:ctx.mode,version:ctx.version};
+                        };
+                        await WvNativeCinemaLaunch.prepareCatalog({storage:localStorage,id,item:{kind:"movie",seq,name:"Filme teste"},getContext,request:()=>{throw Error("unexpected catalogue call")}});
+                        return JSON.parse(localStorage.getItem("wv_native_cinema_launch_v1"));
+                    }""",{'id':second_launch,'seq':selection['seq']})
+                    self.assertEqual(prepared['scope'],profile_scope)
+                    self.assertEqual(prepared['resumePosition'],expected_position)
+                    content['pages'][0]['items'][0]['action']='video:plugin:'+PLUGIN+'?launch='+second_launch
+                    page.reload(wait_until='domcontentloaded',timeout=30000)
+                    page.get_by_text('Reproduzir teste Cinema',exact=True).filter(visible=True).wait_for(state='visible',timeout=25000)
+                    self.assertEqual(authorizations,[True],'Reload/focus must not authorize a second playback')
+                    self.assertEqual(json.loads(page.evaluate('localStorage.getItem("wv_native_history_v1")')),saved)
+                    self.assertEqual(page.evaluate('localStorage.getItem("wv_native_token")'),LAB_TOKEN)
+                    self.assertEqual(page.evaluate('JSON.parse(localStorage.getItem("wv_native_cinema_launch_v1")).id'),second_launch)
+                    page.keyboard.press('Enter')
+                    second=None
+                    for _ in range(125):
+                        second=next((f for f in page.frames if f.url.split('?')[0]==PLUGIN and parse_qs(urlsplit(f.url).query).get('launch')==[second_launch]),None)
+                        if second:break
+                        page.wait_for_timeout(200)
+                    self.assertIsNotNone(second,'MSX did not reopen the new one-shot launch')
+                    second.wait_for_function('p=>lab.failure || (lab.engine && lab.engine.drawn>0 && lab.engine.confirmedPosition>=p-1)',arg=expected_position,timeout=30000)
+                    self.assertIsNone(second.evaluate('lab.failure'))
+                    self.assertAlmostEqual(second.evaluate('lab.engine.confirmedPosition'),expected_position,delta=2)
+                    self.assertEqual(authorizations,[True,True])
+                    self.assertEqual(len(real_grants),2)
+                    self.assertNotEqual(real_grants[0],real_grants[1])
+                    self.assertIsNone(page.evaluate('localStorage.getItem("wv_native_cinema_launch_v1")'))
+                    with server.connect() as db:
+                        self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],1)
+                    page.screenshot(path=str(EVIDENCE/'reopened-saved-checkpoint.png'))
+                    second.evaluate('() => TVXVideoPlugin.stopPlayback()')
+                    page.wait_for_function('(url)=>!Array.from(document.querySelectorAll("iframe")).some(f=>f.src.split("?")[0]===url)',arg=PLUGIN,timeout=15000)
+                    self.assertEqual(page.evaluate('localStorage.getItem("wv_native_token")'),LAB_TOKEN)
+                    self.assertEqual(next(b for b in json.loads(page.evaluate('localStorage.getItem("wv_native_history_v1")')) if b['scope']==other_scope),history[1])
+                    print('WV_MSX_OFFICIAL_REOPEN_SAVED_CHECKPOINT_SAME_SESSION PASS',flush=True)
                 print('WV_MSX_OFFICIAL_HOST_UNLOAD PASS',flush=True)
                 self.assertEqual(errors,[])
-                self.assertEqual(authorizations,[True])
+                self.assertEqual(authorizations,[True,True] if resume_position is not None else [True])
                 self.assertEqual(denials,[])
                 context.close();browser.close()
 
