@@ -129,7 +129,65 @@ class OfficialMsxAdapter(unittest.TestCase):
                     print('WV_MSX_OFFICIAL_ENTRY_RENDERED PASS',flush=True)
                     self.assertTrue(page.evaluate('(id)=>JSON.parse(localStorage.getItem("wv_native_cinema_launch_v1")||"null")?.id===id',LAB_LAUNCH),'Launch must exist before item selection')
                     # Select the actual visible item; body text alone does not prove focus.
-                    item=page.get_by_text(re.compile(r'^reproduzir\s+teste\s+cinema\Z',re.I)).filter(visible=True)
+                    item=page.get_by_text(re.compile(r'^reproduzir\s+teste\s+cinema).filter(visible=True)
+                    item.wait_for(state='visible',timeout=15000)
+                    self.assertEqual(item.count(),1,'Expected one visible playable item')
+                    item.click(timeout=10000)
+                    print('WV_MSX_OFFICIAL_ITEM_CLICKED PASS',flush=True)
+                except Exception:
+                    page.screenshot(path=str(EVIDENCE/'entry-failed.png'))
+                    print('WV_MSX_OFFICIAL_ENTRY_DIAGNOSTIC',json.dumps({'requests':requests,'body':page.locator('body').inner_text(timeout=3000)[:1200],'errors':errors[:10]},ensure_ascii=False),flush=True)
+                    raise
+                frame=None
+                for _ in range(100):
+                    frame=next((f for f in page.frames if f.url.split('?')[0]==PLUGIN),None)
+                    if frame:break
+                    page.wait_for_timeout(200)
+                if frame is None:
+                    page.screenshot(path=str(EVIDENCE/'plugin-not-loaded.png'))
+                    print('WV_MSX_OFFICIAL_PLUGIN_DIAGNOSTIC',json.dumps({'requests':requests,'frames':[urlsplit(f.url).path for f in page.frames],'errors':errors[:10]},ensure_ascii=False),flush=True)
+                self.assertIsNotNone(frame,'MSX did not load the video plugin iframe')
+                frame.wait_for_function('window.lab && (lab.failure || (lab.engine && lab.engine.drawn>0 && lab.player.getPosition()>0.2))',timeout=30000)
+                self.assertIsNone(frame.evaluate('lab.failure'))
+                frame.wait_for_function('lab.calls.some(c=>c[0]==="getUpdateData")')
+                lifecycle=frame.evaluate('lab.calls.map(c=>c[0])')
+                for name in ('init','ready','play','getUpdateData'):self.assertIn(name,lifecycle)
+                self.assertIn('player.html',requests)
+                self.assertEqual(authorizations,[True])
+                self.assertEqual(denials,[])
+                self.assertTrue(ranges)
+                self.assertNotIn(LAB_TOKEN,frame.url)
+                self.assertNotIn(LAB_GRANT,frame.url)
+                self.assertIsNone(page.evaluate('localStorage.getItem("wv_native_cinema_launch_v1")'))
+                self.assertEqual(page.evaluate('localStorage.getItem("wv_native_token")'),LAB_TOKEN)
+                print('WV_MSX_OFFICIAL_SINGLE_LAUNCH_CONTEXT PASS',flush=True)
+                print('WV_MSX_OFFICIAL_AUTHORIZED_RANGE PASS: one synthetic session, grant on every media request',flush=True)
+                self.assertTrue(any(s==200 for s in sdk),sdk)
+                self.assertTrue(frame.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,160,90).data).some((x,i)=>i%4!==3&&x!==0)'))
+                page.screenshot(path=str(EVIDENCE/'real-frame.png'))
+                print('WV_MSX_OFFICIAL_HOST_REAL_FRAME PASS',flush=True)
+                # Exercise the documented SDK dispatch methods, not direct player calls.
+                # This is not a physical-remote or Windows UWP test.
+                frame.evaluate('() => { TVXVideoPlugin.setState(TVXVideoState.PAUSED,true); TVXVideoPlugin.applyState(); }')
+                frame.wait_for_function('lab.engine.paused && lab.calls.some(c=>c[0]==="pause")')
+                for target in (15,5):
+                    before=frame.evaluate('lab.engine.drawn')
+                    frame.evaluate('target => {TVXVideoPlugin.setPosition(target,false); TVXVideoPlugin.applyPosition()}',target)
+                    frame.wait_for_function('({target,before})=>lab.engine.drawn>before && Math.abs(lab.player.getPosition()-target)<=1 && lab.calls.some(c=>c[0]==="setPosition" && c[1]===target)',arg={'target':target,'before':before})
+                frame.evaluate('() => {TVXVideoPlugin.setState(TVXVideoState.PLAYING,true); TVXVideoPlugin.applyState()}')
+                frame.wait_for_function('!lab.engine.paused && lab.player.getPosition()>5.2')
+                print('WV_MSX_OFFICIAL_SDK_DISPATCH_REAL_TS PASS',flush=True)
+                frame.evaluate('() => TVXVideoPlugin.stopPlayback()')
+                page.wait_for_function('(url)=>!Array.from(document.querySelectorAll("iframe")).some(f=>f.src.split("?")[0]===url)',arg=PLUGIN,timeout=15000)
+                print('WV_MSX_OFFICIAL_HOST_UNLOAD PASS',flush=True)
+                self.assertEqual(errors,[])
+                self.assertEqual(authorizations,[True])
+                self.assertEqual(denials,[])
+                context.close();browser.close()
+
+if __name__=='__main__':
+    unittest.main()
+,re.I)).filter(visible=True)
                     item.wait_for(state='visible',timeout=15000)
                     self.assertEqual(item.count(),1,'Expected one visible playable item')
                     item.click(timeout=10000)
