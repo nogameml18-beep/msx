@@ -48,8 +48,11 @@ class OfficialMsxAdapter(unittest.TestCase):
     def test_official_host_rejects_profile_change(self):
         self.qualify_host(auto_launch=False, real_backend=True, resume_position=20, switch_profile=True)
 
-    def qualify_host(self, auto_launch, real_backend=False, resume_position=None, switch_profile=False):
-        evidence_suffix='profile-change' if switch_profile else ('real-handler-resume' if resume_position is not None else ('real-handler' if real_backend else ('auto' if auto_launch else 'manual')))
+    def test_official_host_missing_decoder(self):
+        self.qualify_host(auto_launch=False, real_backend=True, missing_decoder=True)
+
+    def qualify_host(self, auto_launch, real_backend=False, resume_position=None, switch_profile=False, missing_decoder=False):
+        evidence_suffix='missing-decoder' if missing_decoder else ('profile-change' if switch_profile else ('real-handler-resume' if resume_position is not None else ('real-handler' if real_backend else ('auto' if auto_launch else 'manual'))))
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             media=Path(tmp)/'fixture.ts'
@@ -219,6 +222,8 @@ class OfficialMsxAdapter(unittest.TestCase):
                         +'getContext:()=>({active:true,scope,mode:ctx.mode,version:ctx.version}),request:()=>{throw Error("unexpected catalogue call")}})'
                         +'.catch(e=>{window.__wvLabPrepareFailure=e.message});')
                 context.add_init_script(script='if(window===window.top && location.origin==='+json.dumps(ORIGIN)+'){'+launch_module+';const args='+seed+';localStorage.setItem("wv_native_token",args.token);'+preparation+'}')
+                if missing_decoder:
+                    context.add_init_script(script='if(window!==window.top && location.pathname==='+json.dumps(urlsplit(PLUGIN).path)+'){Object.defineProperty(window,"VideoDecoder",{value:undefined,configurable:true});}')
                 page=context.new_page();page.set_default_timeout(25000)
                 sdk=[];errors=[]
                 page.on('response',lambda r:sdk.append(r.status) if urlsplit(r.url).path=='/js/tvx-plugin.min.js' else None)
@@ -270,6 +275,21 @@ class OfficialMsxAdapter(unittest.TestCase):
                     page.screenshot(path=str(EVIDENCE/f'plugin-not-loaded-{evidence_suffix}.png'))
                     print('WV_MSX_OFFICIAL_PLUGIN_DIAGNOSTIC',json.dumps({'requests':requests,'frames':[urlsplit(f.url).path for f in page.frames],'errors':errors[:10]},ensure_ascii=False),flush=True)
                 self.assertIsNotNone(frame,'MSX did not load the video plugin iframe')
+                if missing_decoder:
+                    frame.wait_for_function('window.lab && lab.failure',timeout=15000)
+                    self.assertEqual(frame.evaluate('lab.failure'),'Error: CINEMA_CAPABILITY_UNAVAILABLE')
+                    self.assertEqual(authorizations,[])
+                    self.assertEqual(ranges,[])
+                    self.assertEqual(real_grants,[])
+                    self.assertIsNone(page.evaluate('localStorage.getItem("wv_native_cinema_launch_v1")'))
+                    self.assertEqual(page.evaluate('localStorage.getItem("wv_native_token")'),LAB_TOKEN)
+                    notice=frame.locator('#cinema-unavailable')
+                    notice.wait_for(state='visible')
+                    self.assertIn('Nenhum outro motor será usado',notice.inner_text())
+                    page.screenshot(path=str(EVIDENCE/'missing-decoder.png'))
+                    print('WV_MSX_OFFICIAL_MISSING_DECODER_NO_AUTHORIZATION PASS',flush=True)
+                    context.close();browser.close()
+                    return
                 if switch_profile:
                     frame.wait_for_function('window.lab && lab.failure',timeout=15000)
                     self.assertEqual(frame.evaluate('lab.failure'),'Error: CATALOG_CHANGED')

@@ -26,6 +26,9 @@ TVXPluginTools.onReady(async function(){
         }
         const scope=currentContext()?.scope;
         const {token,selection,resumePosition,historyRecord}=WvNativeCinemaLaunch.consume(localStorage,id,Date.now(),scope);
+        // API presence is only a prerequisite; TsTransport still checks
+        // actual video/audio codecs after reading the authorized media.
+        if(!window.isSecureContext||typeof window.VideoDecoder!=='function'||typeof window.AudioDecoder!=='function'||typeof window.AudioContext!=='function'||typeof window.AbortController!=='function'||typeof window.fetch!=='function'||!document.querySelector('canvas').getContext('2d'))throw Error('CINEMA_CAPABILITY_UNAVAILABLE');
         const controller=new AbortController();
         let player;
         window.addEventListener('pagehide',()=>{if(player)player.stop();controller.abort()},{once:true});
@@ -48,6 +51,16 @@ TVXPluginTools.onReady(async function(){
         }
         TVXVideoPlugin.setupPlayer(player);
         TVXVideoPlugin.init();
-    } catch (e) { lab.failure=String(e); }
+    } catch (e) {
+        lab.failure=String(e);
+        if(e.message==='CINEMA_CAPABILITY_UNAVAILABLE'){
+            const notice=document.createElement('div');
+            notice.id='cinema-unavailable';
+            notice.setAttribute('role','alert');
+            notice.style.cssText='position:absolute;inset:0;display:grid;place-items:center;padding:32px;color:white;background:#16101f;font:20px sans-serif;text-align:center';
+            notice.textContent='Cinema indisponível neste dispositivo. Nenhum outro motor será usado.';
+            document.body.appendChild(notice);
+        }
+    }
 });
 </script>
