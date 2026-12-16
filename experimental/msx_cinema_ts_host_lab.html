@@ -27,21 +27,23 @@ TVXPluginTools.onReady(async function(){
         const scope=currentContext()?.scope;
         const {token,selection,resumePosition,historyRecord}=WvNativeCinemaLaunch.consume(localStorage,id,Date.now(),scope);
         const controller=new AbortController();
-        window.addEventListener('pagehide',()=>controller.abort(),{once:true});
+        let player;
+        window.addEventListener('pagehide',()=>{if(player)player.stop();controller.abort()},{once:true});
         const media=await resolveNativeCinemaTs({origin:location.origin,request:fetch.bind(window),token,selection,signal:controller.signal});
         if(controller.signal.aborted)return;
         const audio = new AudioContext(), gain = audio.createGain();
         gain.connect(audio.destination);
         const engine = new TsTransport(lib,document.querySelector('canvas'),audio,gain,media.rangeSource(createTsRangeSource));
         const onCheckpoint=historyRecord?data=>WvNativeCinemaLaunch.saveCheckpoint({storage:localStorage,scope,token,record:historyRecord,getContext:currentContext,data}):undefined;
-        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain,{resumePosition,onCheckpoint});
+        player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain,{resumePosition,onCheckpoint});
         Object.assign(window.lab,{engine,player,audio,gain});
         for (const name of ['init','ready','play','pause','stop','setPosition','getUpdateData']) {
             const original=player[name];
             player[name]=function(...args){
                 lab.calls.push([name,...args]);
+                const result=original.apply(player,args);
                 if(name==='stop')controller.abort();
-                return original.apply(player,args);
+                return result;
             };
         }
         TVXVideoPlugin.setupPlayer(player);

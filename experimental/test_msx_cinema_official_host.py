@@ -323,12 +323,15 @@ class OfficialMsxAdapter(unittest.TestCase):
                 print('WV_MSX_OFFICIAL_SDK_DISPATCH_REAL_TS PASS',flush=True)
                 if resume_position is not None:
                     # Pause and save a real frame, then seek to another position.
-                    # Stop must commit that last frame, not just the earlier pause.
+                    # Confirmed seek must persist before the host can remove the iframe.
+                    # The history assertion remains after actual SDK stop/unload.
                     frame.evaluate('() => { TVXVideoPlugin.setState(TVXVideoState.PAUSED,true); TVXVideoPlugin.applyState(); }')
                     frame.wait_for_function('lab.engine.paused')
                     frame.evaluate('() => {TVXVideoPlugin.setPosition(24,false); TVXVideoPlugin.applyPosition()}')
                     frame.wait_for_function('Math.abs(lab.player.getPosition()-24)<=1 && lab.calls.some(c=>c[0]==="setPosition" && c[1]===24)')
                     expected_position=frame.evaluate('Math.floor(lab.engine.confirmedPosition)')
+                    page.wait_for_function('({scope,p})=>JSON.parse(localStorage.getItem("wv_native_history_v1")||"[]").some(b=>b.scope===scope&&b.rows.some(r=>r.key==="m|7"&&r.position===p))',arg={'scope':profile_scope,'p':expected_position},timeout=5000)
+                    print('WV_MSX_OFFICIAL_CONFIRMED_SEEK_DURABLE PASS',flush=True)
                 frame.evaluate('() => TVXVideoPlugin.stopPlayback()')
                 page.wait_for_function('(url)=>!Array.from(document.querySelectorAll("iframe")).some(f=>f.src.split("?")[0]===url)',arg=PLUGIN,timeout=15000)
                 if resume_position is not None:

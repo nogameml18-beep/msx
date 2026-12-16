@@ -88,7 +88,11 @@
           // TsTransport.seek resolves only after an actual target frame is drawn.
           if(!(engine.drawn>previousDraws)||!Number.isFinite(engine.confirmedPosition)
               ||Math.abs(engine.confirmedPosition-value)>1)throw Error('Unconfirmed seek');
-          position=engine.confirmedPosition;host.setPosition(position,true);
+          position=engine.confirmedPosition;
+          // The host may remove the iframe without dispatching stop. Persist
+          // a confirmed seek before acknowledging it, never its requested target.
+          checkpoint(false);
+          host.setPosition(position,true);
         });
       });
     },
