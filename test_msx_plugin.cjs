@@ -239,6 +239,7 @@ function grid(data){
       assert.equal(qr.type,'space');assert.equal(qr.action,undefined);assert.equal(view.action,undefined);
       assert.equal(view.items.filter(i=>i.focus===true).length,1);
       assert.ok(!qr.image.includes('device-token')&&!qr.image.includes('12345678'));
+      visual(body.status==='pending'?'cinema-entry-qr-pending':'cinema-entry-qr-waiting',view);
     }
     statusOverride={status:200,body:{...readyStatus,code:qrCode}};
     const readyView=await call('home');assert.ok(!JSON.stringify(readyView).includes('/activation/qr/'));
@@ -249,6 +250,7 @@ function grid(data){
     assert.ok(renewal.items.some(i=>i.title==='Licença vencida'));
     assert.equal(renewal.items.find(i=>i.id==='wv_native_activation_qr').image,qrPath);
     assert.ok(!renewal.items.some(i=>String(i.action).startsWith('link:')));
+    visual('cinema-entry-qr-renewal',renewal);
     const renewalBefore=actions.length;
     statusOverride={status:200,body:{...readyStatus,code:qrCode}};
     fastPoll();assert.equal(actions.length,renewalBefore+1);

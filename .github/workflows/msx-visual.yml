@@ -29,7 +29,7 @@ jobs:
         env:
           WV_CINEMA_ONLY: '1'
           WV_MSX_VISUAL_JSON: msx-visual-json
-      - run: python -m pip install playwright pillow
+      - run: python -m pip install playwright pillow qrcode==8.2
       - run: python -m playwright install --with-deps chromium
       - name: Render through official MSX web application
         run: python test_msx_visual.py

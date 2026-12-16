@@ -10,6 +10,8 @@ import re
 import sys
 from urllib.parse import urlencode
 from PIL import Image
+import qrcode
+from qrcode.image.svg import SvgPathImage
 from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path("msx-visual-json")
@@ -28,6 +30,9 @@ EXPECTED = {
     "cinema-entry-mac": "Código de vínculo",
     "cinema-entry-consent": "Entrar mantendo validação",
     "cinema-entry-exit": "Não, continuar",
+    "cinema-entry-qr-pending": "Abrir login e ativação",
+    "cinema-entry-qr-waiting": "Licença ativa",
+    "cinema-entry-qr-renewal": "Licença vencida",
 }
 ART = """<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#433b80"/><stop offset="1" stop-color="#112335"/></linearGradient></defs><rect width="600" height="900" fill="url(#g)"/><circle cx="300" cy="350" r="130" fill="#7c65a5"/><path d="M0 750L300 430 600 750V900H0Z" fill="#141b29"/></svg>"""
 BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><defs><linearGradient id="g"><stop stop-color="#101019"/><stop offset="1" stop-color="#283b65"/></linearGradient></defs><rect width="1920" height="1080" fill="url(#g)"/><circle cx="1420" cy="470" r="280" fill="#645386"/><path d="M0 1080L1100 540 1920 900V1080Z" fill="#182037"/></svg>"""
@@ -54,10 +59,22 @@ def run():
                 context = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
                 page = context.new_page()
                 loaded = []
+                qr_loaded = []
                 def json_route(route):
                     loaded.append(True)
                     route.fulfill(status=200, content_type="application/json", body=json.dumps(payload), headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
                 def art_route(route):
+                    if "/activation/qr/" in route.request.url:
+                        # Real QR encoding for a synthetic device, not generic poster art.
+                        code = re.search(r"/activation/qr/([0-9A-F]{10})\.svg", route.request.url)
+                        assert code and code.group(1) == "A1B2C3D4E5"
+                        qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=10, border=4)
+                        qr.add_data("https://example.invalid/admin#activate=" + code.group(1))
+                        out = io.BytesIO()
+                        qr.make_image(image_factory=SvgPathImage).save(out)
+                        qr_loaded.append(True)
+                        route.fulfill(status=200, content_type="image/svg+xml", body=out.getvalue(), headers={"Access-Control-Allow-Origin": "*"})
+                        return
                     if route.request.url.endswith("/msx/cinema-bg.png"):
                         import re
                         source = pathlib.Path("server.py").read_text()
@@ -114,8 +131,32 @@ def run():
                                 assert overlap_x <= 0 or overlap_y <= 0, f"Overlapping activation texts: {a} / {b}"
                         print("WV_MSX_ACTIVATION_GEOMETRY PASS", label, flush=True)
                         print("WV_MSX_ACTIVATION_LEGIBILITY PASS", label, flush=True)
+                    qr_bounds = None
+                    if name.startswith("cinema-entry-qr-"):
+                        page.wait_for_function("""() => Array.from(document.querySelectorAll('*')).some(e=>{
+                            const s=getComputedStyle(e),r=e.getBoundingClientRect();
+                            return ((e.currentSrc||e.src||'')+' '+s.backgroundImage).includes('/activation/qr/') && r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none';
+                        })""", timeout=15000)
+                        assert qr_loaded, "Native renderer did not load the real QR SVG"
+                        qr_bounds = page.evaluate("""() => Array.from(document.querySelectorAll('*')).map(e=>{
+                            const s=getComputedStyle(e),r=e.getBoundingClientRect();
+                            return {match:((e.currentSrc||e.src||'')+' '+s.backgroundImage).includes('/activation/qr/'),x:r.x,y:r.y,w:r.width,h:r.height,visible:s.visibility!=='hidden'&&s.display!=='none'};
+                        }).filter(r=>r.match&&r.visible&&r.w>0&&r.h>0).sort((a,b)=>b.w*b.h-a.w*a.h)[0]""")
+                        assert qr_bounds and min(qr_bounds["w"],qr_bounds["h"]) >= 90, f"Native QR too small: {qr_bounds}"
+                        assert qr_bounds["x"]>=-1 and qr_bounds["y"]>=-1 and qr_bounds["x"]+qr_bounds["w"]<=width+1 and qr_bounds["y"]+qr_bounds["h"]<=height+1, f"Native QR clipped: {qr_bounds}"
+                        for r in data:
+                            ox=min(r["x"]+r["w"],qr_bounds["x"]+qr_bounds["w"])-max(r["x"],qr_bounds["x"])
+                            oy=min(r["y"]+r["h"],qr_bounds["y"]+qr_bounds["h"])-max(r["y"],qr_bounds["y"])
+                            assert ox<=1 or oy<=1, f"Native QR overlaps text: {r['text']}"
                     screenshot = page.screenshot(path=str(OUT / (label + ".png")), animations="disabled")
-                    report.append({"screen": label, "rendered": True, "visibleTextBounds": data})
+                    if qr_bounds:
+                        q=qr_bounds
+                        crop=Image.open(io.BytesIO(screenshot)).convert("L").crop((max(0,int(q["x"])),max(0,int(q["y"])),min(width,int(q["x"]+q["w"])),min(height,int(q["y"]+q["h"]))))
+                        hist=crop.histogram()
+                        pixels=sum(hist)
+                        assert pixels and sum(hist[:45])>pixels*.05 and sum(hist[210:])>pixels*.10, "QR not visibly rendered in screenshot"
+                        print("WV_MSX_NATIVE_QR_RENDERED PASS",label,flush=True)
+                    report.append({"screen": label, "rendered": True, "visibleTextBounds": data, "qrBounds":qr_bounds})
                     print("WV_RENDERED", label, flush=True)
                     # Small JPEG previews of real screenshots allow review from CI logs.
                     if width == 1280:
