@@ -132,6 +132,57 @@ class EntryTests(unittest.TestCase):
                         self.assertIn(r.status, (200,202), path)
                         return r.json()
                     api('/api/admin/login', {'email':'admin@example.invalid','password':server.PASSWORD})
+                    # Mobile QR claim with real reseller login and ownership.
+                    # The QR is only an identifier; the PIN is still required.
+                    reseller_password='synthetic-reseller-password'
+                    for reseller in ('qrfirst','qrsecond'):
+                        created=ctx.request.post(base+'/api/admin/subresellers',data={'name':reseller,'email':reseller+'@example.invalid','password':reseller_password})
+                        self.assertEqual(created.status,201)
+                    claim_device=api('/api/device/register',{})
+                    claim_status=api('/api/device/status',{'token':claim_device['token']})
+                    pin=claim_status['pairing_pin']
+                    wrong=str((int(pin)+1)%100000000).zfill(8)
+                    claim_url=base+'/admin#activate='+claim_device['code']
+                    for reseller,first in (('qrfirst',True),('qrsecond',False)):
+                        phone=browser.new_context(viewport={'width':390,'height':844})
+                        try:
+                            mobile=phone.new_page()
+                            mobile.on('pageerror',lambda e:errors.append(type(e).__name__))
+                            mobile.goto(claim_url)
+                            expect(mobile.locator('#login')).to_be_visible()
+                            mobile.locator('#email').fill(reseller+'@example.invalid')
+                            mobile.locator('#password').fill(reseller_password)
+                            mobile.locator('#loginForm button').click()
+                            expect(mobile.locator('#claimMac')).to_have_value(claim_device['code'])
+                            expect(mobile.locator('#claimPin')).to_have_value('')
+                            expect(mobile.locator('#editName')).to_have_count(0)
+                            self.assertEqual(mobile.url,base+'/admin')
+                            mobile.locator('#claimName').fill('QR owner fixture')
+                            mobile.locator('#claimPin').fill(wrong if first else pin)
+                            with mobile.expect_response(lambda r:r.url.endswith('/api/admin/clients') and r.request.method=='POST') as denied:
+                                mobile.locator('#claimForm button').click()
+                            self.assertEqual(denied.value.status,403)
+                            expect(mobile.locator('#message')).to_be_visible()
+                            if first:
+                                mobile.locator('#claimPin').fill(pin)
+                                with mobile.expect_response(lambda r:r.url.endswith('/api/admin/clients') and r.request.method=='POST') as accepted:
+                                    mobile.locator('#claimForm button').click()
+                                self.assertEqual(accepted.value.status,200)
+                                expect(mobile.locator('.clientIdentity')).to_contain_text('QR owner fixture')
+                                mobile.goto(claim_url)
+                                expect(mobile.locator('#editName')).to_have_value('QR owner fixture')
+                            else:
+                                visible=phone.request.get(base+'/api/admin/devices')
+                                self.assertEqual(visible.status,200)
+                                self.assertFalse(any(d['code']==claim_device['code'] for d in visible.json()))
+                                expect(mobile.locator('#editName')).to_have_count(0)
+                        finally:
+                            phone.close()
+                    claimed=api('/api/device/status',{'token':claim_device['token']})
+                    self.assertEqual(claimed['status'],'pending')
+                    self.assertNotIn('pairing_pin',claimed)
+                    self.assertFalse(claimed['catalog_ready'])
+                    print('WV_MOBILE_QR_RESELLER_PIN_AND_SCOPE PASS')
                     api('/api/admin/provider', {'action':'add','url':'https://example.invalid'})
                     api('/api/admin/update', {'action':'activate','code':dev['code'],'name':'Entry fixture','days':30})
                     # Activation alone must not expose an empty Home; the open TV
