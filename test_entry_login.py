@@ -69,10 +69,12 @@ class EntryTests(unittest.TestCase):
                                     mac.scrollWidth<=mac.clientWidth+1 && c.bottom<=innerHeight+2 &&
                                     document.documentElement.scrollWidth<=innerWidth+2;
                             }"""))
+                            expect(page.locator('#entryQr')).to_be_visible()
+                            page.wait_for_function("document.querySelector('#entryQr').naturalWidth>0")
                             page.locator('#check').focus()
                             expect(page.locator('#check')).to_be_focused()
                         page.screenshot(path=str(out / f'{mode}-{width}x{height}.png'), animations='disabled',
-                                        mask=[page.locator('#code'),page.locator('#pairing'),page.locator('#device')])
+                                        mask=[page.locator('#code'),page.locator('#pairing'),page.locator('#device'),page.locator('#entryQr')])
                     if baseline:
                         browser.close()
                         return
@@ -85,6 +87,43 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#activation')).to_be_visible()
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                     self.assertEqual(registrations, [])
+                    # QR uses only the local panel URL and public device identifier.
+                    import io
+                    import qrcode
+                    from qrcode.image.svg import SvgPathImage
+                    target=base+'/admin#activate='+dev['code']
+                    qr_path='/activation/qr/'+dev['code']+'.svg'
+                    expect(page.locator('#entryQr')).to_have_attribute('src',qr_path)
+                    img=ctx.request.get(base+qr_path)
+                    self.assertEqual(img.status,200)
+                    self.assertEqual(img.headers['content-type'],'image/svg+xml')
+                    self.assertEqual(img.headers['cache-control'],'no-store')
+                    expected=qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,box_size=10,border=4)
+                    expected.add_data(target)
+                    data=io.BytesIO()
+                    expected.make_image(image_factory=SvgPathImage).save(data)
+                    self.assertEqual(img.body(),data.getvalue())
+                    self.assertEqual(ctx.request.get(base+qr_path+'?token=fixture').status,404)
+                    self.assertEqual(ctx.request.get(base+'/activation/qr/invalid.svg').status,404)
+                    phone=browser.new_context(viewport={'width':390,'height':844})
+                    try:
+                        mobile=phone.new_page()
+                        mobile.on('pageerror',lambda e:errors.append(type(e).__name__))
+                        mobile.goto(target)
+                        expect(mobile.locator('#login')).to_be_visible()
+                        expect(mobile.locator('#app')).to_be_hidden()
+                        mobile.locator('#email').fill('admin@example.invalid')
+                        mobile.locator('#password').fill(server.PASSWORD)
+                        mobile.locator('#loginForm button').click()
+                        expect(mobile.locator('#editName')).to_be_visible()
+                        expect(mobile.locator('#page')).to_contain_text(dev['mac'])
+                        self.assertEqual(mobile.url,base+'/admin')
+                        state=ctx.request.post(base+'/api/device/status',data={'token':dev['token']}).json()
+                        self.assertEqual(state['status'],'pending')
+                        self.assertFalse(state['catalog_ready'])
+                    finally:
+                        phone.close()
+                    print('WV_ENTRY_QR_AUTHORIZED_PANEL_NO_AUTO_ACTIVATION PASS')
                     # Server must reject an unauthenticated activation.
                     unauth = ctx.request.post(base+'/api/admin/update', data={'action':'activate','code':dev['code'],'days':7})
                     self.assertIn(unauth.status, (401,403))
@@ -132,6 +171,7 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#connect-password')).to_have_value('')
                     login('alice')
                     expect(page.locator('#activation')).to_be_hidden(timeout=15000)
+                    expect(page.locator('#entryQr')).not_to_have_attribute('src',re.compile('.+'))
                     expect(page.locator('#catalog')).to_be_visible()
                     # Delay real status response to inspect the unresolved startup state.
                     def delayed_status(route):
