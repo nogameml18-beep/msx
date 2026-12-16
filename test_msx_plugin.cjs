@@ -123,6 +123,21 @@ function grid(data){
       assert.ok(!screen.items.some(i=>String(i.title).includes('experimental')));
     }
     assert.ok(requests.slice(before).every(([url])=>url==='/api/device/status'));
+    // A previous approval is not proof of the current host setting.
+    for(const priorApproval of [false,true]){
+      if(priorApproval)storage.wv_direct_launch_approved_v1='1';else delete storage.wv_direct_launch_approved_v1;
+      for(const invalidSetting of [null,undefined,2,'0','1',{},'unknown']){
+        validateLinks=invalidSetting;const screen=await call('home');grid(screen);
+        assert.equal(screen.headline,'WhoVision | Verificar abertura');assert.equal(screen.action,undefined);assert.equal(screen.restore,true);
+        assert.ok(!JSON.stringify(screen).includes('validate_links:0'));
+        const retry=screen.pages[0].items.find(i=>i.id==='wv_entry_retry');
+        assert.equal(action(retry),'home');
+        assert.equal(screen.pages[0].items.find(i=>i.id==='wv_cinema_enter').action,'link:https://example.invalid/tv?from=msx');
+        assert.equal(screen.pages[0].items.filter(i=>i.focus===true).length,1);
+      }
+    }
+    delete storage.wv_direct_launch_approved_v1;
+    console.log('WV_MSX_UNKNOWN_LINK_VALIDATION_NO_AUTOLAUNCH PASS');
     validateLinks=1;
     const consent=await call('home');grid(consent);
     const ci=consent.pages[0].items;
