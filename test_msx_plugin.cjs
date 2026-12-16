@@ -189,6 +189,22 @@ function grid(data){
     assert.ok(denied.items.some(i=>i.title==='Acesso bloqueado'));
     assert.ok(!denied.items.some(i=>String(i.action).startsWith('link:')));
     assert.equal(denied.action,undefined);
+    // Same-device catalog changes must not reopen Cinema entry in background.
+    entryPlatform='tizen';validateLinks=0;statusOverride=null;
+    await call('home');handler.ready();
+    const pollBefore=actions.length;
+    const activeStatus={status:'active',catalog_v3:true,catalog_mode:'xtream',revision:'rev-x',playlist_id:'test-x',code:'TEST'};
+    for(const body of [{...activeStatus,revision:'rev-next'},{...activeStatus,revision:'rev-next',playlist_id:'alternate-x'},activeStatus]){
+      statusOverride={status:200,body};poll();assert.equal(actions.length,pollBefore);
+    }
+    statusOverride={status:503,body:{error:'temporary failure'}};poll();assert.equal(actions.length,pollBefore);
+    statusOverride={status:200,body:activeStatus};poll();assert.equal(actions.length,pollBefore);
+    statusOverride={status:200,body:{...activeStatus,code:'NEW-DEVICE'}};poll();assert.equal(actions.length,pollBefore+1);
+    assert.ok(actions[actions.length-1].includes('interaction:home@'));
+    statusOverride={status:200,body:{...activeStatus,code:'NEW-DEVICE',status:'blocked'}};poll();assert.equal(actions.length,pollBefore+2);
+    statusOverride={status:200,body:{...activeStatus,code:'NEW-DEVICE'}};poll();assert.equal(actions.length,pollBefore+3);
+    statusOverride={status:403,body:{error:'denied'}};poll();assert.equal(actions.length,pollBefore+4);
+    console.log('WV_CINEMA_POLL_NO_CATALOG_RELAUNCH PASS');
     console.log('WV_CINEMA_ONLY_NATIVE PASS');
     return;
   }
