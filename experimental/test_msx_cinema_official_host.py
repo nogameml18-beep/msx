@@ -122,7 +122,9 @@ class OfficialMsxAdapter(unittest.TestCase):
                     route.fulfill(status=200,content_type='application/json',body=json.dumps(content),headers={'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'})
                 page.route('**/__wv_visual_fixture__*',start_fixture)
                 try:
-                    page.goto(ORIGIN+'/?'+urlencode({'start':'content:'+START}),wait_until='domcontentloaded',timeout=30000)
+                    # Web-host laboratory only: disable the overlay remote and use mouse input.
+                    # Official URL parameters: remote=0, pointer=1, input=2.
+                    page.goto(ORIGIN+'/?'+urlencode({'start':'content:'+START,'remote':0,'pointer':1,'input':2}),wait_until='domcontentloaded',timeout=30000)
                     page.wait_for_function("() => document.body && document.body.innerText.toLowerCase().includes('reproduzir teste cinema')",timeout=25000)
                     self.assertIn('start.json',requests,'MSX did not request the start fixture')
                     page.screenshot(path=str(EVIDENCE/'entry.png'))
