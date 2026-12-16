@@ -13,7 +13,18 @@ TVXPluginTools.onReady(async function(){
     try {
         // Same-origin one-shot launch; the existing native token is never in the action URL.
         const id=new URL(location.href).searchParams.get('launch');
-        const {token,selection}=WvNativeCinemaLaunch.consume(localStorage,id);
+        // Fixture supplies catalogue context independently of the pending launch.
+        // The selected profile is read using the existing native profile key.
+        const context=JSON.parse(localStorage.getItem('__wv_lab_catalog_context_v1')||'null');
+        let scope;
+        if(context){
+            const profiles=JSON.parse(localStorage.getItem('wv_native_profiles_v1:'+context.device)||'null');
+            if(!profiles||!Array.isArray(profiles.profiles)||!profiles.profiles.some(p=>p.id===profiles.selected))throw Error('CATALOG_CHANGED');
+            const parts=[context.device,context.list,context.version,context.mode];
+            if(profiles.selected!=='principal')parts.push(profiles.selected);
+            scope=JSON.stringify(parts);
+        }
+        const {token,selection,resumePosition}=WvNativeCinemaLaunch.consume(localStorage,id,Date.now(),scope);
         const controller=new AbortController();
         window.addEventListener('pagehide',()=>controller.abort(),{once:true});
         const media=await resolveNativeCinemaTs({origin:location.origin,request:fetch.bind(window),token,selection,signal:controller.signal});
@@ -21,7 +32,7 @@ TVXPluginTools.onReady(async function(){
         const audio = new AudioContext(), gain = audio.createGain();
         gain.connect(audio.destination);
         const engine = new TsTransport(lib,document.querySelector('canvas'),audio,gain,media.rangeSource(createTsRangeSource));
-        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain,{resumePosition:window.__wvTestResumePosition});
+        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain,{resumePosition});
         Object.assign(window.lab,{engine,player,audio,gain});
         for (const name of ['init','ready','play','pause','stop','setPosition','getUpdateData']) {
             const original=player[name];

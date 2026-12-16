@@ -45,8 +45,11 @@ class OfficialMsxAdapter(unittest.TestCase):
     def test_official_host_real_handler_resume(self):
         self.qualify_host(auto_launch=False, real_backend=True, resume_position=20)
 
-    def qualify_host(self, auto_launch, real_backend=False, resume_position=None):
-        evidence_suffix='real-handler-resume' if resume_position is not None else ('real-handler' if real_backend else ('auto' if auto_launch else 'manual'))
+    def test_official_host_rejects_profile_change(self):
+        self.qualify_host(auto_launch=False, real_backend=True, resume_position=20, switch_profile=True)
+
+    def qualify_host(self, auto_launch, real_backend=False, resume_position=None, switch_profile=False):
+        evidence_suffix='profile-change' if switch_profile else ('real-handler-resume' if resume_position is not None else ('real-handler' if real_backend else ('auto' if auto_launch else 'manual')))
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             media=Path(tmp)/'fixture.ts'
@@ -201,9 +204,21 @@ class OfficialMsxAdapter(unittest.TestCase):
                 # consume the same one-shot context, never receive a fresh copy.
                 launch_module=(ROOT/'msx_cinema_native_launch.cjs').read_text()
                 seed=json.dumps({'token':LAB_TOKEN,'id':LAB_LAUNCH,'selection':LAB_SELECTION})
-                context.add_init_script(script='if(window===window.top && location.origin==='+json.dumps(ORIGIN)+'){'+launch_module+';const args='+seed+';localStorage.setItem("wv_native_token",args.token);WvNativeCinemaLaunch.prepare(localStorage,args.id,args.selection);}')
+                preparation='WvNativeCinemaLaunch.prepare(localStorage,args.id,args.selection);'
                 if resume_position is not None:
-                    context.add_init_script(script='if(window!==window.top && location.origin==='+json.dumps(ORIGIN)+'){window.__wvTestResumePosition='+json.dumps(resume_position)+';}')
+                    fixture_context={'device':'FIXTURE','list':'fixture-list','version':LAB_SELECTION['version'],'mode':'m3u'}
+                    profile_scope=json.dumps([fixture_context['device'],fixture_context['list'],fixture_context['version'],fixture_context['mode'],'profile-a'],separators=(',',':'))
+                    other_scope=json.dumps([fixture_context['device'],fixture_context['list'],fixture_context['version'],fixture_context['mode'],'profile-b'],separators=(',',':'))
+                    profiles={'selected':'profile-a','profiles':[{'id':'principal','name':'Principal'},{'id':'profile-a','name':'Perfil A'},{'id':'profile-b','name':'Perfil B'}]}
+                    history=[{'scope':profile_scope,'rows':[{'key':'m|7','kind':'movie','position':resume_position,'duration':36}]},{'scope':other_scope,'rows':[{'key':'m|7','kind':'movie','position':11,'duration':36}]}]
+                    preparation=('const ctx='+json.dumps(fixture_context)+';const scope='+json.dumps(profile_scope)+';'
+                        +'localStorage.setItem("__wv_lab_catalog_context_v1",JSON.stringify(ctx));'
+                        +'localStorage.setItem("wv_native_profiles_v1:"+ctx.device,'+json.dumps(json.dumps(profiles))+');'
+                        +'localStorage.setItem("wv_native_history_v1",'+json.dumps(json.dumps(history))+');'
+                        +'WvNativeCinemaLaunch.prepareCatalog({storage:localStorage,id:args.id,item:{kind:"movie",seq:args.selection.seq},'
+                        +'getContext:()=>({active:true,scope,mode:ctx.mode,version:ctx.version}),request:()=>{throw Error("unexpected catalogue call")}})'
+                        +'.catch(e=>{window.__wvLabPrepareFailure=e.message});')
+                context.add_init_script(script='if(window===window.top && location.origin==='+json.dumps(ORIGIN)+'){'+launch_module+';const args='+seed+';localStorage.setItem("wv_native_token",args.token);'+preparation+'}')
                 page=context.new_page();page.set_default_timeout(25000)
                 sdk=[];errors=[]
                 page.on('response',lambda r:sdk.append(r.status) if urlsplit(r.url).path=='/js/tvx-plugin.min.js' else None)
@@ -238,6 +253,8 @@ class OfficialMsxAdapter(unittest.TestCase):
                         self.assertFalse(any(f.url.split('?')[0]==PLUGIN for f in page.frames),'Focus alone must not open the player')
                         page.screenshot(path=str(EVIDENCE/f'entry-{evidence_suffix}.png'))
                         print('WV_MSX_OFFICIAL_ENTRY_FOCUSED_NO_PLAYBACK PASS',flush=True)
+                        if switch_profile:
+                            page.evaluate('()=>{const k="wv_native_profiles_v1:FIXTURE";const p=JSON.parse(localStorage.getItem(k));p.selected="profile-b";localStorage.setItem(k,JSON.stringify(p))}')
                         page.keyboard.press('Enter')
                         print('WV_MSX_OFFICIAL_KEY_SENT',flush=True)
                 except Exception:
@@ -253,13 +270,24 @@ class OfficialMsxAdapter(unittest.TestCase):
                     page.screenshot(path=str(EVIDENCE/f'plugin-not-loaded-{evidence_suffix}.png'))
                     print('WV_MSX_OFFICIAL_PLUGIN_DIAGNOSTIC',json.dumps({'requests':requests,'frames':[urlsplit(f.url).path for f in page.frames],'errors':errors[:10]},ensure_ascii=False),flush=True)
                 self.assertIsNotNone(frame,'MSX did not load the video plugin iframe')
+                if switch_profile:
+                    frame.wait_for_function('window.lab && lab.failure',timeout=15000)
+                    self.assertEqual(frame.evaluate('lab.failure'),'Error: CATALOG_CHANGED')
+                    self.assertEqual(authorizations,[])
+                    self.assertEqual(ranges,[])
+                    self.assertIsNone(page.evaluate('localStorage.getItem("wv_native_cinema_launch_v1")'))
+                    print('WV_MSX_OFFICIAL_PROFILE_CHANGE_NO_AUTHORIZATION PASS',flush=True)
+                    context.close();browser.close()
+                    return
                 frame.wait_for_function('window.lab && (lab.failure || (lab.engine && lab.engine.drawn>0 && lab.player.getPosition()>0.2))',timeout=30000)
                 self.assertIsNone(frame.evaluate('lab.failure'))
                 if resume_position is not None:
                     frame.wait_for_function('p=>lab.player.getPosition()>=p-1 && lab.engine.drawn>0',arg=resume_position)
                     self.assertAlmostEqual(frame.evaluate('lab.player.getPosition()'),resume_position,delta=2)
                     self.assertTrue(frame.evaluate('lab.calls.filter(c=>c[0]==="ready").length===1'))
-                    print('WV_MSX_OFFICIAL_REAL_HANDLER_INITIAL_RESUME PASS',flush=True)
+                    self.assertIsNone(page.evaluate('window.__wvLabPrepareFailure||null'))
+                    self.assertEqual(json.loads(page.evaluate('localStorage.getItem("wv_native_history_v1")')),history)
+                    print('WV_MSX_OFFICIAL_NATIVE_PROFILE_HISTORY_RESUME PASS',flush=True)
                 frame.wait_for_function('lab.calls.some(c=>c[0]==="getUpdateData")')
                 lifecycle=frame.evaluate('lab.calls.map(c=>c[0])')
                 for name in ('init','ready','play','getUpdateData'):self.assertIn(name,lifecycle)
