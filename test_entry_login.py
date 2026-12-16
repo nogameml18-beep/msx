@@ -413,6 +413,15 @@ class EntryTests(unittest.TestCase):
                             screen.wait_for_function("(code)=>{try{const x=JSON.parse(localStorage.getItem('wv_entry_web_alive_v1'));return x.code===code&&Date.now()-x.at<10000}catch(e){return false}}",arg=device['code'])
                             screen.goto(base+'/health')
                             self.assertIsNone(screen.evaluate("localStorage.getItem('wv_entry_web_alive_v1')"))
+                            # Reopen the same TV session after leaving the app.
+                            # Every activation/list ordering must retain the original
+                            # token and enter the catalog without a new registration.
+                            screen.goto(base+'/tv?from=msx')
+                            expect(screen.locator('#catalog')).to_be_visible(timeout=12000)
+                            expect(screen.locator('#activation')).to_be_hidden()
+                            self.assertEqual(extra_regs,[])
+                            self.assertTrue(screen.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",device['token']))
+                            print('WV_PANEL_AUTO_REENTRY '+order+' PASS')
                             print('WV_PANEL_AUTO_ENTRY '+order+' PASS')
                         finally:
                             tv.close()
