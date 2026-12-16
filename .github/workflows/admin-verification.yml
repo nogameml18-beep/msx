@@ -155,7 +155,7 @@ jobs:
         env:
           WV_VISUAL_EVIDENCE_DIR: visual-evidence
       - name: Qualify the actual packaged default VOD route
-        if: (github.ref_name == 'fix/msx-consolidado-36-37' || github.ref_name == 'fix/msx-integration-38-39-73875b1-858a1ba' || github.ref_name == 'fix/msx-checkpoint-storage-result-35bddec' || github.ref_name == 'fix/msx-uwp-entry-ecfd220' || github.ref_name == 'fix/msx-entry-sync-panel-71cb0f8')
+        if: (github.ref_name == 'fix/msx-consolidado-36-37' || github.ref_name == 'fix/msx-integration-38-39-73875b1-858a1ba' || github.ref_name == 'fix/msx-checkpoint-storage-result-35bddec' || github.ref_name == 'fix/msx-uwp-entry-ecfd220' || github.ref_name == 'fix/msx-entry-sync-panel-71cb0f8' || github.ref_name == 'fix/msx-unificado-entry-uwp-8258a9d')
         run: |
           set -eu
           sh build_cinema_ts_assets.sh vendor/cinema-ts
@@ -163,7 +163,7 @@ jobs:
           # No mode, candidate, bundle override or laboratory flags.
           python -m unittest -v test_vod_formats
       - name: Unpackaged VOD gate on older development branches
-        if: (github.ref_name != 'fix/msx-consolidado-36-37' && github.ref_name != 'fix/msx-integration-38-39-73875b1-858a1ba' && github.ref_name != 'fix/msx-checkpoint-storage-result-35bddec' && github.ref_name != 'fix/msx-uwp-entry-ecfd220' && github.ref_name != 'fix/msx-entry-sync-panel-71cb0f8')
+        if: (github.ref_name != 'fix/msx-consolidado-36-37' && github.ref_name != 'fix/msx-integration-38-39-73875b1-858a1ba' && github.ref_name != 'fix/msx-checkpoint-storage-result-35bddec' && github.ref_name != 'fix/msx-uwp-entry-ecfd220' && github.ref_name != 'fix/msx-entry-sync-panel-71cb0f8' && github.ref_name != 'fix/msx-unificado-entry-uwp-8258a9d')
         run: python -m unittest -v test_vod_formats
       - name: Print compact previews of actual fixture screenshots
         if: always()
