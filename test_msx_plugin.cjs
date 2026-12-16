@@ -6,7 +6,7 @@ const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
 let entryPlatform='tizen',entrySystem=null,validateLinks=0,failSave=false,historyWrites=0,rankFixture=false,rankFail=false,responseOverride=null,recentFixture=false;
-let handler, poll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+let handler, poll, fastPoll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 if(process.env.WV_ENTRY_FIRST==='1'){delete storage.wv_native_token;statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'12345678'}}}
 class XHR {
   open(method,url){if(setupFailure){setupFailure=false;throw Error('synthetic network setup failure')}this.url=url;}
@@ -38,7 +38,7 @@ class XHR {
     if(responseOverride&&this.url===responseOverride.path){result=responseOverride.body;if(responseOverride.status)this.status=responseOverride.status;}this.responseText=responseOverride&&this.url===responseOverride.path&&typeof responseOverride.raw==='string'?responseOverride.raw:JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
-vm.runInNewContext(process.env.WV_CINEMA_ONLY==='1'?script.replace('var cinemaOnly=false;','var cinemaOnly=true;'):script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)},requestData(key,cb){assert.equal(key,'info');cb({platform:entryPlatform,system:entrySystem,application:{settings:{validateLinks:validateLinks}}})}},setTimeout,clearTimeout,setInterval:f=>{poll=f;return 1}});
+vm.runInNewContext(process.env.WV_CINEMA_ONLY==='1'?script.replace('var cinemaOnly=false;','var cinemaOnly=true;'):script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)},requestData(key,cb){assert.equal(key,'info');cb({platform:entryPlatform,system:entrySystem,application:{settings:{validateLinks:validateLinks}}})}},setTimeout,clearTimeout,setInterval:(f,ms)=>{if(ms===3000)fastPoll=f;else poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   if(result===null)return result;
   const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas','Catálogo M3U','Categorias'];
@@ -205,6 +205,29 @@ function grid(data){
     statusOverride={status:200,body:{...activeStatus,code:'NEW-DEVICE'}};poll();assert.equal(actions.length,pollBefore+3);
     statusOverride={status:403,body:{error:'denied'}};poll();assert.equal(actions.length,pollBefore+4);
     console.log('WV_CINEMA_POLL_NO_CATALOG_RELAUNCH PASS');
+    // Panel activation and catalog publication are independent. While the
+    // web view owns this device, the native plugin must not reopen it.
+    const pendingStatus={status:'pending',code:'TEST',revision:'',catalog_ready:false};
+    const waitingStatus={status:'active',code:'TEST',revision:'empty',catalog_ready:false};
+    const readyStatus={...activeStatus,catalog_ready:true};
+    statusOverride={status:200,body:pendingStatus};await call('home');
+    storage.wv_entry_web_alive_v1=JSON.stringify({code:'TEST',at:Date.now()});
+    const ownedBefore=actions.length;
+    statusOverride={status:200,body:waitingStatus};fastPoll();assert.equal(actions.length,ownedBefore);
+    const waitScreen=await call('home');grid(waitScreen);
+    assert.equal(waitScreen.action,undefined);assert.ok(waitScreen.items.some(i=>i.id==='wv_wait_status'));
+    statusOverride={status:200,body:readyStatus};fastPoll();assert.equal(actions.length,ownedBefore);
+    poll();assert.equal(actions.length,ownedBefore);
+    // Without a current web owner, the native waiting screen may refresh once.
+    statusOverride={status:200,body:pendingStatus};await call('home');
+    storage.wv_entry_web_alive_v1=JSON.stringify({code:'TEST',at:Date.now()-20000});
+    const nativeBeforeReady=actions.length;
+    statusOverride={status:200,body:waitingStatus};fastPoll();assert.equal(actions.length,nativeBeforeReady+1);
+    statusOverride={status:200,body:readyStatus};fastPoll();assert.equal(actions.length,nativeBeforeReady+2);
+    poll();assert.equal(actions.length,nativeBeforeReady+2);
+    delete storage.wv_entry_web_alive_v1;
+    assert.equal(storage.wv_native_token,'device-token');
+    console.log('WV_NATIVE_PANEL_SYNC_NO_DUPLICATE_ENTRY PASS');
     console.log('WV_CINEMA_ONLY_NATIVE PASS');
     return;
   }
@@ -488,7 +511,7 @@ function grid(data){
   const blockedScreen=await call('activate');assert.ok(blockedScreen.items.some(i=>i.title==='Acesso bloqueado'));assert.ok(!blockedScreen.items.some(i=>i.title==='Ativar por MAC'));
   statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};await call('home');
   console.log('WV_MSX_ACTIVATION_PREMIUM PASS');
-  handler.ready();const priorActions=actions.length;statusOverride=null;poll();assert.ok(actions.length>priorActions);assert.ok(actions[actions.length-1].includes('interaction:home@'));
+  handler.ready();const priorActions=actions.length;statusOverride=null;fastPoll();assert.ok(actions.length>priorActions);assert.ok(actions[actions.length-1].includes('interaction:home@'));
   const released=await call('home');assert.equal(released.cache,false);assert.equal(released.reuse,false);assert.ok(released.pages[0].items.some(i=>i.title==='TV ao vivo'));assert.equal(storage.wv_native_token,'device-token');
   setupFailure=true;assert.ok((await call('home')).headline.includes('Conexão'));assert.ok((await call('home')).pages[0].items.some(i=>i.id==='wv_nav_search'&&action(i)==='search'));assert.equal(storage.wv_native_token,'device-token');
   // The MSX search keeps a bounded working set; users can refine a broad search.
