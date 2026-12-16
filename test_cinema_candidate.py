@@ -1,4 +1,5 @@
 """Release candidate guard regressions: no network or public deployment."""
+import ast
 import os
 import tempfile
 import unittest
@@ -64,6 +65,30 @@ class CandidateGuard(unittest.TestCase):
                 self.assertEqual(candidate.response('/lab-ts/mediabunny.mjs','',root)[0],503)
                 bundle.unlink()
                 self.assertFalse(candidate.allowed(handler,False,'',{},base=root))
+
+    def test_actual_entry_anchor_precedes_initial_sync(self):
+        # Check the actual HTML asset, not just an artificial marker string.
+        source=(Path(__file__).resolve().parent/'server.py').read_text(encoding='utf-8')
+        prefix="ASSETS['tv.html'] = "
+        lines=[line for line in source.splitlines() if line.startswith(prefix)]
+        self.assertEqual(len(lines),1)
+        html=ast.literal_eval(lines[0][len(prefix):])
+        self.assertEqual(html.count(candidate.MARKER),1)
+        self.assertIn(candidate.MARKER+'nav();sync(true);',html)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            lab=root/'experimental';lab.mkdir()
+            bundle=root/'mediabunny.mjs';bundle.write_text('export {};')
+            (lab/'cinema_ts_bridge.js').write_text('/* FIXTURE BRIDGE */')
+            for module in candidate.MODULES:
+                (lab/module).write_text('export {};')
+            status,rendered,_=candidate.response('/tv',html,root,verified_bundle=bundle)
+            self.assertEqual(status,200)
+            self.assertEqual(rendered.count('/* FIXTURE BRIDGE */'),1)
+            self.assertLess(rendered.index('/* FIXTURE BRIDGE */'),rendered.index('nav();sync(true);'))
+            self.assertEqual(rendered.count(candidate.MARKER),1)
+            for bad in (html.replace(candidate.MARKER,''),html.replace(candidate.MARKER,candidate.MARKER*2)):
+                self.assertEqual(candidate.response('/tv',bad,root,verified_bundle=bundle)[0],503)
 
     def test_asset_and_html_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -7,7 +7,8 @@ import ipaddress
 import os
 from pathlib import Path
 
-MARKER="nav();sync(true);setInterval(function(){sync(false)},15000)"
+# Stable explicit insertion point immediately before initial session sync.
+MARKER="/* WV_CINEMA_BRIDGE_ENTRY */"
 MODULES=frozenset(name+'.mjs' for name in (
     'ts_transport','ts_controls','ts_runtime_loader','ts_range_source','ts_languages','ts_seek_probe',
     'ts_dvb_auto_observer','ts_subtitle_preferences','ts_subtitle_menu','ts_dvb_cache_discovery',

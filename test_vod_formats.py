@@ -65,7 +65,7 @@ class VODFormats(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)
             generate(folder)
-            from cinema_candidate import requested, bundle_path
+            from cinema_candidate import requested, bundle_path, MARKER
             packaged=(server.BASE/'vendor'/'cinema-ts'/'mediabunny.mjs').is_file()
             implicit=packaged and os.environ.get('WV_CINEMA_TS_CANDIDATE') is None and requested(os.environ,server.BASE)
             experimental=implicit or os.environ.get('WV_TS_E2E')=='1'
@@ -104,7 +104,7 @@ class VODFormats(unittest.TestCase):
                 self.assertTrue(bundle.is_file())
                 lab=Path(__file__).resolve().parent/'experimental'
                 html=server.ASSETS['tv.html']
-                marker="nav();sync(true);setInterval(function(){sync(false)},15000)"
+                marker=MARKER
                 self.assertEqual(html.count(marker),1)
                 lab_html=html.replace(marker,(f'window.__wvLabBoundedSource=true;window.__wvLabSeekChunk={seek_chunk};\n' if bounded else '')+('window.__wvLabDvbMenu=true;\n' if dvb_menu else '')+(lab/'cinema_ts_bridge.js').read_text()+"\n"+marker,1)
             if tls:
