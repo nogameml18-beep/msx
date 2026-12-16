@@ -243,6 +243,18 @@ function grid(data){
     statusOverride={status:200,body:{...readyStatus,code:qrCode}};
     const readyView=await call('home');assert.ok(!JSON.stringify(readyView).includes('/activation/qr/'));
     console.log('WV_NATIVE_QR_PENDING_AND_WAITING_ONLY PASS');
+    // Expired access stays locked; the native QR only opens the panel.
+    statusOverride={status:200,body:{status:'expired',code:qrCode,revision:'',catalog_ready:false}};
+    const renewal=await call('home');grid(renewal);
+    assert.ok(renewal.items.some(i=>i.title==='Licença vencida'));
+    assert.equal(renewal.items.find(i=>i.id==='wv_native_activation_qr').image,qrPath);
+    assert.ok(!renewal.items.some(i=>String(i.action).startsWith('link:')));
+    const renewalBefore=actions.length;
+    statusOverride={status:200,body:{...readyStatus,code:qrCode}};
+    fastPoll();assert.equal(actions.length,renewalBefore+1);
+    poll();assert.equal(actions.length,renewalBefore+1);
+    assert.equal(storage.wv_native_token,'device-token');
+    console.log('WV_NATIVE_EXPIRED_RENEWAL_FAST_POLL PASS');
     console.log('WV_CINEMA_ONLY_NATIVE PASS');
     return;
   }

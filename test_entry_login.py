@@ -244,10 +244,21 @@ class EntryTests(unittest.TestCase):
                     expect(fresh_page.locator('#state')).to_contain_text('Licença vencida')
                     expect(fresh_page.locator('.entryLogin')).to_be_visible()
                     expect(fresh_page.locator('.entryInfo')).to_be_visible()
-                    expect(fresh_page.locator('.entryRight h1')).to_have_text('Ative seu aparelho')
+                    expect(fresh_page.locator('.entryRight h1')).to_have_text('Renove sua licença')
                     self.assertEqual(fresh_regs,[])
                     print('WV_MSX_MISSING_CONTEXT_ENTRY_RECOVERY PASS')
                     fresh.close()
+                    # Renew the same expired device through the authenticated
+                    # panel; the TV must recover without clicking or registering.
+                    expect(page.locator('#entryQr')).to_be_visible()
+                    expect(page.locator('.entryRight h1')).to_have_text('Renove sua licença')
+                    api('/api/admin/update',{'action':'activate','code':dev['code'],'name':'Entry fixture','days':30})
+                    expect(page.locator('#activation')).to_be_hidden(timeout=10000)
+                    expect(page.locator('#catalog')).to_be_visible()
+                    expect(page.locator('#entryQr')).not_to_have_attribute('src',re.compile('.+'))
+                    self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
+                    self.assertEqual(registrations,[])
+                    print('WV_EXPIRED_LICENSE_AUTO_RENEW_SAME_SESSION PASS')
                     # Panel-only activation and list binding on an already open TV.
                     # Use real API/worker operations, not a simulated status reply.
                     for order, source in (
