@@ -134,8 +134,17 @@ class OfficialMsxAdapter(unittest.TestCase):
                     item=page.get_by_text('Reproduzir teste Cinema',exact=True).filter(visible=True)
                     item.wait_for(state='visible',timeout=15000)
                     self.assertEqual(item.count(),1,'Expected one visible playable item')
-                    item.click(timeout=10000)
-                    print('WV_MSX_OFFICIAL_ITEM_CLICKED PASS',flush=True)
+                    # The MSX focus marker may legitimately receive the pointer
+                    # above the title. Use real browser input at its visible center
+                    # rather than forcing a DOM click or calling the playback API.
+                    box=item.bounding_box()
+                    self.assertIsNotNone(box,'Visible title has no layout box')
+                    x,y=box['x']+box['width']/2,box['y']+box['height']/2
+                    hit=page.evaluate("([x,y])=>{const e=document.elementFromPoint(x,y);return e?{tag:e.tagName,id:e.id,cls:typeof e.className==='string'?e.className:''}:null}",[x,y])
+                    self.assertIsNotNone(hit,'No visible pointer target')
+                    print('WV_MSX_OFFICIAL_POINTER_TARGET',json.dumps(hit),flush=True)
+                    page.mouse.click(x,y)
+                    print('WV_MSX_OFFICIAL_POINTER_SENT',flush=True)
                 except Exception:
                     page.screenshot(path=str(EVIDENCE/'entry-failed.png'))
                     print('WV_MSX_OFFICIAL_ENTRY_DIAGNOSTIC',json.dumps({'requests':requests,'body':page.locator('body').inner_text(timeout=3000)[:1200],'errors':errors[:10]},ensure_ascii=False),flush=True)
