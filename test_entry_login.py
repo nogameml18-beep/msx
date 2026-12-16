@@ -54,7 +54,8 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#activation')).to_be_visible()
                     out = Path(os.environ.get('WV_ENTRY_EVIDENCE_DIR', 'entry-evidence'))
                     out.mkdir(parents=True, exist_ok=True)
-                    for width, height in ((1280, 720), (1920, 1080)):
+                    resolutions=((1280,720),(1920,1080)) if baseline else ((960,540),(1024,576),(1280,720),(1366,768),(1920,1080))
+                    for width, height in resolutions:
                         page.set_viewport_size({'width': width, 'height': height})
                         if not baseline:
                             expect(page.get_by_role('heading', name='Já é cliente?')).to_be_visible()
@@ -64,9 +65,11 @@ class EntryTests(unittest.TestCase):
                             self.assertTrue(page.evaluate("""() => {
                                 const box = s => document.querySelector(s).getBoundingClientRect();
                                 const a=box('.entryLogin'), b=box('.entryRight'), m=box('#code'), p=box('#pairing'), c=box('#check');
-                                const mac=document.querySelector('#code');
+                                const mac=document.querySelector('#code'), q=box('#entryQr'), steps=box('.entrySteps'), foot=box('.entryFooter');
                                 return a.right<=b.left && m.right<=p.left+1 &&
                                     mac.scrollWidth<=mac.clientWidth+1 && c.bottom<=innerHeight+2 &&
+                                    q.width>=90 && Math.abs(q.width-q.height)<=2 && q.right<=steps.left+1 &&
+                                    q.top>=m.bottom-1 && foot.bottom<=innerHeight+2 &&
                                     document.documentElement.scrollWidth<=innerWidth+2;
                             }"""))
                             expect(page.locator('#entryQr')).to_be_visible()
@@ -78,6 +81,17 @@ class EntryTests(unittest.TestCase):
                     if baseline:
                         browser.close()
                         return
+                    page.set_viewport_size({'width':390,'height':844})
+                    expect(page.locator('#entryQr')).to_be_visible()
+                    self.assertTrue(page.evaluate("""() => {
+                        const a=document.querySelector('.entryLogin').getBoundingClientRect(),b=document.querySelector('.entryRight').getBoundingClientRect();
+                        return a.bottom<=b.top+1 && document.documentElement.scrollWidth<=innerWidth+2;
+                    }"""))
+                    page.locator('#check').scroll_into_view_if_needed()
+                    expect(page.locator('#check')).to_be_in_viewport()
+                    page.screenshot(path=str(out / f'{mode}-390x844.png'),full_page=True,animations='disabled',
+                                    mask=[page.locator('#code'),page.locator('#pairing'),page.locator('#device'),page.locator('#entryQr')])
+                    print('WV_ENTRY_COMPACT_AND_PORTRAIT_LAYOUT PASS')
                     page.set_viewport_size({'width':1280,'height':720})
                     page.keyboard.press('Escape')
                     expect(page.locator('#entryExitMsx')).to_be_focused()
