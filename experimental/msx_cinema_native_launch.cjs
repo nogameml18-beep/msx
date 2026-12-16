@@ -35,7 +35,20 @@
   }
   // Resolve the same catalogue identifiers used by native xplay, but do not
   // authorize playback until the video iframe consumes the one-shot launch.
-  async function prepareCatalog({storage,id,item,getContext,request,now=Date.now}){
+  const preparing=new WeakSet();
+  async function prepareCatalog(options){
+    const {storage,id,now=Date.now}=options;
+    if(!storage||typeof storage!=='object'||!validId(id)||typeof now!=='function')fail('INVALID_LAUNCH');
+    if(preparing.has(storage))fail('LAUNCH_BUSY');
+    const time=now();
+    if(!Number.isSafeInteger(time)||time<0)fail('INVALID_LAUNCH');
+    let previous;
+    try{previous=JSON.parse(storage.getItem(KEY)||'null')}catch(_){fail('INVALID_LAUNCH')}
+    if(previous&&validId(previous.id)&&Number.isSafeInteger(previous.expires)&&previous.expires>time&&previous.expires-time<=TTL)fail('LAUNCH_BUSY');
+    preparing.add(storage);
+    try{return await resolveCatalog(options)}finally{preparing.delete(storage)}
+  }
+  async function resolveCatalog({storage,id,item,getContext,request,now=Date.now}){
     if(!validId(id)||typeof getContext!=='function'||typeof request!=='function'||typeof now!=='function')fail('INVALID_LAUNCH');
     const ctx=getContext();
     if(!ctx||!ctx.active||typeof ctx.scope!=='string'||!ctx.scope||typeof ctx.version!=='string'||!ctx.version)fail('SESSION_REQUIRED');
