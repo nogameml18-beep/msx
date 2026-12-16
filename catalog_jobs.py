@@ -119,6 +119,7 @@ class CatalogJobs:
                 );
                 CREATE INDEX IF NOT EXISTS device_playlist_owner ON device_playlists(device);
                 CREATE TABLE IF NOT EXISTS direct_playlists(owner TEXT PRIMARY KEY, revision TEXT NOT NULL, source TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS direct_validity(owner TEXT PRIMARY KEY, revision TEXT NOT NULL, expires INTEGER, checked_at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS m3u_refresh_sources(owner TEXT PRIMARY KEY, revision TEXT NOT NULL, source TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS direct_views(owner TEXT NOT NULL,revision TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,item TEXT NOT NULL,day INTEGER NOT NULL,views INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(owner,revision,kind,category,item,day)) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS view_receipts(nonce TEXT PRIMARY KEY,created INTEGER NOT NULL);
@@ -150,6 +151,11 @@ class CatalogJobs:
         with self.store.connect() as db:
             row=db.execute('SELECT revision,source FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
             return (row['revision'],json.loads(self.vault.open(row['source'],'direct:'+owner+':'+row['revision']))) if row else None
+    def direct_validity(self,owner,revision):
+        with self.store.connect() as db:
+            row=db.execute('SELECT expires,checked_at FROM direct_validity WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+        return dict(row) if row else {'expires':None,'checked_at':None}
+
     def _active(self,db,owner):
         direct=db.execute('SELECT revision AS id FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
         if direct:return {'id':direct['id'],'count':None,'mode':'xtream','ready':True}
@@ -263,6 +269,7 @@ class CatalogJobs:
             db.execute('DELETE FROM device_playlist_choice WHERE device=? AND playlist=?',(device,ident))
             db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(ident,))
             db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
+            db.execute('DELETE FROM direct_validity WHERE owner=?',(ident,))
             db.execute('DELETE FROM direct_playlists WHERE owner=?',(ident,))
             db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(ident,))
             db.execute('DELETE FROM direct_views WHERE owner=?',(ident,))
@@ -421,8 +428,12 @@ class CatalogJobs:
         direct=self.direct_source(owner)
         if direct:
             revision,config=direct
-            self.direct.refresh(owner,revision,config)
+            validity=self.direct.refresh(owner,revision,config)
             if self.selected_owner(device)!=owner or self.direct_source(owner)!=direct:raise ValueError('Lista alterada; tente novamente')
+            with self.store.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                if not db.execute('SELECT 1 FROM direct_playlists WHERE owner=? AND revision=?',(owner,revision)).fetchone():raise ValueError('Lista alterada; tente novamente')
+                db.execute('INSERT INTO direct_validity VALUES (?,?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,expires=excluded.expires,checked_at=excluded.checked_at',(owner,revision,validity['expires'],validity['checked_at']))
             return {'state':'ready','mode':'xtream'}
         with self.store.connect() as db:
             active=self._active(db,owner)
@@ -473,7 +484,7 @@ class CatalogJobs:
                 origin,port=validate_url(source)
                 direct=source_from_m3u(source)
                 if direct is not None:
-                    self.direct.probe(direct)
+                    validity=self.direct.probe(direct)
                     revision=uuid.uuid4().hex
                     for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
                     if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'],request['group']):
@@ -486,6 +497,7 @@ class CatalogJobs:
                         db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(job['owner'],))
                         db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))
                         db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
+                        db.execute('INSERT INTO direct_validity VALUES (?,?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,expires=excluded.expires,checked_at=excluded.checked_at',(job['owner'],revision,validity['expires'],validity['checked_at']))
                         db.execute("UPDATE import_jobs SET state='ready',source='',count=0,message='Xtream conectado; catálogo sob demanda',updated=? WHERE id=?",(int(time.time()),job['id']))
                     self.direct.invalidate(job['owner'])
                     try:self.store.collect_inactive()
@@ -496,6 +508,7 @@ class CatalogJobs:
                 scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
                 def publish_local(db):
                     owner=job['owner'];revision=self.store._active(db,owner)['id']
+                    db.execute('DELETE FROM direct_validity WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
                     db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(owner,revision,self.vault.seal(source,'m3u:'+owner+':'+revision)))

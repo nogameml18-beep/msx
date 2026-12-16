@@ -119,7 +119,13 @@ class XtreamDirect:
         info=result.get('user_info',{}) if isinstance(result,dict) else {}
         if str(info.get('auth'))!='1' or str(info.get('status','')).lower()!='active':
             raise ValueError('Credenciais Xtream não autorizadas')
-        return True
+        # Only the provider's explicit Unix-seconds date is accepted.
+        raw=info.get('exp_date')
+        expires=None
+        if isinstance(raw,(str,int)) and not isinstance(raw,bool) and re.fullmatch(r'[0-9]{1,12}',str(raw)):
+            value=int(raw)
+            if 0<value<=253402300799:expires=value
+        return {'expires':expires,'checked_at':int(time.time())}
 
     def _insert_cache_locked(self,key,raw):
         # Bound both payload bytes and metadata overhead.
@@ -159,7 +165,7 @@ class XtreamDirect:
             self.refreshes[owner]=ticket
         success=False
         try:
-            self.probe(source)
+            validity=self.probe(source)
             fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
             staged=[];total=0
             for kind in KINDS:
@@ -182,7 +188,7 @@ class XtreamDirect:
                 for key,raw in staged:
                     self._insert_cache_locked(key,raw)
             success=True
-            return True
+            return validity
         finally:
             with self.lock:
                 self.metrics['refresh_ok' if success else 'refresh_error']+=1

@@ -19,7 +19,7 @@ def fake_open(url):
     if u.path=='/player_api.php':
         user=q['username'][0];action=q.get('action',[''])[0]
         category='1' if user=='alice' else '2'
-        if not action:result={'user_info':{'auth':0 if user=='bad' else 1,'status':'Active'}}
+        if not action:result={'user_info':{'auth':0 if user=='bad' else 1,'status':'Active','exp_date':'1893456000' if user=='alice' else None}}
         elif action.endswith('_categories'):result=[{'category_id':category,'category_name':'Categoria'}]
         elif action=='get_series':result=[{'series_id':8,'category_id':category,'name':'Series'}]
         elif action=='get_series_info':result={'episodes':{'1':[{'id':'9','title':'Pilot','episode_num':1,'container_extension':'mp4'}]}}
@@ -2379,6 +2379,7 @@ class ApiTests(unittest.TestCase):
                 direct=job['playlist'];revision=jobs.direct_source(direct)[0]
                 self.assertEqual(self.post('/api/device/playlists/refresh',{'token':a['token']})[:2],(200,{'state':'ready','mode':'xtream'}))
                 self.assertEqual(jobs.direct_source(direct)[0],revision)
+                self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['playlist_expires'],1893456000)
             else:
                 local=job['playlist'];old=jobs.store.summary(local)['version']
                 st,refresh,_=self.post('/api/device/playlists/refresh',{'token':a['token']})
@@ -2454,6 +2455,11 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/playlists/select',{'token':a['token'],'playlist':direct})[0],200)
         st,info,_=self.post('/api/device/status',{'token':a['token'],'supports_xtream':True,'supports_v3':True})
         self.assertEqual((st,info['catalog_mode'],info['count']),(200,'xtream',None))
+        self.assertEqual(info['playlist_expires'],1893456000)
+        self.assertNotEqual(info['expires'],info['playlist_expires'])
+        self.assertGreater(info['playlist_expiry_checked_at'],0)
+        other_info=self.post('/api/device/status',{'token':b['token']})[1]
+        self.assertIsNone(other_info['playlist_expires'])
         args={'token':a['token'],'version':info['revision']}
         st,cats,_=self.post('/api/device/xtream/categories',dict(args,kind='movie'))
         self.assertEqual((st,cats[0]['id']),(200,'1'))
