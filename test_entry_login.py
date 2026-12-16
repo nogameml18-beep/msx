@@ -334,6 +334,20 @@ class EntryTests(unittest.TestCase):
                     self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
                     self.assertEqual(registrations,[])
                     print('WV_EXPIRED_LICENSE_AUTO_RENEW_SAME_SESSION PASS')
+                    # Revocation and restoration must not recreate the device or expose the QR.
+                    api('/api/admin/update',{'action':'block','code':dev['code']})
+                    expect(page.locator('#state')).to_contain_text('Dispositivo bloqueado',timeout=25000)
+                    expect(page.locator('#catalog')).to_be_hidden()
+                    expect(page.locator('#activation')).to_be_visible()
+                    expect(page.locator('#entryQr')).to_be_hidden()
+                    self.assertEqual(registrations,[])
+                    self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
+                    api('/api/admin/update',{'action':'unblock','code':dev['code']})
+                    expect(page.locator('#activation')).to_be_hidden(timeout=25000)
+                    expect(page.locator('#catalog')).to_be_visible()
+                    self.assertEqual(registrations,[])
+                    self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
+                    print('WV_ADMIN_BLOCK_UNBLOCK_SAME_SESSION PASS')
                     # Panel-only activation and list binding on an already open TV.
                     # Use real API/worker operations, not a simulated status reply.
                     for order, source in (
