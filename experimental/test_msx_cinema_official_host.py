@@ -42,8 +42,11 @@ class OfficialMsxAdapter(unittest.TestCase):
     def test_official_host_real_handler(self):
         self.qualify_host(auto_launch=False, real_backend=True)
 
-    def qualify_host(self, auto_launch, real_backend=False):
-        evidence_suffix='real-handler' if real_backend else ('auto' if auto_launch else 'manual')
+    def test_official_host_real_handler_resume(self):
+        self.qualify_host(auto_launch=False, real_backend=True, resume_position=20)
+
+    def qualify_host(self, auto_launch, real_backend=False, resume_position=None):
+        evidence_suffix='real-handler-resume' if resume_position is not None else ('real-handler' if real_backend else ('auto' if auto_launch else 'manual'))
         bundle=Path(os.environ['WV_MEDIABUNNY_BUNDLE'])
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             media=Path(tmp)/'fixture.ts'
@@ -199,6 +202,8 @@ class OfficialMsxAdapter(unittest.TestCase):
                 launch_module=(ROOT/'msx_cinema_native_launch.cjs').read_text()
                 seed=json.dumps({'token':LAB_TOKEN,'id':LAB_LAUNCH,'selection':LAB_SELECTION})
                 context.add_init_script(script='if(window===window.top && location.origin==='+json.dumps(ORIGIN)+'){'+launch_module+';const args='+seed+';localStorage.setItem("wv_native_token",args.token);WvNativeCinemaLaunch.prepare(localStorage,args.id,args.selection);}')
+                if resume_position is not None:
+                    context.add_init_script(script='if(window!==window.top && location.origin==='+json.dumps(ORIGIN)+'){window.__wvTestResumePosition='+json.dumps(resume_position)+';}')
                 page=context.new_page();page.set_default_timeout(25000)
                 sdk=[];errors=[]
                 page.on('response',lambda r:sdk.append(r.status) if urlsplit(r.url).path=='/js/tvx-plugin.min.js' else None)
@@ -250,6 +255,11 @@ class OfficialMsxAdapter(unittest.TestCase):
                 self.assertIsNotNone(frame,'MSX did not load the video plugin iframe')
                 frame.wait_for_function('window.lab && (lab.failure || (lab.engine && lab.engine.drawn>0 && lab.player.getPosition()>0.2))',timeout=30000)
                 self.assertIsNone(frame.evaluate('lab.failure'))
+                if resume_position is not None:
+                    frame.wait_for_function('p=>lab.player.getPosition()>=p-1 && lab.engine.drawn>0',arg=resume_position)
+                    self.assertAlmostEqual(frame.evaluate('lab.player.getPosition()'),resume_position,delta=2)
+                    self.assertTrue(frame.evaluate('lab.calls.filter(c=>c[0]==="ready").length===1'))
+                    print('WV_MSX_OFFICIAL_REAL_HANDLER_INITIAL_RESUME PASS',flush=True)
                 frame.wait_for_function('lab.calls.some(c=>c[0]==="getUpdateData")')
                 lifecycle=frame.evaluate('lab.calls.map(c=>c[0])')
                 for name in ('init','ready','play','getUpdateData'):self.assertIn(name,lifecycle)

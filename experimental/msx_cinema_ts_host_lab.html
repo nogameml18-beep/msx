@@ -21,7 +21,7 @@ TVXPluginTools.onReady(async function(){
         const audio = new AudioContext(), gain = audio.createGain();
         gain.connect(audio.destination);
         const engine = new TsTransport(lib,document.querySelector('canvas'),audio,gain,media.rangeSource(createTsRangeSource));
-        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain);
+        const player = createMsxCinemaTsPlayer(engine,TVXVideoPlugin,media.url,gain,{resumePosition:window.__wvTestResumePosition});
         Object.assign(window.lab,{engine,player,audio,gain});
         for (const name of ['init','ready','play','pause','stop','setPosition','getUpdateData']) {
             const original=player[name];
