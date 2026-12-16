@@ -1,0 +1,46 @@
+const assert=require('node:assert/strict');
+const create=require('./msx_cinema_ts_adapter.cjs');
+(async()=>{
+  let checks=0;
+  const check=(v,m)=>{assert.ok(v,m);checks++};
+  function fixture(){
+    const events=[],engine={ready:false,duration:90,confirmedPosition:0,drawn:0,
+      open:async function(url){events.push(['open',url]);this.ready=true},
+      play:async function(){events.push(['play'])},pause:async function(){events.push(['pause'])},
+      seek:async function(n){events.push(['seek',n]);this.drawn++;this.confirmedPosition=n},
+      close:async function(){events.push(['close'])}};
+    const host={startPlayback(){events.push(['start'])},setPosition(n){events.push(['confirmed',n])},error(){events.push(['error'])}};
+    return {engine,events,player:create(engine,host,'https://fixture.invalid/authorized.ts')};
+  }
+  let f=fixture();await f.player.ready();await f.player.ready();
+  check(f.events.filter(x=>x[0]==='open').length===1,'open once');
+  check(f.events.filter(x=>x[0]==='start').length===1,'start once');
+  await f.player.play();await f.player.pause();
+  check(f.events.some(x=>x[0]==='play')&&f.events.some(x=>x[0]==='pause'),'commands forwarded');
+  let release;f.engine.seek=n=>new Promise(resolve=>{release=()=>{f.engine.drawn++;f.engine.confirmedPosition=n;resolve()}});
+  const pending=f.player.setPosition(30);await Promise.resolve();await Promise.resolve();
+  check(f.player.getPosition()===0,'no target before frame');
+  check(!f.events.some(x=>x[0]==='confirmed'),'no host acknowledgement before frame');
+  release();await pending;
+  check(f.player.getPosition()===30,'confirmed position');
+  check(f.events.some(x=>x[0]==='confirmed'&&x[1]===30),'host acknowledgement');
+  await f.player.stop();await f.player.stop();await f.player.play();
+  check(f.events.filter(x=>x[0]==='close').length===1,'close once');
+  check(f.events.filter(x=>x[0]==='play').length===1,'no reopen after stop');
+  f=fixture();await f.player.ready();f.engine.seek=async()=>{throw Error('decode failed')};
+  check(await f.player.setPosition(25)===false,'seek failure');
+  check(!f.events.some(x=>x[0]==='confirmed'),'no false confirmation');
+  check(f.events.filter(x=>x[0]==='error').length===1&&f.events.filter(x=>x[0]==='close').length===1,'fail closed');
+  f=fixture();await f.player.ready();f.engine.seek=async()=>{f.engine.drawn++;f.engine.confirmedPosition=5};
+  check(await f.player.setPosition(60)===false,'wrong frame rejected');
+  check(!f.events.some(x=>x[0]==='confirmed'),'no wrong frame acknowledgement');
+  f=fixture();await f.player.ready();let late;
+  f.engine.seek=n=>new Promise(resolve=>{late=()=>{f.engine.drawn++;f.engine.confirmedPosition=n;resolve()}});
+  const inflight=f.player.setPosition(40);await Promise.resolve();await Promise.resolve();await f.player.stop();late();await inflight;
+  check(!f.events.some(x=>x[0]==='confirmed'),'late seek ignored after stop');
+  f=fixture();f.engine.open=async()=>{throw Error('unsupported')};
+  check(await f.player.ready()===false,'unsupported engine');
+  check(!f.events.some(x=>x[0]==='start'),'no playback on failed open');
+  console.log('WV_MSX_CINEMA_TS_ADAPTER_CONTRACT PASS '+checks+' assertions');
+  return checks;
+})().catch(e=>{console.error(e);process.exitCode=1;throw e});
