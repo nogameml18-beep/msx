@@ -1,7 +1,7 @@
 name: Isolated checkpoint storage regression
 on:
   push:
-    branches: [fix/msx-checkpoint-storage-result-35bddec, fix/msx-uwp-entry-ecfd220]
+    branches: [fix/msx-checkpoint-storage-result-35bddec, fix/msx-uwp-entry-ecfd220, 'fix/msx-entry-sync-panel-71cb0f8']
   workflow_dispatch:
 permissions:
   contents: read
