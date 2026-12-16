@@ -228,6 +228,21 @@ function grid(data){
     delete storage.wv_entry_web_alive_v1;
     assert.equal(storage.wv_native_token,'device-token');
     console.log('WV_NATIVE_PANEL_SYNC_NO_DUPLICATE_ENTRY PASS');
+    // Real-shaped device ID: native activation and waiting screens reuse the
+    // server QR endpoint without secrets, selectable overlays or auto-link.
+    const qrCode='A1B2C3D4E5',qrPath='https://example.invalid/activation/qr/'+qrCode+'.svg';
+    for(const body of [{...pendingStatus,code:qrCode,pairing_pin:'12345678'},{...waitingStatus,code:qrCode}]){
+      statusOverride={status:200,body};
+      const view=await call('home');grid(view);
+      const qr=view.items.find(i=>i.id==='wv_native_activation_qr');
+      assert.equal(qr.image,qrPath);assert.equal(qr.imageFiller,'fit');assert.equal(qr.color,'#ffffff');
+      assert.equal(qr.type,'space');assert.equal(qr.action,undefined);assert.equal(view.action,undefined);
+      assert.equal(view.items.filter(i=>i.focus===true).length,1);
+      assert.ok(!qr.image.includes('device-token')&&!qr.image.includes('12345678'));
+    }
+    statusOverride={status:200,body:{...readyStatus,code:qrCode}};
+    const readyView=await call('home');assert.ok(!JSON.stringify(readyView).includes('/activation/qr/'));
+    console.log('WV_NATIVE_QR_PENDING_AND_WAITING_ONLY PASS');
     console.log('WV_CINEMA_ONLY_NATIVE PASS');
     return;
   }
