@@ -21,7 +21,7 @@ const resolve=require('./msx_cinema_ts_session.cjs');
   check(source({},url,{blockSize:32768})==='range'&&media.options.relayTicket===grant,'grant passed to existing range source');
   check(media.options.blockSize===32768,'range settings preserved');
   assert.throws(()=>source({},origin+'/other'),{message:'INVALID_MEDIA_DESTINATION'});checks++;
-  f=fixture();await resolve({origin,token,request:f.request,selection:{mode:'xtream',kind:'series',version:'rev',itemToken:'episode-ref',category:'8'}});
+  f=fixture();await resolve({origin,token,request:f.request,selection:{mode:'xtream',kind:'episode',version:'rev',itemToken:'episode-ref',category:'8'}});
   check(f.calls[0][0]===origin+'/api/device/xtream/play','Xtream endpoint');
   const xp=JSON.parse(f.calls[0][1].body);
   check(xp.item_token==='episode-ref'&&xp.category==='8'&&xp.version==='rev','episode authorization');
@@ -37,6 +37,9 @@ const resolve=require('./msx_cinema_ts_session.cjs');
   }
   await rejected({origin,token,selection:{...selection,kind:'live'},request:f.request},'INVALID_SELECTION');
   await rejected({origin,token,selection:{...selection,seq:-1},request:f.request},'INVALID_SELECTION');
+  f=fixture();await rejected({origin,token,selection:{mode:'xtream',kind:'series',version:'rev',itemToken:'parent-ref',category:'8'},request:f.request},'INVALID_SELECTION');check(f.calls.length===0,'parent series cannot authorize playback');
+  f=fixture();await rejected({origin,token,selection:{...selection,kind:'episode'},request:f.request},'INVALID_SELECTION');check(f.calls.length===0,'M3U cannot use Xtream episode kind');
+  f=fixture();await resolve({origin,token,selection:{...selection,kind:'series'},request:f.request});check(f.calls.length===1,'M3U indexed series remains supported');
   const cancel=new AbortController();cancel.abort();
   await rejected({origin,token,selection,request:f.request,signal:cancel.signal},'CANCELED');
   const late=new AbortController();

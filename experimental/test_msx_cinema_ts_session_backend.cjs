@@ -22,7 +22,7 @@ function request(url,options){
 }
 (async()=>{
   const selection=mode==='m3u'?{mode,kind:'movie',seq:5,version:'revision'}:
-    {mode,kind:'series',itemToken:'fixture-item',category:'1',version:'revision'};
+    {mode,kind:'episode',itemToken:'fixture-item',category:'1',version:'revision'};
   if(expected==='CATALOG_CHANGED')selection.version='stale';
   const args={origin,token:expected==='SESSION_REQUIRED'?'invalid-fixture':token,selection,
     request:(url,opts)=>{calls++;return request(url,opts)}};

@@ -8,10 +8,10 @@
   const validId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
   function fail(code){throw Error(code)}
   function selectionOf(s){
-    if(!s||!['movie','series'].includes(s.kind)||typeof s.version!=='string'||!s.version||s.version.length>256)fail('INVALID_SELECTION');
+    if(!s||!['movie','series','episode'].includes(s.kind)||typeof s.version!=='string'||!s.version||s.version.length>256)fail('INVALID_SELECTION');
     const result={mode:s.mode,kind:s.kind,version:s.version};
-    if(s.mode==='m3u'&&Number.isSafeInteger(s.seq)&&s.seq>=0)result.seq=s.seq;
-    else if(s.mode==='xtream'&&typeof s.itemToken==='string'&&s.itemToken&&s.itemToken.length<=4096&&typeof s.category==='string'&&s.category&&s.category.length<=256){result.itemToken=s.itemToken;result.category=s.category}
+    if(s.mode==='m3u'&&['movie','series'].includes(s.kind)&&Number.isSafeInteger(s.seq)&&s.seq>=0)result.seq=s.seq;
+    else if(s.mode==='xtream'&&['movie','episode'].includes(s.kind)&&typeof s.itemToken==='string'&&s.itemToken&&s.itemToken.length<=4096&&typeof s.category==='string'&&s.category&&s.category.length<=256){result.itemToken=s.itemToken;result.category=s.category}
     else fail('INVALID_SELECTION');
     return result;
   }

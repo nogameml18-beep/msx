@@ -10,16 +10,16 @@
   try{base=new URL(origin)}catch(_){reject('INVALID_ORIGIN')}
   if(base.protocol!=='https:'||base.origin!==origin||base.username||base.password)reject('INVALID_ORIGIN');
   if(typeof token!=='string'||!token||token.length>256)reject('SESSION_REQUIRED');
-  if(typeof request!=='function'||!selection||!['movie','series'].includes(selection.kind)
+  if(typeof request!=='function'||!selection||!['movie','series','episode'].includes(selection.kind)
     ||typeof selection.version!=='string'||!selection.version||selection.version.length>256)reject('INVALID_SELECTION');
   if(signal&&signal.aborted)reject('CANCELED');
   const body={token,version:selection.version,relay_ts:true};
   let endpoint;
   if(selection.mode==='m3u'){
-    if(!Number.isSafeInteger(selection.seq)||selection.seq<0)reject('INVALID_SELECTION');
+    if(!['movie','series'].includes(selection.kind)||!Number.isSafeInteger(selection.seq)||selection.seq<0)reject('INVALID_SELECTION');
     endpoint='/api/device/catalog/play';body.seq=selection.seq;
   }else if(selection.mode==='xtream'){
-    if(typeof selection.itemToken!=='string'||!selection.itemToken||selection.itemToken.length>4096
+    if(!['movie','episode'].includes(selection.kind)||typeof selection.itemToken!=='string'||!selection.itemToken||selection.itemToken.length>4096
       ||typeof selection.category!=='string'||!selection.category||selection.category.length>256)reject('INVALID_SELECTION');
     endpoint='/api/device/xtream/play';body.item_token=selection.itemToken;body.category=selection.category;
   }else reject('INVALID_SELECTION');
