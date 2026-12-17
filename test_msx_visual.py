@@ -113,7 +113,7 @@ def run():
                             assert found, f"Missing visible activation text: {needle}"
                             r = max(found, key=lambda x: x["w"] * x["h"])
                             assert r["x"] >= 0 and r["y"] >= 0 and r["x"] + r["w"] <= width + 1 and r["y"] + r["h"] <= height + 1, f"Clipped activation text: {needle}"
-                            if needle.startswith(('Informe o MAC', 'Desativa a confirmação', 'Links incompatíveis', 'Reative a validação', 'O Media Station X retornou')):
+                            if needle.startswith(('Informe o MAC', 'Cadastre a lista no painel', 'Desativa a confirmação', 'Links incompatíveis', 'Reative a validação', 'O Media Station X retornou')):
                                 rgb = [float(x) for x in re.findall(r'[0-9.]+', r['color'])[:3]]
                                 assert len(rgb) == 3 and min(rgb) >= 200, f'Low contrast activation instruction: {needle} / {r["color"]}'
                             bounds.append((needle, r))
