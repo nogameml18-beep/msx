@@ -118,19 +118,21 @@ class EntryTests(unittest.TestCase):
                     qr_path='/activation/qr/'+dev['code']+'.svg'
                     expect(page.locator('#entryQr')).to_have_count(0)
                     self.assertEqual(msx_qr_requests,[])
-                    # The standalone web entry still supports the authorized mobile panel QR.
+                    # Standalone web entry also uses MAC without requesting a QR.
                     desktop=browser.new_context(viewport={'width':1280,'height':720})
                     try:
                         standalone=desktop.new_page()
                         standalone.goto(base+'/health')
                         standalone.evaluate("(token)=>localStorage.setItem('wv_device_token',token)",dev['token'])
+                        web_qr_requests=[]
+                        standalone.on('request',lambda r: web_qr_requests.append(r.url) if '/activation/qr/' in r.url else None)
                         standalone.goto(base+'/tv')
-                        expect(standalone.locator('#entryQr')).to_have_attribute('src',qr_path)
-                        expect(standalone.locator('#entryQr')).to_be_visible()
-                        standalone.wait_for_function("document.querySelector('#entryQr').naturalWidth>0")
+                        expect(standalone.locator('#code')).to_have_text(dev['mac'])
+                        expect(standalone.locator('#entryQr')).to_have_count(0)
+                        self.assertEqual(web_qr_requests,[])
                     finally:
                         desktop.close()
-                    print('WV_STANDALONE_QR_RETAINED_MSX_QR_FREE PASS')
+                    print('WV_STANDALONE_AND_MSX_QR_FREE PASS')
                     img=ctx.request.get(base+qr_path)
                     self.assertEqual(img.status,200)
                     self.assertEqual(img.headers['content-type'],'image/svg+xml')
