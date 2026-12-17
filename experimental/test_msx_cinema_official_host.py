@@ -119,7 +119,8 @@ class OfficialMsxAdapter(unittest.TestCase):
                 selection={'mode':'m3u','kind':item['kind'],'version':result['version'],'seq':item['seq']}
                 self.assertEqual(catalog.store.playback_url('FIXTURE',selection['version'],selection['seq']),source)
                 print('WV_MSX_REAL_IMPORTED_CATALOG_SELECTION PASS',flush=True)
-                stack.enter_context(patch.multiple(server,DB=Path(tmp)/'official-fixture.sqlite3',RAILWAY=True,PUBLIC='',PUBLIC_ORIGINS={h.SHORT_HOST:h.SHORT_ORIGIN},TS_PILOT=grants,CATALOG_V3=catalog))
+                panel_password=base64.urlsafe_b64encode(os.urandom(24)).decode('ascii')
+                stack.enter_context(patch.multiple(server,DB=Path(tmp)/'official-fixture.sqlite3',RAILWAY=True,PUBLIC='',PUBLIC_ORIGINS={h.SHORT_HOST:h.SHORT_ORIGIN},TS_PILOT=grants,CATALOG_V3=catalog,PASSWORD=panel_password,SESSIONS={},ATTEMPTS={}))
                 server.init()
                 with server.connect() as db:
                     now=int(time.time())
@@ -140,6 +141,27 @@ class OfficialMsxAdapter(unittest.TestCase):
                 listener=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
                 thread=threading.Thread(target=listener.serve_forever,daemon=True);thread.start()
                 stack.callback(listener.server_close);stack.callback(thread.join,2);stack.callback(listener.shutdown)
+                def loopback(path,payload=None,extra_headers=None):
+                    # Real API calls against this test's disposable server only.
+                    headers={'Host':h.SHORT_HOST,'Origin':h.SHORT_ORIGIN}
+                    headers.update(extra_headers or {})
+                    body=None
+                    if payload is not None:
+                        headers['Content-Type']='application/json';body=json.dumps(payload)
+                    conn=http.client.HTTPConnection('127.0.0.1',listener.server_port,timeout=10)
+                    try:
+                        conn.request('GET' if payload is None else 'POST',path,body=body,headers=headers)
+                        reply=conn.getresponse()
+                        return reply.status,reply.getheader('Set-Cookie',''),reply.read()
+                    finally:conn.close()
+                status,_,data=loopback('/api/device/status',{'token':LAB_TOKEN})
+                self.assertEqual(status,200)
+                fixture_status=json.loads(data)
+                self.assertEqual(fixture_status['status'],'active')
+                self.assertTrue(fixture_status['catalog_ready'])
+                self.assertEqual(fixture_status['revision'],selection['version'])
+                self.assertEqual(fixture_status['catalog_mode'],selection['mode'])
+                self.assertEqual(fixture_status['playlist_id'],catalog.selected_owner('FIXTURE'))
                 def forward_real(route):
                     # Test-only origin bridge: browser stays on the official web host;
                     # only the two exact API paths are forwarded to loopback.
@@ -230,7 +252,7 @@ class OfficialMsxAdapter(unittest.TestCase):
                 seed=json.dumps({'token':LAB_TOKEN,'id':LAB_LAUNCH,'selection':selection})
                 preparation='WvNativeCinemaLaunch.prepare(localStorage,args.id,args.selection);'
                 if resume_position is not None:
-                    fixture_context={'device':'FIXTURE','list':'fixture-list','version':selection['version'],'mode':'m3u'}
+                    fixture_context={'device':fixture_status['code'],'list':fixture_status['playlist_id'],'version':fixture_status['revision'],'mode':fixture_status['catalog_mode']}
                     profile_scope=json.dumps([fixture_context['device'],fixture_context['list'],fixture_context['version'],fixture_context['mode'],'profile-a'],separators=(',',':'))
                     other_scope=json.dumps([fixture_context['device'],fixture_context['list'],fixture_context['version'],fixture_context['mode'],'profile-b'],separators=(',',':'))
                     profiles={'selected':'profile-a','profiles':[{'id':'principal','name':'Principal'},{'id':'profile-a','name':'Perfil A'},{'id':'profile-b','name':'Perfil B'}]}
@@ -387,6 +409,43 @@ class OfficialMsxAdapter(unittest.TestCase):
                     self.assertEqual(recent[0]['rows'][0]['position'],expected_position)
                     self.assertFalse(recent[0]['rows'][0]['completed'])
                     print('WV_MSX_OFFICIAL_STOP_HISTORY_CHECKPOINT PASS',flush=True)
+                    # While the video is closed, revoke the existing device via the
+                    # authenticated panel, not a DB update or a simulated status.
+                    status,cookie,data=loopback('/api/admin/login',{'email':'panel-fixture@example.invalid','password':panel_password})
+                    self.assertEqual(status,200)
+                    self.assertTrue(json.loads(data)['ok'])
+                    self.assertTrue(cookie.startswith('wv_session='))
+                    admin={'Cookie':cookie.split(';',1)[0]}
+                    status,_,data=loopback('/api/admin/update',{'action':'block','code':fixture_status['code']},admin)
+                    self.assertEqual(status,200)
+                    self.assertTrue(json.loads(data)['ok'])
+                    status,_,data=loopback('/api/device/status',{'token':LAB_TOKEN})
+                    self.assertEqual(status,200)
+                    blocked=json.loads(data)
+                    self.assertEqual(blocked['code'],fixture_status['code'])
+                    self.assertEqual(blocked['status'],'blocked')
+                    self.assertFalse(blocked['catalog_ready'])
+                    payload={'token':LAB_TOKEN,'version':selection['version'],'seq':selection['seq'],'relay_ts':True}
+                    self.assertEqual(loopback('/api/device/catalog/play',payload)[0],403,'Blocked session must not acquire media')
+                    self.assertEqual(loopback('/api/device/cinema-range.ts',extra_headers={'Range':'bytes=0-99','X-WV-Media-Grant':real_grants[0]})[0],403,'Existing media grant must not work while blocked')
+                    self.assertEqual(page.evaluate('localStorage.getItem("wv_native_token")'),LAB_TOKEN)
+                    self.assertEqual(json.loads(page.evaluate('localStorage.getItem("wv_native_history_v1")')),saved)
+                    self.assertEqual(json.loads(page.evaluate('localStorage.getItem("wv_native_recent_v1")')),recent)
+                    print('WV_MSX_OFFICIAL_PANEL_BLOCK_DENIES_CINEMA_PASS',flush=True)
+                    status,_,data=loopback('/api/admin/update',{'action':'unblock','code':fixture_status['code']},admin)
+                    self.assertEqual(status,200)
+                    self.assertTrue(json.loads(data)['ok'])
+                    status,_,data=loopback('/api/device/status',{'token':LAB_TOKEN})
+                    self.assertEqual(status,200)
+                    restored=json.loads(data)
+                    self.assertEqual(restored['status'],'active')
+                    self.assertTrue(restored['catalog_ready'])
+                    for key in ('code','revision','playlist_id','catalog_mode','expires'):
+                        self.assertEqual(restored[key],fixture_status[key],key)
+                    with server.connect() as db:
+                        devices=db.execute('SELECT code,tokenhash FROM devices').fetchall()
+                        self.assertEqual([(r['code'],r['tokenhash']) for r in devices],[(fixture_status['code'],server.digest(LAB_TOKEN))])
+                    print('WV_MSX_OFFICIAL_PANEL_UNBLOCK_SAME_CATALOG_SESSION_PASS',flush=True)
                     # Re-open using the actual history written above, not a new fixture.
                     # Keep the same origin, browser session, token, profile and catalogue.
                     second_launch='b'*32
