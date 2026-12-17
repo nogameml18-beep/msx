@@ -75,7 +75,9 @@ class VODFormats(unittest.TestCase):
             standard_local=candidate and os.environ.get('WV_CINEMA_TS_CANDIDATE') is None
             tls=candidate and os.environ.get('WV_TS_TLS')=='1'
             seek_chunk=524288 if implicit else (int(os.environ.get('WV_TS_SEEK_CHUNK','0')) if bounded else 0)
-            if candidate:
+            panel_recovery=os.environ.get('WV_MSX_PANEL_RECOVERY')=='1'
+            if panel_recovery:self.assertTrue(standard_local,'Recovery must exercise the actual packaged Cinema route')
+            if candidate and not panel_recovery:
                 # Real UHD SDR sample; no HDR output claim from headless Chromium.
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=3840x2160:r=5','-t','4','-c:v','libx264','-threads','2','-preset','ultrafast','-profile:v','high','-level:v','5.1','-pix_fmt','yuv420p','-movflags','+faststart',str(folder/'uhd.mp4')],check=True,timeout=60)
                 # A real HLS UHD variant exercises the configured HLS.js path.
@@ -90,7 +92,7 @@ class VODFormats(unittest.TestCase):
                 self.assertIn('Mastering display metadata',side)
                 self.assertIn('Content light level metadata',side)
                 print('WV_HDR10_SOURCE_METADATA PASS '+json.dumps({'codec':'HEVC Main 10','width':3840,'height':2160,'transfer':'PQ','primaries':'BT.2020','outputVerified':False}),flush=True)
-            if bounded:
+            if bounded and not panel_recovery:
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i',r'aevalsrc=0.1*sin(2*PI*(440*t+220*max(t-30\,0))):s=44100','-f','lavfi','-i','sine=frequency=880:sample_rate=44100','-map','0:v','-map','1:a','-map','2:a','-metadata:s:a:0','language=por','-metadata:s:a:1','language=eng','-t','90','-c:v','libx264','-profile:v','baseline','-preset','ultrafast','-g','20','-sc_threshold','0','-pix_fmt','yuv420p','-c:a','aac','-muxrate','1200k','-f','mpegts',str(folder/'active.ts')],check=True,timeout=45)
                 if dvb_menu:
                     from experimental.dvb_ts_fixture import make_dvb_fixture
@@ -249,7 +251,17 @@ class VODFormats(unittest.TestCase):
                             if re.fullmatch(r'bytes \d+-\d+/\d+',content_range):range_evidence.append(content_range)
                     page.on('response',record)
                     page.route('https://covers.example.invalid/**',lambda r:r.fulfill(status=404,body=''))
-                    initial=page.goto(base+'/tv')
+                    registrations=[]
+                    if panel_recovery:
+                        # The native MSX interaction handler normally issues this
+                        # registration before the Cinema page opens.
+                        registered=ctx.request.post(base+'/api/device/register',data={})
+                        self.assertEqual(registered.status,200)
+                        device=registered.json()
+                        page.goto(base+'/health')
+                        page.evaluate('token=>localStorage.setItem("wv_native_token",token)',device['token'])
+                        page.on('request',lambda r:registrations.append(r.url) if urlsplit(r.url).path=='/api/device/register' else None)
+                    initial=page.goto(base+('/tv?from=msx' if panel_recovery else '/tv'))
                     if standard_local:
                         self.assertEqual(initial.status,200)
                         self.assertIn('var cinemaOnly=true;',initial.text())
@@ -272,8 +284,14 @@ class VODFormats(unittest.TestCase):
                     admin('update',{'action':'activate','code':mac,'name':'VOD fixture','days':30})
                     admin('playlists',{'action':'add','code':mac,'name':'VOD fixture','url':'http://example.invalid/get.php?username=fixture&password=test&type=m3u_plus&output=mpegts'})
                     self.assertTrue(jobs.process_one())
-                    page.locator('#check').click()
-                    expect(page.locator('#catalog')).to_be_visible()
+                    if not panel_recovery:page.locator('#check').click()
+                    expect(page.locator('#catalog')).to_be_visible(timeout=25000)
+                    if panel_recovery:
+                        expect(page.locator('#activation')).to_be_hidden()
+                        expect(page.locator('#topNav [data-nav=home]')).to_have_attribute('aria-current','page')
+                        self.assertEqual(mac,device['mac'])
+                        self.assertEqual(registrations,[])
+                        print('WV_MSX_APP_PANEL_AUTO_HOME PASS',flush=True)
                     audited_details=set()
                     def audit_geometry(label,selectors):
                         for width,height in ((854,400),(1280,720),(1920,1080)):
@@ -324,6 +342,66 @@ class VODFormats(unittest.TestCase):
                         page.wait_for_function("(old)=>Math.abs(document.getElementById('video').currentTime-(old-10))<1",arg=old,timeout=15000)
                         page.locator('#mediaForward10').click()
                         page.wait_for_function("document.getElementById('video').currentTime>=10 && !document.getElementById('video').seeking",timeout=15000)
+                    if panel_recovery:
+                        # Use the real profile selection and the real VOD UI, not
+                        # a seeded checkpoint or a simulated player.
+                        page.locator('#profileShortcut').click()
+                        page.get_by_role('button',name=re.compile('Adicionar perfil')).click()
+                        page.locator('.profileForm input').fill('Perfil MSX fixture')
+                        page.get_by_role('button',name='Salvar',exact=True).click()
+                        page.get_by_role('button',name=re.compile('Perfil MSX fixture')).click()
+                        registry_key='wv_profiles_v1:'+device['code']
+                        profile=page.evaluate('k=>JSON.parse(localStorage.getItem(k)).selected',registry_key)
+                        self.assertNotEqual(profile,'principal')
+                        status=ctx.request.post(base+'/api/device/status',data={'token':device['token']}).json()
+                        self.assertEqual(status['status'],'active')
+                        self.assertTrue(status['catalog_ready'])
+                        resume_key='wv_resume_v1:'+device['code']+':'+profile
+                        start(2)
+                        canvas=page.locator('#experimentalTsCanvas')
+                        expect(canvas).to_be_visible(timeout=35000)
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')?._wvTs?.confirmedPosition>0.5",timeout=35000)
+                        expect(page.locator('#mediaToggle')).to_be_enabled()
+                        page.locator('#mediaToggle').click()
+                        page.wait_for_function("document.querySelector('#experimentalTsCanvas')._wvTs.paused")
+                        page.locator('#mediaSeek').evaluate("(e)=>{e.value='24';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+                        page.wait_for_function("Math.abs(document.querySelector('#experimentalTsCanvas')._wvTs.confirmedPosition-24)<.3&&!document.getElementById('mediaToggle').disabled",timeout=20000)
+                        page.wait_for_function("k=>Object.values(JSON.parse(localStorage.getItem(k)||'{}')).some(r=>r.name==='Filme 2'&&Math.abs(r.position-24)<.3)",arg=resume_key,timeout=10000)
+                        saved=page.evaluate("k=>Object.values(JSON.parse(localStorage.getItem(k))).find(r=>r.name==='Filme 2').position",resume_key)
+                        old_principal=page.evaluate("k=>localStorage.getItem(k)",'wv_resume_v1:'+device['code']+':principal')
+                        # Block while the actual canvas/player is still open.
+                        admin('update',{'action':'block','code':mac})
+                        expect(page.locator('#state')).to_contain_text('Dispositivo bloqueado',timeout=30000)
+                        expect(canvas).to_have_count(0)
+                        expect(page.locator('#play')).to_be_hidden()
+                        expect(page.locator('#catalog')).to_be_hidden()
+                        self.assertEqual(page.evaluate("localStorage.getItem('wv_native_token')"),device['token'])
+                        self.assertEqual(registrations,[])
+                        self.assertAlmostEqual(page.evaluate("k=>Object.values(JSON.parse(localStorage.getItem(k))).find(r=>r.name==='Filme 2').position",resume_key),saved,delta=.3)
+                        print('WV_MSX_APP_BLOCK_STOPS_REAL_CINEMA PASS',flush=True)
+                        admin('update',{'action':'unblock','code':mac})
+                        expect(page.locator('#activation')).to_be_hidden(timeout=30000)
+                        expect(page.locator('#catalog')).to_be_visible()
+                        expect(page.locator('#topNav [data-nav=home]')).to_have_attribute('aria-current','page')
+                        restored=ctx.request.post(base+'/api/device/status',data={'token':device['token']}).json()
+                        for k in ('code','revision','playlist_id','catalog_mode','expires'):
+                            self.assertEqual(restored[k],status[k],k)
+                        self.assertEqual(page.evaluate('k=>JSON.parse(localStorage.getItem(k)).selected',registry_key),profile)
+                        resume=page.locator('.continueTile').filter(has_text='Filme 2')
+                        expect(resume).to_have_count(1)
+                        expect(resume).to_be_visible()
+                        resume.click()
+                        if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
+                        page.wait_for_function("p=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs;return e&&e.drawn>2&&e.confirmedPosition>=p-.3&&e.confirmedPosition<p+3}",arg=saved,timeout=35000)
+                        self.assertEqual(page.evaluate("localStorage.getItem('wv_native_token')"),device['token'])
+                        self.assertEqual(page.evaluate("k=>localStorage.getItem(k)",'wv_resume_v1:'+device['code']+':principal'),old_principal)
+                        self.assertEqual(registrations,[])
+                        with server.connect() as db:
+                            self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],1)
+                        print('WV_MSX_APP_UNBLOCK_HOME_RESUME_SAME_PROFILE PASS',flush=True)
+                        self.assertEqual(errors,[])
+                        ctx.close();browser.close()
+                        return
                     if experimental:
                         start(2)
                         canvas=page.locator('#experimentalTsCanvas')

@@ -74,3 +74,24 @@ jobs:
           python-version: '3.13'
       - run: pip install -r requirements.txt
       - run: PYTHONPATH=. python experimental/test_msx_cinema_ts_session_backend.py -v
+  actual-msx-app:
+    # Exercise the distributed /tv?from=msx route with the packaged engine.
+    if: github.ref_name == 'fix/msx-unificado-entry-uwp-8258a9d'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: sh build_media_assets.sh
+      - run: sh build_cinema_ts_assets.sh vendor/cinema-ts
+      - run: WV_MSX_PANEL_RECOVERY=1 python -m unittest -v test_vod_formats.VODFormats.test_real_formats
