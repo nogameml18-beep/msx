@@ -229,25 +229,25 @@ function grid(data){
     assert.equal(storage.wv_native_token,'device-token');
     console.log('WV_NATIVE_PANEL_SYNC_NO_DUPLICATE_ENTRY PASS');
     // Real-shaped device: MSX stays QR-free throughout activation and renewal.
-    const qrCode='A1B2C3D4E5',mac='02:00:00:00:00:01';
+    const qrCode='A1B2C3D4E5',fixtureMac='02:00:00:00:00:01';
     const noQr=view=>{assert.ok(!JSON.stringify(view).includes('/activation/qr/'));assert.ok(!(view.items||view.pages.flatMap(p=>p.items)).some(i=>i.id==='wv_native_activation_qr'));assert.ok(!JSON.stringify(view).includes('Escaneie'));};
-    for(const body of [{...pendingStatus,code:qrCode,mac,pairing_pin:'12345678'},{...waitingStatus,code:qrCode,mac}]){
+    for(const body of [{...pendingStatus,code:qrCode,mac:fixtureMac,pairing_pin:'12345678'},{...waitingStatus,code:qrCode,mac:fixtureMac}]){
       statusOverride={status:200,body};
       const view=await call('home');grid(view);noQr(view);
       assert.equal(view.action,undefined);
       assert.equal(view.items.filter(i=>i.focus===true).length,1);
-      if(body.status==='pending')assert.ok(view.items.some(i=>i.title===mac));
+      if(body.status==='pending')assert.ok(view.items.some(i=>i.title===fixtureMac));
       else assert.ok(view.items.some(i=>i.id==='wv_wait_status'));
       visual(body.status==='pending'?'cinema-entry-no-qr-pending':'cinema-entry-no-qr-waiting',view);
     }
-    statusOverride={status:200,body:{...readyStatus,code:qrCode,mac}};
+    statusOverride={status:200,body:{...readyStatus,code:qrCode,mac:fixtureMac}};
     const readyView=await call('home');noQr(readyView);
     console.log('WV_NATIVE_ENTRY_WITHOUT_QR PASS');
     // Expired access stays locked and offers renewal by MAC.
-    statusOverride={status:200,body:{status:'expired',code:qrCode,mac,revision:'',catalog_ready:false}};
+    statusOverride={status:200,body:{status:'expired',code:qrCode,mac:fixtureMac,revision:'',catalog_ready:false}};
     const renewal=await call('home');grid(renewal);noQr(renewal);
     assert.ok(renewal.items.some(i=>i.title==='Licença vencida'));
-    assert.ok(renewal.items.some(i=>i.title===mac));
+    assert.ok(renewal.items.some(i=>i.title===fixtureMac));
     assert.ok(renewal.items.some(i=>i.id==='wv_activation_check'&&i.focus===true));
     assert.ok(!renewal.items.some(i=>String(i.action).startsWith('link:')));
     visual('cinema-entry-no-qr-renewal',renewal);
