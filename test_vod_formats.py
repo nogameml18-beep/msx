@@ -19,7 +19,7 @@ from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
 from playwright.sync_api import sync_playwright, expect
 from catalog_jobs import CatalogJobs
-from test_browser_player import provider
+from test_browser_player import provider, audit_home_hero_remote
 import server
 
 
@@ -292,6 +292,7 @@ class VODFormats(unittest.TestCase):
                         self.assertEqual(mac,device['mac'])
                         self.assertEqual(registrations,[])
                         print('WV_MSX_APP_PANEL_AUTO_HOME PASS',flush=True)
+                        audit_home_hero_remote(self,page,'packaged-msx-after-activation')
                     audited_details=set()
                     def audit_geometry(label,selectors):
                         for width,height in ((854,400),(1280,720),(1920,1080)):
@@ -390,6 +391,7 @@ class VODFormats(unittest.TestCase):
                         resume=page.locator('.continueTile').filter(has_text='Filme 2')
                         expect(resume).to_have_count(1)
                         expect(resume).to_be_visible()
+                        audit_home_hero_remote(self,page,'packaged-msx-after-unblock')
                         resume.click()
                         if page.locator('#detail').is_visible():page.locator('#detailPlay').click()
                         page.wait_for_function("p=>{const e=document.querySelector('#experimentalTsCanvas')?._wvTs;return e&&e.drawn>2&&e.confirmedPosition>=p-.3&&e.confirmedPosition<p+3}",arg=saved,timeout=35000)
@@ -399,6 +401,59 @@ class VODFormats(unittest.TestCase):
                         with server.connect() as db:
                             self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],1)
                         print('WV_MSX_APP_UNBLOCK_HOME_RESUME_SAME_PROFILE PASS',flush=True)
+                        # Exercise the real packaged page's Back handler, not a
+                        # native OS exit mock. Legacy key codes represent MSX D-pad inputs.
+                        remote_back="""code=>{
+                            const event=new KeyboardEvent('keydown',{key:'Unidentified',bubbles:true,cancelable:true});
+                            Object.defineProperty(event,'keyCode',{value:code});
+                            document.activeElement.dispatchEvent(event);
+                            return event.defaultPrevented;
+                        }"""
+                        self.assertTrue(page.evaluate(remote_back,4))
+                        expect(page.locator('#play')).to_be_hidden()
+                        expect(resume).to_be_visible()
+                        expect(resume).to_be_focused()
+                        self.assertTrue(page.evaluate(remote_back,461))
+                        expect(page.locator('#topNav [data-nav=home]')).to_be_focused()
+                        page.wait_for_function("""[document.scrollingElement,document.documentElement,document.body,document.getElementById('catalog'),document.getElementById('content')].every(n=>!n||Math.abs(n.scrollTop)<=2) &&
+                            Array.from(document.querySelectorAll('#content .rail,#content .continueRail')).every(n=>Math.abs(n.scrollLeft)<=2)""")
+                        dialog=page.get_by_role('dialog',name='Deseja sair?')
+                        expect(dialog).to_be_hidden()
+                        self.assertTrue(page.evaluate(remote_back,4))
+                        expect(dialog).to_be_visible()
+                        expect(page.locator('#cinemaExitCancel')).to_be_focused()
+                        page.keyboard.press('Enter')
+                        expect(dialog).to_be_hidden()
+                        expect(page.locator('#topNav [data-nav=home]')).to_be_focused()
+                        print('WV_PACKAGED_MSX_REMOTE_BACK_RETURN_AND_CANCEL PASS',flush=True)
+                        # The loopback /health page is the earlier real browser history
+                        # entry. Confirming exit must return there; no external host is needed.
+                        checkpoint=page.evaluate("k=>Object.values(JSON.parse(localStorage.getItem(k))).find(r=>r.name==='Filme 2').position",resume_key)
+                        self.assertGreaterEqual(checkpoint,saved-.3)
+                        self.assertTrue(page.evaluate(remote_back,4))
+                        expect(dialog).to_be_visible()
+                        page.keyboard.press('ArrowRight')
+                        expect(page.locator('#cinemaExitConfirm')).to_be_focused()
+                        with page.expect_navigation(wait_until='domcontentloaded'):
+                            page.keyboard.press('Enter')
+                        expect(page).to_have_url(base+'/health')
+                        self.assertEqual(page.evaluate("localStorage.getItem('wv_native_token')"),device['token'])
+                        # Also exercise the real light-motion preference branch on
+                        # reopening, without claiming to simulate old TV hardware.
+                        page.emulate_media(reduced_motion='reduce')
+                        page.goto(base+'/tv?from=msx')
+                        expect(page.locator('#catalog')).to_be_visible(timeout=25000)
+                        expect(page.locator('#activation')).to_be_hidden()
+                        expect(page.locator('body')).to_have_class(re.compile('wv-light-motion'))
+                        expect(page.locator('#topNav [data-nav=home]')).to_have_attribute('aria-current','page')
+                        expect(resume).to_have_count(1)
+                        expect(resume).to_be_visible()
+                        self.assertEqual(page.evaluate('k=>JSON.parse(localStorage.getItem(k)).selected',registry_key),profile)
+                        self.assertEqual(page.evaluate("localStorage.getItem('wv_native_token')"),device['token'])
+                        self.assertAlmostEqual(page.evaluate("k=>Object.values(JSON.parse(localStorage.getItem(k))).find(r=>r.name==='Filme 2').position",resume_key),checkpoint,delta=.3)
+                        self.assertEqual(registrations,[])
+                        audit_home_hero_remote(self,page,'packaged-msx-reopen-reduced-motion')
+                        print('WV_PACKAGED_MSX_CONFIRMED_EXIT_REOPEN_SESSION PASS',flush=True)
                         self.assertEqual(errors,[])
                         ctx.close();browser.close()
                         return
