@@ -228,29 +228,29 @@ function grid(data){
     delete storage.wv_entry_web_alive_v1;
     assert.equal(storage.wv_native_token,'device-token');
     console.log('WV_NATIVE_PANEL_SYNC_NO_DUPLICATE_ENTRY PASS');
-    // Real-shaped device ID: native activation and waiting screens reuse the
-    // server QR endpoint without secrets, selectable overlays or auto-link.
-    const qrCode='A1B2C3D4E5',qrPath='https://example.invalid/activation/qr/'+qrCode+'.svg';
-    for(const body of [{...pendingStatus,code:qrCode,pairing_pin:'12345678'},{...waitingStatus,code:qrCode}]){
+    // Real-shaped device: MSX stays QR-free throughout activation and renewal.
+    const qrCode='A1B2C3D4E5',mac='02:00:00:00:00:01';
+    const noQr=view=>{assert.ok(!JSON.stringify(view).includes('/activation/qr/'));assert.ok(!(view.items||view.pages.flatMap(p=>p.items)).some(i=>i.id==='wv_native_activation_qr'));assert.ok(!JSON.stringify(view).includes('Escaneie'));};
+    for(const body of [{...pendingStatus,code:qrCode,mac,pairing_pin:'12345678'},{...waitingStatus,code:qrCode,mac}]){
       statusOverride={status:200,body};
-      const view=await call('home');grid(view);
-      const qr=view.items.find(i=>i.id==='wv_native_activation_qr');
-      assert.equal(qr.image,qrPath);assert.equal(qr.imageFiller,'fit');assert.equal(qr.color,'#ffffff');
-      assert.equal(qr.type,'space');assert.equal(qr.action,undefined);assert.equal(view.action,undefined);
+      const view=await call('home');grid(view);noQr(view);
+      assert.equal(view.action,undefined);
       assert.equal(view.items.filter(i=>i.focus===true).length,1);
-      assert.ok(!qr.image.includes('device-token')&&!qr.image.includes('12345678'));
-      visual(body.status==='pending'?'cinema-entry-qr-pending':'cinema-entry-qr-waiting',view);
+      if(body.status==='pending')assert.ok(view.items.some(i=>i.title===mac));
+      else assert.ok(view.items.some(i=>i.id==='wv_wait_status'));
+      visual(body.status==='pending'?'cinema-entry-no-qr-pending':'cinema-entry-no-qr-waiting',view);
     }
-    statusOverride={status:200,body:{...readyStatus,code:qrCode}};
-    const readyView=await call('home');assert.ok(!JSON.stringify(readyView).includes('/activation/qr/'));
-    console.log('WV_NATIVE_QR_PENDING_AND_WAITING_ONLY PASS');
-    // Expired access stays locked; the native QR only opens the panel.
-    statusOverride={status:200,body:{status:'expired',code:qrCode,revision:'',catalog_ready:false}};
-    const renewal=await call('home');grid(renewal);
+    statusOverride={status:200,body:{...readyStatus,code:qrCode,mac}};
+    const readyView=await call('home');noQr(readyView);
+    console.log('WV_NATIVE_ENTRY_WITHOUT_QR PASS');
+    // Expired access stays locked and offers renewal by MAC.
+    statusOverride={status:200,body:{status:'expired',code:qrCode,mac,revision:'',catalog_ready:false}};
+    const renewal=await call('home');grid(renewal);noQr(renewal);
     assert.ok(renewal.items.some(i=>i.title==='Licença vencida'));
-    assert.equal(renewal.items.find(i=>i.id==='wv_native_activation_qr').image,qrPath);
+    assert.ok(renewal.items.some(i=>i.title===mac));
+    assert.ok(renewal.items.some(i=>i.id==='wv_activation_check'&&i.focus===true));
     assert.ok(!renewal.items.some(i=>String(i.action).startsWith('link:')));
-    visual('cinema-entry-qr-renewal',renewal);
+    visual('cinema-entry-no-qr-renewal',renewal);
     const renewalBefore=actions.length;
     statusOverride={status:200,body:{...readyStatus,code:qrCode}};
     fastPoll();assert.equal(actions.length,renewalBefore+1);

@@ -46,7 +46,9 @@ class EntryTests(unittest.TestCase):
                     dev = ctx.request.post(base + '/api/device/register', data={}).json()
                     # Seed once on the same origin, not on every navigation.
                     registrations = []
+                    msx_qr_requests = []
                     page.on('request', lambda r: registrations.append(1) if r.url.endswith('/api/device/register') else None)
+                    page.on('request', lambda r: msx_qr_requests.append(r.url) if '/activation/qr/' in r.url else None)
                     page.goto(base + '/health')
                     page.evaluate("(token)=>localStorage.setItem('wv_native_token',token)", dev['token'])
                     page.goto(base + '/tv?from=msx')
@@ -62,41 +64,42 @@ class EntryTests(unittest.TestCase):
                             expect(page.get_by_role('heading', name='Ative seu aparelho')).to_be_visible()
                             expect(page.locator('#entryLoginMount input:disabled')).to_have_count(3)
                             page.wait_for_function("/^[0-9]{8}$/.test(document.querySelector('#pairing').textContent)")
-                            expect(page.locator('#entryQr')).to_be_visible()
-                            page.wait_for_function("document.querySelector('#entryQr').naturalWidth>0")
+                            expect(page.locator('#entryQr')).to_have_count(0)
+                            expect(page.locator('.entryRight')).not_to_contain_text('Escaneie')
+                            expect(page.locator('.entryRight')).to_contain_text('Informe o MAC')
                             page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
                             layout=page.evaluate("""() => {
                                 const box = s => document.querySelector(s).getBoundingClientRect();
                                 const a=box('.entryLogin'), b=box('.entryRight'), m=box('#code'), p=box('#pairing'), c=box('#check');
-                                const mac=document.querySelector('#code'), q=box('#entryQr'), steps=box('.entrySteps'), foot=box('.entryFooter'), qrRow=box('.entryQrRow'), info=box('.entryInfo');
+                                const mac=document.querySelector('#code'), pin=document.querySelector('#pairing'), steps=box('.entrySteps'), foot=box('.entryFooter'), info=box('.entryInfo');
                                 return {
                                     columns:a.right<=b.left,macKey:m.right<=p.left+1,
                                     macFits:mac.scrollWidth<=mac.clientWidth+1,checkFits:c.bottom<=innerHeight+2,
-                                    qrSize:q.width>=90,qrSquare:Math.abs(q.width-q.height)<=2,qrSteps:q.right<=steps.left+1,
-                                    qrRowAboveInfo:qrRow.bottom<=info.top+1,qrWithinCard:q.left>=b.left&&q.right<=b.right,footerFits:foot.bottom<=innerHeight+2,
+                                    pinFits:pin.scrollWidth<=pin.clientWidth+1,stepsAboveInfo:steps.bottom<=info.top+1,
+                                    stepsWithinCard:steps.left>=b.left&&steps.right<=b.right,footerFits:foot.bottom<=innerHeight+2,
                                     viewportFits:document.documentElement.scrollWidth<=innerWidth+2,
-                                    measures:{width:innerWidth,height:innerHeight,qr:[q.x,q.y,q.width,q.height],mac:[m.x,m.y,m.width,m.height],stepsLeft:steps.left,qrRowBottom:qrRow.bottom,infoTop:info.top,checkBottom:c.bottom,footerBottom:foot.bottom,scrollWidth:document.documentElement.scrollWidth}
+                                    measures:{width:innerWidth,height:innerHeight,pin:[p.x,p.y,p.width,p.height],mac:[m.x,m.y,m.width,m.height],stepsLeft:steps.left,stepsBottom:steps.bottom,infoTop:info.top,checkBottom:c.bottom,footerBottom:foot.bottom,scrollWidth:document.documentElement.scrollWidth}
                                 };
                             }""")
                             self.assertTrue(all(v for k,v in layout.items() if k!='measures'),f'{mode} {width}x{height}: {layout}')
                             page.locator('#check').focus()
                             expect(page.locator('#check')).to_be_focused()
                         page.screenshot(path=str(out / f'{mode}-{width}x{height}.png'), animations='disabled',
-                                        mask=[page.locator('#code'),page.locator('#pairing'),page.locator('#device'),page.locator('#entryQr')])
+                                        mask=[page.locator('#code'),page.locator('#pairing'),page.locator('#device')])
                     if baseline:
                         browser.close()
                         return
                     page.set_viewport_size({'width':390,'height':844})
-                    expect(page.locator('#entryQr')).to_be_visible()
+                    expect(page.locator('#entryQr')).to_have_count(0)
                     self.assertTrue(page.evaluate("""() => {
                         const a=document.querySelector('.entryLogin').getBoundingClientRect(),b=document.querySelector('.entryRight').getBoundingClientRect();
-                        const qr=document.querySelector('.entryQrRow').getBoundingClientRect(),info=document.querySelector('.entryInfo').getBoundingClientRect(),image=document.querySelector('#entryQr').getBoundingClientRect();
-                        return a.bottom<=b.top+1 && qr.bottom<=info.top+1 && image.width>=90 && Math.abs(image.width-image.height)<=2 && image.left>=b.left && image.right<=b.right && document.documentElement.scrollWidth<=innerWidth+2;
+                        const steps=document.querySelector('.entrySteps').getBoundingClientRect(),info=document.querySelector('.entryInfo').getBoundingClientRect();
+                        return a.bottom<=b.top+1 && steps.bottom<=info.top+1 && steps.left>=b.left && steps.right<=b.right && document.documentElement.scrollWidth<=innerWidth+2;
                     }"""))
                     page.locator('#check').scroll_into_view_if_needed()
                     expect(page.locator('#check')).to_be_in_viewport()
                     page.screenshot(path=str(out / f'{mode}-390x844.png'),full_page=True,animations='disabled',
-                                    mask=[page.locator('#code'),page.locator('#pairing'),page.locator('#device'),page.locator('#entryQr')])
+                                    mask=[page.locator('#code'),page.locator('#pairing'),page.locator('#device')])
                     print('WV_ENTRY_COMPACT_AND_PORTRAIT_LAYOUT PASS')
                     page.set_viewport_size({'width':1280,'height':720})
                     page.keyboard.press('Escape')
@@ -113,7 +116,21 @@ class EntryTests(unittest.TestCase):
                     from qrcode.image.svg import SvgPathImage
                     target=base+'/admin#activate='+dev['code']
                     qr_path='/activation/qr/'+dev['code']+'.svg'
-                    expect(page.locator('#entryQr')).to_have_attribute('src',qr_path)
+                    expect(page.locator('#entryQr')).to_have_count(0)
+                    self.assertEqual(msx_qr_requests,[])
+                    # The standalone web entry still supports the authorized mobile panel QR.
+                    desktop=browser.new_context(viewport={'width':1280,'height':720})
+                    try:
+                        standalone=desktop.new_page()
+                        standalone.goto(base+'/health')
+                        standalone.evaluate("(token)=>localStorage.setItem('wv_device_token',token)",dev['token'])
+                        standalone.goto(base+'/tv')
+                        expect(standalone.locator('#entryQr')).to_have_attribute('src',qr_path)
+                        expect(standalone.locator('#entryQr')).to_be_visible()
+                        standalone.wait_for_function("document.querySelector('#entryQr').naturalWidth>0")
+                    finally:
+                        desktop.close()
+                    print('WV_STANDALONE_QR_RETAINED_MSX_QR_FREE PASS')
                     img=ctx.request.get(base+qr_path)
                     self.assertEqual(img.status,200)
                     self.assertEqual(img.headers['content-type'],'image/svg+xml')
@@ -246,7 +263,7 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#connect-password')).to_have_value('')
                     login('alice')
                     expect(page.locator('#activation')).to_be_hidden(timeout=15000)
-                    expect(page.locator('#entryQr')).not_to_have_attribute('src',re.compile('.+'))
+                    expect(page.locator('#entryQr')).to_have_count(0)
                     expect(page.locator('#catalog')).to_be_visible()
                     # Delay real status response to inspect the unresolved startup state.
                     def delayed_status(route):
@@ -325,12 +342,12 @@ class EntryTests(unittest.TestCase):
                     fresh.close()
                     # Renew the same expired device through the authenticated
                     # panel; the TV must recover without clicking or registering.
-                    expect(page.locator('#entryQr')).to_be_visible()
+                    expect(page.locator('#entryQr')).to_have_count(0)
                     expect(page.locator('.entryRight h1')).to_have_text('Renove sua licença')
                     api('/api/admin/update',{'action':'activate','code':dev['code'],'name':'Entry fixture','days':30})
                     expect(page.locator('#activation')).to_be_hidden(timeout=10000)
                     expect(page.locator('#catalog')).to_be_visible()
-                    expect(page.locator('#entryQr')).not_to_have_attribute('src',re.compile('.+'))
+                    expect(page.locator('#entryQr')).to_have_count(0)
                     self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
                     self.assertEqual(registrations,[])
                     print('WV_EXPIRED_LICENSE_AUTO_RENEW_SAME_SESSION PASS')
@@ -339,7 +356,7 @@ class EntryTests(unittest.TestCase):
                     expect(page.locator('#state')).to_contain_text('Dispositivo bloqueado',timeout=25000)
                     expect(page.locator('#catalog')).to_be_hidden()
                     expect(page.locator('#activation')).to_be_visible()
-                    expect(page.locator('#entryQr')).to_be_hidden()
+                    expect(page.locator('#entryQr')).to_have_count(0)
                     self.assertEqual(registrations,[])
                     self.assertTrue(page.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",dev['token']))
                     api('/api/admin/update',{'action':'unblock','code':dev['code']})
@@ -395,7 +412,7 @@ class EntryTests(unittest.TestCase):
                                     self.assertFalse(observed.value.json()['catalog_ready'])
                                     expect(screen.locator('#activation')).to_be_visible()
                                     expect(screen.locator('#catalog')).to_be_hidden()
-                                    expect(screen.locator('#entryQr')).to_be_visible()
+                                    expect(screen.locator('#entryQr')).to_have_count(0)
                                     self.assertEqual(extra_regs,[])
                                     self.assertTrue(screen.evaluate("(token)=>localStorage.getItem('wv_native_token')===token",device['token']))
                                     print('WV_FIRST_IMPORT_FAILURE_STAYS_IN_ENTRY PASS')
@@ -453,7 +470,9 @@ class EntryTests(unittest.TestCase):
                             print('WV_PANEL_AUTO_ENTRY '+order+' PASS')
                         finally:
                             tv.close()
+                    self.assertEqual(msx_qr_requests,[])
                     self.assertFalse(errors,errors)
+                    print('WV_MSX_ENTRY_NO_QR_NETWORK_REQUESTS PASS')
                     browser.close()
             finally:
                 http.shutdown();http.server_close();thread.join()
