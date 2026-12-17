@@ -692,6 +692,37 @@ class BrowserTests(unittest.TestCase):
                     films=page.locator('.homeSection').filter(has=page.get_by_role('heading',name='Filmes em destaque')).locator('.tile')
                     series=page.locator('.homeSection').filter(has=page.get_by_role('heading',name='Séries em destaque')).locator('.tile')
                     expect(series.first).to_be_visible()
+                    # Hero controls are adjacent; unrelated poster style checks are
+                    # avoidable work on each repeated D-pad event, especially on TV.
+                    for width,height in ((1280,720),(1920,1080)):
+                        page.set_viewport_size({'width':width,'height':height})
+                        page.evaluate('window.scrollTo(0,0)')
+                        hero_nav=page.evaluate("""() => {
+                            const primary=document.querySelector('.homeHero .primary'),favorite=document.querySelector('.homeHero .heroFavorite');
+                            primary.focus({preventScroll:true});
+                            const original=window.getComputedStyle;
+                            let cardStyleReads=0,totalStyleReads=0,moves=0;
+                            window.getComputedStyle=function(element,...args){
+                                totalStyleReads++;
+                                if(element.matches && element.matches('.tile,.continueTile'))cardStyleReads++;
+                                return original.call(window,element,...args);
+                            };
+                            try{
+                                for(let n=0;n<12;n++){
+                                    const right=n%2===0;
+                                    const e=new KeyboardEvent('keydown',{key:'Unidentified',bubbles:true,cancelable:true,repeat:true});
+                                    Object.defineProperty(e,'keyCode',{value:right?39:37});
+                                    document.activeElement.dispatchEvent(e);
+                                    if(e.defaultPrevented && document.activeElement===(right?favorite:primary))moves++;
+                                }
+                                return {moves,cardStyleReads,totalStyleReads,restored:document.activeElement===primary};
+                            }finally{window.getComputedStyle=original;}
+                        }""")
+                        print('WV_HOME_HERO_REMOTE_WORK '+json.dumps({'width':width,**hero_nav}),flush=True)
+                        self.assertEqual(hero_nav['moves'],12,hero_nav)
+                        self.assertTrue(hero_nav['restored'],hero_nav)
+                        self.assertEqual(hero_nav['cardStyleReads'],0,hero_nav)
+                    page.set_viewport_size({'width':1280,'height':720})
                     films.first.focus();page.keyboard.press('ArrowLeft')
                     expect(films.first).to_be_focused()
                     page.keyboard.press('ArrowRight');expect(films.nth(1)).to_be_focused()
