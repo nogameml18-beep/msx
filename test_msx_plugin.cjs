@@ -2,6 +2,10 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const server=fs.readFileSync('server.py','utf8');
+const mobileTvLine=server.split('\n').find(l=>l.startsWith("ASSETS['tv.html'] = "));
+const mobileTvHtml=JSON.parse(mobileTvLine.slice("ASSETS['tv.html'] = ".length));
+assert.ok(mobileTvHtml.includes('@media (max-width: 480px) and (orientation: portrait){.liveCinema{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}'),'narrow portrait live grid must allow columns to shrink');
+
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
