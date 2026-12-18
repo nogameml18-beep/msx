@@ -10,7 +10,7 @@ const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
 let entryPlatform='tizen',entrySystem=null,validateLinks=0,failSave=false,historyWrites=0,rankFixture=false,rankFail=false,responseOverride=null,recentFixture=false;
-let handler, poll, fastPoll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+let focusUpdates=[];let handler, poll, fastPoll, blocked=false,statusOverride=null,searchBulk=false, searchOverride=null, setupFailure=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 if(process.env.WV_ENTRY_FIRST==='1'){delete storage.wv_native_token;statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'12345678'}}}
 class XHR {
   open(method,url){if(setupFailure){setupFailure=false;throw Error('synthetic network setup failure')}this.url=url;}
@@ -42,9 +42,26 @@ class XHR {
     if(responseOverride&&this.url===responseOverride.path){result=responseOverride.body;if(responseOverride.status)this.status=responseOverride.status;}this.responseText=responseOverride&&this.url===responseOverride.path&&typeof responseOverride.raw==='string'?responseOverride.raw:JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
-vm.runInNewContext(process.env.WV_CINEMA_ONLY==='1'?script.replace('var cinemaOnly=false;','var cinemaOnly=true;'):script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a){actions.push(a)},requestData(key,cb){assert.equal(key,'info');cb({platform:entryPlatform,system:entrySystem,application:{settings:{validateLinks:validateLinks}}})}},setTimeout,clearTimeout,setInterval:(f,ms)=>{if(ms===3000)fastPoll=f;else poll=f;return 1}});
+vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){if(failSave&&['wv_native_favorites_v1','wv_native_later_v1'].includes(k))throw Error('synthetic storage failure');if(k==='wv_native_history_v1'||k==='wv_native_recent_v1')historyWrites++;storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a,d){if(a.startsWith('update:content:'))focusUpdates.push([a,d.color]);else actions.push(a)},requestData(){throw Error('Native MSX must not depend on host info or link validation')}},setTimeout,clearTimeout,setInterval:(f,ms)=>{if(ms===3000)fastPoll=f;else poll=f;return 1}});
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   if(result===null)return result;
+  assert.equal(result.compress,true);
+  assert.equal(result.background,'https://example.invalid/msx/cinema-bg.png');
+  const items=(result.items||[]).concat((result.pages||[]).flatMap(p=>p.items));
+  for(const i of items){
+    if(i.type!=='space'){
+      assert.ok(['#20172a','#7424dc'].includes(i.color),i.color);
+      if(i.color==='#7424dc')assert.equal(i.focus,true);
+      assert.equal(i.selection.important,true);
+      assert.equal(i.selection.color,'#7424dc');
+      assert.equal(i.selection.colorFocused,'#b879ff');
+      if(i.action)assert.match(i.selection.action,/^interaction:commit:message:wv-focus:\d+:\d+$/);
+    }
+    if(i.action)assert.ok(/^(content:request:interaction:|video:https?:|exit$)/.test(i.action),i.action);
+  }
+  assert.ok(!JSON.stringify(result).includes('link:https://example.invalid/tv'));
+  assert.ok(!JSON.stringify(result).includes('video:plugin:'));
+  assert.notEqual(result.headline,'WhoVision | Compatibilidade');
   const explicitScreens=['Ativação','Perfis','Configurações','Atualizar lista','Minhas listas','Catálogo M3U','Categorias'];
   if(explicitScreens.some(s=>result.headline==='WhoVision | '+s)||/^WhoVision \| (Filmes|Séries|TV ao vivo) · Catálogo$/.test(result.headline)||/ \| Temporada(?:s| .+)$/.test(result.headline)){
     assert.ok(!result.template&&!result.items,'manual layout must use pages');
@@ -80,236 +97,90 @@ function grid(data){
   }
 }
 (async()=>{
+  function checkActivation(screen,pin){
+    grid(screen);
+    assert.equal(screen.headline,'WhoVision | Ativação');
+    assert.equal(screen.action,undefined);
+    assert.equal(screen.items.find(i=>i.id==='wv_activation_mac_value').title,'02:00:00:00:00:01');
+    assert.equal(screen.items.find(i=>i.id==='wv_activation_pin_value').title,pin);
+    assert.equal(action(screen.items.find(i=>i.id==='wv_activation_check')),'home');
+    assert.equal(screen.items.filter(i=>i.focus===true).length,1);
+    assert.ok(!JSON.stringify(screen).includes('/activation/qr/'));
+  }
   if(process.env.WV_ENTRY_FIRST==='1'){
-    const entry=await call('home');grid(entry);
+    const entry=await call('home');checkActivation(entry,'12345678');
     assert.equal(storage.wv_native_token,'device-token');
     assert.equal(requests.filter(([u])=>u.endsWith('/register')).length,1);
-    assert.ok(entry.items.some(i=>i.id==='wv_cinema_setup'&&i.action==='link:https://example.invalid/tv?from=msx'));
-    assert.ok(entry.items.some(i=>i.id==='wv_activation_mac_value'));
-    assert.equal(entry.action,undefined);
-    const reopened=await call('home');grid(reopened);
+    const reopened=await call('home');checkActivation(reopened,'12345678');
     assert.equal(requests.filter(([u])=>u.endsWith('/register')).length,1);
     assert.equal(storage.wv_native_token,'device-token');
     console.log('WV_MSX_FIRST_CONNECTION_AND_REGISTRATION_REUSE PASS');
     return;
   }
   if(process.env.WV_CINEMA_ONLY==='1'){
-    {
-    entryPlatform='uwp';
+    // The old Cinema environment switch must no longer affect the MSX protocol.
     const nativeBefore=storage.wv_native_token;
-    const win=await call('home');grid(win);assert.equal(win.headline,'WhoVision');assert.ok(!JSON.stringify(win).includes('link:'));
-    const settings=await call('settings');grid(settings);assert.ok(!JSON.stringify(settings).includes('link:'));
-    statusOverride={status:200,body:{status:'pending',code:'ABCDEF1234',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
-    const pending=await call('home');grid(pending);assert.equal(pending.headline,'WhoVision | Ativação');assert.ok(pending.items.some(i=>i.title==='MAC: 02:00:00:00:00:01'));assert.ok(!JSON.stringify(pending).includes('/activation/qr/'));assert.ok(pending.items.some(i=>i.title==='Código de vínculo: 123456'));
-    statusOverride={status:200,body:{status:'active',code:'ABCDEF1234',mac:'02:00:00:00:00:01',revision:'rev-x',catalog_ready:false}};
-    const waitingWindows=await call('home');grid(waitingWindows);assert.ok(waitingWindows.items.some(i=>i.title==='Carregando catálogo'));
-    assert.ok(pending.items.some(i=>i.title==='Informe o MAC e o código ao administrador.'));
-    assert.ok(waitingWindows.items.some(i=>i.title==='A Home abrirá automaticamente quando a lista estiver pronta.'));
-    for(const screen of [pending,waitingWindows]){
-      assert.equal(screen.background,'https://example.invalid/msx/cinema-bg.png');
-      assert.equal(screen.items.filter(i=>i.focus===true).length,1);
-      assert.equal(action(screen.items.find(i=>i.id==='wv_activation_check')),'home');
-      assert.ok(!JSON.stringify(screen).includes('link:'));
-      assert.ok(!JSON.stringify(screen).includes('/activation/qr/'));
-    }
-    visual('windows-native-activation',pending);
-    visual('windows-native-waiting',waitingWindows);
-    handler.ready();
-    const beforeWindowsPoll=actions.length;
-    statusOverride=null;
-    fastPoll();
-    assert.ok(actions.slice(beforeWindowsPoll).some(a=>a.includes(':interaction:home')));
-    const activated=await call('home');grid(activated);assert.equal(activated.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
-    for(const label of ['Início','TV ao vivo','Filmes','Séries','Futebol'])assert.ok(activated.pages[0].items.some(i=>i.title===label),label);
-    visual('windows-native-home',activated);
-    const nativeMovieDetails=await call(action(activated.pages[0].items.find(i=>i.title==='Detalhes')));grid(nativeMovieDetails);
-    const nativePlayAction=action(nativeMovieDetails.pages[0].items.find(i=>i.title==='Assistir'));
-    const nativePlayCount=requests.filter(([u])=>u.endsWith('/play')).length;
-    const nativeNotice=await call(nativePlayAction);assert.equal(nativeNotice.headline,'WhoVision | Cinema');
-    assert.ok(nativeNotice.items.some(i=>i.title==='Voltar ao catálogo'));assert.equal(action(nativeNotice.items.find(i=>i.title==='Início')),'home');
-    assert.ok(!JSON.stringify(nativeNotice).includes('video:'));assert.ok(!JSON.stringify(nativeNotice).includes('link:'));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,nativePlayCount);
-    const nativeReturn=await call('home');grid(nativeReturn);assert.equal(nativeReturn.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
-
-    statusOverride={status:503,body:{error:'offline'}};
-    const offlineWindows=await call('home');grid(offlineWindows);assert.equal(offlineWindows.headline,'WhoVision | Conexão');assert.ok(offlineWindows.pages[0].items.some(i=>i.title==='Falha de conexão' ));assert.equal(storage.wv_native_token,nativeBefore);
-    statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
-    const blockedWindows=await call('home');assert.ok(blockedWindows.items.some(i=>i.title==='Acesso bloqueado'));assert.ok(!JSON.stringify(blockedWindows).includes('link:'));
-    statusOverride={status:200,body:{status:'expired',code:'TEST',mac:'02:00:00:00:00:01',revision:'',catalog_ready:false}};
-    const expiredWindows=await call('home');grid(expiredWindows);assert.ok(expiredWindows.items.some(i=>i.title==='Licença vencida'));assert.ok(!JSON.stringify(expiredWindows).includes('link:'));assert.ok(!JSON.stringify(expiredWindows).includes('/activation/qr/'));assert.equal(storage.wv_native_token,nativeBefore);
-    statusOverride=null;
-    const recoveredWindows=await call('home');grid(recoveredWindows);assert.equal(recoveredWindows.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
-    assert.ok(!requests.some(([url])=>url.endsWith('/register')));
-    for(const [platform,system] of [['Windows',null],['win32',null],['windows-uwp',null],['web',{deviceFamily:'Windows.Desktop'}],['unknown',{deviceFamily:'Windows.Xbox'}]]){entryPlatform=platform;entrySystem=system;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.ok(!JSON.stringify(screen).includes('link:'));}
-    }
-    entrySystem=null;
-    entryPlatform=null;const retainedWindows=await call('home');grid(retainedWindows);assert.equal(retainedWindows.headline,'WhoVision');assert.ok(!JSON.stringify(retainedWindows).includes('link:'));
-    entryPlatform='tizen';await call('home');
-    console.log('WV_MSX_WINDOWS_HOST_ALIASES_AND_NATIVE_EXIT PASS');
-    for(const missing of [null,undefined,'','  ','unknown','undefined','null',42,'web','browser','ios','ipados']){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Início'));}
-    for(const platform of ['web','browser','ios','ipados']){
+    const pendingStatus={status:'pending',code:'TEST',mac:'02:00:00:00:00:01',pairing_pin:'12345678',revision:'',catalog_ready:false};
+    const waitingStatus={...pendingStatus,status:'active',revision:'empty'};
+    const activeStatus={...waitingStatus,revision:'rev-x',catalog_ready:true,catalog_v3:true,catalog_mode:'xtream',playlist_id:'test-x'};
+    const platforms=['uwp','Windows','win32','windows-uwp','tizen','webos','android','firetv','web','browser','ios','ipados','unknown',null,undefined];
+    for(const platform of platforms){
       entryPlatform=platform;
-      statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
-      const activation=await call('home');grid(activation);assert.equal(activation.headline,'WhoVision | Ativação');assert.ok(activation.items.some(i=>i.title==='MAC: 02:00:00:00:00:01'));assert.ok(activation.items.some(i=>i.title==='Código de vínculo: 123456'));assert.ok(!JSON.stringify(activation).includes('link:'));assert.ok(!JSON.stringify(activation).includes('/activation/qr/'));
-      statusOverride=null;const ready=await call('home');grid(ready);assert.equal(ready.headline,'WhoVision');assert.equal(storage.wv_native_token,'device-token');
+      statusOverride={status:200,body:pendingStatus};
+      const screen=await call('home');checkActivation(screen,'12345678');
+      statusOverride={status:200,body:activeStatus};
+      const home=await call('home');grid(home);assert.equal(home.headline,'WhoVision');
+      assert.equal(home.action,undefined);
+      for(const title of ['Início','TV ao vivo','Filmes','Séries','Futebol'])assert.ok(home.pages[0].items.some(i=>i.title===title));
+      assert.ok(!JSON.stringify(await call('settings')).includes('Cinema (experimental)'));
+      const details=await call(action(home.pages[0].items.find(i=>i.title==='Detalhes')));
+      grid(details);
+      const play=await call(action(details.pages[0].items.find(i=>i.title==='Assistir')));
+      assert.ok(play.items.some(i=>i.action==='video:https://example.invalid/movie/test/123.mp4'));
     }
-    entryPlatform='unknown';
-    statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
-    const unknownPending=await call('home');grid(unknownPending);assert.equal(unknownPending.headline,'WhoVision | Ativação');assert.ok(unknownPending.items.some(i=>i.title==='Código de vínculo: 123456'));assert.ok(!JSON.stringify(unknownPending).includes('link:'));assert.ok(!JSON.stringify(unknownPending).includes('/activation/qr/'));
-    statusOverride=null;
-    const unknownReady=await call('home');grid(unknownReady);assert.equal(unknownReady.headline,'WhoVision');assert.equal(storage.wv_native_token,'device-token');
-    console.log('WV_MSX_UNKNOWN_PLATFORM_NO_EXTERNAL_LINK PASS');
-    entryPlatform='tizen';validateLinks=0;statusOverride=null;await call('home');
-    const before=requests.length;
-    for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){
-      const screen=await call(id);grid(screen);
-      const controls=screen.items.filter(i=>i.action);
-      assert.equal(controls.length,2);
-      assert.equal(controls[1].id,'wv_cinema_exit');
-      assert.equal(controls[1].action,'exit');
-      assert.equal(controls[0].title,'Entrar');
-      assert.equal(controls[0].focus,true);
-      assert.equal(controls[0].action,'link:https://example.invalid/tv?from=msx');
-      assert.equal(screen.action,controls[0].action);
-      assert.equal(screen.background,'https://example.invalid/msx/cinema-bg.png');
-      visual('cinema-entry-active',screen);
-      assert.ok(!screen.items.some(i=>String(i.title).includes('experimental')));
-    }
-    assert.ok(requests.slice(before).every(([url])=>url==='/api/device/status'));
-    // A previous approval is not proof of the current host setting.
-    for(const priorApproval of [false,true]){
-      if(priorApproval)storage.wv_direct_launch_approved_v1='1';else delete storage.wv_direct_launch_approved_v1;
-      for(const invalidSetting of [null,undefined,2,'0','1',{},'unknown']){
-        validateLinks=invalidSetting;const screen=await call('home');grid(screen);
-        assert.equal(screen.headline,'WhoVision | Verificar abertura');assert.equal(screen.action,undefined);assert.equal(screen.restore,true);
-        assert.ok(!JSON.stringify(screen).includes('validate_links:0'));
-        const retry=screen.pages[0].items.find(i=>i.id==='wv_entry_retry');
-        assert.equal(action(retry),'home');
-        assert.equal(screen.pages[0].items.find(i=>i.id==='wv_cinema_enter').action,'link:https://example.invalid/tv?from=msx');
-        assert.equal(screen.pages[0].items.filter(i=>i.focus===true).length,1);
-      }
-    }
-    delete storage.wv_direct_launch_approved_v1;
-    console.log('WV_MSX_UNKNOWN_LINK_VALIDATION_NO_AUTOLAUNCH PASS');
-    validateLinks=1;
-    const consent=await call('home');grid(consent);
-    const ci=consent.pages[0].items;
-    assert.equal(consent.action,undefined);assert.equal(consent.restore,true);
-    assert.ok(ci.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
-    assert.equal(ci.find(i=>i.id==='wv_cinema_enter').action,'link:https://example.invalid/tv?from=msx');
-    assert.ok(ci.find(i=>i.id==='wv_direct_launch').action.includes('silent:settings:validate_links:0'));
-    assert.ok(ci.find(i=>i.id==='wv_entry_description').text.includes('todo o MSX'));
-    assert.ok(ci.find(i=>i.id==='wv_entry_risk').text.includes('Links incompatíveis podem travar o MSX'));
-    assert.ok(ci.find(i=>i.id==='wv_entry_reenable').text.includes('Reative a validação nas configurações do MSX'));
-    assert.equal(ci.filter(i=>i.focus===true).length,1);visual('cinema-entry-consent',consent);
-    validateLinks=0;storage.wv_cinema_unconfirmed_return_v1=String(Date.now());
-    const exit=await call('home');grid(exit);const ei=exit.pages[0].items;
-    assert.equal(exit.headline,'Deseja sair?');assert.equal(exit.action,undefined);assert.equal(exit.restore,true);
-    assert.ok(ei.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
-    assert.equal(ei.find(i=>i.id==='wv_cinema_enter').title,'Não, continuar');assert.equal(ei.find(i=>i.id==='wv_cinema_enter').action,'link:https://example.invalid/tv?from=msx');
-    assert.equal(ei.find(i=>i.id==='wv_cinema_exit').title,'Sim, sair');assert.equal(ei.find(i=>i.id==='wv_cinema_exit').action,'exit');visual('cinema-entry-exit',exit);
-    storage.wv_cinema_confirmed_exit_v1=String(Date.now());const closed=await call('home');assert.equal(closed.action,'system:tvx:exit');assert.equal(closed.restore,false);
-    console.log('WV_MSX_ENTRY_CONSENT_AND_EXIT_LAYOUT PASS');
-    statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
-    const pending=await call('home');pending.items=pending.pages[0].items;
-    assert.ok(pending.items.some(i=>i.title==='Ativar por MAC'));
-    grid(pending);
-    assert.equal(pending.items.find(i=>i.id==='wv_cinema_setup').action,'link:https://example.invalid/tv?from=msx');
-    assert.ok(!pending.items.some(i=>i.title==='123456'));
-    assert.ok(pending.items.some(i=>i.title==='02:00:00:00:00:01'));
-    assert.equal(pending.items.filter(i=>i.focus===true).length,1);
-    assert.equal(pending.items.find(i=>i.id==='wv_activation_mac_label').title,'Endereço MAC');
-    assert.equal(pending.items.find(i=>i.id==='wv_activation_mac_value').layout,'4,4,8,1');
-    assert.equal(pending.items.filter(i=>i.action).length,2);
-    assert.ok(pending.items.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
-    assert.equal(action(pending.items.find(i=>i.id==='wv_activation_mac')),'activate');
-    assert.equal(pending.action,undefined);
-    visual('cinema-entry-pending',pending);
-    assert.ok(!pending.items.some(i=>String(i.action).startsWith('video:')));
-    const mac=await call('activate');
-    assert.ok(mac.items.some(i=>i.title==='123456'));grid(mac);
-    assert.ok(mac.items.every(i=>[i.headline,i.title,i.text].filter(Boolean).length===1));
-    assert.equal(mac.items.filter(i=>i.focus===true).length,1);
-    assert.equal(action(mac.items.find(i=>i.id==='wv_activation_check')),'home');
-    visual('cinema-entry-mac',mac);
-    console.log('WV_MSX_ACTIVATION_SINGLE_FIELD_LAYOUT PASS');
-    statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
-    const denied=await call('xp123');
-    assert.ok(denied.items.some(i=>i.title==='Acesso bloqueado'));
-    assert.ok(!denied.items.some(i=>String(i.action).startsWith('link:')));
-    assert.equal(denied.action,undefined);
-    // Same-device catalog changes must not reopen Cinema entry in background.
-    entryPlatform='tizen';validateLinks=0;statusOverride=null;
-    await call('home');handler.ready();
-    const pollBefore=actions.length;
-    const activeStatus={status:'active',catalog_v3:true,catalog_mode:'xtream',revision:'rev-x',playlist_id:'test-x',code:'TEST'};
-    for(const body of [{...activeStatus,revision:'rev-next'},{...activeStatus,revision:'rev-next',playlist_id:'alternate-x'},activeStatus]){
-      statusOverride={status:200,body};poll();assert.equal(actions.length,pollBefore);
-    }
-    statusOverride={status:503,body:{error:'temporary failure'}};poll();assert.equal(actions.length,pollBefore);
-    statusOverride={status:200,body:activeStatus};poll();assert.equal(actions.length,pollBefore);
-    statusOverride={status:200,body:{...activeStatus,code:'NEW-DEVICE'}};poll();assert.equal(actions.length,pollBefore+1);
-    assert.ok(actions[actions.length-1].includes('interaction:home@'));
-    statusOverride={status:200,body:{...activeStatus,code:'NEW-DEVICE',status:'blocked'}};poll();assert.equal(actions.length,pollBefore+2);
-    statusOverride={status:200,body:{...activeStatus,code:'NEW-DEVICE'}};poll();assert.equal(actions.length,pollBefore+3);
-    statusOverride={status:403,body:{error:'denied'}};poll();assert.equal(actions.length,pollBefore+4);
-    console.log('WV_CINEMA_POLL_NO_CATALOG_RELAUNCH PASS');
-    // Panel activation and catalog publication are independent. While the
-    // web view owns this device, the native plugin must not reopen it.
-    const pendingStatus={status:'pending',code:'TEST',revision:'',catalog_ready:false};
-    const waitingStatus={status:'active',code:'TEST',revision:'empty',catalog_ready:false};
-    const readyStatus={...activeStatus,catalog_ready:true};
-    statusOverride={status:200,body:pendingStatus};await call('home');
+    console.log('WV_NATIVE_MSX_ALL_PLATFORM_ENTRY_AND_VOD PASS');
+    // Stale web ownership or exit flags may not prevent native activation or open HTML.
     storage.wv_entry_web_alive_v1=JSON.stringify({code:'TEST',at:Date.now()});
-    const ownedBefore=actions.length;
-    statusOverride={status:200,body:waitingStatus};fastPoll();assert.equal(actions.length,ownedBefore);
-    const waitScreen=await call('home');grid(waitScreen);
-    assert.equal(waitScreen.action,undefined);assert.ok(waitScreen.items.some(i=>i.id==='wv_wait_status'));
-    statusOverride={status:200,body:readyStatus};fastPoll();assert.equal(actions.length,ownedBefore);
-    poll();assert.equal(actions.length,ownedBefore);
-    // Without a current web owner, the native waiting screen may refresh once.
-    statusOverride={status:200,body:pendingStatus};await call('home');
-    storage.wv_entry_web_alive_v1=JSON.stringify({code:'TEST',at:Date.now()-20000});
-    const nativeBeforeReady=actions.length;
-    statusOverride={status:200,body:waitingStatus};fastPoll();assert.equal(actions.length,nativeBeforeReady+1);
-    statusOverride={status:200,body:readyStatus};fastPoll();assert.equal(actions.length,nativeBeforeReady+2);
-    poll();assert.equal(actions.length,nativeBeforeReady+2);
-    delete storage.wv_entry_web_alive_v1;
-    assert.equal(storage.wv_native_token,'device-token');
-    console.log('WV_NATIVE_PANEL_SYNC_NO_DUPLICATE_ENTRY PASS');
-    // Real-shaped device: MSX stays QR-free throughout activation and renewal.
-    const qrCode='A1B2C3D4E5',fixtureMac='02:00:00:00:00:01';
-    const noQr=view=>{assert.ok(!JSON.stringify(view).includes('/activation/qr/'));assert.ok(!(view.items||view.pages.flatMap(p=>p.items)).some(i=>i.id==='wv_native_activation_qr'));assert.ok(!JSON.stringify(view).includes('Escaneie'));};
-    for(const body of [{...pendingStatus,code:qrCode,mac:fixtureMac,pairing_pin:'12345678'},{...waitingStatus,code:qrCode,mac:fixtureMac}]){
-      statusOverride={status:200,body};
-      const view=await call('home');grid(view);noQr(view);
-      assert.equal(view.action,undefined);
-      assert.equal(view.items.filter(i=>i.focus===true).length,1);
-      if(body.status==='pending')assert.ok(view.items.some(i=>i.title===fixtureMac));
-      else assert.ok(view.items.some(i=>i.id==='wv_wait_status'));
-      visual(body.status==='pending'?'cinema-entry-no-qr-pending':'cinema-entry-no-qr-waiting',view);
-    }
-    statusOverride={status:200,body:{...readyStatus,code:qrCode,mac:fixtureMac}};
-    const readyView=await call('home');noQr(readyView);
-    console.log('WV_NATIVE_ENTRY_WITHOUT_QR PASS');
-    // Expired access stays locked and offers renewal by MAC.
-    statusOverride={status:200,body:{status:'expired',code:qrCode,mac:fixtureMac,revision:'',catalog_ready:false}};
-    const renewal=await call('home');grid(renewal);noQr(renewal);
-    assert.ok(renewal.items.some(i=>i.title==='Licença vencida'));
-    assert.ok(renewal.items.some(i=>i.title===fixtureMac));
-    assert.ok(renewal.items.some(i=>i.id==='wv_activation_check'&&i.focus===true));
-    assert.ok(!renewal.items.some(i=>String(i.action).startsWith('link:')));
-    visual('cinema-entry-no-qr-renewal',renewal);
-    const renewalBefore=actions.length;
-    statusOverride={status:200,body:{...readyStatus,code:qrCode}};
-    fastPoll();assert.equal(actions.length,renewalBefore+1);
-    poll();assert.equal(actions.length,renewalBefore+1);
-    assert.equal(storage.wv_native_token,'device-token');
-    console.log('WV_NATIVE_EXPIRED_RENEWAL_FAST_POLL PASS');
-    console.log('WV_CINEMA_ONLY_NATIVE PASS');
+    storage.wv_cinema_confirmed_exit_v1=String(Date.now());
+    storage.wv_cinema_unconfirmed_return_v1=String(Date.now());
+    statusOverride={status:200,body:pendingStatus};
+    const pending=await call('home');checkActivation(pending,'12345678');visual('native-entry-pending',pending);
+    handler.ready();
+    const before=actions.length;
+    statusOverride={status:200,body:waitingStatus};fastPoll();assert.equal(actions.length,before+1);
+    const waiting=await call('home');grid(waiting);assert.ok(waiting.items.some(i=>i.title==='Licença ativa. Aguardando a lista.'));visual('native-entry-waiting',waiting);
+    statusOverride={status:200,body:activeStatus};fastPoll();assert.equal(actions.length,before+2);
+    const activated=await call('home');grid(activated);assert.equal(activated.headline,'WhoVision');visual('native-entry-home',activated);
+    poll();assert.equal(actions.length,before+2);
+    const playCount=requests.filter(([u])=>u.endsWith('/play')).length;
+    statusOverride={status:200,body:{...activeStatus,status:'blocked'}};
+    poll();assert.equal(actions.length,before+3);
+    const blockedView=await call('xp123');grid(blockedView);assert.ok(blockedView.items.some(i=>i.title==='Acesso bloqueado'));visual('native-entry-blocked',blockedView);
+    assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,playCount);
+    statusOverride={status:200,body:activeStatus};fastPoll();assert.equal(actions.length,before+4);
+    assert.equal((await call('home')).headline,'WhoVision');
+    statusOverride={status:200,body:{...pendingStatus,status:'expired'}};
+    const renewal=await call('home');grid(renewal);assert.ok(renewal.items.some(i=>i.title==='Licença vencida'));visual('native-entry-renewal',renewal);
+    statusOverride={status:200,body:activeStatus};fastPoll();assert.equal(actions.length,before+5);
+    assert.equal((await call('home')).headline,'WhoVision');
+    statusOverride={status:503,body:{error:'offline'}};const offline=await call('home');assert.equal(offline.headline,'WhoVision | Conexão');
+    statusOverride={status:200,body:activeStatus};assert.equal((await call('home')).headline,'WhoVision');
+    assert.equal(storage.wv_native_token,nativeBefore);
+    assert.ok(!requests.some(([u])=>u.endsWith('/register')));
+    console.log('WV_NATIVE_PANEL_SYNC_BLOCK_UNBLOCK_RENEWAL_NO_REREGISTRATION PASS');
     return;
   }
   let home=await call('home');grid(home);const homeItems=home.pages[0].items;visual('home-empty-ranking',home);
   const named=(items,title)=>items.find(i=>i.title===title);
+  // Host focus updates are local native actions, never catalog requests or HTML.
+  const initialFocus=homeItems.find(i=>i.focus===true),nextFocus=homeItems.find(i=>i.title==='TV ao vivo');
+  assert.equal(initialFocus.color,'#7424dc');
+  assert.equal(nextFocus.color,'#20172a');
+  const priorFocusRequests=requests.length;
+  const focusEvent=i=>handler.handleData({message:i.selection.action.split('interaction:commit:message:')[1]});
+  focusEvent(nextFocus);
+  assert.deepEqual(focusUpdates.slice(-2),[['update:content:'+initialFocus.id,'#20172a'],['update:content:'+nextFocus.id,'#7424dc']]);
+  const focusCount=focusUpdates.length;focusEvent(nextFocus);assert.equal(focusUpdates.length,focusCount);assert.equal(requests.length,priorFocusRequests);
   assert.equal(home.compress,true);assert.equal(home.type,'list');assert.deepEqual(Array.from(homeItems.filter(i=>i.focus===true),i=>i.title),['Início']);assert.equal(homeItems[0].type,'default');assert.equal(homeItems[0].title,'Início');assert.equal(homeItems[0].layout,'0,0,2,1');assert.equal(home.headline,'WhoVision');assert.ok(!homeItems.some(i=>i.headline==='WhoVision'));
   for(const label of ['Início','TV ao vivo','Filmes','Séries','Futebol'])assert.ok(named(homeItems,label),label);
   for(const [id,route,icon,x,size] of [['wv_nav_search','search','search',13,'small'],['wv_nav_settings','settings','settings',14,'small'],['wv_nav_profile','profiles','person',15,'medium']]){
@@ -318,7 +189,7 @@ function grid(data){
   assert.ok(named(homeItems,'Top 10 filmes'));assert.ok(home.pages.some(p=>p.items.some(i=>i.title==='Vistos por último')));
   assert.ok(homeItems.filter(i=>i.type!=='space').every(i=>i.action.startsWith('content:request:interaction:')&&!i.action.includes('device-token')));
   assert.equal(requests.filter(([url])=>url.endsWith('/xtream/top')).length,2);assert.deepEqual(requests.filter(([url])=>url.includes('/xtream/')).map(([url])=>url),['/api/device/xtream/top','/api/device/xtream/top','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/page','/api/device/xtream/details']);assert.ok(homeItems.some(i=>i.id==='wv_hero_info'&&i.title==='Ação'));assert.equal(homeItems.filter(i=>i.headline==='Ainda sem ranking').length,2);assert.equal(requests.find(([url])=>url.endsWith('/xtream/page'))[1].limit,8);
-  rankFixture=true;const rankedHome=await call('home');grid(rankedHome);visual('home-ranked',rankedHome);visual('top-filmes',rankedHome,1);assert.equal(rankedHome.compress,true);assert.equal(rankedHome.pages.length,4);assert.equal(rankedHome.transparent,0);assert.ok(!JSON.stringify(rankedHome).includes('{col:msx-red}'));assert.equal(rankedHome.pages[0].background,'https://example.invalid/backdrop.jpg');const hero=rankedHome.pages[0].items.find(i=>i.id==='wv_hero_info');assert.equal(hero.type,'space');assert.ok(!hero.text&&!hero.headline);assert.equal(hero.layout,'0,1,11,1');const heroSynopsis=rankedHome.pages[0].items.find(i=>i.id==='wv_hero_synopsis');assert.equal(heroSynopsis.layout,'0,2,11,1');assert.ok(heroSynopsis.text.includes('Sinopse real do provedor'));assert.ok(!heroSynopsis.title);assert.equal(heroSynopsis.truncation,'text');assert.equal(rankedHome.pages[0].items.find(i=>i.id==='wv_nav_profile').layout,'15,0,1,1');assert.equal(rankedHome.pages[0].items.find(i=>i.id==='wv_nav_search').layout,'13,0,1,1');assert.equal(rankedHome.pages[0].items.find(i=>i.id==='wv_hero_favorite').layout,'3,3,3,1');assert.ok(rankedHome.pages[0].items.filter(i=>i.type==='separate').every(i=>i.imagePreload===true));assert.equal(rankedHome.background,'https://example.invalid/msx/cinema-bg.png');assert.ok(named(rankedHome.pages[0].items,'▶ Assistir'));assert.ok(named(rankedHome.pages[0].items,'Detalhes'));assert.equal(rankedHome.pages[0].items.filter(i=>i.type==='separate').length,8);assert.ok(rankedHome.pages[0].items.filter(i=>i.type==='separate').every(i=>i.image&&i.imageFiller==='fit'&&i.imageOverlay===0&&i.layout.endsWith(',2,3')));for(const kind of ['movie','series']){const rows=rankedHome.pages.flatMap(p=>p.items).filter(i=>i.badge&&i.title.startsWith(kind+' '));assert.equal(rows.length,10);assert.deepEqual(Array.from(rows,i=>i.badge),Array.from({length:10},(_,i)=>String(i+1)))}const firstHero=rankedHome.pages[0].items.find(i=>i.id==='wv_hero_info');assert.equal(firstHero.title,'movie 1');const beforeNext=requests.length;const nextHero=await call(action(named(rankedHome.pages[0].items,'›')));assert.deepEqual(requests.slice(beforeNext).filter(([u])=>u.includes('/xtream/')).map(([u])=>u),['/api/device/xtream/details']);grid(nextHero);assert.equal(nextHero.pages[0].items.find(i=>i.id==='wv_hero_info').title,'movie 2');assert.deepEqual(Array.from(nextHero.pages[0].items.filter(i=>i.focus===true),i=>i.id),['wv_hero_next']);assert.ok(nextHero.pages[0].items.find(i=>i.id==='wv_hero_synopsis').text.includes('2/10'));const beforePrevious=requests.length;const previousHero=await call(action(named(nextHero.pages[0].items,'‹')));assert.equal(requests.slice(beforePrevious).filter(([u])=>u.includes('/xtream/')).length,0);grid(previousHero);assert.equal(previousHero.pages[0].items.find(i=>i.id==='wv_hero_info').title,'movie 1');const autoStart=await call('heroauto');grid(autoStart);assert.equal(autoStart.pages.length,1);const autoBanner=autoStart.pages[0].items.find(i=>i.id==='wv_auto_banner');assert.equal(autoBanner.title,'movie 1');assert.equal(autoBanner.live.type,'airtime');assert.equal(autoBanner.live.duration,12000);assert.ok(autoBanner.live.over.action.includes('interaction:hero'));const autoNext=await call(action({action:autoBanner.live.over.action}));grid(autoNext);assert.equal(autoNext.pages[0].items.find(i=>i.id==='wv_auto_banner').title,'movie 2');assert.ok(named(rankedHome.pages[0].items,'▶ Auto destaques'));assert.equal(autoBanner.progress,-1);const autoPrev=await call(action(named(autoNext.pages[0].items,'‹ Anterior')));grid(autoPrev);assert.equal(autoPrev.pages[0].items.find(i=>i.id==='wv_auto_banner').title,'movie 1');const manualNext=await call(action(named(autoPrev.pages[0].items,'Próximo ›')));grid(manualNext);assert.equal(manualNext.pages[0].items.find(i=>i.id==='wv_auto_banner').title,'movie 2');const autoExit=await call(action(named(manualNext.pages[0].items,'Voltar à navegação')));grid(autoExit);assert.ok(!autoExit.pages.some(p=>p.items.some(i=>i.live&&i.live.type==='airtime')));assert.equal(autoExit.pages[0].items.find(i=>i.id==='wv_hero_info').title,'movie 2');const countAfterExit=requests.length;assert.equal(await call(action({action:autoBanner.live.over.action})),null);assert.equal(requests.length,countAfterExit);rankFixture=false;rankFail=true;const unavailable=await call('home');assert.equal(unavailable.pages[0].items.filter(i=>i.headline==='Ranking indisponível').length,2);assert.ok(named(unavailable.pages[0].items,'TV ao vivo'));assert.equal(unavailable.pages[0].items.find(i=>i.id==='wv_hero_info').title,'Ação');assert.ok(named(unavailable.pages[0].items,'▶ Assistir'));grid(unavailable);rankFail=false;
+  rankFixture=true;const rankedHome=await call('home');focusEvent(nextFocus);assert.equal(focusUpdates.length,focusCount);grid(rankedHome);visual('home-ranked',rankedHome);visual('top-filmes',rankedHome,1);assert.equal(rankedHome.compress,true);assert.equal(rankedHome.pages.length,4);assert.equal(rankedHome.transparent,0);assert.ok(!JSON.stringify(rankedHome).includes('{col:msx-red}'));assert.equal(rankedHome.pages[0].background,'https://example.invalid/backdrop.jpg');const hero=rankedHome.pages[0].items.find(i=>i.id==='wv_hero_info');assert.equal(hero.type,'space');assert.ok(!hero.text&&!hero.headline);assert.equal(hero.layout,'0,1,11,1');const heroSynopsis=rankedHome.pages[0].items.find(i=>i.id==='wv_hero_synopsis');assert.equal(heroSynopsis.layout,'0,2,11,1');assert.ok(heroSynopsis.text.includes('Sinopse real do provedor'));assert.ok(!heroSynopsis.title);assert.equal(heroSynopsis.truncation,'text');assert.equal(rankedHome.pages[0].items.find(i=>i.id==='wv_nav_profile').layout,'15,0,1,1');assert.equal(rankedHome.pages[0].items.find(i=>i.id==='wv_nav_search').layout,'13,0,1,1');assert.equal(rankedHome.pages[0].items.find(i=>i.id==='wv_hero_favorite').layout,'3,3,3,1');assert.ok(rankedHome.pages[0].items.filter(i=>i.type==='separate').every(i=>i.imagePreload===true));assert.equal(rankedHome.background,'https://example.invalid/msx/cinema-bg.png');assert.ok(named(rankedHome.pages[0].items,'▶ Assistir'));assert.ok(named(rankedHome.pages[0].items,'Detalhes'));assert.equal(rankedHome.pages[0].items.filter(i=>i.type==='separate').length,8);assert.ok(rankedHome.pages[0].items.filter(i=>i.type==='separate').every(i=>i.image&&i.imageFiller==='fit'&&i.imageOverlay===0&&i.layout.endsWith(',2,3')));for(const kind of ['movie','series']){const rows=rankedHome.pages.flatMap(p=>p.items).filter(i=>i.badge&&i.title.startsWith(kind+' '));assert.equal(rows.length,10);assert.deepEqual(Array.from(rows,i=>i.badge),Array.from({length:10},(_,i)=>String(i+1)))}const firstHero=rankedHome.pages[0].items.find(i=>i.id==='wv_hero_info');assert.equal(firstHero.title,'movie 1');const beforeNext=requests.length;const nextHero=await call(action(named(rankedHome.pages[0].items,'›')));assert.deepEqual(requests.slice(beforeNext).filter(([u])=>u.includes('/xtream/')).map(([u])=>u),['/api/device/xtream/details']);grid(nextHero);assert.equal(nextHero.pages[0].items.find(i=>i.id==='wv_hero_info').title,'movie 2');assert.deepEqual(Array.from(nextHero.pages[0].items.filter(i=>i.focus===true),i=>i.id),['wv_hero_next']);assert.ok(nextHero.pages[0].items.find(i=>i.id==='wv_hero_synopsis').text.includes('2/10'));const beforePrevious=requests.length;const previousHero=await call(action(named(nextHero.pages[0].items,'‹')));assert.equal(requests.slice(beforePrevious).filter(([u])=>u.includes('/xtream/')).length,0);grid(previousHero);assert.equal(previousHero.pages[0].items.find(i=>i.id==='wv_hero_info').title,'movie 1');const autoStart=await call('heroauto');grid(autoStart);assert.equal(autoStart.pages.length,1);const autoBanner=autoStart.pages[0].items.find(i=>i.id==='wv_auto_banner');assert.equal(autoBanner.title,'movie 1');assert.equal(autoBanner.live.type,'airtime');assert.equal(autoBanner.live.duration,12000);assert.ok(autoBanner.live.over.action.includes('interaction:hero'));const autoNext=await call(action({action:autoBanner.live.over.action}));grid(autoNext);assert.equal(autoNext.pages[0].items.find(i=>i.id==='wv_auto_banner').title,'movie 2');assert.ok(named(rankedHome.pages[0].items,'▶ Auto destaques'));assert.equal(autoBanner.progress,-1);const autoPrev=await call(action(named(autoNext.pages[0].items,'‹ Anterior')));grid(autoPrev);assert.equal(autoPrev.pages[0].items.find(i=>i.id==='wv_auto_banner').title,'movie 1');const manualNext=await call(action(named(autoPrev.pages[0].items,'Próximo ›')));grid(manualNext);assert.equal(manualNext.pages[0].items.find(i=>i.id==='wv_auto_banner').title,'movie 2');const autoExit=await call(action(named(manualNext.pages[0].items,'Voltar à navegação')));grid(autoExit);assert.ok(!autoExit.pages.some(p=>p.items.some(i=>i.live&&i.live.type==='airtime')));assert.equal(autoExit.pages[0].items.find(i=>i.id==='wv_hero_info').title,'movie 2');const countAfterExit=requests.length;assert.equal(await call(action({action:autoBanner.live.over.action})),null);assert.equal(requests.length,countAfterExit);rankFixture=false;rankFail=true;const unavailable=await call('home');assert.equal(unavailable.pages[0].items.filter(i=>i.headline==='Ranking indisponível').length,2);assert.ok(named(unavailable.pages[0].items,'TV ao vivo'));assert.equal(unavailable.pages[0].items.find(i=>i.id==='wv_hero_info').title,'Ação');assert.ok(named(unavailable.pages[0].items,'▶ Assistir'));grid(unavailable);rankFail=false;
   rankFixture=true;rankFail='series';const partial=await call('home');grid(partial);assert.ok(partial.pages[0].items.some(i=>i.headline==='Ranking indisponível'));const beforePartial=requests.length;const partialNext=await call(action(named(partial.pages[0].items,'›')));grid(partialNext);assert.equal(partialNext.pages[0].items.find(i=>i.id==='wv_hero_info').title,'movie 2');assert.equal(requests.slice(beforePartial).filter(([u])=>u.endsWith('/xtream/top')).length,0);assert.ok(partialNext.pages[0].items.some(i=>i.headline==='Ranking indisponível'));rankFixture=false;rankFail=false;
   responseOverride={path:'/api/device/xtream/top',body:[{kind:'movie',category:'7',id:'123',name:'Ação',logo:'https://example.invalid/cover.jpg'},{kind:'movie',category:'7',id:'123',name:'Duplicado'},{kind:'series',category:'7',id:'8',name:'Série teste'}]};const mixed=await call('home');grid(mixed);const ranked=mixed.pages.flatMap(p=>p.items).filter(i=>i.badge);assert.equal(ranked.length,2);assert.ok(!ranked.some(i=>i.title==='Duplicado'));responseOverride=null;
   recentFixture=true;const recentHome=await call('home');grid(recentHome);visual('home-recent',recentHome);const recentItems=recentHome.pages[0].items;assert.ok(recentItems.some(i=>i.headline==='Adicionados recentemente'));assert.ok(recentItems.some(i=>i.title==='Filme recente'&&i.type==='separate'));assert.ok(!recentItems.some(i=>['Filme antigo','Categoria externa','Sem data'].includes(i.title)));assert.ok(named(recentItems,'Top 10 filmes'));assert.ok(named(recentItems,'Top 10 séries'));assert.equal(recentItems.find(i=>i.id==='wv_hero_info').title,'Filme recente');recentFixture=false;
@@ -427,83 +298,32 @@ function grid(data){
   searchOverride={version:'stale-revision',items:[{kind:'movie',category:'7',id:'999',name:'Obsoleto',category_name:'Filmes'}],next:null};
   search=await call('sk0');grid(search);assert.ok(!search.pages[0].items.some(i=>i.title==='Obsoleto'));assert.ok(search.pages[0].items.some(i=>i.title.includes('Falha ao buscar')));
   searchOverride=null;await call('sclear');
-  const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));const cinema=settings.items.find(i=>i.title==='Interface Cinema (experimental)');assert.equal(cinema.action,'link:https://example.invalid/tv?from=msx');assert.ok(!cinema.action.includes('token'));grid(settings);
-  assert.ok(settings.items.some(i=>i.title==='Seleção do Cinema'));
-{
+  const settings=await call('settings');assert.ok(settings.items.some(i=>i.title==='Atualizar lista'));assert.ok(settings.items.some(i=>i.title==='Minhas listas'));grid(settings);
+  assert.ok(!settings.items.some(i=>/Cinema/.test(i.title||'')));
+  // A stale web selection cannot launch externally or authorize a native URL.
   const selectionKey='wv_cinema_native_selection_v1';
-  const selection={device:'TEST',list:'test-x',revision:'rev-x',profile:'principal',kind:'movie',id:'123',category:'7',series:'',created:Date.now()};
-  const beforePlay=()=>requests.filter(([url])=>url.endsWith('/xtream/play')).length;
-  for(const patch of [{device:'OTHER'},{list:'other'},{revision:'old'},{profile:'other'},{created:Date.now()-121000},{created:Date.now()+100000},{id:'https://example.invalid'},{kind:'series'}]){
-    const count=beforePlay();storage[selectionKey]=JSON.stringify({...selection,...patch});const rejected=await call('cinemaselection');assert.ok(rejected.items.some(i=>i.title.includes('Nenhuma seleção válida')));assert.equal(beforePlay(),count);assert.equal(storage[selectionKey],undefined);
-  }
-  storage[selectionKey]=JSON.stringify(selection);
-  const before=beforePlay(),selectedMovie=await call('cinemaselection');
-  assert.equal(beforePlay(),before+1);assert.equal(storage[selectionKey],undefined);
-  assert.ok(JSON.stringify(selectedMovie).includes('video:https://example.invalid/movie/test/123.mp4'));
+  storage[selectionKey]=JSON.stringify({device:'TEST',list:'test-x',revision:'rev-x',profile:'principal',kind:'movie',id:'123',category:'7',created:Date.now()});
+  const beforePlay=()=>requests.filter(([u])=>u.endsWith('/xtream/play')).length;
+  const before=beforePlay();const obsolete=await call('cinemaselection');
+  assert.equal(beforePlay(),before);assert.ok(!JSON.stringify(obsolete).includes('video:'));
+  delete storage[selectionKey];
+  // Use a real catalog selection, not a selection transferred from HTML.
+  const nativeGrid=await call(moviePath);
+  const nativeAction=action(nativeGrid.items.find(i=>i.title==='Ação'));
+  const selectedMovie=await call(nativeAction);
   const controls=selectedMovie.items.find(i=>String(i.action).startsWith('video:')).properties;
   assert.equal(controls['control:type'],'extended');assert.equal(controls['button:rewind:action'],'player:seek:-10');assert.equal(controls['button:forward:action'],'player:seek:+10');
   assert.equal(controls['control:timeout'],'5');assert.ok(controls['resume:key'].startsWith('wv:'));
-
-  const replay=await call('cinemaselection');assert.ok(replay.items.some(i=>i.title.includes('Nenhuma seleção válida')));assert.equal(beforePlay(),before+1);
-  storage[selectionKey]=JSON.stringify({...selection,kind:'episode',id:'900',series:'8',created:Date.now()});
-  const ep=await call('cinemaselection');assert.ok(ep.items.some(i=>i.title==='Assistir'&&i.playerLabel==='Final'));assert.equal(storage[selectionKey],undefined);
-  const lastPlay=requests.filter(([url])=>url.endsWith('/xtream/play')).at(-1)[1];assert.match(lastPlay.item_token,/^episode-\d+-900$/);
-  const httpMedia='http://example.invalid/movie/fixture/test/123.mp4';
-  responseOverride={path:'/api/device/xtream/play',body:{url:httpMedia,view_ticket:'fixture-ticket'}};
-  storage[selectionKey]=JSON.stringify({...selection,created:Date.now()});
-  const httpMovie=await call('cinemaselection');
-  const vlc=httpMovie.items.find(i=>i.title.startsWith('Abrir VLC'));
-  assert.ok(vlc);assert.equal(vlc.action,'system:tvx:launch:org.videolan.vlc');assert.equal(vlc.data.uri,httpMedia);assert.equal(vlc.data.type,'video/*');assert.ok(!vlc.action.includes(httpMedia));
-  assert.ok(httpMovie.items.some(i=>i.action==='video:'+httpMedia));
-  const actionCount=actions.length;
-  handler.handleEvent({event:'app:result',id:'unrelated',code:-2});assert.equal(actions.length,actionCount);
-  handler.handleEvent({event:'app:result',id:vlc.data.id,code:-2});assert.equal(actions.length,actionCount+1);assert.match(actions.at(-1),/^error:Não foi possível abrir o VLC/);
-  handler.handleEvent({event:'app:result',id:vlc.data.id,code:-2});assert.equal(actions.length,actionCount+1);
-  responseOverride=null;
-  assert.ok(!selectedMovie.items.some(i=>i.title.startsWith('Abrir VLC')));
-  // Same native MSX control contract, original URL, no format substitution.
-  for(const ext of ['m3u8','ts','mp4']){
-    const original='https://example.invalid/movie/test/123.'+ext;
-    responseOverride={path:'/api/device/xtream/play',body:{url:original,view_ticket:'fixture-ticket'}};
-    storage[selectionKey]=JSON.stringify({...selection,created:Date.now()});
-    const view=await call('cinemaselection');
+  for(const url of ['http://example.invalid/movie/fixture/test/123.mp4',...['m3u8','ts','mp4'].map(ext=>'https://example.invalid/movie/test/123.'+ext)]){
+    responseOverride={path:'/api/device/xtream/play',body:{url,view_ticket:'fixture-ticket'}};
+    const view=await call(nativeAction);
     const play=view.items.find(i=>i.title==='Assistir');
-    assert.equal(play.action,'video:'+original);
-    for(const name of ['control:type','control:timeout','button:rewind:action','button:forward:action','resume:key','resume:context']){
-      assert.equal(play.properties[name],controls[name]);
-    }
-    assert.equal(view.items.some(i=>i.title.startsWith('Abrir VLC')),ext==='ts');
-    assert.equal(view.items.some(i=>i.title.startsWith('Compatibilidade TS')),ext==='ts');
-    if(ext==='ts'){
-      const mpv=view.items.find(i=>i.title.startsWith('Compatibilidade TS'));
-      assert.equal(mpv.action,'system:tvx:launch:is.xyz.mpv');
-      assert.equal(mpv.data.uri,original);assert.equal(mpv.data.type,'video/any');
-      const keys=['wv_native_history_v1','wv_native_recent_v1'];
-      const previous=keys.map(k=>storage[k]);
-      const before=historyWrites;
-      handler.handleEvent({event:'app:result',id:'wrong',code:-1,extra:{position:30000,duration:75000}});
-      assert.equal(historyWrites,before);
-      handler.handleEvent({event:'app:result',id:mpv.data.id,code:-1,extra:{position:45000,duration:75000}});
-      assert.ok(historyWrites>before);
-      const records=JSON.parse(storage.wv_native_history_v1).flatMap(b=>b.rows);
-      assert.ok(records.some(r=>r.key==='movie|7|123'&&r.position===45&&r.duration===75));
-      assert.ok(!storage.wv_native_history_v1.includes(original));
-      const written=historyWrites;
-      handler.handleEvent({event:'app:result',id:mpv.data.id,code:-1,extra:{position:60000,duration:75000}});
-      assert.equal(historyWrites,written);
-      storage[selectionKey]=JSON.stringify({...selection,created:Date.now()});
-      const resumedView=await call('cinemaselection');
-      const resumed=resumedView.items.find(i=>i.title.startsWith('Compatibilidade TS'));
-      assert.equal(resumed.data.extra.position.type,'int');assert.equal(resumed.data.extra.position.value,45000);
-      handler.handleEvent({event:'app:result',id:resumed.data.id,code:-1,extra:{}});
-      assert.equal(historyWrites,written);
-      keys.forEach((k,j)=>{if(previous[j]===undefined)delete storage[k];else storage[k]=previous[j]});
-    }
+    assert.equal(play.action,'video:'+url);
+    for(const name of ['control:type','control:timeout','button:rewind:action','button:forward:action','resume:key','resume:context'])assert.equal(play.properties[name],controls[name]);
+    assert.ok(!view.items.some(i=>/VLC|mpv|Compatibilidade/.test(i.title||'')));
   }
   responseOverride=null;
-
-
-}
+  console.log('WV_MSX_NATIVE_ALL_FORMATS_NO_EXTERNAL_PLAYER PASS');
   let refreshed=await call('refreshList');assert.ok(refreshed.items.some(i=>i.title.includes('sucesso')));assert.equal(mode,'xtream');
   const lists=await call('lists');assert.ok(lists.items.some(i=>i.title==='Xtream | Em uso'));await call(action(lists.items.find(i=>i.title.startsWith('M3U'))));assert.equal(mode,'m3u');
   const indexedHome=await call('home');grid(indexedHome);const indexedItems=indexedHome.pages[0].items;assert.equal(indexedHome.compress,true);grid(indexedHome);assert.ok(!indexedItems.some(i=>String(i.title||'').startsWith('Top 10')));assert.equal(action(indexedItems.find(i=>i.title==='Filmes')),'kindmoviep0');assert.ok((await call('kindmoviep0')).items.some(i=>i.title==='Filmes (1)'));
@@ -581,9 +401,10 @@ function grid(data){
   statusOverride=null;assert.ok((await call('home')).pages[0].items.some(i=>i.id==='wv_nav_search'&&action(i)==='search'));
   // A pending device must be able to enter after release without cached content or token loss.
   statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
-  const awaiting=await call('home');assert.equal(awaiting.cache,false);assert.equal(awaiting.reuse,false);assert.ok(awaiting.items.some(i=>i.title==='Bem-vindo ao WhoVision'));assert.ok(awaiting.items.some(i=>i.id==='wv_cinema_setup'&&i.title==='Abrir login e ativação'&&i.focus===true&&i.action==='link:https://example.invalid/tv?from=msx'));assert.ok(awaiting.items.some(i=>i.id==='wv_activation_mac_value'&&i.title==='02:00:00:00:00:01'));assert.equal(awaiting.action,undefined);assert.ok(awaiting.items.some(i=>i.title==='Ativar por MAC'&&action(i)==='activate'));assert.equal(awaiting.items.filter(i=>i.focus===true).length,1);assert.ok(!awaiting.items.some(i=>String(i.title).includes('123456')));visual('activation-welcome',awaiting);
-  const macScreen=await call('activate');assert.ok(macScreen.items.some(i=>i.title==='Identificação: TEST'));assert.ok(macScreen.items.some(i=>i.title==='02:00:00:00:00:01'));assert.equal(macScreen.items.find(i=>i.title==='02:00:00:00:00:01').layout,'6,3,9,1');assert.ok(macScreen.items.some(i=>i.title==='123456'));assert.ok(macScreen.items.some(i=>i.title==='Verificar ativação'&&action(i)==='home'&&i.focus===true));assert.equal(macScreen.items.filter(i=>i.focus===true).length,1);visual('activation-mac',macScreen);
-  assert.ok((await call('home')).items.some(i=>i.title==='Ativar por MAC'));
+  const awaiting=await call('home');checkActivation(awaiting,'123456');assert.equal(awaiting.cache,false);assert.equal(awaiting.reuse,false);
+  const macScreen=await call('activate');checkActivation(macScreen,'123456');
+  assert.equal(macScreen.items.find(i=>i.id==='wv_activation_mac_value').layout,'6,3,9,1');
+  assert.ok((await call('home')).items.some(i=>i.title==='Verificar ativação'));
   statusOverride={status:200,body:{status:'blocked',code:'TEST',mac:'02:00:00:00:00:01',revision:''}};
   const blockedScreen=await call('activate');assert.ok(blockedScreen.items.some(i=>i.title==='Acesso bloqueado'));assert.ok(!blockedScreen.items.some(i=>i.title==='Ativar por MAC'));
   statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};await call('home');
@@ -833,6 +654,18 @@ function grid(data){
     const longHome=await call('home');grid(longHome);visual('home-long-title',longHome);
     responseOverride=null;
   }
+  // Unindexed, pre-V3 M3U lists remain navigable from the new native Home.
+  const legacyItems=[{name:'Canal legado',group:'Canais',url:'https://example.invalid/live/1.m3u8'},{name:'Filme legado',group:'Filmes',url:'https://example.invalid/movie/2.ts'},{name:'Série S01E01',group:'Séries',url:'https://example.invalid/series/3.mp4'}];
+  statusOverride={status:200,body:{status:'active',code:'TEST',revision:'legacy-r1',catalog_ready:true,catalog_v3:false,items:legacyItems}};
+  const legacyHome=await call('home');grid(legacyHome);assert.equal(legacyHome.headline,'WhoVision');
+  for(const [kind,title,item] of [['live','Canais',legacyItems[0]],['movie','Filmes',legacyItems[1]],['series','Séries',legacyItems[2]]]){
+    const cats=await call('kind'+kind+'p0');assert.ok(cats.items.some(i=>i.title===title+' (1)'));
+    const cat=await call(action(cats.items.find(i=>i.title===title+' (1)')));
+    const view=await call(action(cat.items.find(i=>i.title===item.name)));
+    assert.ok(view.items.some(i=>i.action==='video:'+item.url));
+  }
+  statusOverride=null;
+  console.log('WV_MSX_LEGACY_M3U_NATIVE_CATEGORIES PASS');
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 

@@ -408,77 +408,30 @@ class BrowserTests(unittest.TestCase):
                           window.dispatchEvent(new Event('pagehide'));
                         }""")
                         self.assertGreater(int(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')")),0)
-                        plugin=server.ASSETS['plugin.html']
-                        welcome=plugin[plugin.index('function cinemaWelcome('):plugin.index('function home(d,cb)',plugin.index('function cinemaWelcome('))]
-                        # Include the real request builder used by compatibility/retry screens.
-                        request_builder=next(line for line in plugin.splitlines() if line.startswith('function req('))
-                        welcome="var base=location.protocol+'//'+location.host+'/msx/plugin.html'; "+request_builder+"; "+welcome
-                        native_root="() => { var state='active'; "+welcome+"; var result; cinemaWelcome({},function(d){result=d},0);return result; }"
-                        fallback=secure.evaluate(native_root)
-                        self.assertEqual(fallback['headline'],'Deseja sair?')
-                        self.assertNotIn('action',fallback)
-                        self.assertEqual(fallback['pages'][0]['items'][2]['title'],'Não, continuar')
-                        self.assertEqual(fallback['pages'][0]['items'][-1]['action'],'exit')
-                        self.assertEqual(fallback['pages'][0]['items'][-1]['title'],'Sim, sair')
-                        self.assertIsNone(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')"))
-                        self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
-                        secure.evaluate("localStorage.setItem('wv_cinema_unconfirmed_return_v1',String(Date.now()-31000))")
-                        self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
+                        # Request the actual native JSON interaction in Chromium with
+                        # the same licensed device, without opening a web/player adapter.
+                        plugin=server.ASSETS['plugin.html'].split('<script>')[1].split('</script>')[0]
+                        native_root="""script => new Promise((resolve,reject) => {
+                          const deadline=setTimeout(()=>reject(Error('Native entry returned no JSON')),25000);
+                          const tools={onReady:fn=>fn()};
+                          const interaction={setupHandler(handler){handler.handleRequest('home',{},data=>{clearTimeout(deadline);resolve(data)})},init(){},requestData(){throw Error('Host link settings must not be queried')},executeAction(){throw Error('Unexpected startup action')}};
+                          new Function('TVXPluginTools','TVXInteractionPlugin',script)(tools,interaction);
+                        })"""
+                        for flags in ({'wv_cinema_unconfirmed_return_v1':str(int(time.time()*1000))},
+                                      {'wv_cinema_confirmed_exit_v1':str(int(time.time()*1000))},
+                                      {'wv_direct_launch_approved_v1':'1'}):
+                            secure.evaluate("flags=>Object.entries(flags).forEach(([key,value])=>localStorage.setItem(key,value))",flags)
+                            native=secure.evaluate(native_root,plugin)
+                            self.assertEqual(native['headline'],'WhoVision')
+                            self.assertTrue(native['compress'])
+                            self.assertNotIn('action',native)
+                            self.assertNotIn('link:',json.dumps(native))
+                            self.assertEqual(native['pages'][0]['items'][0]['color'],'#7424dc')
+                            self.assertEqual(native['pages'][0]['items'][0]['selection']['colorFocused'],'#b879ff')
                         secure.evaluate("window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));delete navigator.userAgent")
                         self.assertIsNone(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')"))
-                        secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()))")
-                        confirmed_root=secure.evaluate(native_root)
-                        self.assertEqual(confirmed_root['action'],'system:tvx:exit')
-                        self.assertFalse(confirmed_root['restore'])
-                        self.assertIsNone(secure.evaluate("localStorage.getItem('wv_cinema_confirmed_exit_v1')"))
-                        self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
-                        secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()-16000))")
-                        self.assertTrue(secure.evaluate(native_root)['action'].startswith('link:'))
-                        # MSX validation setting is host-wide: changing it must require an explicit choice.
-                        startup="(value) => new Promise((resolve,reject) => { var deadline=setTimeout(()=>reject(Error('MSX startup fixture returned no response: '+String(value))),2500); var state='active'; "+welcome+"; var TVXInteractionPlugin={requestData:function(id,cb){if(id!=='info')throw Error('Unexpected request');if(value!=='timeout')cb(value==='unknown-platform'?{}:{info:{platform:value==='uwp'?'uwp':'tizen',application:{settings:{validateLinks:value}}}})}}; cinemaWelcomeWithSettings({},function(d){clearTimeout(deadline);resolve(d)}); })"
-                        secure.evaluate("localStorage.removeItem('wv_direct_launch_approved_v1')")
-                        setup=secure.evaluate(startup,1)
-                        self.assertNotIn('action',setup)
-                        direct_button=next(i for i in setup['pages'][0]['items'] if i.get('id')=='wv_direct_launch')
-                        self.assertEqual(direct_button['action'],'[interaction:commit:message:wv-direct-launch-approved|silent:settings:validate_links:0|link:'+fake_origin+'/tv?from=msx]')
-                        setup_items={i.get('id'):i for i in setup['pages'][0]['items']}
-                        self.assertIn('todo o MSX',setup_items['wv_entry_description']['text'])
-                        self.assertIn('Links incompatíveis podem travar o MSX',setup_items['wv_entry_risk']['text'])
-                        self.assertIn('Reative a validação nas configurações do MSX',setup_items['wv_entry_reenable']['text'])
-                        self.assertEqual(setup_items['wv_cinema_enter']['action'],'link:'+fake_origin+'/tv?from=msx')
-                        self.assertIsNone(secure.evaluate("localStorage.getItem('wv_direct_launch_approved_v1')"))
-                        # Duplicate host replies must not emit two startup actions or bypass the first result.
-                        duplicate_reply="() => new Promise(resolve => { var state='active'; "+welcome+"; var results=[]; var TVXInteractionPlugin={requestData:function(id,cb){cb({info:{platform:'tizen',application:{settings:{validateLinks:1}}}});cb({info:{platform:'tizen',application:{settings:{validateLinks:0}}}})}}; cinemaWelcomeWithSettings({},function(d){results.push(d)}); setTimeout(function(){resolve(results)},50); })"
-                        replies=secure.evaluate(duplicate_reply)
-                        self.assertEqual(len(replies),1)
-                        self.assertNotIn('action',replies[0])
-                        self.assertTrue(any(i.get('id')=='wv_direct_launch' for i in replies[0]['pages'][0]['items']))
-                        print('WV_MSX_STARTUP_DUPLICATE_REPLY_SINGLE_DISPATCH PASS',flush=True)
-                        self.assertEqual(secure.evaluate(startup,0)['action'],'link:'+fake_origin+'/tv?from=msx')
-                        self.assertEqual(secure.evaluate(startup,False)['action'],'link:'+fake_origin+'/tv?from=msx')
-                        self.assertNotIn('action',secure.evaluate(startup,True))
-                        self.assertNotIn('action',secure.evaluate(startup,None))
-                        self.assertNotIn('action',secure.evaluate(startup,'timeout'))
-                        secure.evaluate("localStorage.setItem('wv_direct_launch_approved_v1','1')")
-                        for unknown in (None,'timeout','unknown-platform','uwp'):
-                            guarded=secure.evaluate(startup,unknown)
-                            self.assertNotIn('action',guarded)
-                            self.assertNotIn('validate_links:0',json.dumps(guarded))
-                            if unknown in ('timeout','unknown-platform','uwp'):
-                                self.assertNotIn('link:',json.dumps(guarded))
-                                self.assertEqual(guarded['headline'],'WhoVision | Compatibilidade')
-                            else:
-                                self.assertEqual(guarded['headline'],'WhoVision | Verificar abertura')
-                            retry=next(i for i in guarded['pages'][0]['items'] if i.get('id') in ('wv_entry_retry','wv_windows_check'))
-                            self.assertEqual(retry['action'],'content:request:interaction:home@'+fake_origin+'/msx/plugin.html')
-                        print('WV_MSX_BROWSER_UNKNOWN_HOST_NO_AUTOLAUNCH PASS',flush=True)
-                        self.assertNotIn('action',secure.evaluate(startup,1))
-                        secure.evaluate("localStorage.setItem('wv_cinema_confirmed_exit_v1',String(Date.now()))")
-                        self.assertEqual(secure.evaluate(startup,1)['action'],'system:tvx:exit')
-                        secure.evaluate("localStorage.removeItem('wv_direct_launch_approved_v1')")
-                        print('WV_MSX_DIRECT_LAUNCH_EXPLICIT_CONSENT_SIMULATION PASS',flush=True)
-                        print('WV_FIRETV_CONFIRMED_EXIT_NATIVE_ACTION_SIMULATION PASS',flush=True)
-                        print('WV_FIRETV_UNCONFIRMED_NATIVE_RETURN_FALLBACK_SIMULATION PASS',flush=True)
+                        secure.evaluate("['wv_direct_launch_approved_v1','wv_cinema_confirmed_exit_v1'].forEach(k=>localStorage.removeItem(k))")
+                        print('WV_MSX_NATIVE_ENTRY_IGNORES_LEGACY_WEB_FLAGS PASS',flush=True)
                         print('WV_FIRETV_BACK_CODE4_SIMULATION PASS',flush=True)
                         # Even if focus remains on Home, a scrolled page must first return to the top.
                         secure.evaluate("""() => {
