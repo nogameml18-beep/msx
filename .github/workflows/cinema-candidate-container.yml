@@ -1,8 +1,7 @@
 name: Cinema candidate container qualification
 on:
   push:
-    branches: [whovision-cinema-v1, homologacao-ativacao-premium, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical, feat/home-ranking-referencia-video, fix/msx-physical-remote-regression, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec', 'fix/msx-uwp-entry-ecfd220', 'fix/msx-entry-sync-panel-71cb0f8', 'fix/msx-unificado-entry-uwp-8258a9d', 'fix/msx-native-json-c2fc1515']
-    # Requalify the isolated native JSON candidate when its CI definition changes.
+    branches: [whovision-cinema-v1, homologacao-ativacao-premium, fix/msx-integracao-epg-abertura-direta, fix/msx-remote-search-home, fix/msx-search-remote-physical, feat/home-ranking-referencia-video, fix/msx-physical-remote-regression, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec', 'fix/msx-uwp-entry-ecfd220', 'fix/msx-entry-sync-panel-71cb0f8', 'fix/msx-unificado-entry-uwp-8258a9d']
     paths: [Dockerfile, Dockerfile.cinema-candidate, Dockerfile.cinema-homologation, requirements.txt, build_media_assets.sh, build_cinema_ts_assets.sh, cinema_candidate.py, cinema_homologation.py, server.py, test_cinema_candidate.py, test_gateway_browser.py, test_browser_player.py, test_vod_formats.py, test_resume_player.cjs, test_msx_plugin.cjs, test_msx_visual.py, .github/workflows/msx-visual.yml, hls_http_transport.py, cinema_http_transport.py, test_http_https_transport.py, test_hls_relay_endpoint.py, test_cinema_http_transport.py, test_cinema_relay_endpoint.py, 'experimental/**', .github/workflows/cinema-candidate-container.yml, .github/workflows/admin-verification.yml, .github/workflows/http-https-transport.yml, 'catalog_jobs.py', 'catalog_store.py', 'xtream_direct.py', 'provider_registry.py', 'test_catalog_api.py', 'test_entry_login.py']
   workflow_dispatch:
 permissions:
@@ -137,8 +136,7 @@ jobs:
               except OSError:time.sleep(.5)
           else:raise AssertionError('Packaged default Cinema unavailable')
           with urllib.request.urlopen(base+'/msx/plugin.html',timeout=5) as r:
-              native=r.read()
-              assert b'var cinemaOnly=true;' not in native and b'nativeHome(cb)' in native and b'/tv?from=msx' not in native
+              assert b'var cinemaOnly=true;' in r.read()
           with urllib.request.urlopen(base+'/lab-ts/mediabunny.mjs',timeout=5) as r:
               assert r.status==200 and len(r.read())>0
           print('WV_STANDARD_IMAGE_LOOPBACK_CINEMA PASS')
@@ -181,20 +179,19 @@ jobs:
           status,html,_=request('/tv')
           assert status==200 and b'window.__wvLabBoundedSource=true;' in html and b'MPL-2.0' in html
           assert b'var cinemaOnly=true;' in html
-          assert b'var cinemaOnly=true;' not in request('/msx/plugin.html',HOST)[1]
+          assert b'var cinemaOnly=true;' in request('/msx/plugin.html',HOST)[1]
           status,html,_=request('/tv','app.whovision.online')
           assert status==200 and b'window.__wvLabBoundedSource=true;' not in html
           status,html,_=request('/tv',SHORT_HOST)
           assert status==200 and b'window.__wvLabBoundedSource=true;' in html and b'var cinemaOnly=true;' in html
           assert b'var cinemaOnly=true;' not in request('/tv','app.whovision.online')[1]
-          assert b'var cinemaOnly=true;' not in request('/msx/plugin.html',SHORT_HOST)[1]
+          assert b'var cinemaOnly=true;' in request('/msx/plugin.html',SHORT_HOST)[1]
           assert b'var cinemaOnly=true;' not in request('/msx/plugin.html','app.whovision.online')[1]
           for host in (HOST,SHORT_HOST,'app.whovision.online'):
               status,body,_=request('/msx/start.json',host)
               assert status==200
               assert json.loads(body)['parameter']=='content:request:interaction:home@https://'+host+'/msx/plugin.html'
-              plugin_status,plugin_html,_=request('/msx/plugin.html',host)
-              assert plugin_status==200 and b'nativeHome(cb)' in plugin_html and b'/tv?from=msx' not in plugin_html and b'video:plugin:' not in plugin_html
+              assert request('/msx/plugin.html',host)[0]==200
           for name in sorted(MODULES|{'mediabunny.mjs'}|set(PUBLIC_FILES)):
               assert request('/lab-ts/'+name)[0]==200,name
               assert request('/lab-ts/'+name,SHORT_HOST)[0]==200,name
