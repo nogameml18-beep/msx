@@ -120,6 +120,8 @@ function grid(data){
     const offlineWindows=await call('home');grid(offlineWindows);assert.equal(offlineWindows.headline,'WhoVision | Conexão');assert.ok(offlineWindows.pages[0].items.some(i=>i.title==='Falha de conexão' ));assert.equal(storage.wv_native_token,nativeBefore);
     statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
     const blockedWindows=await call('home');assert.ok(blockedWindows.items.some(i=>i.title==='Acesso bloqueado'));assert.ok(!JSON.stringify(blockedWindows).includes('link:'));
+    statusOverride={status:200,body:{status:'expired',code:'TEST',mac:'02:00:00:00:00:01',revision:'',catalog_ready:false}};
+    const expiredWindows=await call('home');grid(expiredWindows);assert.ok(expiredWindows.items.some(i=>i.title==='Licença vencida'));assert.ok(!JSON.stringify(expiredWindows).includes('link:'));assert.ok(!JSON.stringify(expiredWindows).includes('/activation/qr/'));assert.equal(storage.wv_native_token,nativeBefore);
     statusOverride=null;
     const recoveredWindows=await call('home');grid(recoveredWindows);assert.equal(recoveredWindows.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
     assert.ok(!requests.some(([url])=>url.endsWith('/register')));
