@@ -99,6 +99,14 @@ function grid(data){
         const serialized=JSON.stringify(win);assert.ok(!serialized.includes('link:'));assert.ok(!serialized.includes('validate_links'));assert.ok(!serialized.includes('device-token'));assert.equal(win.pages[0].items.filter(i=>i.focus===true).length,1);
       }
     }
+    for(const ready of [false,true]){
+      statusOverride={status:200,body:{status:'active',code:'TEST',mac:'02:00:00:00:00:01',revision:'r1',catalog_ready:ready}};
+      const screen=await call('home');grid(screen);
+      assert.equal(screen.headline,ready?'WhoVision | Compatibilidade':'WhoVision | Ativação');
+      assert.ok(screen.pages[0].items.some(i=>i.id==='wv_windows_mac'&&i.title==='MAC: 02:00:00:00:00:01'));
+      assert.ok(!JSON.stringify(screen).includes('link:'));
+    }
+    console.log('WV_MSX_WINDOWS_ACTIVE_MAC_AND_LIST_STATUS PASS');
     statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
     const winPending=await call('home');grid(winPending);assert.equal(winPending.headline,'WhoVision | Ativação');assert.ok(!JSON.stringify(winPending).includes('link:'));assert.ok(winPending.items.some(i=>i.title==='02:00:00:00:00:01'));assert.ok(winPending.items.some(i=>i.title==='123456'));assert.ok(winPending.items.some(i=>i.id==='wv_activation_check'));
     assert.equal(storage.wv_native_token,nativeBefore);assert.ok(requests.slice(startWindows).every(([url])=>url==='/api/device/status'));
