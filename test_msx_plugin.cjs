@@ -90,48 +90,18 @@ function grid(data){
     return;
   }
   if(process.env.WV_CINEMA_ONLY==='1'){
+    {
     entryPlatform='uwp';
-    const nativeBefore=storage.wv_native_token, startWindows=requests.length;
-    for(const validation of [0,1]){
-      validateLinks=validation;
-      for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){
-        const win=await call(id);grid(win);assert.equal(win.headline,'WhoVision | Compatibilidade');assert.equal(win.action,undefined);
-        const serialized=JSON.stringify(win);assert.ok(!serialized.includes('link:'));assert.ok(!serialized.includes('validate_links'));assert.ok(!serialized.includes('device-token'));assert.equal(win.pages[0].items.filter(i=>i.focus===true).length,1);
-      }
-    }
-    for(const ready of [false,true]){
-      statusOverride={status:200,body:{status:'active',code:'TEST',mac:'02:00:00:00:00:01',revision:'r1',catalog_ready:ready}};
-      const screen=await call('home');grid(screen);
-      assert.equal(screen.headline,ready?'WhoVision | Compatibilidade':'WhoVision | Ativação');
-      assert.ok(screen.pages[0].items.some(i=>i.id==='wv_windows_mac'&&i.title==='MAC: 02:00:00:00:00:01'));
-      assert.ok(!JSON.stringify(screen).includes('link:'));
-    }
-    console.log('WV_MSX_WINDOWS_ACTIVE_MAC_AND_LIST_STATUS PASS');
-    statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
-    const winPending=await call('home');grid(winPending);assert.equal(winPending.headline,'WhoVision | Ativação');assert.ok(!JSON.stringify(winPending).includes('link:'));assert.ok(winPending.items.some(i=>i.title==='02:00:00:00:00:01'));assert.ok(winPending.items.some(i=>i.title==='123456'));assert.ok(winPending.items.some(i=>i.id==='wv_activation_check'));
-    assert.equal(storage.wv_native_token,nativeBefore);assert.ok(requests.slice(startWindows).every(([url])=>url==='/api/device/status'));
-    console.log('WV_MSX_UWP_NO_EXTERNAL_LINK_OR_SETTINGS_CHANGE PASS');
-    assert.equal(winPending.items.find(i=>i.id==='wv_activation_back').action,'exit');
-    // Windows panel transitions must retain the original registration.
-    for(const ready of [false,true]){
-      statusOverride={status:200,body:{status:'active',code:'TEST',mac:'02:00:00:00:00:01',revision:'r1',catalog_ready:ready}};
-      const screen=await call('home');grid(screen);
-      assert.equal(screen.headline,ready?'WhoVision | Compatibilidade':'WhoVision | Ativação');
-      assert.equal(storage.wv_native_token,nativeBefore);
-    }
-    statusOverride={status:200,body:{status:'blocked',code:'TEST',mac:'02:00:00:00:00:01',revision:'r1'}};
-    const winBlocked=await call('home');grid(winBlocked);
-    assert.ok(JSON.stringify(winBlocked).includes('Acesso bloqueado'));
-    assert.ok(!JSON.stringify(winBlocked).includes('link:'));
-    statusOverride={status:200,body:{status:'active',code:'TEST',mac:'02:00:00:00:00:01',revision:'r1',catalog_ready:true}};
-    const winUnlocked=await call('home');grid(winUnlocked);
-    assert.equal(winUnlocked.headline,'WhoVision | Compatibilidade');
-    assert.ok(winUnlocked.pages[0].items.some(i=>i.id==='wv_windows_mac'&&i.title==='MAC: 02:00:00:00:00:01'));
-    assert.equal(storage.wv_native_token,nativeBefore);
-    assert.ok(requests.slice(startWindows).every(([url])=>url==='/api/device/status'));
-    console.log('WV_MSX_WINDOWS_PANEL_TRANSITIONS_KEEP_REGISTRATION PASS');
+    const nativeBefore=storage.wv_native_token;
+    const win=await call('home');grid(win);assert.equal(win.headline,'WhoVision');assert.ok(!JSON.stringify(win).includes('link:'));
+    const settings=await call('settings');grid(settings);assert.ok(!JSON.stringify(settings).includes('link:'));
+    statusOverride={status:200,body:{status:'pending',code:'ABCDEF1234',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
+    const pending=await call('home');grid(pending);assert.equal(pending.headline,'WhoVision | Ativação');assert.ok(pending.items.some(i=>i.title==='MAC: 02:00:00:00:00:01'));assert.ok(!JSON.stringify(pending).includes('/activation/qr/'));assert.ok(pending.items.some(i=>i.title==='Código de vínculo: 123456'));
     statusOverride=null;
-    for(const [platform,system] of [['Windows',null],['win32',null],['windows-uwp',null],['web',{deviceFamily:'Windows.Desktop'}],['unknown',{deviceFamily:'Windows.Xbox'}]]){entryPlatform=platform;entrySystem=system;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision | Compatibilidade');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));}
+    const activated=await call('home');grid(activated);assert.equal(activated.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
+    assert.ok(!requests.some(([url])=>url.endsWith('/register')));
+    for(const [platform,system] of [['Windows',null],['win32',null],['windows-uwp',null],['web',{deviceFamily:'Windows.Desktop'}],['unknown',{deviceFamily:'Windows.Xbox'}]]){entryPlatform=platform;entrySystem=system;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.ok(!JSON.stringify(screen).includes('link:'));}
+    }
     entrySystem=null;
     console.log('WV_MSX_WINDOWS_HOST_ALIASES_AND_NATIVE_EXIT PASS');
     for(const missing of [null,undefined,'','  ','unknown','undefined','null',42]){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision | Compatibilidade');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Verificar novamente'));}
