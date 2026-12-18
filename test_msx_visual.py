@@ -48,6 +48,10 @@ def run():
             # to avoid shared image-loader/cache ambiguity in the renderer.
             for page_index, page_data in enumerate(payload.get("pages", [])):
                 for item_index, item in enumerate(page_data.get("items", [])):
+                    # Static visual fixtures do not load an interaction bridge;
+                    # its focus-update actions are tested by test_msx_plugin.cjs.
+                    if isinstance(item.get("selection"),dict):
+                        item["selection"].pop("action",None)
                     if str(item.get("image", "")).startswith("https://example.invalid/"):
                         item["image"] += f"?visual={page_index}-{item_index}"
             for width, height in ((1280, 720), (1920, 1080)):
@@ -127,6 +131,13 @@ def run():
                         )"""), "Activation QR leaked into renderer"
                         print("WV_MSX_NATIVE_QR_FREE PASS",label,flush=True)
                     screenshot = page.screenshot(path=str(OUT / (label + ".png")), animations="disabled")
+                    if name in ("native-entry-pending","native-entry-home"):
+                        # The focused card must actually be visibly purple in the
+                        # official renderer, not only contain undocumented fields.
+                        rendered = Image.open(io.BytesIO(screenshot)).convert("RGB")
+                        vivid = sum(1 for r,g,b in rendered.getdata() if r >= 65 and b >= 120 and b > r*1.2 and g < r*0.8)
+                        assert vivid >= width*height*0.001, "No visible purple focused card"
+                        print("WV_MSX_PURPLE_FOCUS_RENDERED PASS",label,flush=True)
                     report.append({"screen": label, "rendered": True, "visibleTextBounds": data})
                     print("WV_RENDERED", label, flush=True)
                     # Small JPEG previews of real screenshots allow review from CI logs.

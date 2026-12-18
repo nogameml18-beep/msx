@@ -426,7 +426,7 @@ class BrowserTests(unittest.TestCase):
                             self.assertTrue(native['compress'])
                             self.assertNotIn('action',native)
                             self.assertNotIn('link:',json.dumps(native))
-                            self.assertEqual(native['pages'][0]['items'][0]['color'],'#20172a')
+                            self.assertEqual(native['pages'][0]['items'][0]['color'],'#7424dc')
                             self.assertEqual(native['pages'][0]['items'][0]['selection']['colorFocused'],'#b879ff')
                         secure.evaluate("window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));delete navigator.userAgent")
                         self.assertIsNone(secure.evaluate("localStorage.getItem('wv_cinema_unconfirmed_return_v1')"))

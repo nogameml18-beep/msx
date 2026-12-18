@@ -2,6 +2,7 @@ name: Deployment readiness
 on:
   push:
     branches: [catalogo-escala-v3, release-hibrida, 'fix/msx-native-json-c2fc1515']
+    # Requalify the isolated native JSON candidate when its CI definition changes.
     paths: ['Dockerfile','build_media_assets.sh','server.py','catalog_store.py','catalog_jobs.py','provider_registry.py','xtream_direct.py','source_vault.py','requirements.txt','secure_backup.py','test_secure_backup.py','test_release_migration.py','test_catalog_api.py','.github/workflows/deploy-smoke.yml']
   workflow_dispatch:
 permissions:

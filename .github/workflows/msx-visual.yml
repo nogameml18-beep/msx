@@ -2,6 +2,7 @@ name: MSX visual renderer
 on:
   push:
     branches: [whovision-cinema-v1, feat/home-ranking-referencia-video, fix/msx-consolidado-36-37, 'fix/msx-integration-38-39-73875b1-858a1ba', 'fix/msx-checkpoint-storage-result-35bddec', 'fix/msx-uwp-entry-ecfd220', 'fix/msx-entry-sync-panel-71cb0f8', 'fix/msx-unificado-entry-uwp-8258a9d', 'fix/msx-native-json-c2fc1515']
+    # Requalify the isolated native JSON candidate when its CI definition changes.
     paths: ['test_browser_player.py', '.github/workflows/admin-verification.yml', '.github/workflows/cinema-candidate-container.yml', '.github/workflows/http-https-transport.yml', 'server.py', 'test_msx_plugin.cjs', 'test_msx_visual.py', 'test_resume_player.cjs', 'test_vod_formats.py', 'experimental/**', 'cinema_candidate.py', 'cinema_homologation.py', '.github/workflows/msx-visual.yml', 'catalog_jobs.py', 'catalog_store.py', 'xtream_direct.py', 'provider_registry.py', 'test_catalog_api.py', 'test_entry_login.py']
   workflow_dispatch:
 permissions:

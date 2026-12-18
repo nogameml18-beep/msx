@@ -2,6 +2,7 @@ name: Xtream direct tests
 on:
   push:
     branches: [catalogo-escala-v3, release-hibrida, 'fix/msx-native-json-c2fc1515']
+    # Requalify the isolated native JSON candidate when its CI definition changes.
     paths: ['xtream_direct.py', 'test_xtream_direct.py', '.github/workflows/xtream-direct.yml', 'provider_registry.py']
   workflow_dispatch:
 permissions:
