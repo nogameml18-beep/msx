@@ -835,3 +835,15 @@ function grid(data){
   }
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+// Cinema resume must fail closed for ambiguous native history buckets.
+{
+ const {historyCheckpoint}=require('./experimental/msx_cinema_native_launch.cjs');
+ const scope=JSON.stringify(['device','list','rev','m3u']);
+ const item={kind:'movie',seq:1,name:'Teste'},row={key:'m|1',kind:'movie',position:40,duration:100};
+ const read=buckets=>historyCheckpoint({getItem:()=>JSON.stringify(buckets)},scope,'m3u',item);
+ assert.equal(read([{scope,rows:[row]}]),40);
+ assert.equal(read([{scope,rows:[row]},{scope,rows:[{...row,position:60}]}]),0);
+ assert.equal(read([{scope,rows:[row]},{scope:JSON.stringify(['device','list','rev','m3u','other']),rows:[row]}]),40);
+ assert.equal(read([{scope,rows:[row]},{scope,rows:null}]),0);
+}
