@@ -99,12 +99,23 @@ function grid(data){
     const pending=await call('home');grid(pending);assert.equal(pending.headline,'WhoVision | Ativação');assert.ok(pending.items.some(i=>i.title==='MAC: 02:00:00:00:00:01'));assert.ok(!JSON.stringify(pending).includes('/activation/qr/'));assert.ok(pending.items.some(i=>i.title==='Código de vínculo: 123456'));
     statusOverride={status:200,body:{status:'active',code:'ABCDEF1234',mac:'02:00:00:00:00:01',revision:'rev-x',catalog_ready:false}};
     const waitingWindows=await call('home');grid(waitingWindows);assert.ok(waitingWindows.items.some(i=>i.title==='Carregando catálogo'));
+    for(const screen of [pending,waitingWindows]){
+      assert.equal(screen.background,'https://example.invalid/msx/cinema-bg.png');
+      assert.equal(screen.items.filter(i=>i.focus===true).length,1);
+      assert.equal(action(screen.items.find(i=>i.id==='wv_activation_check')),'home');
+      assert.ok(!JSON.stringify(screen).includes('link:'));
+      assert.ok(!JSON.stringify(screen).includes('/activation/qr/'));
+    }
+    visual('windows-native-activation',pending);
+    visual('windows-native-waiting',waitingWindows);
     handler.ready();
     const beforeWindowsPoll=actions.length;
     statusOverride=null;
     fastPoll();
     assert.ok(actions.slice(beforeWindowsPoll).some(a=>a.includes(':interaction:home')));
     const activated=await call('home');grid(activated);assert.equal(activated.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
+    for(const label of ['Início','TV ao vivo','Filmes','Séries','Futebol'])assert.ok(activated.pages[0].items.some(i=>i.title===label),label);
+    visual('windows-native-home',activated);
     statusOverride={status:503,body:{error:'offline'}};
     const offlineWindows=await call('home');grid(offlineWindows);assert.equal(offlineWindows.headline,'WhoVision | Conexão');assert.ok(offlineWindows.pages[0].items.some(i=>i.title==='Falha de conexão' ));assert.equal(storage.wv_native_token,nativeBefore);
     statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
