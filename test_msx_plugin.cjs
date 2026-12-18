@@ -122,6 +122,14 @@ function grid(data){
     const activated=await call('home');grid(activated);assert.equal(activated.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
     for(const label of ['Início','TV ao vivo','Filmes','Séries','Futebol'])assert.ok(activated.pages[0].items.some(i=>i.title===label),label);
     visual('windows-native-home',activated);
+    const nativeMovieDetails=await call(action(activated.pages[0].items.find(i=>i.title==='Detalhes')));grid(nativeMovieDetails);
+    const nativePlayAction=action(nativeMovieDetails.pages[0].items.find(i=>i.title==='Assistir'));
+    const nativePlayCount=requests.filter(([u])=>u.endsWith('/play')).length;
+    const nativeNotice=await call(nativePlayAction);assert.equal(nativeNotice.headline,'WhoVision | Cinema');
+    assert.ok(nativeNotice.items.some(i=>i.title==='Voltar ao catálogo'));assert.equal(action(nativeNotice.items.find(i=>i.title==='Início')),'home');
+    assert.ok(!JSON.stringify(nativeNotice).includes('video:'));assert.ok(!JSON.stringify(nativeNotice).includes('link:'));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,nativePlayCount);
+    const nativeReturn=await call('home');grid(nativeReturn);assert.equal(nativeReturn.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
+
     statusOverride={status:503,body:{error:'offline'}};
     const offlineWindows=await call('home');grid(offlineWindows);assert.equal(offlineWindows.headline,'WhoVision | Conexão');assert.ok(offlineWindows.pages[0].items.some(i=>i.title==='Falha de conexão' ));assert.equal(storage.wv_native_token,nativeBefore);
     statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
