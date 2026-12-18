@@ -137,7 +137,7 @@ function grid(data){
     entryPlatform=null;const retainedWindows=await call('home');grid(retainedWindows);assert.equal(retainedWindows.headline,'WhoVision');assert.ok(!JSON.stringify(retainedWindows).includes('link:'));
     entryPlatform='tizen';await call('home');
     console.log('WV_MSX_WINDOWS_HOST_ALIASES_AND_NATIVE_EXIT PASS');
-    for(const missing of [null,undefined,'','  ','unknown','undefined','null',42]){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Início'));}
+    for(const missing of [null,undefined,'','  ','unknown','undefined','null',42,'web','browser','ios','ipados']){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Início'));}
     entryPlatform='unknown';
     statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
     const unknownPending=await call('home');grid(unknownPending);assert.equal(unknownPending.headline,'WhoVision | Ativação');assert.ok(unknownPending.items.some(i=>i.title==='Código de vínculo: 123456'));assert.ok(!JSON.stringify(unknownPending).includes('link:'));assert.ok(!JSON.stringify(unknownPending).includes('/activation/qr/'));
