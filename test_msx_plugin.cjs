@@ -99,6 +99,8 @@ function grid(data){
     const pending=await call('home');grid(pending);assert.equal(pending.headline,'WhoVision | Ativação');assert.ok(pending.items.some(i=>i.title==='MAC: 02:00:00:00:00:01'));assert.ok(!JSON.stringify(pending).includes('/activation/qr/'));assert.ok(pending.items.some(i=>i.title==='Código de vínculo: 123456'));
     statusOverride={status:200,body:{status:'active',code:'ABCDEF1234',mac:'02:00:00:00:00:01',revision:'rev-x',catalog_ready:false}};
     const waitingWindows=await call('home');grid(waitingWindows);assert.ok(waitingWindows.items.some(i=>i.title==='Carregando catálogo'));
+    assert.ok(pending.items.some(i=>i.title==='Informe o MAC e o código ao administrador.'));
+    assert.ok(waitingWindows.items.some(i=>i.title==='A Home abrirá automaticamente quando a lista estiver pronta.'));
     for(const screen of [pending,waitingWindows]){
       assert.equal(screen.background,'https://example.invalid/msx/cinema-bg.png');
       assert.equal(screen.items.filter(i=>i.focus===true).length,1);
