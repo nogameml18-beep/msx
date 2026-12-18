@@ -97,7 +97,12 @@ function grid(data){
     const settings=await call('settings');grid(settings);assert.ok(!JSON.stringify(settings).includes('link:'));
     statusOverride={status:200,body:{status:'pending',code:'ABCDEF1234',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
     const pending=await call('home');grid(pending);assert.equal(pending.headline,'WhoVision | Ativação');assert.ok(pending.items.some(i=>i.title==='MAC: 02:00:00:00:00:01'));assert.ok(!JSON.stringify(pending).includes('/activation/qr/'));assert.ok(pending.items.some(i=>i.title==='Código de vínculo: 123456'));
+    statusOverride={status:200,body:{status:'active',code:'ABCDEF1234',mac:'02:00:00:00:00:01',revision:'rev-x',catalog_ready:false}};
+    const waitingWindows=await call('home');grid(waitingWindows);assert.ok(waitingWindows.items.some(i=>i.title==='Carregando catálogo'));
+    const beforeWindowsPoll=actions.length;
     statusOverride=null;
+    fastPoll();
+    assert.ok(actions.slice(beforeWindowsPoll).some(a=>a.includes(':interaction:home')));
     const activated=await call('home');grid(activated);assert.equal(activated.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
     assert.ok(!requests.some(([url])=>url.endsWith('/register')));
     for(const [platform,system] of [['Windows',null],['win32',null],['windows-uwp',null],['web',{deviceFamily:'Windows.Desktop'}],['unknown',{deviceFamily:'Windows.Xbox'}]]){entryPlatform=platform;entrySystem=system;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.ok(!JSON.stringify(screen).includes('link:'));}
