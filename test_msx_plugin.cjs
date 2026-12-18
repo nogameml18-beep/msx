@@ -129,9 +129,9 @@ function grid(data){
     entryPlatform=null;const retainedWindows=await call('home');grid(retainedWindows);assert.equal(retainedWindows.headline,'WhoVision');assert.ok(!JSON.stringify(retainedWindows).includes('link:'));
     entryPlatform='tizen';await call('home');
     console.log('WV_MSX_WINDOWS_HOST_ALIASES_AND_NATIVE_EXIT PASS');
-    for(const missing of [null,undefined,'','  ','unknown','undefined','null',42]){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision | Compatibilidade');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Verificar novamente'));}
+    for(const missing of [null,undefined,'','  ','unknown','undefined','null',42]){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Início'));}
     console.log('WV_MSX_UNKNOWN_PLATFORM_NO_EXTERNAL_LINK PASS');
-    entryPlatform='tizen';validateLinks=0;statusOverride=null;
+    entryPlatform='tizen';validateLinks=0;statusOverride=null;await call('home');
     const before=requests.length;
     for(const id of ['home','settings','cinemaselection','xmoviep0','xp123','profiles']){
       const screen=await call(id);grid(screen);
