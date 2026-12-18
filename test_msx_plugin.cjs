@@ -130,6 +130,11 @@ function grid(data){
     entryPlatform='tizen';await call('home');
     console.log('WV_MSX_WINDOWS_HOST_ALIASES_AND_NATIVE_EXIT PASS');
     for(const missing of [null,undefined,'','  ','unknown','undefined','null',42]){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Início'));}
+    entryPlatform='unknown';
+    statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
+    const unknownPending=await call('home');grid(unknownPending);assert.equal(unknownPending.headline,'WhoVision | Ativação');assert.ok(unknownPending.items.some(i=>i.title==='Código de vínculo: 123456'));assert.ok(!JSON.stringify(unknownPending).includes('link:'));assert.ok(!JSON.stringify(unknownPending).includes('/activation/qr/'));
+    statusOverride=null;
+    const unknownReady=await call('home');grid(unknownReady);assert.equal(unknownReady.headline,'WhoVision');assert.equal(storage.wv_native_token,'device-token');
     console.log('WV_MSX_UNKNOWN_PLATFORM_NO_EXTERNAL_LINK PASS');
     entryPlatform='tizen';validateLinks=0;statusOverride=null;await call('home');
     const before=requests.length;
