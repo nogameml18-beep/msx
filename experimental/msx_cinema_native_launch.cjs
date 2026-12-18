@@ -97,7 +97,9 @@
     if(!Array.isArray(parts)||parts.length<4||parts.length>5||parts[3]!==mode||!Array.isArray(buckets)||!item)return 0;
     const record=historyRecord(mode,item);if(!record)return 0;
     const key=record.key;
-    const bucket=buckets.find(b=>b&&b.scope===scope&&Array.isArray(b.rows));
+    const scoped=buckets.filter(b=>b&&b.scope===scope);
+    if(scoped.length!==1||!Array.isArray(scoped[0].rows))return 0;
+    const bucket=scoped[0];
     const matches=bucket?bucket.rows.filter(r=>r&&r.key===key&&r.kind===item.kind):[];
     if(matches.length!==1)return 0;
     const row=matches[0];
