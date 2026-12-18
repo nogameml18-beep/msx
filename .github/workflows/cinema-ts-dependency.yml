@@ -1,7 +1,7 @@
 name: Cinema TS dependency qualification
 on:
   push:
-    branches: [whovision-cinema-v1]
+    branches: [whovision-cinema-v1, 'fix/msx-native-json-c2fc1515']
     paths: [.github/workflows/cinema-ts-dependency.yml]
   workflow_dispatch:
 permissions:

@@ -1,7 +1,7 @@
 name: Catalog scale tests
 on:
   push:
-    branches: [catalogo-escala-v3, release-hibrida]
+    branches: [catalogo-escala-v3, release-hibrida, 'fix/msx-native-json-c2fc1515']
   workflow_dispatch:
 permissions:
   contents: read

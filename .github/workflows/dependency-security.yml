@@ -1,7 +1,7 @@
 name: Dependency security audit
 on:
   push:
-    branches: [whovision-cinema-v1]
+    branches: [whovision-cinema-v1, 'fix/msx-native-json-c2fc1515']
   workflow_dispatch:
 permissions:
   contents: read

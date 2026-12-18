@@ -1,7 +1,7 @@
 name: Experimental MSX Cinema TS adapter contract
 on:
   push:
-    branches: ['fix/msx-uwp-cinema-adapter-71cb0f8', 'fix/msx-unificado-entry-uwp-8258a9d']
+    branches: ['fix/msx-uwp-cinema-adapter-71cb0f8', 'fix/msx-unificado-entry-uwp-8258a9d', 'fix/msx-native-json-c2fc1515']
 permissions:
   contents: read
 jobs:

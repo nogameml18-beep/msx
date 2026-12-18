@@ -266,7 +266,10 @@ class VODFormats(unittest.TestCase):
                         self.assertEqual(initial.status,200)
                         self.assertIn('var cinemaOnly=true;',initial.text())
                         self.assertIn('window.__wvLabBoundedSource=true;',initial.text())
-                        self.assertIn('var cinemaOnly=true;',ctx.request.get(base+'/msx/plugin.html').text())
+                        native_plugin=ctx.request.get(base+'/msx/plugin.html').text()
+                        self.assertNotIn('var cinemaOnly=true;',native_plugin)
+                        self.assertIn('nativeHome(cb)',native_plugin)
+                        self.assertNotIn('/tv?from=msx',native_plugin)
                         self.assertTrue(page.evaluate('window.isSecureContext && typeof VideoDecoder===\'function\''))
                         print('WV_STANDARD_LOCAL_CINEMA_ROUTE PASS',flush=True)
                     if tls:

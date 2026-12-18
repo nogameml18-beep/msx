@@ -24,13 +24,11 @@ EXPECTED = {
     "categories": "Categoria 12",
     "personal-recent": "Visto por último",
     "personal-watching": "Continuar assistindo",
-    "cinema-entry-pending": "Abrir login e ativação",
-    "cinema-entry-mac": "Código de vínculo",
-    "cinema-entry-consent": "Entrar mantendo validação",
-    "cinema-entry-exit": "Não, continuar",
-    "cinema-entry-no-qr-pending": "Abrir login e ativação",
-    "cinema-entry-no-qr-waiting": "Licença ativa",
-    "cinema-entry-no-qr-renewal": "Licença vencida",
+    "native-entry-pending": "Verificar ativação",
+    "native-entry-waiting": "Licença ativa",
+    "native-entry-blocked": "Acesso bloqueado",
+    "native-entry-renewal": "Licença vencida",
+    "native-entry-home": "Futebol",
 }
 ART = """<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#433b80"/><stop offset="1" stop-color="#112335"/></linearGradient></defs><rect width="600" height="900" fill="url(#g)"/><circle cx="300" cy="350" r="130" fill="#7c65a5"/><path d="M0 750L300 430 600 750V900H0Z" fill="#141b29"/></svg>"""
 BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><defs><linearGradient id="g"><stop stop-color="#101019"/><stop offset="1" stop-color="#283b65"/></linearGradient></defs><rect width="1920" height="1080" fill="url(#g)"/><circle cx="1420" cy="470" r="280" fill="#645386"/><path d="M0 1080L1100 540 1920 900V1080Z" fill="#182037"/></svg>"""
@@ -97,15 +95,12 @@ def run():
                       }
                       return result;
                     }""")
-                    if name in ("cinema-entry-pending", "cinema-entry-mac", "cinema-entry-consent", "cinema-entry-exit") or name.startswith("cinema-entry-no-qr-"):
+                    if name.startswith("native-entry-") and name != "native-entry-home":
                         required = {
-                            "cinema-entry-pending": ["Bem-vindo ao WhoVision", "Informe o MAC", "Endereço MAC", "02:00:00:00:00:01", "Abrir login e ativação", "Ativar por MAC"],
-                            "cinema-entry-mac": ["Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "123456", "Verificar ativação", "Voltar"],
-                            "cinema-entry-consent": ["Entre direto no WhoVision", "Desativa a confirmação de links externos em todo o MSX.", "Links incompatíveis podem travar o MSX.", "Reative a validação nas configurações do MSX.", "Ativar abertura direta", "Entrar mantendo validação", "Fechar Media Station X"],
-                            "cinema-entry-exit": ["O Media Station X retornou", "Não, continuar", "Sim, sair"],
-                            "cinema-entry-no-qr-pending": ["Bem-vindo ao WhoVision", "Informe o MAC", "Endereço MAC", "02:00:00:00:00:01", "Abrir login e ativação", "Ativar por MAC"],
-                            "cinema-entry-no-qr-waiting": ["Licença ativa", "Cadastre a lista no painel", "Abrir login e ativação", "Verificar novamente", "Fechar Media Station X"],
-                            "cinema-entry-no-qr-renewal": ["Licença vencida", "Informe o MAC", "02:00:00:00:00:01", "Verificar renovação", "Fechar MSX"],
+                            "native-entry-pending": ["Aguardando ativação", "Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "12345678", "Informe o MAC", "Verificar ativação", "Fechar MSX"],
+                            "native-entry-waiting": ["Licença ativa", "Endereço MAC", "02:00:00:00:00:01", "Cadastre a lista no painel", "Verificar catálogo", "Fechar MSX"],
+                            "native-entry-blocked": ["Acesso bloqueado", "Endereço MAC", "02:00:00:00:00:01", "Verificar ativação", "Fechar MSX"],
+                            "native-entry-renewal": ["Licença vencida", "Endereço MAC", "02:00:00:00:00:01", "Informe o MAC", "Verificar renovação", "Fechar MSX"],
                         }[name]
                         bounds = []
                         for needle in required:
@@ -124,7 +119,7 @@ def run():
                                 assert overlap_x <= 0 or overlap_y <= 0, f"Overlapping activation texts: {a} / {b}"
                         print("WV_MSX_ACTIVATION_GEOMETRY PASS", label, flush=True)
                         print("WV_MSX_ACTIVATION_LEGIBILITY PASS", label, flush=True)
-                    if name.startswith("cinema-entry-"):
+                    if name.startswith("native-entry-"):
                         assert not qr_loaded, "MSX must not request an activation QR"
                         assert not any("Escaneie" in r["text"] for r in data), "Stale QR instruction in MSX"
                         assert not page.evaluate("""() => Array.from(document.querySelectorAll('*')).some(e=>

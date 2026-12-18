@@ -1,7 +1,7 @@
 name: Secure backup verification
 on:
   push:
-    branches: [backup-seguro-estavel, fix-backup-origin]
+    branches: [backup-seguro-estavel, fix-backup-origin, 'fix/msx-native-json-c2fc1515']
   workflow_dispatch:
 permissions:
   contents: read

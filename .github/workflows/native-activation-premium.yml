@@ -1,7 +1,7 @@
 name: Native MSX activation qualification
 on:
   push:
-    branches: [homologacao-ativacao-premium]
+    branches: [homologacao-ativacao-premium, 'fix/msx-native-json-c2fc1515']
   workflow_dispatch:
 permissions:
   contents: read

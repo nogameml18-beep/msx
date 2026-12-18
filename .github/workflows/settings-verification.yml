@@ -1,7 +1,7 @@
 name: Settings verification
 on:
   push:
-    branches: [central-configuracoes-v1]
+    branches: [central-configuracoes-v1, 'fix/msx-native-json-c2fc1515']
   workflow_dispatch:
 permissions:
   contents: read
