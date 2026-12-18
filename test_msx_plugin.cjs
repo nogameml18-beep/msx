@@ -138,6 +138,12 @@ function grid(data){
     entryPlatform='tizen';await call('home');
     console.log('WV_MSX_WINDOWS_HOST_ALIASES_AND_NATIVE_EXIT PASS');
     for(const missing of [null,undefined,'','  ','unknown','undefined','null',42,'web','browser','ios','ipados']){entryPlatform=missing;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.equal(screen.action,undefined);assert.ok(!JSON.stringify(screen).includes('link:'));assert.ok(!JSON.stringify(screen).includes('validate_links'));assert.ok(screen.pages[0].items.some(i=>i.title==='Início'));}
+    for(const platform of ['web','browser','ios','ipados']){
+      entryPlatform=platform;
+      statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
+      const activation=await call('home');grid(activation);assert.equal(activation.headline,'WhoVision | Ativação');assert.ok(activation.items.some(i=>i.title==='MAC: 02:00:00:00:00:01'));assert.ok(activation.items.some(i=>i.title==='Código de vínculo: 123456'));assert.ok(!JSON.stringify(activation).includes('link:'));assert.ok(!JSON.stringify(activation).includes('/activation/qr/'));
+      statusOverride=null;const ready=await call('home');grid(ready);assert.equal(ready.headline,'WhoVision');assert.equal(storage.wv_native_token,'device-token');
+    }
     entryPlatform='unknown';
     statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'123456'}};
     const unknownPending=await call('home');grid(unknownPending);assert.equal(unknownPending.headline,'WhoVision | Ativação');assert.ok(unknownPending.items.some(i=>i.title==='Código de vínculo: 123456'));assert.ok(!JSON.stringify(unknownPending).includes('link:'));assert.ok(!JSON.stringify(unknownPending).includes('/activation/qr/'));
