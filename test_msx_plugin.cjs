@@ -105,6 +105,12 @@ function grid(data){
     fastPoll();
     assert.ok(actions.slice(beforeWindowsPoll).some(a=>a.includes(':interaction:home')));
     const activated=await call('home');grid(activated);assert.equal(activated.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
+    statusOverride={status:503,body:{error:'offline'}};
+    const offlineWindows=await call('home');grid(offlineWindows);assert.equal(offlineWindows.headline,'WhoVision | Conexão');assert.ok(offlineWindows.pages[0].items.some(i=>i.title==='Falha de conexão' ));assert.equal(storage.wv_native_token,nativeBefore);
+    statusOverride={status:200,body:{status:'blocked',code:'TEST',revision:''}};
+    const blockedWindows=await call('home');assert.ok(blockedWindows.items.some(i=>i.title==='Acesso bloqueado'));assert.ok(!JSON.stringify(blockedWindows).includes('link:'));
+    statusOverride=null;
+    const recoveredWindows=await call('home');grid(recoveredWindows);assert.equal(recoveredWindows.headline,'WhoVision');assert.equal(storage.wv_native_token,nativeBefore);
     assert.ok(!requests.some(([url])=>url.endsWith('/register')));
     for(const [platform,system] of [['Windows',null],['win32',null],['windows-uwp',null],['web',{deviceFamily:'Windows.Desktop'}],['unknown',{deviceFamily:'Windows.Xbox'}]]){entryPlatform=platform;entrySystem=system;const screen=await call('home');grid(screen);assert.equal(screen.headline,'WhoVision');assert.ok(!JSON.stringify(screen).includes('link:'));}
     }
