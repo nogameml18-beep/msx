@@ -65,8 +65,9 @@ def identifier(value):
     return s
 
 class XtreamDirect:
-    def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL):
+    def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL,account_opener=None):
         self.opener=opener
+        self.account_opener=account_opener or opener
         self.secret=secrets.token_bytes(32)
         self.cache=OrderedDict()
         self.cache_bytes=cache_bytes
@@ -95,18 +96,18 @@ class XtreamDirect:
                         hit_percent=round(100*m['hits']/requests,1) if requests else None,
                         fetch_mean_ms=round(1000*self.fetch_elapsed/completed,1) if completed else None)
 
-    def _request(self,source,action=None,**params):
+    def _request(self,source,action=None,*,max_bytes=MAX_RESPONSE,opener=None,**params):
         query=dict(source['auth'])
         if action:query['action']=action
         query.update(params)
         url=source['base']+'/player_api.php?'+urlencode(query)
         raw=bytearray()
-        with self.opener(url) as stream:
+        with (opener or self.opener)(url) as stream:
             while True:
                 data=stream.readline(65536)
                 if not data:break
                 raw.extend(data)
-                if len(raw)>MAX_RESPONSE:raise ValueError('Resposta do provedor muito grande; use categoria menor ou modo M3U')
+                if len(raw)>max_bytes:raise ValueError('Resposta do provedor muito grande; use categoria menor ou modo M3U')
         try:return bytes(raw),json.loads(raw)
         except (ValueError,UnicodeError):raise ValueError('Resposta Xtream inválida') from None
 
@@ -116,6 +117,17 @@ class XtreamDirect:
         if str(info.get('auth'))!='1' or str(info.get('status','')).lower()!='active':
             raise ValueError('Credenciais Xtream não autorizadas')
         return True
+
+    def account_expiry(self,source):
+        _,result=self._request(source,max_bytes=128*1024,opener=self.account_opener)
+        info=result.get('user_info') if isinstance(result,dict) else None
+        if not isinstance(info,dict) or str(info.get('auth')) not in ('1','0'):
+            raise ValueError('Status Xtream inválido')
+        # Providers can return a useful past date with status Expired.
+        if str(info['auth'])!='1' and str(info.get('status','')).lower()!='expired':
+            return None
+        raw=str(info.get('exp_date','')).strip()
+        return int(raw) if re.fullmatch(r'[1-9][0-9]{0,10}',raw) and int(raw)<=253402300799 else None
 
     def _invalidate_locked(self,owner):
         for key in list(self.cache):
@@ -367,7 +379,7 @@ class XtreamDirect:
         return [dict(item,token=self._token(owner,revision,kind,item['id'],records[(item['category'],item['id'])][1]))
                 for item in ranked]
 
-    def resolve_item(self,owner,revision,source,kind,category,ident):
+    def resolve_item(self,owner,revision,source,kind,category,ident,*,artwork=False):
         """Refresh a favorite from the current authorized category, never trust client URLs."""
         ident=identifier(ident);category=identifier(category)
         if kind not in KINDS:raise ValueError('Tipo inválido')
@@ -379,9 +391,20 @@ class XtreamDirect:
             if str(row.get('category_id',''))!=category or str(row.get(KINDS[kind][2],''))!=ident:continue
             ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
             if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
-            return {'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
-                    'logo':str(row.get('stream_icon') or row.get('cover') or ''),
-                    'token':self._token(owner,revision,kind,ident,ext)}
+            logo=str(row.get('stream_icon') or row.get('cover') or '')
+            item={'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
+                  'logo':logo,'token':self._token(owner,revision,kind,ident,ext)}
+            if artwork and kind in ('movie','series'):
+                from home_snapshot import public_art
+                if public_art(logo):
+                    parsed=urlsplit(logo)
+                    provider=urlsplit(source['base']).hostname or ''
+                    path=unquote(parsed.path)
+                    auth=tuple(filter(None,source.get('auth',{}).values()))
+                    if (parsed.hostname.rstrip('.').lower()!=provider.rstrip('.').lower()
+                        and not any(part in path.split('/') or len(part)>=6 and part in path for part in auth)):
+                        item['snapshot_logo']=logo
+            return item
         raise ValueError('Conteúdo não está mais disponível nesta lista')
 
     def search(self,owner,revision,source,query,cursor=None,limit=60):

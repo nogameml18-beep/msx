@@ -39,6 +39,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         self.day_epg_override = {}
         self.short_epg_override = {}
         self.fixture_requests = []
+        self.playlist_expiry = None
         self.use_real_media = False
         self.media_idle_timeout = 30
         self.reject_media = set()
@@ -137,7 +138,8 @@ class TvHttpsRelayTests(unittest.TestCase):
             elif action=='get_simple_data_table' and self.xtream_channels:
                 result={'epg_listings':self.day_epg_override.get(args['stream_id'][0],self.day_epg)}
             else:
-                result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {'user_info':{'auth':1,'status':'Active'}}
+                result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {
+                    'user_info':{'auth':1,'status':'Active','exp_date':self.playlist_expiry}}
             yield io.BytesIO(json.dumps(result).encode())
         self.jobs=catalog_jobs.CatalogJobs(folder/'catalog.db',opener=catalog)
         self.stack.callback(self.jobs.close)

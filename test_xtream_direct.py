@@ -83,6 +83,24 @@ class DirectTests(unittest.TestCase):
             result=self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='America/New_York',now=now,day_count=2)
             self.assertEqual([d['offset'] for d in result['days']],[0])
 
+    def test_resolved_artwork_marker_excludes_provider_credentials(self):
+        from unittest.mock import patch
+        images=[
+            'https://image.tmdb.org/t/p/w500/a.jpg',
+            'https://image.tmdb.org/t/p/w500/a.jpg?token=hidden',
+            'https://origin.example/covers/a.jpg',
+            'https://img.example/covers/alice/secret/a.jpg',
+            'https://img.example/covers/a.jpg',
+        ]
+        def response(*args,**kw):
+            return {'auth': [{'category_id':'1','category_name':'Movies'}]}.get(
+                args[3],[{'category_id':'1','name':str(n),'stream_id':n+1,'stream_icon':url}
+                         for n,url in enumerate(images)])
+        with patch.object(self.direct,'categories',return_value=[{'id':'1'}]),patch.object(self.direct,'_cached',side_effect=response):
+            marked=[self.direct.resolve_item('a','v1',self.a,'movie','1',str(n+1),artwork=True)
+                    .get('snapshot_logo') for n in range(len(images))]
+        self.assertEqual(marked,[images[0],None,None,None,images[4]])
+
     def test_extended_epg_handles_provider_shapes_text_midnight_and_ttl(self):
         from datetime import datetime, timezone
         from unittest.mock import patch
