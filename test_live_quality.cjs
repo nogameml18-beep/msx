@@ -1,0 +1,42 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const source=fs.readFileSync('server.py','utf8');
+const start=source.indexOf('/* BEGIN LIVE QUALITY LABELS */');
+const end=source.indexOf('/* END LIVE QUALITY LABELS */',start);
+assert.ok(start>=0&&end>start,'quality parser must be present in Smart TV asset');
+const sandbox={};
+vm.runInNewContext(source.slice(start,end),sandbox);
+const q=sandbox.liveQualityName;
+for(const title of ['PREMIERE 01 CLUBES FHD','Premiere 01 Clubes (FULL HD)','PREMIERE 01 CLUBES [1080P] | HEVC 60FPS','PREMIERE 01 CLUBES | HD','PREMIERE 01 CLUBES-SD','PREMIERE 01 CLUBES [4K/UHD]']){
+  assert.equal(q(title).base,'PREMIERE 01 CLUBES',title);
+}
+assert.equal(q('PREMIERE 01 CLUBES [1080P] | HEVC 60FPS').label,'FHD · H265 · 60FPS');
+assert.equal(q('PREMIERE 01 CLUBES UHD').rank>q('PREMIERE 01 CLUBES FHD').rank,true);
+assert.equal(q('HBO (HEVC)').label,'H265');
+for(const unique of ['PREMIERE 02 CLUBES HD','PREMIERE 1 HD','PREMIERE 01 SPORTS HD']){
+  assert.notEqual(q(unique).base,q('PREMIERE 01 CLUBES HD').base);
+}
+for(const unique of ['HBO 2 HD','HBO PLUS HD','HBO 1080 FHD','HBO (PLUS HD)','HBO HD PLUS']){
+  assert.notEqual(q(unique).base,q('HBO HD').base);
+}
+assert.equal(q('CULT FULL HD 60 FPS').base,'CULT');
+assert.equal(q('HBO [SD] (H.265)').label,'SD · H265');
+assert.equal(q('HD').base,'HD');
+console.log('Conservative IPTV quality grouping and ordering passed');
+const hlsStart=source.indexOf('function nativeLiveVariants(');
+const hlsEnd=source.indexOf('function readNativeLiveVariants(',hlsStart);
+assert.ok(hlsStart>=0&&hlsEnd>hlsStart);
+sandbox.URL=URL;
+vm.runInNewContext(source.slice(hlsStart,hlsEnd),sandbox);
+const ticket='T'.repeat(43);
+const master='https://tv.example/api/device/tv-media/'+ticket+'/main.m3u8';
+const first='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1234000,RESOLUTION=1280x720\n';
+const second='#EXT-X-STREAM-INF:BANDWIDTH=999999,RESOLUTION=640x480\n';
+const normal=sandbox.nativeLiveVariants(first+'hd.m3u8\n'+second+'sd.m3u8',master,ticket);
+assert.equal(normal.length,2);
+assert.equal(normal[0].rank,720);
+assert.equal(normal[0].url,new URL('hd.m3u8',master).href);
+assert.equal(sandbox.nativeLiveVariants(first+'https://other.example/hd.m3u8\n'+second+'http://tv.example/sd.m3u8',master,ticket).length,0);
+assert.equal(sandbox.nativeLiveVariants(first.replace('RESOLUTION','AUDIO="alternate",RESOLUTION')+'hd.m3u8\n'+second+'sd.m3u8',master,ticket).length,0);
+console.log('Native HLS parsing honors relay scope and preserves rendition groups');
