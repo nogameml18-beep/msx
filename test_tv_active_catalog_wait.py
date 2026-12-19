@@ -81,6 +81,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
         self.assertTrue(polled.value.json()['catalog_v3'])
         expect(page.locator('#activation')).to_be_hidden()
         expect(page.locator('.homeHero')).to_be_visible()
+        expect(page.locator('#wvHomePreload')).to_have_count(0)
         page.locator('#topNav [data-nav=home]').focus()
         page.keyboard.press('ArrowRight')
         expect(page.locator('#topNav [data-nav=live]')).to_be_focused()

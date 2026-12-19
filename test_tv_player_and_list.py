@@ -39,6 +39,7 @@ class TvPlayerAndList(unittest.TestCase):
     @staticmethod
     def settings(page):
         expect(page.locator('#settingsShortcut')).to_be_visible()
+        expect(page.locator('#wvHomePreload')).to_have_count(0)
         page.locator('#settingsShortcut').focus()
         page.keyboard.press('Enter')
         expect(page.locator('.settingsScreen')).to_be_visible()

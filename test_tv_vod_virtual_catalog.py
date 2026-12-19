@@ -120,6 +120,7 @@ class VodVirtualCatalogTests(unittest.TestCase):
         page.goto(self.origin+'/tv?from=msx')
         tab = page.locator(f'#topNav [data-nav={kind}]')
         expect(tab).to_be_visible()
+        expect(page.locator('#wvHomePreload')).to_have_count(0, timeout=5500)
         self.remote(page,tab)
         root = page.locator(f'.wvVodCatalog[data-kind={kind}]')
         expect(root).to_be_visible()

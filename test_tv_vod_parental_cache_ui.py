@@ -79,6 +79,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         page.route('https://art.example.invalid/**',art)
         page.goto(self.tv_origin+'/tv?from=msx',wait_until='domcontentloaded')
         expect(page.locator('.homeHero h1')).to_be_visible()
+        expect(page.locator('#wvHomePreload')).to_have_count(0, timeout=5500)
         return page
 
     @staticmethod

@@ -112,6 +112,7 @@ class HomeTvProfileCacheTests(unittest.TestCase):
         expect(page.locator('.homeHero h1')).to_have_text('Aurora')
         expect(page.locator('.homeRankings .rankRail')).to_have_count(2)
         expect(page.locator('.homeRankings .rankRail').first.locator('.tile')).to_have_count(10)
+        expect(page.locator('#wvHomePreload')).to_have_count(0)
 
     def measure_profile_switch(self, page):
         select = page.locator('.profileChoice').filter(has_text='Segundo')
