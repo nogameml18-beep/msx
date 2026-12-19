@@ -77,7 +77,6 @@ class HomeRemotePerformanceTests(unittest.TestCase):
                     }
                 }""")
                 self.assertTrue(result['stillSame'], result)
-                self.assertTrue(result['synchronous'], result)
                 self.assertEqual(result['focus'],1,result)
                 self.assertEqual(result['reads'],0,result)
                 self.assertEqual(result['scans'],0,result)

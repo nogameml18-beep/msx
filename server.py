@@ -570,13 +570,14 @@ body.wvHome .homeHero{position:relative;isolation:isolate;align-items:flex-end;m
 }
 /* Only the MSX Home is composited. The header and all playback surfaces stay outside. */
 body.wvHome.wvHomeTrack:not(.entry-mode) #catalog{
- position:fixed;inset:0;overflow:hidden;padding:0 3vw;background:#08080d
+ position:fixed;inset:0;overflow:hidden;overflow:clip;padding:0 3vw;background:#08080d
 }
 body.wvHome.wvHomeTrack:not(.entry-mode) .top{position:fixed;isolation:isolate}
 body.wvHome.wvHomeTrack .wvHomeView{
- position:relative;display:flow-root;padding-bottom:18px;transform:translate3d(0,0,0)
+ position:relative;display:flow-root;padding-bottom:18px;transform:translate3d(0,0,0);
+ will-change:transform;backface-visibility:hidden
 }
-body.wvHome.wvHomeTrack .wvHomeView.wvHomeCameraMove{transition:transform var(--wv-track-ms,95ms) ease-out}
+body.wvHome.wvHomeTrack .wvHomeView.wvHomeCameraMove{transition:transform var(--wv-track-ms,180ms) var(--wv-track-ease,cubic-bezier(.16,1,.3,1))}
 /* Only inner artwork is paint-contained: the cursor outline belongs outside it. */
 body.wvHome #content .tile .poster,body.wvHome #content .continueArt,
 .wvUnifiedShell .channelLogo{contain:layout style paint}
@@ -745,14 +746,15 @@ body.wvHome.wvHomeTrack #content .homeUtilities{
 }
 body.wvHome.wvHomeTrack #content .wvPivotShelf h2{margin:0 0 2px;font-size:clamp(17px,2.4vh,26px);line-height:1.2}
 body.wvHome.wvHomeTrack #content [data-wv-pivot]{
- display:block;overflow:hidden;padding:0;margin:0;scroll-padding:0;scroll-behavior:auto;overflow-anchor:none;
+ display:block;overflow:hidden;overflow:clip;padding:0;margin:0;scroll-padding:0;scroll-behavior:auto;overflow-anchor:none;
 }
 body.wvHome.wvHomeTrack .wvPivotTrack{
  display:grid;position:relative;width:max-content;min-width:100%;max-width:none;box-sizing:border-box;
  grid-auto-flow:column;grid-auto-columns:var(--wvPivotCard);gap:var(--wvPivotGap);
  align-items:start;padding:5px 8px 7px;transform:translate3d(0,0,0);
+ will-change:transform;backface-visibility:hidden;
 }
-body.wvHome.wvHomeTrack .wvPivotTrack.wvPivotMove{transition:transform var(--wv-track-ms,95ms) ease-out}
+body.wvHome.wvHomeTrack .wvPivotTrack.wvPivotMove{transition:transform var(--wv-track-ms,180ms) var(--wv-track-ease,cubic-bezier(.16,1,.3,1))}
 body.wvHome.wvHomeTrack #content [data-wv-pivot] .tile,
 body.wvHome.wvHomeTrack #content [data-wv-pivot] .continueCard{
  width:100%;min-width:0;max-width:none;padding:0;overflow:visible;border-color:transparent;position:relative;
@@ -1109,7 +1111,20 @@ body.wvHome.wvHomeTrack.wv-remote .top button:focus:not(.tv-focused){
  outline:none!important;box-shadow:none!important
 }
 body.wvHome.wvHomeTrack.wv-remote #catalog .tile:focus:not(.tv-focused) .poster{outline:none!important}
-body.wvHome.wvHomeTrack.wv-nav-burst{--wv-track-ms:75ms}
+body.wvHome.wvHomeTrack.wv-nav-burst{--wv-track-ms:130ms;--wv-track-ease:linear}
+/* Geometry and border widths never change. The inset white outline and the
+   preallocated purple ring paint only the previous and next focus markers. */
+body.wvHome.wvHomeTrack #content .wvPivotTrack .poster,
+body.wvHome.wvHomeTrack #content .wvPivotTrack .continueArt{
+ overflow:visible;contain:layout style;transform:none!important;transition:none!important
+}
+body.wvHome.wvHomeTrack #content .wvPivotTrack img{border-radius:10px}
+body.wvHome.wvHomeTrack #content .tv-poster-focused :is(.poster,.continueArt)::after{
+ inset:4px;border:2px solid #a855f7;box-shadow:none
+}
+body.wvHome.wvHomeTrack :is(.top,.wvHomeView) .tv-focused:not(.tv-poster-focused):not(video){
+ box-shadow:none!important;border-color:#a855f7!important
+}
 
 /* Keep the decision legible regardless of the previous focus/primary style. */
 #cinemaExitCancel,#cinemaExitConfirm{background:#21182d;color:#fff;border:1px solid #766289}
@@ -1498,7 +1513,10 @@ function tile(i,rank,opts){
    activateDeferredPoster(b._wvPosterImage);
    var hero=homeNavHero;
    var neighbors=[b.nextElementSibling,b.previousElementSibling].map(function(node){return node&&node._wvHeroCandidate}).filter(Boolean);
-   if(hero)drawHero(hero,hero._wvSlides&&hero._wvSlides.length?hero._wvSlides:[i],i,null,neighbors)
+   if(hero)homeWhenQuiet().then(function(ok){
+    if(ok&&active&&!playing&&homeView()&&document.activeElement===b&&homeNavHero===hero)
+     drawHero(hero,hero._wvSlides&&hero._wvSlides.length?hero._wvSlides:[i],i,null,neighbors)
+   })
   })
  }
  b.title=name;b.setAttribute('aria-label',name);b.dataset.itemKey=itemKey(i);
@@ -1511,7 +1529,7 @@ function homeRailItems(rail,entries,rank,priority,onPosterError){
  var state=rail._wvShelf||(rail._wvShelf={shown:0,entries:[],rank:!!rank,priority:!!priority,
     nodes:Object.create(null)});
  state.entries=homeUnique(entries);state.rank=!!rank;state.priority=!!priority;state.onPosterError=onPosterError;
- state.shown=Math.min(state.entries.length,rank?10:Math.max(12,state.shown));
+ state.shown=Math.min(state.entries.length,rank?10:20);
  drawHomeRail(rail,state);
 }
 function drawHomeRail(rail,state){
@@ -1532,13 +1550,6 @@ function drawHomeRail(rail,state){
  }
  Object.keys(old).forEach(function(key){if(old[key]!==next[key])old[key].remove()});
  state.nodes=next
-}
-function homeRailExtend(rail,item){
- if(rail&&rail._wvAppendNear)rail._wvAppendNear(item.node);
- var state=rail&&rail._wvShelf;
- if(!state||state.rank||state.shown>=state.entries.length||item.index<state.shown-2)return;
- state.shown=Math.min(state.entries.length,state.shown+4);
- drawHomeRail(rail,state)
 }
 function heroVisible(h){if(document.hidden)return false;var r=h.getBoundingClientRect();return r.top>=-4&&r.bottom<=window.innerHeight+4}
 function syncHeroDots(h,dots,arr){
@@ -1832,12 +1843,8 @@ var section=el('section','section continueSection'),head=el('div','sectionHead')
 var mounted=0;function appendContinue(end){var start=mounted;mounted=Math.min(end,records.length);records.slice(start,mounted).forEach(function(r,at){var index=start+at,i=r.item,card=el('div','continueCard');card._wvContinueIndex=index;var b=btn('',function(){resumeItem(Object.assign({},i,{position:i.completed?0:i.position}))},'continueTile'),art=el('div','continueArt');art.appendChild(el('span',homeView()?'wvCoverPlaceholder':'continuePlay',homeView()?homeTitle(i.seriesName||i.name):'▶'));var track=el('div','continueTrack'),bar=el('div','continueFill');bar.style.width=(i.completed?100:Math.max(0,Math.min(100,100*i.position/(i.duration||1))))+'%';track.appendChild(bar);art.appendChild(track);b.appendChild(art);b.appendChild(el('strong','continueName',homeView()?homeTitle(i.seriesName||i.name):i.seriesName||i.name));var remain=Math.ceil((i.duration-i.position)/60),label=i.kind==='episode'?'T'+i.season+' · E'+i.episode+' · ':'';var caption=el('small','caption',label+(i.completed?'Concluído':r.resumable?'Faltam '+remain+' min':'Parou em '+Math.floor((i.position||0)/60)+' min'));b.appendChild(caption);b.dataset.personalKey=r.key;b.dataset.itemKey=itemKey(i);card.appendChild(b);if(r.resumable){var remove=btn('×',function(){if(!coversCurrent()||!card.isConnected)return;if(!removeWatchingTitle(i,r.key,version))return;var sibling=card.nextElementSibling||card.previousElementSibling,cardTrack=card.parentNode;card.remove();if(!cardTrack.children.length){var container=section.parentNode;section.remove();var first=container&&container.querySelector('.heroActions button');if(usableFocus(first))remoteFocus(first)}else if(sibling)remoteFocus(sibling.querySelector('.continueTile'))},'resumeRemove');remove.setAttribute('aria-label','Remover '+i.name+' de Continue assistindo');card.appendChild(remove)}rail.appendChild(card);
 bindRecentCover(i,b,art,coversCurrent,index<8||!homeView())
 })}
-appendContinue(12);
+appendContinue(homeCameraActive()?20:12);
 if(homeCameraActive())homePivotMount(rail);
-if(homeView())rail._wvAppendNear=function(node){
- var card=node.closest('.continueCard');
- if(card&&card._wvContinueIndex>=mounted-2&&coversCurrent()&&mounted<records.length)appendContinue(mounted+4)
-};
 function coversCurrent(){return active&&!playing&&v3&&v3.version===version&&requestSerial===serial&&profileId===profile&&profileDevice===device&&token===sourceToken&&section.isConnected}
 }
 function homePersonalRows(parent,onlyFavorites){
@@ -4828,7 +4835,7 @@ function adjacentRemoteRail(rail,a,step){var card=rail.classList.contains('conti
 /* Home navigation graph: invalidate on structure or viewport changes, not on focus.
    The arrow path is an index lookup. One animation frame commits the last
    requested focus and deterministic scroll; intermediate repeats do not repaint. */
-var homeNavGraph=null,homeNavDirty=true,homeNavPending=null,homeNavFrame=0,homeNavObserver=null,homeNavHero=null;
+var homeNavGraph=null,homeNavDirty=true,homeNavPending=null,homeNavFrame=0,homeNavObserver=null,homeNavHero=null,homePaintItem=null;
 function homeNavAlive(){return !playing&&active&&homeView()&&homeNavHero&&homeNavHero.isConnected&&remoteRoot()===document}
 var homeCameraRoot=null,homeCameraY=0,homeCameraQuiet=0,homeCameraFrame=0,homeCameraResize=null,homeCameraIdle=0,homeCameraIdleKind='',homeCameraWarmRow=null,homeCameraWarmGraph=null,homeCameraCommitting=false;
 var homeCameraKeys=[],homeCameraEnter=false,homeCameraUnclip=0,homeCameraDecode=null,homeLastDirection=-Infinity;
@@ -4852,6 +4859,14 @@ function homeCameraMount(root){
  homeCameraRoot=root;homeCameraY=0;homeCameraKeys=[];homeCameraEnter=false;homeCameraWarmRow=null;homeCameraWarmGraph=null;homeNavDirty=true;homeNavPending=null;
  if(!root)return;
  root.classList.remove('wvHomeCameraMove');root.style.transform='translate3d(0,0,0)';
+ if(!root._wvCameraListener){
+  root._wvCameraListener=true;
+  root.addEventListener('transitionend',function(e){
+   if(e.target===root&&e.propertyName==='transform'&&homeCameraRoot===root&&homeCameraY===0){
+    clearTimeout(homeCameraUnclip);document.body.classList.remove('wvHomeShelves')
+   }
+  })
+ }
  homeNavObserve();
  if(typeof ResizeObserver==='function'){
   homeCameraResize=new ResizeObserver(homeNavInvalidate);
@@ -4874,31 +4889,19 @@ function homeCameraRefresh(invalidate){
 }
 function homeNavInvalidate(){homeCameraRefresh(true)}
 function homeCameraWrite(y,animated){
- if(!homeCameraRoot)return;
- var viewport=$('catalog'),nativeScroll=viewport.scrollTop;
- // Direct/pointer focus can scroll an overflow:hidden viewport natively.
- // Normalize once, without animating from the combination of both offsets.
- if(nativeScroll)viewport.scrollTop=0;
- if(y!==homeCameraY||nativeScroll){
-  homeCameraRoot.classList.toggle('wvHomeCameraMove',!!animated&&!nativeScroll);
-  if(y!==homeCameraY){
-   clearTimeout(homeCameraUnclip);
-   // Preserve the opaque, clipped safe area until the returning transform settles.
-   if(y>0)document.body.classList.add('wvHomeShelves');
-   else if(animated&&!nativeScroll&&!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)){
-    var returning=homeCameraRoot;
-    function unclip(){
-     if(homeCameraRoot!==returning||homeCameraY!==0)return;
-     var matrix=getComputedStyle(returning).transform||'',values=matrix.replace(/^matrix(?:3d)?\(/,'').replace(/\)$/,'').split(',');
-     var offset=Number(values.length===16?values[13]:values[5])||0;
-     if(Math.abs(offset)>.5){homeCameraUnclip=setTimeout(unclip,32);return}
-     document.body.classList.remove('wvHomeShelves')
-    }
-    homeCameraUnclip=setTimeout(unclip,180)
-   }else document.body.classList.remove('wvHomeShelves');
-   homeCameraY=y;homeCameraRoot.style.transform='translate3d(0,'+(-y)+'px,0)'
-  }
- }
+ if(!homeCameraRoot||y===homeCameraY)return;
+ var root=homeCameraRoot;
+ root.classList.toggle('wvHomeCameraMove',!!animated);
+ clearTimeout(homeCameraUnclip);
+ if(y>0)document.body.classList.add('wvHomeShelves');
+ else if(animated&&!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)){
+  // Only the final transition back to zero uncovers the Hero. No transform
+  // polling or geometric reads while a compositor animation is running.
+  homeCameraUnclip=setTimeout(function(){
+   if(homeCameraRoot===root&&homeCameraY===0)document.body.classList.remove('wvHomeShelves')
+  },235)
+ }else document.body.classList.remove('wvHomeShelves');
+ homeCameraY=y;root.style.transform='translate3d(0,'+(-y)+'px,0)';
 }
 function homePivotMount(rail,x){
  var track=rail._wvPivot;
@@ -4910,16 +4913,15 @@ function homePivotMount(rail,x){
 }
 function homePivotWrite(row,x,animated){
  var rail=row.rail,track=row.track;if(!rail||!track)return;
- var left=rail.scrollLeft;if(left)rail.scrollLeft=0;
  x=Math.max(0,Math.min(row.maxX,x));
- if(x===rail._wvPivotX&&!left)return;
- track.classList.toggle('wvPivotMove',!!animated&&!left);
+ if(x===rail._wvPivotX)return;
+ track.classList.toggle('wvPivotMove',!!animated);
  rail._wvPivotX=x;track.style.transform='translate3d('+(-x)+'px,0,0)'
 }
 function homeCameraPosition(item,row,graph,animated){
  if(row.reset){homeCameraWrite(0,animated);homeCameraWarm(item,graph);return}
  if(row.track){
-  if(row.rail.contains(item.node)){row.rail._wvPivotFocus=item.node;homePivotWrite(row,item.left-row.anchor,animated)}
+  if(row.rail.contains(item.node)){row.rail._wvPivotFocus=item.node;homePivotWrite(row,item.pivotX,animated)}
   var upper=graph.rows[item.row+1]&&graph.rows[item.row+1].track?row:graph.rows[item.row-1],currentY=homeCameraY;
   if(!upper||!upper.track)upper=row;
   if(currentY<=0||row.y-currentY<graph.headerHeight-1||row.bottom-currentY>graph.viewportHeight+1)
@@ -5014,12 +5016,14 @@ function homeNavBuild(){
  function add(nodes,rail,reset,section){
   var track=camera&&rail&&rail._wvPivot,railBox=rail?rail.getBoundingClientRect():null,items=[];
   var maxX=track?Math.max(0,track.scrollWidth-rail.clientWidth):0,anchor=track&&track.firstElementChild?track.firstElementChild.offsetLeft:0;
-  if(track&&(rail._wvPivotX>maxX||rail.scrollLeft))homePivotWrite({rail:rail,track:track,maxX:maxX},rail._wvPivotX,false);
+  if(track&&rail._wvPivotX>maxX)homePivotWrite({rail:rail,track:track,maxX:maxX},rail._wvPivotX,false);
+  var stride=track&&track.children.length>1?track.children[1].offsetLeft-anchor:0;
   nodes.forEach(function(n){
    if(!usableFocus(n))return;
    var card=n.closest('.continueCard')||n,z=card.getBoundingClientRect(),index=items.length;
-   var item={node:n,poster:!!n.querySelector('.poster,.continueArt'),row:rows.length,index:index,left:track&&card.parentNode===track?card.offsetLeft:railBox?z.left-railBox.left+rail.scrollLeft:0,right:railBox?z.right-railBox.left+rail.scrollLeft:0,
+   var item={node:n,poster:!!n.querySelector('.poster,.continueArt'),bookmark:{key:tvIdentity(n),zone:(tvZone(n)||root).className,index:index},row:rows.length,index:index,left:track&&card.parentNode===track?card.offsetLeft:railBox?z.left-railBox.left+rail.scrollLeft:0,right:railBox?z.right-railBox.left+rail.scrollLeft:0,
     y:z.top-origin,bottom:z.bottom-origin,x:(z.left+z.right)/2};
+   item.pivotX=stride>0?Math.min(maxX,Math.max(0,Math.round((item.left-anchor)/stride)*stride)):0;
    items.push(item);map.set(n,item)
   });
   var box=section&&section.getBoundingClientRect();
@@ -5055,18 +5059,18 @@ function homeNavCommit(){
  var pending=homeNavPending,activate=homeCameraEnter;homeNavPending=null;homeCameraEnter=false;
  if(!pending||!homeNavAlive()||!pending.item.node.isConnected||(document.activeElement!==pending.origin&&document.activeElement!==document.body)){tvQueueRepair();return}
  var item=pending.item,row=pending.row,camera=homeCameraActive(),target=item.node;
- homeCameraCommitting=true;
+ // Focus and transform are committed in the same requestAnimationFrame.
+ if(camera)homeCameraPosition(item,row,homeNavGraph,true);
+ homeCameraCommitting=true;homePaintItem=camera?item:null;
  try{target.focus({preventScroll:true})}catch(e){target.focus()}
- finally{homeCameraCommitting=false}
+ finally{homeCameraCommitting=false;homePaintItem=null}
  if(row.rail&&!row.track&&row.rail.contains(target)){
   var left=row.rail.scrollLeft,margin=5,right=left+row.width;
   if(item.left<left+margin)row.rail.scrollLeft=Math.max(0,item.left-margin);
   else if(item.right>right-margin)row.rail.scrollLeft=item.right-row.width+margin
  }
  if(camera){
-  homeCameraPosition(item,row,homeNavGraph,true);
   homeWarmVisible(item,row,homeNavGraph);
-  homeRailExtend(row.rail,item);
   if(activate&&target.tagName==='BUTTON')target.click()
   return
  }
@@ -5104,7 +5108,6 @@ function homeRemoteKey(key,activeNode){
   next=graph.homeTab;context=graph.rows[0]
  }else return false;
  if(next&&next!==from){
-  if(camera)tvPaint(next.node,next.poster);
   homeNavPending={item:next,row:context,origin:activeNode};
   if(!homeNavFrame)homeNavFrame=requestAnimationFrame(homeNavCommit)
  }else if(from&&row.reset&&key==='ArrowUp'&&!homeNavPending){homeNavTop()}
@@ -5239,7 +5242,7 @@ function tvArrowAllowed(e,key){
  // Live's grid/guide owns the vertical repeat cadence; do not throttle twice.
  if(/^(ArrowUp|ArrowDown)$/.test(key)&&!playing&&liveUnifiedView&&liveUnifiedView.valid())return true;
  var now=typeof performance!=='undefined'?performance.now():Date.now();
- if(e.repeat&&tvLastKey===key&&now-tvLastAt<95)return false;
+ if(e.repeat&&tvLastKey===key&&now-tvLastAt<(homeCameraActive()?120:95))return false;
  tvLastKey=key;tvLastAt=now;return true
 }
 var tvMove=null,tvMoveFrame=0;
@@ -5306,10 +5309,14 @@ function tvInit(){
  document.body.classList.add('wv-tv-focus');
  document.addEventListener('focusin',function(e){
   if(!tvEnabled())return;
+  if(homePaintItem&&homePaintItem.node===e.target){
+   tvPaint(e.target,homePaintItem.poster);tvFocused=e.target;tvFocusScope='screen:home';
+   tvBookmarks[tvFocusScope]=homePaintItem.bookmark;return
+  }
   var root=tvRoot();if(tvAccept(e.target,root))tvMark(e.target,root);else tvQueueRepair()
  });
  document.addEventListener('focusout',function(){if(!homeCameraCommitting)tvQueueRepair()});
- window.addEventListener('keyup',function(e){if(normalizedRemoteKey(e)===tvLastKey){if(homeNavPending&&!homeCameraActive())homeNavCommit();tvLastKey='';tvLastAt=-Infinity}},true);
+ window.addEventListener('keyup',function(e){if(normalizedRemoteKey(e)===tvLastKey){if(homeNavPending&&!homeCameraActive())homeNavCommit();document.body.classList.remove('wv-nav-burst');tvLastKey='';tvLastAt=-Infinity}},true);
  window.addEventListener('blur',function(){tvLastKey='';tvLastAt=-Infinity});
  window.addEventListener('resize',function(){tvGraphInvalid();tvQueueRepair()});
  if(typeof MutationObserver==='function'){
@@ -5327,7 +5334,7 @@ document.addEventListener('keydown',function(e){
  if(direction&&msxCinema&&!playing)homeCameraQuiet=performance.now()+500;
  if(!tvArrowAllowed(e,key)){e.preventDefault();return}
  if(direction&&msxCinema&&homeView()&&!playing){
-  var now=performance.now(),burst=e.repeat||now-homeLastDirection<110;homeLastDirection=now;
+  var now=performance.now(),burst=e.repeat;homeLastDirection=now;
   document.body.classList.toggle('wv-nav-burst',burst);
  }
  if(key==='Enter'&&tvMove&&tvMove.origin===document.activeElement&&e.target.tagName==='BUTTON'){if(!e.repeat)tvMove.activate=true;e.preventDefault();return}

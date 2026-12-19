@@ -29,9 +29,9 @@ class HomeVerticalTests(unittest.TestCase):
             with self.subTest(width=width):
                 page.set_viewport_size({'width':width,'height':height})
                 header.focus()
-                expect(track).to_have_css('will-change','auto')
+                expect(track).to_have_css('will-change','transform')
                 expect(page.locator('#catalog')).to_have_css('position','fixed')
-                expect(page.locator('#catalog')).to_have_css('overflow-y','hidden')
+                expect(page.locator('#catalog')).to_have_css('overflow-y','clip')
                 page.evaluate("""() => {
                     window.rows = [...document.querySelectorAll('.wvHomeView .rail,.wvHomeView .continueRail,.homeUtilities section')];
                     window.cards = window.rows.map(row=>[...row.children]);
@@ -103,7 +103,7 @@ class HomeVerticalTests(unittest.TestCase):
             expect(page.locator('.continueName')).to_have_text('O Viajante')
             remove=page.locator('.resumeRemove')
             remove.focus()
-            expect(page.locator('.wvHomeView')).to_have_css('will-change','auto')
+            expect(page.locator('.wvHomeView')).to_have_css('will-change','transform')
             page.keyboard.press('Enter')
             expect(page.locator('.continueSection')).to_have_count(0)
             hero=page.locator('.homeHero .heroActions .primary')
