@@ -29,9 +29,9 @@ class HomeVerticalTests(unittest.TestCase):
             with self.subTest(width=width):
                 page.set_viewport_size({'width':width,'height':height})
                 header.focus()
-                page.wait_for_function("getComputedStyle(document.querySelector('.wvHomeView')).willChange==='transform'")
+                expect(track).to_have_css('will-change','transform')
                 expect(page.locator('#catalog')).to_have_css('position','fixed')
-                expect(page.locator('#catalog')).to_have_css('overflow-y','hidden')
+                expect(page.locator('#catalog')).to_have_css('overflow-y','clip')
                 page.evaluate("""() => {
                     window.rows = [...document.querySelectorAll('.wvHomeView .rail,.wvHomeView .continueRail,.homeUtilities section')];
                     window.cards = window.rows.map(row=>[...row.children]);
