@@ -1,0 +1,166 @@
+import io
+import http.client
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import admin_multiplatform as multi
+import credits
+import server
+from catalog_jobs import CatalogJobs
+
+
+class MultiplatformTests(unittest.TestCase):
+    def setUp(self):
+        directory=tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root=Path(directory.name)
+        self.db=self.root/'devices.sqlite3'
+        context=patch.multiple(server,DB=self.db,PASSWORD='test-admin-credential',CATALOG_V3=None,ADMIN_EMAIL='admin@example.test',PUBLIC='',PUBLIC_ORIGINS={},
+                               SESSIONS={},ATTEMPTS={})
+        context.start()
+        self.addCleanup(context.stop)
+
+    def test_migration_populated_and_idempotent(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute('CREATE TABLE devices(code TEXT PRIMARY KEY, tokenhash TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT "", expires INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, playlist TEXT NOT NULL DEFAULT "[]", seen INTEGER NOT NULL)')
+            db.execute('INSERT INTO devices VALUES (?,?,?,?,?,?,?)',('AABBCCDDEE','old-hash','Projetor',1234,0,'[]',1000))
+        server.init()
+        server.init()
+        with server.connect() as db:
+            row=db.execute('SELECT * FROM devices').fetchone()
+            self.assertEqual((row['code'],row['tokenhash'],row['name'],row['expires']),('AABBCCDDEE','old-hash','Projetor',1234))
+            self.assertEqual(multi.device_fields(row,1001),dict(platform='msx_generic',app_version=None,
+                ui_mode='auto',player_config=multi.PLAYER_DEFAULT,last_seen_at=1000,force_logout_at=None,status='active',expires_at=1234,parental_pin_enabled=False))
+
+    def start_http(self):
+        server.init(); server.init()
+        http=server.BoundedHTTPServer(('127.0.0.1',0),server.Handler)
+        self.addCleanup(http.server_close)
+        threading.Thread(target=http.serve_forever,daemon=True).start()
+        self.addCleanup(http.shutdown)
+        self.port=http.server_port
+
+    def request(self,method,path,body=None,*,cookie=None,bearer=None):
+        headers={}
+        if body is not None:headers['Content-Type']='application/json'
+        if cookie:headers['Cookie']=cookie
+        if bearer:headers['Authorization']='Bearer '+bearer
+        client=http.client.HTTPConnection('127.0.0.1',self.port,timeout=3)
+        try:
+            client.request(method,path,json.dumps(body) if body is not None else None,headers)
+            response=client.getresponse()
+            return response.status,json.loads(response.read()),response.getheader('Set-Cookie')
+        finally:client.close()
+
+    def test_auth_metadata_scopes_notices_and_actions(self):
+        self.start_http()
+        _,device,_=self.request('POST','/api/device/register',{})
+        _,other,_=self.request('POST','/api/device/register',{})
+        token=device['token'];code=device['code'];mac=device['mac']
+        endpoint=f'/api/device/bootstrap?mac={mac}&platform=android_tv&version=1.2.3'
+        self.assertEqual(self.request('GET',endpoint)[0],401)
+        self.assertEqual(self.request('GET',endpoint,bearer=other['token'])[0],401)
+        with server.connect() as db:
+            row=db.execute('SELECT platform,app_version,last_seen_at FROM devices WHERE code=?',(code,)).fetchone()
+            self.assertEqual(tuple(row),('msx_generic',None,None))
+            db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())+86400,code))
+        status,boot,_=self.request('GET',endpoint,bearer=token)
+        self.assertEqual((status,boot['platform'],boot['app_version'],boot['status']),(200,'android_tv','1.2.3','active'))
+        self.assertNotIn(token,json.dumps(boot))
+        self.assertFalse(boot['parental_pin_enabled'])
+        self.assertEqual(boot['expires_at'],boot['expires'])
+        _,retained,_=self.request('GET',f'/api/device/bootstrap?mac={mac}',bearer=token)
+        self.assertEqual((retained['platform'],retained['app_version']),('android_tv','1.2.3'))
+        self.assertEqual(retained['player_config'],multi.PLAYER_DEFAULT)
+        self.assertEqual(boot['playlists'],[])
+
+        route=f'/api/admin/devices/{mac}/config'
+        self.assertEqual(self.request('POST',route,{'ui_mode':'animated'})[0],401)
+        self.assertEqual(self.request('GET','/api/admin/dashboard/summary')[0],401)
+        self.assertEqual(self.request('GET','/api/admin/app-notice')[0],401)
+        _,_,session=self.request('POST','/api/admin/login',{'email':'admin@example.test','password':server.PASSWORD})
+        cookie=session.split(';')[0]
+        self.assertEqual(self.request('POST',route,{'expires':1},cookie=cookie)[0],400)
+        _,cfg,_=self.request('POST',route,{'ui_mode':'performance','player_config':{'mode':'stable'}},cookie=cookie)
+        self.assertEqual(cfg['player_config'],dict(multi.PLAYER_DEFAULT,buffer_mode='high'))
+        action=f'/api/admin/devices/{mac}/actions'
+        self.assertEqual(self.request('POST',action,{'action':'renew','plan':'annual','reason':'Solicitação anual','request_id':'year-fixture-00001'},cookie=cookie)[0],400)
+        self.assertEqual(self.request('POST',action,{'action':'reset_pin'},cookie=cookie)[0],501)
+        _,logout,_=self.request('POST',action,{'action':'force_logout'},cookie=cookie)
+        self.assertIsInstance(logout['force_logout_at'],int)
+        self.assertTrue(logout['requires_client_support'])
+        self.assertEqual(self.request('POST',action,{'action':'block'},cookie=cookie)[1]['status'],'blocked')
+        self.assertEqual(self.request('POST',action,{'action':'unblock'},cookie=cookie)[1]['status'],'active')
+        notice={'message':'Nova versão disponível','target':'android','active':True,'recommended_android_version':'2.0.0'}
+        self.assertEqual(self.request('POST','/api/admin/app-notice',notice,cookie=cookie)[0],200)
+        self.assertEqual(self.request('GET',endpoint,bearer=token)[1]['notice_message'],notice['message'])
+        tv=f'/api/device/bootstrap?mac={mac}&platform=msx_lg'
+        self.assertIsNone(self.request('GET',tv,bearer=token)[1]['app_notice'])
+        _,summary,_=self.request('GET','/api/admin/dashboard/summary',cookie=cookie)
+        self.assertEqual((summary['total_devices'],summary['active_devices'],summary['expiring_devices']),(2,1,1))
+        self.assertIsNone(summary['credits'])
+        legacy=self.request('POST','/api/device/status',{'token':token})[1]
+        self.assertEqual(set(legacy),{'code','mac','status','expires','revision','force_logout_at'})
+
+    def test_bootstrap_and_selection_use_only_same_device_ready_lists(self):
+        self.start_http()
+        jobs=CatalogJobs(self.root/'catalog.db')
+        self.addCleanup(jobs.close)
+        server.CATALOG_V3=jobs
+        _,device,_=self.request('POST','/api/device/register',{})
+        _,other,_=self.request('POST','/api/device/register',{})
+        code=device['code'];other_code=other['code']
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=?',(int(time.time())+86400,))
+        m3u=b'#EXTM3U\n#EXTINF:-1,Canal\nhttps://fixture.invalid/live/provider-password/1.ts\n'
+        for owner in (code,other_code):jobs.store.import_stream(owner,io.BytesIO(m3u))
+        endpoint=f'/api/device/bootstrap?mac={device["mac"]}&platform=android_mobile'
+        _,boot,_=self.request('GET',endpoint,bearer=device['token'])
+        self.assertEqual(boot['playlists'],[{'id':code,'name':'Lista principal','count':1,'mode':'m3u','selected':True}])
+        self.assertNotIn('provider-password',json.dumps(boot))
+        _,_,session=self.request('POST','/api/admin/login',{'email':'admin@example.test','password':server.PASSWORD})
+        cookie=session.split(';')[0]
+        route=f'/api/admin/devices/{device["mac"]}/config'
+        self.assertEqual(self.request('POST',route,{'playlist_id':other_code},cookie=cookie)[0],400)
+        self.assertEqual(self.request('POST',route,{'playlist_id':code},cookie=cookie)[0],200)
+
+
+    def test_reseller_renewal_is_owner_scoped_and_idempotent(self):
+        self.start_http()
+        _,owned,_=self.request('POST','/api/device/register',{})
+        _,foreign,_=self.request('POST','/api/device/register',{})
+        password='test-reseller-credential'
+        now=int(time.time())
+        with server.connect() as db:
+            db.execute("INSERT INTO client_groups(id,name) VALUES (1,'Própria'),(2,'Outra')")
+            for group,email in ((1,'seller@example.test'),(2,'other@example.test')):
+                salt=f'{group:032x}'
+                db.execute("INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?)",
+                           (group,email,salt,server.reseller_hash(password,salt)))
+                db.execute('INSERT INTO annual_access(group_id,enabled) VALUES (?,1)',(group,))
+            db.executemany("INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'annual')",
+                           ((owned['code'],1),(foreign['code'],2)))
+            db.execute('UPDATE devices SET expires=?',(now+86400,))
+            credits.adjust(db,{'group_id':1,'delta':1,'request_id':'fixture-wallet-0001','reason':'Saldo de teste'},'admin',now)
+        _,_,session=self.request('POST','/api/admin/login',{'email':'seller@example.test','password':password})
+        cookie=session.split(';')[0]
+        _,summary,_=self.request('GET','/api/admin/dashboard/summary',cookie=cookie)
+        self.assertEqual((summary['total_devices'],summary['groups'],summary['credits']),(1,1,1))
+        self.assertEqual(self.request('GET','/api/admin/app-notice',cookie=cookie)[0],403)
+        action=lambda device:f'/api/admin/devices/{device["mac"]}/actions'
+        data={'action':'renew','plan':'annual','reason':'Renovação confirmada','request_id':'renew-request-0001'}
+        self.assertEqual(self.request('POST',action(foreign),data,cookie=cookie)[0],403)
+        status,first,_=self.request('POST',action(owned),data,cookie=cookie)
+        self.assertEqual((status,first['credits'],first['expires'],first['replayed']),(200,0,now+366*86400,False))
+        status,replay,_=self.request('POST',action(owned),data,cookie=cookie)
+        self.assertEqual((status,replay['credits'],replay['expires'],replay['replayed']),(200,0,first['expires'],True))
+        data['request_id']='renew-request-0002'
+        self.assertEqual(self.request('POST',action(owned),data,cookie=cookie)[0],400)
+        rows=self.request('GET','/api/admin/devices',cookie=cookie)[1]
+        self.assertEqual([r['code'] for r in rows],[owned['code']])
