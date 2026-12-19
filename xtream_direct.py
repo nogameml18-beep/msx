@@ -14,6 +14,8 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from datetime import datetime, time as day_time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from provider_registry import base_url, credentials
 
@@ -374,6 +376,137 @@ class XtreamDirect:
                 'start':start,'end':end,'start_label':str(entry.get('start') or '')[:40],
                 'end_label':str(entry.get('end') or '')[:40]})
         return result
+
+    @staticmethod
+    def _guide_zone(value):
+        if not isinstance(value,str):return None
+        value=value.strip()
+        if not re.fullmatch(r'[A-Za-z0-9_+:/-]{1,80}',value):return None
+        if value in ('UTC','GMT','Z'):return timezone.utc
+        fixed=re.fullmatch(r'(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?',value,re.I)
+        if fixed:
+            hour=int(fixed[2]);minute=int(fixed[3] or 0)
+            total=60*hour+minute
+            if minute<60 and total<=840:
+                return timezone(timedelta(minutes=total if fixed[1]=='+' else -total))
+            return None
+        try:return ZoneInfo(value)
+        except (ValueError,ZoneInfoNotFoundError):return None
+
+    @staticmethod
+    def _guide_epoch(value):
+        if isinstance(value,bool) or not re.fullmatch(r'\d{1,13}',str(value)):return None
+        n=int(value)
+        if len(str(value))==13:n//=1000
+        return n if 0<n<4102444800 else None
+
+    @staticmethod
+    def _guide_civil(value):
+        if not isinstance(value,str):return None
+        value=value.strip()
+        if not re.fullmatch(r'\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|[+-]\d\d:?\d\d)?',value):return None
+        try:return datetime.fromisoformat(value.replace('Z','+00:00'))
+        except ValueError:return None
+
+    @classmethod
+    def _guide_provider_zone(cls,data):
+        if not isinstance(data,dict):return None
+        for info in (data.get('server_info'),data):
+            if not isinstance(info,dict):continue
+            for key in ('timezone','time_zone','utc_offset'):
+                zone=cls._guide_zone(info.get(key))
+                if zone:return zone
+            for key,unit in (('utc_offset_seconds',1),('timezone_offset_seconds',1),('utc_offset_minutes',60),('timezone_offset_minutes',60)):
+                value=info.get(key)
+                if re.fullmatch(r'[+-]?\d{1,6}',str(value)):
+                    seconds=int(value)*unit
+                    if abs(seconds)<=50400:return timezone(timedelta(seconds=seconds))
+            stamp=cls._guide_epoch(info.get('timestamp_now'))
+            wall=cls._guide_civil(info.get('time_now'))
+            if stamp and wall and wall.tzinfo is None:
+                delta=wall.replace(tzinfo=timezone.utc).timestamp()-stamp
+                rounded=round(delta/900)*900
+                if abs(rounded)<=50400 and abs(delta-rounded)<=2:
+                    return timezone(timedelta(seconds=rounded))
+        return None
+
+    @staticmethod
+    def _guide_text(value):
+        raw=value[:16000] if isinstance(value,str) else ''
+        try:
+            decoded=base64.b64decode(raw,validate=True).decode('utf-8')
+            if decoded and all(c.isprintable() or c in '\r\n\t' for c in decoded):return decoded[:4000]
+        except (ValueError,UnicodeError):pass
+        return raw[:4000]
+
+    def day_epg(self,owner,revision,source,category,ident,*,timezone_name=None,offset_minutes=None,now=None):
+        """Return the viewer's calendar day without treating provider times as the server's local time."""
+        item=self.resolve_item(owner,revision,source,'live',category,ident)
+        now=int(time.time() if now is None else now)
+        zone=self._guide_zone(timezone_name)
+        if zone is None:
+            offset=int(offset_minutes) if re.fullmatch(r'[+-]?\d{1,4}',str(offset_minutes)) else 0
+            zone=timezone(timedelta(minutes=offset if abs(offset)<=840 else 0))
+        date=datetime.fromtimestamp(now,zone).date()
+        day_start=int(datetime.combine(date,day_time.min,tzinfo=zone).timestamp())
+        day_end=int(datetime.combine(date+timedelta(days=1),day_time.min,tzinfo=zone).timestamp())
+        provider_zone=None
+        metadata_checked=False
+
+        def query(action,**params):
+            try:return self._cached(owner,revision,source,action,**params)
+            except (OSError,ValueError):return None
+
+        def entry_stamp(row,numeric_keys,civil_keys):
+            nonlocal provider_zone,metadata_checked
+            for key in numeric_keys+civil_keys:
+                parsed=self._guide_epoch(row.get(key))
+                if parsed is not None:return parsed
+            for key in civil_keys:
+                civil=self._guide_civil(row.get(key))
+                if civil is None:continue
+                if civil.tzinfo is None:
+                    if provider_zone is None and not metadata_checked:
+                        metadata_checked=True
+                        provider_zone=self._guide_provider_zone(query(None))
+                    if provider_zone is None:return None
+                    first=civil.replace(tzinfo=provider_zone,fold=0)
+                    # Skip ambiguous/nonexistent DST wall times unless the provider supplied an epoch/offset.
+                    if first.utcoffset()!=civil.replace(tzinfo=provider_zone,fold=1).utcoffset():return None
+                    civil=first
+                return self._guide_epoch(int(civil.timestamp()))
+            return None
+
+        def parse(data):
+            nonlocal provider_zone
+            provider_zone=self._guide_provider_zone(data) or provider_zone
+            listings=data.get('epg_listings') if isinstance(data,dict) else data
+            if not isinstance(listings,list):return []
+            result=[]
+            for row in listings[:8192]:
+                if not isinstance(row,dict):continue
+                start=entry_stamp(row,('start_timestamp',),('start','start_time'))
+                end=entry_stamp(row,('stop_timestamp','end_timestamp'),('end','stop','end_time'))
+                if start is None or end is None or end<=start or end<=day_start or start>=day_end:continue
+                result.append({'title':self._guide_text(row.get('title')),'description':self._guide_text(row.get('description')),
+                    'start':start,'end':end,'start_label':datetime.fromtimestamp(start,zone).strftime('%H:%M'),
+                    'end_label':datetime.fromtimestamp(end,zone).strftime('%H:%M')})
+            return result
+
+        def future(rows):return any(row['start']>now for row in rows)
+        full=parse(query('get_simple_data_table',stream_id=item['id']))
+        short=[]
+        if not future(full) or not any(row['start']<=now<row['end'] for row in full):
+            short=parse(query('get_short_epg',stream_id=item['id'],limit=8))
+        unique={}
+        for program in full+short:
+            unique.setdefault((program['start'],program['end']),program)
+        programs=sorted(unique.values(),key=lambda row:(row['start'],row['end']))
+        has_future=future(programs)
+        return {'status':'available' if future(full) else 'partial' if has_future else 'unavailable',
+            'source':'full' if full else 'short' if short else 'none',
+            'date':date.isoformat(),'day_start':day_start,'day_end':day_end,'now':now,
+            'future_available':has_future,'programs':programs}
 
     def episodes(self,owner,revision,source,token):
         kind,ident,_=self._verify(owner,revision,token)
