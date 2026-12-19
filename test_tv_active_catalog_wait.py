@@ -1,4 +1,4 @@
-"""Verify the standalone active-device waiting state with a real licensed device."""
+"""The active-device waiting and provider flows through the APK's /tv route."""
 import json
 import re
 import time
@@ -14,9 +14,9 @@ class ActiveCatalogWaitTests(unittest.TestCase):
     setUp = fixture.HomeTvProfileCacheTests.setUp
     open_page = fixture.HomeTvProfileCacheTests.open_page
 
-    def open_pending(self,width,height,*,reduced_motion='no-preference',provider=False,virtual_clock=False):
+    def open_pending(self,width,height,*,provider=False,virtual_clock=False):
         context=self.browser.new_context(viewport={'width':width,'height':height},
-                                         device_scale_factor=2,reduced_motion=reduced_motion,
+                                         device_scale_factor=2,
                                          user_agent='Mozilla/5.0 (Linux; Android 11; TV; wv) Chrome/108.0')
         self.addCleanup(context.close)
         page=context.new_page()
@@ -36,157 +36,72 @@ class ActiveCatalogWaitTests(unittest.TestCase):
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
         page.goto(self.origin+'/tv')
-        expect(page.locator('#catalog')).to_be_visible()
+        expect(page.locator('#activation')).to_be_visible()
         return page,device,errors
 
-    def test_landscape_buttons_mac_and_navbar_fit_at_high_dpi(self):
+    def assert_fits(self, page, w, h, *selectors):
+        for selector in selectors:
+            box = page.locator(selector).bounding_box()
+            self.assertIsNotNone(box, selector)
+            for coordinate in ('x','y'):
+                self.assertGreaterEqual(box[coordinate], -1, selector)
+            self.assertLessEqual(box['x'] + box['width'], w+1, selector)
+            self.assertLessEqual(box['y'] + box['height'], h+1, selector)
+        self.assertLessEqual(page.evaluate('document.documentElement.scrollHeight'), h+1)
+        self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), w+1)
+
+    def test_landscape_buttons_mac_and_waiting_panel_fit_at_high_dpi(self):
         for w,h in ((640,360),(960,540),(1280,720),(1920,1080)):
             with self.subTest(viewport=(w,h)):
                 page,device,errors=self.open_pending(w,h)
-                card=page.locator('.wvAwaitingCard')
-                expect(card.get_by_role('heading')).to_have_text('Bem-vindo ao WhoVision')
-                expect(card.locator('.wvAwaitingBadge')).to_have_text('Dispositivo ativo')
-                expect(card.locator('.wvAwaitingCopy')).to_have_text(
-                    'Seu acesso já está liberado. Assim que o revendedor vincular sua lista no painel, '
-                    'seu catálogo aparecerá aqui automaticamente.')
-                expect(card.locator('dt')).to_have_text('MAC DO DISPOSITIVO')
-                expect(card.locator('dd')).to_have_text(device['mac'])
-                expect(card.locator('dd')).to_have_css('font-family',re.compile('monospace'))
-                expect(card).to_have_css('border-radius','16px')
-                expect(card).to_have_css('backdrop-filter','none')
-                expect(card).to_have_css('background-image',re.compile('radial-gradient'))
-                expect(card.locator('.wvAwaitingDot')).to_have_css('animation-name','wvAwaitingPulse')
-                expect(card.locator('.wvAwaitingActions')).to_have_css('gap','16px')
-                verify=card.get_by_role('button',name='↻ Verificar catálogo')
-                settings=card.get_by_role('button',name='Configurações')
-                expect(verify).to_be_focused()
-                page.keyboard.press('ArrowRight')
-                expect(settings).to_be_focused()
-                page.keyboard.press('ArrowLeft')
-                expect(verify).to_be_focused()
-                self.assert_navbar(page)
-                metrics=card.evaluate("""n=>{
-                  const c=n.getBoundingClientRect(),top=document.querySelector('.top').getBoundingClientRect();
-                  const m=document.querySelector('.main').getBoundingClientRect();
-                  return {width:c.width,x:c.x,y:c.y,bottom:c.bottom,
-                          centerX:c.x+c.width/2,centerY:c.y+c.height/2,top:top.bottom,
-                          targetY:m.y+m.height/2,scrollHeight:document.documentElement.scrollHeight};
-                }""")
-                self.assertLessEqual(metrics['width'],720)
-                self.assertAlmostEqual(metrics['centerX'],w/2,delta=2)
-                self.assertAlmostEqual(metrics['centerY'],metrics['targetY'],delta=2)
-                self.assertGreater(metrics['y'],metrics['top'])
-                self.assertLessEqual(metrics['bottom'],h+1)
-                self.assertLessEqual(metrics['scrollHeight'],h+1)
-                page.keyboard.press('ArrowRight')
-                page.keyboard.press('Enter')
-                expect(page.locator('#content').get_by_role('heading',name='Configurações',exact=True)).to_be_visible()
-                expect(card).to_have_count(0)
+                expect(page.locator('body')).to_have_class(re.compile('layout-modern'))
+                expect(page.locator('#state')).to_contain_text('Nenhuma lista de reprodução vinculada')
+                expect(page.locator('#code')).to_have_text(device['mac'])
+                expect(page.locator('#check')).to_be_focused()
+                self.assert_fits(page,w,h,'.wvActivationBrand','#code','#state','#check')
+                expect(page.locator('#catalog')).to_be_hidden()
                 self.assertEqual(errors,[])
                 page.close()
 
-    def assert_navbar(self,page):
-        nav=page.locator('#topNav')
-        for data in ('home','live','movie','series','sport','fav'):
-            expect(nav.locator(f'[data-nav="{data}"]')).to_be_visible()
-        expect(page.get_by_role('textbox',name='Buscar conteúdo')).to_be_visible()
-        self.assertEqual(nav.evaluate("""nav=>{
-          const viewport=document.querySelector('.top').getBoundingClientRect();
-          const controls=[...nav.children,document.querySelector('#search'),
-                          document.querySelector('#refresh'),document.querySelector('#profileShortcut')];
-          return controls.flatMap((b,i)=>{
-            const r=b.getBoundingClientRect(),name=b.getAttribute('aria-label')||b.textContent||b.id;
-            const collision=controls.slice(i+1).some(c=>{
-              const n=c.getBoundingClientRect();
-              return Math.min(r.right,n.right)-Math.max(r.left,n.left)>.8&&
-                     Math.min(r.bottom,n.bottom)-Math.max(r.top,n.top)>.8;
-            });
-            const label=b.querySelector('span:last-child');
-            const content=label&&label.getBoundingClientRect();
-            return !r.width||r.left<-.5||r.right>innerWidth+.5||r.top<viewport.top||
-              r.bottom>viewport.bottom+.5||collision||content&&(content.left<r.left-.5||content.right>r.right+.5)
-              ? [name] : [];
-          });
-        }"""),[])
-
     def test_manual_verify_and_automatic_poll_show_linked_catalog(self):
-        page,device,errors=self.open_pending(960,540,reduced_motion='reduce',virtual_clock=True)
-        card=page.locator('.wvAwaitingCard')
-        verify=card.get_by_role('button',name='↻ Verificar catálogo')
-        expect(card.locator('.wvAwaitingDot')).to_have_css('animation-name','none')
+        page,device,errors=self.open_pending(960,540,virtual_clock=True)
+        check=page.get_by_role('button',name='Verificar ativação')
         with page.expect_response('**/api/device/status') as active:
             page.keyboard.press('Enter')
         self.assertEqual(active.value.json()['status'],'active')
-        expect(verify).to_be_focused()
-        expect(card).to_be_visible()
+        expect(check).to_be_focused()
 
-        # Attach the list through the real catalog job, not a mocked status.
+        # Attach via the real catalog job so the underlying TV poll, not a
+        # synthetic status, proves readiness and causes the shared Home to open.
         jobs=server.CATALOG_V3
         jobs.enqueue(device['code'],'http://example.invalid/get.php?username=test&password=fake&type=m3u_plus')
         self.assertTrue(jobs.process_one())
-        # Virtual time accelerates the same pre-existing 15s browser interval.
         with page.expect_response('**/api/device/status',timeout=10000) as polled:
             page.clock.run_for(15050)
         self.assertTrue(polled.value.json()['catalog_v3'])
-        expect(card).to_have_count(0)
+        expect(page.locator('#activation')).to_be_hidden()
         expect(page.locator('.homeHero')).to_be_visible()
+        page.locator('#topNav [data-nav=home]').focus()
+        page.keyboard.press('ArrowRight')
+        expect(page.locator('#topNav [data-nav=live]')).to_be_focused()
+        self.assert_fits(page,960,540,'.top','#searchShortcut','#settingsShortcut','#profileShortcut')
         self.assertEqual(errors,[])
 
-
-    def test_authorized_provider_form_fits_along_with_single_line_navbar(self):
+    def test_authorized_provider_form_fits_and_submits_only_on_login(self):
         for w,h in ((640,360),(960,540),(1280,720),(1920,1080)):
             with self.subTest(viewport=(w,h)):
                 page,device,errors=self.open_pending(w,h,provider=True)
-                self.assert_navbar(page)
-                card=page.locator('.wvAwaitingProvider')
-                expect(card.get_by_role('heading',name='Bem-vindo ao WhoVision')).to_be_visible(timeout=1500)
-                form=card.locator('#providerLoginForm')
-                expect(card.get_by_text(device['mac'],exact=True)).to_be_visible()
-                expect(form.get_by_role('heading',name='Conectar ao provedor')).to_be_visible()
-                expect(page.get_by_text('Conecte a primeira lista autorizada pelo painel.')).to_be_visible()
-                values=['#connect-provider','#connect-username','#connect-password']
-                fields=[form.locator(x) for x in values]
-                for field in fields:
-                    expect(field).to_have_css('background-color','rgb(20, 18, 34)')
-                labels=form.locator('.wvProviderFields label')
-                expect(labels).to_have_count(3)
-                rect=lambda x:x.bounding_box()
-                highest=rect(fields[0])['y']
-                for n,field in enumerate(fields):
-                    self.assertAlmostEqual(rect(field)['y'],highest,delta=1)
-                    self.assertAlmostEqual(rect(field)['width'],rect(fields[0])['width'],delta=1)
-                    if n:
-                        self.assertGreater(rect(field)['x'],rect(fields[n-1])['x'])
-                sign=form.get_by_role('button',name='Conectar',exact=True)
-                verify=card.get_by_role('button',name='↻ Verificar catálogo')
-                settings=card.get_by_role('button',name='Configurações',exact=True)
-                for action in (verify,settings):
-                    self.assertAlmostEqual(rect(action)['y'],rect(sign)['y'],delta=1)
-                self.assertLess(rect(sign)['x'],rect(verify)['x'])
-                self.assertLess(rect(verify)['x'],rect(settings)['x'])
-                self.assertGreater(rect(card)['y'],rect(page.locator('.top'))['height'])
-                self.assertLessEqual(page.evaluate('document.scrollingElement.scrollHeight'),h+1)
-                self.assertLessEqual(rect(card)['y']+rect(card)['height'],h)
-                nav=page.locator('#topNav')
-                expect(nav).to_have_css('flex-wrap','nowrap')
-                expect(nav).to_have_css('white-space','nowrap')
-                self.assertEqual(nav.evaluate("""nav=>{
-                    const bs=[...nav.children];const navTop=bs[0].getBoundingClientRect().top;
-                    return bs.filter(b=>Math.abs(b.getBoundingClientRect().top-navTop)>1 ||
-                        b.lastElementChild.getBoundingClientRect().height>1+parseFloat(getComputedStyle(b.lastElementChild).lineHeight)).map(b=>b.textContent)
-                }"""),[])
-                search=page.locator('#search')
-                self.assertTrue(search.evaluate("""node=>{
-                    const ctx=document.createElement('canvas').getContext('2d'),s=getComputedStyle(node);
-                    ctx.font=s.fontSize+' '+s.fontFamily;
-                    return node.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight) >
-                        ctx.measureText(node.placeholder).width
-                }"""))
+                expect(page.locator('#state')).to_contain_text('Dispositivo configurado')
+                expect(page.locator('#code')).to_have_text(device['mac'])
+                form=page.locator('#providerLoginForm')
+                expect(form).to_be_visible()
+                fields=[form.locator('#connect-'+name) for name in ('provider','username','password')]
+                self.assert_fits(page,w,h,'#connect-provider','#connect-username','#connect-password',
+                                 '#providerLoginForm button','#check')
                 fields[0].focus()
-                expect(fields[0]).to_have_css('border-top-color','rgb(209, 148, 255)')
-                page.keyboard.press('Tab')
+                page.keyboard.press('ArrowDown')
                 expect(fields[1]).to_be_focused()
-                page.keyboard.press('Tab')
+                page.keyboard.press('ArrowDown')
                 expect(fields[2]).to_be_focused()
                 seen=[]
                 def connect(route):
@@ -195,21 +110,17 @@ class ActiveCatalogWaitTests(unittest.TestCase):
                 page.route('**/api/device/provider/connect',connect)
                 for field,value in zip(fields,('provedor-de-teste','cliente-de-teste','senha-ficticia')):
                     field.fill(value)
-                sign.focus()
+                page.keyboard.press('ArrowDown')
+                expect(form.get_by_role('button',name='Entrar')).to_be_focused()
                 page.keyboard.press('Enter')
-                expect(form.get_by_role('status')).to_have_text('Provedor de teste recusado')
+                expect(form.get_by_role('status')).to_contain_text('Não foi possível conectar')
                 self.assertEqual(seen,[dict(token=device['token'],provider='provedor-de-teste',
                                             username='cliente-de-teste',password='senha-ficticia')])
                 expect(fields[2]).to_have_value('')
-                verify.focus()
+                page.keyboard.press('ArrowDown')
+                expect(page.locator('#check')).to_be_focused()
                 with page.expect_response('**/api/device/status'):
                     page.keyboard.press('Enter')
-                expect(verify).to_be_focused()
-                # Neither secondary button may submit the provider form.
-                page.keyboard.press('ArrowRight')
-                expect(settings).to_be_focused()
-                page.keyboard.press('Enter')
-                expect(page.locator('#content').get_by_role('heading',name='Configurações',exact=True)).to_be_visible()
                 self.assertEqual(len(seen),1)
                 self.assertEqual(errors,[])
                 page.close()
