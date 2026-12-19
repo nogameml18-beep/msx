@@ -157,9 +157,10 @@ class HomeTvProfileCacheTests(unittest.TestCase):
             url = request.url
             if '/api/device/xtream/' in url or '/api/device/catalog/home' in url or urlsplit(url).hostname == 'api.themoviedb.org':
                 after_switch.append(urlsplit(url).path)
-        page.on('request', capture)
         page.locator('#profileShortcut').click()
         expect(page.get_by_role('heading', name='Quem vai assistir?')).to_be_visible()
+        # Start observing at selection, excluding background work queued by the old Home.
+        page.on('request', capture)
         timing = self.measure_profile_switch(page)
         print(' profile switch: personalized DOM {:.1f}ms; with Hero + both Top rails {:.1f}ms'.format(
               timing['personal'], timing['complete']), flush=True)
