@@ -7,6 +7,7 @@ class PlaylistExpiryCache:
     def __init__(self, workers=4, entries=512, success_ttl=300, error_ttl=45):
         self.lock=threading.Lock()
         self.jobs=set()
+        self.invalidated=set()
         self.data={}
         self.workers=workers
         self.entries=entries
@@ -29,6 +30,14 @@ class PlaylistExpiryCache:
             # Avoid displaying a formerly valid date after a prolonged outage.
             return last[2] if last and now-last[1]<3600 else None
 
+    def invalidate(self,catalog,owner,revision):
+        key=(catalog,owner,revision)
+        with self.lock:
+            last=self.data.get(key)
+            if last:self.data[key]=(float('-inf'),last[1],last[2])
+            if key in self.jobs:self.invalidated.add(key)
+        self.lookup(catalog,owner,revision)
+
     def _refresh(self,key):
         catalog,owner,revision=key
         value=None
@@ -44,12 +53,16 @@ class PlaylistExpiryCache:
         finally:
             with self.lock:
                 now=time.monotonic()
-                old=self.data.pop(key,None)
-                if not success and old:
-                    seen,value=old[1],old[2]
-                else:
-                    seen=now
-                self.data[key]=(now+(self.success_ttl if success else self.error_ttl),seen,value)
-                while len(self.data)>self.entries:
-                    del self.data[next(iter(self.data))]
+                rerun=key in self.invalidated
+                self.invalidated.discard(key)
+                if not rerun:
+                    old=self.data.pop(key,None)
+                    if not success and old:
+                        seen,value=old[1],old[2]
+                    else:
+                        seen=now
+                    self.data[key]=(now+(self.success_ttl if success else self.error_ttl),seen,value)
+                    while len(self.data)>self.entries:
+                        del self.data[next(iter(self.data))]
                 self.jobs.discard(key)
+            if rerun:self.lookup(*key)

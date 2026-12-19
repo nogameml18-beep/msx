@@ -44,7 +44,8 @@ class HomeVerticalTests(unittest.TestCase):
                 }""")
                 targets = [hero, page.locator('.continueTile'),
                            *[page.locator('.homeSection').nth(i).locator('.tile').first for i in range(3)],
-                           *[page.locator('.homeUtilities section').nth(i).locator('button').first for i in range(2)]]
+                           page.locator('#wvSurpriseShortcut')]
+                saved = page.locator('#wvLaterShortcut')
                 for direction, itinerary in [('ArrowDown',targets),('ArrowUp',list(reversed(targets[:-1]))+[header])]:
                     for target in itinerary:
                         press(direction)
@@ -58,6 +59,11 @@ class HomeVerticalTests(unittest.TestCase):
                     if direction=='ArrowDown':
                         expect(track).to_have_css('transition-property','transform')
                         self.assertLess(track.evaluate('t=>new DOMMatrix(getComputedStyle(t).transform).m42'),0)
+                        press('ArrowRight')
+                        expect(saved).to_be_focused()
+                        focus_tests.TvFocusTests.assert_cursor(self,page,saved)
+                        press('ArrowLeft')
+                        expect(targets[-1]).to_be_focused()
                 self.assertEqual(track.evaluate('t=>new DOMMatrix(getComputedStyle(t).transform).m42'),0)
                 self.assertEqual(page.evaluate("document.scrollingElement.scrollTop"),0)
                 for key,target in [('ArrowDown',targets[-1]),('ArrowUp',header)]:
