@@ -22,12 +22,12 @@ def provider(url):
     action=q.get('action',[''])[0]
     if not action:result={'user_info':{'auth':1,'status':'Active'}}
     elif action.endswith('_categories'):result=[{'category_id':'1','category_name':'Ação e aventura'}]
-    elif action=='get_series':result=[{'series_id':8,'category_id':'1','name':'Série de ação'}]
+    elif action=='get_series':result=[{'series_id':8,'category_id':'1','name':'Série de ação','cover':'https://art.example.invalid/portrait.svg'}]
     elif action=='get_series_info':result={'info':{'plot':'Uma aventura'},'episodes':{'2':[{'id':'11','title':'Final da temporada seguinte','episode_num':1,'container_extension':'webm'}],'1':[{'id':'10','title':'Segundo episódio','episode_num':2,'container_extension':'webm'},{'id':'9','title':'Piloto','episode_num':1,'container_extension':'webm'}]}}
     elif action=='get_vod_info':result={'info':{'plot':'Sinopse de teste realista','genre':'Ação','duration':'00:45'}}
     elif action=='get_short_epg':result={'epg_listings':[{'title':'Notícias','start_timestamp':'1700000000','stop_timestamp':'1700003600'}]}
     elif action=='get_live_streams':result=[{'stream_id':n,'category_id':'1','name':'Canal teste '+str(n)} for n in (2,3,4)]
-    elif action=='get_vod_streams':result=[{'stream_id':n,'category_id':'1','name':'Filme '+str(n),'genre':'Ação','container_extension':'webm'} for n in range(1,64)]
+    elif action=='get_vod_streams':result=[{'stream_id':n,'category_id':'1','name':'Filme '+str(n),'genre':'Ação','container_extension':'webm','stream_icon':'https://art.example.invalid/portrait.svg'} for n in range(1,64)]
     else:raise AssertionError('Unexpected provider action: '+action)
     yield io.BytesIO(json.dumps(result).encode())
 
@@ -52,6 +52,8 @@ class BrowserTests(unittest.TestCase):
             def launch(ua,fail=False):
                 page=browser.new_page(user_agent=ua,viewport={'width':1280,'height':720})
                 page.on('pageerror',lambda e:errors.append(str(e)))
+                page.route('https://art.example.invalid/**',lambda r:r.fulfill(content_type='image/svg+xml',
+                    body='<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="100%" height="100%" fill="#482564"/></svg>'))
                 page.route('https://msx.benzac.de/js/tvx-plugin.min.js',lambda route:route.fulfill(
                     content_type='application/javascript',body="""
                     window.TVXPluginTools={onReady:f=>f()};

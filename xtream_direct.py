@@ -16,7 +16,7 @@ import unicodedata
 from collections import OrderedDict
 from datetime import datetime, time as day_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from provider_registry import base_url, credentials
 
 KINDS = {'live':('get_live_categories','get_live_streams','stream_id'),
@@ -289,12 +289,58 @@ class XtreamDirect:
             if offset<=total<offset+limit:
                 ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
                 if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
-                selected.append({'id':ident,'kind':kind,'name':name,'category':category,
+                item={'id':ident,'kind':kind,'name':name,'category':category,
                     'logo':str(row.get('stream_icon') or row.get('cover') or ''),
                     'added_at':added_timestamp(row.get('added'),now),
-                    'token':self._token(owner,revision,kind,ident,ext)})
+                    'token':self._token(owner,revision,kind,ident,ext)}
+                if kind!='live':
+                    year=re.match(r'^((?:18|19|20|21)\d{2})(?:$|-\d{2}-\d{2}(?:$|T))',
+                                  str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or ''))
+                    if year:item['year']=year[1]
+                selected.append(item)
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
+
+    def home_candidates(self,owner,revision,source,kind):
+        """Bounded candidate scan of authorized VOD only; no details fan-out."""
+        if kind not in ('movie','series'):raise ValueError('Tipo inválido')
+        from home_curator import number, popularity, rank, valid_art
+        categories={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
+        if not categories:return []
+        action, id_field=KINDS[kind][1:]
+        now=int(time.time())
+        records={}
+        def collect(rows, expected=None):
+            if not isinstance(rows,list):return
+            for row in rows[:35000]:
+                if not isinstance(row,dict):continue
+                category=str(row.get('category_id',''))
+                if category not in categories or (expected is not None and expected!=category):continue
+                logo=row.get('stream_icon') or row.get('cover')
+                if not valid_art(logo):continue
+                try:ident=identifier(row.get(id_field))
+                except ValueError:continue
+                ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
+                if (kind=='movie' and not SAFE_EXT.fullmatch(ext)) or (category,ident) in records:continue
+                name=str(row.get('name') or 'Sem título')[:240]
+                date=str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or '')
+                records[(category,ident)]=({'name':name,'id':ident,'category':category,
+                    'category_name':categories[category],'kind':kind,'logo':logo,
+                    'year':date[:10],'rating':number(row.get('rating')) or number(row.get('rating_5based'))*2,
+                    'added_at':added_timestamp(row.get('added'),now)},ext)
+        try:collect(self._cached(owner,revision,source,action))
+        except (ValueError,OSError):pass
+        # Some upstreams only serve filtered categories. Visit a bounded
+        # number and stop fetching once there is an adequate replacement pool.
+        if len(records)<24:
+            ordered=sorted(categories,key=lambda k:not bool(re.search(r'lan[cç]amento|popular|em alta|top\b',categories[k],re.I)))
+            for category in ordered[:10]:
+                try:collect(self._cached(owner,revision,source,action,category_id=category),category)
+                except (ValueError,OSError):continue
+                if len(records)>=100:break
+        ranked=rank((item for item,_ in records.values()),kind,popularity(kind),now)
+        return [dict(item,token=self._token(owner,revision,kind,item['id'],records[(item['category'],item['id'])][1]))
+                for item in ranked]
 
     def resolve_item(self,owner,revision,source,kind,category,ident):
         """Refresh a favorite from the current authorized category, never trust client URLs."""
@@ -349,6 +395,22 @@ class XtreamDirect:
                 value=info.get(alias)
                 if isinstance(value,(str,int,float)) and str(value).strip():
                     result[key]=str(value)[:4000 if key=='plot' else 400];break
+        # Only explicit cinematic artwork, never stream_icon or poster/cover.
+        # Do not forward userinfo, signed query strings or non-HTTPS URLs.
+        auth_parts=set(filter(None,source.get('auth',{}).values()))
+        for key in ('backdrop_path','backdrop','backdrops'):
+            art=info.get(key)
+            for candidate in (art[:6] if isinstance(art,list) else [art]):
+                if not isinstance(candidate,str) or len(candidate)>2048 or not re.fullmatch(r'https://[^\s\\]+',candidate,re.I):
+                    continue
+                try:
+                    url=urlsplit(candidate)
+                    if (url.hostname and not url.username and not url.password and not url.query and not url.fragment
+                            and not auth_parts.intersection(unquote(url.path).split('/'))):
+                        result['backdrop']=candidate
+                        return result
+                except ValueError:
+                    continue
         return result
 
     def epg(self,owner,revision,source,category,ident):

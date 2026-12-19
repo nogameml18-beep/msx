@@ -1,0 +1,212 @@
+"""Home visual and remote-control regressions through the real /tv entry point."""
+import contextlib
+import io
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+import server
+from catalog_jobs import CatalogJobs
+
+
+@contextlib.contextmanager
+def provider(url):
+    query = parse_qs(urlsplit(url).query)
+    action = query.get('action', [''])[0]
+    image = 'https://art.example.invalid/'
+    if not action:
+        result = {'user_info': {'auth': 1, 'status': 'Active'}}
+    elif action.endswith('_categories'):
+        result = [{'category_id': '1', 'category_name': 'Lançamentos' if 'vod' in action else 'Geral'}]
+    elif action == 'get_vod_streams':
+        movies=[(1,'[Lançamento] Aurora [DUB] FHD','portrait.svg',10),
+                (2,'Aurora [4K] [LEG]','portrait.svg',9), (3,'Aurora 2 [HD]','broken.svg',9.9),
+                (4,'O Viajante','portrait.svg',9.7)]
+        movies.extend((n,'Filme '+str(n),'portrait.svg',5) for n in range(20,34))
+        result = [{'stream_id': n, 'category_id': '1', 'name': name, 'stream_icon': image+art,'rating':score}
+                  for n,name,art,score in movies]
+    elif action == 'get_series':
+        result = [{'series_id': n, 'category_id': '1', 'name': 'Horizonte [L]' if n==8 else 'Série '+str(n),
+                   'cover': image+'portrait.svg','rating':10 if n==8 else 5} for n in range(8,21)]
+    elif action == 'get_live_streams':
+        result = [{'stream_id': n, 'category_id': '1', 'name': name, 'stream_icon': image+'white.svg'}
+                  for n, name in [(11, 'COMBATE FHD'), (12, 'Combate [HD]'), (13, 'COMBATE 2 HD')]]
+    elif action == 'get_vod_info':
+        result = {'info': {'releasedate': '2025-09-05', 'duration': '01:42:00',
+                           'plot': 'Uma viagem sob o céu do norte.',
+                           'backdrop_path': [image+'test/fake/white.svg', image+'white.svg?signature=secret',
+                                             image+('landscape.svg' if query['vod_id'][0]=='1' else 'portrait.svg')]}}
+    elif action == 'get_series_info':
+        result = {'info': {'year': '2025-09-05', 'duration': '00:16:00'}}
+    else:
+        raise AssertionError('Unexpected provider action '+action)
+    yield io.BytesIO(json.dumps(result).encode())
+
+
+class HomeTvTests(unittest.TestCase):
+    def test_home_art_metadata_dedup_and_remote_in_both_viewports(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            folder = Path(directory)
+            jobs = CatalogJobs(folder/'catalog.db', opener=provider)
+            stack.callback(jobs.close)
+            stack.enter_context(patch.multiple(server, DB=folder/'db.sqlite3', CATALOG_V3=jobs,
+                             PUBLIC='', RAILWAY=False, SESSIONS={}, ATTEMPTS={}))
+            server.init()
+            http = stack.enter_context(ThreadingHTTPServer(('127.0.0.1',0),server.Handler))
+            threading.Thread(target=http.serve_forever,daemon=True).start()
+            stack.callback(http.shutdown)
+            origin = f'http://127.0.0.1:{http.server_port}'
+            pw = stack.enter_context(sync_playwright())
+            browser = pw.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None)
+            stack.callback(browser.close)
+            api = browser.new_context().request
+            device = api.post(origin+'/api/device/register',data={}).json()
+            with server.connect() as db:
+                db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())+30*86400,device['code']))
+            jobs.enqueue(device['code'],'http://example.invalid/get.php?username=test&password=fake&type=m3u_plus')
+            self.assertTrue(jobs.process_one())
+
+            def artwork(route):
+                name=urlsplit(route.request.url).path.rsplit('/',1)[-1]
+                if name=='broken.svg':
+                    route.fulfill(status=404,body='Not found');return
+                width,height={'landscape.svg':(1280,720),'portrait.svg':(340,500),'white.svg':(340,180)}[name]
+                fill='#ffffff' if name=='white.svg' else '#5868a7'
+                route.fulfill(content_type='image/svg+xml',body=f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="100%" height="100%" fill="{fill}"/></svg>')
+
+            for width,height,ua in ((1280,720,'SMART-TV Tizen MSX'),(1920,1080,'webOS SmartTV')):
+                with self.subTest(width=width):
+                    page = browser.new_page(viewport={'width':width,'height':height},user_agent=ua)
+                    errors=[]
+                    home_requests=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.on('request',lambda r:home_requests.append(r.post_data_json) if r.url.endswith(('/xtream/categories','/xtream/page','/catalog/home')) else None)
+                    page.route('https://art.example.invalid/**',artwork)
+                    page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(device['token'])+');')
+                    page.goto(origin+'/tv?from=msx')
+                    hero=page.locator('.homeHero')
+                    expect(hero.locator('h1')).to_have_text('Aurora')
+                    expect(hero.locator('.heroMeta')).to_contain_text('2025')
+                    expect(hero.locator('.heroMeta')).to_contain_text('1h 42min')
+                    expect(hero.locator('.wvHeroBackdrop')).to_be_visible()
+                    expect(hero.locator('.wvHeroBackdrop')).to_have_attribute('src','https://art.example.invalid/landscape.svg')
+                    self.assertIn('linear-gradient',page.locator('.top').evaluate('e=>getComputedStyle(e).backgroundImage'))
+                    self.assertEqual(hero.bounding_box()['x'],0)
+                    self.assertEqual(hero.bounding_box()['width'],width)
+                    self.assertEqual(hero.evaluate('e=>getComputedStyle(e).borderRadius'),'0px')
+                    self.assertTrue(.35<=hero.bounding_box()['height']/height<=.4)
+                    self.assertLessEqual(hero.bounding_box()['y'],page.locator('.top').bounding_box()['y']+2)
+                    self.assertEqual(page.locator('body').evaluate('e=>getComputedStyle(e).backgroundColor'),
+                                     'rgb(8, 8, 13)')
+                    rank=page.locator('.homeRankings .rankRail')
+                    expect(rank).to_have_count(2)
+                    expect(rank.first.locator('.tile')).to_have_count(10)
+                    expect(rank.nth(1).locator('.tile')).to_have_count(10)
+                    expect(page.locator('#entryChecking')).to_be_hidden()
+                    expect(page.locator('.wvGranted')).to_have_count(0)
+                    if os.environ.get('WV_HOME_SCREENSHOTS'):
+                        page.screenshot(path=str(Path(os.environ['WV_HOME_SCREENSHOTS'])/f'home-{width}.png'))
+                    visible=rank.first.evaluate("""rail=>{const edge=rail.getBoundingClientRect();
+                      return [...rail.querySelectorAll('.tile')].filter(b=>{const r=b.getBoundingClientRect();return r.left>=edge.left&&r.right<=edge.right}).length}""")
+                    self.assertIn(visible,(5,6))
+                    expect(rank.first.locator('.rank')).to_have_text([str(i) for i in range(1,11)])
+                    expect(page.locator('#content .homeSection h2').nth(2)).to_have_text('Em alta')
+                    expect(page.locator('.continueSection')).to_have_count(0)
+                    expect(page.get_by_role('button',name='Aurora',exact=True)).to_have_count(1)
+                    expect(page.get_by_role('button',name='Aurora 2',exact=True)).to_have_count(0)
+                    second=page.get_by_role('button',name='O Viajante',exact=True)
+                    first=page.get_by_role('button',name='Aurora',exact=True)
+                    page.locator('#topNav [data-nav=home]').focus()
+                    page.keyboard.press('ArrowDown')
+                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    page.keyboard.press('ArrowDown')
+                    expect(first).to_be_focused()
+                    page.keyboard.press('ArrowUp')
+                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    first.focus()
+                    page.keyboard.press('ArrowRight')
+                    expect(second).to_be_focused()
+                    expect(hero.locator('h1')).to_have_text('O Viajante')
+                    expect(hero.locator('.wvHeroBackdrop')).to_have_count(0)
+                    page.keyboard.press('ArrowLeft')
+                    expect(first).to_be_focused()
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#detailTitle')).to_have_text('Aurora')
+                    expect(page.locator('#detailFacts')).to_contain_text('1h 42min')
+                    expect(page.locator('#detailFacts')).to_contain_text('2025')
+                    page.keyboard.press('Escape')
+                    expect(first).to_be_focused()
+                    expect(page.locator('#content')).not_to_contain_text('COMBATE')
+                    expect(page.locator('#content')).not_to_contain_text('TV ao vivo')
+                    expect(hero.locator('.wvHeroEmblem')).to_have_count(0)
+                    self.assertFalse(any(r.get('kind')=='live' for r in home_requests))
+                    series=page.get_by_role('button',name='Horizonte',exact=True)
+                    series.focus()
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#detailFacts')).to_contain_text('16 min')
+                    page.keyboard.press('Escape')
+                    expect(series).to_be_focused()
+                    page.locator('#topNav [data-nav=live]').click()
+                    expect(page.locator('.liveCinema .channelButton').first).to_be_visible()
+                    expect(page.locator('.liveCinema')).to_contain_text('COMBATE')
+                    self.assertEqual(errors,[])
+                    page.close()
+
+    def test_m3u_home_candidates_are_scoped_unique_and_not_live(self):
+        m3u = ['#EXTM3U']
+        for n,group,name,logo in [
+            (1,'Filmes','[4K] Duna','https://art.example.invalid/portrait.svg'),
+            (2,'Filmes','Duna HD','https://art.example.invalid/portrait.svg'),
+            (3,'Filmes','Duna 2','https://art.example.invalid/portrait.svg'),
+            (4,'Séries','Horizonte [L]','https://art.example.invalid/portrait.svg'),
+            (5,'Filmes','Sem arte',''),
+            (6,'Ao vivo','Canal 1','https://art.example.invalid/white.svg')]:
+            uri=f'https://media.example.invalid/{"live" if n==6 else "series" if n==4 else "movie"}/file{n}.{"ts" if n==6 else "mp4"}'
+            m3u.extend((f'#EXTINF:-1 group-title="{group}" tvg-logo="{logo}",{name}',uri))
+
+        @contextlib.contextmanager
+        def playlist(url):
+            yield io.BytesIO(('\n'.join(m3u)+'\n').encode())
+
+        import urllib.request
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            folder=Path(directory)
+            jobs=CatalogJobs(folder/'catalog.db',opener=playlist)
+            stack.callback(jobs.close)
+            stack.enter_context(patch.multiple(server,DB=folder/'db.sqlite3',CATALOG_V3=jobs,
+                                PUBLIC='',RAILWAY=False,SESSIONS={},ATTEMPTS={}))
+            server.init()
+            http=stack.enter_context(ThreadingHTTPServer(('127.0.0.1',0),server.Handler))
+            threading.Thread(target=http.serve_forever,daemon=True).start()
+            stack.callback(http.shutdown)
+            origin=f'http://127.0.0.1:{http.server_port}'
+            def post(path,body):
+                req=urllib.request.Request(origin+'/api/device/'+path,data=json.dumps(body).encode(),
+                                           headers={'Content-Type':'application/json'})
+                with urllib.request.urlopen(req,timeout=4) as reply:
+                    return json.loads(reply.read())
+            device=post('register',{})
+            with server.connect() as db:
+                db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())+30*86400,device['code']))
+            jobs.enqueue(device['code'],'https://fixture.example.invalid/list.m3u')
+            self.assertTrue(jobs.process_one())
+            auth={'token':device['token'],'version':post('catalog/summary',{'token':device['token']})['version']}
+            movies=post('catalog/home',dict(auth,kind='movie'))['items']
+            series=post('catalog/home',dict(auth,kind='series'))['items']
+            self.assertEqual({r['seq'] for r in movies},{1,3})
+            self.assertEqual([r['seq'] for r in series],[4])
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                post('catalog/home',dict(auth,kind='live'))
+            self.assertEqual(rejected.exception.code,400)
+            with self.assertRaises(urllib.error.HTTPError) as stale:
+                post('catalog/home',dict(auth,kind='movie',version='wrong'))
+            self.assertEqual(stale.exception.code,409)
