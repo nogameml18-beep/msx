@@ -50,7 +50,7 @@ class TimedReader:
         return data
 
 @contextlib.contextmanager
-def open_catalog(url):
+def open_catalog(url, *, timeout=15, seconds=600):
     u,port=validate_url(url)
     conn=None
     try:
@@ -58,7 +58,7 @@ def open_catalog(url):
         if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
             raise ValueError('Endereço de origem não público')
         ip=addresses[0][4][0]
-        conn=(http.client.HTTPSConnection(u.hostname,port,timeout=15,context=ssl.create_default_context()) if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=15))
+        conn=(http.client.HTTPSConnection(u.hostname,port,timeout=timeout,context=ssl.create_default_context()) if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=timeout))
         conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),timeout,source_address)
         conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'identity'})
         response=conn.getresponse()
@@ -66,7 +66,7 @@ def open_catalog(url):
             raise ValueError('Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos')
         if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
             raise ValueError('Codificação de catálogo não suportada')
-        yield TimedReader(response)
+        yield TimedReader(response,seconds=seconds)
     except (OSError,http.client.HTTPException):
         raise ValueError('Falha de conexão com a origem do catálogo') from None
     finally:
@@ -80,7 +80,8 @@ class CatalogJobs:
         self.scoped_provider_urls=None
         self.migration_allowed=None
         self.opener=opener
-        self.direct=XtreamDirect(opener)
+        self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
+                                 if opener is open_catalog else opener)
         self.wake=threading.Event()
         self.stop=threading.Event()
         self.worker=None

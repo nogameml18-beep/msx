@@ -229,10 +229,13 @@ class HomeTvControlsTests(unittest.TestCase):
         page.keyboard.press('Escape')
         self.assert_home()
 
-        self.remote(page.locator('#exitMsx'))
+        expect(page.locator('#exitMsx')).to_have_count(0)
+        home = nav.locator('[data-nav=home]')
+        home.focus()
+        page.keyboard.press('Escape')
         expect(page.get_by_role('dialog',name='Deseja sair?')).to_be_visible()
         self.remote(page.locator('#cinemaExitCancel'))
-        expect(page.locator('#exitMsx')).to_be_focused()
+        expect(home).to_be_focused()
 
         with page.expect_response(lambda r: r.url.endswith('/api/device/status')) as status:
             self.remote(page.locator('#refresh'))
