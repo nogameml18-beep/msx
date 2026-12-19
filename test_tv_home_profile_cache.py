@@ -159,7 +159,7 @@ class HomeTvProfileCacheTests(unittest.TestCase):
                 after_switch.append(urlsplit(url).path)
         page.locator('#profileShortcut').click()
         expect(page.get_by_role('heading', name='Quem vai assistir?')).to_be_visible()
-        # Observe the profile selection rather than work already scheduled by the prior Home.
+        # Start observing at selection, excluding background work queued by the old Home.
         page.on('request', capture)
         timing = self.measure_profile_switch(page)
         print(' profile switch: personalized DOM {:.1f}ms; with Hero + both Top rails {:.1f}ms'.format(

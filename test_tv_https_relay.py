@@ -39,6 +39,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         self.day_epg_override = {}
         self.short_epg_override = {}
         self.fixture_requests = []
+        self.playlist_expiry = None
         self.use_real_media = False
         self.media_idle_timeout = 30
         self.reject_media = set()
@@ -137,7 +138,8 @@ class TvHttpsRelayTests(unittest.TestCase):
             elif action=='get_simple_data_table' and self.xtream_channels:
                 result={'epg_listings':self.day_epg_override.get(args['stream_id'][0],self.day_epg)}
             else:
-                result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {'user_info':{'auth':1,'status':'Active'}}
+                result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {
+                    'user_info':{'auth':1,'status':'Active','exp_date':self.playlist_expiry}}
             yield io.BytesIO(json.dumps(result).encode())
         self.jobs=catalog_jobs.CatalogJobs(folder/'catalog.db',opener=catalog)
         self.stack.callback(self.jobs.close)
@@ -481,6 +483,9 @@ class TvHttpsRelayTests(unittest.TestCase):
                         return list.scrollTop>0 && b.top>=c.top-1 && b.bottom<=Math.min(innerHeight,c.bottom)+1;
                     }'''))
                     page.wait_for_function("""()=>{const v=document.querySelector('#play.wvLiveDocked #video');return document.querySelector('.channelButton.selected .channelName').textContent.includes('36')&&v?.videoWidth>0&&v?.videoHeight>0&&getComputedStyle(v).opacity==='1'}""",timeout=12000)
+                    # The playing preview already requested this channel's extended EPG.
+                    # Earlier confirmed previews may each have populated their own cache.
+                    page.wait_for_function("tvEpG.filter(x=>x.day&&String(x.id)==='135').length===1")
                     page.evaluate("window.beforeGuideVideo=document.querySelector('#play.wvLiveDocked #video');window.beforeGuideRequests=window.tvPlays.length;window.beforeEpoch=window.beforeGuideVideo._wvMediaEpoch")
                     guide=shell.get_by_role('button',name='Guia do dia',exact=True)
                     page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');expect(guide).to_be_focused()
@@ -496,7 +501,8 @@ class TvHttpsRelayTests(unittest.TestCase):
                         page.keyboard.press('ArrowUp');expect(programs.nth(2)).to_be_focused()
                     else:
                         page.keyboard.press('ArrowDown');expect(programs.nth(current_slot)).to_be_focused()
-                    self.assertEqual(page.evaluate("tvEpG.filter(x=>x.day).map(x=>String(x.id))"),['135'])
+                    self.assertEqual(page.evaluate("tvEpG.filter(x=>x.day&&String(x.id)==='135').length"),1,
+                                     'opening Guide refetched the preview channel’s extended EPG')
                     page.keyboard.press('Escape');expect(dialog).to_have_count(0);expect(guide).to_be_focused()
                     self.assertTrue(page.evaluate("""window.beforeGuideVideo===document.querySelector('#play.wvLiveDocked #video') &&
                         window.beforeGuideRequests===window.tvPlays.length && window.beforeEpoch===window.beforeGuideVideo._wvMediaEpoch"""))

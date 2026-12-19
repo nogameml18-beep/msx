@@ -341,6 +341,18 @@ class LiveTvControlsTests(unittest.TestCase):
             browser.close()
     def test_home_cinema_live_zoom_back_and_terminal_exit(self):
         self.configure_live()
+        self.playlist_expiry = str(int(time.time()) + 7*86400)
+        self.stack.enter_context(patch.object(self.jobs.direct,'account_opener',self.jobs.direct.opener))
+        # Prime the async account cache through the real status route, not by injecting a UI payload.
+        deadline=time.monotonic()+3
+        while True:
+            status,account=self.post('status',{'token':self.token,'playlist_expiry':True})
+            self.assertEqual(status,200)
+            if account.get('playlist_exp_date') or time.monotonic()>=deadline:
+                break
+            time.sleep(.025)
+        self.assertEqual(account.get('playlist_exp_date'),int(self.playlist_expiry))
+
         version, _ = self.jobs.direct_source(self.device['code'])
         art = 'https://image.tmdb.org/t/p/w342/wv-fixture-poster.jpg'
         backdrop = 'https://image.tmdb.org/t/p/w1280/wv-fixture-wide.jpg'
@@ -360,7 +372,7 @@ class LiveTvControlsTests(unittest.TestCase):
             for width,height in ((1280,720),(1920,1080)):
                 with self.subTest(viewport=(width,height)):
                     page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
-                                          viewport={'width':width,'height':height})
+                                          viewport={'width':width,'height':height},timezone_id='America/Bahia')
                     page.set_default_timeout(8500)
                     page.add_init_script(
                         f"Object.entries({json.dumps(storage)}).forEach(([k,v])=>"
@@ -384,6 +396,9 @@ class LiveTvControlsTests(unittest.TestCase):
                     shelves=page.locator('.homeRankings .homeSection')
                     films=shelves.first.locator('.tile')
                     expect(hero.locator('h1')).to_have_text('Filme 01')
+                    expiry=page.locator('#expiryNotice')
+                    expect(expiry).to_have_text('Vence em 7 dias')
+                    expect(page.locator('.top #exitMsx')).to_have_count(0)
                     expect(shelves).to_have_count(2)
                     expect(films).to_have_count(10)
                     expect(page.locator('.wvGranted')).to_have_count(0)
@@ -431,6 +446,38 @@ class LiveTvControlsTests(unittest.TestCase):
                     page.keyboard.press('Escape')  # OSD → fullscreen, same stream
                     expect(self.button(page,'channels')).to_be_hidden()
                     expect(page.locator(full)).to_be_visible()
+                    page.keyboard.press('Enter')
+                    expect(self.button(page,'channels')).to_be_focused()
+                    guide=self.button(page,'guide')
+                    self.remote(page,guide)
+                    schedule=page.locator('#wvEpgFull')
+                    expect(schedule.locator('[aria-current=true].wvScheduleProgram')).to_contain_text('Programa atual')
+                    self.assertTrue(schedule.get_by_role('heading',name='Programação',exact=True).evaluate(
+                        'h=>{const r=h.getBoundingClientRect();return h.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))}'))
+                    page.keyboard.press('ArrowRight')
+                    expect(schedule.locator('.wvScheduleProgram')).to_contain_text('Programa de amanhã')
+                    page.keyboard.press('Escape')
+                    expect(guide).to_be_focused()
+                    self.assertIs(stream,self.stream(100))
+                    ticket=page.locator(full).evaluate('v=>v._wvTvRelay.ticket')
+                    quality=self.button(page,'quality').locator('.wvLiveControlValue')
+                    expect(quality).to_have_text('HD')
+                    preflight=[]
+                    def capture(req):
+                        if re.search(r'/(?:xtream/(?:epg|categories|page|search|top|details)|catalog/)\b',req.url):
+                            preflight.append(req.url)
+                    page.on('request',capture)
+                    with page.expect_response('**/api/device/tv-media/renew') as renewed:
+                        self.remote(page,self.button(page,'reload'))
+                    self.assertTrue(renewed.value.ok)
+                    self.assertTrue(stream.wait(2),'manual reload left old origin open')
+                    self.decoded(page,full)
+                    expect(page.locator('#wvLiveReconnect')).to_be_hidden()
+                    self.assertNotEqual(page.locator(full).evaluate('v=>v._wvTvRelay.ticket'),ticket)
+                    expect(quality).to_have_text('HD',use_inner_text=False)
+                    self.assertEqual(preflight,[],'manual reload requested a new catalog or EPG')
+                    page.remove_listener('request',capture)
+                    stream=self.stream(100)
                     page.keyboard.press('Escape')  # fullscreen → preview
                     self.decoded(page,preview)
                     expect(channels.first).to_be_focused()
@@ -443,6 +490,7 @@ class LiveTvControlsTests(unittest.TestCase):
                     page.keyboard.press('Escape')
                     expect(home).to_be_focused()
                     expect(hero.locator('h1')).to_have_text(selected_title)
+                    expect(expiry).to_have_text('Vence em 7 dias')
                     expect(page.locator('#play')).to_be_hidden()
                     self.assertTrue(stream.wait(2),'returning to Home left the Live relay open')
                     self.assertTrue(track.evaluate('node=>node===window.integratedHome'))

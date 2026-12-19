@@ -209,7 +209,7 @@ class XtreamDirect:
             item=self.cache.pop(key,None)
             if item:
                 stamp,value=item;self.used-=len(value)
-                if time.monotonic()-stamp<self.ttl:
+                if time.monotonic()-stamp<(720 if action in ('get_simple_data_table','get_short_epg') else self.ttl):
                     self.cache[key]=(stamp,value);self.used+=len(value)
                     raw=value;self.metrics['hits']+=1
             if raw is None:
@@ -473,13 +473,6 @@ class XtreamDirect:
         data=self._cached(owner,revision,source,'get_short_epg',stream_id=item['id'],limit=8)
         listings=data.get('epg_listings') if isinstance(data,dict) else None
         if not isinstance(listings,list):raise ValueError('Guia de programação indisponível')
-        def decode(value):
-            raw=str(value or '')[:16000]
-            try:
-                decoded=base64.b64decode(raw,validate=True).decode('utf-8')
-                if decoded and all(c.isprintable() or c in '\\r\\n\\t' for c in decoded):return decoded[:4000]
-            except (ValueError,UnicodeError):pass
-            return raw[:4000]
         def stamp(value):
             try:
                 n=int(value)
@@ -489,7 +482,7 @@ class XtreamDirect:
         for entry in listings[:8]:
             if not isinstance(entry,dict):continue
             start=stamp(entry.get('start_timestamp'));end=stamp(entry.get('stop_timestamp'))
-            result.append({'title':decode(entry.get('title')),'description':decode(entry.get('description')),
+            result.append({'title':self._guide_text(entry.get('title')),'description':self._guide_text(entry.get('description')),
                 'start':start,'end':end,'start_label':str(entry.get('start') or '')[:40],
                 'end_label':str(entry.get('end') or '')[:40]})
         return result
@@ -550,11 +543,41 @@ class XtreamDirect:
     @staticmethod
     def _guide_text(value):
         raw=value[:16000] if isinstance(value,str) else ''
-        try:
-            decoded=base64.b64decode(raw,validate=True).decode('utf-8')
-            if decoded and all(c.isprintable() or c in '\r\n\t' for c in decoded):return decoded[:4000]
-        except (ValueError,UnicodeError):pass
-        return raw[:4000]
+        compact=re.sub(r'[\t\r\n ]+','',raw)
+        if len(compact)>=4 and re.fullmatch(r'[A-Za-z0-9+/_-]+={0,2}',compact):
+            try:
+                # Xtream implementations vary between standard/URL-safe,
+                # padded/unpadded and wrapped UTF-8. Require a canonical
+                # round trip and printable text before replacing a raw title.
+                canonical=compact.replace('-','+').replace('_','/').rstrip('=')
+                data=base64.b64decode(canonical+'='*(-len(canonical)%4),validate=True)
+                decoded=data.decode('utf-8-sig')
+                if (base64.b64encode(data).decode().rstrip('=')==canonical
+                        and decoded.strip() and all(c.isprintable() or c in '\r\n\t' for c in decoded)):
+                    return decoded.strip()[:4000]
+            except (ValueError,UnicodeError):pass
+        return ''.join(c for c in raw if c.isprintable() or c in '\r\n\t').strip()[:4000]
+
+    @staticmethod
+    def _guide_listings(data):
+        rows=[]
+        def scan(value,depth=0):
+            if depth>3 or len(rows)>=8192:return
+            if isinstance(value,list):
+                for child in value[:8192-len(rows)]:scan(child,depth+1)
+            elif isinstance(value,dict):
+                if any(k in value for k in ('start_timestamp','start','start_time','start_ts','begin','begin_timestamp')):
+                    rows.append(value)
+                    return
+                wrappers=('epg_listings','listings','programs','epg','data')
+                for key in wrappers:
+                    if key in value:
+                        scan(value[key],depth+1)
+                        return
+                for key,child in list(value.items())[:8192-len(rows)]:
+                    if re.fullmatch(r'(?:\d{1,13}|\d{4}-\d\d-\d\d)',str(key)):scan(child,depth+1)
+        scan(data)
+        return rows
 
     def day_epg(self,owner,revision,source,category,ident,*,timezone_name=None,offset_minutes=None,now=None,day_count=1):
         """Return viewer-local calendar days from one provider schedule lookup."""
@@ -565,7 +588,7 @@ class XtreamDirect:
             offset=int(offset_minutes) if re.fullmatch(r'[+-]?\d{1,4}',str(offset_minutes)) else 0
             zone=timezone(timedelta(minutes=offset if abs(offset)<=840 else 0))
         date=datetime.fromtimestamp(now,zone).date()
-        count=2 if type(day_count) is int and day_count==2 else 1
+        count=max(1,min(day_count,7)) if type(day_count) is int else 1
         midnight=[int(datetime.combine(date+timedelta(days=n),day_time.min,tzinfo=zone).timestamp())
             for n in range(count+1)]
         day_start,day_end=midnight[0],midnight[-1]
@@ -599,15 +622,14 @@ class XtreamDirect:
         def parse(data):
             nonlocal provider_zone
             provider_zone=self._guide_provider_zone(data) or provider_zone
-            listings=data.get('epg_listings') if isinstance(data,dict) else data
-            if not isinstance(listings,list):return []
+            listings=self._guide_listings(data)
             result=[]
             for row in listings[:8192]:
                 if not isinstance(row,dict):continue
-                start=entry_stamp(row,('start_timestamp',),('start','start_time'))
-                end=entry_stamp(row,('stop_timestamp','end_timestamp'),('end','stop','end_time'))
+                start=entry_stamp(row,('start_timestamp','start_ts','begin_timestamp'),('start','start_time','begin'))
+                end=entry_stamp(row,('stop_timestamp','end_timestamp','stop_ts','end_ts'),('end','stop','end_time','stop_time'))
                 if start is None or end is None or end<=start or end<=day_start or start>=day_end:continue
-                result.append({'title':self._guide_text(row.get('title')),'description':self._guide_text(row.get('description')),
+                result.append({'title':self._guide_text(row.get('title') or row.get('name')),'description':self._guide_text(row.get('description') or row.get('desc')),
                     'start':start,'end':end,'start_label':datetime.fromtimestamp(start,zone).strftime('%H:%M'),
                     'end_label':datetime.fromtimestamp(end,zone).strftime('%H:%M')})
             return result
@@ -617,7 +639,7 @@ class XtreamDirect:
         short=[]
         if (not future([row for row in full if row['start']<midnight[1]])
             or not any(row['start']<=now<row['end'] for row in full)
-            or count==2 and not any(row['end']>midnight[1] for row in full)):
+            or count>=2 and not any(row['end']>midnight[1] for row in full)):
             short=parse(query('get_short_epg',stream_id=item['id'],limit=8))
         unique={}
         for program in full+short:
@@ -636,12 +658,13 @@ class XtreamDirect:
                 'date':(date+timedelta(days=n)).isoformat(),'day_start':start,'day_end':end,'now':now,
                 'future_available':has_future,'programs':rows}
         result=view_day(0)
-        if count==2:
+        if count>=2:
             result['days']=[]
             for offset in range(count):
                 day=view_day(offset)
-                if day['programs']:
+                if offset==0 or day['programs']:
                     result['days'].append(dict(day,offset=offset))
+        result['timezone']=str(zone)
         return result
 
     def episodes(self,owner,revision,source,token):

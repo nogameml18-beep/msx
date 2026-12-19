@@ -108,6 +108,7 @@ class Session:
     used:int=0
     key:str=''
     sockets:set=field(default_factory=set)
+    root:str=''
 
 class MediaLimit(RuntimeError):
     def __init__(self,code):
@@ -177,8 +178,41 @@ class HlsSessions:
             if len(mine)>=6:self._drop(mine[0])
             if len(self.sessions)>=MAX_SESSIONS:
                 raise RuntimeError('Limite de sessões')
-            self.sessions[self.key(ticket)]=row
-            return self._resource(row,ticket,url,kind=='hls',suffix={'hls':'.m3u8','live_ts':'.ts','mp4':'.mp4','mkv':'.mkv'}[kind])
+            path=self._resource(row,ticket,url,kind=='hls',suffix={'hls':'.m3u8','live_ts':'.ts','mp4':'.mp4','mkv':'.mkv'}[kind])
+            row.root=path.rsplit('/',1)[-1]
+            self.sessions[row.key]=row
+            return path
+
+    def renew_live(self,ticket,ident,tokenhash,authorize):
+        """Rotate the exact authorized TS or HLS reference, without resolving its catalog again."""
+        key=self.key(ticket)
+        if not isinstance(ident,str) or not RESOURCE.fullmatch(ident):
+            raise PermissionError('Sessão inválida')
+        with self.lock:
+            self._sweep()
+            row=self.sessions.get(key)
+            if not row or not secrets.compare_digest(row.tokenhash,tokenhash) or ident not in row.refs:
+                raise PermissionError('Sessão inválida')
+            root=row.root
+            if not (root.endswith('.m3u8') and row.refs[ident][1] or root.endswith('.ts') and root==ident):
+                raise PermissionError('Sessão inválida')
+        # Authorization may touch the DB. Never hold the relay mutex across it.
+        if not authorize(row):raise PermissionError('Sessão inválida')
+        new_ticket=secrets.token_urlsafe(32)
+        with self.lock:
+            self._sweep()
+            if self.sessions.get(key) is not row:raise PermissionError('Sessão inválida')
+            # Preserve the accounting and lifetime; reload must not bypass limits.
+            fresh=Session(row.device,row.tokenhash,row.owner,row.revision,row.mode,row.deadline,
+                          used=row.used,key=self.key(new_ticket),root=root)
+            for ref in (root,ident):
+                fresh.refs[ref]=row.refs[ref]
+                fresh.reverse[row.refs[ref]]=ref
+            # Shutdown all previous upstream sockets before publishing the new grant.
+            self._drop(key)
+            self.sessions[fresh.key]=fresh
+            prefix=PREFIX+new_ticket+'/'
+            return {'url':prefix+ident,'master':prefix+root}
 
     def _resource(self,row,ticket,url,manifest,*,suffix=None):
         validate_url(url)
