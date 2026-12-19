@@ -912,10 +912,10 @@ class XtreamDirect:
             return kind,identifier(cat),identifier(ident),nonce
         except Exception:raise ValueError('Comprovante de reprodução inválido') from None
 
-    def playback(self,owner,revision,source,token):
+    def playback(self,owner,revision,source,token,*,live_output=None):
         kind,ident,ext=self._verify(owner,revision,token)
         if kind=='series':raise ValueError('Selecione um episódio')
-        if kind=='live':ext='m3u8' if source['output']=='m3u8' else 'ts'
+        if kind=='live':ext=live_output if live_output in ('ts','m3u8') else 'm3u8' if source['output']=='m3u8' else 'ts'
         if kind not in ('live','movie','episode') or not SAFE_EXT.fullmatch(ext):
             raise ValueError('Formato inválido')
         path='series' if kind=='episode' else kind

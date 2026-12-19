@@ -170,7 +170,7 @@ class CatalogJobs:
             if default:rows.insert(0,dict(id=device,name='Lista principal',count=default['count'],mode=default['mode'],ready=True,state='ready'))
             choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
             available=[r['id'] for r in rows if r['ready']]
-            selected=choice[0] if choice and choice[0] in available else available[0] if available else None
+            selected=None if choice and choice[0]=='!tv-detached' else choice[0] if choice and choice[0] in available else available[0] if available else None
             return [dict(r,selected=r['id']==selected) for r in rows]
     def selected_owner(self,device):
         # Hot path for every status/catalog/media request. Resolve the choice
@@ -183,15 +183,20 @@ class CatalogJobs:
                 UNION ALL
                 SELECT id,1,created FROM device_playlists WHERE device=?
             )
-            SELECT c.id FROM candidates c
-            WHERE EXISTS(SELECT 1 FROM direct_playlists d WHERE d.owner=c.id)
+            SELECT '!tv-detached' AS id,-1 AS priority,0 AS created
+            FROM device_playlist_choice WHERE device=? AND playlist='!tv-detached'
+            UNION ALL
+            SELECT c.id,CASE WHEN c.id=(SELECT playlist FROM device_playlist_choice WHERE device=?) THEN 0 ELSE c.priority+1 END AS priority,c.created FROM candidates c
+            WHERE (EXISTS(SELECT 1 FROM direct_playlists d WHERE d.owner=c.id)
                OR EXISTS(SELECT 1 FROM catalog_active a
                          JOIN catalog_versions v ON v.storage_id=a.version
-                         WHERE a.owner=c.id)
-            ORDER BY CASE WHEN c.id=(SELECT playlist FROM device_playlist_choice WHERE device=?) THEN 0 ELSE 1 END,
-                     c.priority,c.created,c.id
-            LIMIT 1""",(device,device,device)).fetchone()
-        return row['id'] if row else device
+                         WHERE a.owner=c.id))
+            ORDER BY priority,created,id
+            LIMIT 1""",(device,device,device,device)).fetchone()
+        return None if row and row['id']=='!tv-detached' else row['id'] if row else device
+    def detach_playlist(self,device):
+        with self.store.connect() as db:
+            db.execute('INSERT INTO device_playlist_choice VALUES (?,?) ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist',(device,'!tv-detached'))
     def select_playlist(self,device,ident):
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -260,15 +265,18 @@ class CatalogJobs:
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
-    def enqueue_scoped_provider(self,owner,group,user,password,output):
+    def enqueue_scoped_provider(self,owner,group,user,password,output,*,detached=False):
         from provider_registry import credentials
         auth,output=credentials(user,password,output)
         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
         urls=self.scoped_provider_urls(owner,group)
         if not urls:raise ValueError('Provedor sem DNS disponível')
         request={'type':'provider','group':group,'auth':auth,'output':output,'urls':urls}
+        if detached:
+            target=owner+':'+uuid.uuid4().hex
+            return self._enqueue(target,json.dumps(request,ensure_ascii=False),new_playlist=(owner,'Lista conectada pela TV'),detached=True)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
-    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None):
+    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None,detached=False):
         # Direct sources do not need a full catalog on disk.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -288,6 +296,11 @@ class CatalogJobs:
             if ':' in owner and not new_playlist and not db.execute('SELECT 1 FROM device_playlists WHERE id=?',(owner,)).fetchone():raise ValueError('Lista não encontrada')
             if new_playlist:
                 device,name=new_playlist
+                if detached:
+                    if not db.execute("SELECT 1 FROM device_playlist_choice WHERE device=? AND playlist='!tv-detached'",(device,)).fetchone():
+                        raise ValueError('A TV já selecionou outra lista')
+                    if db.execute("SELECT 1 FROM import_jobs j JOIN device_playlists p ON j.owner=p.id WHERE p.device=? AND j.state IN ('queued','running')",(device,)).fetchone():
+                        raise ValueError('Uma lista já está sendo conectada')
                 if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
                 db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
             db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
@@ -435,7 +448,7 @@ class CatalogJobs:
                     elif request.get('type')!='provider':raise ValueError('Origem inválida')
                     elif 'group' in request:
                         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
-                        current=self.scoped_provider_urls(job['owner'],request['group'])
+                        current=self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group'])
                         enabled=set(request['urls'])
                         request['urls']=[u for u in current if u in enabled]
                     else:
@@ -448,7 +461,7 @@ class CatalogJobs:
                     self.direct.probe(direct)
                     revision=uuid.uuid4().hex
                     for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
-                    if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'],request['group']):
+                    if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group']):
                         raise ValueError('Autorização do provedor alterada')
                     if migration:self.verify_migration(job['owner'],migration)
                     with self.store.connect() as db:
