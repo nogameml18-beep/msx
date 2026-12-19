@@ -100,6 +100,58 @@ class MsxExitTests(unittest.TestCase):
                 expect(page.get_by_text(re.compile('Conectando ao WhoVision|Acesso liberado')).filter(visible=True)).to_have_count(0)
                 expect(page.locator('#catalog')).to_be_hidden()
 
+    def test_live_to_scrolled_home_and_terminal_exit(self):
+        for width in (1280,1920):
+            with self.subTest(width=width):
+                page=self.load_tv(width,"window.TVXInteractionPlugin={executeAction:a=>exitCalls.push(a)}")
+                # The live fixture serves its catalog; this case tests how the
+                # interfaces compose, while the relay suite verifies real streams.
+                page.route('**/api/device/xtream/play',lambda r:r.fulfill(status=503,json={}))
+                nav=page.locator('#topNav')
+                home=nav.locator('[data-nav=home]')
+                live=nav.locator('[data-nav=live]')
+                track=page.locator('.wvHomeView')
+                track.evaluate("node=>window.cachedHome=node")
+                live.click()
+                channels=page.locator('.liveChannels .channelButton')
+                expect(channels).to_have_count(2)
+                channels.first.focus()
+                page.keyboard.press('ArrowDown')
+                expect(channels.last).to_be_focused()
+                page.keyboard.press('Escape')
+                expect(live).to_be_focused()
+                page.keyboard.press('Escape')
+                expect(home).to_be_focused()
+                expect(page.locator('.liveChannels')).to_have_count(0)
+                self.assertTrue(track.evaluate("el=>el===window.cachedHome"))
+                for target in [page.locator('.homeHero .heroActions .primary'),
+                               page.locator('.rankRail').first.locator('.tile').first,
+                               page.locator('.rankRail').last.locator('.tile').first]:
+                    page.keyboard.press('ArrowDown')
+                    expect(target).to_be_focused()
+                page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
+                    document.querySelector('.wvHomeView')).transform).m42<0""")
+                page.keyboard.press('Escape')
+                expect(home).to_be_focused()
+                page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
+                    document.querySelector('.wvHomeView')).transform).m42===0""")
+                expect(page.locator('.tv-focused')).to_have_count(1)
+                expect(home).to_have_css('outline-width','4px')
+                page.keyboard.press('Escape')
+                expect(page.locator('#cinemaExitCancel')).to_be_focused()
+                page.keyboard.press('ArrowRight')
+                expect(page.locator('#cinemaExitConfirm')).to_be_focused()
+                expect(page.locator('#cinemaExitCancel')).not_to_have_css('background-color','rgb(255, 255, 255)')
+                page.keyboard.press('Enter')
+                page.wait_for_function("exitCalls.join()==='exit'")
+                expect(page.get_by_text('WhoVision encerrado',exact=True)).to_be_visible()
+                expect(page.locator('body')).not_to_have_class(re.compile(r'\bwvHomeTrack\b'))
+                page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));dispatchEvent(new Event('online'))")
+                page.clock.fast_forward(31000)
+                expect(page.locator('#catalog')).to_be_hidden()
+                self.assertEqual(page.evaluate('exitCalls'),['exit'])
+                page.close()
+
     def test_full_page_link_handoff_and_renewed_launch(self):
         context=self.page.context
         host=context.new_page()

@@ -562,7 +562,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             page.keyboard.press('ArrowDown'); expect(nav).to_be_hidden(); expect(first).to_be_focused()
             expect(context).to_be_visible()
             page.keyboard.press('Escape'); expect(nav).to_be_visible(); expect(live_nav).to_be_focused()
-            page.keyboard.press('Escape'); expect(nav).to_be_hidden(); expect(first).to_be_focused()
+            page.keyboard.press('ArrowDown'); expect(nav).to_be_hidden(); expect(first).to_be_focused()
             decoded('#play.wvLiveDocked #video')
             self.assertIs(preview_socket,self.quality_connections[expected][-1])
             self.assertFalse(preview_socket.is_set())
@@ -605,6 +605,147 @@ class TvHttpsRelayTests(unittest.TestCase):
             grid.locator('.categoryButton').filter(has_text='Todos').click()
             expect(channels).to_have_count(5)
             self.assertEqual(errors,[])
+            browser.close()
+
+    def test_browser_live_remote_precision_and_back_hierarchy(self):
+        from playwright.sync_api import sync_playwright, expect
+        rows=[('Lista longa',f'Canal {n:02d} HD',f'long-{n}') for n in range(1,43)]
+        self.m3u=('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="{group}",{name}\n{self.source}/quality/{key}.ts\n'
+                  for group,name,key in rows)).encode()
+        self.setup_m3u()
+        self.use_real_media=True
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15',
+                       '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','18','-c:v','libx264',
+                       '-c:a','aac','-g','15','-pix_fmt','yuv420p',str(self.folder/'stream.ts')],check=True)
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
+                      args=['--no-proxy-server'])
+            for width,height,back in [(1280,720,'Escape'),(1920,1080,'Backspace')]:
+                with self.subTest(viewport=(width,height)):
+                    page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
+                          viewport={'width':width,'height':height})
+                    page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
+                    errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(origin+'/tv?from=msx')
+                    nav=page.locator('#topNav')
+                    home_tab=nav.locator('[data-nav=home]')
+                    live_tab=nav.locator('[data-nav=live]')
+                    home=page.locator('.wvHomeView')
+                    expect(home).to_be_visible()
+                    page.evaluate("window.originalHome=document.querySelector('.wvHomeView')")
+                    live_tab.click()
+                    channels=page.locator('.liveChannels .channelButton')
+                    expect(channels).to_have_count(42)
+                    page.evaluate("window.originalRows=Array.from(document.querySelectorAll('.liveChannels .channelButton'))")
+                    target=channels.nth(31)
+                    target.focus()
+                    page.keyboard.press('Enter')
+                    surface=page.locator('#play.wvLiveDocked #video')
+                    expect(surface).to_have_attribute('aria-label','Prévia: Canal 32')
+                    page.wait_for_function("document.querySelector('#play.wvLiveDocked #video')?.videoWidth>0",timeout=12000)
+                    video=surface.element_handle()
+                    connection=self.quality_connections['/quality/long-32.ts'][-1]
+
+                    def cursor(button):
+                        expect(button).to_be_focused()
+                        expect(page.locator('.tv-focused')).to_have_count(1)
+                        expect(button).to_have_class(re.compile(r'\btv-focused\b'))
+                        self.assertEqual(button.evaluate('e=>getComputedStyle(e).outlineWidth'),'4px')
+                        self.assertTrue(button.evaluate("""b=>{
+                          const row=b.getBoundingClientRect(),scroller=b.closest('.liveScroll'),limit=scroller?.getBoundingClientRect();
+                          return row.top>=0&&row.left>=0&&row.right<=innerWidth&&row.bottom<=innerHeight&&
+                            (!limit||row.top>=limit.top&&row.bottom<=limit.bottom);
+                        }"""))
+
+                    for n in range(32,37):
+                        page.keyboard.press('ArrowDown')
+                        cursor(channels.nth(n))
+                    for n in range(35,30,-1):
+                        page.keyboard.press('ArrowUp')
+                        cursor(channels.nth(n))
+                    # Eight repeat events in one burst are dropped, not queued
+                    # behind keyup; a fresh independent tap still moves one.
+                    page.evaluate("""() => {
+                      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+                      for(let i=0;i<8;i++)document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',repeat:true,bubbles:true,cancelable:true}));
+                      document.activeElement.dispatchEvent(new KeyboardEvent('keyup',{key:'ArrowDown',bubbles:true}));
+                    }""")
+                    cursor(channels.nth(32))
+                    page.wait_for_timeout(180)
+                    cursor(channels.nth(32))
+                    page.keyboard.press('ArrowUp')
+                    cursor(target)
+                    expect(surface).to_have_attribute('aria-label','Prévia: Canal 32')
+                    self.assertIs(connection,self.quality_connections['/quality/long-32.ts'][-1])
+                    page.keyboard.press('ArrowLeft')
+                    cursor(page.locator('.liveCategories .categoryButton.selected'))
+                    page.keyboard.press('ArrowRight')
+                    cursor(target)
+                    self.assertTrue(page.evaluate("""() => window.originalRows.every((row,n)=>
+                        row===document.querySelectorAll('.liveChannels .channelButton')[n])"""))
+
+                    fav=page.get_by_role('button',name='♡ Favoritar')
+                    guide=page.get_by_role('button',name='Guia do dia')
+                    page.keyboard.press('ArrowRight'); cursor(fav)
+                    page.keyboard.press('ArrowRight'); cursor(guide)
+                    page.keyboard.press('Enter')
+                    expect(page.get_by_role('dialog',name='Guia do dia')).to_be_visible()
+                    page.keyboard.press(back); cursor(guide)
+                    page.keyboard.press('ArrowLeft'); cursor(fav)
+                    page.keyboard.press('ArrowLeft'); cursor(target)
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#play:not(.wvLiveDocked) #video')).to_be_visible()
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#play.wvLiveControlMode')).to_be_visible()
+                    page.keyboard.press(back); cursor(target)
+                    self.assertTrue(surface.evaluate('(current,original)=>current===original',video))
+                    self.assertIs(connection,self.quality_connections['/quality/long-32.ts'][-1])
+                    self.assertFalse(connection.is_set())
+
+                    page.keyboard.press(back); cursor(live_tab)
+                    expect(page.get_by_text('Pressione VOLTAR novamente para ir ao Início')).to_be_visible()
+                    page.keyboard.press('ArrowRight'); cursor(nav.locator('[data-nav=movie]'))
+                    page.keyboard.press('ArrowRight'); cursor(nav.locator('[data-nav=series]'))
+                    page.wait_for_timeout(1200)
+                    cursor(nav.locator('[data-nav=series]'))
+                    page.keyboard.press('ArrowLeft'); cursor(nav.locator('[data-nav=movie]'))
+                    search=page.locator('#searchShortcut')
+                    search.focus()
+                    page.keyboard.press('Enter')
+                    lookup=page.get_by_role('dialog',name='Pesquisar canais')
+                    expect(lookup).to_be_visible()
+                    lookup.get_by_role('searchbox').fill('Canal 32')
+                    page.evaluate("""() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{
+                      key:'Unidentified',keyCode:461,bubbles:true,cancelable:true}))""")
+                    expect(lookup).to_have_count(0)
+                    cursor(search)
+                    expect(surface).to_have_attribute('aria-label','Prévia: Canal 32')
+                    refresh=page.locator('#refresh')
+                    with page.expect_response(lambda res: res.url.endswith('/api/device/status')):
+                        refresh.click()
+                    expect(refresh).not_to_have_attribute('aria-busy','true')
+                    cursor(refresh)
+                    # Emulate a WebView losing the scroller offset while the menu is open.
+                    page.locator('.liveChannels .liveScroll').evaluate('e=>e.scrollTop=0')
+                    page.keyboard.press('ArrowDown'); cursor(target)
+                    expect(nav).to_be_hidden()
+                    page.keyboard.press(back); cursor(live_tab)
+                    page.evaluate("""() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{
+                      key:'Unidentified',keyCode:10009,bubbles:true,cancelable:true}))""")
+                    cursor(home_tab)
+                    expect(home).to_be_visible()
+                    self.assertTrue(home.evaluate('node=>node===window.originalHome'))
+                    expect(page.locator('#play')).to_be_hidden()
+                    self.assertTrue(connection.wait(2),'preview connection remained open after returning Home')
+                    previous=len(self.quality_connections['/quality/long-32.ts'])
+                    page.locator('#video').dispatch_event('error')
+                    page.wait_for_timeout(850)
+                    self.assertEqual(len(self.quality_connections['/quality/long-32.ts']),previous)
+                    self.assertEqual(errors,[])
+                    page.close()
             browser.close()
 
     def test_browser_unified_live_falls_back_from_failed_hd(self):
@@ -792,9 +933,8 @@ class TvHttpsRelayTests(unittest.TestCase):
             open_quality()
             expect(dialog.locator('[data-quality-key]')).to_have_text(['HD'])
             expect(dialog.get_by_role('status')).to_have_text('Única qualidade disponível')
-            page.keyboard.press('Escape')
-            page.keyboard.press('Escape')
-            page.keyboard.press('Escape')
+            page.keyboard.press('Escape')  # Close only the quality modal.
+            page.keyboard.press('Escape')  # Demote directly, even with the OSD visible.
             expect(playback).to_be_hidden()
             confirm(channels.filter(has_text='Solo HLS'))
             page.keyboard.press('Enter')
