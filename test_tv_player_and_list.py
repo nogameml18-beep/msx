@@ -19,7 +19,7 @@ class TvPlayerAndList(unittest.TestCase):
     post = relay.TvHttpsRelayTests.post
     setup_m3u = relay.TvHttpsRelayTests.setup_m3u
 
-    def browser_page(self, browser, width, height, lite=False, force_hls_js=False):
+    def browser_page(self, browser, width, height, lite=False, force_hls_js=False, layout=None):
         origin = f'https://127.0.0.1:{self.http.server_port}'
         page = browser.new_page(ignore_https_errors=True, viewport={'width': width, 'height': height})
         page.set_default_timeout(6500)
@@ -29,6 +29,8 @@ class TvPlayerAndList(unittest.TestCase):
         }}""")
         if force_hls_js:
             page.add_init_script("const native=HTMLMediaElement.prototype.canPlayType;HTMLMediaElement.prototype.canPlayType=function(type){return type==='application/vnd.apple.mpegurl'?'':native.call(this,type)}")
+        if layout:
+            page.add_init_script(f"localStorage.setItem('whovision_layout_mode',{json.dumps(layout)})")
         if lite:
             page.add_init_script("localStorage.setItem('wv_performance_mode_v1','1')")
         page.goto(origin+'/tv?from=msx')
@@ -48,6 +50,16 @@ class TvPlayerAndList(unittest.TestCase):
         self.assertEqual(self.post('playlists/detach', {'token': self.token})[0], 200)
         after = self.post('status', {'token': self.token})[1]
         self.assertTrue(after['playlist_detached'])
+        self.assertNotIn('pairing_pin',before)
+        self.assertRegex(after['pairing_pin'],r'^\d{8}$')
+        with server.connect() as db:
+            # Existence of a display code must not convert an active device into one
+            # that can be claimed by a reseller. These are the claim route's gates.
+            claimable = db.execute('''SELECT 1 FROM devices d JOIN claimable_devices q ON q.code=d.code
+                WHERE d.code=? AND d.expires=0 AND d.blocked=0 AND d.name='' AND d.playlist='[]'
+                AND NOT EXISTS(SELECT 1 FROM client_meta m WHERE m.code=d.code)''',(after['code'],)).fetchone()
+            self.assertIsNone(claimable)
+        self.assertEqual(self.post('status',{'token':'unregistered','code':after['code']})[0],401)
         self.assertEqual([after[k] for k in ('mac','status','expires')], [before[k] for k in ('mac','status','expires')])
         self.assertEqual(self.post('catalog/play', {'token':self.token, 'seq':rows[0]['seq'], 'version':revision})[0], 409)
         self.assertEqual(self.post('playlists/refresh', {'token':self.token})[0], 409)
@@ -116,6 +128,45 @@ class TvPlayerAndList(unittest.TestCase):
                     expect(page.locator('#wvDetachedEntry')).to_be_visible()
                     self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('wv_player_controls_v1')).format"),'ts')
                     page.close()
+            browser.close()
+
+    def test_detached_activation_notice_mac_pin_and_geometry(self):
+        self.setup_m3u()
+        with server.connect() as db:
+            db.execute('INSERT INTO provider_login_allowed VALUES (?,0)',(self.device['code'],))
+        self.post('playlists/detach',{'token':self.token})
+        self.stack.enter_context(patch.object(server,'PUBLIC',f'https://127.0.0.1:{self.http.server_port}'))
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None, args=['--no-proxy-server'])
+            for width,height in ((960,540),(1280,720),(1920,1080)):
+                for layout in ('modern','classic'):
+                    with self.subTest(size=(width,height),layout=layout):
+                        page=self.browser_page(browser,width,height,layout=layout,lite=(width==1280))
+                        notice=page.locator('#wvDetachedEntry')
+                        expect(notice).to_have_text('Você saiu da lista. Entre com outra.')
+                        expect(page.locator('#pairing')).to_have_text(re.compile(r'^\d{8}$'))
+                        expect(page.locator('#code')).to_have_text(self.device['mac'])
+                        expect(page.locator('#check')).to_be_focused()
+                        expect(page.locator('#providerLoginForm')).to_be_visible()
+                        page.wait_for_function("""()=>document.querySelector('.entryRight').getAnimations().every(a=>a.playState==='finished')""")
+                        result=page.evaluate("""()=>{
+                            const r=id=>document.querySelector(id).getBoundingClientRect();
+                            const inside=(a,b)=>a.left>=b.left&&a.right<=b.right&&a.top>=b.top&&a.bottom<=b.bottom;
+                            const screen={top:0,left:0,bottom:innerHeight,right:innerWidth};
+                            const check=r('#check'),notice=r('#wvDetachedEntry'),card=r('.entryRight');
+                            const last=Array.from(document.querySelectorAll('#activation button')).filter(b=>!b.disabled&&b.getClientRects().length).pop();
+                            return {inside:inside(card,screen)&&inside(check,card)&&inside(notice,card),
+                                separate:r('.entryInfo').bottom<=notice.top&&notice.bottom<check.top&&check.bottom<=r('.entryFooter').top,
+                                last:last.id};
+                        }""")
+                        self.assertEqual(result,{'inside':True,'separate':True,'last':'check'},[page.locator(s).bounding_box() for s in ('.entryRight','#check','#wvDetachedEntry','.entryGrid')])
+                        page.reload()
+                        expect(notice).to_be_visible()
+                        expect(page.locator('#pairing')).to_have_text(re.compile(r'^\d{8}$'))
+                        expect(page.locator('#catalog')).to_be_hidden()
+                        expect(page.locator('#code')).to_have_text(self.device['mac'])
+                        self.assertTrue(self.post('status',{'token':self.token})[1]['playlist_detached'])
+                        page.close()
             browser.close()
 
     def test_forced_live_formats_from_same_xtream_token(self):
