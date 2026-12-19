@@ -1138,12 +1138,31 @@ body.wvHome.wvHomeTrack #content .wvPivotTrack .continueArt{
  overflow:visible;contain:layout style;transform:none!important;transition:none!important
 }
 body.wvHome.wvHomeTrack #content .wvPivotTrack img{border-radius:10px}
-body.wvHome.wvHomeTrack #content .tv-poster-focused :is(.poster,.continueArt)::after{
- inset:4px;border:2px solid #a855f7;box-shadow:none
+/* Paint inside the artwork, above the image and progress overlay. A
+   wrapper outline alone can paint under these children on TV WebViews. */
+body.wvHome.wvHomeTrack #content .tv-poster-focused .poster::after,
+body.wvHome.wvHomeTrack #content .tv-poster-focused .continueArt::after{
+ content:'';position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;
+ border-radius:inherit;border:4px solid #fff;box-shadow:inset 0 0 0 2px #a855f7;z-index:9
 }
 body.wvHome.wvHomeTrack :is(.top,.wvHomeView) .tv-focused:not(.tv-poster-focused):not(video){
  box-shadow:none!important;border-color:#a855f7!important
 }
+
+/* Buttons get the same paint-over ring as covers, including the purple
+   primary actions. Don't depend on a shadow reset or a clipped outline. */
+body.wvHome.wv-tv-focus .homeHero .heroActions>button.tv-focused,
+body.wvHome.wv-tv-focus .homeUtilities button.tv-focused{position:relative}
+body.wvHome.wv-tv-focus .homeHero .tv-focused::after,
+body.wvHome.wv-tv-focus .homeUtilities .tv-focused::after,
+body.wvHome.wv-tv-focus .continueCard>.resumeRemove.tv-focused::after{
+ content:'';position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;
+ border-radius:inherit;border:4px solid #fff;box-shadow:inset 0 0 0 2px #a855f7;z-index:9
+}
+body.wvHome.wv-tv-focus .continueCard>.resumeRemove.tv-focused{
+ background:#0b0812!important;color:#fff!important
+}
+body.wvHome.wv-tv-focus .continueCard>.resumeRemove.tv-focused::after{border-width:3px}
 
 /* Keep the decision legible regardless of the previous focus/primary style. */
 #cinemaExitCancel,#cinemaExitConfirm{background:#21182d;color:#fff;border:1px solid #766289}
@@ -1219,7 +1238,13 @@ body.perf-lite.wv-tv-focus:not(.entry-mode) [data-tv-focus="true"].tv-poster-foc
 body.perf-lite.wv-tv-focus:not(.entry-mode) [data-tv-focus="true"].tv-poster-focused :is(.poster,.continueArt){
  outline:3px solid #fff!important;outline-offset:-3px!important;box-shadow:none!important
 }
-body.perf-lite.wv-tv-focus:not(.entry-mode) [data-tv-focus="true"].tv-poster-focused :is(.poster,.continueArt)::after{content:none!important}
+body.perf-lite.wv-tv-focus .tv-poster-focused .poster::after,
+body.perf-lite.wv-tv-focus .tv-poster-focused .continueArt::after,
+body.perf-lite.wv-tv-focus .homeHero .tv-focused::after,
+body.perf-lite.wv-tv-focus .homeUtilities .tv-focused::after,
+body.perf-lite.wv-tv-focus .continueCard>.resumeRemove.tv-focused::after{
+ border-width:3px!important;box-shadow:none!important
+}
 body.perf-lite.wv-tv-focus:not(.entry-mode) #play .wvLiveControl[data-tv-focus="true"].tv-focused{outline:none!important}
 body.perf-lite #play .wvLiveControl[data-tv-focus="true"].tv-focused .wvLiveControlIcon{
  outline:3px solid #fff!important;outline-offset:1px!important;box-shadow:none!important;border-color:#111!important
@@ -1932,7 +1957,7 @@ function homeHistoryIdentity(i){return i?(i.kind==='episode'?'series':i.kind)+'|
 function removeWatchingTitle(item,key,version){var oldR=readResume(),oldH=readRecent(),a=Object.assign({},oldR),b=Object.assign({},oldH),identity=homeHistoryIdentity(item);[a,b].forEach(function(store){Object.keys(store).forEach(function(k){var i=store[k];if(i&&i.version===version&&(k===key||homeHistoryIdentity(i)===identity))delete store[k]})});if(!writeResume(a))return false;if(!writeRecent(b)){writeResume(oldR);return false}return true}
 function continueRow(parent){if(!v3)return;var version=v3.version,serial=requestSerial,profile=profileId,device=profileDevice,sourceToken=token,d=readResume(),recent=readRecent(),keys=Object.keys(recent),records=[];Object.keys(d).forEach(function(k){if(keys.indexOf(k)<0)keys.push(k)});keys.forEach(function(k){var checkpoint=d[k],history=recent[k],resumable=!!(checkpoint&&checkpoint.version===version&&checkpoint.duration>0&&checkpoint.position>0&&checkpoint.position<checkpoint.duration),item=resumable?checkpoint:history;if(homeView()&&(!resumable||!msxFamilyItem(item)||(item.kind!=='movie'&&item.kind!=='episode'&&item.kind!=='series')))return;if(item&&item.version===version)records.push({key:k,item:item,resumable:resumable,history:history&&history.version===version?history:null})});records.sort(function(a,b){return b.item.updated-a.item.updated});if(homeView()){var watching=new Set();records=records.filter(function(r){var k=homeHistoryIdentity(r.item);if(watching.has(k))return false;watching.add(k);return true})}if(!records.length)return;
 var section=el('section','section continueSection'),head=el('div','sectionHead');section.dataset.personal='recent';head.appendChild(el('h2','',homeView()?'Continue assistindo':'Visto por último / Continuar assistindo'));head.appendChild(btn('Ver todos →',function(){go('recent')},'seeAll'));section.appendChild(head);var rail=el('div','continueRail');section.appendChild(rail);parent.appendChild(section);
-var mounted=0;function appendContinue(end){var start=mounted;mounted=Math.min(end,records.length);records.slice(start,mounted).forEach(function(r,at){var index=start+at,i=r.item,card=el('div','continueCard');card._wvContinueIndex=index;var b=btn('',function(){resumeItem(Object.assign({},i,{position:i.completed?0:i.position}))},'continueTile'),art=el('div','continueArt');art.appendChild(el('span',homeView()?'wvCoverPlaceholder':'continuePlay',homeView()?homeTitle(i.seriesName||i.name):'▶'));var track=el('div','continueTrack'),bar=el('div','continueFill');bar.style.width=(i.completed?100:Math.max(0,Math.min(100,100*i.position/(i.duration||1))))+'%';track.appendChild(bar);art.appendChild(track);b.appendChild(art);b.appendChild(el('strong','continueName',homeView()?homeTitle(i.seriesName||i.name):i.seriesName||i.name));var remain=Math.ceil((i.duration-i.position)/60),label=i.kind==='episode'?'T'+i.season+' · E'+i.episode+' · ':'';var caption=el('small','caption',label+(i.completed?'Concluído':r.resumable?'Faltam '+remain+' min':'Parou em '+Math.floor((i.position||0)/60)+' min'));b.appendChild(caption);b.dataset.personalKey=r.key;b.dataset.itemKey=itemKey(i);card.appendChild(b);if(r.resumable){var remove=btn('×',function(){if(!coversCurrent()||!card.isConnected)return;if(!removeWatchingTitle(i,r.key,version))return;var sibling=card.nextElementSibling||card.previousElementSibling,cardTrack=card.parentNode;card.remove();if(!cardTrack.children.length){var container=section.parentNode;section.remove();if(homeCameraActive()){homeNavInvalidate();homeCameraWrite(0,false)}var first=container&&container.querySelector('.heroActions button');if(usableFocus(first))remoteFocus(first)}else if(sibling)remoteFocus(sibling.querySelector('.continueTile'))},'resumeRemove');remove.setAttribute('aria-label','Remover '+i.name+' de Continue assistindo');card.appendChild(remove)}rail.appendChild(card);
+var mounted=0;function appendContinue(end){var start=mounted;mounted=Math.min(end,records.length);records.slice(start,mounted).forEach(function(r,at){var index=start+at,i=r.item,card=el('div','continueCard');card._wvContinueIndex=index;var b=btn('',function(){resumeItem(Object.assign({},i,{position:i.completed?0:i.position}))},'continueTile'),art=el('div','continueArt');art.appendChild(el('span',homeView()?'wvCoverPlaceholder':'continuePlay',homeView()?homeTitle(i.seriesName||i.name):'▶'));var track=el('div','continueTrack'),bar=el('div','continueFill');bar.style.width=(i.completed?100:Math.max(0,Math.min(100,100*i.position/(i.duration||1))))+'%';track.appendChild(bar);art.appendChild(track);b.appendChild(art);b.appendChild(el('strong','continueName',homeView()?homeTitle(i.seriesName||i.name):i.seriesName||i.name));var remain=Math.ceil((i.duration-i.position)/60),label=i.kind==='episode'?'T'+i.season+' · E'+i.episode+' · ':'';var caption=el('small','caption',label+(i.completed?'Concluído':r.resumable?'Faltam '+remain+' min':'Parou em '+Math.floor((i.position||0)/60)+' min'));b.appendChild(caption);b.dataset.personalKey=r.key;b.dataset.itemKey=itemKey(i);card.appendChild(b);if(r.resumable){var remove=btn('×',function(){if(!coversCurrent()||!card.isConnected)return;if(!removeWatchingTitle(i,r.key,version))return;var sibling=card.nextElementSibling||card.previousElementSibling,cardTrack=card.parentNode;card.remove();if(!cardTrack.children.length){var container=section.parentNode;section.remove();if(homeCameraActive()){homeCameraKeys=[];homeNavPending=null;homeCameraEnter=false;homeCameraWrite(0,false);homeNavInvalidate()}var first=container&&container.querySelector('.heroActions .primary'),poster=container&&container.querySelector('.homeRankings .tile');if(usableFocus(first))remoteFocus(first);else if(usableFocus(poster))remoteFocus(poster);else tvQueueRepair()}else if(sibling)remoteFocus(sibling.querySelector('.continueTile'))},'resumeRemove');remove.setAttribute('aria-label','Remover '+i.name+' de Continue assistindo');card.appendChild(remove)}rail.appendChild(card);
 bindRecentCover(i,b,art,coversCurrent,index<8||!homeView())
 })}
 appendContinue(homeCameraActive()?20:12);
@@ -4630,6 +4655,7 @@ function vodHome(c,valid,direct,legacy){
    rail=el('div',rank?'rail rankRail':'rail');section.appendChild(rail);lane.appendChild(section)
   }else if(section.firstElementChild.textContent!==title)section.firstElementChild.textContent=title;
   var priority=lane===movieLane||lane===seriesLane&&!c.querySelector('.continueRail');
+  rail._wvWarmOpening=lane===seriesLane||lane===third;
   homeRailItems(rail,rows,rank,priority,posterFailed);
   if(homeCameraActive())homePivotMount(rail);
   if(key&&!focus.isConnected){
@@ -5275,36 +5301,49 @@ function homeWarmVisible(item,row,graph){
  })
 }
 function homeCameraWarm(item,graph){
- var warmKey=item.row+':'+item.index+':'+homeCameraY;
+ var warmKey=String(homeCameraY);
  if(homeCameraWarmRow===warmKey&&homeCameraWarmGraph===graph)return;
  homeCameraWarmRow=warmKey;homeCameraWarmGraph=graph;
  if(homeCameraIdle){if(homeCameraIdleKind==='idle'&&typeof cancelIdleCallback==='function')cancelIdleCallback(homeCameraIdle);else clearTimeout(homeCameraIdle)}
- // Select the shelf immediately below the viewport, NOT the next focus
- // row (that row is often already visible and its posters are already eager).
- var next=null,y=homeCameraY;
- for(var r=0;r<graph.rows.length;r++){
-  var layer=graph.rows[r];if(layer.track&&layer.bottom-y>graph.viewportHeight+1){next=layer;break}
+ var y=homeCameraY,next=null;
+ function collect(){
+  var waiting=[];
+  for(var r=0;r<graph.rows.length&&waiting.length<2;r++){
+   var layer=graph.rows[r];
+   if(!layer.track||layer.bottom-y<=graph.viewportHeight+1)continue;
+   // Opening already requests the first covers. Give the subsequent series
+   // and editorial shelves their own budget even with Continue at the top.
+   if(y===0&&!layer.rail._wvWarmOpening)continue;
+   var left=layer.rail._wvPivotX||0,images=[];
+   for(var i=0;i<layer.items.length&&images.length<8;i++){
+    var card=layer.items[i],img=card.node._wvPosterImage;
+    if(card.left>=left-1&&img&&img.isConnected)images.push(img)
+   }
+   if(images.some(function(img){return img._wvPosterSrc}))waiting.push(images)
+  }
+  return waiting
  }
  function valid(){return homeCameraActive()&&homeNavGraph===graph&&homeCameraWarmRow===warmKey&&homeCameraY===y&&homeNavAlive()}
  function run(){
-  homeCameraIdle=0;if(!next||!valid())return;
+  homeCameraIdle=0;if(!valid())return;
   if(homeRemoteBusy()){homeWhenQuiet().then(function(ok){if(ok&&valid())idle()});return}
   if(homeCameraDecode){homeCameraDecode.then(function(){if(valid())idle()});return}
-  var batch=[],left=next.rail._wvPivotX||0,start=0;
-  while(start<next.items.length&&next.items[start].right<left)start++;
-  for(var i=start;i<Math.min(next.items.length,start+10)&&batch.length<3;i++){
-   var img=next.items[i].node._wvPosterImage;
-   if(img&&img.isConnected&&activateDeferredPoster(img))batch.push(posterSettled(img))
-  }
+  if(!next)next=collect();
+  var batch=[];
+  next.forEach(function(images){
+   for(var i=0;i<images.length&&batch.length<3;i++){
+    var img=images[i];
+    if(img.isConnected&&activateDeferredPoster(img))batch.push(posterSettled(img))
+   }
+  });
   if(batch.length)homeCameraDecode=Promise.all(batch).then(function(){homeCameraDecode=null;if(valid())idle()})
  }
  function idle(){
-  if(homeCameraIdle||!next||!valid())return;
+  if(homeCameraIdle||!valid())return;
   if(typeof requestIdleCallback==='function'){homeCameraIdleKind='idle';homeCameraIdle=requestIdleCallback(run,{timeout:800})}
   else{homeCameraIdleKind='timer';homeCameraIdle=setTimeout(run,30)}
  }
- homeCameraIdleKind='timer';homeCameraIdle=setTimeout(function(){homeCameraIdle=0;idle()},310)
-
+ homeCameraIdleKind='timer';homeCameraIdle=setTimeout(function(){homeCameraIdle=0;idle()},250)
 }
 window.addEventListener('resize',function(){if(homeCameraRoot&&homeCameraRoot.isConnected)homeCameraMount(homeCameraRoot)});
 document.addEventListener('focusin',function(e){if(!homeCameraCommitting&&homeCameraActive()&&homeCameraContains(e.target))homeCameraRefresh(false)});

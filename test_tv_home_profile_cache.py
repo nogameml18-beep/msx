@@ -271,8 +271,10 @@ class HomeTvProfileCacheTests(unittest.TestCase):
                 TvFocusTests.assert_cursor(self, restored, target)
                 self.assertEqual(target.locator('.poster').evaluate(
                     'node=>getComputedStyle(node).outlineWidth'), '4px')
-                self.assertIn('rgb(168, 85, 247)', target.locator('.poster').evaluate(
+                self.assertEqual('rgb(255, 255, 255)', target.locator('.poster').evaluate(
                     "node=>getComputedStyle(node,'::after').borderColor"))
+                self.assertIn('rgb(168, 85, 247)', target.locator('.poster').evaluate(
+                    "node=>getComputedStyle(node,'::after').boxShadow"))
 
     def test_remove_continue_clears_all_title_variants_and_recent_cards_have_covers(self):
         page = self.page
