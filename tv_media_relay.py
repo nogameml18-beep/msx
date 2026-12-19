@@ -17,7 +17,14 @@ from catalog_jobs import validate_url
 PREFIX='/api/device/tv-media/'
 MANIFEST_MAX=2*1024*1024
 MEDIA_MAX=16*1024*1024
-CHUNK=64*1024
+CHUNK=32*1024
+INITIAL_CHUNK=8*1024
+CONNECT_TIMEOUT=5
+ORIGIN_TIMEOUT=12
+LIVE_START_TIMEOUT=8
+def low_latency_socket(sock):
+    try:sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+    except (AttributeError,OSError):pass
 SESSION_SECONDS=4*3600
 SESSION_BYTES=24*1024*1024*1024
 HOURLY_BYTES=128*1024*1024*1024
@@ -275,7 +282,7 @@ class OriginFailure(ValueError):
         super().__init__(code)
 
 @contextlib.contextmanager
-def upstream(url,range_header=None,*,progressive=False,on_socket=None,off_socket=None):
+def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=False,on_socket=None,off_socket=None):
     """Follow only explicit bounded redirects, revalidating and pinning public DNS at every hop.
     Never forward cookies, authorization, referrer or the original URL to a different host.
     TLS downgrade is forbidden.
@@ -290,11 +297,13 @@ def upstream(url,range_header=None,*,progressive=False,on_socket=None,off_socket
             except ValueError:raise OriginFailure('INVALID_TARGET') from None
             try:ip=public_addresses(u.hostname,port)
             except ValueError:raise OriginFailure('DNS_OR_NONPUBLIC') from None
-            conn=(http.client.HTTPSConnection(u.hostname,port,timeout=12,context=ssl.create_default_context())
-                  if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=12))
+            conn=(http.client.HTTPSConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT,context=ssl.create_default_context())
+                  if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT))
             def connect_pinned(address,timeout=None,source_address=None):
                 nonlocal opened
-                opened=socket.create_connection((ip,port),timeout,source_address)
+                opened=socket.create_connection((ip,port),CONNECT_TIMEOUT,source_address)
+                opened.settimeout(LIVE_START_TIMEOUT if live or is_segment else ORIGIN_TIMEOUT)
+                low_latency_socket(opened)
                 if on_socket:on_socket(opened)
                 return opened
             conn._create_connection=connect_pinned
@@ -309,7 +318,7 @@ def upstream(url,range_header=None,*,progressive=False,on_socket=None,off_socket
                     opened=conn.sock
                     on_socket(opened)
                 conn.connect=track_tls
-            headers={'Accept':'*/*','Accept-Encoding':'identity','User-Agent':'WhoVision-Media/1.0','Connection':'close'}
+            headers={'Accept':'*/*','Accept-Encoding':'identity','User-Agent':'WhoVision-Media/1.0','Connection':'keep-alive' if live or is_segment else 'close'}
             if range_header:
                 headers['Range']=range_header
             conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers=headers)
@@ -345,6 +354,7 @@ def upstream(url,range_header=None,*,progressive=False,on_socket=None,off_socket
                 except ValueError:raise OriginFailure('MEDIA_RANGE',response.status) from None
             elif response.status!=200:
                 raise OriginFailure('UNEXPECTED_PARTIAL',response.status)
+            if live and opened is not None:response._wv_live_socket=opened
             yield response,current
             return
     except ssl.SSLError:
@@ -371,7 +381,7 @@ def stream_failure_reason(error):
     if isinstance(error,RuntimeError):return 'STREAM_LIMIT'
     return 'INVALID_MEDIA_RESPONSE'
 
-def bounded_read(response,limit,charge):
+def bounded_read(response,limit,charge,*,incremental=False):
     length=response.getheader('Content-Length')
     if length is not None:
         if not length.isdecimal() or len(length)>12 or int(length)>limit:
@@ -380,8 +390,11 @@ def bounded_read(response,limit,charge):
     else:
         expected=None
     remaining=limit
+    read=getattr(response,'read1',response.read) if incremental else response.read
+    warmup=INITIAL_CHUNK*4 if incremental else 0
     while True:
-        chunk=response.read(min(CHUNK,remaining+1))
+        chunk=read(min(INITIAL_CHUNK if warmup>0 else CHUNK,remaining+1))
+        warmup-=len(chunk)
         if not chunk:break
         if len(chunk)>remaining:
             raise ValueError('Recurso excede limite')
@@ -423,13 +436,20 @@ def stream_media(response,charge,authorize,*,live=False):
     next_check=time.monotonic()+5
     deadline=time.monotonic()+(1800 if live else SESSION_SECONDS)
     read=getattr(response,'read1',response.read)
+    first=getattr(response,'_wv_live_socket',None)
+    warmup=INITIAL_CHUNK*4 if live else 0
     while remaining is None or remaining>0:
         now=time.monotonic()
         if now>=deadline:raise MediaLimit('STREAM_TIME_LIMIT')
         if now>=next_check:
             if not authorize():raise PermissionError('Sessão inválida')
             next_check=now+5
-        chunk=read(CHUNK if remaining is None else min(CHUNK,remaining))
+        size=INITIAL_CHUNK if warmup>0 else CHUNK
+        chunk=read(size if remaining is None else min(size,remaining))
+        if first is not None:
+            first.settimeout(ORIGIN_TIMEOUT)
+            first=None
+        warmup-=len(chunk)
         if not chunk:
             if remaining:raise OriginFailure('INCOMPLETE_MEDIA')
             return
