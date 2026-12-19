@@ -367,7 +367,7 @@ class XtreamDirect:
         return [dict(item,token=self._token(owner,revision,kind,item['id'],records[(item['category'],item['id'])][1]))
                 for item in ranked]
 
-    def resolve_item(self,owner,revision,source,kind,category,ident):
+    def resolve_item(self,owner,revision,source,kind,category,ident,*,artwork=False):
         """Refresh a favorite from the current authorized category, never trust client URLs."""
         ident=identifier(ident);category=identifier(category)
         if kind not in KINDS:raise ValueError('Tipo inválido')
@@ -379,9 +379,20 @@ class XtreamDirect:
             if str(row.get('category_id',''))!=category or str(row.get(KINDS[kind][2],''))!=ident:continue
             ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
             if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
-            return {'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
-                    'logo':str(row.get('stream_icon') or row.get('cover') or ''),
-                    'token':self._token(owner,revision,kind,ident,ext)}
+            logo=str(row.get('stream_icon') or row.get('cover') or '')
+            item={'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
+                  'logo':logo,'token':self._token(owner,revision,kind,ident,ext)}
+            if artwork and kind in ('movie','series'):
+                from home_snapshot import public_art
+                if public_art(logo):
+                    parsed=urlsplit(logo)
+                    provider=urlsplit(source['base']).hostname or ''
+                    path=unquote(parsed.path)
+                    auth=tuple(filter(None,source.get('auth',{}).values()))
+                    if (parsed.hostname.rstrip('.').lower()!=provider.rstrip('.').lower()
+                        and not any(part in path.split('/') or len(part)>=6 and part in path for part in auth)):
+                        item['snapshot_logo']=logo
+            return item
         raise ValueError('Conteúdo não está mais disponível nesta lista')
 
     def search(self,owner,revision,source,query,cursor=None,limit=60):

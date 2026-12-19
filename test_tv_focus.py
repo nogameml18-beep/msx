@@ -95,8 +95,9 @@ class TvFocusTests(unittest.TestCase):
                 nav.locator('[data-nav=live]').click()
                 cat=page.locator('.liveCategories .categoryButton').first
                 cat.focus();self.assert_cursor(page,cat)
-                press('ArrowRight')
                 channels=page.locator('.liveChannels .channelButton')
+                expect(channels.first).to_be_visible()
+                press('ArrowRight')
                 active=page.locator('.liveChannels .channelButton:focus')
                 self.assert_cursor(page,active)
                 snapshot=channels.first.element_handle()
