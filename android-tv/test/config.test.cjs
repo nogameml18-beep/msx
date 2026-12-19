@@ -17,7 +17,9 @@ test('Android TV and regular box launchers; no touch required', () => {
   assert.match(manifest, /android\.intent\.category\.LAUNCHER/);
   assert.match(manifest, /android\.software\.leanback" android:required="false"/);
   assert.match(manifest, /android\.hardware\.touchscreen" android:required="false"/);
-  assert.match(manifest, /android:screenOrientation="landscape"/);
+  assert.match(manifest, /android:name="\.MainActivity"[^>]*android:screenOrientation="unspecified"/);
+  assert.match(manifest, /android:name="\.PlayerActivity"[^>]*android:screenOrientation="sensorLandscape"/);
+  assert.equal(manifest.match(/sensorLandscape/g).length, 1);
   assert.match(manifest, /android:banner="@drawable\/wv_tv_banner"/);
   assert.match(manifest, /android\.permission\.INTERNET/);
   const png = readFileSync('android/app/src/main/res/drawable-xhdpi/wv_tv_banner.png');

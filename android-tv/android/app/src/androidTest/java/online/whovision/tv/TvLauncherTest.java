@@ -16,7 +16,7 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public class TvLauncherTest {
     @Test
-    public void androidTvLauncherAndLandscapeAreDeclared() throws PackageManager.NameNotFoundException {
+    public void launcherAndPlayerOrientationsAreDeclared() throws PackageManager.NameNotFoundException {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("online.whovision.tv", context.getPackageName());
         PackageManager pm = context.getPackageManager();
@@ -24,7 +24,9 @@ public class TvLauncherTest {
         leanback.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
         leanback.setPackage(context.getPackageName());
         assertNotNull(pm.resolveActivity(leanback, 0));
-        assertEquals(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
             pm.getActivityInfo(new ComponentName(context, MainActivity.class), 0).screenOrientation);
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            pm.getActivityInfo(new ComponentName(context, PlayerActivity.class), 0).screenOrientation);
     }
 }

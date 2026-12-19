@@ -7,9 +7,11 @@ O endereço base permanece `https://tv.whovision.online`; o caminho inicial é
 `/tv`, porque a raiz do domínio exibe o painel administrativo. Uma página
 local oferece nova tentativa se a conexão falhar.
 
-O manifesto registra o launcher Leanback e o launcher normal (TV Box),
-solicita orientação horizontal e não exige touchscreen. A navegação e a
-reprodução continuam a cargo do WebView e da interface já publicada.
+O app tem launchers Leanback e normal. Os menus ficam em paisagem no modo
+TV do Android e em retrato nos demais dispositivos. TV Boxes que se identificam
+como celulares seguem a orientação de celular. No WebView compatível, a chamada
+de tela cheia do /tv abre o ExoPlayer em paisagem. Voltar restaura o menu.
+A prévia continua no WebView.
 
 ## Obter o APK
 
