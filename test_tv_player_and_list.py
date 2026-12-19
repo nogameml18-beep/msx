@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from tv_browser_test_setup import select_startup_profile
+
 import server
 import test_tv_https_relay as relay
 import xtream_direct
@@ -22,6 +24,7 @@ class TvPlayerAndList(unittest.TestCase):
     def browser_page(self, browser, width, height, lite=False, force_hls_js=False, layout=None):
         origin = f'https://127.0.0.1:{self.http.server_port}'
         page = browser.new_page(ignore_https_errors=True, viewport={'width': width, 'height': height})
+        select_startup_profile(page)
         page.set_default_timeout(6500)
         page.add_init_script(f"""if (!sessionStorage.getItem('fixture-ready')) {{
             localStorage.setItem('wv_native_token',{json.dumps(self.token)});

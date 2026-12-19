@@ -11,6 +11,8 @@ import re
 import sys
 from urllib.parse import urlencode
 from PIL import Image
+from tv_browser_test_setup import select_startup_profile
+
 from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path("msx-visual-json")
@@ -94,6 +96,7 @@ def run():
                 label = f"{name}-{width}x{height}"
                 context = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
                 page = context.new_page()
+                select_startup_profile(page)
                 loaded = []
                 qr_loaded = []
                 def json_route(route):

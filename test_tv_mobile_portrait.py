@@ -50,6 +50,7 @@ class MobilePortraitTests(unittest.TestCase):
                 expect(page.locator('body')).to_have_class(re.compile('wv-mobile-portrait'))
                 expect(page.locator('.homeHero h1')).to_be_visible()
                 expect(page.locator('#wvHomePreload')).to_have_count(0)
+                expect(page.locator('#wvEntryProfiles')).to_have_count(0)
                 nav=page.locator('#mobileNav')
                 expect(nav.get_by_role('button')).to_have_count(5)
                 labels=('Início','Ao vivo','Filmes','Séries','Futebol')

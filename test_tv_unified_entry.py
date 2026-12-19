@@ -3,6 +3,8 @@ import json
 import re
 import unittest
 
+from tv_browser_test_setup import select_startup_profile
+
 from playwright.sync_api import expect
 
 import test_tv_home_profile_cache as fixture
@@ -133,6 +135,7 @@ class UnifiedTvLiveBridgeTests(unittest.TestCase):
         with sync_playwright() as pw:
             browser=live.LiveTvControlsTests.launch(self,pw)
             page=browser.new_page(ignore_https_errors=True,viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script(f"""localStorage.setItem('wv_device_token',{json.dumps(self.token)});
                 window.nativeOpened=[];window.WhoVisionNative={{playVideo(u,t){{nativeOpened.push([u,t])}}}};""")
             page.goto(self.tv_origin+'/tv')

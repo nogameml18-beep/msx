@@ -15,6 +15,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from tv_browser_test_setup import select_startup_profile
+
 import server
 from catalog_jobs import CatalogJobs
 
@@ -71,6 +73,7 @@ class TvHeroTests(unittest.TestCase):
 
             def open_page(artworks):
                 page=browser.new_page(viewport={'width':1280,'height':720},user_agent='SMART-TV Tizen MSX')
+                select_startup_profile(page)
                 page.clock.install()
                 page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(device['token'])+');')
                 def serve(route):
@@ -79,6 +82,8 @@ class TvHeroTests(unittest.TestCase):
                     route.fulfill(content_type='image/svg+xml',body=f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="purple"/></svg>')
                 page.route('https://hero.example.invalid/**',serve)
                 page.goto(origin+'/tv?from=msx')
+                expect(page.locator('#catalog')).not_to_have_attribute('inert','')
+                expect(page.locator('.wvHomeLaunchFocus')).to_be_focused()
                 return page
 
             page=open_page(True)

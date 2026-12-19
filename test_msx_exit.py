@@ -77,7 +77,7 @@ class MsxExitTests(unittest.TestCase):
                 page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));dispatchEvent(new Event('online'))")
                 page.clock.fast_forward(18000)
                 expect(page.get_by_text('WhoVision encerrado',exact=True)).to_be_visible()
-                expect(page.get_by_text(re.compile('Conectando ao WhoVision|Acesso liberado')).filter(visible=True)).to_have_count(0)
+                expect(page.get_by_text(re.compile('Carregando conteúdos|Conectando ao WhoVision|Acesso liberado')).filter(visible=True)).to_have_count(0)
                 expect(page.locator('#catalog')).to_be_hidden()
                 self.assertFalse(any('/api/device/status' in url or '/tv?from=msx' in url for url in requests),requests)
                 self.assertEqual(page.evaluate('exitCalls'),['exit'])
@@ -98,7 +98,7 @@ class MsxExitTests(unittest.TestCase):
                 page.wait_for_function("value=>exitCalls.join()===value",arg=expected,timeout=500)
                 page.reload()
                 expect(page.get_by_text('WhoVision encerrado',exact=True)).to_be_visible()
-                expect(page.get_by_text(re.compile('Conectando ao WhoVision|Acesso liberado')).filter(visible=True)).to_have_count(0)
+                expect(page.get_by_text(re.compile('Carregando conteúdos|Conectando ao WhoVision|Acesso liberado')).filter(visible=True)).to_have_count(0)
                 expect(page.locator('#catalog')).to_be_hidden()
 
     def test_live_to_scrolled_home_and_terminal_exit(self):
@@ -176,6 +176,8 @@ class MsxExitTests(unittest.TestCase):
             '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="100%" height="100%"/></svg>'))
         tv.add_init_script('window.close=()=>{}')
         tv.goto(target)
+        expect(tv.locator('#wvEntryProfiles button').first).to_be_focused()
+        tv.keyboard.press('Enter')
         expect(tv.locator('#catalog')).to_be_visible()
         self.open_exit(tv)
         tv.keyboard.press('ArrowRight')

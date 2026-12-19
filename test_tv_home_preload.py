@@ -5,11 +5,14 @@ import unittest
 
 from playwright.sync_api import expect
 
+from tv_browser_test_setup import select_startup_profile
+
 import server
 import test_tv_home_profile_cache as fixture
 
 
 class TvHomePreloadTests(unittest.TestCase):
+    auto_profile = False
     setUp = fixture.HomeTvProfileCacheTests.setUp
     open_page = fixture.HomeTvProfileCacheTests.open_page
     home = fixture.HomeTvProfileCacheTests.home
@@ -22,7 +25,7 @@ class TvHomePreloadTests(unittest.TestCase):
         page.add_init_script("""(()=>{
           window.preloadSamples=[];
           document.addEventListener('DOMContentLoaded',()=>{
-            const seen=()=>{const stage=document.querySelector('.wvHomePreloadStage');
+            const seen=()=>{const stage=document.querySelector('#wvHomePreload .wvHomePreloadStage');
               const text=stage&&stage.textContent;if(text&&preloadSamples.at(-1)!==text)preloadSamples.push(text)};
             new MutationObserver(seen).observe(document.body,{childList:true,subtree:true,characterData:true});seen();
           },{once:true})
@@ -56,6 +59,8 @@ class TvHomePreloadTests(unittest.TestCase):
             db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())+14*86400,self.device['code']))
         with page.expect_request(pattern):
             page.locator('#check').click()
+        expect(page.locator('#wvEntryProfiles .wvEntryProfileChoice').first).to_be_focused()
+        page.keyboard.press('Enter')
         loader=page.locator('#wvHomePreload')
         expect(loader).to_be_visible()
         expect(loader.locator('.wvHomePreloadTitle')).to_have_text('Carregando conteúdos...')
@@ -112,6 +117,7 @@ class TvHomePreloadTests(unittest.TestCase):
                 self.scenarios(msx,(1280,720),stalled=True)
 
     def test_standalone_swr_preserves_focused_poster_and_camera_position(self):
+        select_startup_profile(self.page)
         self.page.add_init_script("localStorage.setItem('wv_device_token',"+json.dumps(self.device['token'])+");")
         self.page.goto(self.origin+'/tv')
         self.home(self.page)
@@ -119,6 +125,7 @@ class TvHomePreloadTests(unittest.TestCase):
         self.page.wait_for_function("""key=>{const s=JSON.parse(localStorage.getItem(key)||'null');
             return s&&s.movie.length>=10&&s.series.length>=10}""",arg=self.snapshot_key)
         page=self.open_page(storage_state=self.page.context.storage_state())
+        select_startup_profile(page)
         pending={}
         page.route('**/api/device/catalog/home',
                    lambda route: pending.update({route.request.post_data_json['kind']:route}))
@@ -126,6 +133,7 @@ class TvHomePreloadTests(unittest.TestCase):
         series=page.locator('.homeRankings .rankRail').last
         movie=page.locator('.homeRankings .rankRail').first
         expect(series.locator('.tile')).to_have_count(10)
+        expect(page.locator('.wvHomeLaunchFocus')).to_be_focused()
         old_key=movie.locator('.tile').last.get_attribute('data-item-key')
         cursor=series.locator('.tile').nth(2)
         cursor.focus()

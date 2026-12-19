@@ -4,6 +4,8 @@ import json
 import re
 import unittest
 
+from tv_browser_test_setup import select_startup_profile
+
 from playwright.sync_api import expect, sync_playwright
 
 import test_tv_live_controls
@@ -41,6 +43,7 @@ class LiveScheduleReloadTests(unittest.TestCase):
                 with self.subTest(viewport=(width,height)):
                     page = browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
                                             viewport={'width':width,'height':height},timezone_id='America/Bahia')
+                    select_startup_profile(page)
                     page.set_default_timeout(8500)
                     page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
                     held_day = []

@@ -172,7 +172,7 @@ class MsxEntryLayoutTests(unittest.TestCase):
                     expect(page.locator('#cinemaExitCancel')).to_be_focused()
                     page.keyboard.press('Enter')
                     expect(check).to_be_focused()
-                    with page.expect_request('**/api/device/status'):
+                    with page.expect_response('**/api/device/status'):
                         page.keyboard.press('Enter')
                     expect(check).to_be_focused()
                     page.close()

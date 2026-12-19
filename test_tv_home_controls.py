@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from tv_browser_test_setup import select_startup_profile
+
 import server
 from catalog_jobs import CatalogJobs
 from test_tv_home import provider
@@ -60,6 +62,7 @@ class HomeTvControlsTests(unittest.TestCase):
         stack.callback(browser.close)
         page = browser.new_page(viewport={'width': 1280, 'height': 720},
                                 user_agent='SMART-TV Tizen MSX')
+        select_startup_profile(page)
         self.page = page
         page.set_default_timeout(8000)
         self.errors = []

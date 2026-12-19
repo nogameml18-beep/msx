@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from tv_browser_test_setup import select_startup_profile
+
 import server
 import test_tv_https_relay as relay
 import xtream_direct
@@ -66,6 +68,7 @@ class LiveTvControlsTests(unittest.TestCase):
     def live_page(self, browser, width, height):
         page = browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
                                 viewport={'width':width,'height':height})
+        select_startup_profile(page)
         page.set_default_timeout(8500)
         page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
         page.goto(self.tv_origin+'/tv?from=msx')
@@ -375,6 +378,7 @@ class LiveTvControlsTests(unittest.TestCase):
                 with self.subTest(viewport=(width,height)):
                     page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
                                           viewport={'width':width,'height':height},timezone_id='America/Bahia')
+                    select_startup_profile(page)
                     page.set_default_timeout(8500)
                     page.add_init_script(
                         f"Object.entries({json.dumps(storage)}).forEach(([k,v])=>"
