@@ -33,6 +33,8 @@ class TvHttpsRelayTests(unittest.TestCase):
         self.stopped = threading.Event()
         self.ts_started = threading.Event()
         self.ts_connections = []
+        self.quality_connections = {}
+        self.xtream_channels = {}
         self.fixture_requests = []
         self.use_real_media = False
         self.folder = folder
@@ -47,7 +49,14 @@ class TvHttpsRelayTests(unittest.TestCase):
             def do_GET(self):
                 path = urlsplit(self.path).path
                 parent.fixture_requests.append((path, self.headers.get('Range')))
-                if path.endswith('master.m3u8') or path.endswith('/2.m3u8') or path.endswith('/3.m3u8'):
+                if path=='/quality/broken.ts':return self.send_error(404)
+                if path=='/multi.m3u8':
+                    payload=b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=160x90\n/child.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=96x54\n/low.m3u8\n'
+                    kind='application/vnd.apple.mpegurl'
+                elif path=='/low.m3u8':
+                    payload=(folder/'fixture-low.m3u8').read_bytes()
+                    kind='application/vnd.apple.mpegurl'
+                elif path.endswith('master.m3u8') or path.endswith('/2.m3u8') or path.endswith('/3.m3u8'):
                     payload = b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000\n/child.m3u8\n'
                     kind = 'application/vnd.apple.mpegurl'
                 elif path == '/child.m3u8':
@@ -57,12 +66,13 @@ class TvHttpsRelayTests(unittest.TestCase):
                 elif path.endswith('.mp4'):
                     payload = ((folder/'video.mp4').read_bytes() if parent.use_real_media else bytes(range(256))*16)
                     kind = 'video/mp4'
-                elif path in ('/stream.ts','/live/user/fake/2.ts') or path.endswith('/3.ts'):
+                elif path in ('/stream.ts','/live/user/fake/2.ts') or path.endswith('/3.ts') or path.startswith('/quality/') or re.fullmatch(r'/live/user/fake/5[0-9]\.ts',path):
                     self.send_response(200)
                     self.send_header('Content-Type','video/mp2t')
                     self.end_headers()
                     stopped = threading.Event()
                     parent.ts_connections.append(stopped)
+                    parent.quality_connections.setdefault(path,[]).append(stopped)
                     parent.ts_started.set()
                     try:
                         chunk = (folder/'stream.ts').read_bytes() if parent.use_real_media else b'G'*4096
@@ -110,8 +120,16 @@ class TvHttpsRelayTests(unittest.TestCase):
         @contextlib.contextmanager
         def catalog(url):
             if urlsplit(url).path!='/player_api.php':yield io.BytesIO(self.m3u);return
-            action=parse_qs(urlsplit(url).query).get('action',[''])[0]
-            result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {'user_info':{'auth':1,'status':'Active'}}
+            args=parse_qs(urlsplit(url).query)
+            action=args.get('action',[''])[0]
+            if action=='get_live_categories' and self.xtream_channels:
+                result=[{'category_id':key,'category_name':'TV '+key} for key in self.xtream_channels]
+            elif action=='get_live_streams' and self.xtream_channels:
+                result=self.xtream_channels[args['category_id'][0]]
+            elif action=='get_short_epg' and self.xtream_channels:
+                result={'epg_listings':[]}
+            else:
+                result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {'user_info':{'auth':1,'status':'Active'}}
             yield io.BytesIO(json.dumps(result).encode())
         self.jobs=catalog_jobs.CatalogJobs(folder/'catalog.db',opener=catalog)
         self.stack.callback(self.jobs.close)
@@ -220,6 +238,217 @@ class TvHttpsRelayTests(unittest.TestCase):
                 self.assertEqual(self.exchange('GET',path)[0],200)
         with server.connect() as db:db.execute('UPDATE devices SET blocked=1 WHERE code=?',(owner,))
         self.assertEqual(self.exchange('GET',path)[0],403)
+
+    def test_browser_xtream_quality_finds_exact_sibling_in_other_category(self):
+        from playwright.sync_api import sync_playwright, expect
+        self.xtream_channels={
+            '1':[{'category_id':'1','stream_id':51,'name':'PREMIERE 01 CLUBES FHD'},
+                 {'category_id':'1','stream_id':52,'name':'PREMIERE 02 CLUBES HD'}],
+            '2':[{'category_id':'2','stream_id':53,'name':'PREMIERE 01 CLUBES (SD)'}],
+        }
+        self.stack.enter_context(patch.object(xtream_direct,'base_url',lambda url:self.source))
+        self.jobs.enqueue(self.device['code'],self.source+'/get.php?username=user&password=fake&type=m3u_plus&output=mpegts')
+        self.assertTrue(self.jobs.process_one())
+        self.use_real_media=True
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=15','-f','lavfi',
+                        '-i','sine=frequency=440:sample_rate=48000','-t','8','-c:v','libx264','-c:a','aac',
+                        '-g','15','-pix_fmt','yuv420p',str(self.folder/'stream.ts')],check=True)
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
+                args=['--no-proxy-server'])
+            page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
+            page.goto(origin+'/tv?from=msx')
+            page.locator('#topNav [data-nav=live]').click()
+            channels=page.locator('.channelButton')
+            channels.filter(has_text='PREMIERE 01 CLUBES FHD').focus()
+            page.keyboard.press('Enter')
+            page.wait_for_function("document.querySelector('#play #video')?.videoWidth>0",timeout=12000)
+            page.locator('#wvQualityButton').click()
+            menu=page.get_by_role('dialog',name='Selecionar qualidade')
+            expect(menu.locator('[data-quality-key]')).to_have_text(['FHD','SD'])
+            original=self.quality_connections['/live/user/fake/51.ts'][-1]
+            menu.get_by_role('button',name='SD',exact=True).click()
+            page.wait_for_function("document.querySelector('#play #video')?.currentTime>0.2",timeout=12000)
+            expect(page.locator('#playTitle')).to_have_text('PREMIERE 01 CLUBES (SD)')
+            self.assertTrue(original.wait(1))
+            page.keyboard.press('Escape')
+            expect(channels.filter(has_text='PREMIERE 01 CLUBES (SD)')).to_have_attribute('aria-pressed','true')
+            page.wait_for_function("document.querySelector('.wvPreviewStage #video')?.videoWidth>0",timeout=12000)
+            browser.close()
+
+    def test_browser_live_quality_keeps_channel_and_video(self):
+        from playwright.sync_api import sync_playwright, expect
+        names={'fhd':'PREMIERE 01 CLUBES FHD','hd':'PREMIERE 01 CLUBES [HD]',
+               'sd':'PREMIERE 01 CLUBES | SD','other':'PREMIERE 02 CLUBES HD','hbo':'HBO HD','hbo2':'HBO 2 SD',
+               'external':'CULT FHD','alternate':'CULT SD','broken':'PREMIERE 01 CLUBES 4K'}
+        self.m3u=('#EXTM3U\n'+''.join(
+            f'#EXTINF:-1 group-title="{("Outros" if key=="alternate" else "TV")}",{name}\n'
+            f'{self.source}/quality/{key}.ts\n' for key,name in names.items())+
+            f'#EXTINF:-1 group-title="TV",Solo HLS\n{self.source}/multi.m3u8\n').encode()
+        self.setup_m3u()
+        self.use_real_media=True
+        def make_media(w,h,output,formatargs):
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i',f'testsrc2=size={w}x{h}:rate=15',
+                '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','8','-c:v','libx264','-g','15',
+                '-pix_fmt','yuv420p','-c:a','aac',*formatargs,output],cwd=self.folder,check=True)
+        make_media(160,90,'stream.ts',[])
+        make_media(160,90,'fixture.m3u8',['-hls_time','1','-hls_list_size','0'])
+        make_media(96,54,'fixture-low.m3u8',['-hls_time','1','-hls_list_size','0'])
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
+                args=['--no-proxy-server'])
+            page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
+            errors=[]
+            page.on('pageerror',lambda error:errors.append(str(error)))
+            page.goto(origin+'/tv?from=msx')
+            page.locator('#topNav [data-nav=live]').click()
+            channels=page.locator('.channelButton')
+            page.locator('.categoryButton').filter(has_text='TV').click(timeout=7000)
+            def check_video(selector):
+                page.wait_for_function("""where => {
+                    const v=document.querySelector(where);
+                    return v===window.originalVideo && v.readyState>=2 && v.videoWidth>0 &&
+                      v.videoHeight>0 && v.currentTime>0.1 && !v.paused;
+                }""",arg=selector,timeout=12000)
+            page.evaluate("window.originalVideo=document.querySelector('#video')")
+            channels.filter(has_text=names['fhd']).focus()
+            check_video('.wvPreviewStage #video')
+            page.keyboard.press('Enter')
+            check_video('#play #video')
+            playback=page.locator('#play')
+            control=page.locator('#wvQualityButton')
+            dialog=page.get_by_role('dialog',name='Selecionar qualidade')
+            def open_quality():
+                page.keyboard.press('Enter')  # video surface -> controls
+                for _ in range(30):
+                    if control.evaluate('b=>b===document.activeElement'):
+                        break
+                    page.keyboard.press('Tab')
+                expect(control).to_be_focused()
+                page.keyboard.press('Enter')
+                expect(dialog).to_be_visible()
+            def choose(label,active):
+                selected=dialog.locator('[aria-current="true"]')
+                expect(selected).to_have_text(active)
+                expect(selected).to_be_focused()
+                options=dialog.locator('[data-quality-key]').all_text_contents()
+                direction='ArrowDown' if options.index(label)>options.index(active) else 'ArrowUp'
+                for _ in range(abs(options.index(label)-options.index(active))):page.keyboard.press(direction)
+                expect(dialog.get_by_role('button',name=label,exact=True)).to_be_focused()
+                page.keyboard.press('Enter')
+                expect(dialog).to_have_count(0)
+                expect(playback).to_be_visible()
+            open_quality()
+            expect(dialog.locator('[data-quality-key]')).to_have_text(['4K','FHD','HD','SD'])
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+            expect(control).to_be_focused()
+            expect(playback).to_be_visible()
+            page.keyboard.press('Enter')
+            fhd_conn=self.quality_connections['/quality/fhd.ts'][-1]
+            choose('HD','FHD')
+            check_video('#play #video')
+            expect(page.locator('#playTitle')).to_have_text(names['hd'])
+            expect(control).to_have_text('HD')
+            self.assertTrue(fhd_conn.wait(1))
+            # A broken source stays in the player and the OSD remains reachable.
+            open_quality()
+            choose('4K','HD')
+            expect(page.locator('#playMsg')).to_contain_text('Selecione outra qualidade',timeout=12000)
+            expect(control).to_be_focused()
+            page.keyboard.press('Enter')
+            choose('HD','4K')
+            check_video('#play #video')
+            hd_conn=self.quality_connections['/quality/hd.ts'][-1]
+            open_quality()
+            choose('SD','HD')
+            check_video('#play #video')
+            expect(page.locator('#playTitle')).to_have_text(names['sd'])
+            expect(control).to_have_text('SD')
+            self.assertTrue(hd_conn.wait(1))
+            sd_conn=self.quality_connections['/quality/sd.ts'][-1]
+            page.keyboard.press('Escape')
+            expect(playback).to_be_hidden()
+            expect(channels.filter(has_text=names['sd'])).to_have_attribute('aria-pressed','true')
+            check_video('.wvPreviewStage #video')
+            self.assertTrue(sd_conn.wait(1))
+            # Cross-category match still returns to the selected variant in the grid.
+            channels.filter(has_text=names['external']).focus()
+            check_video('.wvPreviewStage #video')
+            page.keyboard.press('Enter')
+            check_video('#play #video')
+            open_quality()
+            expect(dialog.locator('[data-quality-key]')).to_have_text(['FHD','SD'])
+            choose('SD','FHD')
+            check_video('#play #video')
+            page.keyboard.press('Escape')
+            expect(channels.filter(has_text=names['alternate'])).to_have_attribute('aria-pressed','true')
+            check_video('.wvPreviewStage #video')
+            page.locator('.categoryButton').filter(has_text='TV').click()
+            channels.filter(has_text=names['hbo']).focus()
+            check_video('.wvPreviewStage #video')
+            page.keyboard.press('Enter')
+            check_video('#play #video')
+            open_quality()
+            expect(dialog.locator('[data-quality-key]')).to_have_text(['HD'])
+            expect(dialog.get_by_role('status')).to_have_text('Única qualidade disponível')
+            page.keyboard.press('Escape')
+            page.keyboard.press('Escape')
+            page.keyboard.press('Escape')
+            expect(playback).to_be_hidden()
+            channels.filter(has_text='Solo HLS').focus()
+            check_video('.wvPreviewStage #video')
+            page.keyboard.press('Enter')
+            check_video('#play #video')
+            open_quality()
+            expect(dialog.get_by_role('button',name='Automático',exact=True)).to_have_attribute('aria-current','true')
+            initial,initial_url=page.locator('#video').evaluate('v=>[v._wvTvRelay.ticket,v.currentSrc]')
+            choose('90p','Automático')
+            page.wait_for_function("document.querySelector('#video').videoHeight===90",timeout=12000)
+            check_video('#play #video')
+            expect(playback).to_be_visible()
+            active=page.locator('#video').evaluate('v=>v._wvTvRelay.ticket')
+            self.assertNotEqual(initial,active)
+            self.assertEqual(page.request.get(initial_url).status,403)
+            open_quality()
+            choose('54p','90p')
+            page.wait_for_function("document.querySelector('#video').videoHeight===54",timeout=12000)
+            check_video('#play #video')
+            open_quality()
+            choose('Automático','54p')
+            check_video('#play #video')
+            expect(playback).to_be_visible()
+            self.assertEqual(errors,[])
+
+            # Force the Hls.js capability path in the same real Chromium engine.
+            library=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            library.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+");"+
+                """const can=HTMLMediaElement.prototype.canPlayType;
+                HTMLMediaElement.prototype.canPlayType=function(type){
+                    return type==='application/vnd.apple.mpegurl'?'':can.call(this,type);
+                };""")
+            library.goto(origin+'/tv?from=msx')
+            library.locator('#topNav [data-nav=live]').click()
+            library.locator('.categoryButton').filter(has_text='TV').click()
+            library.locator('.channelButton').filter(has_text='Solo HLS').focus()
+            library.keyboard.press('Enter')
+            library.wait_for_function("document.querySelector('#video')._wvMediaEngine?.levels?.length===2",timeout=12000)
+            library.locator('#wvQualityButton').click()
+            menu=library.get_by_role('dialog',name='Selecionar qualidade')
+            expect(menu.get_by_role('button',name='Automático',exact=True)).to_have_attribute('aria-current','true')
+            menu.get_by_role('button',name='90p',exact=True).click()
+            library.wait_for_function("document.querySelector('#video').videoHeight===90",timeout=12000)
+            library.locator('#wvQualityButton').click()
+            menu.get_by_role('button',name='54p',exact=True).click()
+            library.wait_for_function("document.querySelector('#video').videoHeight===54",timeout=12000)
+            expect(library.locator('#play')).to_be_visible()
+            browser.close()
 
     def test_browser_msx_plays_http_sources_from_https(self):
         from playwright.sync_api import sync_playwright, expect
