@@ -25,6 +25,34 @@ class DirectTests(unittest.TestCase):
         self.direct=XtreamDirect(opener,cache_bytes=50000)
         self.a=source_from_m3u('http://origin.example/get.php?username=alice&password=secret&type=m3u_plus&output=mpegts')
         self.b=source_from_m3u('http://origin.example/get.php?username=bob&password=other&type=m3u_plus&output=mpegts')
+    def test_daily_epg_decodes_bounds_day_and_preserves_short_fallback(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from unittest.mock import patch
+        now=int(datetime(2026,12,18,22,45,tzinfo=ZoneInfo('America/Bahia')).timestamp())
+        entries=[{'title':'Tm90w61jaWFz','start':'2026-12-18 22:30:00','end':'2026-12-18 23:00:00'},
+                 {'title':'Later','start':'2026-12-18T23:00:00-03:00','end':'2026-12-19T00:30:00-03:00'},
+                 {'title':'Tomorrow','start':'2026-12-19 00:30:00','end':'2026-12-19 01:00:00'}]
+        full={'server_info':{'timezone':'UTC-03:00'},'epg_listings':entries}
+        old=self.direct._cached
+        def fake(owner,revision,source,action,**params):
+            if action=='get_simple_data_table':return full
+            return old(owner,revision,source,action,**params)
+        with patch.object(self.direct,'_cached',side_effect=fake):
+            result=self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='America/Bahia',now=now)
+            self.assertEqual((result['status'],result['date']),('available','2026-12-18'))
+            self.assertEqual([(p['title'],p['start_label']) for p in result['programs']],[('Notícias','22:30'),('Later','23:00')])
+            with self.assertRaises(ValueError):self.direct.day_epg('a','v1',self.a,'2','123',now=now)
+        def fallback(owner,revision,source,action,**params):
+            if action=='get_simple_data_table':raise OSError('unavailable')
+            if action=='get_short_epg':return {'epg_listings':[{'title':'Now','start_timestamp':now-30,'stop_timestamp':str((now+100)*1000)}]}
+            return old(owner,revision,source,action,**params)
+        with patch.object(self.direct,'_cached',side_effect=fallback):
+            result=self.direct.day_epg('a','v1',self.a,'1','123',offset_minutes=-180,now=now)
+            self.assertEqual((result['status'],result['source']),('unavailable','short'))
+            self.assertFalse(result['future_available'])
+            self.assertEqual(result['programs'][0]['end'],now+100)
+
     def test_concurrent_cache_miss_shares_request_and_isolates_results(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading

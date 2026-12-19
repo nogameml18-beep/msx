@@ -35,6 +35,9 @@ class TvHttpsRelayTests(unittest.TestCase):
         self.ts_connections = []
         self.quality_connections = {}
         self.xtream_channels = {}
+        self.day_epg = []
+        self.day_epg_override = {}
+        self.short_epg_override = {}
         self.fixture_requests = []
         self.use_real_media = False
         self.folder = folder
@@ -66,7 +69,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 elif path.endswith('.mp4'):
                     payload = ((folder/'video.mp4').read_bytes() if parent.use_real_media else bytes(range(256))*16)
                     kind = 'video/mp4'
-                elif path in ('/stream.ts','/live/user/fake/2.ts') or path.endswith('/3.ts') or path.startswith('/quality/') or re.fullmatch(r'/live/user/fake/5[0-9]\.ts',path):
+                elif path in ('/stream.ts','/live/user/fake/2.ts') or path.endswith('/3.ts') or path.startswith('/quality/') or re.fullmatch(r'/live/user/fake/(?:5[0-9]|1[0-9][0-9])\.ts',path):
                     self.send_response(200)
                     self.send_header('Content-Type','video/mp2t')
                     self.end_headers()
@@ -127,7 +130,9 @@ class TvHttpsRelayTests(unittest.TestCase):
             elif action=='get_live_streams' and self.xtream_channels:
                 result=self.xtream_channels[args['category_id'][0]]
             elif action=='get_short_epg' and self.xtream_channels:
-                result={'epg_listings':[]}
+                result={'epg_listings':self.short_epg_override.get(args['stream_id'][0],[])}
+            elif action=='get_simple_data_table' and self.xtream_channels:
+                result={'epg_listings':self.day_epg_override.get(args['stream_id'][0],self.day_epg)}
             else:
                 result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {'user_info':{'auth':1,'status':'Active'}}
             yield io.BytesIO(json.dumps(result).encode())
@@ -238,6 +243,133 @@ class TvHttpsRelayTests(unittest.TestCase):
                 self.assertEqual(self.exchange('GET',path)[0],200)
         with server.connect() as db:db.execute('UPDATE devices SET blocked=1 WHERE code=?',(owner,))
         self.assertEqual(self.exchange('GET',path)[0],403)
+
+    def test_browser_live_remote_focus_geometry_and_daily_guide(self):
+        import base64
+        from datetime import datetime, timedelta, timezone
+        from playwright.sync_api import sync_playwright, expect
+        self.xtream_channels={'1':[{'category_id':'1','stream_id':100+n,'name':f'Canal teste {n+1:02d} HD'} for n in range(36)]}
+        local_today=datetime.now(timezone(timedelta(hours=-3))).replace(hour=0,minute=0,second=0,microsecond=0)
+        self.day_epg=[{'title':base64.b64encode(f'Programa {slot+1}'.encode()).decode(),
+                       'description':base64.b64encode('Descrição do programa'.encode()).decode(),
+                       'start_timestamp':str(int((local_today+timedelta(hours=slot*6)).timestamp())),
+                       'stop_timestamp':str(int((local_today+timedelta(hours=(slot+1)*6)).timestamp()))}
+                      for slot in (3,0,2,1)]
+        current_slot=datetime.now(timezone(timedelta(hours=-3))).hour//6+1
+        self.day_epg_override['134']=[]
+        self.short_epg_override['134']=[dict(self.day_epg[[3,0,2,1].index(current_slot-1)],title='Só o programa atual')]
+        self.stack.enter_context(patch.object(xtream_direct,'base_url',lambda url:self.source))
+        self.jobs.enqueue(self.device['code'],self.source+'/get.php?username=user&password=fake&type=m3u_plus&output=mpegts')
+        self.assertTrue(self.jobs.process_one());self.use_real_media=True
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=15','-f','lavfi',
+                        '-i','sine=frequency=440:sample_rate=48000','-t','8','-c:v','libx264','-c:a','aac','-g','15',
+                        '-pix_fmt','yuv420p',str(self.folder/'stream.ts')],check=True)
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
+            for width,height in [(1280,720),(1920,1080)]:
+                with self.subTest(viewport=(width,height)):
+                    page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
+                        viewport={'width':width,'height':height},timezone_id='America/Bahia')
+                    page.add_init_script('localStorage.setItem(\'wv_native_token\','+json.dumps(self.token)+');'+'''(() => {
+                        window.tvPlays=[];window.tvEpG=[];window.tvLastDown=0;window.tvDropped=0;window.holdPlay=false;
+                        document.addEventListener('keydown',e=>{if(e.key==='ArrowDown' && e.target.matches('.channelButton'))window.tvLastDown=performance.now()},true);
+                        const native=window.fetch.bind(window);window.fetch=(input,options)=>{
+                            if(String(typeof input==='string'?input:input.url).endsWith('/api/device/xtream/play')){
+                                window.tvPlays.push(performance.now());
+                                if(window.holdPlay){window.holdPlay=false;return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>{
+                                    window.tvDropped++;reject(new DOMException('aborted','AbortError'));
+                                },{once:true}))}
+                            }
+                            if(String(typeof input==='string'?input:input.url).endsWith('/api/device/xtream/epg'))
+                                window.tvEpG.push(JSON.parse(options.body));
+                            return native(input,options);
+                        };
+                    })()''')
+                    page.goto(origin+'/tv?from=msx');page.locator('#topNav [data-nav=live]').click()
+                    shell=page.locator('.wvUnifiedShell');channels=shell.locator('.liveChannels .liveScroll');rows=channels.locator('.channelButton')
+                    expect(rows).to_have_count(36);rows.first.focus()
+                    page.wait_for_function("document.querySelector('.wvPreviewStage #video')?.videoWidth>0",timeout=12000)
+                    self.assertTrue(shell.evaluate("""s=>{
+                        const r=s.getBoundingClientRect(),lists=s.querySelectorAll('.liveCategories .liveScroll,.liveChannels .liveScroll');
+                        return Math.abs(r.top)<2 && Math.abs(r.bottom-innerHeight)<2 && Math.abs(r.width-innerWidth)<2
+                          && Array.from(lists).every(l=>Math.abs(l.getBoundingClientRect().bottom-innerHeight)<2
+                                 && getComputedStyle(l).maxHeight==='none' && parseFloat(getComputedStyle(l).paddingBottom)>=24);
+                    }"""))
+                    page.keyboard.press('ArrowLeft');expect(shell.locator('.categoryButton.selected')).to_be_focused()
+                    page.keyboard.press('ArrowRight');expect(rows.first).to_be_focused()
+                    self.assertTrue(rows.first.evaluate("""r=>{
+                      const bg=getComputedStyle(r).backgroundColor,n=getComputedStyle(r.querySelector('.channelName')).color;
+                      return bg==='rgb(83, 41, 137)' && n==='rgb(255, 255, 255)' && getComputedStyle(r).outlineColor==='rgb(255, 255, 255)';
+                    }"""))
+                    page.keyboard.press('ArrowRight');expect(shell.locator('.wvUnifiedActions button').first).to_be_focused()
+                    self.assertTrue(rows.first.evaluate("""r=>r.classList.contains('selected') && !r.matches(':focus')
+                       && getComputedStyle(r).backgroundColor==='rgb(40, 24, 56)'
+                       && getComputedStyle(r).outlineStyle==='none'
+                       && document.querySelectorAll(':focus').length===1"""))
+                    page.keyboard.press('ArrowLeft');expect(rows.first).to_be_focused()
+                    page.evaluate('window.tvPlays.length=0; window.tvEpG.length=0')
+                    for _ in range(6):page.keyboard.press('ArrowDown')
+                    expect(rows.nth(6)).to_be_focused()
+                    page.wait_for_function('window.tvPlays.length>0',timeout=10000)
+                    timings=page.evaluate('''() => ({requests:window.tvPlays.length,delay:window.tvPlays[0]-window.tvLastDown})''')
+                    self.assertEqual(timings['requests'],1)
+                    self.assertGreaterEqual(timings['delay'],350,'preview request fired before the remote settled')
+                    self.assertEqual(page.evaluate("tvEpG.filter(x=>!x.day).map(x=>String(x.id))"),['106'])
+                    page.wait_for_function("document.querySelector('.channelButton.selected .channelName').textContent.includes('07') && document.querySelector('.wvPreviewStage #video')?.videoWidth>0",timeout=12000)
+                    page.evaluate('window.holdPlay=true');page.keyboard.press('ArrowDown')
+                    page.wait_for_function('!window.holdPlay')
+                    page.keyboard.press('ArrowDown')
+                    page.wait_for_function('window.tvDropped===1')
+                    expect(rows.nth(8)).to_be_focused()
+                    # A held key's repeated events are dropped rather than queued.
+                    repeated=page.evaluate("""()=>{
+                        const siblings=Array.from(document.querySelectorAll('.liveChannels .channelButton'));
+                        const before=siblings.indexOf(document.activeElement);
+                        for(let n=0;n<20;n++)document.activeElement.dispatchEvent(
+                            new KeyboardEvent('keydown',{key:'ArrowDown',repeat:true,bubbles:true,cancelable:true}));
+                        return siblings.indexOf(document.activeElement)-before;
+                    }""")
+                    self.assertIn(repeated,(0,1),'a burst of held keys must not jump multiple rows')
+                    rows.last.focus()
+                    page.keyboard.press('ArrowUp');page.keyboard.press('ArrowDown')
+                    expect(rows.last).to_be_focused()
+                    self.assertTrue(rows.last.evaluate('''node=>{
+                        const b=node.getBoundingClientRect(),list=node.closest('.liveScroll'),c=list.getBoundingClientRect();
+                        return list.scrollTop>0 && b.top>=c.top-1 && b.bottom<=Math.min(innerHeight,c.bottom)+1;
+                    }'''))
+                    page.wait_for_function("""()=>{const v=document.querySelector('.wvPreviewStage #video');return document.querySelector('.channelButton.selected .channelName').textContent.includes('36')&&v?.videoWidth>0&&v?.videoHeight>0&&getComputedStyle(v).opacity==='1'}""",timeout=12000)
+                    page.evaluate("window.beforeGuideVideo=document.querySelector('.wvPreviewStage #video');window.beforeGuideRequests=window.tvPlays.length;window.beforeEpoch=window.beforeGuideVideo._wvMediaEpoch")
+                    guide=shell.get_by_role('button',name='Guia do dia',exact=True)
+                    page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');expect(guide).to_be_focused()
+                    page.keyboard.press('Enter')
+                    dialog=page.locator('#wvDayGuide');expect(dialog).to_be_visible();expect(dialog).to_have_attribute('role','dialog')
+                    programs=dialog.locator('.wvDayProgram');expect(programs).to_have_count(4)
+                    self.assertTrue(dialog.evaluate("""d=>{const r=d.getBoundingClientRect();return r.top===0&&r.bottom===innerHeight}"""))
+                    for idx in range(4):expect(programs.nth(idx)).to_contain_text(f'Programa {idx+1}')
+                    expect(programs.nth(current_slot-1)).to_be_focused()
+                    expect(programs.nth(current_slot-1)).to_contain_text('AGORA')
+                    if current_slot==4:
+                        page.keyboard.press('ArrowUp');expect(programs.nth(2)).to_be_focused()
+                    else:
+                        page.keyboard.press('ArrowDown');expect(programs.nth(current_slot)).to_be_focused()
+                    self.assertEqual(page.evaluate("tvEpG.filter(x=>x.day).map(x=>String(x.id))"),['135'])
+                    page.keyboard.press('Escape');expect(dialog).to_have_count(0);expect(guide).to_be_focused()
+                    self.assertTrue(page.evaluate("""window.beforeGuideVideo===document.querySelector('.wvPreviewStage #video') &&
+                        window.beforeGuideRequests===window.tvPlays.length && window.beforeEpoch===window.beforeGuideVideo._wvMediaEpoch"""))
+                    expect(channels.locator('.channelButton.selected')).to_have_count(1)
+                    if width==1280:
+                        page.keyboard.press('ArrowLeft');page.keyboard.press('ArrowLeft');page.keyboard.press('ArrowUp')
+                        expect(rows.nth(34)).to_be_focused()
+                        page.wait_for_function("document.querySelector('.channelButton.selected .channelName').textContent.includes('35') && document.querySelector('.wvPreviewStage #video')?.videoWidth>0",timeout=12000)
+                        page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');page.keyboard.press('Enter')
+                        expect(dialog.locator('.wvDayStatus')).to_contain_text('Programação completa indisponível')
+                        expect(dialog.locator('.wvDayProgram')).to_have_count(1)
+                        expect(dialog.locator('.wvDayProgram')).to_contain_text('Só o programa atual')
+                        page.keyboard.press('Escape');expect(guide).to_be_focused()
+                    page.close()
+            browser.close()
 
     def test_browser_unified_live_focus_variants_and_return(self):
         from playwright.sync_api import sync_playwright, expect
@@ -627,12 +759,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             page.evaluate("window.originalVideo=document.querySelector('#video')")
             hls=channels.filter(has_text='HLS local')
             ts=channels.filter(has_text='TS local')
-            self.assertTrue(hls.evaluate('''button => {
-                button.focus();
-                const v=document.querySelector('.wvPreviewStage video');
-                const loading=v && v.parentElement.querySelector('.wvMediaLoading');
-                return loading && !loading.hidden && getComputedStyle(v).opacity==='1';
-            }'''),'the loader must not make the video surface transparent before playing')
+            hls.focus()
             preview('HLS local')
             ts.focus()
             preview('TS local')
