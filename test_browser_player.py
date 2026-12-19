@@ -32,6 +32,133 @@ def provider(url):
     yield io.BytesIO(json.dumps(result).encode())
 
 class BrowserTests(unittest.TestCase):
+    def test_msx_platform_session_and_player(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            folder=Path(directory)
+            jobs=CatalogJobs(folder/'catalog.sqlite3',opener=provider)
+            stack.enter_context(patch.multiple(server,DB=folder/'tv.sqlite3',CATALOG_V3=jobs,
+                PASSWORD='browser-test-password',PUBLIC='',RAILWAY=False,SESSIONS={},ATTEMPTS={}))
+            server.init()
+            http=stack.enter_context(ThreadingHTTPServer(('127.0.0.1',0),server.Handler))
+            threading.Thread(target=http.serve_forever,daemon=True).start()
+            stack.callback(http.shutdown)
+            base=f'http://127.0.0.1:{http.server_port}'
+            pw=stack.enter_context(sync_playwright())
+            browser=pw.chromium.launch()
+            stack.callback(browser.close)
+            # Only the host bridge is mocked. Exercise the real plugin, HTTP routes and SQLite.
+            errors=[]
+            def launch(ua,fail=False):
+                page=browser.new_page(user_agent=ua,viewport={'width':1280,'height':720})
+                page.on('pageerror',lambda e:errors.append(str(e)))
+                page.route('https://msx.benzac.de/js/tvx-plugin.min.js',lambda route:route.fulfill(
+                    content_type='application/javascript',body="""
+                    window.TVXPluginTools={onReady:f=>f()};
+                    window.TVXInteractionPlugin={
+                      setupHandler:h=>window.handler=h, init(){},
+                      executeAction:a=>window.actions.push(a)
+                    };window.actions=[];
+                    """))
+                start=page.request.get(base+'/msx/start.json',headers={'User-Agent':ua}).json()
+                action,url=start['parameter'].split('@')
+                self.assertEqual(action.split(':')[-1],'home' if 'Windows' in ua else 'launch')
+                page.goto(url)
+                if fail:page.route('**/tv?from=msx',lambda r:r.fulfill(status=503))
+                result=page.evaluate("id=>new Promise(done=>handler.handleRequest(id,{},done))",action.split(':')[-1])
+                self.assertNotIn('Compatibilidade',json.dumps(result))
+                self.assertEqual(result['background'],base+'/msx/cinema-bg.png')
+                if 'Windows' in ua or fail:
+                    if fail:page.wait_for_load_state('networkidle')
+                    self.assertEqual(page.evaluate('actions'),[])
+                    self.assertIn('Verificar ativação',json.dumps(result,ensure_ascii=False))
+                    page.close()
+                    return
+                page.wait_for_function('actions.length>0',timeout=5000)
+                self.assertEqual(page.evaluate('actions'),['link:'+base+'/tv?from=msx'])
+                return page
+            launch('Media Station X UWP (Windows NT 10.0)')
+            launch('Web0S SmartTV',True)
+            for ua in ['Android TV','AFTMM Fire TV','webOS','MSX unknown']:
+                launch(ua).close()
+            page=launch('SMART-TV Tizen')
+            token=page.evaluate('localStorage.wv_native_token')
+            device=page.request.post(base+'/api/device/status',data={'token':token}).json()
+            page.evaluate("localStorage.wv_device_token='standalone'")
+            page.goto(base+'/tv?from=msx')
+            expect(page.locator('#code')).to_have_text(device['mac'])
+            expect(page.locator('#pairing')).to_have_text(device['pairing_pin'])
+            self.assertLess(page.locator('.entryLogin').bounding_box()['x'],page.locator('.entryRight').bounding_box()['x'])
+            login=page.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
+            def admin(action,path='update',**kwargs):
+                response=page.request.post(base+'/api/admin/'+path,headers={'Cookie':login.headers['set-cookie'].split(';')[0]},
+                    data=dict(action=action,code=device['mac'],**kwargs))
+                self.assertTrue(response.ok,response.text())
+            admin('activate',name='TV',days=30)
+            admin('add','playlists',name='Teste',url='http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
+            self.assertTrue(jobs.process_one())
+            expect(page.locator('.homeHero')).to_be_visible(timeout=7500)
+            expect(page.locator('#topNav .nav')).to_have_count(5)
+            page.locator('.homeSection .tile').first.focus()
+            page.keyboard.press('ArrowRight')
+            expect(page.locator('.homeHero h1')).to_have_text(page.locator(':focus').get_attribute('aria-label'))
+            admin('block')
+            page.reload()
+            expect(page.locator('#state')).to_contain_text('bloqueado')
+            admin('unblock')
+            expect(page.locator('.homeHero')).to_be_visible(timeout=7500)
+            self.assertEqual(page.evaluate('[localStorage.wv_native_token,localStorage.wv_device_token]'),[token,'standalone'])
+            # Use a local clip after validating the real playback authorization.
+            clip=folder/'movie.webm'
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=purple:s=160x90:r=10',
+                '-t','12','-c:v','libvpx','-an',str(clip)],check=True)
+            authorize=jobs.direct.playback
+            def playback(*args):
+                authorize(*args)
+                return base+'/movie.webm'
+            jobs.direct.playback=playback
+            page.route('**/movie.webm',lambda route:route.fulfill(path=clip,content_type='video/webm'))
+            page.locator('.homeSection .tile').first.click()
+            expect(page.locator('#detailFacts .detailFact')).to_have_count(4)
+            page.locator('#detailPlay').click()
+            page.wait_for_function("document.querySelector('#video').currentTime>0.1",timeout=6000)
+            expect(page.locator('.wvFullLoading')).to_be_hidden()
+            page.keyboard.press('Escape')
+            expect(page.locator('#play')).to_be_hidden()
+            if page.locator('#detail').is_visible():page.keyboard.press('Escape')
+            page.unroute('**/movie.webm')
+            pending=[]
+            page.route('**/movie.webm',lambda route:pending.append(route))
+            page.locator('#topNav [data-nav=live]').click()
+            channels=page.locator('.channelButton')
+            epg=[]
+            page.on('request',lambda r:epg.append(r.post_data_json['id']) if r.url.endswith('/xtream/epg') else None)
+            channels.first.focus()
+            page.keyboard.press('ArrowDown')
+            expect(channels.nth(1)).to_be_focused()
+            expect(page.locator('.wvPreviewStage .wvLoadingBrand')).to_have_text('WhoVision')
+            self.assertEqual(page.locator('.previewVideo').evaluate('v=>getComputedStyle(v).opacity'),'0')
+            page.wait_for_function("document.querySelector('.previewVideo').src.endsWith('/movie.webm')")
+            self.assertEqual([str(i) for i in epg],['3'])
+            page.evaluate("""() => {
+                window.previousVideo=document.querySelector('.previewVideo');
+                previousVideo._wvMediaEngine={destroy(){window.destroyed=true}};
+                previousVideo.srcObject=new MediaStream();
+            }""")
+            page.keyboard.press('Enter')
+            expect(page.locator('#play')).to_be_visible()
+            expect(page.locator('.wvFullLoading .wvLoadingBrand')).to_have_text('WhoVision')
+            expect(page.locator('.wvFullLoading .wvLoadingSpinner')).to_be_visible()
+            self.assertEqual(page.locator('#video').evaluate('v=>getComputedStyle(v).opacity'),'0')
+            self.assertTrue(page.evaluate("destroyed&&previousVideo.paused&&!previousVideo.srcObject&&!previousVideo.hasAttribute('src')"))
+            page.keyboard.press('Escape')
+            expect(page.locator('#play')).to_be_hidden()
+            self.assertTrue(page.locator('#video').evaluate("v=>v.paused&&!v.srcObject&&!v.hasAttribute('src')&&!v._wvMediaEngine"))
+
+            for route in pending:route.abort()
+            page.close()
+            self.assertEqual(errors,[])
+
     def test_web_player(self):
         with tempfile.TemporaryDirectory() as directory:
             folder=Path(directory)
