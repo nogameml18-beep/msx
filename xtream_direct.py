@@ -569,6 +569,11 @@ class XtreamDirect:
         # Only explicit cinematic artwork, never stream_icon or poster/cover.
         # Do not forward userinfo, signed query strings or non-HTTPS URLs.
         auth_parts=set(filter(None,source.get('auth',{}).values()))
+        plot=result.get('plot','')
+        if (plot and '://' not in plot and not re.search(r'\b(?:token|password|username|api[_-]?key)\s*=',plot,re.I)
+                and not any(re.search(r'(?<!\w)'+re.escape(value)+r'(?!\w)',plot,re.I)
+                            or len(value)>=6 and value.lower() in plot.lower() for value in auth_parts)):
+            result['snapshot_plot']=plot[:350]
         for key in ('backdrop_path','backdrop','backdrops'):
             art=info.get(key)
             for candidate in (art[:6] if isinstance(art,list) else [art]):

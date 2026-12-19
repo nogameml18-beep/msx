@@ -16,6 +16,8 @@ from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHL
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
 from home_snapshot import HomeCache, snapshot as sanitize_home_snapshot
 from playlist_expiry import PlaylistExpiryCache
+from artwork_thumbs import ArtworkThumbs, PREFIX as ARTWORK_PREFIX
+ARTWORK_THUMBS=ArtworkThumbs()
 PLAYLIST_EXPIRY=PlaylistExpiryCache()
 CATALOG_V3=None
 BASE=Path(__file__).resolve().parent
@@ -721,7 +723,7 @@ body.wvHome.wvHomeTrack:not(.entry-mode) #catalog{background:#000}
    outer TV viewport clips it when the shelf camera moves. */
 body.wvHome.wvHomeTrack #content .homeHero{
  left:calc(50% - 50vw);width:100vw;max-width:none;min-height:0;overflow:visible;
- min-height:calc(100vh - var(--wvPivotShelf) - clamp(33px,4.1vh,44px));height:auto;margin:0
+ min-height:calc(100vh - var(--wvPivotShelf) - clamp(37px,calc(4.1vh + 4px),48px));height:auto;margin:0
 }
 body.wvHome.wvHomeTrack #content .homeHero>.wvHeroBackdrop{
  display:block;inset:0;width:100%;height:100%;max-width:none;max-height:none;
@@ -739,7 +741,8 @@ body.wvHome.wvHomeTrack .wvHeroRating{color:#ffda69}
 body.wvHome:not(.wvHomeTrack) .wvHeroCommand .dots{position:absolute;right:4vw;bottom:12px;z-index:2}
 body.wvHome:not(.wvHomeTrack) .wvHeroCommand .dots[hidden]{display:none}
 body.wvHome.wvHomeTrack #content .wvPivotShelf{
- box-sizing:border-box;height:var(--wvPivotShelf);margin:0;padding:10px 0 0;
+ box-sizing:border-box;position:relative;z-index:1;
+ height:var(--wvPivotShelf);margin:0;padding:14px 0 0;
 }
 body.wvHome.wvHomeTrack #content .homeUtilities{
  min-height:var(--wvPivotShelf);margin:0;padding:10px 0 8px;align-items:start;
@@ -1426,6 +1429,7 @@ function homeCover(slot,i,eager,onFailure){
  slot.appendChild(img);return img
 }
 function homeArtSize(value,role){
+ if(typeof value==='string'&&/^\/api\/device\/artwork-thumb\/[A-Za-z0-9_-]{32}$/.test(value))return value;
  var safe=homeArtUrl(value);if(!safe)return '';
  try{
   var u=new URL(safe);
@@ -1463,7 +1467,7 @@ function homeHeroDetails(h,i,scope){
  var key=itemKey(i),cache=h._wvHeroDetails||(h._wvHeroDetails=Object.create(null)),known=h._wvHeroInfo||(h._wvHeroInfo=Object.create(null)),keys=Object.keys(cache);
  if(!cache[key]){
   if(keys.length>=24){delete cache[keys[0]];delete known[keys[0]]}
-  var job=boundedCheck('xtream/details',{token:token,version:i.version,kind:i.kind,category:i.category,id:i.id},4500).then(function(info){
+  var job=boundedCheck('xtream/details',{token:token,version:i.version,kind:i.kind,category:i.category,id:i.id,artwork_thumbs:true},4500).then(function(info){
    if(info&&cache[key]===job)known[key]=info;
    return info
   }).catch(function(){if(cache[key]===job)delete cache[key];return null});
@@ -1478,8 +1482,26 @@ function homeHeroCandidate(h,i,scope){
   if(image){if(i.snapshot_backdrop===i.backdrop)image._wvPublicBackdrop=i.snapshot_backdrop;return {image:image}};
   return homeHeroDetails(h,i,scope).then(function(info){
    if(!scope()||!info||!info.backdrop||info.backdrop===i.backdrop)return null;
-   return homeHeroArtwork(info.backdrop,h).then(function(fallback){if(!fallback||!scope())return null;if(info.snapshot_backdrop===info.backdrop)fallback._wvPublicBackdrop=info.snapshot_backdrop;return {image:fallback,info:info}})
+   return homeHeroArtwork(info.backdrop_thumb||info.backdrop,h).then(function(thumb){return thumb||!info.backdrop_thumb?thumb:homeHeroArtwork(info.backdrop,h)}).then(function(fallback){if(!fallback||!scope())return null;if(info.snapshot_backdrop===info.backdrop)fallback._wvPublicBackdrop=info.snapshot_backdrop;return {image:fallback,info:info}})
   })
+ })
+}
+function homeHeroPlot(value){
+ var plot=typeof value==='string'?value.trim():'';
+ return /^(?:(?:sinopse|descrição) (?:não disponível|indisponível)|sem (?:sinopse|descrição)|not available|no (?:plot|overview) available|n\/?a|[–—-])(?:[.!])?$/i.test(plot)?'':plot
+}
+function homeHeroCompleteCandidate(h,i,scope){
+ if(!scope())return Promise.resolve(null);
+ var hasPlot=!!homeHeroPlot(i.plot);
+ // Existing metadata is sufficient when present; otherwise verify the actual
+ // synopsis in parallel with the image. Use the same per-item details cache.
+ var info=hasPlot?Promise.resolve(null):homeHeroDetails(h,i,scope);
+ return Promise.all([homeHeroCandidate(h,i,scope),info]).then(function(found){
+  if(!scope()||!found[0])return null;
+  var candidate=found[0],details=found[1]||candidate.info;
+  candidate.info=details;
+  candidate.complete=!!(homeHeroPlot(details&&details.plot)||homeHeroPlot(i.plot));
+  return candidate
  })
 }
 function homeHeroPicture(h,img){
@@ -1591,7 +1613,7 @@ function drawHero(h,arr,focused,prepared,neighbors){
  function scope(){return h.isConnected&&active&&!playing&&serial===requestSerial&&profile===profileId&&device===profileDevice&&sourceToken===token&&homeView()}
  function valid(){return scope()&&h._wvHeroGeneration===generation}
  function text(info){
-  var d=info||{},plot=typeof (d.plot||i.plot)==='string'?(d.plot||i.plot).trim():'';
+  var d=info||{},plot=homeHeroPlot(d.plot)||homeHeroPlot(i.plot);
   var groupName=i.category_name||i.group,genre=d.genre||i.genre||(!/^\d+$/.test(groupName||'')&&groupName),base=[kind,homeYear(d.year||i.year),genre?'▶ '+genre:'',homeDuration(d.duration||i.duration)].filter(Boolean).join(' · '),rating=Number(d.rating||i.rating);
   part.meta.textContent=base;
   if(rating>0)part.meta.appendChild(el('span','wvHeroRating',' · ★ '+(d.rating||i.rating)));
@@ -1635,9 +1657,10 @@ function homeTour(hero,slides,valid){
   function next(step){
    if(step>=rows.length||!current()){pending=false;return}
    var index=(from+step)%rows.length,item=rows[index];
-   homeHeroCandidate(hero,item,current).catch(function(){return null}).then(function(candidate){
+   homeHeroCompleteCandidate(hero,item,current).catch(function(){return null}).then(function(candidate){
     if(!current()){pending=false;return}
-    if(!candidate){next(step+1);return}
+    if(!candidate||hero._wvOpeningComplete&&!candidate.complete){next(step+1);return}
+    if(candidate.complete)hero._wvOpeningComplete=true;
     var live=slides.indexOf(item);pending=false;
     if(live<0)return;
     heroIndex=live;drawHero(hero,slides,item,candidate)
@@ -1840,7 +1863,7 @@ function homeHistoryIdentity(i){return i?(i.kind==='episode'?'series':i.kind)+'|
 function removeWatchingTitle(item,key,version){var oldR=readResume(),oldH=readRecent(),a=Object.assign({},oldR),b=Object.assign({},oldH),identity=homeHistoryIdentity(item);[a,b].forEach(function(store){Object.keys(store).forEach(function(k){var i=store[k];if(i&&i.version===version&&(k===key||homeHistoryIdentity(i)===identity))delete store[k]})});if(!writeResume(a))return false;if(!writeRecent(b)){writeResume(oldR);return false}return true}
 function continueRow(parent){if(!v3)return;var version=v3.version,serial=requestSerial,profile=profileId,device=profileDevice,sourceToken=token,d=readResume(),recent=readRecent(),keys=Object.keys(recent),records=[];Object.keys(d).forEach(function(k){if(keys.indexOf(k)<0)keys.push(k)});keys.forEach(function(k){var checkpoint=d[k],history=recent[k],resumable=!!(checkpoint&&checkpoint.version===version&&checkpoint.duration>0&&checkpoint.position>0&&checkpoint.position<checkpoint.duration),item=resumable?checkpoint:history;if(homeView()&&(!resumable||!item||(item.kind!=='movie'&&item.kind!=='episode'&&item.kind!=='series')))return;if(item&&item.version===version)records.push({key:k,item:item,resumable:resumable,history:history&&history.version===version?history:null})});records.sort(function(a,b){return b.item.updated-a.item.updated});if(homeView()){var watching=new Set();records=records.filter(function(r){var k=homeHistoryIdentity(r.item);if(watching.has(k))return false;watching.add(k);return true})}if(!records.length)return;
 var section=el('section','section continueSection'),head=el('div','sectionHead');section.dataset.personal='recent';head.appendChild(el('h2','',homeView()?'Continue assistindo':'Visto por último / Continuar assistindo'));head.appendChild(btn('Ver todos →',function(){go('recent')},'seeAll'));section.appendChild(head);var rail=el('div','continueRail');section.appendChild(rail);parent.appendChild(section);
-var mounted=0;function appendContinue(end){var start=mounted;mounted=Math.min(end,records.length);records.slice(start,mounted).forEach(function(r,at){var index=start+at,i=r.item,card=el('div','continueCard');card._wvContinueIndex=index;var b=btn('',function(){resumeItem(Object.assign({},i,{position:i.completed?0:i.position}))},'continueTile'),art=el('div','continueArt');art.appendChild(el('span',homeView()?'wvCoverPlaceholder':'continuePlay',homeView()?homeTitle(i.seriesName||i.name):'▶'));var track=el('div','continueTrack'),bar=el('div','continueFill');bar.style.width=(i.completed?100:Math.max(0,Math.min(100,100*i.position/(i.duration||1))))+'%';track.appendChild(bar);art.appendChild(track);b.appendChild(art);b.appendChild(el('strong','continueName',homeView()?homeTitle(i.seriesName||i.name):i.seriesName||i.name));var remain=Math.ceil((i.duration-i.position)/60),label=i.kind==='episode'?'T'+i.season+' · E'+i.episode+' · ':'';var caption=el('small','caption',label+(i.completed?'Concluído':r.resumable?'Faltam '+remain+' min':'Parou em '+Math.floor((i.position||0)/60)+' min'));b.appendChild(caption);b.dataset.personalKey=r.key;b.dataset.itemKey=itemKey(i);card.appendChild(b);if(r.resumable){var remove=btn('×',function(){if(!coversCurrent()||!card.isConnected)return;if(!removeWatchingTitle(i,r.key,version))return;var sibling=card.nextElementSibling||card.previousElementSibling,cardTrack=card.parentNode;card.remove();if(!cardTrack.children.length){var container=section.parentNode;section.remove();var first=container&&container.querySelector('.heroActions button');if(usableFocus(first))remoteFocus(first)}else if(sibling)remoteFocus(sibling.querySelector('.continueTile'))},'resumeRemove');remove.setAttribute('aria-label','Remover '+i.name+' de Continue assistindo');card.appendChild(remove)}rail.appendChild(card);
+var mounted=0;function appendContinue(end){var start=mounted;mounted=Math.min(end,records.length);records.slice(start,mounted).forEach(function(r,at){var index=start+at,i=r.item,card=el('div','continueCard');card._wvContinueIndex=index;var b=btn('',function(){resumeItem(Object.assign({},i,{position:i.completed?0:i.position}))},'continueTile'),art=el('div','continueArt');art.appendChild(el('span',homeView()?'wvCoverPlaceholder':'continuePlay',homeView()?homeTitle(i.seriesName||i.name):'▶'));var track=el('div','continueTrack'),bar=el('div','continueFill');bar.style.width=(i.completed?100:Math.max(0,Math.min(100,100*i.position/(i.duration||1))))+'%';track.appendChild(bar);art.appendChild(track);b.appendChild(art);b.appendChild(el('strong','continueName',homeView()?homeTitle(i.seriesName||i.name):i.seriesName||i.name));var remain=Math.ceil((i.duration-i.position)/60),label=i.kind==='episode'?'T'+i.season+' · E'+i.episode+' · ':'';var caption=el('small','caption',label+(i.completed?'Concluído':r.resumable?'Faltam '+remain+' min':'Parou em '+Math.floor((i.position||0)/60)+' min'));b.appendChild(caption);b.dataset.personalKey=r.key;b.dataset.itemKey=itemKey(i);card.appendChild(b);if(r.resumable){var remove=btn('×',function(){if(!coversCurrent()||!card.isConnected)return;if(!removeWatchingTitle(i,r.key,version))return;var sibling=card.nextElementSibling||card.previousElementSibling,cardTrack=card.parentNode;card.remove();if(!cardTrack.children.length){var container=section.parentNode;section.remove();if(homeCameraActive()){homeNavInvalidate();homeCameraWrite(0,false)}var first=container&&container.querySelector('.heroActions button');if(usableFocus(first))remoteFocus(first)}else if(sibling)remoteFocus(sibling.querySelector('.continueTile'))},'resumeRemove');remove.setAttribute('aria-label','Remover '+i.name+' de Continue assistindo');card.appendChild(remove)}rail.appendChild(card);
 bindRecentCover(i,b,art,coversCurrent,index<8||!homeView())
 })}
 appendContinue(homeCameraActive()?20:12);
@@ -4175,7 +4198,7 @@ function homePosterOptions(i,fetched){
   result.push({url:url,publicUrl:publicUrl?homeArtStorageUrl(publicUrl):''})
  }
  var stored=homeArtStorageUrl(i.poster),catalog=homeArtStorageUrl(homeSnapshotSafeArt(i,'logo'));
- add(stored,stored);
+ add(i.thumb,catalog);add(stored,stored);
  if(known){add(known.poster,known.poster);add(known.logo,homeArtStorageUrl(known.logo)===known.poster?known.poster:'')}
  add(catalog,catalog);add(i.logo,homePublicArt(i.logo));
  if(fetched){
@@ -4210,18 +4233,25 @@ function homeBackfillArtwork(item,poster,lookup){
  patch(favs,key,function(rows){localWrite(profileKey('wv_favs'),rows)})
 }
 function homeSnapshotItems(items,kind){if(!Array.isArray(items))return [];return items.slice(0,16).reduce(function(out,i){if(!i||i.snapshot===null||i.kind!==kind||typeof i.name!=='string'||!i.name)return out;var n={kind:kind,name:i.name.slice(0,200),logo:homeSnapshotSafeArt(i,'logo'),backdrop:homeSnapshotSafeArt(i,'backdrop')};if(i.snapshot&&typeof i.snapshot==='object'){i=Object.assign({},i.snapshot,{kind:kind});if(typeof i.name!=='string'||!i.name)return out;n.name=i.name.slice(0,200)}if(/:\/\/|\b(?:token|password|username|api[_-]?key)\s*=/i.test(n.name))return out;['id','seq','category','category_name','year','added_at','rating','duration','releaseDate','releasedate'].forEach(function(k){var val=i[k];if(typeof val==='number'&&isFinite(val)||typeof val==='string'&&val.length<=160&&!/:\/\/|\b(?:token|password|username|api[_-]?key)\s*=/i.test(val))n[k]=val});if(n.id!=null||n.seq!=null)out.push(n);return out},[])}
-function homeSnapshotHero(i){if(!i||typeof i.key!=='string'||i.key.length>400)return null;var art=homeSnapshotSafeArt({snapshot_backdrop:i.backdrop},'backdrop');return art?{key:i.key,backdrop:art}:null}
+function homeSnapshotHero(i){
+ if(!i||typeof i.key!=='string'||i.key.length>400)return null;
+ var art=homeSnapshotSafeArt({snapshot_backdrop:i.backdrop},'backdrop'),result=art?{key:i.key,backdrop:art}:null;
+ var plot=homeHeroPlot(i.plot).slice(0,350);
+ if(result&&plot&&!/:\/\/|\b(?:token|password|username|api[_-]?key)\s*=/i.test(plot))result.plot=plot;
+ return result
+}
 function homeRememberHero(h,img){
  var view=wvHomeView,scope=homeScope(),i=h._wvHeroItem;
  if(!view||view.scope!==scope||!view.root.contains(h)||!h.isConnected||!i||!img||!img.naturalWidth)return;
- var art=img._wvPublicBackdrop||homePublicArt(img.currentSrc||img.src),hero=homeSnapshotHero({key:itemKey(i),backdrop:art});
+ var key=itemKey(i),info=h._wvHeroInfo&&h._wvHeroInfo[key],art=img._wvPublicBackdrop||homePublicArt(img.currentSrc||img.src);
+ var hero=homeSnapshotHero({key:key,backdrop:art,plot:info&&info.snapshot_plot||i.snapshot_plot});
  if(!hero)return;
  i.snapshot_backdrop=hero.backdrop;homeArtIndex(view,i);
  clearTimeout(view.heroSave);
  view.heroSave=setTimeout(function(){homeWhenQuiet().then(function(ok){
   if(!ok||wvHomeView!==view||view.scope!==homeScope()||view.auth!==token)return;
   var d=homeSnapshotRead();
-  if(!d.movie.length&&!d.series.length||d.hero&&d.hero.key===hero.key&&d.hero.backdrop===hero.backdrop)return;
+  if(!d.movie.length&&!d.series.length||d.hero&&d.hero.key===hero.key&&d.hero.backdrop===hero.backdrop&&d.hero.plot===hero.plot)return;
   if(!d.movie.concat(d.series).some(function(row){return itemKey(Object.assign({},row,{direct:!!v3.direct,version:v3.version,group:row.category_name||row.category}))===hero.key}))return;
   d.hero=hero;
   var original=localRead(HOME_SNAPSHOT+scope,null);if(!original)return;
@@ -4243,7 +4273,7 @@ function homeRequest(kind,again){
  if(scope!==homeCurations.scope)homeCurations={scope:scope,results:Object.create(null)};
  var cache=homeCurations.results,entry=cache[kind];
  if(entry&&!again&&Date.now()-entry.at<90000)return entry.result;
- entry=cache[kind]={at:Date.now(),result:boundedCheck('catalog/home',{token:token,version:version,kind:kind,home_fast:msxCinema},10000).then(function(data){if(data.version!==version)throw Error('Catálogo alterado');var rows=Array.isArray(data.items)?data.items:[];rows._wvRefreshing=!!data.refreshing||data.cache==='cold';if(rows._wvRefreshing&&cache[kind]===entry)delete cache[kind];return rows}).catch(function(error){if(cache[kind]===entry)delete cache[kind];throw error})};
+ entry=cache[kind]={at:Date.now(),result:boundedCheck('catalog/home',{token:token,version:version,kind:kind,home_fast:msxCinema,artwork_thumbs:msxCinema},10000).then(function(data){if(data.version!==version)throw Error('Catálogo alterado');var rows=Array.isArray(data.items)?data.items:[];rows._wvRefreshing=!!data.refreshing||data.cache==='cold';if(rows._wvRefreshing&&cache[kind]===entry)delete cache[kind];return rows}).catch(function(error){if(cache[kind]===entry)delete cache[kind];throw error})};
  return entry.result
 }
 function homePaintableRows(items){
@@ -4268,12 +4298,19 @@ function vodHome(c,valid,direct,legacy){
  intro.appendChild(el('h2','','Sessão Surpresa'));intro.appendChild(el('p','caption','Descubra um filme ou uma série da sua lista.'));
  surprise.appendChild(intro);var choose=btn('🎲 Escolher por mim',function(){homeOpenShortcut('surprise','wvSurpriseShortcut')},'primary');choose.id='wvSurpriseShortcut';surprise.appendChild(choose);if(!legacy)utilities.appendChild(surprise);laterShortcut(utilities);c.appendChild(utilities);
  var slides=[],seeds={movie:[],series:[]},examined=Object.create(null),looking=false;
+ var openingReady={movie:false,series:false},openingFallback=null;
+ var preferred=warm.hero&&warm.hero.key;
+ function priority(i){
+  return (homeArtUrl(i.backdrop)?2:0)+(homeHeroPlot(i.plot)?1:0);
+ }
  hero._wvSlides=slides;
  function seed(kind,items){
   if(!valid())return;
   seeds[kind]=homeUnique(items).slice(0,8);
   var selected=homeUnique(seeds.movie.slice(0,4).concat(seeds.series.slice(0,4),
-     seeds.movie.slice(4),seeds.series.slice(4))).slice(0,8);
+     seeds.movie.slice(4),seeds.series.slice(4))).slice(0,12);
+  selected.forEach(function(i){if(preferred&&itemKey(i)===preferred&&!i.backdrop){i.backdrop=warm.hero.backdrop;i.snapshot_backdrop=warm.hero.backdrop}});
+  selected.sort(function(a,b){return priority(b)-priority(a)||Number(itemKey(b)===preferred)-Number(itemKey(a)===preferred)});
   slides.splice(0,slides.length);Array.prototype.push.apply(slides,selected);hero._wvSlides=slides;
   if(hero._wvShown){
    hero._wvSelectedSlide=slides.findIndex(function(item){return itemKey(item)===hero._wvShown});
@@ -4288,17 +4325,38 @@ function vodHome(c,valid,direct,legacy){
  function stillOpening(){return valid()&&hero.isConnected&&!hero._wvShown}
  function pickOpening(){
   if(!stillOpening()||looking)return;
-  var batch=slides.filter(function(item){return !examined[itemKey(item)]}).slice(0,2);
-  if(!batch.length){placeholder.textContent='Explore seu catálogo de filmes e séries';return}
+  function showOpening(item,candidate){
+   var pos=slides.findIndex(function(i){return itemKey(i)===itemKey(item)});
+   if(pos<0)return false;
+   item=slides[pos];
+   if(pos>0){slides.splice(pos,1);slides.unshift(item)}
+   hero._wvOpeningComplete=!!candidate.complete;heroIndex=0;drawHero(hero,slides,item,candidate);homeTour(hero,slides,visible);return true
+  }
+  var batch=slides.filter(function(item){
+   // A fresh response can add artwork or synopsis to a previously examined ID.
+   var key=itemKey(item),sig=(item.backdrop||'')+'|'+(item.plot||'');
+   return examined[key]!==sig
+  }).slice(0,2);
+  if(!batch.length){
+   if(openingReady.movie&&openingReady.series){
+    if(openingFallback&&showOpening(openingFallback.item,openingFallback.candidate))return;
+    placeholder.textContent='Explore seu catálogo de filmes e séries'
+   }
+   return
+  }
   looking=true;
-  var loads=batch.map(function(item){examined[itemKey(item)]=true;return homeHeroCandidate(hero,item,stillOpening).catch(function(){return null})});
+  var loads=batch.map(function(item){examined[itemKey(item)]=(item.backdrop||'')+'|'+(item.plot||'');return homeHeroCompleteCandidate(hero,item,stillOpening).catch(function(){return null})});
   function next(n){
    if(!stillOpening()){looking=false;return}
-   if(n>=loads.length){looking=false;pickOpening();return}
+   if(n>=loads.length){looking=false;homeWhenQuiet().then(function(ok){if(ok)pickOpening()});return}
    loads[n].then(function(candidate){
     if(!stillOpening()){looking=false;return}
-    if(!candidate){next(n+1);return}
-    var first=batch[n];looking=false;heroIndex=Math.max(0,slides.indexOf(first));drawHero(hero,slides,first,candidate);homeTour(hero,slides,visible)
+    if(candidate){
+     if(candidate.complete&&showOpening(batch[n],candidate)){looking=false;return}
+     if(!openingFallback||!slides.some(function(i){return itemKey(i)===itemKey(openingFallback.item)}))
+      openingFallback={item:batch[n],candidate:candidate}
+    }
+    next(n+1)
    })
   }
   next(0)
@@ -4340,7 +4398,17 @@ function vodHome(c,valid,direct,legacy){
  function thirdRows(){var all=[displayed.movie,displayed.series],remaining=all[0].slice(10).concat(all[1].slice(10));if(!remaining.length)remaining=all[0].slice(0,4).concat(all[1].slice(0,4));var ordered=remaining.slice().sort(function(a,b){return (Number(b.added_at)||0)-(Number(a.added_at)||0)}),now=Date.now()/1000,recent=ordered.filter(function(i){return i.added_at&&now-i.added_at<=30*86400}),next=recent.length>=3?recent:ordered, sig=signature(next);if(fingerprints.third!==sig){fingerprints.third=sig;renderRows(third,recent.length>=3?'Lançamentos':'Em alta',next,false)}}
  function apply(kind,rows){if(!valid()||!rows.length)return;if(!visible()&&!legacy){staged[kind]=rows;return}var sig=signature(rows);if(fingerprints[kind]===sig)return;fingerprints[kind]=sig;displayed[kind]=rows;if(wvHomeView&&wvHomeView.root===c){rows.forEach(function(i){homeArtIndex(wvHomeView,i)});wvHomeView.artWatch=wvHomeView.artWatch.filter(function(entry){return entry.alive()&&!entry.paint()})}seed(kind,rows);renderRows(lanes[kind],kind==='movie'?'Top 10 filmes':'Top 10 séries',rows,true);thirdRows();if(visible())homeRestoreCard(false)}
  ['movie','series'].forEach(function(kind){var rows=homePaintableRows(scopeRows(warm[kind],kind));candidates[kind]=rows;if(rows.length)apply(kind,rows);else lanes[kind].appendChild(el('p','caption wvHomeLoading',kind==='movie'?'Carregando Top 10 filmes…':'Carregando Top 10 séries…'))});
- if(slides.length){var index=warm.hero?slides.findIndex(function(i){return itemKey(i)===warm.hero.key}):-1;heroIndex=Math.max(0,index);var first=slides[heroIndex];if(index>=0){first.backdrop=warm.hero.backdrop;first.snapshot_backdrop=warm.hero.backdrop}drawHero(hero,slides,first);homeTour(hero,slides,visible)}
+ // Skip the fetch on warm boot only when a previous opening decoded this
+ // public backdrop and persisted a complete, provider-sanitized synopsis.
+ if(warm.hero&&warm.hero.plot&&!hero._wvShown){
+  var saved=slides.findIndex(function(i){return itemKey(i)===warm.hero.key});
+  if(saved>=0){
+   var prior=slides.splice(saved,1)[0];
+   prior.backdrop=prior.snapshot_backdrop=warm.hero.backdrop;
+   prior.plot=prior.snapshot_plot=warm.hero.plot;
+   slides.unshift(prior);hero._wvOpeningComplete=true;heroIndex=0;drawHero(hero,slides,prior);homeTour(hero,slides,visible)
+  }
+ }
  function shelf(kind,tryNumber,force){
   if(!valid()||pending[kind])return;pending[kind]=true;var refreshEpoch=wvHomeRefreshRequest;
   function currentRequest(){return valid()&&refreshEpoch===wvHomeRefreshRequest}
@@ -4348,8 +4416,12 @@ function vodHome(c,valid,direct,legacy){
   // during navigation, instead of scheduling background fetches in the same frame.
   var quiet=displayed[kind].length?homeWhenQuiet():Promise.resolve(true);
   var lookup=quiet.then(function(ok){return !ok||!currentRequest()?[]:legacy?legacy:homeRequest(kind,force||tryNumber>0)});
-  function retry(){if(currentRequest()&&tryNumber<3)setTimeout(function(){if(currentRequest())shelf(kind,tryNumber+1)},[600,1100,1800][tryNumber]);else if(currentRequest()&&!displayed[kind].length){lanes[kind].textContent='';if(!hero._wvShown)placeholder.textContent='Explore seu catálogo de filmes e séries'}}
-  lookup.then(function(items){return currentRequest()?{rows:homePaintableRows(scopeRows(items,kind)),refreshing:items._wvRefreshing}:null}).then(function(next){return homeWhenQuiet().then(function(ok){return ok?next:null})}).then(function(next){if(!currentRequest())return;pending[kind]=false;if(!next)return;if(next.rows.length){candidates[kind]=next.rows;next.rows=visibleArt(kind);apply(kind,next.rows);if(!legacy){homeSnapshotWrite(kind,next.rows);if(hero._wvHeroImage)homeRememberHero(hero,hero._wvHeroImage)}}if(next.refreshing){retry()}else if(!displayed[kind].length){lanes[kind].textContent='';if(!hero._wvShown&&!pending.movie&&!pending.series)placeholder.textContent='Explore seu catálogo de filmes e séries'}},function(){if(currentRequest()){pending[kind]=false;retry()}});
+  function retry(){
+   if(!currentRequest())return;
+   if(tryNumber<3)setTimeout(function(){if(currentRequest())shelf(kind,tryNumber+1)},[600,1100,1800][tryNumber]);
+   else {if(!displayed[kind].length)lanes[kind].textContent='';openingReady[kind]=true;pickOpening()}
+  }
+  lookup.then(function(items){return currentRequest()?{rows:homePaintableRows(scopeRows(items,kind)),refreshing:items._wvRefreshing}:null}).then(function(next){return homeWhenQuiet().then(function(ok){return ok?next:null})}).then(function(next){if(!currentRequest())return;pending[kind]=false;if(!next)return;if(next.rows.length){candidates[kind]=next.rows;next.rows=visibleArt(kind);apply(kind,next.rows);if(!legacy){homeSnapshotWrite(kind,next.rows);if(hero._wvHeroImage)homeRememberHero(hero,hero._wvHeroImage)}}if(next.refreshing){retry()}else{if(!displayed[kind].length)lanes[kind].textContent='';openingReady[kind]=true;pickOpening()}},function(){if(currentRequest()){pending[kind]=false;retry()}});
  }
  if(wvHomeView&&wvHomeView.root===c){var view=wvHomeView;view.refresh=function(){Object.keys(staged).forEach(function(kind){var rows=staged[kind];delete staged[kind];apply(kind,rows)});var shown=hero._wvHeroItem;if(shown){var parts=homeHeroParts(hero);parts.showFavorite();homeTour(hero,slides,visible)}else pickOpening()};view.revalidate=function(force){if(view.refreshEpoch!==wvHomeRefreshRequest){view.refreshEpoch=wvHomeRefreshRequest;pending.movie=pending.series=false;staged={}}view.lastRequested=Date.now();shelf('movie',0,force);shelf('series',0,force)};view.revalidate(false)}else{shelf('movie',0);shelf('series',0)}
 
@@ -4922,18 +4994,18 @@ function homeCameraPosition(item,row,graph,animated){
  if(row.reset){homeCameraWrite(0,animated);homeCameraWarm(item,graph);return}
  if(row.track){
   if(row.rail.contains(item.node)){row.rail._wvPivotFocus=item.node;homePivotWrite(row,item.pivotX,animated)}
-  var upper=graph.rows[item.row+1]&&graph.rows[item.row+1].track?row:graph.rows[item.row-1],currentY=homeCameraY;
-  if(!upper||!upper.track)upper=row;
-  if(currentY<=0||row.y-currentY<graph.headerHeight-1||row.bottom-currentY>graph.viewportHeight+1)
-   currentY=Math.max(0,Math.min(graph.maxY,Math.round(upper.y-graph.headerHeight)));
-  homeCameraWrite(currentY,animated);
+  // Keep the paired shelves still if the focused heading and cards already fit.
+  // Otherwise use the cached heading anchor, not the card's current position.
+  var y=homeCameraY;
+  if(y<=0||row.titleY-y<graph.headerHeight+12||row.bottom-y>graph.viewportHeight+1)
+   homeCameraWrite(row.shelfY,animated);
   homeCameraWarm(item,graph);return
  }
  // The terminal utility actions share the frame with a complete prior
  // shelf instead of pushing the upper shelf under the toolbar.
  var previous=graph.rows[item.row-1];
- if(previous&&previous.track&&graph.viewportHeight-graph.headerHeight>=row.bottom-previous.y-1){
-  homeCameraWrite(Math.max(0,Math.min(graph.maxY,Math.round(previous.y-graph.headerHeight))),animated);
+ if(previous&&previous.track){
+  homeCameraWrite(previous.shelfY,animated);
   homeCameraWarm(item,graph);return
  }
  var safeTop=graph.headerHeight+9,safeBottom=graph.viewportHeight-11,max=graph.maxY;
@@ -4954,36 +5026,36 @@ function homeWarmVisible(item,row,graph){
  })
 }
 function homeCameraWarm(item,graph){
- var warmKey=item.row+':'+item.index;
+ var warmKey=item.row+':'+item.index+':'+homeCameraY;
  if(homeCameraWarmRow===warmKey&&homeCameraWarmGraph===graph)return;
  homeCameraWarmRow=warmKey;homeCameraWarmGraph=graph;
  if(homeCameraIdle){if(homeCameraIdleKind==='idle'&&typeof cancelIdleCallback==='function')cancelIdleCallback(homeCameraIdle);else clearTimeout(homeCameraIdle)}
- var rows=[graph.rows[item.row+1],graph.rows[item.row],graph.rows[item.row-1]];
- function valid(){return homeCameraActive()&&homeNavGraph===graph&&homeCameraWarmRow===warmKey&&homeNavAlive()}
+ // Select the shelf immediately below the viewport, NOT the next focus
+ // row (that row is often already visible and its posters are already eager).
+ var next=null,y=homeCameraY;
+ for(var r=0;r<graph.rows.length;r++){
+  var layer=graph.rows[r];if(layer.track&&layer.bottom-y>graph.viewportHeight+1){next=layer;break}
+ }
+ function valid(){return homeCameraActive()&&homeNavGraph===graph&&homeCameraWarmRow===warmKey&&homeCameraY===y&&homeNavAlive()}
  function run(){
-  homeCameraIdle=0;if(!valid())return;
+  homeCameraIdle=0;if(!next||!valid())return;
   if(homeRemoteBusy()){homeWhenQuiet().then(function(ok){if(ok&&valid())idle()});return}
-  // Prefer the next shelf, and decode at most two pictures at a time.
-  // A batch already in flight finishes before any new focus can start another.
   if(homeCameraDecode){homeCameraDecode.then(function(){if(valid())idle()});return}
-  var batch=[];
-  for(var j=0;j<rows.length&&batch.length<2;j++){
-   var row=rows[j];if(!row||!row.rail)continue;
-   var start=j===1?Math.min(Math.max(0,item.index-1),Math.max(0,row.items.length-3)):0;
-   for(var i=start;i<Math.min(row.items.length,start+8)&&batch.length<2;i++){
-    var img=row.items[i].node._wvPosterImage;
-    if(!img||!img.isConnected||!activateDeferredPoster(img))continue;
-    batch.push(posterSettled(img))
-   }
+  var batch=[],left=next.rail._wvPivotX||0,start=0;
+  while(start<next.items.length&&next.items[start].right<left)start++;
+  for(var i=start;i<Math.min(next.items.length,start+8)&&batch.length<3;i++){
+   var img=next.items[i].node._wvPosterImage;
+   if(img&&img.isConnected&&activateDeferredPoster(img))batch.push(posterSettled(img))
   }
   if(batch.length)homeCameraDecode=Promise.all(batch).then(function(){homeCameraDecode=null;if(valid())idle()})
  }
  function idle(){
-  if(homeCameraIdle||!valid())return;
+  if(homeCameraIdle||!next||!valid())return;
   if(typeof requestIdleCallback==='function'){homeCameraIdleKind='idle';homeCameraIdle=requestIdleCallback(run,{timeout:800})}
-  else{homeCameraIdleKind='timer';homeCameraIdle=setTimeout(run,80)}
+  else{homeCameraIdleKind='timer';homeCameraIdle=setTimeout(run,30)}
  }
- homeCameraIdleKind='timer';homeCameraIdle=setTimeout(function(){homeCameraIdle=0;idle()},230)
+ homeCameraIdleKind='timer';homeCameraIdle=setTimeout(function(){homeCameraIdle=0;idle()},310)
+
 }
 window.addEventListener('resize',function(){if(homeCameraRoot&&homeCameraRoot.isConnected)homeCameraMount(homeCameraRoot)});
 document.addEventListener('focusin',function(e){if(!homeCameraCommitting&&homeCameraActive()&&homeCameraContains(e.target))homeCameraRefresh(false)});
@@ -5015,20 +5087,34 @@ function homeNavBuild(){
   viewport=camera?$('catalog').clientHeight:innerHeight;
  function add(nodes,rail,reset,section){
   var track=camera&&rail&&rail._wvPivot,railBox=rail?rail.getBoundingClientRect():null,items=[];
-  var maxX=track?Math.max(0,track.scrollWidth-rail.clientWidth):0,anchor=track&&track.firstElementChild?track.firstElementChild.offsetLeft:0;
-  if(track&&rail._wvPivotX>maxX)homePivotWrite({rail:rail,track:track,maxX:maxX},rail._wvPivotX,false);
-  var stride=track&&track.children.length>1?track.children[1].offsetLeft-anchor:0;
+  // Cache physical card stride and whole-card capacity outside the key handler.
+  // A pixel-based scrollWidth limit would strand the first visible card halfway off the rail.
+  var anchor=0,stride=0,maxX=0,trackLeft=0;
+  if(track&&track.firstElementChild){
+   var trackBox=track.getBoundingClientRect(),firstBox=track.firstElementChild.getBoundingClientRect();
+   trackLeft=trackBox.left;anchor=firstBox.left-trackLeft;
+   if(track.children.length>1){
+    stride=track.children[1].getBoundingClientRect().left-firstBox.left;
+    var room=railBox.width-2*anchor;
+    var full=stride>0?Math.max(1,1+Math.floor((room-firstBox.width+.05)/stride)):1;
+    maxX=Math.max(0,track.children.length-full)*stride;
+   }
+   if(rail._wvPivotX>maxX)homePivotWrite({rail:rail,track:track,maxX:maxX},maxX,false);
+  }
   nodes.forEach(function(n){
    if(!usableFocus(n))return;
    var card=n.closest('.continueCard')||n,z=card.getBoundingClientRect(),index=items.length;
-   var item={node:n,poster:!!n.querySelector('.poster,.continueArt'),bookmark:{key:tvIdentity(n),zone:(tvZone(n)||root).className,index:index},row:rows.length,index:index,left:track&&card.parentNode===track?card.offsetLeft:railBox?z.left-railBox.left+rail.scrollLeft:0,right:railBox?z.right-railBox.left+rail.scrollLeft:0,
+   var item={node:n,poster:!!n.querySelector('.poster,.continueArt'),bookmark:{key:tvIdentity(n),zone:(tvZone(n)||root).className,index:index},row:rows.length,index:index,left:track&&card.parentNode===track?z.left-trackLeft:railBox&&!track?z.left-railBox.left+rail.scrollLeft:0,
+    right:track&&card.parentNode===track?z.right-trackLeft:railBox&&!track?z.right-railBox.left+rail.scrollLeft:0,
     y:z.top-origin,bottom:z.bottom-origin,x:(z.left+z.right)/2};
    item.pivotX=stride>0?Math.min(maxX,Math.max(0,Math.round((item.left-anchor)/stride)*stride)):0;
    items.push(item);map.set(n,item)
   });
-  var box=section&&section.getBoundingClientRect();
+  var box=section&&section.getBoundingClientRect(),heading=track&&section&&section.querySelector('h2');
+  var titleY=heading?heading.getBoundingClientRect().top-origin:box?box.top-origin:0;
+  var shelfY=Math.max(0,Math.round(titleY-(headerHeight+14)));
   rows.push({items:items,rail:rail,track:track,anchor:anchor,maxX:maxX,width:railBox?railBox.width:0,reset:reset,
-    y:box?box.top-origin:0,bottom:box?box.bottom-origin:0});
+    shelfY:shelfY,titleY:titleY,y:box?box.top-origin:0,bottom:box?box.bottom-origin:0});
   return items.length
  }
  add(Array.prototype.slice.call(top.querySelectorAll('button')),null,true);
@@ -5045,13 +5131,13 @@ function homeNavBuild(){
  });
  var utilities=root.querySelector('.homeUtilities');
  if(utilities){var actions=Array.prototype.slice.call(utilities.querySelectorAll('section button'));if(actions.length)add(actions,null,false,utilities)}
- var previous=-1;
- rows.forEach(function(row,n){row.previous=previous;if(row.items.length)previous=n});
+ var maxY=camera?Math.max(0,homeCameraRoot.offsetHeight-viewport):0,previous=-1;
+ rows.forEach(function(row,n){row.shelfY=Math.min(maxY,row.shelfY);row.previous=previous;if(row.items.length)previous=n});
  var following=-1;
  for(var k=rows.length-1;k>=0;k--){rows[k].following=following;if(rows[k].items.length)following=k}
  homeNavGraph={rows:rows,map:map,firstShelf:firstShelf,header:header,hero:hero,
   homeTab:map.get(top.querySelector('[data-nav=home]'))||header.items[0],
-  viewportHeight:viewport,headerHeight:headerHeight,maxY:camera?Math.max(0,homeCameraRoot.offsetHeight-viewport):0};
+  viewportHeight:viewport,headerHeight:headerHeight,maxY:maxY};
  homeNavDirty=false;homeNavObserve();return homeNavGraph
 }
 function homeNavCommit(){
@@ -5918,12 +6004,33 @@ class Handler(BaseHTTPRequestHandler):
             print('WV_TV_MEDIA_ORIGIN '+json.dumps({'format':media_type,'reason':code,'upstream_status':origin_status}),flush=True)
             return self.send(502,{'error':'Origem de mídia indisponível','diagnostic':code})
 
+    def serve_artwork_thumb(self,path):
+        if self.headers.get('Sec-Fetch-Site')=='cross-site' or urlsplit(self.path).query:
+            return self.send(404,b'','text/plain')
+        grant=ARTWORK_THUMBS.grant(path.removeprefix(ARTWORK_PREFIX))
+        if not grant or CATALOG_V3 is None:return self.send(404,b'','text/plain')
+        _,_,(device,owner,revision)=grant
+        def permitted():
+            with connect() as db:
+                row=db.execute('SELECT expires,blocked FROM devices WHERE code=?',(device,)).fetchone()
+                if not row or row['blocked'] or row['expires']<=time.time() or credits.device_financial_blocked(db,device,int(time.time())):return False
+            if CATALOG_V3.selected_owner(device)!=owner:return False
+            with CATALOG_V3.store.connect() as db:
+                catalog=CATALOG_V3._active(db,owner)
+                return bool(catalog and catalog['id']==revision)
+        if not permitted() or not self.rate(('artwork-thumb',device),150,60):
+            return self.send(404,b'','text/plain')
+        thumbnail=ARTWORK_THUMBS.render(grant)
+        if not thumbnail or not permitted():return self.send(404,b'','text/plain')
+        return self.send(200,thumbnail,'image/jpeg',{'Cross-Origin-Resource-Policy':'same-origin'})
+
     def do_GET(self):
         try:
             path=urlsplit(self.path).path
             if path=='/api/device/network-probe':return self.serve_network_probe()
             if PUBLIC_ORIGINS and path!='/health':self.origin()
             if path.startswith(TV_MEDIA_PREFIX):return self.serve_tv_media(path)
+            if path.startswith(ARTWORK_PREFIX):return self.serve_artwork_thumb(path)
             if path=='/admin/backup':
                 if not self.auth():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,'''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>WhoVision | Backup seguro</title><style>body{background:#0d0a14;color:#f8f4ff;font:16px system-ui;max-width:520px;margin:40px auto;padding:20px}input,button{box-sizing:border-box;width:100%;padding:14px;margin:8px 0 18px;border-radius:8px;border:1px solid #7050a3;background:#20152e;color:white;font:inherit}button{background:#7837c7}a{color:#c3a2ff}p{line-height:1.5}</style><h1>Backup seguro</h1><p>O arquivo contém dados confidenciais e será criptografado. Guarde a frase secreta separadamente: sem ela, não será possível restaurá-lo. Aguarde a conclusão das importações antes de iniciar.</p><form method="post" action="/api/admin/backup"><input type="hidden" name="csrf" value="BACKUP_CSRF_TOKEN"><label>Senha administrativa<input type="password" name="admin" required autocomplete="current-password"></label><label>Frase secreta exclusiva do backup (mínimo 16 caracteres)<input type="password" name="passphrase" required minlength="16" maxlength="256" autocomplete="new-password"></label><label>Confirme a frase secreta<input type="password" name="confirmation" required minlength="16" maxlength="256" autocomplete="new-password"></label><button>Gerar e baixar backup criptografado</button></form><a href="/admin">Voltar ao painel</a></html>'''.replace('BACKUP_CSRF_TOKEN',self.backup_csrf()),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
@@ -6866,6 +6973,13 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     denied=recheck_license()
                     if denied:return self.send(*denied)
+                    if fast and d.get('artwork_thumbs') is True:
+                        scope=(device['code'],owner,revision)
+                        selected=CATALOG_V3.direct_source(owner) if mode=='xtream' else None
+                        artwork_secrets=tuple(selected[1].get('auth',{}).values()) if selected else ()
+                        for item in result:
+                            thumb=ARTWORK_THUMBS.issue(item.get('logo'),scope,credentials=artwork_secrets)
+                            if thumb:item['thumb']=thumb
                     payload={'version':revision,'items':result}
                     if fast:payload.update({'cache':cache,'refreshing':refreshing})
                     return self.send(200,payload)
@@ -6913,6 +7027,10 @@ class Handler(BaseHTTPRequestHandler):
                     denied=recheck_license()
                     if denied:return self.send(*denied)
                     if path.endswith('/play'):return self.tv_play_result(result,d,device,owner,revision,'xtream',token)
+                    if path.endswith('/details') and d.get('artwork_thumbs') is True:
+                        thumb=ARTWORK_THUMBS.issue(result.get('backdrop'),(device['code'],owner,revision),
+                            credentials=tuple(config.get('auth',{}).values()),backdrop=True)
+                        if thumb:result['backdrop_thumb']=thumb
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
                 if path.endswith('/summary'):
