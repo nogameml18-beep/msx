@@ -382,19 +382,25 @@ class CatalogJobs:
         with self.store.connect() as db:
             active=self._active(db,owner)
             if not active or active['id']!=request['revision']:raise ValueError('Lista alterada')
-    def refresh_selected(self,device):
+    def refresh_selected(self,device,*,expected_owner=None,expected_revision=None):
         owner=self.selected_owner(device)
+        if expected_owner is not None and expected_owner!=owner:
+            raise ValueError('Lista alterada; tente novamente')
         direct=self.direct_source(owner)
         if direct:
             revision,config=direct
+            if expected_revision is not None and expected_revision!=revision:
+                raise ValueError('Lista alterada; tente novamente')
             self.direct.refresh(owner,revision,config)
             if self.selected_owner(device)!=owner or self.direct_source(owner)!=direct:raise ValueError('Lista alterada; tente novamente')
-            return {'state':'ready','mode':'xtream'}
+            return {'state':'ready','mode':'xtream','playlist':owner,'revision':revision}
         with self.store.connect() as db:
             active=self._active(db,owner)
             row=db.execute('SELECT revision,source FROM m3u_refresh_sources WHERE owner=?',(owner,)).fetchone()
         if not active or not row or row['revision']!=active['id']:
             raise ValueError('Lista antiga sem origem salva. Solicite ao administrador uma atualização da URL.')
+        if expected_revision is not None and expected_revision!=row['revision']:
+            raise ValueError('Lista alterada; tente novamente')
         source=self.vault.open(row['source'],'m3u:'+owner+':'+row['revision'])
         return dict(self._enqueue(owner,source,expected_revision=row['revision']),mode='m3u')
     def status(self,owner,job):

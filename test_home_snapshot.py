@@ -116,6 +116,34 @@ class HomeSnapshotTest(unittest.TestCase):
                 release.set()
 
 
+class HomeSnapshotRefreshTests(unittest.TestCase):
+    def test_force_refresh_discards_older_flight_and_preserves_other_owner(self):
+        cache=HomeCache()
+        self.addCleanup(cache.workers.shutdown)
+        key=('alice','revision','xtream','movie')
+        other=('bob','revision','xtream','movie')
+        entered=threading.Event()
+        release=threading.Event()
+        def row(title):
+            return [{'kind':'movie','id':'1','name':title}],None
+        def original():
+            entered.set()
+            release.wait(5)
+            return row('Antigo')
+        try:
+            cache.request(other,lambda:row('Outro catálogo'),wait=1)
+            cache.request(key,original)
+            self.assertTrue(entered.wait(1))
+            cache.invalidate(*key[:3])
+            result,state,_=cache.request(key,lambda:row('Atualizado'),wait=1)
+            self.assertEqual((result[0]['name'],state),('Atualizado','warm'))
+            self.assertEqual(cache.request(other,lambda:row('Não buscar'))[0][0]['name'],'Outro catálogo')
+        finally:
+            release.set()
+        cache.workers.shutdown(wait=True)
+        self.assertEqual(cache.request(key,lambda:row('Não buscar'))[0][0]['name'],'Atualizado')
+
+
 class HomeSnapshotHttpTests(unittest.TestCase):
     def test_warmup_scoped_and_mints_fresh_item_token(self):
         import contextlib
