@@ -25,6 +25,7 @@ class MsxExitTests(unittest.TestCase):
         return p
 
     def open_exit(self, page):
+        expect(page.locator('#wvHomePreload')).to_have_count(0)
         home=page.locator('#topNav [data-nav=home]')
         home.focus()
         page.keyboard.press('Escape')

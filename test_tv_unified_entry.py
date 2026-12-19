@@ -53,6 +53,7 @@ class UnifiedTvEntryTests(unittest.TestCase):
         page.on('request', lambda r: requests.append(r) if r.url.endswith('/api/device/register') else None)
         page.goto(self.origin + '/tv')
         expect(page.locator('.homeHero')).to_be_visible()
+        expect(page.locator('#wvHomePreload')).to_have_count(0)
         page.locator('#profileShortcut').focus()
         page.keyboard.press('Enter')
         expect(page.get_by_role('heading', name='Quem vai assistir?')).to_be_visible()
@@ -65,6 +66,7 @@ class UnifiedTvEntryTests(unittest.TestCase):
         expect(page.locator('#profileShortcut')).to_have_attribute('aria-label',re.compile('Segundo'))
         page.reload()
         expect(page.locator('.homeHero')).to_be_visible()
+        expect(page.locator('#wvHomePreload')).to_have_count(0)
         expect(page.locator('#profileShortcut')).to_have_attribute('aria-label',re.compile('Segundo'))
         page.locator('#topNav [data-nav=home]').focus()
         page.keyboard.press('ArrowRight')
@@ -95,6 +97,7 @@ class UnifiedTvEntryTests(unittest.TestCase):
         page.route('**/fixture-native.mp4', lambda route: route.fulfill(status=404))
         page.goto(self.origin+'/tv')
         expect(page.locator('.homeHero')).to_be_visible()
+        expect(page.locator('#wvHomePreload')).to_have_count(0)
         page.locator('#topNav [data-nav=movie]').click()
         first=page.locator('.wvVodCard').first
         expect(first).to_be_visible()

@@ -106,6 +106,7 @@ class BrowserTests(unittest.TestCase):
             admin('add','playlists',name='Teste',url='http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
             self.assertTrue(jobs.process_one())
             expect(page.locator('.homeHero')).to_be_visible(timeout=7500)
+            expect(page.locator('#wvHomePreload')).to_have_count(0)
             expect(page.locator('#topNav .nav')).to_have_count(5)
             movie_tiles=page.locator('.homeSection .tile')
             movie_tiles.first.focus()
@@ -244,6 +245,7 @@ class BrowserTests(unittest.TestCase):
                     # 720p and 1080p TV layout: no horizontal page overflow, usable rails and remote focus.
                     expect(page.locator('.homeHero')).to_be_visible()
                     expect(page.locator('.homeUtilities')).to_be_visible()
+                    expect(page.locator('#wvHomePreload')).to_have_count(0)
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth+1"))
                     self.assertTrue(page.evaluate("document.querySelector('.homeHero').getBoundingClientRect().height >= 260"))
                     home=page.locator('#topNav [data-nav=home]')
@@ -432,7 +434,9 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#play')).to_be_hidden()
                     self.assertTrue(page.evaluate("document.getElementById('video').paused && !document.getElementById('video').hasAttribute('src')"))
                     admin('update',{'action':'unblock','code':mac})
-                    page.locator('#check').click()
+                    # The automatic checker may already restore Home while the
+                    # activation card is entering. Recheck regardless of the view.
+                    page.evaluate("window.dispatchEvent(new Event('online'))")
                     expect(page.locator('#catalog')).to_be_visible()
                     self.assertEqual(page.evaluate("localStorage.getItem('wv_device_token')"),saved_token)
                     page.set_viewport_size({'width':390,'height':844})

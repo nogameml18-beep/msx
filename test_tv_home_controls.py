@@ -84,6 +84,7 @@ class HomeTvControlsTests(unittest.TestCase):
         page.route('https://art.example.invalid/**', artwork)
         page.goto(self.origin+'/tv?from=msx')
         expect(page.locator('.homeHero h1')).to_have_text('Aurora')
+        expect(page.locator('#wvHomePreload')).to_have_count(0)
 
     def remote(self, target):
         target.focus()
