@@ -166,7 +166,8 @@ class CinemaPivotTests(unittest.TestCase):
                 page.keyboard.press('ArrowDown')
                 first_x=self.focus(page,films.first)['x']
                 self.assertLess(self.shift(view,'y'),0)
-                self.assertLessEqual(hero.evaluate('e=>e.getBoundingClientRect().bottom'),1.5)
+                self.assertLessEqual(hero.evaluate('e=>e.getBoundingClientRect().bottom'),page.locator('.stage>.top').evaluate('e=>e.getBoundingClientRect().bottom')+1.5)
+                self.assertTrue(page.locator('#catalog').evaluate("e=>getComputedStyle(e).clipPath.startsWith('inset(')"))
                 self.shelves_in_view(page,[sections.first,sections.last])
                 series_before=self.shift(series_track)
                 sampled=[(first_x,self.shift(film_track))]

@@ -29,7 +29,7 @@ class HomeVerticalTests(unittest.TestCase):
             with self.subTest(width=width):
                 page.set_viewport_size({'width':width,'height':height})
                 header.focus()
-                page.wait_for_function("getComputedStyle(document.querySelector('.wvHomeView')).willChange==='transform'")
+                expect(track).to_have_css('will-change','auto')
                 expect(page.locator('#catalog')).to_have_css('position','fixed')
                 expect(page.locator('#catalog')).to_have_css('overflow-y','hidden')
                 page.evaluate("""() => {
@@ -103,7 +103,7 @@ class HomeVerticalTests(unittest.TestCase):
             expect(page.locator('.continueName')).to_have_text('O Viajante')
             remove=page.locator('.resumeRemove')
             remove.focus()
-            expect(page.locator('.wvHomeView')).to_have_css('will-change','transform')
+            expect(page.locator('.wvHomeView')).to_have_css('will-change','auto')
             page.keyboard.press('Enter')
             expect(page.locator('.continueSection')).to_have_count(0)
             hero=page.locator('.homeHero .heroActions .primary')

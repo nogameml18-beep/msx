@@ -103,7 +103,7 @@ class HomeTvTests(unittest.TestCase):
                     self.assertEqual(hero.bounding_box()['x'],0)
                     self.assertEqual(hero.bounding_box()['width'],width)
                     self.assertEqual(hero.evaluate('e=>getComputedStyle(e).borderRadius'),'0px')
-                    self.assertTrue(.39<=hero.bounding_box()['height']/height<=.47)
+                    self.assertLess(hero.bounding_box()['height'],height*.60)
                     self.assertLessEqual(hero.bounding_box()['y'],page.locator('.top').bounding_box()['y']+2)
                     self.assertEqual(page.locator('body').evaluate('e=>getComputedStyle(e).backgroundColor'),
                                      'rgb(0, 0, 0)')

@@ -57,6 +57,7 @@ class HomeRemotePerformanceTests(unittest.TestCase):
                       }
                       const before=document.activeElement;
                       elapsed.push(send('ArrowLeft'));
+                      const synchronous=document.querySelector('.tv-focused')===before.previousElementSibling;
                       for(let j=0;j<12;j++) send('ArrowLeft',true);
                       before.dispatchEvent(new KeyboardEvent('keyup',{key:'ArrowLeft',bubbles:true}));
                       await frame();
@@ -64,7 +65,7 @@ class HomeRemotePerformanceTests(unittest.TestCase):
                       const active=[...before.closest('.wvPivotTrack').querySelectorAll('.tile')].indexOf(document.activeElement);
                       const current=[...document.querySelectorAll('.homeRankings .tile')];
                       const css=[document.querySelector('.top'),track,...current].map(n=>getComputedStyle(n));
-                      return {reads,scans,elapsed,index,active,
+                      return {reads,scans,elapsed,index,active,synchronous,
                         stillSame:current.length===tiles.length&&current.every((n,i)=>n===tiles[i]),
                         focus:document.querySelectorAll('.tv-focused').length,
                         all:css.some(s=>s.transitionProperty==='all'&&parseFloat(s.transitionDuration)>0),
@@ -76,6 +77,7 @@ class HomeRemotePerformanceTests(unittest.TestCase):
                     }
                 }""")
                 self.assertTrue(result['stillSame'], result)
+                self.assertTrue(result['synchronous'], result)
                 self.assertEqual(result['focus'],1,result)
                 self.assertEqual(result['reads'],0,result)
                 self.assertEqual(result['scans'],0,result)

@@ -35,7 +35,7 @@ class HomePosterTests(unittest.TestCase):
                 page.goto(self.origin+'/tv?from=msx')
                 poster=page.locator('.continueTile img')
                 expect(poster).to_have_attribute('loading','eager')
-                expect(poster).to_have_attribute('src','https://image.tmdb.org/t/p/w342/saved-fixture.jpg')
+                expect(poster).to_have_attribute('src','https://image.tmdb.org/t/p/w185/saved-fixture.jpg')
                 poster.evaluate('img=>img.decode()')
                 expect(page.locator('.continueTile .wvCoverPlaceholder')).to_be_hidden()
                 self.assertTrue(held)
@@ -59,7 +59,7 @@ class HomePosterTests(unittest.TestCase):
                 page.goto(self.origin+'/tv?from=msx')
                 poster=page.locator('.continueTile img')
                 expect(poster).to_have_attribute('loading','eager')
-                expect(poster).to_have_attribute('src','https://image.tmdb.org/t/p/w342/warm-fixture.jpg')
+                expect(poster).to_have_attribute('src','https://image.tmdb.org/t/p/w185/warm-fixture.jpg')
                 poster.evaluate('img=>img.decode()')
                 self.assertTrue(held)
                 self.assertEqual(lookups,[])
@@ -76,7 +76,10 @@ class HomePosterTests(unittest.TestCase):
         self.assertNotIn('credential',continued.get_attribute('src'))
         continued.evaluate('img=>img.decode()')
         expect(page.locator('.homeRankings .rankRail').first.locator('img').first).to_have_attribute('loading','eager')
-        expect(page.locator('.homeSection:not(:has(.rankRail)) img').first).to_have_attribute('loading','eager')
+        rising=page.locator('.homeSection:not(:has(.rankRail))').first
+        rising.locator('.tile').first.focus()
+        expect(rising.locator('img').first).to_have_attribute('loading','eager')
+        page.locator('#topNav [data-nav=home]').focus()
         hero=page.locator('.homeHero')
         hero.get_by_role('button',name='Detalhes').click()
         page.locator('#detailFav').click()
@@ -94,3 +97,41 @@ class HomePosterTests(unittest.TestCase):
         expect(visible).to_be_visible()
         visible.evaluate('img=>img.decode()')
         expect(page.locator('.laterCard .wvCoverPlaceholder').first).to_be_hidden()
+
+    def test_eight_initial_posters_per_shelf_are_eager_without_a_key(self):
+        # Hold every image response: render must have already assigned all
+        # above-fold src attributes before the first download completes.
+        for width,height in ((960,540),(1280,720),(1920,1080)):
+            with self.subTest(viewport=(width,height)):
+                page=self.open_page()
+                page.set_viewport_size({'width':width,'height':height})
+                catalog={k:[dict(kind=k,id=str(n),name=f'{k} {n}',category='1',
+                    logo=f'https://image.tmdb.org/t/p/original/fast-{k}-{n}.jpg')
+                    for n in range(1,13)] for k in ('movie','series')}
+                page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.device['token'])+');')
+                def catalog_route(route):
+                    kind=route.request.post_data_json['kind']
+                    route.fulfill(json={'version':self.revision,'items':catalog[kind]})
+                page.route('**/api/device/catalog/home',catalog_route)
+                pending=[]; ready=False
+                svg='<svg xmlns="http://www.w3.org/2000/svg" width="185" height="278"><rect width="185" height="278" fill="#5868a7"/></svg>'
+                def finish(route):
+                    route.fulfill(content_type='image/svg+xml',body=svg)
+                def delay(route):
+                    if ready:finish(route)
+                    else:pending.append(route)
+                page.route('https://image.tmdb.org/**/fast-*.jpg',delay)
+                page.goto(self.origin+'/tv?from=msx',wait_until='domcontentloaded')
+                rails=page.locator('.homeRankings .rankRail')
+                expect(rails).to_have_count(2)
+                for rail in rails.all():
+                    images=rail.locator('img[src][loading=eager]')
+                    expect(images.nth(7)).to_be_attached()
+                    urls=images.evaluate_all('imgs=>imgs.slice(0,8).map(i=>i.getAttribute("src"))')
+                    self.assertEqual(len(urls),8)
+                    self.assertTrue(all('/t/p/w185/' in src for src in urls),urls)
+                ready=True
+                for route in pending:finish(route)
+                for rail in rails.all():
+                    rail.evaluate('rail=>Promise.all([...rail.querySelectorAll("img[src][loading=eager]")].slice(0,8).map(i=>i.decode()))')
+                page.close()
