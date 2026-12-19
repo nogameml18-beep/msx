@@ -481,6 +481,9 @@ class TvHttpsRelayTests(unittest.TestCase):
                         return list.scrollTop>0 && b.top>=c.top-1 && b.bottom<=Math.min(innerHeight,c.bottom)+1;
                     }'''))
                     page.wait_for_function("""()=>{const v=document.querySelector('#play.wvLiveDocked #video');return document.querySelector('.channelButton.selected .channelName').textContent.includes('36')&&v?.videoWidth>0&&v?.videoHeight>0&&getComputedStyle(v).opacity==='1'}""",timeout=12000)
+                    # The playing preview already requested this channel's extended EPG.
+                    # Earlier confirmed previews may each have populated their own cache.
+                    page.wait_for_function("tvEpG.filter(x=>x.day&&String(x.id)==='135').length===1")
                     page.evaluate("window.beforeGuideVideo=document.querySelector('#play.wvLiveDocked #video');window.beforeGuideRequests=window.tvPlays.length;window.beforeEpoch=window.beforeGuideVideo._wvMediaEpoch")
                     guide=shell.get_by_role('button',name='Guia do dia',exact=True)
                     page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');expect(guide).to_be_focused()
@@ -496,7 +499,8 @@ class TvHttpsRelayTests(unittest.TestCase):
                         page.keyboard.press('ArrowUp');expect(programs.nth(2)).to_be_focused()
                     else:
                         page.keyboard.press('ArrowDown');expect(programs.nth(current_slot)).to_be_focused()
-                    self.assertEqual(page.evaluate("tvEpG.filter(x=>x.day).map(x=>String(x.id))"),['135'])
+                    self.assertEqual(page.evaluate("tvEpG.filter(x=>x.day&&String(x.id)==='135').length"),1,
+                                     'opening Guide refetched the preview channel’s extended EPG')
                     page.keyboard.press('Escape');expect(dialog).to_have_count(0);expect(guide).to_be_focused()
                     self.assertTrue(page.evaluate("""window.beforeGuideVideo===document.querySelector('#play.wvLiveDocked #video') &&
                         window.beforeGuideRequests===window.tvPlays.length && window.beforeEpoch===window.beforeGuideVideo._wvMediaEpoch"""))

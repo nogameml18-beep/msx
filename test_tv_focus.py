@@ -11,6 +11,7 @@ class TvFocusTests(unittest.TestCase):
         expect(page.locator('.tv-focused')).to_have_count(1)
         expect(target).to_have_class(re.compile(r'\btv-focused\b'))
         if target.evaluate("node=>!!node.closest('.wvHomeView')"):
+            page.evaluate("() => new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))")
             page.wait_for_function("""() => {const focus=document.activeElement;const view=focus.closest('.wvHomeView');
               const track=focus.closest('.wvPivotTrack');return [view,track].every(node=>!node||
                 !node.getAnimations().some(a=>a.playState==='running'));}""")
@@ -95,8 +96,9 @@ class TvFocusTests(unittest.TestCase):
                 nav.locator('[data-nav=live]').click()
                 cat=page.locator('.liveCategories .categoryButton').first
                 cat.focus();self.assert_cursor(page,cat)
-                press('ArrowRight')
                 channels=page.locator('.liveChannels .channelButton')
+                expect(channels.first).to_be_visible()
+                press('ArrowRight')
                 active=page.locator('.liveChannels .channelButton:focus')
                 self.assert_cursor(page,active)
                 snapshot=channels.first.element_handle()

@@ -138,7 +138,7 @@ class BrowserTests(unittest.TestCase):
             pending=[]
             page.route('**/movie.webm',lambda route:pending.append(route))
             epg=[]
-            page.on('request',lambda r:epg.append(r.post_data_json['id']) if r.url.endswith('/xtream/epg') else None)
+            page.on('request',lambda r:epg.append((str(r.post_data_json['id']),r.post_data_json.get('day') is True)) if r.url.endswith('/xtream/epg') else None)
             page.locator('#topNav [data-nav=live]').click()
             channels=page.locator('.channelButton')
             channels.first.focus()
@@ -150,12 +150,15 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(before_highlight,page.locator('#video').evaluate('v=>v._wvMediaEpoch'))
             # The new visible-row EPG prefetch is allowed, but hovering must
             # neither reconnect the preview nor duplicate per-channel requests.
-            self.assertIn('2',[str(i) for i in epg])
+            self.assertIn(('2',True),epg)
+            self.assertNotIn(('3',True),epg)
             self.assertEqual(len(epg),len(set(epg)))
-            page.keyboard.press('Enter')
+            with page.expect_request(lambda r:r.url.endswith('/xtream/epg') and
+                                     str(r.post_data_json['id'])=='3' and r.post_data_json.get('day') is True):
+                page.keyboard.press('Enter')
             expect(channels.nth(1)).to_have_attribute('aria-pressed','true')
             expect(page.locator('#play.wvLiveDocked #video')).to_have_attribute('src',re.compile('/movie.webm$'))
-            self.assertIn('3',[str(i) for i in epg])
+            self.assertIn(('3',True),epg)
             self.assertEqual(len(epg),len(set(epg)))
             epoch=page.locator('#video').evaluate('v=>v._wvMediaEpoch')
             page.keyboard.press('Enter')
