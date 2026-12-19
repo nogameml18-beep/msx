@@ -85,7 +85,7 @@ class BrowserTests(unittest.TestCase):
             launch('Web0S SmartTV',True)
             for ua in ['Android TV','AFTMM Fire TV','webOS','MSX unknown']:
                 launch(ua).close()
-            page=launch('SMART-TV Tizen')
+            page=launch('SMART-TV Tizen/5.0')
             token=page.evaluate('localStorage.wv_native_token')
             device=page.request.post(base+'/api/device/status',data={'token':token}).json()
             page.evaluate("localStorage.wv_device_token='standalone'")

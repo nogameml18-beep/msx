@@ -154,6 +154,10 @@ class VodPerformanceModeTests(unittest.TestCase):
 class TvSurfaceStyleTests(unittest.TestCase):
     def test_msx_css_has_no_expensive_layer_effects(self):
         css = fixture.server.ASSETS['msx-tv.html'].split('<style>', 1)[1].split('</style>', 1)[0]
+        # Only the modern activation card may opt in to blur.
+        self.assertEqual(css.count('backdrop-filter:blur(10px)'), 2)
+        self.assertRegex(css, r'(?s)body\.wv-premium-entry\.entry-mode\.layout-modern \.entryRight\{[^}]*backdrop-filter:blur\(10px\)')
+        css = re.sub(r'body\.wv-premium-entry\.entry-mode\.layout-modern \.entryRight\{[^}]+\}', '', css)
         self.assertNotRegex(css, r'mix-blend-mode\s*:|filter\s*:\s*blur\(')
         self.assertNotRegex(css, r'backdrop-filter\s*:(?!\s*none\b)')
         for shadow in re.findall(r'box-shadow\s*:([^;}]+)', css):

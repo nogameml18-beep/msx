@@ -163,7 +163,7 @@ class PlaylistExpiryTests(unittest.TestCase):
                 self.assertTrue(all(a[1]<=b[0]+1 for a,b in zip(order,order[1:])),order)
                 self.assertLess(order[-1][1],width)
                 expect(page.locator('.top #exitMsx')).to_have_count(0)
-                expect(page.locator('#entryExitMsx')).to_have_count(1)
+                expect(page.locator('#entryExitMsx')).to_have_count(0)
                 home=page.locator('#topNav [data-nav=home]')
                 home.focus()
                 page.keyboard.press('Escape')
