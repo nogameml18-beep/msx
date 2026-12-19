@@ -293,7 +293,10 @@ class XtreamDirect:
                     'logo':str(row.get('stream_icon') or row.get('cover') or ''),
                     'added_at':added_timestamp(row.get('added'),now),
                     'token':self._token(owner,revision,kind,ident,ext)}
-                if kind!='live':
+                if kind=='live':
+                    number=str(row.get('num') or row.get('channel_number') or '')
+                    if re.fullmatch(r'[0-9]{1,8}',number):item['number']=number
+                else:
                     year=re.match(r'^((?:18|19|20|21)\d{2})(?:$|-\d{2}-\d{2}(?:$|T))',
                                   str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or ''))
                     if year:item['year']=year[1]
@@ -530,8 +533,8 @@ class XtreamDirect:
         except (ValueError,UnicodeError):pass
         return raw[:4000]
 
-    def day_epg(self,owner,revision,source,category,ident,*,timezone_name=None,offset_minutes=None,now=None):
-        """Return the viewer's calendar day without treating provider times as the server's local time."""
+    def day_epg(self,owner,revision,source,category,ident,*,timezone_name=None,offset_minutes=None,now=None,day_count=1):
+        """Return viewer-local calendar days from one provider schedule lookup."""
         item=self.resolve_item(owner,revision,source,'live',category,ident)
         now=int(time.time() if now is None else now)
         zone=self._guide_zone(timezone_name)
@@ -539,8 +542,10 @@ class XtreamDirect:
             offset=int(offset_minutes) if re.fullmatch(r'[+-]?\d{1,4}',str(offset_minutes)) else 0
             zone=timezone(timedelta(minutes=offset if abs(offset)<=840 else 0))
         date=datetime.fromtimestamp(now,zone).date()
-        day_start=int(datetime.combine(date,day_time.min,tzinfo=zone).timestamp())
-        day_end=int(datetime.combine(date+timedelta(days=1),day_time.min,tzinfo=zone).timestamp())
+        count=2 if type(day_count) is int and day_count==2 else 1
+        midnight=[int(datetime.combine(date+timedelta(days=n),day_time.min,tzinfo=zone).timestamp())
+            for n in range(count+1)]
+        day_start,day_end=midnight[0],midnight[-1]
         provider_zone=None
         metadata_checked=False
 
@@ -587,17 +592,34 @@ class XtreamDirect:
         def future(rows):return any(row['start']>now for row in rows)
         full=parse(query('get_simple_data_table',stream_id=item['id']))
         short=[]
-        if not future(full) or not any(row['start']<=now<row['end'] for row in full):
+        if (not future([row for row in full if row['start']<midnight[1]])
+            or not any(row['start']<=now<row['end'] for row in full)
+            or count==2 and not any(row['end']>midnight[1] for row in full)):
             short=parse(query('get_short_epg',stream_id=item['id'],limit=8))
         unique={}
         for program in full+short:
             unique.setdefault((program['start'],program['end']),program)
         programs=sorted(unique.values(),key=lambda row:(row['start'],row['end']))
-        has_future=future(programs)
-        return {'status':'available' if future(full) else 'partial' if has_future else 'unavailable',
-            'source':'full' if full else 'short' if short else 'none',
-            'date':date.isoformat(),'day_start':day_start,'day_end':day_end,'now':now,
-            'future_available':has_future,'programs':programs}
+        def view_day(n):
+            start,end=midnight[n:n+2]
+            def on_day(rows):
+                return [row for row in rows if row['start']<end and row['end']>start]
+            rows,on_full,on_short=on_day(programs),on_day(full),on_day(short)
+            # Tomorrow can legitimately begin with a show that started today.
+            has_future=bool(rows) if n else future(rows)
+            full_future=bool(on_full) if n else future(on_full)
+            return {'status':'available' if full_future else 'partial' if has_future else 'unavailable',
+                'source':'full' if on_full else 'short' if on_short else 'none',
+                'date':(date+timedelta(days=n)).isoformat(),'day_start':start,'day_end':end,'now':now,
+                'future_available':has_future,'programs':rows}
+        result=view_day(0)
+        if count==2:
+            result['days']=[]
+            for offset in range(count):
+                day=view_day(offset)
+                if day['programs']:
+                    result['days'].append(dict(day,offset=offset))
+        return result
 
     def episodes(self,owner,revision,source,token):
         kind,ident,_=self._verify(owner,revision,token)

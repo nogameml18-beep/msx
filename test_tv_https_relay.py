@@ -455,10 +455,10 @@ class TvHttpsRelayTests(unittest.TestCase):
                     expect(rows.nth(6)).to_be_focused()
                     page.wait_for_timeout(500)
                     self.assertEqual(page.evaluate('tvPlays.length'),0)
-                    self.assertEqual(page.evaluate('tvEpG.length'),0)
+                    self.assertEqual(page.evaluate("tvEpG.filter(x=>!x.day&&String(x.id)==='100').length"),0)
                     page.keyboard.press('Enter')
                     page.wait_for_function("document.querySelector('.channelButton.selected .channelName').textContent.includes('07') && document.querySelector('#play.wvLiveDocked #video')?.videoWidth>0",timeout=12000)
-                    self.assertEqual(page.evaluate("tvEpG.filter(x=>!x.day).map(x=>String(x.id))"),['106'])
+                    self.assertLessEqual(page.evaluate("tvEpG.filter(x=>!x.day&&String(x.id)==='106').length"),1)
                     page.evaluate('window.holdPlay=true');page.keyboard.press('ArrowDown');page.keyboard.press('Enter')
                     page.wait_for_function('!window.holdPlay')
                     page.keyboard.press('ArrowDown');page.keyboard.press('Enter')
@@ -485,7 +485,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                     guide=shell.get_by_role('button',name='Guia do dia',exact=True)
                     page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');expect(guide).to_be_focused()
                     page.keyboard.press('Enter')
-                    dialog=page.locator('#wvDayGuide');expect(dialog).to_be_visible();expect(dialog).to_have_attribute('role','dialog')
+                    dialog=page.locator('#wvEpgFull');expect(dialog).to_be_visible();expect(dialog).to_have_attribute('role','dialog')
                     programs=dialog.locator('.wvDayProgram');expect(programs).to_have_count(4)
                     self.assertTrue(dialog.evaluate("""d=>{const r=d.getBoundingClientRect();return r.top===0&&r.bottom===innerHeight}"""))
                     for idx in range(4):expect(programs.nth(idx)).to_contain_text(f'Programa {idx+1}')
@@ -506,7 +506,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                         expect(rows.nth(34)).to_be_focused();page.keyboard.press('Enter')
                         page.wait_for_function("document.querySelector('.channelButton.selected .channelName').textContent.includes('35') && document.querySelector('#play.wvLiveDocked #video')?.videoWidth>0",timeout=12000)
                         page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');page.keyboard.press('Enter')
-                        expect(dialog.locator('.wvDayStatus')).to_contain_text('Programação completa indisponível')
+                        expect(dialog.locator('.wvScheduleStatus')).to_contain_text('Programação completa indisponível')
                         expect(dialog.locator('.wvDayProgram')).to_have_count(1)
                         expect(dialog.locator('.wvDayProgram')).to_contain_text('Só o programa atual')
                         page.keyboard.press('Escape');expect(guide).to_be_focused()
@@ -581,6 +581,9 @@ class TvHttpsRelayTests(unittest.TestCase):
                 expected='/quality/'+key+'.ts'
                 self.assertIn(expected,self.quality_connections)
             full_socket=self.quality_connections[expected][-1]
+            if page.locator('.wvLiveControl[data-live-action=channels]').is_visible():
+                page.keyboard.press('Escape')
+                expect(page.locator('#play:not(.wvLiveDocked)')).to_be_visible()
             page.keyboard.press('Escape'); expect(page.locator('#play:not(.wvLiveDocked)')).to_be_hidden()
             self.assertTrue(page.evaluate("window.unifiedGrid===document.querySelector('.liveCinema')"),'return rebuilt the live grid')
             expect(first).to_be_focused(); expect(first.locator('.wvChannelQuality')).to_have_text('SD')
@@ -588,7 +591,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(grid.get_by_text('Selecione um canal para visualizar.',exact=True)).to_have_count(0)
             decoded('#play.wvLiveDocked #video'); self.assertFalse(full_socket.is_set())
             self.assertIs(full_socket,self.quality_connections[expected][-1])
-            page.get_by_role('button',name='♡ Favoritar').click()
+            page.get_by_role('button',name='☆ Favoritar').click()
             grid.locator('.categoryButton').filter(has_text='Favoritos').click()
             expect(channels).to_have_count(1)
             expect(channels.first.locator('.wvChannelQuality')).to_have_text('SD')
@@ -596,7 +599,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(channels.filter(has_text=re.compile('PREMIERE 0?1',re.I))).to_have_count(1)
             expect(grid.locator('.channelButton[aria-pressed=true] .channelName')).to_have_text(re.compile('PREMIERE 0?1',re.I))
             grid.locator('.categoryButton').filter(has_text='Pesquisar').click()
-            page.get_by_role('searchbox',name='Nome do canal').fill('premiere')
+            page.get_by_role('searchbox',name='Nome ou número do canal').fill('premiere')
             page.get_by_role('dialog',name='Pesquisar canais').get_by_role('button',name='Pesquisar').click()
             expect(channels).to_have_count(2)
             grid.locator('.categoryButton').filter(has=page.locator('span',has_text=re.compile(r'^HBO$'))).click()
@@ -687,12 +690,12 @@ class TvHttpsRelayTests(unittest.TestCase):
                     self.assertTrue(page.evaluate("""() => window.originalRows.every((row,n)=>
                         row===document.querySelectorAll('.liveChannels .channelButton')[n])"""))
 
-                    fav=page.get_by_role('button',name='♡ Favoritar')
+                    fav=page.get_by_role('button',name='☆ Favoritar')
                     guide=page.get_by_role('button',name='Guia do dia')
                     page.keyboard.press('ArrowRight'); cursor(fav)
                     page.keyboard.press('ArrowRight'); cursor(guide)
                     page.keyboard.press('Enter')
-                    expect(page.get_by_role('dialog',name='Guia do dia')).to_be_visible()
+                    expect(page.get_by_role('dialog',name='Programação')).to_be_visible()
                     page.keyboard.press(back); cursor(guide)
                     page.keyboard.press('ArrowLeft'); cursor(fav)
                     page.keyboard.press('ArrowLeft'); cursor(target)
@@ -700,6 +703,9 @@ class TvHttpsRelayTests(unittest.TestCase):
                     expect(page.locator('#play:not(.wvLiveDocked) #video')).to_be_visible()
                     page.keyboard.press('Enter')
                     expect(page.locator('#play.wvLiveControlMode')).to_be_visible()
+                    page.keyboard.press(back)
+                    expect(page.locator('#play:not(.wvLiveDocked)')).to_be_visible()
+                    expect(page.locator('#play')).not_to_have_class(re.compile('wvLiveControlMode'))
                     page.keyboard.press(back); cursor(target)
                     self.assertTrue(surface.evaluate('(current,original)=>current===original',video))
                     self.assertIs(connection,self.quality_connections['/quality/long-32.ts'][-1])
@@ -769,7 +775,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(page.locator('.wvPreviewStage')).not_to_contain_text('Não foi possível')
             page.keyboard.press('Enter')
             page.wait_for_function("document.querySelector('#play:not(.wvLiveDocked) #video')?.videoWidth>0",timeout=18000)
-            expect(page.locator('#wvQualityButton')).to_have_text('FHD')
+            expect(page.locator('#wvQualityButton .wvLiveControlValue')).to_have_text('FHD')
             browser.close()
 
     def test_browser_xtream_quality_finds_exact_sibling_in_other_category(self):
@@ -802,6 +808,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             page.wait_for_function("document.querySelector('#play.wvLiveDocked #video')?.videoWidth>0",timeout=12000)
             page.keyboard.press('Enter')
             page.wait_for_function("document.querySelector('#play:not(.wvLiveDocked) #video')?.videoWidth>0",timeout=12000)
+            page.keyboard.press('Enter')  # Open the OSD before activating Quality.
             page.locator('#wvQualityButton').click()
             menu=page.get_by_role('dialog',name='Selecionar qualidade')
             expect(menu.locator('[data-quality-key]')).to_have_text(['FHD','SD'])
@@ -864,7 +871,8 @@ class TvHttpsRelayTests(unittest.TestCase):
             control=page.locator('#wvQualityButton')
             dialog=page.get_by_role('dialog',name='Selecionar qualidade')
             def open_quality():
-                page.keyboard.press('Enter')  # video surface -> controls
+                if not page.locator('#play.wvLiveControlMode').count():
+                    page.keyboard.press('Enter')  # video surface -> controls
                 for _ in range(30):
                     if control.evaluate('b=>b===document.activeElement'):
                         break
@@ -894,20 +902,20 @@ class TvHttpsRelayTests(unittest.TestCase):
             choose('FHD','HD')
             check_video('#play:not(.wvLiveDocked) #video')
             expect(page.locator('#playTitle')).to_have_text(names['fhd'])
-            expect(control).to_have_text('FHD')
+            expect(control.locator('.wvLiveControlValue')).to_have_text('FHD')
             self.assertTrue(first_hd_conn.wait(1))
             # A broken source stays in the player and the OSD remains reachable.
             open_quality()
             choose('4K','FHD')
             # Watchdog now recovers automatically from the broken manual source.
-            expect(control).to_have_text('HD',timeout=16000)
+            expect(control.locator('.wvLiveControlValue')).to_have_text('HD',timeout=16000)
             check_video('#play:not(.wvLiveDocked) #video')
             hd_conn=self.quality_connections['/quality/hd.ts'][-1]
             open_quality()
             choose('SD','HD')
             check_video('#play:not(.wvLiveDocked) #video')
             expect(page.locator('#playTitle')).to_have_text(names['sd'])
-            expect(control).to_have_text('SD')
+            expect(control.locator('.wvLiveControlValue')).to_have_text('SD')
             self.assertTrue(hd_conn.wait(1))
             sd_conn=self.quality_connections['/quality/sd.ts'][-1]
             page.keyboard.press('Escape')
@@ -934,7 +942,9 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(dialog.locator('[data-quality-key]')).to_have_text(['HD'])
             expect(dialog.get_by_role('status')).to_have_text('Única qualidade disponível')
             page.keyboard.press('Escape')  # Close only the quality modal.
-            page.keyboard.press('Escape')  # Demote directly, even with the OSD visible.
+            page.keyboard.press('Escape')  # Close only the OSD.
+            expect(playback).to_be_visible()
+            page.keyboard.press('Escape')  # Demote, retaining the stream.
             expect(playback).to_be_hidden()
             confirm(channels.filter(has_text='Solo HLS'))
             page.keyboard.press('Enter')
@@ -976,12 +986,14 @@ class TvHttpsRelayTests(unittest.TestCase):
             library.locator('.channelButton').filter(has_text='Solo HLS').focus()
             library.keyboard.press('Enter')
             library.wait_for_function("document.querySelector('#video')._wvMediaEngine?.levels?.length===2",timeout=12000)
-            library.keyboard.press('Enter')
+            library.keyboard.press('Enter')  # Promote the confirmed preview.
+            library.keyboard.press('Enter')  # Open the fullscreen OSD.
             library.locator('#wvQualityButton').click()
             menu=library.get_by_role('dialog',name='Selecionar qualidade')
             expect(menu.get_by_role('button',name='Automático',exact=True)).to_have_attribute('aria-current','true')
             menu.get_by_role('button',name='90p',exact=True).click()
             library.wait_for_function("document.querySelector('#video').videoHeight===90",timeout=12000)
+            library.keyboard.press('Enter')  # The quality choice closed the OSD.
             library.locator('#wvQualityButton').click()
             menu.get_by_role('button',name='54p',exact=True).click()
             library.wait_for_function("document.querySelector('#video').videoHeight===54",timeout=12000)

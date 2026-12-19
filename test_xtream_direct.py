@@ -53,6 +53,36 @@ class DirectTests(unittest.TestCase):
             self.assertFalse(result['future_available'])
             self.assertEqual(result['programs'][0]['end'],now+100)
 
+    def test_two_day_epg_only_returns_real_days_without_refetching(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from unittest.mock import patch
+        zone=ZoneInfo('America/New_York')
+        # Midnight-to-midnight may be 23 hours; no assumed 86400-second day.
+        now=int(datetime(2026,3,7,21,0,tzinfo=zone).timestamp())
+        rows=[{'title':'Tm90w61jaWFz','description':'VGVzdGU=','start':'2026-03-07 20:30:00','end':'2026-03-07 21:15:00'},
+              {'title':'Tomorrow','start':'2026-03-08 06:00:00','end':'2026-03-08 06:30:00'},
+              {'title':'Not in requested range','start':'2026-03-09 08:00:00','end':'2026-03-09 09:00:00'}]
+        old=self.direct._cached
+        calls=[]
+        def fake(owner,revision,source,action,**params):
+            if action=='get_simple_data_table':
+                calls.append(action)
+                return {'server_info':{'timezone':'America/New_York'},'epg_listings':rows}
+            return old(owner,revision,source,action,**params)
+        with patch.object(self.direct,'_cached',side_effect=fake):
+            result=self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='America/New_York',now=now,day_count=2)
+            self.assertEqual(calls,['get_simple_data_table'])
+            self.assertEqual([d['offset'] for d in result['days']],[0,1])
+            self.assertEqual([d['date'] for d in result['days']],['2026-03-07','2026-03-08'])
+            self.assertEqual(result['days'][1]['day_end']-result['days'][1]['day_start'],23*3600)
+            self.assertEqual([p['title'] for p in result['days'][0]['programs']],['Notícias'])
+            self.assertEqual(result['days'][0]['programs'][0]['description'],'Teste')
+            self.assertEqual([p['title'] for p in result['days'][1]['programs']],['Tomorrow'])
+            rows.pop(1)
+            result=self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='America/New_York',now=now,day_count=2)
+            self.assertEqual([d['offset'] for d in result['days']],[0])
+
     def test_concurrent_cache_miss_shares_request_and_isolates_results(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading

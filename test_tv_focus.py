@@ -109,8 +109,8 @@ class TvFocusTests(unittest.TestCase):
                 guide=page.locator('.wvUnifiedActions button').last
                 self.assert_cursor(page,guide)
                 press('Enter')
-                expect(page.get_by_role('dialog',name='Guia do dia')).to_be_visible()
-                self.assert_cursor(page,page.locator('#wvDayGuide button:focus'))
+                expect(page.get_by_role('dialog',name='Programação')).to_be_visible()
+                self.assert_cursor(page,page.locator('#wvEpgFull button:focus'))
                 press('Escape')
                 self.assert_cursor(page,guide)
                 press('Escape');press('Enter')
