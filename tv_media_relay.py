@@ -147,6 +147,12 @@ class HlsSessions:
             if row and secrets.compare_digest(row.tokenhash,tokenhash):
                 self._drop(key)
 
+    def release_device_token(self, tokenhash):
+        with self.lock:
+            for key,row in list(self.sessions.items()):
+                if secrets.compare_digest(row.tokenhash,tokenhash):
+                    self._drop(key)
+
     def track_socket(self,row,sock):
         with self.lock:
             if self.sessions.get(row.key) is not row:
