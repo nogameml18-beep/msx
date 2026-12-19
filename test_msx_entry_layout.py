@@ -38,7 +38,8 @@ class MsxEntryLayoutTests(unittest.TestCase):
         device = page.request.post(self.origin+'/api/device/register', data={}).json()
         page.add_init_script(f"""
           localStorage.setItem('wv_native_token',{json.dumps(device['token'])});
-          localStorage.setItem('whovision_layout_mode',{json.dumps(mode)});
+          if({json.dumps(mode)}===null)localStorage.removeItem('whovision_layout_mode');
+          else localStorage.setItem('whovision_layout_mode',{json.dumps(mode)});
           Object.defineProperty(navigator,'hardwareConcurrency',{{value:8,configurable:true}});
           Object.defineProperty(navigator,'deviceMemory',{{value:4,configurable:true}});
           {script}
@@ -66,12 +67,17 @@ class MsxEntryLayoutTests(unittest.TestCase):
             (modern_ua, '', 'no-preference', 'modern'),
             ('Mozilla/5.0 (webOS; SmartTV) Chrome/94.0', '', 'no-preference', 'modern'),
             ('Mozilla/5.0 (Android 11; TV; wv) Chrome/96.0', '', 'no-preference', 'modern'),
-            (modern_ua.replace('6.0','5.0'), '', 'no-preference', 'classic'),
-            ('Mozilla/5.0 (Web0S; SmartTV) Chrome/79.0', '', 'no-preference', 'classic'),
-            ('Mozilla/5.0 (Android 9; TV; wv) Chrome/80.0', '', 'no-preference', 'classic'),
-            (modern_ua, '', 'reduce', 'classic'),
-            (modern_ua, "Object.defineProperty(navigator,'deviceMemory',{value:1});", 'no-preference', 'classic'),
-            (modern_ua, "Object.defineProperty(navigator,'hardwareConcurrency',{value:2});", 'no-preference', 'classic'),
+            (modern_ua.replace('6.0','5.0'), '', 'no-preference', 'modern'),
+            (modern_ua.replace('6.0','2.0'), '', 'no-preference', 'classic'),
+            ('Mozilla/5.0 (Web0S; SmartTV) Chrome/79.0', '', 'no-preference', 'modern'),
+            ('Mozilla/5.0 (Web0S; SmartTV) Chrome/53.0', '', 'no-preference', 'classic'),
+            ('Mozilla/5.0 (Android 9; TV; wv) Chrome/80.0', '', 'no-preference', 'modern'),
+            ('Mozilla/5.0 (Android 5; TV; wv) Chrome/59.0', '', 'no-preference', 'classic'),
+            (modern_ua, '', 'reduce', 'modern'),
+            (modern_ua, "Object.defineProperty(navigator,'deviceMemory',{value:1});", 'no-preference', 'modern'),
+            (modern_ua, "Object.defineProperty(navigator,'hardwareConcurrency',{value:2});", 'no-preference', 'modern'),
+            (modern_ua, "const supports=CSS.supports;CSS.supports=(k,v)=>k.indexOf('backdrop-filter')!==-1?false:supports(k,v);", 'no-preference', 'modern'),
+            (modern_ua, "const supports=CSS.supports;CSS.supports=(k,v)=>k==='animation-name'?false:supports(k,v);", 'no-preference', 'classic'),
             (modern_ua, "CSS.supports=()=>false;", 'no-preference', 'classic'),
         ]
         for ua, script, motion, layout in scenarios:
@@ -80,11 +86,39 @@ class MsxEntryLayoutTests(unittest.TestCase):
                 expect(page.locator('body.layout-'+layout)).to_have_count(1)
                 self.assertEqual(page.locator('#activation .entryRight #entryLoginMount').count(), int(layout=='modern'))
                 card=page.locator('.entryRight')
-                expect(card).to_have_css('backdrop-filter', 'blur(10px)' if layout=='modern' else 'none')
-                expect(card).to_have_css('animation-name','wvEntryCard' if layout=='modern' else 'none')
+                expect(card).to_have_css('backdrop-filter','none')
+                expect(card).to_have_css('filter','none')
+                expect(card).to_have_css('animation-name','wvEntryCard' if layout=='modern' and motion!='reduce' else 'none')
                 expect(page.locator('#entryLoginMount button')).to_be_disabled()
                 expect(page.locator('#entryExitMsx')).to_have_count(0)
                 page.close()
+
+    def test_unsaved_and_auto_defaults_on_tv_engines_with_and_without_motion(self):
+        platforms = (
+            'Mozilla/5.0 (Android 11; TV projector; wv) Chrome/98.0',
+            'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) Chrome/87.0',
+            'Mozilla/5.0 (webOS; SmartTV) Chrome/94.0',
+        )
+        for width,height in ((960,540),(1280,720),(1920,1080)):
+            for ua in platforms:
+                for mode in (None,'auto'):
+                    with self.subTest(size=(width,height),ua=ua,mode=mode):
+                        lite=mode=='auto'
+                        script="localStorage.setItem('wv_performance_mode_v1','1');" if lite else ''
+                        page=self.entry(ua,width,height,mode=mode,script=script)
+                        expect(page.locator('body.layout-modern')).to_have_count(1)
+                        expect(page.locator('.wvActivationBrand')).to_be_visible()
+                        card=page.locator('.entryRight')
+                        expect(card).to_have_css('animation-name','none' if lite else 'wvEntryCard')
+                        expect(page.locator('.wvActivationBrand')).to_have_css('animation-name','none' if lite else 'wvEntryFloat')
+                        expect(card).to_have_css('backdrop-filter','none')
+                        expect(card).to_have_css('filter','none')
+                        expect(page.locator('#check')).to_be_focused()
+                        self.assertEqual(assert_action_contrast(self,page.locator('#check')),['solid',3])
+                        page.emulate_media(reduced_motion='reduce')
+                        expect(page.locator('body.layout-modern')).to_have_count(1)
+                        expect(card).to_have_css('animation-name','none')
+                        page.close()
 
     def test_remote_form_and_activation_geometry_in_both_modes(self):
         for mode in ('modern','classic'):
@@ -167,7 +201,7 @@ class MsxEntryLayoutTests(unittest.TestCase):
     def test_profile_live_choice_and_persistence(self):
         page=self.page
         page.add_init_script(f"""localStorage.setItem('wv_native_token',{json.dumps(self.device['token'])});
-          Object.defineProperty(navigator,'hardwareConcurrency',{{value:2}});
+          const supports=CSS.supports;CSS.supports=(k,v)=>k==='animation-name'?false:supports(k,v);
         """)
         page.goto(self.origin+'/tv?from=msx')
         self.home(page)

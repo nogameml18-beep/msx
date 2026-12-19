@@ -92,7 +92,11 @@ class BrowserTests(unittest.TestCase):
             page.goto(page.evaluate('actions[0].slice(5)'))
             expect(page.locator('#code')).to_have_text(device['mac'])
             expect(page.locator('#pairing')).to_have_text(device['pairing_pin'])
-            self.assertLess(page.locator('.entryLogin').bounding_box()['x'],page.locator('.entryRight').bounding_box()['x'])
+            expect(page.locator('body.layout-modern')).to_have_count(1)
+            expect(page.locator('.entryRight .entryLogin')).to_be_visible()
+            brand=page.locator('.wvActivationBrand')
+            expect(brand).to_be_visible()
+            self.assertLess(brand.bounding_box()['x'],page.locator('.entryRight').bounding_box()['x'])
             login=page.request.post(base+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
             def admin(action,path='update',**kwargs):
                 response=page.request.post(base+'/api/admin/'+path,headers={'Cookie':login.headers['set-cookie'].split(';')[0]},
