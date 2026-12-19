@@ -179,7 +179,7 @@ class HomeTvControlsTests(unittest.TestCase):
         expect(horizon).to_be_focused()
 
         prior_hero=hero.element_handle()
-        shown=hero.locator('h1').inner_text()
+        shown=hero.locator('h1').text_content()
         self.remote(page.get_by_role('button', name='Abrir minha lista', exact=True))
         expect(page.get_by_role('heading', name='Assistir mais tarde')).to_be_visible()
         expect(page.locator('.laterCard')).to_have_count(1)

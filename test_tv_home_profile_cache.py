@@ -146,8 +146,9 @@ class HomeTvProfileCacheTests(unittest.TestCase):
         page.goto(self.origin+'/tv?from=msx')
         self.home(page)
         expect(page.locator('.continueName')).to_have_text(['Aurora'])
-        # Wait for asynchronous curation/cover work already started during cold Home.
-        page.wait_for_load_state('networkidle')
+        # Wait for both catalog shelves, not unrelated third-party requests.
+        page.wait_for_function('''key=>{const snap=JSON.parse(localStorage.getItem(key)||'null');
+          return snap&&snap.movie.length>=10&&snap.series.length>=10}''', arg=self.snapshot_key)
         page.evaluate("""() => {
           window.previousHome=[document.querySelector('.homeHero'),...document.querySelectorAll('.homeRankings .rankRail')];
         }""")
@@ -170,7 +171,8 @@ class HomeTvProfileCacheTests(unittest.TestCase):
           const current=[document.querySelector('.homeHero'),...document.querySelectorAll('.homeRankings .rankRail')];
           return current.length===3 && current.every((node,i)=>node===window.previousHome[i]);
         }"""), 'switching profile replaced a shared Home node')
-        page.wait_for_load_state('networkidle')
+        # Observe any immediate or scheduled catalog refresh after the switch.
+        page.wait_for_timeout(750)
         self.assertEqual(after_switch, [], 'switching profile refetched the shared Home')
         page.locator('#profileShortcut').click()
         page.locator('.profileChoice').filter(has_text='Principal').click()
@@ -200,6 +202,7 @@ class HomeTvProfileCacheTests(unittest.TestCase):
         restored.goto(self.origin+'/tv?from=msx', wait_until='domcontentloaded')
         expect(restored.locator('.homeHero h1')).to_have_text('Aurora', timeout=1800)
         expect(restored.locator('.homeRankings .rankRail')).to_have_count(2, timeout=1800)
+        expect(restored.locator('.wvGranted')).to_have_count(0)
         poster = restored.locator('.homeRankings .rankRail .tile img').first
         expect(poster).to_be_visible(timeout=1800)
         poster.evaluate('img=>img.decode()')
