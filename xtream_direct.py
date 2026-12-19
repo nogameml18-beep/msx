@@ -70,6 +70,9 @@ class XtreamDirect:
         self.account_opener=account_opener or opener
         self.secret=secrets.token_bytes(32)
         self.cache=OrderedDict()
+        self.vod_indexes=OrderedDict()
+        self.vod_epoch=0
+        self.vod_build_slots=threading.BoundedSemaphore(2)
         self.cache_bytes=cache_bytes
         self.ttl=ttl
         self.used=0
@@ -130,6 +133,9 @@ class XtreamDirect:
         return int(raw) if re.fullmatch(r'[1-9][0-9]{0,10}',raw) and int(raw)<=253402300799 else None
 
     def _invalidate_locked(self,owner):
+        self.vod_epoch+=1
+        for key in list(self.vod_indexes):
+            if key[0]==owner:self.vod_indexes.pop(key)
         for key in list(self.cache):
             if key[0]==owner:
                 _,raw=self.cache.pop(key);self.used-=len(raw);self.metrics['invalidations']+=1
@@ -316,6 +322,116 @@ class XtreamDirect:
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
+    def vod_browse(self,owner,revision,source,kind,category=None,*,order='az',query='',offset=0,
+                   limit=60,recent_only=False):
+        """Return one sorted window of permitted VOD; never sign the whole catalogue."""
+        from home_curator import number
+        if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):
+            raise ValueError('Tipo ou ordenação inválida')
+        category=identifier(category) if category not in ('',None) else None
+        limit=max(1,min(96,int(limit)));offset=max(0,min(1000000,int(offset)))
+        action,id_field=KINDS[kind][1:]
+        key=(owner,revision,kind)
+        now=int(time.time())
+
+        def read_index():
+            with self.lock:
+                cached=self.vod_indexes.get(key)
+                epoch=self.vod_epoch
+                if cached and time.monotonic()-cached[0]<min(self.ttl,90):
+                    self.vod_indexes.move_to_end(key)
+                    return cached[1:]
+            names={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
+            if category is not None and category not in names:raise ValueError('Categoria não autorizada')
+            try:bulk=self._cached(owner,revision,source,action)
+            except (OSError,ValueError):bulk=None
+            if not isinstance(bulk,list):
+                return names,None,{}
+            groups={x:[] for x in names}; seen=set()
+            if len(bulk)>80000:raise ValueError('Catálogo excede o limite da visualização')
+            for raw in bulk:
+                group=str(raw.get('category_id','')) if isinstance(raw,dict) else ''
+                if group not in groups:continue
+                row=make_row(raw,names,group)
+                if not row or (group,row['id']) in seen:continue
+                seen.add((group,row['id']));groups[group].append(row)
+            # Some providers return [] to the unfiltered call but serve actual categories.
+            all_rows=[r for rows in groups.values() for r in rows]
+            if not all_rows and names:return names,None,{}
+            with self.lock:
+                if epoch!=self.vod_epoch:raise ValueError('Lista atualizada; tente novamente')
+                self.vod_indexes[key]=(time.monotonic(),names,all_rows,groups)
+                self.vod_indexes.move_to_end(key)
+                while len(self.vod_indexes)>2:self.vod_indexes.popitem(last=False)
+            return names,all_rows,groups
+
+        def make_row(raw,names,group):
+            if not isinstance(raw,dict) or str(raw.get('category_id',''))!=group:return None
+            try:ident=identifier(raw.get(id_field))
+            except ValueError:return None
+            if kind=='movie' and not SAFE_EXT.fullmatch(str(raw.get('container_extension') or 'mp4')):return None
+            name=str(raw.get('name') or 'Sem título')[:240]
+            row=dict(id=ident,kind=kind,category=group,category_name=names[group],name=name,
+                     _search=' '.join(search_terms(name)),added_at=added_timestamp(raw.get('added') or raw.get('last_modified'),now),
+                     rating=min(10,number(raw.get('rating')) or number(raw.get('rating_5based'))*2))
+            year=re.match(r'^((?:18|19|20|21)[0-9]{2})',str(raw.get('year') or raw.get('releaseDate') or raw.get('releasedate') or ''))
+            if year:row['year']=year[1]
+            if not year:
+                selected=re.search(r'[(\[]((?:19|20)[0-9]{2})[)\]]',name)
+                if selected:row['year']=selected[1]
+            for field,cap in (('genre',100),('duration',32),('plot',300)):
+                value=raw.get(field)
+                if isinstance(value,str) and value.strip():row[field]=value.strip()[:cap]
+            seasons=str(raw.get('seasons_count') or raw.get('season_count') or raw.get('seasons') or '')
+            if kind=='series' and seasons.isdecimal() and len(seasons)<=4:row['seasons']=int(seasons)
+            for field,candidates in (('logo',[raw.get('stream_icon') or raw.get('cover')]),
+                                     ('backdrop',raw.get('backdrop_path') or raw.get('backdrop') or [])):
+                if isinstance(candidates,str):candidates=[candidates]
+                if not isinstance(candidates,list):continue
+                for val in candidates[:4]:
+                    if not isinstance(val,str) or len(val)>1024 or not re.match(r'^https?://',val,re.I):continue
+                    try:u=urlsplit(val)
+                    except ValueError:continue
+                    try:
+                        if not u.hostname or u.username or u.password or u.query or u.fragment or (field=='backdrop' and u.scheme!='https'):continue
+                        if any(str(secret) in unquote(u.path).split('/') for secret in source.get('auth',{}).values() if secret):continue
+                    except ValueError:continue
+                    row[field]=val;break
+            return row
+
+        # Bound simultaneous normalization of large upstream JSON responses.
+        if not self.vod_build_slots.acquire(timeout=1.0):
+            raise ValueError('Catálogo ocupado; tente novamente')
+        try:names,all_rows,groups=read_index()
+        finally:self.vod_build_slots.release()
+        if category is not None and category not in names:raise ValueError('Categoria não autorizada')
+        if all_rows is None:
+            # A category-only upstream cannot provide a truthful aggregate count.
+            # Keep each category usable and mark unknown counts instead of fabricating totals.
+            requested=category or next(iter(names),None)
+            rows=self._cached(owner,revision,source,action,category_id=requested) if requested else []
+            if not isinstance(rows,list):raise ValueError('Conteúdos Xtream indisponíveis')
+            source_rows=[r for raw in rows if (r:=make_row(raw,names,requested))]
+            counts=[dict(id=k,name=v,count=len(source_rows) if k==requested else None) for k,v in names.items()]
+            catalog_total=None
+        else:
+            source_rows=groups.get(category,[]) if category is not None else all_rows
+            counts=[dict(id=k,name=v,count=len(groups[k])) for k,v in names.items()]
+            catalog_total=len(all_rows)
+        threshold=now-30*86400
+        terms=search_terms(str(query)[:180])
+        filtered=[r for r in source_rows if (not recent_only or (r['added_at'] or 0)>=threshold)
+                  and all(term in r['_search'] for term in terms)]
+        alpha=lambda row:(row['_search'],row['category'],row['id'])
+        keys={'az':alpha,'za':alpha,'recent':lambda r:(-(r['added_at'] or 0),*alpha(r)),
+              'year':lambda r:(-int(r.get('year') or 0),*alpha(r)),
+              'rating':lambda r:(-float(r['rating']),*alpha(r))}
+        filtered.sort(key=keys[order],reverse=order=='za')
+        return {'version':revision,'categories':counts,'catalog_total':catalog_total,
+                'recent_total':sum((r['added_at'] or 0)>=threshold for r in (all_rows if all_rows is not None else source_rows)),
+                'total':len(filtered),'next':offset+limit if offset+limit<len(filtered) else None,
+                'items':[{k:v for k,v in row.items() if k!='_search'} for row in filtered[offset:offset+limit]]}
+
     def home_candidates(self,owner,revision,source,kind,*,tokenize=True):
         """Bounded candidate scan of authorized VOD only; no details fan-out."""
         if kind not in ('movie','series'):raise ValueError('Tipo inválido')
@@ -438,6 +554,13 @@ class XtreamDirect:
         info=data.get('info') or {}
         if not isinstance(info,dict):return {}
         result={}
+        if kind=='series':
+            episodes=data.get('episodes')
+            if isinstance(episodes,dict):
+                result['seasons']=sum(str(value).isdecimal() and isinstance(items,list) and bool(items)
+                                      for value,items in episodes.items())
+            elif isinstance(data.get('seasons'),list):
+                result['seasons']=len(data['seasons'])
         for key,aliases in {'plot':('plot','description'),'genre':('genre',),'cast':('cast','actors'),'director':('director',),'year':('releasedate','releaseDate','year'),'duration':('duration',),'rating':('rating',)}.items():
             for alias in aliases:
                 value=info.get(alias)

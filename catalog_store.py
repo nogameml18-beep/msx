@@ -252,6 +252,49 @@ class CatalogStore:
             sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id"+(",i.private_logo='' AS _public_logo" if home_metadata else "")+" FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
+    def vod_browse(self,owner,version,kind,category=None,*,order='az',query='',offset=0,
+                   limit=60,recent_only=False):
+        """Read one VOD window without changing the stored playlist schema."""
+        sorts={'az':'m.search_name ASC,i.seq','za':'m.search_name DESC,i.seq',
+               'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
+               'rating':'m.search_name,i.seq'}
+        if kind not in ('movie','series') or order not in sorts:raise ValueError('Tipo ou ordenação inválida')
+        offset=max(0,min(2000000,int(offset)));limit=max(1,min(96,int(limit)))
+        year_pattern=re.compile(r'[({\[]((?:19|20)[0-9]{2})[)}\]]')
+        def year(name):
+            matched=year_pattern.search(name or '')
+            return matched[1] if matched else None
+        with self.connect() as db:
+            db.create_function('wv_vod_year',1,year,deterministic=True)
+            db.execute('BEGIN')
+            current=self._active(db,owner)
+            if not current or current['id']!=version:raise ValueError('Lista alterada; atualize o catálogo')
+            storage=current['storage_id']
+            groups=[dict(r) for r in db.execute(
+                'SELECT category AS id,category AS name,count FROM catalog_groups WHERE version=? AND kind=? ORDER BY category',
+                (storage,kind))]
+            args=[storage,kind]
+            clauses=['i.version=?','i.kind=?']
+            if category not in (None,''):
+                if category not in {g['id'] for g in groups}:raise ValueError('Categoria não autorizada')
+                clauses.append('i.category=?');args.append(category)
+            if recent_only:
+                clauses.append('i.seq IN (SELECT seq FROM catalog_items WHERE version=? AND kind=? ORDER BY seq DESC LIMIT 96)')
+                args.extend((storage,kind))
+            for term in re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE):
+                clauses.append('instr(m.search_name,?)>0');args.append(term)
+            source=' FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE '+' AND '.join(clauses)
+            total=db.execute('SELECT COUNT(*)'+source,args).fetchone()[0]
+            # Ordinary playlists do not declare date added or rating. Keep the newest listed
+            # entries first for Recém adicionados and report the missing metadata honestly.
+            window=max(0,min(limit,total-offset))
+            sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,"
+                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_vod_year(m.name) AS year")
+            rows=[dict(r) for r in db.execute(sql+source+' ORDER BY '+sorts[order]+' LIMIT ? OFFSET ?',(*args,window,offset))]
+            catalog_total=sum(g['count'] for g in groups)
+            return {'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
+                    'total':total,'items':rows,'next':offset+window if window and offset+window<total else None}
+
     def playback_url(self,owner,version,seq):
         with self.connect() as db:
             row=db.execute("SELECT COALESCE(p.prefix,'')||i.url AS url FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)",(owner,version,int(seq))).fetchone()

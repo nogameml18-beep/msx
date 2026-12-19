@@ -1088,7 +1088,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 self.assertEqual(epoch,page.locator('#video').evaluate('v=>v._wvMediaEpoch'))
             page.keyboard.press('Escape')
             page.locator('#topNav [data-nav=movie]').click(timeout=5000)
-            page.get_by_text('Filme local',exact=True).first.click()
+            page.locator('.wvVodCatalog').get_by_role('button',name='Filme local',exact=True).click()
             page.locator('#detailPlay').click(timeout=5000)
             page.wait_for_function("document.querySelector('#video').currentTime>0.1",timeout=9000)
             page.locator('#video').evaluate('(v) => {v.currentTime=4}')

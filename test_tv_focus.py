@@ -89,8 +89,10 @@ class TvFocusTests(unittest.TestCase):
                 press('Escape')
                 for route in ('movie','series'):
                     nav.locator('[data-nav='+route+']').click()
-                    tile=page.locator('.vodGrid .tile').first
+                    tile=page.locator('.wvVodCatalog .wvVodCard').first
                     tile.focus();self.assert_cursor(page,tile)
+                    press('Escape')
+                    self.assert_cursor(page,nav.locator('[data-nav='+route+']'))
                     press('Escape')
                     self.assert_cursor(page,nav.locator('[data-nav=home]'))
                 nav.locator('[data-nav=live]').click()
