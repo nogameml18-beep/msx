@@ -1,0 +1,74 @@
+name: Build WhoVision Android TV APK
+
+on:
+  push:
+    branches: [android-tv-apk-v1]
+    paths:
+      - android-tv/**
+      - .github/workflows/build-android-tv.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: whovision-android-tv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    if: github.ref == 'refs/heads/android-tv-apk-v1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android-tv
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: android-tv/package-lock.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android-tv/android/**/*.gradle
+            android-tv/android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK 36
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Install, test and sync Capacitor
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run sync
+      - name: Compile debug APK
+        working-directory: android-tv/android
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify signed APK and launcher
+        run: |
+          mkdir -p out
+          apk=out/WhoVision-AndroidTV-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > out/apk-badging.txt
+          grep -F "package: name='online.whovision.tv'" out/apk-badging.txt
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > out/apk-manifest.txt
+          grep -F 'android.intent.category.LEANBACK_LAUNCHER' out/apk-manifest.txt
+          (cd out && sha256sum WhoVision-AndroidTV-debug.apk > WhoVision-AndroidTV-debug.apk.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: WhoVision-AndroidTV-debug
+          path: android-tv/out/
+          if-no-files-found: error
+          retention-days: 14

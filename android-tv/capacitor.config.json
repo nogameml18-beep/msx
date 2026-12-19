@@ -1,0 +1,21 @@
+{
+  "appId": "online.whovision.tv",
+  "appName": "WhoVision",
+  "webDir": "www",
+  "server": {
+    "url": "https://tv.whovision.online",
+    "appStartPath": "/tv",
+    "cleartext": true,
+    "errorPath": "index.html"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "webContentsDebuggingEnabled": true
+  },
+  "plugins": {
+    "SystemBars": {
+      "hidden": true,
+      "insetsHandling": "native"
+    }
+  }
+}

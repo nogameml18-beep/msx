@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180" role="img" aria-label="WhoVision">
+ <defs><linearGradient id="b" x2="1" y2="1"><stop stop-color="#0d0817"/><stop offset="1" stop-color="#281047"/></linearGradient></defs>
+ <rect width="320" height="180" fill="url(#b)"/>
+ <rect x="25" y="66" width="49" height="49" rx="11" fill="#6924c1"/>
+ <path d="m43 76 23 14-23 14z" fill="#fff"/>
+ <text x="87" y="101" font-family="DejaVu Sans, sans-serif" font-size="35" font-weight="bold" letter-spacing="-1.5" fill="#fff">Who<tspan fill="#cfacff">Vision</tspan></text>
+</svg>
