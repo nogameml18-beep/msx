@@ -18,6 +18,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import catalog_jobs
+from tv_browser_test_setup import select_startup_profile
+
 import server
 import tv_media_relay
 import xtream_direct
@@ -293,6 +295,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
             for mbps,expected in ((28,'Rápido'),(10,'Equilibrado'),(3,'Estável')):
                 page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+                select_startup_profile(page)
                 page.route('**/api/device/network-probe',lambda route:route.fulfill(status=503))
                 page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+");"+
                     f"Object.defineProperty(navigator,'connection',{{value:{{downlink:{mbps},rtt:46,effectiveType:'4g'}},configurable:true}});")
@@ -334,6 +337,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 with self.subTest(viewport=(width,height)):
                     self.reject_media.clear()
                     page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':width,'height':height})
+                    select_startup_profile(page)
                     page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+");localStorage.setItem('whovision_buffer_config','{\"mode\":\"manual\",\"manualProfile\":\"rapido\"}');")
                     requests=[];errors=[]
                     page.on('request',lambda req:requests.append(req.url) if req.url.endswith('/api/device/catalog/play') else None)
@@ -415,6 +419,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 with self.subTest(viewport=(width,height)):
                     page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
                         viewport={'width':width,'height':height},timezone_id='America/Bahia')
+                    select_startup_profile(page)
                     page.add_init_script('localStorage.setItem(\'wv_native_token\','+json.dumps(self.token)+');'+'''(() => {
                         window.tvPlays=[];window.tvEpG=[];window.tvLastDown=0;window.tvDropped=0;window.holdPlay=false;
                         document.addEventListener('keydown',e=>{if(e.key==='ArrowDown' && e.target.matches('.channelButton'))window.tvLastDown=performance.now()},true);
@@ -538,6 +543,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
@@ -635,6 +641,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 with self.subTest(viewport=(width,height)):
                     page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
                           viewport={'width':width,'height':height})
+                    select_startup_profile(page)
                     page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
                     errors=[]
                     page.on('pageerror',lambda e:errors.append(str(e)))
@@ -770,6 +777,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             page.goto(origin+'/tv?from=msx'); page.locator('#topNav [data-nav=live]').click()
             rows=page.locator('.liveCinema .channelButton')
@@ -804,6 +812,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
                 args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             page.goto(origin+'/tv?from=msx')
             page.locator('#topNav [data-nav=live]').click()
@@ -852,6 +861,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
                 args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
@@ -981,6 +991,7 @@ class TvHttpsRelayTests(unittest.TestCase):
 
             # Force the Hls.js capability path in the same real Chromium engine.
             library=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(library)
             library.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+");"+
                 """const can=HTMLMediaElement.prototype.canPlayType;
                 HTMLMediaElement.prototype.canPlayType=function(type){
@@ -1025,6 +1036,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
                 args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             seen=[]
             page.on('request',lambda req:seen.append(req.url) if '/api/device/tv-media/' in req.url else None)

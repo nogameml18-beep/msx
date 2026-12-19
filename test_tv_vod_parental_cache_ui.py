@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs,urlsplit
 
+from tv_browser_test_setup import select_startup_profile
+
 from playwright.sync_api import expect,sync_playwright
 
 import test_tv_live_controls
@@ -69,6 +71,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
     def page(self,browser,width,height):
         page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
                               viewport={'width':width,'height':height},timezone_id='America/Bahia')
+        select_startup_profile(page)
         page.set_default_timeout(7500)
         page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
         def art(route):

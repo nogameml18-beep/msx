@@ -14,6 +14,8 @@ from urllib.parse import parse_qs,urlsplit
 
 from playwright.sync_api import sync_playwright,expect
 from catalog_jobs import CatalogJobs
+from tv_browser_test_setup import select_startup_profile
+
 import server
 
 @contextlib.contextmanager
@@ -51,6 +53,7 @@ class BrowserTests(unittest.TestCase):
             errors=[]
             def launch(ua,fail=False):
                 page=browser.new_page(user_agent=ua,viewport={'width':1280,'height':720})
+                select_startup_profile(page)
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 page.route('https://art.example.invalid/**',lambda r:r.fulfill(content_type='image/svg+xml',
                     body='<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="100%" height="100%" fill="#482564"/></svg>'))
@@ -215,6 +218,7 @@ class BrowserTests(unittest.TestCase):
                     browser=pw.chromium.launch()
                     ctx=browser.new_context(viewport={'width':1280,'height':720})
                     page=ctx.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+                    select_startup_profile(page)
                     page.set_default_timeout(6500)
                     page.goto(base+'/tv')
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
@@ -233,6 +237,7 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#topNav')).to_be_visible()
                     expect(page.locator('.side')).to_be_hidden()
                     def nav(name):
+                        expect(page.locator('#catalog')).not_to_have_attribute('inert','')
                         key={'Início':'home','Filmes':'movie','Séries':'series','Ao vivo':'live'}[name]
                         target=page.locator(f'#topNav [data-nav={key}]')
                         for _ in range(4):
@@ -438,6 +443,7 @@ class BrowserTests(unittest.TestCase):
                     # activation card is entering. Recheck regardless of the view.
                     page.evaluate("window.dispatchEvent(new Event('online'))")
                     expect(page.locator('#catalog')).to_be_visible()
+                    expect(page.locator('#catalog')).not_to_have_attribute('inert','')
                     self.assertEqual(page.evaluate("localStorage.getItem('wv_device_token')"),saved_token)
                     page.set_viewport_size({'width':390,'height':844})
                     expect(page.locator('#mobileNav')).to_be_visible()

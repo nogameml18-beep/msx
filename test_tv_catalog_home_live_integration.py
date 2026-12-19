@@ -9,6 +9,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from tv_browser_test_setup import select_startup_profile
+
 from playwright.sync_api import expect, sync_playwright
 
 import test_tv_live_controls
@@ -54,6 +56,7 @@ class IntegratedTvCatalogTests(unittest.TestCase):
                 with self.subTest(viewport=(w,h)):
                     page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
                                           viewport={'width':w,'height':h},timezone_id='America/Bahia')
+                    select_startup_profile(page)
                     page.set_default_timeout(8500)
                     errors=[]
                     page.on('pageerror',lambda error:errors.append(str(error)))

@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from tv_browser_test_setup import select_startup_profile
+
 import server
 from catalog_jobs import CatalogJobs
 from test_tv_home import provider
@@ -59,12 +61,16 @@ class HomeTvProfileCacheTests(unittest.TestCase):
         self.revision, _ = jobs.direct_source(self.device['code'])
         self.snapshot_key = f'wv_home_snapshot_v1:{self.device["code"]}:{self.revision}'
 
+    auto_profile = True
+
     def open_page(self, **kwargs):
         width = int(os.environ.get('WV_HOME_PROFILE_WIDTH', '1280'))
         context = self.browser.new_context(viewport={'width':width,'height':1080 if width==1920 else 720},
-                                           user_agent='SMART-TV Tizen MSX', **kwargs)
+                                           user_agent=kwargs.pop('user_agent', 'SMART-TV Tizen MSX'), **kwargs)
         self.addCleanup(context.close)
         page = context.new_page()
+        if getattr(self, "auto_profile", True):
+            select_startup_profile(page)
         page.set_default_timeout(8000)
         def artwork(route):
             name = urlsplit(route.request.url).path.rsplit('/',1)[-1]
@@ -238,6 +244,8 @@ class HomeTvProfileCacheTests(unittest.TestCase):
                 rail = restored.locator('.homeRankings .rankRail').last
                 tiles = rail.locator('.tile')
                 expect(tiles).to_have_count(10)
+                expect(restored.locator('#catalog')).not_to_have_attribute('inert','')
+                expect(restored.locator('.wvHomeLaunchFocus')).to_be_focused()
                 # A cache refresh may update art for a focused item, or remove it.
                 # If removed, the cursor must stay on this shelf, not jump to films.
                 cursor = tiles.last

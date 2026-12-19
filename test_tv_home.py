@@ -14,6 +14,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from tv_browser_test_setup import select_startup_profile
+
 import server
 from catalog_jobs import CatalogJobs
 
@@ -86,6 +88,7 @@ class HomeTvTests(unittest.TestCase):
             for width,height,ua in ((1280,720,'SMART-TV Tizen MSX'),(1920,1080,'webOS SmartTV')):
                 with self.subTest(width=width):
                     page = browser.new_page(viewport={'width':width,'height':height},user_agent=ua)
+                    select_startup_profile(page)
                     errors=[]
                     home_requests=[]
                     page.on('pageerror',lambda e:errors.append(str(e)))

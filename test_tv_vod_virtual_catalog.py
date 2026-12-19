@@ -15,6 +15,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from tv_browser_test_setup import select_startup_profile
+
 import server
 from catalog_jobs import CatalogJobs
 
@@ -96,6 +98,7 @@ class VodVirtualCatalogTests(unittest.TestCase):
     def page_at(self,width,height,kind):
         page = self.browser.new_page(viewport={'width':width,'height':height},
                                      user_agent='SMART-TV Tizen MSX')
+        select_startup_profile(page)
         self.addCleanup(page.close)
         page.set_default_timeout(7500)
         page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.token)+');')

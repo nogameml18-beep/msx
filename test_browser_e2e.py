@@ -19,6 +19,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright, expect
+from tv_browser_test_setup import select_startup_profile
+
 import server
 from catalog_jobs import CatalogJobs
 from test_catalog_api import fake_open
@@ -67,6 +69,7 @@ class BrowserTests(unittest.TestCase):
                     api(context,'/api/admin/login',{'email':'list@example.invalid','password':'fixture-password-123'})
                     api(context,'/api/admin/reseller-provider',{'action':'add','group_id':group,'url':'https://example.invalid'})
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin')
                     expect(page.locator('#app')).to_be_visible()
@@ -150,6 +153,9 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(server.CATALOG_V3.process_one())
                     expect(tv.locator('#providerLoginForm')).to_have_count(0,timeout=15000)
                     tv.wait_for_function('window.providerLaunchLoader')
+                    initial_profile = tv.locator('#wvEntryProfiles .wvEntryProfileChoice').first
+                    expect(initial_profile).to_be_focused()
+                    tv.keyboard.press('Enter')
                     expect(tv.locator('#wvHomePreload')).to_have_count(0)
                     expect(tv.locator('.wvHomeLaunchFocus')).to_be_focused()
                     state=api('/api/device/status',{'token':token})
@@ -180,6 +186,7 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(r.ok)
                     device=context.request.post(url+'/api/device/register',data={}).json()
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin')
                     expect(page.locator('#nav [data-page="lists"]')).to_have_count(0)
@@ -227,6 +234,7 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(r.ok)
                     group=r.json()['group_id']
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/reseller-provider?group_id='+str(group))
                     expect(page.locator('#content')).to_be_visible()
@@ -298,6 +306,7 @@ class BrowserTests(unittest.TestCase):
                     for i in range(2):
                         api('/api/admin/monthly',{'action':'activate','code':device['code'],'request_id':'finance-browser-'+str(i)+'-0000'})
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin')
                     expect(page.locator('#app')).to_be_visible()
@@ -349,6 +358,7 @@ class BrowserTests(unittest.TestCase):
                     r=context.request.post(url+'/api/admin/login',data={'email':'annual@example.invalid','password':'fixture-password-123'})
                     self.assertTrue(r.ok)
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/credits')
                     expect(page.locator('#newMode option')).to_have_count(2)
@@ -397,6 +407,7 @@ class BrowserTests(unittest.TestCase):
                     with server.connect() as db:
                         db.execute('INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at) VALUES (?,?,?,?,?,?,?,?)',('mobile-billing-fixture','fixture',group,'AABBCCDDEE','admin',0,at+30*86400,at))
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/billing?group_id='+str(group))
                     expect(page.locator('#termsPanel')).to_be_visible()
@@ -507,6 +518,7 @@ class BrowserTests(unittest.TestCase):
                     r=context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
                     self.assertTrue(r.ok)
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/resellers')
                     page.get_by_role('link',name='Pedidos de cadastro').click()
@@ -559,6 +571,7 @@ class BrowserTests(unittest.TestCase):
                     r=context.request.post(url+'/api/admin/subresellers',data={'name':'Delegated fixture','email':'delegate@example.invalid','password':'fixture-password-123'})
                     self.assertTrue(r.ok)
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/resellers')
                     page.once('dialog',lambda d:d.accept())
@@ -595,6 +608,7 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(r.ok)
                     device=context.request.post(url+'/api/device/register',data={}).json()
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/trial?code='+device['code'])
                     expect(page.locator('#device')).to_have_value(device['code'])
@@ -630,6 +644,7 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(r.ok)
                     group=r.json()['group_id']
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/resellers')
                     expect(page.locator('#pageTitle')).to_have_text('Sub-revendas')
@@ -761,6 +776,7 @@ class BrowserTests(unittest.TestCase):
                     browser=pw.chromium.launch(args=['--autoplay-policy=no-user-gesture-required'])
                     context=browser.new_context(viewport={'width':1280,'height':720})
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.set_default_timeout(6500)
                     page.goto(url+'/tv')
