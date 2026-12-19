@@ -301,7 +301,7 @@ class XtreamDirect:
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
-    def home_candidates(self,owner,revision,source,kind):
+    def home_candidates(self,owner,revision,source,kind,*,tokenize=True):
         """Bounded candidate scan of authorized VOD only; no details fan-out."""
         if kind not in ('movie','series'):raise ValueError('Tipo inválido')
         from home_curator import number, popularity, rank, valid_art
@@ -345,6 +345,22 @@ class XtreamDirect:
                 except (ValueError,OSError):continue
                 if len(records)>=100:break
         ranked=rank((item for item,_ in records.values()),kind,popularity(kind),now)
+        if not tokenize:
+            # Signed or source-scoped artwork stays in memory only. Provider
+            # host paths may contain credentials even with no query string.
+            provider=urlsplit(source['base']).hostname
+            sensitive={str(value) for value in source['auth'].values() if value}
+            def public_logo(url):
+                parsed=urlsplit(url)
+                if provider and parsed.hostname and parsed.hostname.rstrip('.').lower()==provider.rstrip('.').lower():return False
+                normalized=unquote(parsed.path)
+                return not any(value in normalized.split('/') or (len(value)>=6 and value in normalized)
+                               for value in sensitive)
+            return [dict(item,_extension=records[(item['category'],item['id'])][1],
+                         _public_logo=public_logo(item['logo']),
+                         _private_fields=tuple(k for k,v in item.items() if isinstance(v,str) and
+                             any(v==secret or len(secret)>=6 and secret in v for secret in sensitive)))
+                    for item in ranked]
         return [dict(item,token=self._token(owner,revision,kind,item['id'],records[(item['category'],item['id'])][1]))
                 for item in ranked]
 
@@ -414,6 +430,13 @@ class XtreamDirect:
                     if (url.hostname and not url.username and not url.password and not url.query and not url.fragment
                             and not auth_parts.intersection(unquote(url.path).split('/'))):
                         result['backdrop']=candidate
+                        from home_snapshot import public_art
+                        provider=urlsplit(source['base']).hostname
+                        normalized=unquote(url.path)
+                        if (url.hostname.rstrip('.').lower()!=(provider or '').rstrip('.').lower()
+                                and not any(len(value)>=6 and value in normalized for value in auth_parts)
+                                and public_art(candidate)):
+                            result['snapshot_backdrop']=candidate
                         return result
                 except ValueError:
                     continue

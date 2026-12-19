@@ -178,6 +178,8 @@ class HomeTvControlsTests(unittest.TestCase):
         page.keyboard.press('Escape')
         expect(horizon).to_be_focused()
 
+        prior_hero=hero.element_handle()
+        shown=hero.locator('h1').inner_text()
         self.remote(page.get_by_role('button', name='Abrir minha lista', exact=True))
         expect(page.get_by_role('heading', name='Assistir mais tarde')).to_be_visible()
         expect(page.locator('.laterCard')).to_have_count(1)
@@ -187,6 +189,9 @@ class HomeTvControlsTests(unittest.TestCase):
         expect(page.get_by_role('heading',name='Favoritos do perfil')).to_be_visible()
         expect(page.locator('.laterCard')).to_contain_text('Aurora')
         self.remote(page.get_by_role('button', name='Voltar ao início', exact=True))
+        expect(hero.locator('h1')).to_have_text(shown)
+        self.assertTrue(hero.evaluate('(hero,previous)=>hero===previous',prior_hero))
+        page.locator('.rankRail').first.get_by_role('button',name='Aurora',exact=True).focus()
         self.assert_home()
         expect(favorite).to_have_attribute('aria-pressed', 'true')
         self.remote(favorite)

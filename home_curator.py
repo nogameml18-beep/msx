@@ -5,6 +5,8 @@ import math
 import os
 import re
 import threading
+import tempfile
+from pathlib import Path
 import time
 import unicodedata
 from urllib.parse import urlencode, urlsplit
@@ -84,7 +86,27 @@ class _FixedHostRedirects(HTTPRedirectHandler):
         return None
 
 
+def _tmdb_cache_file(kind):
+    volume=os.environ.get('RAILWAY_VOLUME_MOUNT_PATH')
+    return Path(volume)/'home-tmdb-v1'/(kind+'.json') if volume else None
+
+
 def _refresh(kind, token, key):
+    path=_tmdb_cache_file(kind)
+    previous_disk={}
+    if path:
+        try:
+            with path.open('rb') as handle:
+                payload=json.loads(handle.read(128*1024))
+            age=time.time()-path.stat().st_mtime
+            if 0<=age<24*3600:
+                previous_disk={title:[(int(score),str(year)) for score,year in ranks]
+                               for title,ranks in payload.items()}
+                if age<6*3600 and previous_disk:
+                    with _cache_lock:
+                        _cache[kind]={'data':previous_disk,'until':time.monotonic()+6*3600-age,'loading':False}
+                    return
+        except (ValueError,TypeError,AttributeError,OSError):pass
     media='tv' if kind=='series' else 'movie'
     results={}
     opener=build_opener(HTTPSHandler(),_FixedHostRedirects())
@@ -106,8 +128,28 @@ def _refresh(kind, token, key):
         except (OSError,ValueError,TypeError,AttributeError):
             continue
     with _cache_lock:
-        previous=_cache.get(kind,{}).get('data',{})
+        previous=_cache.get(kind,{}).get('data',{}) or previous_disk
         _cache[kind]={'data':results or previous,'until':time.monotonic()+(6*3600 if results else 300),'loading':False}
+    if path and results:
+        temp=None
+        try:
+            path.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as handle:
+                temp=handle.name
+                handle.write(json.dumps(results,separators=(',',':')).encode())
+            os.replace(temp,path);temp=None
+        except OSError:pass
+        finally:
+            if temp:
+                try:os.unlink(temp)
+                except OSError:pass
+
+
+def popularity_pending(kind):
+    with _cache_lock:
+        entry=_cache.get(kind,{})
+        return bool(entry.get('loading') and not entry.get('data'))
+
 
 
 def popularity(kind):
