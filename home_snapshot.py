@@ -1,0 +1,184 @@
+"""Bounded SWR snapshots for authorized, revision-scoped Home rails."""
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+
+from home_curator import valid_art
+
+_LOG = logging.getLogger(__name__)
+_CAP = 96
+_DISK_CAP = 256
+_MAX_BYTES = 600_000
+_PUBLIC_ART = re.compile(r'https://image\.tmdb\.org/t/p/(?:original|[wh][0-9]{2,4})/[a-zA-Z0-9_.-]+')
+_STATIC_PATH = re.compile(r'/(?:[^/]+/){0,4}(?:art|artwork|assets|covers?|images?|posters?|static|thumbs?|uploads?)/(?:[^/]+/){0,3}[^/]+\.(?:jpe?g|png|webp|avif)$',re.I)
+_SAFE_PATH_PART = re.compile(r'[A-Za-z0-9_.-]{1,160}')
+_DYNAMIC_PATH = {'live','movie','series','play','stream','get','token','api','playlist','m3u','xtream','auth'}
+
+def public_art(value):
+    if not valid_art(value):return False
+    if _PUBLIC_ART.fullmatch(value):return True
+    try:
+        parsed=urlsplit(value)
+        if parsed.query or parsed.fragment or parsed.port is not None or not parsed.path.startswith('/'):return False
+        # Do not preserve numeric-host aliases which browsers normalize to IPs
+        # (for example 127.1 or octal IPv4 forms).
+        if not re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+',parsed.hostname or '',re.I):return False
+        parts=parsed.path.split('/')[1:]
+        return bool(_STATIC_PATH.fullmatch(parsed.path) and all(
+                    part not in ('.','..') and part.lower() not in _DYNAMIC_PATH and _SAFE_PATH_PART.fullmatch(part)
+                    for part in parts))
+    except ValueError:return False
+
+
+_TEXT = {'name':240,'category':240,'category_name':240,'year':10,'genre':120,'duration':32,'plot':350}
+# These are catalog identities and presentation fields only. No URLs except
+# artwork, and no playback tokens, request credentials, or raw provider blobs.
+def snapshot(rows, kind, disk=False):
+    out=[]
+    for row in rows[:72]:
+        if not isinstance(row,dict) or row.get('kind')!=kind:continue
+        item={'kind':kind}
+        for field,limit in _TEXT.items():
+            value=row.get(field)
+            if not isinstance(value,str):continue
+            if disk and field in row.get('_private_fields',()):continue
+            if disk and ('://' in value or re.search(r'\b(?:password|username|api[_-]?key|token)=',value,re.I)):continue
+            item[field]=value[:limit]
+        for field in ('id','seq','added_at','rating'):
+            value=row.get(field)
+            if isinstance(value,int) and not isinstance(value,bool) or isinstance(value,float) and field=='rating':
+                item[field]=value
+            elif field=='id' and isinstance(value,str) and re.fullmatch(r'[0-9]{1,18}',value):item[field]=value
+        ext=row.get('_extension','')
+        if isinstance(ext,str) and re.fullmatch(r'[a-zA-Z0-9]{1,8}',ext):item['_extension']=ext
+        art=row.get('logo','')
+        if isinstance(art,str) and len(art)<=2048 and (not disk or row.get('_public_logo',True) and public_art(art)):
+            item['logo']=art
+        if not disk and not row.get('_public_logo',True):item['_public_logo']=False
+        if not disk and row.get('_private_fields'):item['_private_fields']=row['_private_fields']
+        if item.get('name') and ('id' in item or 'seq' in item):out.append(item)
+    return out
+
+
+class HomeCache:
+    def __init__(self, directory=None, *, fresh=1200, stale=86400, retry=6, clock=time.time):
+        self.directory=Path(directory) if directory else None
+        self.fresh,self.stale,self.retry,self.clock=fresh,stale,retry,clock
+        self.lock=threading.Lock()
+        self.disk_lock=threading.Lock()
+        self.rows=OrderedDict()
+        self.failed=OrderedDict()
+        self.flights={}
+        self.workers=ThreadPoolExecutor(max_workers=4,thread_name_prefix='home-curation')
+
+    def request(self, key, calculate, wait=0):
+        # key is validated against the currently selected list and revision
+        # by the caller before scheduling and again before serving.
+        with self.lock:
+            now=self.clock()
+            row=self.rows.get(key)
+            if row and now-row[0]<=self.stale:
+                self.rows.move_to_end(key)
+                if now-row[0]<row[2]:return row[1],'warm',False
+            else:row=None
+            job=self.flights.get(key)
+            if job is None and len(self.flights)<8 and now>=self.failed.get(key,-1):
+                job=threading.Event()
+                self.flights[key]=job
+                self.workers.submit(self._refresh,key,calculate,job,row is None)
+            if row:return row[1],'stale',job is not None
+        if wait and job:
+            job.wait(wait)
+            with self.lock:
+                row=self.rows.get(key)
+                if row and self.clock()-row[0]<=self.stale:
+                    warm=self.clock()-row[0]<row[2]
+                    return row[1],'warm' if warm else 'stale',key in self.flights and not warm
+        with self.lock:return [],'cold',key in self.flights
+
+    def _remember(self, key, row):
+        self.rows[key]=row
+        self.rows.move_to_end(key)
+        while len(self.rows)>_CAP:self.rows.popitem(last=False)
+
+    def _file(self,key):
+        return self.directory/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+'.json') if self.directory else None
+
+    def _load(self,key):
+        file=self._file(key)
+        if not file:return None
+        try:
+            with file.open('rb') as handle:data=handle.read(_MAX_BYTES+1)
+            if len(data)>_MAX_BYTES:return None
+            value=json.loads(data)
+            elapsed=self.clock()-value['at']
+            if not 0<=elapsed<=self.stale:return None
+            rows=snapshot(value['rows'],key[-1],disk=True)
+            return (value['at'],rows,self.fresh if all(r.get('logo') for r in rows) else 0) if rows else None
+        except (OSError,ValueError,TypeError,KeyError,OverflowError):return None
+
+    def _save(self,key,row):
+        file=self._file(key)
+        if not file:return
+        # Only persist static artwork without signed or provider URL paths.
+        # An artless disk snapshot is still useful
+        # as text; refresh immediately after loading it to recover richer artwork.
+        payload=json.dumps({'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
+                           ensure_ascii=False,separators=(',',':')).encode()
+        if len(payload)>_MAX_BYTES:return
+        temp=None
+        try:
+            with self.disk_lock:
+                self.directory.mkdir(parents=True,mode=0o700,exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=self.directory,delete=False) as handle:
+                    temp=handle.name;handle.write(payload)
+                os.replace(temp,file);temp=None
+                files=[]
+                for entry in self.directory.glob('*.json'):
+                    try:files.append((entry.stat().st_mtime,entry))
+                    except OSError:pass
+                for _,old in sorted(files)[:-_DISK_CAP]:old.unlink(missing_ok=True)
+        except OSError:pass
+        finally:
+            if temp:
+                try:os.unlink(temp)
+                except OSError:pass
+
+    def _refresh(self,key,calculate,job,load):
+        try:
+            disk=self._load(key) if load else None
+            if disk:
+                with self.lock:self._remember(key,disk)
+                job.set()
+                if self.clock()-disk[0]<disk[2]:return
+            raw,ttl=calculate()
+            rows=snapshot(raw,key[-1])
+            with self.lock:
+                previous=self.rows.get(key)
+                # An empty upstream scan isn't allowed to replace useful stale data.
+                if not rows and previous and previous[1]:raise ValueError('empty refresh')
+                row=(self.clock(),rows,self.fresh if ttl is None else min(self.fresh,ttl))
+                self._remember(key,row)
+                self.failed.pop(key,None)
+            job.set()
+            if rows and ttl is None:self._save(key,row)
+        except Exception as exc:
+            # Avoid upstream exception contents (which may contain credentials).
+            _LOG.debug('Home cache refresh failed: %s',type(exc).__name__)
+            with self.lock:
+                self.failed[key]=self.clock()+self.retry
+                self.failed.move_to_end(key)
+                while len(self.failed)>_CAP:self.failed.popitem(last=False)
+        finally:
+            with self.lock:
+                self.flights.pop(key,None)
+                job.set()

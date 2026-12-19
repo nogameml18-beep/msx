@@ -854,7 +854,11 @@ class TvHttpsRelayTests(unittest.TestCase):
                         '-c:v','libx264','-g','15','-pix_fmt','yuv420p','-movflags','faststart',str(self.folder/'video.mp4')],check=True)
         subprocess.run(['ffmpeg','-v','error','-i','video.mp4','-c','copy','-hls_time','1','-hls_list_size','0','fixture.m3u8'],
                        cwd=self.folder,check=True)
-        subprocess.run(['ffmpeg','-v','error','-i','video.mp4','-c','copy','stream.ts'],cwd=self.folder,check=True)
+        # The fixture holds the TS connection idle after the first payload.
+        # Provide enough actual packets for the largest automatic buffer profile.
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15','-f','lavfi','-i',
+                        'sine=frequency=440:sample_rate=48000','-t','18','-c:v','libx264','-c:a','aac',
+                        '-g','15','-pix_fmt','yuv420p','stream.ts'],cwd=self.folder,check=True)
         origin=f'https://127.0.0.1:{self.http.server_port}'
         self.stack.enter_context(patch.object(server,'PUBLIC',origin))
         with sync_playwright() as p:

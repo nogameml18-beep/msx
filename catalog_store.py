@@ -229,7 +229,7 @@ class CatalogStore:
             a=self._active(db,owner)
             if not a:return {'version':None,'count':0,'groups':[]}
             return {'version':a['id'],'count':a['count'],'groups':[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]}
-    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None):
+    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
@@ -249,7 +249,7 @@ class CatalogStore:
                 terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
                 for term in terms:
                     where.append('(instr(m.search_name,?)>0 OR instr(wv_normalize(i.category),?)>0)');args.extend([term,term])
-            sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
+            sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id"+(",i.private_logo='' AS _public_logo" if home_metadata else "")+" FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
     def playback_url(self,owner,version,seq):
