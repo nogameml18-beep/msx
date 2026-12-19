@@ -1447,7 +1447,7 @@ var v3=null,requestSerial=0,after=0,history=[],nextPage=null,searchTimer=null,pl
 var providerPoll=0,entryJob='',entryWatch=0;
 var navs=[['home','⌂','Início'],['live','▣','Ao vivo'],['movie','▤','Filmes'],['series','▷','Séries'],['sport','⚽','Futebol'],['fav','♡','Favoritos'],['recent','◷','Vistos por último'],['provider','⚙','Configurações']];
 function finishEntryCheck(){clearTimeout(window.wvBootTimer);document.body.classList.remove('wv-entry-checking');$('entryChecking').classList.add('hidden')}
-function show(id,on){if(id==='activation')finishEntryCheck();$(id).classList.toggle('hidden',!on);if(id==='play')document.body.classList.toggle('wvUnifiedWatching',on&&!$(id).classList.contains('wvLiveDocked')&&document.body.classList.contains('wvUnifiedLive'));if(id==='activation'){document.body.classList.toggle('entry-mode',on);if(on&&msxCinema&&!$(id).contains(document.activeElement))$('check').focus()}if(id==='playBlocked'){$('play').classList.toggle('mediaBlocked',on);if(cinemaOnly){$('premiumTransport').style.display=on?'none':'';$('playBlocked').querySelector('strong').textContent='Não foi possível abrir este conteúdo';$('playBlocked').querySelector('p').textContent='Não foi possível preparar a transmissão segura. Tente novamente ou consulte o diagnóstico técnico.'}}}
+function show(id,on){if(id==='activation')finishEntryCheck();$(id).classList.toggle('hidden',!on);if(id==='play')document.body.classList.toggle('wvUnifiedWatching',on&&!$(id).classList.contains('wvLiveDocked')&&document.body.classList.contains('wvUnifiedLive'));if(id==='activation'){document.body.classList.toggle('entry-mode',on);if(on&&(msxCinema||document.body.classList.contains('wv-mac-activation'))&&!$(id).contains(document.activeElement))$('check').focus()}if(id==='playBlocked'){$('play').classList.toggle('mediaBlocked',on);if(cinemaOnly){$('premiumTransport').style.display=on?'none':'';$('playBlocked').querySelector('strong').textContent='Não foi possível abrir este conteúdo';$('playBlocked').querySelector('p').textContent='Não foi possível preparar a transmissão segura. Tente novamente ou consulte o diagnóstico técnico.'}}}
 function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e}
 function btn(txt,fn,cls){var b=el('button',cls,txt);b.onclick=fn;return b}
 function post(path,data,signal){var options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)};if(signal)options.signal=signal;return fetch('/api/device/'+path,options).then(function(r){return r.json().then(function(j){if(!r.ok){var e=new Error(j.error);e.code=r.status;throw e}return j})})}
@@ -2050,6 +2050,7 @@ function playlistSettings(){var c=$('content'),serial=++requestSerial;c.textCont
 
 function premiumEntryLogin(allowed){
  var mount=$('entryLoginMount');if(!mount)return;
+ document.body.classList.toggle('wv-mac-activation',!allowed);
  var mode=allowed?'allowed':'locked';if(mount.dataset.mode===mode)return;
  var hadFocus=mount.contains(document.activeElement);mount.dataset.mode=mode;mount.textContent='';
  if(allowed){var form=providerLoginForm();form.querySelector('button').textContent='Entrar';mount.appendChild(form)}
@@ -2064,9 +2065,12 @@ function initPremiumEntry(){
  var mount=el('div');mount.id='entryLoginMount';left.appendChild(mount);var notice=el('p','caption');notice.id='entryLoginNotice';notice.setAttribute('role','status');left.appendChild(notice);grid.insertBefore(left,right);
  var title=right.querySelector('h1'),help=right.querySelector('p');
  title.id='wvActivationTitle';title.textContent='Ative seu aparelho';
+ var macTitle=el('h1','','Ativação por MAC');macTitle.id='wvMacTitle';right.insertBefore(macTitle,title);
  help.id='wvActivationHelp';help.textContent='Informe o MAC e o código de vínculo ao responsável pela sua assinatura.';
- var mac=right.querySelector('.macPanel'),pair=$('pairing'),info=el('div','entryInfo'),key=el('div','macPanel');mac.querySelector('small').textContent='MAC DO APARELHO';key.appendChild(el('small','','CÓDIGO DE VÍNCULO'));pair.className='macValue';key.appendChild(pair);mac.parentNode.insertBefore(info,mac);info.appendChild(mac);info.appendChild(key);right.insertBefore(right.querySelector('.entrySteps'),info);var steps=right.querySelector('.entrySteps'),qrRow=el('div','entryQrRow');right.insertBefore(qrRow,steps);qrRow.appendChild(steps);steps.children[0].lastChild.textContent=' Informe o MAC e código ao revendedor.';steps.children[1].lastChild.textContent=' O responsável ativa a licença e cadastra a lista.';
+ var mac=right.querySelector('.macPanel'),pair=$('pairing'),info=el('div','entryInfo'),key=el('div','macPanel');var macLabel=mac.querySelector('small');macLabel.id='wvMacDeviceLabel';macLabel.textContent='MAC DO APARELHO';
+var virtualLabel=el('small','','MAC VIRTUAL DO DISPOSITIVO');virtualLabel.id='wvVirtualMacLabel';mac.insertBefore(virtualLabel,macLabel);key.appendChild(el('small','','CÓDIGO DE VÍNCULO'));pair.className='macValue';key.appendChild(pair);mac.parentNode.insertBefore(info,mac);info.appendChild(mac);info.appendChild(key);right.insertBefore(right.querySelector('.entrySteps'),info);var steps=right.querySelector('.entrySteps'),qrRow=el('div','entryQrRow');right.insertBefore(qrRow,steps);qrRow.appendChild(steps);steps.children[0].lastChild.textContent=' Informe o MAC e código ao revendedor.';steps.children[1].lastChild.textContent=' O responsável ativa a licença e cadastra a lista.';
  var clock=document.querySelector('.entryBrand small');clock.id='entryClock';
+ var subtitle=el('small','','SMART TV PLAYER');subtitle.id='wvMacBrandLabel';clock.parentNode.appendChild(subtitle);
  var brand=el('div','wvActivationBrand brand','Who');brand.appendChild(el('b','','Vision'));
  grid.insertBefore(brand,grid.firstChild);
  window.layoutManager.onchange=function(effective,detected){
@@ -6057,6 +6061,113 @@ def connect():
             yield c
     finally:
         c.close()
+
+# Shared presentation for the standalone /tv and MSX HTML entry points.
+_MAC_ACTIVATION_CSS = r'''#wvMacTitle,#wvMacBrandLabel,#wvVirtualMacLabel{display:none}
+/* The waiting-for-MAC view has no usable provider controls. Keep the
+   authorized provider form, detached-list view and missing-context UI intact. */
+@media (orientation:landscape){
+ body.entry-mode.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) .main{padding:0}
+ body.entry-mode.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation:not(.hidden){
+  height:100vh;width:100vw;min-height:0;max-width:none;overflow:hidden;display:flex;
+  flex-direction:column;justify-content:space-between;padding:3vh 4vw;box-sizing:border-box;
+  gap:clamp(6px,1.8vh,20px);
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation{
+  --mac-copy:clamp(12px,3.05vh,24px);
+  --mac-gap:clamp(6px,1.6vh,20px);
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryBrand,
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryFooter{
+  position:static;flex:none;margin:0;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryBrand .brand{
+  display:block;font-size:clamp(21px,5.3vh,44px);line-height:1;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation #wvMacBrandLabel,
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .wvClassicVersion{
+  display:inline;font-size:clamp(10px,2.25vh,16px);
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryGrid{
+  grid-template-columns:minmax(0,1fr);gap:0;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryRight{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  grid-template-areas:"title status" "help steps" "identity action";
+  column-gap:clamp(12px,4vw,52px);row-gap:var(--mac-gap);align-items:start;
+  padding:clamp(9px,2.25vh,28px) clamp(10px,2.5vw,32px);
+  border:1px solid #61477d;border-radius:14px;background:#181020;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryLogin,
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .wvActivationBrand,
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .wvModernVersion,
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation #entryClock,
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation #wvActivationTitle,
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryRight>.entryTag{display:none}
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation #wvMacTitle{
+  grid-area:title;display:block;margin:0;font-size:clamp(20px,6.1vh,58px);line-height:1.08;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation #wvActivationHelp{
+  grid-area:help;display:block;margin:0;font-size:var(--mac-copy);line-height:1.25;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryInfo{
+  grid-area:identity;grid-template-columns:minmax(0,1fr);gap:var(--mac-gap);
+  padding:0;margin:0;border:0;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .macPanel{
+  padding:clamp(5px,1.4vh,16px);
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .macPanel small{
+  display:block;font-size:clamp(9px,2.3vh,17px);line-height:1.1;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation #wvMacDeviceLabel{display:none}
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .macValue{
+  font-size:clamp(14px,3.7vh,32px);margin:3px 0 0;line-height:1.1;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation #state{
+  grid-area:status;align-self:center;margin:0;font-size:var(--mac-copy);
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entryQrRow{
+  grid-area:steps;display:block;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entrySteps{
+  display:grid;gap:var(--mac-gap);margin:0;
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entrySteps li{
+  align-items:center;margin:0;gap:var(--mac-gap);line-height:1.2;font-size:var(--mac-copy);
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation .entrySteps b{
+  box-sizing:border-box;width:clamp(18px,4.7vh,38px);height:clamp(18px,4.7vh,38px);
+ }
+ body.wv-mac-activation:not(.wv-entry-context-missing):not(.wv-entry-list-detached) #activation #check{
+  grid-area:action;align-self:end;margin:0;font-size:var(--mac-copy);padding:clamp(7px,1.4vh,15px);
+  background:#fff;color:#0b0f1a;border:1px solid #fff;border-radius:12px;
+ }
+}
+'''
+_legacy_mac_start = ASSETS['tv.html'].index('<section id="activation"')
+_legacy_mac_end = ASSETS['tv.html'].index('<section id="catalog"', _legacy_mac_start)
+_legacy_mac_view = ASSETS['tv.html'][_legacy_mac_start:_legacy_mac_end]
+_legacy_mac_view = (_legacy_mac_view
+    .replace('<article class="entryCard">', '<article class="entryCard entryRight">', 1)
+    .replace('<h1>Ativação por MAC', '<h1 id="wvMacTitle">Ativação por MAC', 1)
+    .replace('<p class="caption">', '<p id="wvActivationHelp" class="caption">', 1)
+    .replace('<div class="macPanel">', '<div class="entryInfo"><div class="macPanel">', 1)
+    .replace('<div id="state"', '</div><div id="state"', 1)
+    .replace('<ol class="entrySteps">', '<div class="entryQrRow"><ol class="entrySteps">', 1)
+    .replace('</ol><button id="check"', '</ol></div><button id="check" autofocus', 1))
+ASSETS['tv.html'] = (ASSETS['tv.html'][:_legacy_mac_start]+_legacy_mac_view+ASSETS['tv.html'][_legacy_mac_end:]).replace(
+    '<body class="entry-mode">', '<body class="entry-mode wv-mac-activation wv-standalone-mac">', 1)
+# The standalone heading is already the MAC heading at every orientation.
+_STANDALONE_MAC_CSS = '''
+body.wv-standalone-mac #wvMacTitle{display:block}
+@media (orientation:landscape){
+ body.wv-standalone-mac #activation #pairing{font-size:var(--mac-copy);margin-top:4px}
+ body.wv-standalone-mac #activation #check:focus{color:#0b0f1a;background:#fff;outline:3px solid #d1a2ff;outline-offset:2px}
+}
+'''
+ASSETS['tv.html'] = ASSETS['tv.html'].replace('</style>', _MAC_ACTIVATION_CSS+_STANDALONE_MAC_CSS+'</style>', 1)
+ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace('</style>', _MAC_ACTIVATION_CSS+'</style>', 1)
 
 ASSETS['tv.html'] = ASSETS['tv.html'].replace('<head>', '<head><script>try{if(localStorage.getItem("wv_list_detached_v1")==="1")location.replace("/tv?from=msx")}catch(e){}</script>', 1)
 
