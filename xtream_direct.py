@@ -54,6 +54,23 @@ def matches_title(title,terms):
     normalized=' '.join(search_terms(title))
     return all(term in normalized for term in terms)
 
+def vod_row_category(raw,names,adult_ids):
+    if not isinstance(raw,dict):return None
+    primary=str(raw.get('category_id',''))
+    # Some Xtream lists supply category_ids in lieu of category_id.
+    # Missing or ambiguous labels must not bypass the family filter.
+    extra=raw.get('category_ids')
+    if isinstance(extra,list) and len(extra)>32:return None
+    aliases={str(value) for value in extra} if isinstance(extra,list) else set()
+    if primary in names:
+        if primary not in adult_ids and aliases.intersection(adult_ids):return None
+        return primary
+    if len(aliases)==1:
+        ident=next(iter(aliases))
+        if ident in names:return ident
+    return None
+
+
 def added_timestamp(value,now):
     # Xtream's added field is a Unix timestamp, not the release date or last_modified.
     if isinstance(value,bool) or not re.fullmatch(r'[0-9]{1,10}',str(value)):return None
@@ -351,27 +368,30 @@ class XtreamDirect:
             try:bulk=self._cached(owner,revision,source,action)
             except (OSError,ValueError):bulk=None
             if not isinstance(bulk,list):
-                return names,None,{}
+                return names,None,{},None
             groups={x:[] for x in names}; seen=set()
+            adult_ids=frozenset(k for k,v in names.items() if adult_category(v))
             if len(bulk)>80000:raise ValueError('Catálogo excede o limite da visualização')
             for raw in bulk:
-                group=str(raw.get('category_id','')) if isinstance(raw,dict) else ''
-                if group not in groups:continue
+                group=vod_row_category(raw,names,adult_ids)
+                if group is None:continue
                 row=make_row(raw,names,group)
                 if not row or (group,row['id']) in seen:continue
                 seen.add((group,row['id']));groups[group].append(row)
             # Some providers return [] to the unfiltered call but serve actual categories.
             all_rows=[r for rows in groups.values() for r in rows]
-            if not all_rows and names:return names,None,{}
+            if not all_rows and names:return names,None,{},None
             with self.lock:
                 if epoch!=self.vod_epoch:raise ValueError('Lista atualizada; tente novamente')
-                self.vod_indexes[key]=(time.monotonic(),names,all_rows,groups)
+                compiled=dict(family=[r for r in all_rows if r['category'] not in adult_ids],
+                              adult=adult_ids,orders=OrderedDict())
+                self.vod_indexes[key]=(time.monotonic(),names,all_rows,groups,compiled)
                 self.vod_indexes.move_to_end(key)
                 while len(self.vod_indexes)>2:self.vod_indexes.popitem(last=False)
-            return names,all_rows,groups
+            return names,all_rows,groups,compiled
 
         def make_row(raw,names,group):
-            if not isinstance(raw,dict) or str(raw.get('category_id',''))!=group:return None
+            if group is None:return None
             try:ident=identifier(raw.get(id_field))
             except ValueError:return None
             if kind=='movie' and not SAFE_EXT.fullmatch(str(raw.get('container_extension') or 'mp4')):return None
@@ -407,21 +427,38 @@ class XtreamDirect:
         # Bound simultaneous normalization of large upstream JSON responses.
         if not self.vod_build_slots.acquire(timeout=1.0):
             raise ValueError('Catálogo ocupado; tente novamente')
-        try:names,all_rows,groups=read_index()
+        try:names,all_rows,groups,compiled=read_index()
         finally:self.vod_build_slots.release()
         if category is not None and category not in names:raise ValueError('Categoria não autorizada')
-        adult={ident for ident,name in names.items() if parental_filter and adult_category(name)}
+        adult_ids=compiled['adult'] if compiled else frozenset(ident for ident,name in names.items() if adult_category(name))
+        adult=adult_ids if parental_filter else frozenset()
         if all_rows is None:
-            # A category-only upstream cannot provide a truthful aggregate count.
-            # Keep each category usable and mark unknown counts instead of fabricating totals.
-            requested=category or next((ident for ident in names if ident not in adult),None)
-            rows=self._cached(owner,revision,source,action,category_id=requested) if requested else []
-            if not isinstance(rows,list):raise ValueError('Conteúdos Xtream indisponíveis')
-            source_rows=[r for raw in rows if (r:=make_row(raw,names,requested))]
-            counts=[dict(id=k,name=v,count=len(source_rows) if k==requested else None) for k,v in names.items()]
-            catalog_total=None if any(ident not in adult for ident in names) else 0
+            # Category-only providers may return no bulk results and may also
+            # leave their first category empty. Try a bounded set of safe groups;
+            # do not pretend we've counted the whole provider.
+            eligible=[ident for ident in names if ident not in adult]
+            safe_explicit=category not in adult or adult_category_open and not (query or recent_only)
+            candidates=([category] if safe_explicit else []) if category is not None else eligible[:4]
+            category_counts={}
+            source_rows=[]
+            failures=0
+            for requested in candidates:
+                try:rows=self._cached(owner,revision,source,action,category_id=requested)
+                except (OSError,ValueError):
+                    failures+=1;continue
+                if not isinstance(rows,list):
+                    failures+=1;continue
+                allowed_rows=[r for raw in rows if vod_row_category(raw,names,adult_ids)==requested
+                              and (r:=make_row(raw,names,requested))]
+                category_counts[requested]=len(allowed_rows)
+                if len(source_rows)+len(allowed_rows)>80000:raise ValueError('Catálogo excede o limite da visualização')
+                source_rows.extend(allowed_rows)
+                if source_rows and category is None:break
+            if candidates and not source_rows and failures==len(candidates):raise ValueError('Conteúdos Xtream indisponíveis')
+            counts=[dict(id=k,name=v,count=category_counts.get(k)) for k,v in names.items()]
+            catalog_total=None if eligible else 0
         else:
-            visible=[row for row in all_rows if row['category'] not in adult] if adult else all_rows
+            visible=compiled['family'] if parental_filter else all_rows
             source_rows=groups.get(category,[]) if category is not None else visible
             counts=[dict(id=k,name=v,count=len(groups[k])) for k,v in names.items()]
             catalog_total=len(visible)
@@ -433,15 +470,38 @@ class XtreamDirect:
             source_rows=[]
         threshold=now-30*86400
         terms=search_terms(str(query)[:180])
-        filtered=[r for r in source_rows if (not recent_only or (r['added_at'] or 0)>=threshold)
-                  and all(term in r['_search'] for term in terms)]
+        order_cache=compiled['orders'] if compiled and not query else None
+        order_key=(parental_filter,category,order,adult_category_open if category in adult else False,
+                   threshold//60 if recent_only else None)
+        filtered=None
+        if order_cache is not None:
+            with self.lock:
+                if order_key in order_cache:
+                    order_cache.move_to_end(order_key)
+                    filtered=order_cache[order_key]
         alpha=lambda row:(row['_search'],row['category'],row['id'])
         keys={'az':alpha,'za':alpha,'recent':lambda r:(-(r['added_at'] or 0),*alpha(r)),
               'year':lambda r:(-int(r.get('year') or 0),*alpha(r)),
               'rating':lambda r:(-float(r['rating']),*alpha(r))}
-        filtered.sort(key=keys[order],reverse=order=='za')
+        if filtered is None:
+            filtered=[r for r in source_rows if (not recent_only or (r['added_at'] or 0)>=threshold)
+                      and all(term in r['_search'] for term in terms)]
+            filtered.sort(key=keys[order],reverse=order=='za')
+            if order_cache is not None:
+                with self.lock:
+                    order_cache[order_key]=filtered
+                    order_cache.move_to_end(order_key)
+                    while len(order_cache)>12:order_cache.popitem(last=False)
+        recent_source=visible if compiled else [r for r in source_rows if r['category'] not in adult]
+        recent_key=(parental_filter,threshold//60)
+        cached_recent=compiled.get('recent') if compiled else None
+        if cached_recent and cached_recent[0]==recent_key:recent_count=cached_recent[1]
+        else:
+            recent_count=sum((r['added_at'] or 0)>=threshold for r in recent_source)
+            if compiled:compiled['recent']=(recent_key,recent_count)
         return {'version':revision,'categories':counts,'catalog_total':catalog_total,
-                'recent_total':sum((r['added_at'] or 0)>=threshold for r in (visible if all_rows is not None else source_rows) if r['category'] not in adult),
+                'partial_all':all_rows is None and category is None and not query and not recent_only,
+                'recent_total':recent_count,
                 'total':len(filtered),'next':offset+limit if offset+limit<len(filtered) else None,
                 'items':[{**{k:v for k,v in row.items() if k!='_search'},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
 
@@ -512,12 +572,15 @@ class XtreamDirect:
         """Refresh a favorite from the current authorized category, never trust client URLs."""
         ident=identifier(ident);category=identifier(category)
         if kind not in KINDS:raise ValueError('Tipo inválido')
-        if category not in {c['id'] for c in self.categories(owner,revision,source,kind)}:
+        names={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
+        if category not in names:
             raise ValueError('Categoria não autorizada')
         result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
         if not isinstance(result,list):raise ValueError('Conteúdos Xtream indisponíveis')
+        adult_ids=frozenset(k for k,v in names.items() if adult_category(v)) if kind!='live' else frozenset()
         for row in result:
-            if str(row.get('category_id',''))!=category or str(row.get(KINDS[kind][2],''))!=ident:continue
+            if not isinstance(row,dict) or str(row.get(KINDS[kind][2],''))!=ident:continue
+            if (str(row.get('category_id','')) if kind=='live' else vod_row_category(row,names,adult_ids))!=category:continue
             ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
             if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
             logo=str(row.get('stream_icon') or row.get('cover') or '')

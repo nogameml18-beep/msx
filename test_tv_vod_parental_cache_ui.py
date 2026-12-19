@@ -151,20 +151,25 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
           return [...rows.values()];
         }"""),[6,6])
 
-        # Ordinary category via idle focus, then ArrowRight is the explicit
-        # commit boundary and moves to that category's actual first card.
+        # Moving focus and Right must leave Todos active. OK alone selects.
         archive=self.cat(movie_root,12)
         archive.focus()
-        expect(archive).to_have_attribute('aria-current','false',timeout=150)
+        page.wait_for_timeout(300)
+        expect(archive).to_have_attribute('aria-current','false')
         page.keyboard.press('ArrowRight')
+        expect(card(0)).to_be_focused()
+        expect(all_cat).to_have_attribute('aria-current','true')
+        page.keyboard.press('ArrowLeft')
+        expect(all_cat).to_be_focused()
+        self.remote(page,archive)
         expect(archive).to_have_attribute('aria-current','true')
         expect(card(0)).to_be_focused()
         expect(card(0).locator('.wvVodCardTitle')).to_contain_text('Arquivo')
         page.keyboard.press('ArrowLeft')
         expect(archive).to_be_focused()
         adventure=self.cat(movie_root,11)
-        adventure.focus()
-        expect(adventure).to_have_attribute('aria-current','true',timeout=900)
+        self.remote(page,adventure)
+        expect(adventure).to_have_attribute('aria-current','true')
 
         # Adult-label categories exist only as intentional actions. Waiting or
         # moving RIGHT must never expose their harmless fixture entries.
@@ -174,6 +179,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         page.wait_for_timeout(420)
         expect(guarded).to_have_attribute('aria-current','false')
         page.keyboard.press('ArrowRight')
+        expect(card(0)).to_be_focused()
         expect(guarded).to_have_attribute('aria-current','false')
         expect(movie_root.locator('.wvVodCardTitle').filter(has_text=EXCLUDED)).to_have_count(0)
         self.remote(page,guarded)
@@ -196,6 +202,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         order=movie_root.locator('#wvVodOrder')
         self.remote(page,order)
         expect(order).to_have_accessible_name(re.compile('Z[–-]A'))
+        expect(movie_root.locator('.wvVodViewport')).not_to_have_attribute('aria-busy','true')
         card(0).focus()
         page.keyboard.press('ArrowRight')
         expect(card(1)).to_be_focused()
@@ -208,7 +215,6 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         page.wait_for_function("""()=>[...document.querySelectorAll('.wvVodCatalog[data-kind=movie] .wvVodRow[data-vod-row="2"] img')]
           .filter(i=>i.src&&i.loading!=='lazy'&&i.complete&&i.naturalWidth>0).length===6""")
         self.assertLessEqual(cards.count(),42)
-        saved=card(7).get_attribute('data-item-key')
 
         page.keyboard.press('Escape')
         expect(movie).to_be_focused()
@@ -241,7 +247,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
             requestAnimationFrame(()=>setTimeout(()=>{
               const root=document.querySelector('.wvVodCatalog[data-kind=movie]');
               const focused=document.activeElement;
-              done({elapsed:performance.now()-begin,key:focused&&focused.dataset.itemKey,
+              done({elapsed:performance.now()-begin,category:focused&&focused.dataset.vodCategory,
                     cards:root&&root.querySelectorAll('.wvVodCard').length});
             },0));
           },{once:true,capture:true}));
@@ -250,12 +256,12 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         frame=page.evaluate('window.__catalogReturn')
         # Use a generous CI bound for a single-frame goal; absence of network
         # makes waiting on a rebuilt/uncached catalog fail independently.
-        self.assertEqual(frame['key'],saved,frame)
+        self.assertEqual(frame['category'],'all',frame)
         self.assertGreaterEqual(frame['cards'],12,frame)
         self.assertLess(frame['elapsed'],85,frame)
-        expect(card(7)).to_be_focused()
-        expect(archive).to_have_attribute('aria-current','true')
-        expect(order).to_have_accessible_name(re.compile('Z[–-]A'))
+        expect(all_cat).to_be_focused()
+        expect(all_cat).to_have_attribute('aria-current','true')
+        expect(order).to_have_accessible_name(re.compile('A[–-]Z'))
         self.assertEqual(cache_calls,[])
         page.keyboard.press('Escape')
         expect(movie).to_be_focused()

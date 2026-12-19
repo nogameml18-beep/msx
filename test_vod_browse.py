@@ -77,3 +77,50 @@ https://movies.example/series/user/pass/1.mp4
             self.assertNotIn('movies.example',json.dumps(result))
             with self.assertRaises(ValueError):
                 store.vod_browse('other',version,'movie')
+
+    def test_category_aliases_and_cached_order_keep_restricted_rows_out(self):
+        source={'base':'https://tv.example','auth':{'username':'viewer','password':'secret'},'output':'mpegts'}
+        @contextlib.contextmanager
+        def provider(url):
+            args=parse_qs(urlsplit(url).query)
+            if args['action'][0].endswith('_categories'):
+                data=[{'category_id':'1','category_name':'Infantil'},
+                      {'category_id':'2','category_name':'Adultos XXX'}]
+            else:
+                data=[{'stream_id':'1','name':'Aurora','category_ids':[1]},
+                      {'stream_id':'2','name':'Título restrito','category_id':'2'},
+                      {'stream_id':'3','name':'Inconsistente','category_id':'1','category_ids':[1,2]}]
+            yield io.BytesIO(json.dumps(data).encode())
+        direct=XtreamDirect(provider)
+        args=('owner','r1',source,'movie')
+        self.assertEqual([i['id'] for i in direct.vod_browse(*args,parental_filter=True)['items']],['1'])
+        self.assertEqual(direct.resolve_item(*args,'1','1')['id'],'1')
+        matched=direct.vod_browse(*args,'2',parental_filter=True,adult_category_open=True)
+        self.assertEqual([i['id'] for i in matched['items']],['2'])
+        searched=direct.vod_browse(*args,'2',parental_filter=True,adult_category_open=True,query='...')
+        self.assertEqual(searched['items'],[])
+        direct.vod_browse(*args,parental_filter=True,offset=1)
+        compiled=next(iter(direct.vod_indexes.values()))[-1]
+        self.assertEqual(len(compiled['orders']),2)
+
+    def test_category_only_provider_skips_empty_first_group_without_faking_total(self):
+        requests=[]
+        source={'base':'https://tv.example','auth':{'username':'viewer','password':'secret'},'output':'mpegts'}
+        @contextlib.contextmanager
+        def provider(url):
+            args=parse_qs(urlsplit(url).query)
+            if args['action'][0].endswith('_categories'):
+                data=[{'category_id':'9','category_name':'Adultos XXX'},
+                      {'category_id':'1','category_name':'Sem títulos'},
+                      {'category_id':'2','category_name':'Drama'}]
+            else:
+                category=args.get('category_id',[None])[0]
+                requests.append(category)
+                data=[{'stream_id':'10','name':'Aurora','category_id':'2'}] if category=='2' else []
+            yield io.BytesIO(json.dumps(data).encode())
+        direct=XtreamDirect(provider)
+        result=direct.vod_browse('owner','r1',source,'movie',parental_filter=True)
+        self.assertEqual(requests,[None,'1','2'])
+        self.assertIsNone(result['catalog_total'])
+        self.assertTrue(result['partial_all'])
+        self.assertEqual([i['name'] for i in result['items']],['Aurora'])
