@@ -239,6 +239,122 @@ class TvHttpsRelayTests(unittest.TestCase):
         with server.connect() as db:db.execute('UPDATE devices SET blocked=1 WHERE code=?',(owner,))
         self.assertEqual(self.exchange('GET',path)[0],403)
 
+    def test_browser_unified_live_focus_variants_and_return(self):
+        from playwright.sync_api import sync_playwright, expect
+        rows=[('PREMIERE CLUBES','PREMIERE 01 CLUBES FHD','ufhd'),
+              ('PREMIERE CLUBES','PREMIERE 01 CLUBES HD','uhd'),
+              ('PREMIERE CLUBES','Premiere 01 H265','uhevc'),
+              ('PREMIERE CLUBES','PREMIERE 01 CLUBES SD','usd'),
+              ('PREMIERE CLUBES','PREMIERE 2 HD','p2'),
+              ('PREMIERE CLUBES','PREMIERE 01 CLUBES 4K','u4k'),
+              ('HBO','HBO HD','hbo'),('HBO','HBO 2 HD','hbo2'),('HBO','HBO PLUS HD','hbo-plus')]
+        self.m3u=('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="{group}",{name}\n{self.source}/quality/{key}.ts\n' for group,name,key in rows)).encode()
+        self.setup_m3u(); self.use_real_media=True
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=15',
+                        '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','8','-c:v','libx264',
+                        '-c:a','aac','-g','15','-pix_fmt','yuv420p',str(self.folder/'stream.ts')],check=True)
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
+            page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
+            errors=[]
+            page.on('pageerror',lambda error:errors.append(str(error)))
+            page.goto(origin+'/tv?from=msx')
+            nav=page.locator('#topNav')
+            live_nav=nav.locator('[data-nav=live]')
+            live_nav.click()
+            grid=page.locator('.liveCinema')
+            channels=grid.locator('.channelButton')
+            context=page.locator('.wvLiveContext')
+            expect(nav).to_be_hidden(); expect(context).to_be_visible()
+            grid.locator('.categoryButton').filter(has_text='PREMIERE CLUBES').click()
+            expect(channels).to_have_count(2)
+            expect(context).to_contain_text('2 canais')
+            expect(channels.first.locator('.channelName')).to_have_text(re.compile(r'^PREMIERE 0?1(?: CLUBES)?$',re.I))
+            expect(channels.nth(1).locator('.channelName')).to_have_text(re.compile(r'^PREMIERE 0?2(?: CLUBES)?$',re.I))
+            def decoded(selector):
+                page.wait_for_function('''selector=>{const v=document.querySelector(selector);return v===window.unifiedVideo && v.videoWidth>0 && v.videoHeight>0 && v.readyState>=2 && !v.paused && getComputedStyle(v).opacity==='1'}''',arg=selector,timeout=12000)
+            page.evaluate("window.unifiedVideo=document.querySelector('#video');window.unifiedGrid=document.querySelector('.liveCinema')")
+            first=channels.first
+            first.focus(); decoded('.wvPreviewStage #video')
+            expected='/quality/uhd.ts'
+            preview_socket=self.quality_connections[expected][-1]
+            self.assertFalse(any(self.quality_connections.get('/quality/'+key+'.ts') for key in ('ufhd','uhevc','u4k')))
+            expect(first.locator('.wvChannelQuality')).to_have_text('HD')
+            page.keyboard.press('ArrowUp'); expect(nav).to_be_visible(); expect(live_nav).to_be_focused()
+            expect(context).to_be_hidden()
+            page.keyboard.press('ArrowDown'); expect(nav).to_be_hidden(); expect(first).to_be_focused()
+            expect(context).to_be_visible()
+            page.keyboard.press('Escape'); expect(nav).to_be_visible(); expect(live_nav).to_be_focused()
+            page.keyboard.press('Escape'); expect(nav).to_be_hidden(); expect(first).to_be_focused()
+            decoded('.wvPreviewStage #video')
+            self.assertIs(preview_socket,self.quality_connections[expected][-1])
+            self.assertFalse(preview_socket.is_set())
+            page.keyboard.press('Enter'); expect(page.locator('#play')).to_be_visible(); decoded('#play #video')
+            for label,key in [('FHD','ufhd'),('SD','usd'),('H265','uhevc'),('HD','uhd'),('SD','usd')]:
+                old=self.quality_connections[expected][-1]
+                page.keyboard.press('Enter')
+                page.locator('#wvQualityButton').click()
+                dialog=page.get_by_role('dialog',name='Selecionar qualidade')
+                expect(dialog.locator('[data-quality-key]')).to_have_count(5)
+                expect(dialog.locator('[data-stable=true]')).to_have_text('HD')
+                dialog.get_by_role('button',name=label,exact=True).click()
+                expect(dialog).to_have_count(0); decoded('#play #video')
+                self.assertTrue(old.wait(1),'quality replacement leaked the previous relay socket')
+                expected='/quality/'+key+'.ts'
+                self.assertIn(expected,self.quality_connections)
+            full_socket=self.quality_connections[expected][-1]
+            page.keyboard.press('Escape'); expect(page.locator('#play')).to_be_hidden()
+            self.assertTrue(page.evaluate("window.unifiedGrid===document.querySelector('.liveCinema')"),'return rebuilt the live grid')
+            expect(first).to_be_focused(); expect(first.locator('.wvChannelQuality')).to_have_text('SD')
+            expect(grid.get_by_text('Carregando categorias…',exact=True)).to_have_count(0)
+            expect(grid.get_by_text('Selecione um canal para visualizar.',exact=True)).to_have_count(0)
+            decoded('.wvPreviewStage #video'); self.assertTrue(full_socket.wait(1))
+            self.assertIsNot(full_socket,self.quality_connections[expected][-1])
+            page.get_by_role('button',name='♡ Favoritar').click()
+            grid.locator('.categoryButton').filter(has_text='Favoritos').click()
+            expect(channels).to_have_count(1)
+            expect(channels.first.locator('.wvChannelQuality')).to_have_text('SD')
+            grid.locator('.categoryButton').filter(has_text='Recentes').click()
+            expect(channels).to_have_count(1)
+            grid.locator('.categoryButton').filter(has_text='Pesquisar').click()
+            page.get_by_role('searchbox',name='Nome do canal').fill('premiere')
+            page.get_by_role('dialog',name='Pesquisar canais').get_by_role('button',name='Pesquisar').click()
+            expect(channels).to_have_count(2)
+            grid.locator('.categoryButton').filter(has=page.locator('span',has_text=re.compile(r'^HBO$'))).click()
+            expect(channels).to_have_count(3)
+            expect(channels.locator('.channelName')).to_have_text(['HBO','HBO 2','HBO PLUS'])
+            grid.locator('.categoryButton').filter(has_text='Todos').click()
+            expect(channels).to_have_count(5)
+            self.assertEqual(errors,[])
+            browser.close()
+
+    def test_browser_unified_live_falls_back_from_failed_hd(self):
+        from playwright.sync_api import sync_playwright, expect
+        self.m3u=('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="PREMIERE CLUBES",{name}\n{self.source}/quality/{key}.ts\n' for name,key in [('PREMIERE 01 CLUBES HD','broken'),('PREMIERE 01 CLUBES FHD','recover'),('Premiere 01 H265','last')])).encode()
+        self.setup_m3u(); self.use_real_media=True
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=15','-t','8','-c:v','libx264','-g','15','-pix_fmt','yuv420p',str(self.folder/'stream.ts')],check=True)
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
+            page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
+            page.goto(origin+'/tv?from=msx'); page.locator('#topNav [data-nav=live]').click()
+            rows=page.locator('.liveCinema .channelButton')
+            expect(rows).to_have_count(1); rows.first.focus()
+            page.wait_for_function("document.querySelector('.wvPreviewStage #video')?.videoWidth>0",timeout=18000)
+            requests=[path for path,_ in self.fixture_requests if path.startswith('/quality/')]
+            self.assertEqual(list(dict.fromkeys(requests)),['/quality/broken.ts','/quality/recover.ts'])
+            expect(rows.first.locator('.wvChannelQuality')).to_have_text('FHD')
+            expect(page.locator('.wvPreviewStage')).not_to_contain_text('Não foi possível')
+            page.keyboard.press('Enter')
+            page.wait_for_function("document.querySelector('#play #video')?.videoWidth>0",timeout=18000)
+            expect(page.locator('#wvQualityButton')).to_have_text('FHD')
+            browser.close()
+
     def test_browser_xtream_quality_finds_exact_sibling_in_other_category(self):
         from playwright.sync_api import sync_playwright, expect
         self.xtream_channels={
@@ -263,7 +379,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             page.goto(origin+'/tv?from=msx')
             page.locator('#topNav [data-nav=live]').click()
             channels=page.locator('.channelButton')
-            channels.filter(has_text='PREMIERE 01 CLUBES FHD').focus()
+            page.get_by_role('button',name='PREMIERE 01 CLUBES',exact=True).focus()
             page.keyboard.press('Enter')
             page.wait_for_function("document.querySelector('#play #video')?.videoWidth>0",timeout=12000)
             page.locator('#wvQualityButton').click()
@@ -275,7 +391,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(page.locator('#playTitle')).to_have_text('PREMIERE 01 CLUBES (SD)')
             self.assertTrue(original.wait(1))
             page.keyboard.press('Escape')
-            expect(channels.filter(has_text='PREMIERE 01 CLUBES (SD)')).to_have_attribute('aria-pressed','true')
+            expect(page.get_by_role('button',name='PREMIERE 01 CLUBES',exact=True)).to_have_attribute('aria-pressed','true')
             page.wait_for_function("document.querySelector('.wvPreviewStage #video')?.videoWidth>0",timeout=12000)
             browser.close()
 
@@ -317,7 +433,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                       v.videoHeight>0 && v.currentTime>0.1 && !v.paused;
                 }""",arg=selector,timeout=12000)
             page.evaluate("window.originalVideo=document.querySelector('#video')")
-            channels.filter(has_text=names['fhd']).focus()
+            page.get_by_role('button',name='PREMIERE 01 CLUBES',exact=True).focus()
             check_video('.wvPreviewStage #video')
             page.keyboard.press('Enter')
             check_video('#play #video')
@@ -351,15 +467,15 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(control).to_be_focused()
             expect(playback).to_be_visible()
             page.keyboard.press('Enter')
-            fhd_conn=self.quality_connections['/quality/fhd.ts'][-1]
-            choose('HD','FHD')
+            first_hd_conn=self.quality_connections['/quality/hd.ts'][-1]
+            choose('FHD','HD')
             check_video('#play #video')
-            expect(page.locator('#playTitle')).to_have_text(names['hd'])
-            expect(control).to_have_text('HD')
-            self.assertTrue(fhd_conn.wait(1))
+            expect(page.locator('#playTitle')).to_have_text(names['fhd'])
+            expect(control).to_have_text('FHD')
+            self.assertTrue(first_hd_conn.wait(1))
             # A broken source stays in the player and the OSD remains reachable.
             open_quality()
-            choose('4K','HD')
+            choose('4K','FHD')
             expect(page.locator('#playMsg')).to_contain_text('Selecione outra qualidade',timeout=12000)
             expect(control).to_be_focused()
             page.keyboard.press('Enter')
@@ -375,11 +491,11 @@ class TvHttpsRelayTests(unittest.TestCase):
             sd_conn=self.quality_connections['/quality/sd.ts'][-1]
             page.keyboard.press('Escape')
             expect(playback).to_be_hidden()
-            expect(channels.filter(has_text=names['sd'])).to_have_attribute('aria-pressed','true')
+            expect(page.get_by_role('button',name='PREMIERE 01 CLUBES',exact=True)).to_have_attribute('aria-pressed','true')
             check_video('.wvPreviewStage #video')
             self.assertTrue(sd_conn.wait(1))
             # Cross-category match still returns to the selected variant in the grid.
-            channels.filter(has_text=names['external']).focus()
+            page.get_by_role('button',name='CULT',exact=True).focus()
             check_video('.wvPreviewStage #video')
             page.keyboard.press('Enter')
             check_video('#play #video')
@@ -388,10 +504,10 @@ class TvHttpsRelayTests(unittest.TestCase):
             choose('SD','FHD')
             check_video('#play #video')
             page.keyboard.press('Escape')
-            expect(channels.filter(has_text=names['alternate'])).to_have_attribute('aria-pressed','true')
+            expect(page.get_by_role('button',name='CULT',exact=True)).to_have_attribute('aria-pressed','true')
             check_video('.wvPreviewStage #video')
             page.locator('.categoryButton').filter(has_text='TV').click()
-            channels.filter(has_text=names['hbo']).focus()
+            page.get_by_role('button',name='HBO',exact=True).focus()
             check_video('.wvPreviewStage #video')
             page.keyboard.press('Enter')
             check_video('#play #video')
@@ -416,6 +532,10 @@ class TvHttpsRelayTests(unittest.TestCase):
             active=page.locator('#video').evaluate('v=>v._wvTvRelay.ticket')
             self.assertNotEqual(initial,active)
             self.assertEqual(page.request.get(initial_url).status,403)
+            page.keyboard.press('Escape')
+            page.wait_for_function("document.querySelector('.wvPreviewStage #video')?.videoHeight===90",timeout=12000)
+            page.keyboard.press('Enter')
+            page.wait_for_function("document.querySelector('#play #video')?.videoHeight===90",timeout=12000)
             open_quality()
             choose('54p','90p')
             page.wait_for_function("document.querySelector('#video').videoHeight===54",timeout=12000)
@@ -541,6 +661,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                     self.assertTrue(before_full.wait(1),'fullscreen did not close the former preview socket')
                     self.assertTrue(before_exit.wait(1),'leaving fullscreen did not close the TS origin')
                     self.assertIsNot(before_exit,self.ts_connections[-1])
+            page.keyboard.press('Escape')
             page.locator('#topNav [data-nav=movie]').click(timeout=5000)
             page.get_by_text('Filme local',exact=True).first.click()
             page.locator('#detailPlay').click(timeout=5000)
