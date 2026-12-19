@@ -132,9 +132,84 @@ class ActiveCatalogWaitTests(unittest.TestCase):
         expect(page.locator('.homeHero')).to_be_visible()
         self.assertEqual(errors,[])
 
-    def test_authorized_provider_login_keeps_existing_form(self):
-        page,_,errors=self.open_pending(960,540,provider=True)
-        expect(page.locator('#providerLoginForm')).to_be_visible()
-        expect(page.get_by_text('Conecte a primeira lista autorizada pelo painel.')).to_be_visible()
-        expect(page.locator('.wvAwaitingCard')).to_have_count(0)
-        self.assertEqual(errors,[])
+
+    def test_authorized_provider_form_fits_along_with_single_line_navbar(self):
+        for w,h in ((640,360),(960,540),(1280,720),(1920,1080)):
+            with self.subTest(viewport=(w,h)):
+                page,device,errors=self.open_pending(w,h,provider=True)
+                self.assert_navbar(page)
+                card=page.locator('.wvAwaitingProvider')
+                expect(card.get_by_role('heading',name='Bem-vindo ao WhoVision')).to_be_visible(timeout=1500)
+                form=card.locator('#providerLoginForm')
+                expect(card.get_by_text(device['mac'],exact=True)).to_be_visible()
+                expect(form.get_by_role('heading',name='Conectar ao provedor')).to_be_visible()
+                expect(page.get_by_text('Conecte a primeira lista autorizada pelo painel.')).to_be_visible()
+                values=['#connect-provider','#connect-username','#connect-password']
+                fields=[form.locator(x) for x in values]
+                for field in fields:
+                    expect(field).to_have_css('background-color','rgb(20, 18, 34)')
+                labels=form.locator('.wvProviderFields label')
+                expect(labels).to_have_count(3)
+                rect=lambda x:x.bounding_box()
+                highest=rect(fields[0])['y']
+                for n,field in enumerate(fields):
+                    self.assertAlmostEqual(rect(field)['y'],highest,delta=1)
+                    self.assertAlmostEqual(rect(field)['width'],rect(fields[0])['width'],delta=1)
+                    if n:
+                        self.assertGreater(rect(field)['x'],rect(fields[n-1])['x'])
+                sign=form.get_by_role('button',name='Conectar',exact=True)
+                verify=card.get_by_role('button',name='↻ Verificar catálogo')
+                settings=card.get_by_role('button',name='Configurações',exact=True)
+                for action in (verify,settings):
+                    self.assertAlmostEqual(rect(action)['y'],rect(sign)['y'],delta=1)
+                self.assertLess(rect(sign)['x'],rect(verify)['x'])
+                self.assertLess(rect(verify)['x'],rect(settings)['x'])
+                self.assertGreater(rect(card)['y'],rect(page.locator('.top'))['height'])
+                self.assertLessEqual(page.evaluate('document.scrollingElement.scrollHeight'),h+1)
+                self.assertLessEqual(rect(card)['y']+rect(card)['height'],h)
+                nav=page.locator('#topNav')
+                expect(nav).to_have_css('flex-wrap','nowrap')
+                expect(nav).to_have_css('white-space','nowrap')
+                self.assertEqual(nav.evaluate("""nav=>{
+                    const bs=[...nav.children];const navTop=bs[0].getBoundingClientRect().top;
+                    return bs.filter(b=>Math.abs(b.getBoundingClientRect().top-navTop)>1 ||
+                        b.lastElementChild.getBoundingClientRect().height>1+parseFloat(getComputedStyle(b.lastElementChild).lineHeight)).map(b=>b.textContent)
+                }"""),[])
+                search=page.locator('#search')
+                self.assertTrue(search.evaluate("""node=>{
+                    const ctx=document.createElement('canvas').getContext('2d'),s=getComputedStyle(node);
+                    ctx.font=s.fontSize+' '+s.fontFamily;
+                    return node.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight) >
+                        ctx.measureText(node.placeholder).width
+                }"""))
+                fields[0].focus()
+                expect(fields[0]).to_have_css('border-top-color','rgb(209, 148, 255)')
+                page.keyboard.press('Tab')
+                expect(fields[1]).to_be_focused()
+                page.keyboard.press('Tab')
+                expect(fields[2]).to_be_focused()
+                seen=[]
+                def connect(route):
+                    seen.append(route.request.post_data_json)
+                    route.fulfill(status=401,json={'error':'Provedor de teste recusado'})
+                page.route('**/api/device/provider/connect',connect)
+                for field,value in zip(fields,('provedor-de-teste','cliente-de-teste','senha-ficticia')):
+                    field.fill(value)
+                sign.focus()
+                page.keyboard.press('Enter')
+                expect(form.get_by_role('status')).to_have_text('Provedor de teste recusado')
+                self.assertEqual(seen,[dict(token=device['token'],provider='provedor-de-teste',
+                                            username='cliente-de-teste',password='senha-ficticia')])
+                expect(fields[2]).to_have_value('')
+                verify.focus()
+                with page.expect_response('**/api/device/status'):
+                    page.keyboard.press('Enter')
+                expect(verify).to_be_focused()
+                # Neither secondary button may submit the provider form.
+                page.keyboard.press('ArrowRight')
+                expect(settings).to_be_focused()
+                page.keyboard.press('Enter')
+                expect(page.locator('#content').get_by_role('heading',name='Configurações',exact=True)).to_be_visible()
+                self.assertEqual(len(seen),1)
+                self.assertEqual(errors,[])
+                page.close()
