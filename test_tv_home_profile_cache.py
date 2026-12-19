@@ -212,6 +212,58 @@ class HomeTvProfileCacheTests(unittest.TestCase):
         self.assertLess(first_paint, 2.0, f'cached Home only appeared after {first_paint:.3f}s')
         print(f' cached Home + decoded poster after {first_paint:.3f}s with curation held 2s', flush=True)
 
+    def test_swr_restores_cursor_within_the_updated_shelf(self):
+        self.seed()
+        page = self.page
+        page.goto(self.origin+'/tv?from=msx')
+        self.home(page)
+        page.wait_for_function(
+            """key=>{const s=JSON.parse(localStorage.getItem(key)||'null');return s&&s.series.length>=10}""",
+            arg=self.snapshot_key,
+        )
+        stored = page.context.storage_state()
+        for width, height in ((1280,720), (1920,1080)):
+            with self.subTest(width=width):
+                restored = self.open_page(storage_state=stored)
+                restored.set_viewport_size({'width':width,'height':height})
+                pending = {}
+                restored.route('**/api/device/catalog/home',
+                               lambda route: pending.update({route.request.post_data_json['kind']:route}))
+                restored.goto(self.origin+'/tv?from=msx', wait_until='domcontentloaded')
+                rail = restored.locator('.homeRankings .rankRail').last
+                tiles = rail.locator('.tile')
+                expect(tiles).to_have_count(10)
+                # A cache refresh may update art for a focused item, or remove it.
+                # If removed, the cursor must stay on this shelf, not jump to films.
+                cursor = tiles.last
+                cursor.focus()
+                expect(cursor).to_be_focused()
+                old_key = cursor.get_attribute('data-item-key')
+                next_key = tiles.nth(8).get_attribute('data-item-key')
+                until = time.monotonic() + 5
+                while set(pending) != {'movie', 'series'} and time.monotonic() < until:
+                    restored.wait_for_timeout(20)
+                self.assertEqual(set(pending), {'movie', 'series'})
+                pending['movie'].continue_()
+                response = pending['series'].fetch()
+                data = response.json()
+                # Use the focus key rendered by the app, matching the snapshot's row id.
+                stored_series = restored.evaluate('key=>JSON.parse(localStorage.getItem(key)).series', self.snapshot_key)
+                removed_name = stored_series[9]['name']
+                original_len = len(data['items'])
+                names = {row['name'] for row in stored_series[:9]}
+                data['items'] = [row for row in data['items'] if row['name'] in names and row['name'] != removed_name]
+                self.assertLess(len(data['items']), original_len)
+                pending['series'].fulfill(response=response, json=data)
+                expect(rail.locator(f'.tile[data-item-key="{old_key}"]')).to_have_count(0)
+                target = rail.locator(f'.tile[data-item-key="{next_key}"]')
+                from test_tv_focus import TvFocusTests
+                TvFocusTests.assert_cursor(self, restored, target)
+                self.assertEqual(target.locator('.poster').evaluate(
+                    'node=>getComputedStyle(node).outlineWidth'), '4px')
+                self.assertIn('rgb(168, 85, 247)', target.locator('.poster').evaluate(
+                    "node=>getComputedStyle(node,'::after').boxShadow"))
+
     def test_remove_continue_clears_all_title_variants_and_recent_cards_have_covers(self):
         page = self.page
         self.seed(history=True)
