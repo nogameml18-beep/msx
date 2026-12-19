@@ -112,7 +112,7 @@ class HomeCache:
 
     def invalidate(self,owner,revision,mode):
         """Expire the refreshed owner's rails; never reuse a pre-refresh flight."""
-        keys=[(owner,revision,mode,kind) for kind in ('movie','series')]
+        keys=[(owner,revision,variant,kind) for variant in (mode,mode+':family') for kind in ('movie','series')]
         with self.disk_lock:
             with self.lock:
                 for key in keys:

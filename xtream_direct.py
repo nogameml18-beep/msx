@@ -1,3 +1,4 @@
+from parental_categories import adult_category
 """On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
 
 Provider credentials remain server-side. The caller must authorize the selected
@@ -261,11 +262,14 @@ class XtreamDirect:
                 if self.flights.get(key) is flight:del self.flights[key]
                 flight['event'].set()
 
-    def categories(self,owner,revision,source,kind):
+    def categories(self,owner,revision,source,kind,*,parental_filter=False):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         result=self._cached(owner,revision,source,KINDS[kind][0])
         if not isinstance(result,list):raise ValueError('Categorias Xtream indisponíveis')
-        return [{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
+        rows=[{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
+        if parental_filter:
+            for row in rows:row['adult']=adult_category(row['name'])
+        return rows
 
     def _token(self,owner,revision,kind,ident,extension='',parent=None):
         data=json.dumps([owner,revision,kind,ident,extension,int(time.time())+600,parent],separators=(',',':')).encode()
@@ -282,7 +286,7 @@ class XtreamDirect:
             return (kind,identifier(ident),ext,parent) if with_parent else (kind,identifier(ident),ext)
         except Exception:raise ValueError('Item inválido, expirado ou não autorizado') from None
 
-    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider'):
+    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         category=identifier(category)
         allowed={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
@@ -318,12 +322,13 @@ class XtreamDirect:
                     year=re.match(r'^((?:18|19|20|21)\d{2})(?:$|-\d{2}-\d{2}(?:$|T))',
                                   str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or ''))
                     if year:item['year']=year[1]
+                if parental_filter:item['adult']=adult_category(allowed[category])
                 selected.append(item)
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
     def vod_browse(self,owner,revision,source,kind,category=None,*,order='az',query='',offset=0,
-                   limit=60,recent_only=False):
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False):
         """Return one sorted window of permitted VOD; never sign the whole catalogue."""
         from home_curator import number
         if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):
@@ -405,19 +410,27 @@ class XtreamDirect:
         try:names,all_rows,groups=read_index()
         finally:self.vod_build_slots.release()
         if category is not None and category not in names:raise ValueError('Categoria não autorizada')
+        adult={ident for ident,name in names.items() if parental_filter and adult_category(name)}
         if all_rows is None:
             # A category-only upstream cannot provide a truthful aggregate count.
             # Keep each category usable and mark unknown counts instead of fabricating totals.
-            requested=category or next(iter(names),None)
+            requested=category or next((ident for ident in names if ident not in adult),None)
             rows=self._cached(owner,revision,source,action,category_id=requested) if requested else []
             if not isinstance(rows,list):raise ValueError('Conteúdos Xtream indisponíveis')
             source_rows=[r for raw in rows if (r:=make_row(raw,names,requested))]
             counts=[dict(id=k,name=v,count=len(source_rows) if k==requested else None) for k,v in names.items()]
-            catalog_total=None
+            catalog_total=None if any(ident not in adult for ident in names) else 0
         else:
-            source_rows=groups.get(category,[]) if category is not None else all_rows
+            visible=[row for row in all_rows if row['category'] not in adult] if adult else all_rows
+            source_rows=groups.get(category,[]) if category is not None else visible
             counts=[dict(id=k,name=v,count=len(groups[k])) for k,v in names.items()]
-            catalog_total=len(all_rows)
+            catalog_total=len(visible)
+        if parental_filter:
+            for count in counts:count['adult']=count['id'] in adult
+        # Neither text search nor Recém adicionados can inherit an explicit
+        # confirmation on the locked category, even when a category is sent.
+        if category in adult and (not adult_category_open or query or recent_only):
+            source_rows=[]
         threshold=now-30*86400
         terms=search_terms(str(query)[:180])
         filtered=[r for r in source_rows if (not recent_only or (r['added_at'] or 0)>=threshold)
@@ -428,15 +441,15 @@ class XtreamDirect:
               'rating':lambda r:(-float(r['rating']),*alpha(r))}
         filtered.sort(key=keys[order],reverse=order=='za')
         return {'version':revision,'categories':counts,'catalog_total':catalog_total,
-                'recent_total':sum((r['added_at'] or 0)>=threshold for r in (all_rows if all_rows is not None else source_rows)),
+                'recent_total':sum((r['added_at'] or 0)>=threshold for r in (visible if all_rows is not None else source_rows) if r['category'] not in adult),
                 'total':len(filtered),'next':offset+limit if offset+limit<len(filtered) else None,
-                'items':[{k:v for k,v in row.items() if k!='_search'} for row in filtered[offset:offset+limit]]}
+                'items':[{**{k:v for k,v in row.items() if k!='_search'},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
 
-    def home_candidates(self,owner,revision,source,kind,*,tokenize=True):
+    def home_candidates(self,owner,revision,source,kind,*,tokenize=True,parental_filter=False):
         """Bounded candidate scan of authorized VOD only; no details fan-out."""
         if kind not in ('movie','series'):raise ValueError('Tipo inválido')
         from home_curator import number, popularity, rank, valid_art
-        categories={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
+        categories={c['id']:c['name'] for c in self.categories(owner,revision,source,kind) if not parental_filter or not adult_category(c['name'])}
         if not categories:return []
         action, id_field=KINDS[kind][1:]
         now=int(time.time())
@@ -523,7 +536,7 @@ class XtreamDirect:
             return item
         raise ValueError('Conteúdo não está mais disponível nesta lista')
 
-    def search(self,owner,revision,source,query,cursor=None,limit=60):
+    def search(self,owner,revision,source,query,cursor=None,limit=60,*,parental_filter=False):
         """Search every category progressively, at most one category per request.
         Cursor encodes position only; all categories are checked against current credentials.
         """
@@ -536,9 +549,10 @@ class XtreamDirect:
         if not 0<=ki<len(kinds) or ci<0 or offset<0:raise ValueError('Posição inválida')
         while ki<len(kinds):
             kind=kinds[ki];cats=self.categories(owner,revision,source,kind)
+            if parental_filter:cats=[cat for cat in cats if not adult_category(cat['name'])]
             if ci>=len(cats):ki+=1;ci=0;offset=0;continue
             cat=cats[ci]
-            page=self.page(owner,revision,source,kind,cat['id'],offset=offset,limit=limit,query=query)
+            page=self.page(owner,revision,source,kind,cat['id'],offset=offset,limit=limit,query=query,parental_filter=parental_filter)
             for item in page['items']:item['category_name']=cat['name']
             nxt={'kind':ki,'category':ci,'offset':page['next']} if page['next'] is not None else {'kind':ki,'category':ci+1,'offset':0}
             return {'version':revision,'items':page['items'],'next':nxt,'scanned':cat['name']}
@@ -569,6 +583,11 @@ class XtreamDirect:
         # Only explicit cinematic artwork, never stream_icon or poster/cover.
         # Do not forward userinfo, signed query strings or non-HTTPS URLs.
         auth_parts=set(filter(None,source.get('auth',{}).values()))
+        plot=result.get('plot','')
+        if (plot and '://' not in plot and not re.search(r'\b(?:token|password|username|api[_-]?key)\s*=',plot,re.I)
+                and not any(re.search(r'(?<!\w)'+re.escape(value)+r'(?!\w)',plot,re.I)
+                            or len(value)>=6 and value.lower() in plot.lower() for value in auth_parts)):
+            result['snapshot_plot']=plot[:350]
         for key in ('backdrop_path','backdrop','backdrops'):
             art=info.get(key)
             for candidate in (art[:6] if isinstance(art,list) else [art]):

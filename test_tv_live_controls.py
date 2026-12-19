@@ -365,7 +365,9 @@ class LiveTvControlsTests(unittest.TestCase):
         storage = {
             'wv_native_token':self.token,
             f'wv_home_snapshot_v1:{self.device["code"]}:{version}':
-                json.dumps(dict(schema=1,at=int(time.time()*1000),**offerings))
+                json.dumps(dict(schema=1,at=int(time.time()*1000),**offerings,
+                                hero=dict(key=f'xtream|{version}|movie|1|1',backdrop=backdrop,
+                                          plot='Uma aventura cinematográfica de teste.')))
         }
 
         with sync_playwright() as pw, self.launch(pw) as browser:
