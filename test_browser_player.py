@@ -77,7 +77,9 @@ class BrowserTests(unittest.TestCase):
                     page.close()
                     return
                 page.wait_for_function('actions.length>0',timeout=5000)
-                self.assertEqual(page.evaluate('actions'),['link:'+base+'/tv?from=msx'])
+                actions=page.evaluate('actions')
+                self.assertEqual(len(actions),1)
+                self.assertRegex(actions[0],r'^'+re.escape('link:'+base+'/tv?from=msx')+r'#wv-msx-launch=[a-z0-9-]{8,80}$')
                 return page
             launch('Media Station X UWP (Windows NT 10.0)')
             launch('Web0S SmartTV',True)
@@ -87,7 +89,7 @@ class BrowserTests(unittest.TestCase):
             token=page.evaluate('localStorage.wv_native_token')
             device=page.request.post(base+'/api/device/status',data={'token':token}).json()
             page.evaluate("localStorage.wv_device_token='standalone'")
-            page.goto(base+'/tv?from=msx')
+            page.goto(page.evaluate('actions[0].slice(5)'))
             expect(page.locator('#code')).to_have_text(device['mac'])
             expect(page.locator('#pairing')).to_have_text(device['pairing_pin'])
             self.assertLess(page.locator('.entryLogin').bounding_box()['x'],page.locator('.entryRight').bounding_box()['x'])
