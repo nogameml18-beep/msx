@@ -1283,7 +1283,6 @@ body.wv-premium-entry.layout-modern #entryLoginMount input{padding:clamp(6px,1.2
 body.wv-premium-entry.layout-modern #entryLoginMount button,
 body.wv-premium-entry.layout-modern #check{padding:clamp(8px,1.4vh,16px);margin-top:6px}
 body.wv-premium-entry.layout-modern #check{background:#fff;color:#26123e;border-color:#fff;border-radius:22px}
-body.wv-premium-entry.layout-modern #check:focus{color:#26123e}
 body.wv-premium-entry.layout-modern .entryInfo{border-top:1px solid #cbb1ed55;padding-top:9px;margin:10px 0 0}
 body.wv-premium-entry.layout-modern .macPanel{background:#211735;padding:clamp(7px,1.5vh,16px)}
 body.wv-premium-entry.layout-modern .entryState{margin:8px 0 3px}
@@ -1332,7 +1331,39 @@ body.wv-premium-entry #activation input:focus{outline:3px solid #d1a2ff;outline-
 #wvPlayerOptions{display:grid;gap:7px}
 #wvPlayerOptions .settingsButton{width:100%;min-height:44px;padding:8px 12px}
 #wvLiveOpenTime{position:absolute;top:14%;right:4%;z-index:18;padding:8px 14px;border-radius:20px;background:#221930;color:#fff;pointer-events:none}
-#wvEntryListChoices{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+/* Entry actions must not inherit a foreground independently of their fill. */
+body.wv-premium-entry #activation #entryLoginMount button:not(:disabled){
+ background:#351759;color:#fff;border-color:#bc91ed;opacity:1
+}
+body.wv-premium-entry #activation #check,
+body.wv-premium-entry #activation #check:focus,
+body.wv-premium-entry #activation #entryLoginMount button:not(:disabled):focus{
+ background:#fff;color:#0b0f1a;border-color:#fff;opacity:1
+}
+body.wv-premium-entry #activation #check:focus,
+body.wv-premium-entry #activation #entryLoginMount button:not(:disabled):focus{
+ outline:3px solid #d1a2ff;outline-offset:2px;box-shadow:none
+}
+body.wv-premium-entry #activation #wvDetachedEntry{
+ margin:8px 0;padding:8px 10px;border:1px solid #9673c0;border-radius:8px;
+ color:#fff;background:#241636;font-size:clamp(12px,1.65vh,17px);line-height:1.25;font-weight:600
+}
+#wvEntryListChoices{
+ display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;max-height:clamp(50px,10vh,104px);overflow:auto;padding:4px
+}
+#wvEntryListChoices:empty{display:none}
+#wvEntryListChoices button{padding:6px 10px;font-size:clamp(12px,1.6vh,16px);max-width:100%;overflow-wrap:anywhere}
+@media (max-height:600px) and (orientation:landscape){
+ body.wv-premium-entry.layout-modern .entry{padding-top:35px;padding-bottom:26px}
+ body.wv-premium-entry.entry-mode.layout-modern .entryRight{padding:12px 15px}
+ body.wv-premium-entry #activation #wvDetachedEntry{margin:5px 0;padding:6px 8px}
+ body.wv-premium-entry.wv-entry-list-detached.layout-modern #entryLoginMount label{
+  display:grid;grid-template-columns:88px minmax(0,1fr);align-items:center;gap:6px;margin:3px 0;line-height:1.1
+ }
+ body.wv-premium-entry.wv-entry-list-detached.layout-modern #entryLoginMount input{margin:0;padding:6px;font-size:13px}
+ body.wv-premium-entry.wv-entry-list-detached.layout-modern .entryLogin h1{margin:3px 0}
+ body.wv-premium-entry.wv-entry-list-detached.layout-modern .entryInfo{margin-top:6px;padding-top:5px}
+}
 body.wv-tv-focus:not(.entry-mode) #wvLayoutChoices button.tv-focused,
 .wvLayoutChoices button:focus-visible{outline:3px solid #d1a2ff!important;outline-offset:-3px!important}
 
@@ -5129,10 +5160,10 @@ function confirmLeaveList(){
 }
 var detachedEntry=false;
 function showDetachedEntry(d){
- var first=!detachedEntry;detachedEntry=true;active=false;
+ var first=!detachedEntry;detachedEntry=true;active=false;document.body.classList.add('wv-entry-list-detached');
  show('catalog',false);show('activation',true);premiumEntryLogin(!!d.provider_login);
- var footer=document.querySelector('.entryFooter'),msg=$('wvDetachedEntry');
- if(!msg){msg=el('span','','Você saiu da lista. Entre com outra.');msg.id='wvDetachedEntry';msg.setAttribute('role','status');footer.appendChild(msg)}
+ var check=$('check'),msg=$('wvDetachedEntry');
+ if(!msg){msg=el('p','','Você saiu da lista. Entre com outra.');msg.id='wvDetachedEntry';msg.setAttribute('role','status');check.parentNode.insertBefore(msg,check)}
  $('state').textContent='Licença ativa. Escolha uma lista vinculada ou entre com os dados do seu provedor.';
  if(first){
   var box=el('div');box.id='wvEntryListChoices';$('check').parentNode.insertBefore(box,$('check'));
@@ -5146,7 +5177,7 @@ function showDetachedEntry(d){
  }
 }
 function clearDetachedEntry(){
- detachedEntry=false;try{localStorage.removeItem('wv_list_detached_v1')}catch(e){}
+ detachedEntry=false;document.body.classList.remove('wv-entry-list-detached');try{localStorage.removeItem('wv_list_detached_v1')}catch(e){}
  ['wvEntryListChoices','wvDetachedEntry'].forEach(function(id){var node=$(id);if(node)node.remove()})
 }
 function exitToMsx(confirmed){
@@ -7670,7 +7701,10 @@ class Handler(BaseHTTPRequestHandler):
                 if status=='active' and CATALOG_V3 is not None:
                     owner=CATALOG_V3.selected_owner(r['code'])
                     if owner is None:
-                        result.update({'playlist_detached':True,'revision':'','provider_login':bool(allowed)})
+                        # Return this device's rotating display code without changing
+                        # the independent claimable-device checks in the admin action.
+                        result.update({'playlist_detached':True,'revision':'','provider_login':bool(allowed),
+                            'pairing_pin':pairing_pin(r['tokenhash'],now//300)})
                         return self.send(200,result,headers={'Cache-Control':'no-store'})
                     with CATALOG_V3.store.connect() as c: a=CATALOG_V3._active(c,owner)
                     if a:

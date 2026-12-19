@@ -5,6 +5,25 @@ from playwright.sync_api import expect
 import test_tv_home_profile_cache as fixture
 
 
+def assert_action_contrast(test, locator):
+    rgb = locator.evaluate("""b=>{
+        const s=getComputedStyle(b),r=b.getBoundingClientRect();
+        return [s.color,s.backgroundColor,s.backgroundImage,s.opacity,s.outlineStyle,
+            parseFloat(s.outlineWidth),r.width,r.height]
+    }""")
+    thumb = lambda n: n/12.92 if n<=.04045 else ((n+.055)/1.055)**2.4
+    def luminance(color):
+        # Computed sRGB values, not hand-picked design swatches. The
+        # surface must be fully opaque with no gradient/image blend.
+        test.assertTrue(color.startswith('rgb('), color)
+        return sum(k*thumb(int(c)/255) for c,k in zip(color[4:-1].split(', '),(.2126,.7152,.0722)))
+    fg,bg = sorted([luminance(rgb[0]),luminance(rgb[1])])
+    test.assertGreaterEqual((bg+.05)/(fg+.05),7,rgb)
+    test.assertEqual(rgb[2:4],['none','1'])
+    test.assertGreater(rgb[6]*rgb[7],0)
+    return rgb[4:6]
+
+
 class MsxEntryLayoutTests(unittest.TestCase):
     setUp = fixture.HomeTvProfileCacheTests.setUp
     open_page = fixture.HomeTvProfileCacheTests.open_page
@@ -123,6 +142,27 @@ class MsxEntryLayoutTests(unittest.TestCase):
                         page.keyboard.press('Enter')
                     expect(check).to_be_focused()
                     page.close()
+
+    def test_entry_button_contrast_focused_and_idle_in_all_modes(self):
+        for mode in ('modern','classic'):
+            for lite in (False,True):
+                for width,height in ((960,540),(1280,720),(1920,1080)):
+                    with self.subTest(mode=mode,lite=lite,resolution=(width,height)):
+                        page=self.entry('Android TV; wv; Chrome/110.0',width,height,mode=mode,authorized=True,
+                            script="localStorage.setItem('wv_performance_mode_v1',"+json.dumps('1' if lite else '0')+");")
+                        self.assertEqual(page.locator('body.perf-lite').count(),int(lite))
+                        check=page.locator('#check')
+                        login=page.get_by_role('button',name='Entrar',exact=True)
+                        expect(check).to_be_focused()
+                        self.assertEqual(assert_action_contrast(self,check),['solid',3])
+                        assert_action_contrast(self,login)
+                        page.keyboard.press('ArrowUp')
+                        expect(login).to_be_focused()
+                        self.assertEqual(assert_action_contrast(self,login),['solid',3])
+                        assert_action_contrast(self,check)
+                        page.keyboard.press('ArrowDown')
+                        expect(check).to_be_focused()
+                        page.close()
 
     def test_profile_live_choice_and_persistence(self):
         page=self.page
