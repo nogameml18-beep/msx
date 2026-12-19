@@ -86,6 +86,57 @@ class MsxEntryLayoutTests(unittest.TestCase):
                 expect(page.locator('#entryExitMsx')).to_have_count(0)
                 page.close()
 
+    def test_mac_activation_fits_a_single_landscape_viewport(self):
+        for mode in ('modern','classic'):
+            for width,height in ((568,360),(640,360),(800,450),(960,540),(1920,1080)):
+                with self.subTest(mode=mode,resolution=(width,height)):
+                    page=self.entry('Android TV; wv; Chrome/110.0',width,height,mode=mode)
+                    title=page.get_by_role('heading',name='Ativação por MAC',exact=True)
+                    mac=page.locator('#activation .entryInfo')
+                    state=page.locator('#state')
+                    steps=page.locator('#activation .entrySteps')
+                    check=page.locator('#check')
+                    brand=page.locator('#activation .entryBrand')
+                    footer=page.get_by_text('WhoVision · Ativação remota pelo administrador · V3',exact=True)
+                    expect(title).to_be_visible(timeout=1500)
+                    expect(brand.get_by_text('SMART TV PLAYER',exact=True)).to_be_visible()
+                    expect(mac.get_by_text('MAC VIRTUAL DO DISPOSITIVO',exact=True)).to_be_visible()
+                    expect(state).to_have_text('Aguardando liberação pelo painel.')
+                    expect(steps.locator('li')).to_have_count(3)
+                    expect(check).to_be_focused()
+                    for loc in (title,mac,state,steps,check,brand,footer):
+                        expect(loc).to_be_visible()
+                        box=loc.bounding_box()
+                        self.assertGreater(box['width']*box['height'],0,box)
+                        self.assertGreaterEqual(min(box['x'],box['y']),0,box)
+                        self.assertLessEqual(box['x']+box['width'],width,box)
+                        self.assertLessEqual(box['y']+box['height'],height,box)
+                    self.assertLess(mac.bounding_box()['x']+mac.bounding_box()['width'],state.bounding_box()['x'])
+                    step_box=steps.bounding_box()
+                    self.assertLess(step_box['y']+step_box['height'],check.bounding_box()['y'])
+                    self.assertEqual(page.evaluate("""()=>{
+                        const el=document.querySelector('#activation'), doc=document.scrollingElement;
+                        return [el.clientWidth,el.clientHeight,el.scrollWidth,el.scrollHeight,doc.scrollHeight]
+                    }"""),[width,height,width,height,height])
+                    self.assertEqual(assert_action_contrast(self,check),['solid',3])
+                    with page.expect_response('**/api/device/status'):
+                        page.keyboard.press('Enter')
+                    expect(check).to_be_focused()
+                    page.close()
+
+    def test_standalone_tv_mac_screen_and_remote_ok(self):
+        page=self.browser.new_page(viewport={'width':640,'height':360},user_agent='Android TV; wv; Chrome/110.0')
+        self.addCleanup(page.close)
+        page.goto(self.origin+'/tv')
+        expect(page.get_by_role('heading',name='Ativação por MAC')).to_be_visible()
+        expect(page.locator('#check')).to_be_focused()
+        expect(page.locator('#pairing')).to_contain_text('Código de vínculo:')
+        self.assertEqual(page.evaluate('document.scrollingElement.scrollHeight'),360)
+        self.assertLess(page.locator('#code').bounding_box()['x'],page.locator('#state').bounding_box()['x'])
+        self.assertEqual(assert_action_contrast(self,page.locator('#check')),['solid',3])
+        with page.expect_response('**/api/device/status'):
+            page.keyboard.press('Enter')
+
     def test_remote_form_and_activation_geometry_in_both_modes(self):
         for mode in ('modern','classic'):
             for width,height in ((960,540),(1280,720),(1920,1080)):
@@ -138,7 +189,7 @@ class MsxEntryLayoutTests(unittest.TestCase):
                     expect(page.locator('#cinemaExitCancel')).to_be_focused()
                     page.keyboard.press('Enter')
                     expect(check).to_be_focused()
-                    with page.expect_request('**/api/device/status'):
+                    with page.expect_response('**/api/device/status'):
                         page.keyboard.press('Enter')
                     expect(check).to_be_focused()
                     page.close()
