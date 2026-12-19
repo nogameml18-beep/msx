@@ -155,6 +155,31 @@ class HomeTvTests(unittest.TestCase):
                     expect(page.locator('#detailFacts')).to_contain_text('16 min')
                     page.keyboard.press('Escape')
                     expect(series).to_be_focused()
+                    # Back to the first shelf must snap to absolute top.
+                    page.evaluate("document.scrollingElement.scrollTop=1000")
+                    self.assertGreater(page.evaluate('document.scrollingElement.scrollTop'),0)
+                    page.keyboard.press('ArrowUp')
+                    expect(rank.first.locator('.tile').first).to_be_focused()
+                    page.wait_for_function('document.scrollingElement.scrollTop===0',timeout=900)
+                    before=rank.first.locator('.tile').first.element_handle()
+                    burst=page.evaluate("""async () => {
+                      const rect=Element.prototype.getBoundingClientRect;
+                      let reads=0,changes=0;
+                      const count=()=>changes++;document.addEventListener('focusin',count);
+                      Element.prototype.getBoundingClientRect=function(){reads++;return rect.apply(this,arguments)};
+                      const start=document.activeElement;
+                      for(let n=0;n<15;n++)start.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',repeat:n>0,bubbles:true,cancelable:true}));
+                      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+                      Element.prototype.getBoundingClientRect=rect;document.removeEventListener('focusin',count);
+                      return {reads,changes}
+                    }""")
+                    expect(rank.first.locator('.tile').last).to_be_focused()
+                    self.assertLessEqual(burst['changes'],1)
+                    self.assertLessEqual(burst['reads'],2)
+                    self.assertTrue(rank.first.locator('.tile').first.evaluate('(item,previous)=>item===previous',before))
+                    page.keyboard.press('ArrowUp')
+                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    self.assertEqual(page.evaluate('document.scrollingElement.scrollTop'),0)
                     page.locator('#topNav [data-nav=live]').click()
                     expect(page.locator('.liveCinema .channelButton').first).to_be_visible()
                     expect(page.locator('.liveCinema')).to_contain_text('COMBATE')

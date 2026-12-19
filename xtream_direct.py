@@ -324,10 +324,16 @@ class XtreamDirect:
                 if (kind=='movie' and not SAFE_EXT.fullmatch(ext)) or (category,ident) in records:continue
                 name=str(row.get('name') or 'Sem título')[:240]
                 date=str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or '')
-                records[(category,ident)]=({'name':name,'id':ident,'category':category,
-                    'category_name':categories[category],'kind':kind,'logo':logo,
-                    'year':date[:10],'rating':number(row.get('rating')) or number(row.get('rating_5based'))*2,
-                    'added_at':added_timestamp(row.get('added'),now)},ext)
+                item={'name':name,'id':ident,'category':category,
+                      'category_name':categories[category],'kind':kind,'logo':logo,
+                      'year':date[:10],'rating':number(row.get('rating')) or number(row.get('rating_5based'))*2,
+                      'added_at':added_timestamp(row.get('added'),now)}
+                # Lightweight metadata already present in the VOD listing.
+                # Do not fetch details for every tile or return the provider's raw record.
+                for field,cap in (('genre',120),('duration',32),('plot',350)):
+                    value=row.get(field)
+                    if isinstance(value,str) and value.strip():item[field]=value.strip()[:cap]
+                records[(category,ident)]=(item,ext)
         try:collect(self._cached(owner,revision,source,action))
         except (ValueError,OSError):pass
         # Some upstreams only serve filtered categories. Visit a bounded
