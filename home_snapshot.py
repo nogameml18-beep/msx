@@ -110,6 +110,23 @@ class HomeCache:
         self.rows.move_to_end(key)
         while len(self.rows)>_CAP:self.rows.popitem(last=False)
 
+    def invalidate(self,owner,revision,mode):
+        """Expire the refreshed owner's rails; never reuse a pre-refresh flight."""
+        keys=[(owner,revision,mode,kind) for kind in ('movie','series')]
+        with self.disk_lock:
+            with self.lock:
+                for key in keys:
+                    row=self.rows.get(key)
+                    if row:self.rows[key]=(row[0],row[1],0)
+                    self.failed.pop(key,None)
+                    job=self.flights.pop(key,None)
+                    if job:job.set()
+            for key in keys:
+                file=self._file(key)
+                if file:
+                    try:file.unlink(missing_ok=True)
+                    except OSError:pass
+
     def _file(self,key):
         return self.directory/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+'.json') if self.directory else None
 
@@ -126,7 +143,7 @@ class HomeCache:
             return (value['at'],rows,self.fresh if all(r.get('logo') for r in rows) else 0) if rows else None
         except (OSError,ValueError,TypeError,KeyError,OverflowError):return None
 
-    def _save(self,key,row):
+    def _save(self,key,row,job=None):
         file=self._file(key)
         if not file:return
         # Only persist static artwork without signed or provider URL paths.
@@ -138,6 +155,9 @@ class HomeCache:
         temp=None
         try:
             with self.disk_lock:
+                if job is not None:
+                    with self.lock:
+                        if self.flights.get(key) is not job:return
                 self.directory.mkdir(parents=True,mode=0o700,exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=self.directory,delete=False) as handle:
                     temp=handle.name;handle.write(payload)
@@ -157,12 +177,15 @@ class HomeCache:
         try:
             disk=self._load(key) if load else None
             if disk:
-                with self.lock:self._remember(key,disk)
+                with self.lock:
+                    if self.flights.get(key) is not job:return
+                    self._remember(key,disk)
                 job.set()
                 if self.clock()-disk[0]<disk[2]:return
             raw,ttl=calculate()
             rows=snapshot(raw,key[-1])
             with self.lock:
+                if self.flights.get(key) is not job:return
                 previous=self.rows.get(key)
                 # An empty upstream scan isn't allowed to replace useful stale data.
                 if not rows and previous and previous[1]:raise ValueError('empty refresh')
@@ -170,15 +193,16 @@ class HomeCache:
                 self._remember(key,row)
                 self.failed.pop(key,None)
             job.set()
-            if rows and ttl is None:self._save(key,row)
+            if rows and ttl is None:self._save(key,row,job)
         except Exception as exc:
             # Avoid upstream exception contents (which may contain credentials).
             _LOG.debug('Home cache refresh failed: %s',type(exc).__name__)
             with self.lock:
-                self.failed[key]=self.clock()+self.retry
-                self.failed.move_to_end(key)
-                while len(self.failed)>_CAP:self.failed.popitem(last=False)
+                if self.flights.get(key) is job:
+                    self.failed[key]=self.clock()+self.retry
+                    self.failed.move_to_end(key)
+                    while len(self.failed)>_CAP:self.failed.popitem(last=False)
         finally:
             with self.lock:
-                self.flights.pop(key,None)
+                if self.flights.get(key) is job:self.flights.pop(key)
                 job.set()

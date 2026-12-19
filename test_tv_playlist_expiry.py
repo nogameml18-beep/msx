@@ -1,8 +1,11 @@
+import contextlib
+import io
 import json
 import threading
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect
 
@@ -66,6 +69,59 @@ class PlaylistExpiryTests(unittest.TestCase):
             fetch.return_value=(b'',{'user_info':{'auth':0,'status':'Disabled','exp_date':'1700000000'}})
             self.assertIsNone(direct.account_expiry({}))
 
+    def test_topbar_refresh_really_refreshes_provider_reapplies_expiry_and_locks(self):
+        catalog=server.CATALOG_V3
+        cache=PlaylistExpiryCache()
+        base=home_fixture.public_art_provider
+        started=threading.Event()
+        release=threading.Event()
+        updated=threading.Event()
+        old_expiry=int(time.time())+7*86400
+        new_expiry=int(time.time())+4*86400
+        page=self.page
+        requests=[]
+        page.on('request',lambda request: requests.append(request.post_data_json)
+                if request.url.endswith('/api/device/playlists/refresh') else None)
+        @contextlib.contextmanager
+        def provider(url):
+            action=parse_qs(urlsplit(url).query).get('action',[''])[0]
+            if action=='get_live_categories' and updated.is_set():
+                started.set()
+                release.wait(8)
+            with base(url) as stream:
+                body=stream.read()
+            if action=='get_vod_streams' and updated.is_set():
+                body=body.replace(b'Aurora',b'Alvorada')
+            yield io.BytesIO(body)
+        def account(_):return new_expiry if updated.is_set() else old_expiry
+        with patch.object(server,'PLAYLIST_EXPIRY',cache),patch.object(catalog.direct,'opener',provider),patch.object(catalog.direct,'account_expiry',side_effect=account):
+            page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.device['token'])+');')
+            page.goto(self.origin+'/tv?from=msx')
+            self.home(page)
+            self.assertEqual(page.request.post(self.origin+'/api/device/playlists/refresh',data={
+                'token':'other-token','playlist':self.device['code'],'revision':self.revision}).status,401)
+            toolbar=page.locator('#refresh')
+            toolbar.focus()
+            updated.set()
+            try:
+                page.keyboard.press('Enter')
+                expect(toolbar).to_have_attribute('aria-busy','true')
+                expect(page.locator('#wvPlaylistRefreshToast')).to_have_text('Atualizando lista...')
+                self.assertTrue(started.wait(3),requests)
+                page.keyboard.press('Enter')
+                toolbar.click()
+                self.assertEqual(len(requests),1)
+                self.assertEqual((requests[0]['playlist'],requests[0]['revision']),(self.device['code'],self.revision))
+                expect(toolbar).to_be_focused()
+            finally:
+                release.set()
+            expect(page.locator('#wvPlaylistRefreshToast')).to_have_text('Lista atualizada com sucesso')
+            expect(toolbar).to_be_focused()
+            expect(page.locator('#expiryNotice')).to_have_text('Vence em 4 dias',timeout=7500)
+            expect(page.locator('.homeHero h1')).to_have_text('Alvorada',timeout=10000)
+            expect(page.locator('.homeRankings .tile').filter(has_text='Alvorada').first).to_be_visible()
+            expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Principal')
+
     def test_real_header_expiry_status_and_exit_cancel_at_tv_resolutions(self):
         for width,height in ((1280,720),(1920,1080)):
             with self.subTest(size=(width,height)):
@@ -79,6 +135,9 @@ class PlaylistExpiryTests(unittest.TestCase):
                     payload['playlist_exp_date']=last['expiry']
                     route.fulfill(response=response,json=payload)
                 page.route('**/api/device/status',status)
+                # This badge matrix changes mock time/expiry six times; do not
+                # consume the production provider-refresh quota in a visual test.
+                page.route('**/api/device/playlists/refresh',lambda r:r.fulfill(status=200,json={'state':'ready','mode':'xtream'}))
                 page.goto(self.origin+'/tv?from=msx')
                 self.home(page)
                 badge=page.locator('#expiryNotice')
