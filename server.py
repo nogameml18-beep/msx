@@ -716,7 +716,22 @@ body.wvHome.wvHomeTrack .wvHomeView{
  --wvPivotCard:min(calc((94vw - 82px) / 7.6),calc((var(--wvPivotShelf) - 76px) / 1.5));
 }
 body.wvHome.wvHomeTrack:not(.entry-mode) #catalog{background:#000}
-body.wvHome.wvHomeTrack #content .homeHero{width:auto;height:calc((100vh - var(--wvPivotHeader)) / 2 - 24px);min-height:0;margin:0 -3vw var(--wvPivotHeader)}
+/* The content gutter belongs to the shelves, not the Hero artwork. The
+   artwork shares its own viewport-wide plane with the soft fades; only the
+   outer TV viewport clips it when the shelf camera moves. */
+body.wvHome.wvHomeTrack #content .homeHero{
+ left:calc(50% - 50vw);width:100vw;max-width:none;min-height:0;overflow:visible;
+ height:calc((100vh - var(--wvPivotHeader)) / 2 - 24px);margin:0 0 var(--wvPivotHeader)
+}
+body.wvHome.wvHomeTrack #content .homeHero>.wvHeroBackdrop{
+ display:block;inset:0;width:100%;height:100%;max-width:none;max-height:none;
+ object-fit:cover;object-position:center 20%;
+}
+body.wvHome.wvHomeTrack #content .homeHero::after{
+ background:linear-gradient(90deg,#000 0%,rgba(0,0,0,.94) 20%,rgba(0,0,0,.72) 42%,rgba(0,0,0,.18) 76%,transparent 100%),
+            linear-gradient(0deg,#000 0%,rgba(0,0,0,.84) 12%,transparent 57%),
+            linear-gradient(180deg,rgba(0,0,0,.28) 0%,transparent 34%);
+}
 body.wvHome.wvHomeTrack .wvHeroRating{color:#ffda69}
 body.wvHome:not(.wvHomeTrack) .wvHeroCommand .dots{position:absolute;right:4vw;bottom:12px;z-index:2}
 body.wvHome:not(.wvHomeTrack) .wvHeroCommand .dots[hidden]{display:none}
