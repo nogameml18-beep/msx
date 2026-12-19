@@ -892,10 +892,12 @@ body.wvVodBrowse:not(.entry-mode) #content{
 }
 body.wvVodBrowse:not(.wvVodMenu) .stage>.top,
 body.wvVodBrowse .mobileNav{display:none!important}
-.wvVodViewport[aria-busy=true] .wvVodStatus:not([hidden]){
- position:relative;align-self:start;justify-self:start;margin:24px;color:#eee;
- background:#21182e;padding:9px 14px;border-radius:8px;font-size:clamp(14px,1.5vw,21px)
+.wvVodTrack[aria-hidden=true]{pointer-events:none}
+.wvVodViewport .wvVodStatus:not([hidden]){
+ position:absolute;z-index:2;top:10px;left:10px;margin:0;max-width:calc(100% - 20px);color:#eee;
+ background:#21182e;padding:9px 14px;border-radius:8px;font-size:clamp(14px,1.5vw,21px);pointer-events:none
 }
+.wvVodViewport .wvVodStatus[data-partial=true]{top:auto;bottom:10px}
 body.wvVodBrowse.wvVodMenu .stage>.top{
  position:fixed;top:0;left:0;right:0;width:100%;max-width:100%;z-index:32;
  min-height:clamp(64px,8vh,74px);padding:6px clamp(18px,3vw,44px);
@@ -2196,27 +2198,23 @@ function mountMsxVod(c,kind){
      generation=0,dataController=null,detailController=null,focusTimer=null,resize=null,clockTimer=null,pendingCardOpener=null,
      detailCache=new Map(),memories=Object.create(null),activeKey='',activeBackdrop='',paintGeneration=0,imageGeneration=0,
      disposed=false,positioned=false,restoreTarget=null,indexError=false,pendingFocus=false,
-     catalogLoadedAt=0,vodRevalidation=0,vodRefreshPending=false,tabReturn=null,
+     catalogLoadedAt=0,vodRevalidation=0,vodRefreshPending=false,
      posterIdlePending=false,posterWarmActive=0;
- var localItems=null,previousPersonal='',buttonIndexes=new WeakMap(),categoryTimer=0,categoryEntry=null;
+ var localItems=null,previousPersonal='',buttonIndexes=new WeakMap(),categoryEntry=null,
+     categoryIndex=new Map(),queryPages=new Map(),partialAll=false,displayedRestricted=false,staging=false,tabSuspended=false;
  var view={root:root,kind:kind,scope:scope,order:order,viewport:viewport,columns:function(){return 6},valid:valid,selectedId:function(){return selected},
   sidebar:function(){return buttons},sidebarIndex:function(node){return buttonIndexes.get(node)},activeCategory:function(){return byCategory[selected]||byCategory.all},card:function(n){return cards[n]||null},
-  focusCard:focusCard,enterCategory:enterCategory,lastIndex:function(){return last},total:function(){return count},isLoading:function(){return !!Object.keys(flight).length},
+  focusCard:focusCard,enterCategory:enterCategory,enterGrid:enterGrid,lastIndex:function(){return last},total:function(){return count},isLoading:function(){return !!Object.keys(flight).length},
   searchOpen:function(){return !!$('wvVodSearchDialog')},openSearch:openSearch,focusSearch:function(){focus($('wvVodSearchInput'))},
   closeSearch:closeSearch,restore:restore,refreshPersonal:syncSidebar,resume:resume,suspend:suspend,detach:detach,revalidate:revalidate};
  msxVodView=msxVodSessions[kind]=view;c.textContent='';c.appendChild(root);document.body.classList.add('wvVodBrowse');
  root.addEventListener('focusin',function(e){
-  var node=e.target;clearTimeout(categoryTimer);
+  var node=e.target;
   if(categoryEntry&&categoryEntry.node!==node)categoryEntry=null;
   if(!node.hasAttribute('data-vod-index')){cancelDetails();activeKey=''}
-  var id=node.dataset&&node.dataset.vodCategory;
-  if(!id||id==='search'||node._wvAdult||id===selected)return;
-  categoryTimer=setTimeout(function(){
-   if(valid()&&document.activeElement===node&&!node._wvAdult&&remoteRoot()===document)change(id,false)
-  },240)
  });
  startWatching();
- drawOrder();syncSidebar();measure();loadFirst(false);
+ drawOrder();syncSidebar();measure();msxVodCategoryFocus(view,byCategory.all);loadFirst(false);
  return true;
 
  function alive(){return !disposed&&msxVodSessions[kind]===view&&active&&msxVodScope(kind)===scope&&v3&&v3.version===version}
@@ -2234,30 +2232,29 @@ function mountMsxVod(c,kind){
  function currentKey(){return selected+'|'+effectiveSort()+'|'+term}
  function rememberPosition(){memories[currentKey()]={index:last,row:rowFirst}}
  function forgetPosition(){last=0;rowFirst=0;requested=-1;positioned=false}
- function change(id,explicit){
-  var button=byCategory[id];
-  if(!valid()||!button||button._wvAdult&&!explicit)return;
-  if(id===selected){if(indexError)loadFirst(false);return}
-  rememberPosition();selected=id;term='';sort=id==='recent'?2:0;
-  forgetPosition();showMemory(null);
-  syncSidebar();drawOrder();loadFirst(false)
- }
- function enterCategory(button,explicit){
-  if(!valid()||!button||button._wvAdult&&!explicit)return;
-  clearTimeout(categoryTimer);
+ function enterCategory(button){
+  if(!valid()||!button)return;
   var id=button.dataset.vodCategory;
+  if(document.activeElement!==button)msxVodCategoryFocus(view,button);
   if(id==='search'){openSearch(button);return}
-  categoryEntry={node:button,id:id};change(id,explicit);focusCategoryResult()
+  categoryEntry={node:button,id:id};
+  if(id===selected&&!indexError&&positioned){focusCategoryResult();return}
+  if(id!==selected){rememberPosition();selected=id;term='';sort=id==='recent'?2:0;drawOrder();syncSidebar()}
+  forgetPosition();loadFirst(false)
+ }
+ function enterGrid(){
+  if(!valid())return;
+  if(!focusCard(last)&&staging)categoryEntry={node:document.activeElement,id:selected}
  }
  function focusCategoryResult(){
   var pending=categoryEntry;
   if(!pending||!valid()||pending.id!==selected)return;
-  if(document.activeElement!==pending.node){categoryEntry=null;return}
+  if(document.activeElement!==pending.node||remoteRoot()!==document||msxVodState(view).menu){categoryEntry=null;return}
   if(!count||!rowPx||!rowAt(0))return;
   categoryEntry=null;focusCard(0)
  }
  function makeCategory(id,label,glyph,host){
-  var b=btn('',function(){enterCategory(b,true)},'wvVodCategory');b.dataset.vodCategory=id;
+  var b=btn('',function(){enterCategory(b)},'wvVodCategory');b.dataset.vodCategory=id;
   if(glyph)b.appendChild(el('span','wvVodCategoryIcon',glyph));
   var name=el('span','wvVodCategoryName',label),n=el('span','wvVodCategoryCount');b.appendChild(name);b.appendChild(n);b._wvCount=n;b._wvName=name;
   byCategory[id]=b;host.appendChild(b);return b
@@ -2287,10 +2284,14 @@ function mountMsxVod(c,kind){
    b._wvCount.textContent=n==null?'':Number(n).toLocaleString('pt-BR')
   })
  }
+ function updateCategoryIndex(groups){
+  if(!Array.isArray(groups))return;
+  catalogCategories=groups;categoryIndex=new Map(groups.map(function(g){return [String(g.id),g]}))
+ }
  function normalize(row){
-  var id=String(row.category==null?'':row.category),cat=catalogCategories.find(function(g){return String(g.id)===id});
+  var id=String(row.category==null?'':row.category),cat=categoryIndex.get(id);
   return Object.assign({},row,{kind:kind,direct:direct,version:version,category:id,
-   group:row.category_name||(cat&&cat.name)||row.group||id})
+   adult:row.adult===true||!!(cat&&cat.adult),group:row.category_name||(cat&&cat.name)||row.group||id})
  }
  function personalRows(mode){
   var result=[],seen=Object.create(null);
@@ -2317,19 +2318,32 @@ function mountMsxVod(c,kind){
  }
  function loadFirst(reveal){
   generation++;if(dataController)dataController.abort();dataController=typeof AbortController==='function'?new AbortController():null;
-  cancelDetails();activeKey='';setBackdrop('');flight=Object.create(null);pages=Object.create(null);
-  rows=Object.create(null);cards=Object.create(null);track.textContent='';track.style.transform='';positioned=false;indexError=false;
-  viewport.setAttribute('aria-busy','true');status.hidden=false;status.textContent='Carregando catálogo…';count=0;requested=reveal?last:-1;
+  cancelDetails();activeKey='';flight=Object.create(null);pages=Object.create(null);
+  positioned=false;indexError=false;staging=true;partialAll=false;count=0;requested=reveal?last:-1;
+  if(displayedRestricted)replaceTrack();
+  viewport.setAttribute('aria-busy','true');track.setAttribute('aria-hidden','true');track.inert=true;
+  Object.keys(cards).forEach(function(k){cards[k].tabIndex=-1});
+  status.removeAttribute('data-partial');
+  status.hidden=false;status.textContent=selected==='all'?'Carregando catálogo…':'Carregando '+(byCategory[selected]&&byCategory[selected]._wvName.textContent||'resultados')+'…';
   pendingFocus=reveal;localItems=selected==='favorite'||selected==='continue'?sortPersonal(personalRows(selected)):null;
   if(localItems){previousPersonal=localItems.map(itemKey).join('|');firstResult(localItems.length);return}
   loadPage(Math.floor(last/96)*96)
  }
+ function replaceTrack(){
+  rows=Object.create(null);cards=Object.create(null);track.textContent='';track.style.transform=''
+ }
  function firstResult(total){
+  if(staging)replaceTrack();
+  staging=false;track.inert=false;track.removeAttribute('aria-hidden');
   count=total;last=Math.max(0,Math.min(last,count-1));
   rowFirst=Math.min(Math.max(0,Math.ceil(count/6)-2),rowFirst,Math.floor(last/6));
-  viewport.removeAttribute('aria-busy');status.hidden=!!total;
-  if(!total)status.textContent=selected==='search'?'Nenhum título encontrado.':selected==='favorite'?'Nenhum favorito nesta lista.':selected==='continue'?'Nenhuma reprodução para continuar.':'Nenhum título nesta categoria.';
-  renderWindow(!positioned);showMemory(rowAt(last));if(pendingFocus&&total){pendingFocus=false;focusCard(last)}focusCategoryResult()
+  displayedRestricted=!!(byCategory[selected]&&byCategory[selected]._wvAdult);
+  viewport.removeAttribute('aria-busy');status.hidden=!!total&&!partialAll;
+  if(partialAll&&total)status.setAttribute('data-partial','true');else status.removeAttribute('data-partial');
+  if(partialAll)status.textContent=total?'O provedor não fornece a lista completa. Abra uma categoria para ver mais títulos.':'Lista geral indisponível. Escolha uma categoria.';
+  else if(!total)status.textContent=selected==='search'?'Nenhum título encontrado.':selected==='favorite'?'Nenhum título em Favoritos ainda.':selected==='continue'?'Nenhum título em Continuar ainda.':'Nenhum título nesta categoria.';
+  renderWindow(!positioned);showMemory(rowAt(last));setBackdrop(rowAt(last)&&rowAt(last).backdrop);
+  if(pendingFocus&&total){pendingFocus=false;requested=-1;focusCard(last)}focusCategoryResult()
  }
  function pageParams(offset){
   var request={token:auth,version:version,kind:kind,order:sortKeys[effectiveSort()],offset:offset,limit:96,
@@ -2344,18 +2358,28 @@ function mountMsxVod(c,kind){
  }
  function loadPage(offset){
   if(!valid()||localItems||flight[offset]||pages[offset])return Promise.resolve();
-  var n=generation,request=pageParams(offset),prime=selected==='all'&&sort===0&&offset===0?msxVodPrimed[kind]:null;
+  var n=generation,request=pageParams(offset),cacheKey=currentKey()+'|'+offset,prime=selected==='all'&&sort===0&&offset===0?msxVodPrimed[kind]:null;
   function fetchPage(){return boundedCheck('catalog/vod-browse',request,15000,dataController&&dataController.signal)}
   if(prime&&(prime.scope!==scope||Date.now()-prime.at>=180000))prime=null;
   function received(d){
    if(!alive()||n!==generation)return;
    if(!d||d.version!==version){rejected();return}
-   delete flight[offset];indexError=false;catalogLoadedAt=Date.now();
-   if(Array.isArray(d.categories))catalogCategories=d.categories;
+   delete flight[offset];indexError=false;catalogLoadedAt=d.cachedAt||Date.now();
+   updateCategoryIndex(d.categories);
    if(Number.isFinite(d.catalog_total))catalogTotal=d.catalog_total;
    if(Number.isFinite(d.recent_total))recentTotal=d.recent_total;
-   syncSidebar();
-   pages[offset]=(d.items||[]).map(normalize);count=Math.max(0,Number(d.total)||0);
+   partialAll=d.partial_all===true;syncSidebar();
+   pages[offset]=d.normalized||(d.items||[]).map(normalize);count=Math.max(0,Number(d.total)||0);
+   // Only bounded windows, already family-filtered by the server. Never keep
+   // a restricted category or arbitrary searches in the cross-tab page cache.
+   if(!request.adult_category&&!request.query){
+    queryPages.delete(cacheKey);
+    queryPages.set(cacheKey,{version:version,normalized:pages[offset],total:count,partial_all:partialAll,cachedAt:catalogLoadedAt});
+    if(queryPages.size>15){
+     var oldest=queryPages.keys().next().value;
+     queryPages.delete(oldest==='all|0||0'?Array.from(queryPages.keys())[1]:oldest)
+    }
+   }
    // Keep a tiny sparse page cache around the selected window.
    var keys=Object.keys(pages).map(Number).sort(function(a,b){return Math.abs(a-last)-Math.abs(b-last)});
    keys.slice(6).forEach(function(k){delete pages[k]});
@@ -2369,6 +2393,8 @@ function mountMsxVod(c,kind){
    delete flight[offset];indexError=true;viewport.removeAttribute('aria-busy');status.hidden=false;status.textContent='Não foi possível carregar o catálogo. Pressione OK na categoria para tentar novamente.';
    requested=-1
   }
+  var cached=queryPages.get(cacheKey);
+  if(cached){received(cached);if(valid())revalidate(false);return Promise.resolve()}
   if(prime&&prime.response){received(prime.response);return Promise.resolve()}
   var p=(prime?prime.promise.then(function(d){return d||alive()&&n===generation&&fetchPage()}):fetchPage()).then(received,rejected);
   flight[offset]=p;return p
@@ -2416,7 +2442,7 @@ function mountMsxVod(c,kind){
   if(typeof requestIdleCallback==='function')requestIdleCallback(run,{timeout:600});else setTimeout(run,100)
  }
  function renderWindow(jump,move){
-  if(!rowPx||!count||!valid())return;
+  if(!rowPx||!count||!valid()||staging)return;
   var start=Math.max(0,rowFirst-1),end=Math.min(Math.ceil(count/6),rowFirst+5);
   for(var row=start;row<end;row++){
    var parent=rows[row];
@@ -2507,7 +2533,7 @@ function mountMsxVod(c,kind){
   },280)
  }
  function activate(i,b){
-  if(!valid())return;restoreTarget=b;rememberPosition();cancelDetails();
+  if(!valid()||staging||cards[Number(b.dataset.vodIndex)]!==b)return;restoreTarget=b;rememberPosition();cancelDetails();
   if(selected==='continue'&&i._wvContinueRecord){resumeItem(i._wvContinueRecord);return}
   var info=detailCache.get(detailKey(i));
   // Render the established dialog immediately. The actual play/episodes
@@ -2535,19 +2561,21 @@ function mountMsxVod(c,kind){
   window.removeEventListener('resize',measure);clearInterval(clockTimer);clockTimer=null
  }
  function resume(){
-  startWatching();restore();
-  if(!positioned&&pages[Math.floor(last/96)*96])firstResult(count);
-  if(tabReturn&&focus(tabReturn)){if(tabReturn.hasAttribute('data-vod-category'))msxVodCategoryFocus(view,tabReturn)}
-  else if(!focusCard(last))msxVodCategoryFocus(view,byCategory[selected]||byCategory.all);
-  tabReturn=null;revalidate(false)
+  startWatching();
+  // Episodes temporarily replace #content without a navigation/tab leave.
+  // Reattach that same catalog without resetting its category or sort.
+  if(!tabSuspended){restore();return}
+  tabSuspended=false;categoryEntry=null;restoreTarget=null;
+  var reload=selected!=='all'||sort!==0||last!==0||staging||indexError;
+  selected='all';sort=0;term='';searchOrigin=null;
+  syncSidebar();drawOrder();measure();msxVodCategoryFocus(view,byCategory.all);
+  if(reload){forgetPosition();loadFirst(false)}else revalidate(false)
  }
  function suspend(){
-  var state=msxVodState(view),returnTo=state.previous||document.activeElement;
-  if(root.contains(returnTo))tabReturn=returnTo;
-  stopWatching();cancelDetails();clearTimeout(categoryTimer);clearTimeout(vodRevalidation);categoryEntry=null;
+  tabSuspended=true;stopWatching();cancelDetails();clearTimeout(vodRevalidation);categoryEntry=null;
   var panel=msxVodView===view&&$('wvVodSearchDialog');if(panel)panel.remove();
-  // Do not silently re-enter a restricted category from a different tab.
-  if(byCategory[selected]&&byCategory[selected]._wvAdult){change('all');tabReturn=null}
+  // A restricted category must not be visible while another selection loads.
+  if(displayedRestricted)replaceTrack();
   if(root.parentNode)root.remove();
   if(msxVodView===view){document.body.classList.remove('wvVodBrowse','wvVodMenu');msxVodView=null}
  }
@@ -2556,7 +2584,7 @@ function mountMsxVod(c,kind){
   if(msxVodSessions[kind]===view)delete msxVodSessions[kind]
  }
  function revalidate(force){
-  if(force)catalogLoadedAt=0;
+  if(force){catalogLoadedAt=0;queryPages.clear()}
   if(!valid()||localItems||vodRefreshPending||!positioned||!force&&Date.now()-catalogLoadedAt<180000)return;
   clearTimeout(vodRevalidation);
   vodRevalidation=setTimeout(function(){
@@ -2568,11 +2596,14 @@ function mountMsxVod(c,kind){
      return homeWhenQuiet().then(function(quiet){
       if(!quiet||!valid()||generation!==epoch||!d||d.version!==version)return;
       catalogLoadedAt=Date.now();
-      if(Array.isArray(d.categories))catalogCategories=d.categories;
+      updateCategoryIndex(d.categories);
       if(Number.isFinite(d.catalog_total))catalogTotal=d.catalog_total;
       if(Number.isFinite(d.recent_total))recentTotal=d.recent_total;
       syncSidebar();
       var fresh=(d.items||[]).map(normalize),old=pages[offset]||[],total=Math.max(0,Number(d.total)||0);
+      partialAll=d.partial_all===true;
+      if(!params.adult_category&&!params.query)queryPages.set(currentKey()+'|'+offset,
+       {version:version,normalized:fresh,total:total,partial_all:partialAll,cachedAt:catalogLoadedAt});
       var key=function(i){return [itemKey(i),i.name,i.logo,i.year,i.plot,i.rating].join('|')};
       if(total===count&&fresh.length===old.length&&fresh.every(function(i,n){return key(i)===key(old[n])}))return;
       var focusInGrid=track.contains(document.activeElement),remembered=old[last-offset]&&itemKey(old[last-offset]);
@@ -5031,7 +5062,7 @@ function msxVodRemoteKey(event,key,node){
   return false
  }
  if(category>=0){
-  if(key==='ArrowRight'){if(!event.repeat)view.enterCategory(node,false)}
+  if(key==='ArrowRight'){if(!event.repeat)view.enterGrid()}
   else if(key==='ArrowUp'||key==='ArrowDown'){
    var step=categories[category+(key==='ArrowDown'?1:-1)];
    if(step)msxVodCategoryFocus(view,step);else if(category===0&&key==='ArrowUp'&&!event.repeat)msxVodShowMenu(view,true,node)
@@ -5481,7 +5512,7 @@ function tvPick(){
  if(root===document){
   var menu=vodMenu||document.body.classList.contains('wvUnifiedMenu'),main=$('content');
   if(menu||current==='home'&&!query)match=$('topNav').querySelector('[data-nav="'+current+'"]');
-  else match=focusTargets(main)[0];
+  else {var vod=msxVodCurrent();match=vod&&vod.activeCategory()||focusTargets(main)[0]}
   if(usableFocus(match))return match
  }
  return targets[0]||null

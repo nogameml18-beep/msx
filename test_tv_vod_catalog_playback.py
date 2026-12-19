@@ -40,6 +40,7 @@ class VodCatalogPlaybackTests(unittest.TestCase):
                 order=root.locator('#wvVodOrder')
                 order.focus();page.keyboard.press('Enter')
                 expect(order).to_have_accessible_name(re.compile(r'Ordenação:\s*Z[–-]A'))
+                expect(root.locator('.wvVodViewport')).not_to_have_attribute('aria-busy','true')
                 card=root.locator('.wvVodCard').nth(1)
                 expect(card).to_be_visible()
                 key=card.get_attribute('data-item-key')
