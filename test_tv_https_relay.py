@@ -32,6 +32,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         folder = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stopped = threading.Event()
         self.ts_started = threading.Event()
+        self.ts_connections = []
         self.fixture_requests = []
         self.use_real_media = False
         self.folder = folder
@@ -60,6 +61,8 @@ class TvHttpsRelayTests(unittest.TestCase):
                     self.send_response(200)
                     self.send_header('Content-Type','video/mp2t')
                     self.end_headers()
+                    stopped = threading.Event()
+                    parent.ts_connections.append(stopped)
                     parent.ts_started.set()
                     try:
                         chunk = (folder/'stream.ts').read_bytes() if parent.use_real_media else b'G'*4096
@@ -70,6 +73,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                     except OSError:
                         pass
                     finally:
+                        stopped.set()
                         parent.stopped.set()
                     return
                 elif path.startswith('/fixture') and path.endswith('.ts'):
@@ -221,7 +225,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         from playwright.sync_api import sync_playwright, expect
         self.setup_m3u()
         self.use_real_media=True
-        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=15','-t','6',
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=15','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','6',
                         '-c:v','libx264','-g','15','-pix_fmt','yuv420p','-movflags','faststart',str(self.folder/'video.mp4')],check=True)
         subprocess.run(['ffmpeg','-v','error','-i','video.mp4','-c','copy','-hls_time','1','-hls_list_size','0','fixture.m3u8'],
                        cwd=self.folder,check=True)
@@ -240,17 +244,74 @@ class TvHttpsRelayTests(unittest.TestCase):
             page.locator('#topNav [data-nav=live]').click()
             channels=page.locator('.channelButton')
             expect(channels).to_have_count(2)
-            for name in ['HLS local','TS local']:
-                b=channels.get_by_text(name)
-                if name=='HLS local':
-                    channels.filter(has_text=name).focus()
-                    page.wait_for_function("document.querySelector('.previewVideo')?.currentTime>0.1",timeout=9000)
-                b.click(timeout=5000)
-                page.wait_for_function("document.querySelector('#video').currentTime>0.1",timeout=12000)
+            def preview(name):
+                stage=page.locator('.wvPreviewStage')
+                expect(stage.locator('video')).to_have_attribute('aria-label','Prévia: '+name)
+                page.wait_for_function("""() => {
+                    const v=document.querySelector('.wvPreviewStage video');
+                    return v && v.readyState>=2 && v.videoWidth>0 && v.videoHeight>0 && v.currentTime>0.1;
+                }""",timeout=12000)
+                expect(page.locator('video')).to_have_count(1)
+                expect(stage.locator('.wvMediaLoading')).to_be_hidden()
+                self.assertTrue(stage.locator('video').evaluate("""v => {
+                    const box=v.getBoundingClientRect(), css=getComputedStyle(v);
+                    const cleanPlane=[v,v.parentElement,v.parentElement.parentElement].every(node => {
+                        const style=getComputedStyle(node);
+                        return style.transform==='none' && style.filter==='none' && style.clipPath==='none'
+                            && style.backdropFilter==='none' && (node===v || style.overflow==='visible')
+                            && style.borderRadius==='0px';
+                    });
+                    const pixel=document.elementFromPoint(box.left+box.width/2,box.top+box.height/2);
+                    const canvas=document.createElement('canvas');
+                    canvas.width=16; canvas.height=9;
+                    const context=canvas.getContext('2d');
+                    context.drawImage(v,0,0,16,9);
+                    const frame=context.getImageData(0,0,16,9).data;
+                    const hasColor=frame.some((n,index) => index%4!==3 && n>64);
+                    return v.hasAttribute('playsinline') && v.hasAttribute('webkit-playsinline')
+                      && box.width>0 && box.height>0 && css.opacity==='1' && css.visibility==='visible'
+                      && cleanPlane && hasColor && pixel===v;
+                }"""),'Preview video must have a visible, unclipped surface above the card')
+                # Sentinel on the original element, not just a matching ID on a new node.
+                self.assertTrue(stage.locator('video').evaluate('v => v === window.originalVideo'))
+
+            page.evaluate("window.originalVideo=document.querySelector('#video')")
+            hls=channels.filter(has_text='HLS local')
+            ts=channels.filter(has_text='TS local')
+            self.assertTrue(hls.evaluate('''button => {
+                button.focus();
+                const v=document.querySelector('.wvPreviewStage video');
+                const loading=v && v.parentElement.querySelector('.wvMediaLoading');
+                return loading && !loading.hidden && getComputedStyle(v).opacity==='1';
+            }'''),'the loader must not make the video surface transparent before playing')
+            preview('HLS local')
+            ts.focus()
+            preview('TS local')
+            self.assertTrue(self.ts_started.is_set())
+            hls.focus()
+            preview('HLS local')
+            self.assertTrue(self.stopped.wait(1),'switching preview did not close the idle TS origin')
+            for name,button in [('HLS local',hls),('TS local',ts)]:
+                button.focus()
+                preview(name)
+                before_full=self.ts_connections[-1] if name=='TS local' else None
+                page.keyboard.press('Enter')
+                expect(page.locator('#play')).to_be_visible()
+                page.wait_for_function("""() => {
+                    const v=document.querySelector('#play #video');
+                    return v===window.originalVideo && v.readyState>=2 && v.videoWidth>0
+                        && v.videoHeight>0 && v.currentTime>0.1;
+                }""",timeout=12000)
                 expect(page.locator('#playBlocked')).to_be_hidden()
+                before_exit=self.ts_connections[-1] if name=='TS local' else None
                 page.keyboard.press('Escape')
                 expect(page.locator('#play')).to_be_hidden()
-            self.assertTrue(self.stopped.wait(2),'upstream TS did not disconnect on playback close')
+                preview(name)
+                if name=='TS local':
+                    self.assertIsNot(before_full,before_exit)
+                    self.assertTrue(before_full.wait(1),'fullscreen did not close the former preview socket')
+                    self.assertTrue(before_exit.wait(1),'leaving fullscreen did not close the TS origin')
+                    self.assertIsNot(before_exit,self.ts_connections[-1])
             page.locator('#topNav [data-nav=movie]').click(timeout=5000)
             page.get_by_text('Filme local',exact=True).first.click()
             page.locator('#detailPlay').click(timeout=5000)

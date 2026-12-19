@@ -137,7 +137,7 @@ class BrowserTests(unittest.TestCase):
             page.keyboard.press('ArrowDown')
             expect(channels.nth(1)).to_be_focused()
             expect(page.locator('.wvPreviewStage .wvLoadingBrand')).to_have_text('WhoVision')
-            self.assertEqual(page.locator('.previewVideo').evaluate('v=>getComputedStyle(v).opacity'),'0')
+            self.assertEqual(page.locator('.previewVideo').evaluate('v=>getComputedStyle(v).opacity'),'1')
             page.wait_for_function("document.querySelector('.previewVideo').src.endsWith('/movie.webm')")
             self.assertEqual([str(i) for i in epg],['3'])
             page.evaluate("""() => {
@@ -150,10 +150,14 @@ class BrowserTests(unittest.TestCase):
             expect(page.locator('.wvFullLoading .wvLoadingBrand')).to_have_text('WhoVision')
             expect(page.locator('.wvFullLoading .wvLoadingSpinner')).to_be_visible()
             self.assertEqual(page.locator('#video').evaluate('v=>getComputedStyle(v).opacity'),'0')
-            self.assertTrue(page.evaluate("destroyed&&previousVideo.paused&&!previousVideo.srcObject&&!previousVideo.hasAttribute('src')"))
-            page.keyboard.press('Escape')
+            self.assertTrue(page.evaluate("destroyed&&previousVideo===document.querySelector('#play #video')&&!previousVideo.srcObject&&!previousVideo._wvMediaEngine"))
+            released=page.locator('#video').evaluate("""v => {
+                // Assert the fullscreen teardown synchronously, before the returning preview starts.
+                document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+                return v.paused&&!v.srcObject&&!v.hasAttribute('src')&&!v._wvMediaEngine;
+            }""")
+            self.assertTrue(released)
             expect(page.locator('#play')).to_be_hidden()
-            self.assertTrue(page.locator('#video').evaluate("v=>v.paused&&!v.srcObject&&!v.hasAttribute('src')&&!v._wvMediaEngine"))
 
             for route in pending:route.abort()
             page.close()
