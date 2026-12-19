@@ -101,9 +101,13 @@ class BrowserTests(unittest.TestCase):
             self.assertTrue(jobs.process_one())
             expect(page.locator('.homeHero')).to_be_visible(timeout=7500)
             expect(page.locator('#topNav .nav')).to_have_count(5)
-            page.locator('.homeSection .tile').first.focus()
+            movie_tiles=page.locator('.homeSection .tile')
+            movie_tiles.first.focus()
             page.keyboard.press('ArrowRight')
-            expect(page.locator('.homeHero h1')).to_have_text(page.locator(':focus').get_attribute('aria-label'))
+            # The D-pad commits focus on an animation frame. Check the
+            # expected next item, rather than sampling the prior :focus.
+            expect(movie_tiles.nth(1)).to_be_focused()
+            expect(page.locator('.homeHero h1')).to_have_text(movie_tiles.nth(1).get_attribute('aria-label'))
             admin('block')
             page.reload()
             expect(page.locator('#state')).to_contain_text('bloqueado')

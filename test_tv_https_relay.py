@@ -490,6 +490,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                     self.assertTrue(dialog.evaluate("""d=>{const r=d.getBoundingClientRect();return r.top===0&&r.bottom===innerHeight}"""))
                     for idx in range(4):expect(programs.nth(idx)).to_contain_text(f'Programa {idx+1}')
                     expect(programs.nth(current_slot-1)).to_be_focused()
+                    expect(dialog.locator('.tv-focused')).to_have_count(1)
                     expect(programs.nth(current_slot-1)).to_contain_text('AGORA')
                     if current_slot==4:
                         page.keyboard.press('ArrowUp');expect(programs.nth(2)).to_be_focused()
@@ -571,6 +572,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 page.keyboard.press('Enter')
                 page.locator('#wvQualityButton').click()
                 dialog=page.get_by_role('dialog',name='Selecionar qualidade')
+                expect(dialog.locator('.tv-focused')).to_have_count(1)
                 expect(dialog.locator('[data-quality-key]')).to_have_count(5)
                 expect(dialog.locator('[data-stable=true]')).to_have_text('HD')
                 dialog.get_by_role('button',name=label,exact=True).click()
@@ -854,7 +856,11 @@ class TvHttpsRelayTests(unittest.TestCase):
                         '-c:v','libx264','-g','15','-pix_fmt','yuv420p','-movflags','faststart',str(self.folder/'video.mp4')],check=True)
         subprocess.run(['ffmpeg','-v','error','-i','video.mp4','-c','copy','-hls_time','1','-hls_list_size','0','fixture.m3u8'],
                        cwd=self.folder,check=True)
-        subprocess.run(['ffmpeg','-v','error','-i','video.mp4','-c','copy','stream.ts'],cwd=self.folder,check=True)
+        # The fixture holds the TS connection idle after the first payload.
+        # Provide enough actual packets for the largest automatic buffer profile.
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15','-f','lavfi','-i',
+                        'sine=frequency=440:sample_rate=48000','-t','18','-c:v','libx264','-c:a','aac',
+                        '-g','15','-pix_fmt','yuv420p','stream.ts'],cwd=self.folder,check=True)
         origin=f'https://127.0.0.1:{self.http.server_port}'
         self.stack.enter_context(patch.object(server,'PUBLIC',origin))
         with sync_playwright() as p:

@@ -530,6 +530,66 @@ body.wvHome .homeHero{position:relative;isolation:isolate;align-items:flex-end;m
  .wvHome .homeHero .heroContent{max-width:100%}
  .wvHome .homeHero>.dots{bottom:12px;right:12px}
 }
+
+/* Unified D-pad cursor. Inset rings remain visible in native scrollports.
+   Never transform a video or one of its containers. The simple-selector rules
+   also cover older Tizen/webOS engines without :is(). */
+body.wv-tv-focus:not(.entry-mode) .tv-focused:not(video){
+ outline:4px solid #fff!important;outline-offset:-4px!important;
+ box-shadow:inset 0 0 0 6px #a855f7!important
+}
+body.wv-tv-focus:not(.entry-mode) .tv-poster-focused .poster,body.wv-tv-focus:not(.entry-mode) .tv-poster-focused .continueArt{
+ position:relative;outline:4px solid #fff!important;outline-offset:-4px!important;
+ box-shadow:inset 0 0 0 6px #a855f7!important;transform:scale(1.04);transition:transform 75ms ease!important
+}
+body.wv-tv-focus:not(.entry-mode) .tv-poster-focused .poster:after,body.wv-tv-focus:not(.entry-mode) .tv-poster-focused .continueArt:after{
+ content:'';position:absolute;inset:0;pointer-events:none;border:4px solid #fff;border-radius:inherit;z-index:5;box-shadow:inset 0 0 0 2px #a855f7
+}
+body.wv-tv-focus:not(.entry-mode) :is(button,input,select,textarea,a[href],.categoryButton,.channelButton,.tile,.continueTile){
+ transition:none!important
+}
+body.wv-tv-focus:not(.entry-mode) :is(.tile,.continueCard,.vodTile,.channelButton,.categoryButton,.episodeButton,.profileChoice){
+ contain:layout style
+}
+body.wv-tv-focus:not(.entry-mode) :is(.rail,.continueRail,.liveScroll,.wvDayPrograms,.wvQualityChoices){
+ scroll-behavior:auto;scroll-padding:6px 8px
+}
+body.wv-tv-focus:not(.entry-mode) :is(button,input,select,textarea,a[href],[tabindex]).tv-focused:not(video){
+ position:relative;z-index:3;outline:4px solid #fff!important;outline-offset:-4px!important;
+ box-shadow:inset 0 0 0 6px #a855f7!important;transition:none!important
+}
+body.wv-tv-focus:not(.entry-mode) :is(button,input,select,textarea,a[href]).tv-focused:not(.tile):not(.continueTile):not(.vodTile):not(.channelButton){
+ background:#2b1647!important;color:#fff!important
+}
+body.wv-tv-focus:not(.entry-mode) button.channelButton.tv-focused{color:#fff!important}
+body.wv-tv-focus:not(.entry-mode) .tv-focused :is(.name,.channelName,.caption,.channelNow,.wvChannelQuality,.wvChannelNumber,small){
+ color:#fff!important
+}
+body.wv-tv-focus:not(.entry-mode) .tv-focused.tv-poster-focused{
+ outline:none!important;box-shadow:none!important
+}
+body.wv-tv-focus:not(.entry-mode) :is(.tile,.continueTile,.vodTile).tv-focused :is(.poster,.continueArt){
+ position:relative;outline:4px solid #fff!important;outline-offset:-4px!important;
+ box-shadow:inset 0 0 0 6px #a855f7!important;z-index:1;
+ transform:scale(1.04);transition:transform 75ms ease!important
+}
+body.wv-tv-focus:not(.entry-mode) :is(.tile,.continueTile,.vodTile).tv-focused :is(.poster,.continueArt):after{
+ content:'';position:absolute;inset:0;pointer-events:none;border:4px solid #fff;border-radius:inherit;
+ z-index:5;box-shadow:inset 0 0 0 2px #a855f7
+}
+body.wv-tv-focus:not(.entry-mode) #content .rail .tile,body.wv-tv-focus:not(.entry-mode) #content .continueCard{
+ contain:layout style!important;overflow:visible
+}
+body.wv-tv-focus:not(.entry-mode) #content .rail .poster,
+body.wv-tv-focus:not(.entry-mode) #content .continueRail .continueArt{
+ margin:8px;width:auto!important;max-width:calc(100% - 16px);transition:none!important
+}
+body.wv-tv-focus:not(.entry-mode) :is(.vodGrid,.searchGroups .grid) .tile{overflow:visible}
+body.wv-tv-focus:not(.entry-mode) :is(.vodGrid,.searchGroups .grid) .poster{margin:5px}
+@media(prefers-reduced-motion:reduce){
+ body.wv-tv-focus:not(.entry-mode) .tv-focused :is(.poster,.continueArt){transition:none!important}
+}
+
 </style></head><body class="entry-mode wv-entry-checking"><div id="entryChecking" role="status" style="position:fixed;inset:0;background:#09080e;color:#f8f6ff;z-index:9999;display:flex;align-items:center;justify-content:center;font-size:24px">Conectando ao WhoVision…</div><aside class="side"><div class="brand">Who<b>Vision</b></div><nav id="sideNav"></nav></aside><div class="stage"><header class="top"><div class="brand">Who<b>Vision</b></div><nav id="topNav" aria-label="Menu principal"></nav><div class="topTools"><span id="expiryNotice" class="expiryNotice" hidden></span><time id="topClock" class="topClock"></time><div class="searchControl"><button id="searchShortcut" aria-label="Buscar conteúdo" title="Buscar conteúdo" aria-expanded="false"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg></button><input id="search" class="search" placeholder="Buscar conteúdo" aria-label="Buscar conteúdo"></div></div><small id="device" class="muted">Conectando...</small><button id="refresh" aria-label="Atualizar">↻</button><button id="exitMsx" aria-label="Voltar ao Media Station X" title="Voltar ao Media Station X" class="msxExit" hidden>↩</button><button id="settingsShortcut" aria-label="Configurações" title="Configurações"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/></svg></button><button id="profileShortcut" class="profileShortcut" aria-label="Trocar perfil">●</button></header><main class="main"><section id="activation" class="entry hidden"><header class="entryBrand"><div class="brand">Who<b>Vision</b></div><small>SMART TV PLAYER</small></header><div class="entryGrid"><article class="entryCard"><div class="entryTag">ATIVAÇÃO REMOTA</div><h1>Ativação por MAC</h1><p class="caption">Envie a identificação do aparelho ao seu revendedor para liberar o acesso.</p><div class="macPanel"><small>MAC VIRTUAL DO DISPOSITIVO</small><div id="code" class="macValue">— — —</div><div id="pairing" class="caption" aria-live="polite"></div></div><div id="state" class="entryState" role="status">Conectando ao WhoVision...</div><ol class="entrySteps"><li><b>1</b> Informe o MAC e o código de vínculo ao revendedor.</li><li><b>2</b> O revendedor vincula sua licença.</li><li><b>3</b> O acesso é liberado automaticamente.</li></ol><button id="check" type="button">↻ Verificar ativação</button></article></div><footer class="entryFooter">WhoVision · Ativação remota pelo administrador · V3 <button id="entryExitMsx" class="msxExit" hidden>Voltar ao Media Station X</button></footer></section><section id="catalog" class="hidden"><div id="content"></div></section><section id="play" class="hidden"><div class="player"><video id="video" controls playsinline webkit-playsinline preload="metadata" tabindex="0"></video><section id="playBlocked" class="playBlocked hidden" aria-label="Reprodução indisponível"><strong>Reprodução indisponível neste modo</strong><p>Esta transmissão usa HTTP. O navegador HTTPS não pode abri-la com segurança.</p><p id="nativeSelectionHint" class="caption" hidden>Em Configurações do MSX, abra Seleção do Cinema para continuar. Para transferir o conteúdo, use o perfil Principal e uma lista Xtream compartilhada.</p><button id="playNativeReturn" class="primary hidden">Voltar ao player nativo MSX</button></section><div class="playerbar"><button id="back">← Voltar</button><h2 id="playTitle"></h2><button id="cinemaToggle" aria-pressed="false">Modo Cinema</button><label class="sleepLabel">Desligar reprodução <select id="sleepSelect" aria-label="Temporizador de reprodução"><option value="0">Desativado</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option><option value="90">90 min</option></select></label><button id="playFav">♡ Favoritar</button></div><div id="premiumTransport" class="premiumTransport" aria-label="Controles de reprodução"><input id="mediaSeek" type="range" min="0" max="0" step="1" value="0" aria-label="Posição do vídeo" disabled><div class="mediaTimes"><span id="mediaElapsed">0:00</span><span id="mediaDuration">—</span></div><div class="transportButtons"><button id="mediaBack10" aria-label="Retroceder 10 segundos" disabled><span aria-hidden="true">↶</span><small>10 s</small></button><button id="mediaToggle" aria-label="Reproduzir" disabled><span aria-hidden="true">▶</span><small>Reproduzir</small></button><button id="mediaForward10" aria-label="Avançar 10 segundos" disabled><span aria-hidden="true">↷</span><small>10 s</small></button><button id="mediaFit" aria-label="Ajustar tela"><span aria-hidden="true">⛶</span><small>Original</small></button><button id="mediaTracks" aria-label="Áudio e legendas"><span aria-hidden="true">▤</span><small>Áudio e legendas</small></button><button id="playDiagnostics" aria-label="Diagnóstico"><span aria-hidden="true">ⓘ</span><small>Diagnóstico</small></button></div></div><p id="playMsg" class="caption" role="status"></p><button id="playRetry" class="hidden">↻ Tentar novamente</button><button id="marathonToggle" class="hidden" aria-pressed="false">Maratona: desativada</button><section id="marathonPanel" class="marathonPanel hidden" aria-label="Próximo episódio"><strong id="marathonTitle"></strong><p id="marathonCountdown" role="status" class="caption"></p><div class="heroActions"><button id="marathonNext" class="primary">Assistir próximo agora</button><button id="marathonCancel">Cancelar</button></div></section></div></section></main></div><nav id="mobileNav" class="mobileNav"></nav><div id="settingsModal" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Configurações"><article id="settingsModalBody" class="settingsDialog"></article></div><div id="detail" class="dialog hidden" role="dialog" aria-modal="true" aria-labelledby="detailTitle"><article class="detailCinema"><div id="detailArt" class="detailArt" aria-hidden="true"></div><div class="detailBody"><small id="detailGroup" class="muted"></small><h2 id="detailTitle"></h2><p id="detailType" class="caption"></p><p id="detailPlaybackStatus" class="caption" role="status" hidden></p><div id="detailFacts" class="detailFacts"></div><p id="detailSynopsis" class="detailSynopsis"></p><div class="heroActions"><button id="detailPlay" class="primary">▶ Assistir</button><button id="detailFav">♡ Favoritar</button><button id="detailLater">＋ Assistir mais tarde</button><button id="detailClose">Fechar</button></div></div></article></div>
 <script>
 // Recover the host's native content if this WebView cannot initialize the TV script.
@@ -1364,6 +1424,7 @@ function liveGridFocus(button,container){
  if(!button)return;
  if(document.activeElement!==button){try{button.focus({preventScroll:true})}catch(e){button.focus()}}
  if(!container)return;
+ if(msxCinema){tvReveal(button,container);return}
  var box=container.getBoundingClientRect(),row=button.getBoundingClientRect(),top=box.top+container.clientTop,bottom=top+container.clientHeight;
  if(row.top<top)container.scrollTop+=row.top-top-3;
  else if(row.bottom>bottom-24)container.scrollTop+=row.bottom-bottom+24
@@ -1786,6 +1847,7 @@ function liveUnifiedGrid(c){
   shell.appendChild(dialog);input.focus()
  }
  function verticalStep(e){
+  if(msxCinema)return true;
   var at=typeof performance!=='undefined'&&performance.now?performance.now():Date.now();if(e.repeat&&at-lastVertical<80)return false;lastVertical=at;return true
  }
  function neighbor(a,step){
@@ -2543,7 +2605,12 @@ function armCinemaBack(){if(!cinemaOnly||!msxCinema||cinemaBackLeaving||cinemaBa
 function cinemaBackKey(e){var key=e.key||'',code=e.keyCode||e.which,typing=e.target&&(/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable);return ['Escape','BrowserBack','GoBack','Back','ReturnBack'].indexOf(key)>=0||[4,27,166,461,10009].indexOf(code)>=0||!typing&&(key==='Backspace'||code===8)}
 if(cinemaOnly){window.addEventListener('keydown',function(e){armCinemaBack();if(!cinemaBackKey(e))return;e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;cinemaLastBack=Date.now();cinemaBack()},true);window.addEventListener('keyup',function(e){if(cinemaBackKey(e)){e.preventDefault();e.stopImmediatePropagation()}},true);window.addEventListener('pointerdown',armCinemaBack,true);window.addEventListener('click',armCinemaBack,true);window.addEventListener('pageshow',armCinemaBack);window.addEventListener('popstate',function(e){if(!msxCinema||cinemaBackLeaving)return;var guarded=e.state&&e.state.wvCinemaBack===1;if(cinemaBackRestoring){if(!guarded)return;clearTimeout(cinemaBackRestoreTimer);cinemaBackRestoring=false;cinemaBackArmed=true;var pending=cinemaBackPending;cinemaBackPending=false;if(pending)cinemaBack();return}if(guarded){cinemaBackArmed=true;return}if(!cinemaBackArmed)return;cinemaBackArmed=false;cinemaBackRestoring=true;cinemaBackPending=Date.now()-cinemaLastBack>250;cinemaBackRestoreTimer=setTimeout(function(){if(!cinemaBackRestoring)return;cinemaBackRestoring=false;var pending=cinemaBackPending;cinemaBackPending=false;if(pending&&!cinemaBackLeaving)cinemaBack()},700);try{window.history.forward()}catch(err){clearTimeout(cinemaBackRestoreTimer);cinemaBackRestoring=false;var pending=cinemaBackPending;cinemaBackPending=false;if(pending)cinemaBack()}});armCinemaBack();}
 // VOD transport keys are consumed before generic spatial navigation or browser range defaults.
-function remoteFocus(target){if(!cinemaOnly||playing||!$('content').contains(target)){target.focus();return}try{target.focus({preventScroll:true});var r=target.getBoundingClientRect(),clip=target.closest('.rail,.continueRail,.liveScroll'),bounds=clip?clip.getBoundingClientRect():null,header=document.querySelector('.top'),top=header?Math.max(0,header.getBoundingClientRect().bottom):0;if(r.left>=0&&r.right<=innerWidth&&r.top>=top&&r.bottom<=innerHeight&&(!bounds||r.left>=bounds.left&&r.right<=bounds.right&&r.top>=bounds.top&&r.bottom<=bounds.bottom))return;target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})}catch(e){target.focus()}}
+function remoteFocus(target){
+ if(!target)return;
+ if(!msxCinema||playing){target.focus();return}
+ try{target.focus({preventScroll:true})}catch(e){target.focus()}
+ tvReveal(target)
+}
 function adjacentRemoteRail(rail,a,step){var card=rail.classList.contains('continueRail')?a.closest('.continueCard'):a;if(!card||card.parentNode!==rail||a.classList.contains('resumeRemove'))return null;for(var node=step>0?card.nextElementSibling:card.previousElementSibling;node;node=step>0?node.nextElementSibling:node.previousElementSibling){var target=rail.classList.contains('continueRail')?node.querySelector('.continueTile'):node;if(usableFocus(target))return target}return false}
 /* Home navigation graph: invalidate on structure or viewport changes, not on focus.
    The arrow path is an index lookup. One animation frame commits the last
@@ -2656,9 +2723,174 @@ function vodRemoteKey(e,key){
  return false
 }
 function remoteRoot(){return !$('settingsModal').classList.contains('hidden')?$('settingsModal'):!$('detail').classList.contains('hidden')?$('detail'):playing?($('wvEpgFull')||$('wvQuickGuide')||$('play')):!$('activation').classList.contains('hidden')?$('activation'):document}
+
+/* Focus owner, restoration and cached directional fallback for MSX HTML. */
+var tvFocused=null,tvFocusFrame=0,tvLastKey='',tvLastAt=-Infinity,tvKeyParents=new WeakMap(),tvZoneIndexes=new WeakMap();
+var tvGraph=null,tvGraphDirty=true,tvFocusScope='',tvBookmarks=Object.create(null);
+var tvSelector='button,input,select,textarea,a[href],video[controls],[tabindex]';
+var tvScrollClass='.rail,.continueRail,.liveScroll,.wvDayPrograms,.wvQualityChoices,.categoryList,.vodCategoryScroll,.episodeList,.seasonTabs';
+function tvEnabled(){return msxCinema&&active&&$('activation').classList.contains('hidden')}
+function tvRoot(){
+ var root=remoteRoot();
+ if(!$('settingsModal').classList.contains('hidden')||!$('detail').classList.contains('hidden'))return root;
+ var sheet=$('wvQualityDialog')||$('wvDayGuide')||$('content').querySelector('.wvUnifiedDialog');
+ return sheet||root
+}
+function tvScope(root){
+ return root===document?'screen:'+current+(document.body.classList.contains('wvUnifiedMenu')?':top':'')+(query?':search':''):
+  'panel:'+(root.id||root.getAttribute('aria-label')||root.className)
+}
+function tvIdentity(n){
+ if(!n||!n.getAttribute)return '';
+ var keys=['id','data-item-key','data-personal-key','data-live-key','data-category','data-nav','data-season','data-episode-id','data-quality-key','data-search-kind','aria-label'];
+ for(var i=0;i<keys.length;i++){var v=n.getAttribute(keys[i]);if(v)return keys[i]+':'+v}
+ return n.tagName+':'+String(n.textContent||'').trim().replace(/s+/g,' ').slice(0,140)
+}
+function tvZone(n){return n&&n.closest('.continueRail,.rankRail,.homeSection,.liveChannels,.liveCategories,.wvUnifiedActions,.vodGrid,.searchGroup,.top,.profileGrid,.settingsScreen,[role=dialog]')}
+function tvOrdinal(n,root){
+ var zone=tvZone(n)||root,indexes=tvZoneIndexes.get(zone);
+ if(!indexes){indexes=new WeakMap();Array.prototype.forEach.call(zone.querySelectorAll(tvSelector),function(b,i){indexes.set(b,i)});tvZoneIndexes.set(zone,indexes)}
+ return {zone:zone.className||zone.id,index:indexes.get(n)||0}
+}
+function tvAccept(n,root){
+ return !!(n&&root.contains(n)&&n!==document.body&&(n===$('video')&&playing||
+  n.matches&&n.matches(tvSelector)&&usableFocus(n)))
+}
+function tvPick(){
+ var root=tvRoot(),scope=tvScope(root),n=document.activeElement;
+ if(tvAccept(n,root))return n;
+ var saved=tvBookmarks[scope],host=root===document?$('catalog'):root,targets=focusTargets(host),match;
+ if(saved){
+  match=targets.find(function(b){return tvIdentity(b)===saved.key});
+  if(match)return match;
+  var peers=targets.filter(function(b){var zone=tvZone(b);return zone&&(zone.className||zone.id)===saved.zone});
+  if(peers.length)return peers[Math.max(0,Math.min(peers.length-1,saved.index))]
+ }
+ if(root===document){
+  var menu=document.body.classList.contains('wvUnifiedMenu'),main=$('content');
+  if(menu||current==='home'&&!query)match=$('topNav').querySelector('[data-nav="'+current+'"]');
+  else match=focusTargets(main)[0];
+  if(usableFocus(match))return match
+ }
+ return targets[0]||null
+}
+function tvMark(n,root){
+ if(n===tvFocused)return;
+ if(tvFocused){tvFocused.classList.remove('tv-focused','tv-poster-focused');tvFocused.removeAttribute('data-tv-focus')}
+ tvFocused=n||null;
+ if(!n)return;
+ n.classList.add('tv-focused');if(n.querySelector&&n.querySelector('.poster,.continueArt'))n.classList.add('tv-poster-focused');n.setAttribute('data-tv-focus','true');
+ tvFocusScope=tvScope(root);var zone=tvOrdinal(n,root);
+ tvBookmarks[tvFocusScope]={key:tvIdentity(n),zone:zone.zone,index:zone.index}
+}
+function tvRepair(){
+ tvFocusFrame=0;
+ if(!tvEnabled()){tvMark(null,document);return}
+ var n=tvPick(),root=tvRoot();
+ if(n&&n!==document.activeElement){
+  // Playback's programmatic video focus has its own D-pad handler.
+  if(playing&&root===$('play')&&!document.activeElement.closest('[role=dialog]')&&$('video').tabIndex>=0)n=$('video');
+  if(n=== $('video'))try{n.focus({preventScroll:true})}catch(e){n.focus()}
+  else remoteFocus(n)
+ }
+ tvMark(n,root)
+}
+function tvQueueRepair(){if(!tvFocusFrame)tvFocusFrame=requestAnimationFrame(tvRepair)}
+function tvReveal(n,hint){
+ if(!tvEnabled()||!n||n===$('video')||!n.isConnected)return;
+ var r=n.getBoundingClientRect(),port=hint||n.closest(tvScrollClass),pad=5;
+ if(port&&port!==n){
+  var p=port.getBoundingClientRect(),dx=0,dy=0;
+  if(r.left<p.left+pad&&r.width<=p.width)dx=r.left-p.left-pad;
+  else if(r.right>p.right-pad&&r.width<=p.width)dx=r.right-p.right+pad;
+  if(r.top<p.top+pad&&r.height<=p.height)dy=r.top-p.top-pad;
+  else if(r.bottom>p.bottom-pad&&r.height<=p.height)dy=r.bottom-p.bottom+pad;
+  if(dx&&port.scrollWidth>port.clientWidth)port.scrollLeft+=dx;
+  if(dy&&port.scrollHeight>port.clientHeight){port.scrollTop+=dy;r={top:r.top-dy,bottom:r.bottom-dy}}
+ }
+ if(!playing&&tvRoot()===document&&!document.body.classList.contains('wvUnifiedLive')){
+  var scroll=document.scrollingElement||document.documentElement;
+  if(r.top<0)scroll.scrollTop=Math.max(0,scroll.scrollTop+r.top-pad);
+  else if(r.bottom>innerHeight)scroll.scrollTop+=r.bottom-innerHeight+pad
+ }
+}
+function tvGraphInvalid(){tvGraphDirty=true;tvKeyParents=new WeakMap();tvZoneIndexes=new WeakMap()}
+function tvAffectsFocus(m){
+ if(m.type==='attributes'){
+  if(m.attributeName==='class'){var old=' '+(m.oldValue||'')+' ',now=' '+m.target.className+' ';return old.includes(' hidden ')!==now.includes(' hidden ')||old.includes(' wvUnifiedMenu ')!==now.includes(' wvUnifiedMenu ')||old.includes(' cinemaIdle ')!==now.includes(' cinemaIdle ')}
+  if(m.attributeName==='style'){var previous=String(m.oldValue||'').replace(/\s/g,''),next=String(m.target.getAttribute('style')||'').replace(/\s/g,'');return /(?:display:none|visibility:hidden)/.test(previous)!==/(?:display:none|visibility:hidden)/.test(next)}
+  return true
+ }
+ var candidates=Array.prototype.slice.call(m.addedNodes).concat(Array.prototype.slice.call(m.removedNodes));
+ return candidates.some(function(n){return n.nodeType===1&&(n.matches(tvSelector+' , [role=dialog]')||n.querySelector(tvSelector))})
+}
+function tvArrowAllowed(e,key){
+ if(!msxCinema||!/^Arrow(Up|Down|Left|Right)$/.test(key)||playing&&tvRoot()===$('play'))return true;
+ var target=e.target;if(target&&/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))return true;
+ var now=typeof performance!=='undefined'?performance.now():Date.now();
+ if(e.repeat&&tvLastKey===key&&now-tvLastAt<68)return false;
+ tvLastKey=key;tvLastAt=now;return true
+}
+function tvGridOrFallback(root,node,key){
+ if(!tvEnabled())return false;
+ var parent=node&&node.parentElement,step=/Right|Down/.test(key)?1:-1;
+ // Grid membership and columns are cached until a DOM or viewport change.
+ if(root===document&&node&&node.classList.contains('tile')&&parent&&parent.matches('.grid,.vodGrid')&&!parent.classList.contains('livegrid')){
+  var grid=tvKeyParents.get(parent);
+  if(!grid){
+   var items=Array.prototype.filter.call(parent.children,function(b){return b.classList.contains('tile')&&!b.hidden&&!b.disabled});
+   var columns=getComputedStyle(parent).gridTemplateColumns.trim().split(/s+/).filter(function(value){return /^d+(?:.d+)?px$/.test(value)}).length;
+   var indexes=new WeakMap();items.forEach(function(b,i){indexes.set(b,i)});
+   grid={items:items,columns:columns,indexes:indexes};tvKeyParents.set(parent,grid)
+  }
+  if(grid.columns&&grid.indexes.has(node)){
+   var index=grid.indexes.get(node),horizontal=key==='ArrowLeft'||key==='ArrowRight',to=index+step*(horizontal?1:grid.columns);
+   if(horizontal&&Math.floor(index/grid.columns)!==Math.floor(to/grid.columns))return true;
+   if(grid.items[to]){remoteFocus(grid.items[to]);return true}
+   if(horizontal)return true
+  }
+ }
+ // Fallback only: measure once per layout, memoize each directional edge.
+ if(tvGraphDirty||!tvGraph||tvGraph.root!==root){
+  var rows=focusTargets(root),points=new WeakMap(),edges=new WeakMap();
+  rows.forEach(function(n){var r=n.getBoundingClientRect();points.set(n,{x:r.left+r.width/2,y:r.top+r.height/2})});
+  tvGraph={root:root,rows:rows,points:points,edges:edges};tvGraphDirty=false
+ }
+ var graph=tvGraph,p=graph.points.get(node),memo=graph.edges.get(node);
+ if(!p){var first=tvPick();if(first)remoteFocus(first);return true}
+ if(!memo){memo=Object.create(null);graph.edges.set(node,memo)}
+ if(!(key in memo)){
+  var best=null,min=Infinity,h=/Left|Right/.test(key);
+  graph.rows.forEach(function(b){if(b===node)return;var q=graph.points.get(b),dx=q.x-p.x,dy=q.y-p.y,forward=(h?dx:dy)*step,side=h?dy:dx,s=forward+Math.abs(side)*2;
+   if(forward>4&&s<min){min=s;best=b}
+  });
+  memo[key]=best
+ }
+ var target=memo[key];if(target&&target.isConnected)remoteFocus(target);return true
+}
+function tvInit(){
+ if(!msxCinema)return;
+ document.body.classList.add('wv-tv-focus');
+ document.addEventListener('focusin',function(e){
+  if(!tvEnabled())return;
+  var root=tvRoot();if(tvAccept(e.target,root))tvMark(e.target,root);else tvQueueRepair()
+ });
+ document.addEventListener('focusout',tvQueueRepair);
+ window.addEventListener('keyup',function(e){if(normalizedRemoteKey(e)===tvLastKey){if(homeNavPending)homeNavCommit();tvLastKey='';tvLastAt=-Infinity}},true);
+ window.addEventListener('blur',function(){tvLastKey='';tvLastAt=-Infinity});
+ window.addEventListener('resize',function(){tvGraphInvalid();tvQueueRepair()});
+ if(typeof MutationObserver==='function'){
+  var observer=new MutationObserver(function(records){
+   if(records.some(tvAffectsFocus)){tvGraphInvalid();tvQueueRepair()}
+  });
+  observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeOldValue:true,attributeFilter:['class','hidden','style','disabled','tabindex','aria-hidden']})
+ }
+ tvQueueRepair()
+}
+
 document.addEventListener('pointerdown',function(){document.body.classList.remove('wv-remote')});
 document.addEventListener('keydown',function(e){
- var key=normalizedRemoteKey(e);if(key==='Enter'&&homeNavPending){homeNavCommit();if(!e.repeat&&homeNavAlive()&&document.activeElement.tagName==='BUTTON'){e.preventDefault();document.activeElement.click();return}}if(/^Arrow/.test(key)||key==='Enter')document.body.classList.add('wv-remote');if(liveRemoteKey(e)||liveCatalogRemote(e,key)||vodRemoteKey(e,key)){e.preventDefault();e.stopPropagation();return}
+ var key=normalizedRemoteKey(e);if(!tvArrowAllowed(e,key)){e.preventDefault();return}if(key==='Enter'&&homeNavPending){homeNavCommit();if(!e.repeat&&homeNavAlive()&&document.activeElement.tagName==='BUTTON'){e.preventDefault();document.activeElement.click();return}}if(/^Arrow/.test(key)||key==='Enter')document.body.classList.add('wv-remote');if(liveRemoteKey(e)||liveCatalogRemote(e,key)||vodRemoteKey(e,key)){e.preventDefault();e.stopPropagation();return}
  var root=remoteRoot(),a=document.activeElement,typing=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable;if((cinemaOnly||root===$('activation'))&&!typing&&key==='Enter'&&e.key!=='Enter'&&!e.repeat&&a&&a.tagName==='BUTTON'&&usableFocus(a)&&root.contains(a)){e.preventDefault();a.click();return}if((cinemaOnly||root===$('activation'))&&!typing&&key==='Enter'&&e.repeat){e.preventDefault();return}if(root===$('activation')&&e.target.tagName==='INPUT'&&(key==='ArrowUp'||key==='ArrowDown')){var list=focusTargets(root),index=list.indexOf(a),next=list[index+(key==='ArrowDown'?1:-1)];if(next){e.preventDefault();next.focus()}return}
  if(playing&&preferences().cinema&&$('play').classList.contains('cinemaIdle')){wakeCinema();if(/^Arrow/.test(key)||key==='Tab'||key==='Enter'){e.preventDefault();$('back').focus();return}}
  var back=key==='Escape'||key==='BrowserBack'||key==='GoBack'||e.keyCode===461||e.keyCode===10009||key==='Backspace'&&!typing;
@@ -2667,6 +2899,7 @@ document.addEventListener('keydown',function(e){
  if(!/^Arrow/.test(key)||typing||e.target.tagName==='VIDEO')return;
  if(root===document&&homeRemoteKey(key,a)){e.preventDefault();return}
   var rail=a&&a.closest?a.closest('.rail,.continueRail,#topNav'):null;if(rail&&root.contains(a)&&usableFocus(a)&&(key==='ArrowLeft'||key==='ArrowRight')){var step=key==='ArrowRight'?1:-1,adjacent=adjacentRemoteRail(rail,a,step),pos=adjacent===null?-1:0;if(adjacent===null){var siblings=focusTargets(rail).filter(function(b){return !b.classList.contains('resumeRemove')});pos=siblings.indexOf(a);adjacent=siblings[pos+step]}if(pos>=0&&adjacent){e.preventDefault();remoteFocus(adjacent);return}if(pos>=0&&rail.id!=='topNav'){e.preventDefault();return}}
+ if(tvGridOrFallback(root,a,key)){e.preventDefault();return}
  // Resolve regular VOD grid vertical movement locally before the spatial fallback.
  if(!playing&&root===document&&a&&a.classList.contains('tile')&&(key==='ArrowUp'||key==='ArrowDown')&&a.parentNode&&a.parentNode.classList.contains('grid')&&!a.parentNode.classList.contains('livegrid')&&(current==='movie'||current==='series'||!!query)){
  var grid=a.parentNode,columns=getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).filter(function(x){return /^\d+(?:\.\d+)?px$/.test(x)}).length;if(columns>0&&columns<=12){var next=a,step=key==='ArrowDown'?1:-1;for(var col=0;col<columns&&next;col++)next=step>0?next.nextElementSibling:next.previousElementSibling;if(next&&next.classList.contains('tile')&&usableFocus(next)){var ar=a.getBoundingClientRect(),nr=next.getBoundingClientRect(),sameColumn=Math.min(ar.right,nr.right)-Math.max(ar.left,nr.left)>Math.min(ar.width,nr.width)/2;if(sameColumn&&(step>0?nr.top>ar.top:nr.top<ar.top)){e.preventDefault();remoteFocus(next);return}}}
@@ -2680,7 +2913,7 @@ document.addEventListener('keydown',function(e){
  var r=a.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,best=null,score=Infinity,clipRects=new Map();
  targets.forEach(function(b){if(b===a)return;var z=b.getBoundingClientRect(),clip=b.closest('.rail,.continueRail,#topNav');if((key==='ArrowUp'||key==='ArrowDown')&&clip){var cr=clipRects.get(clip);if(!cr){cr=clip.getBoundingClientRect();clipRects.set(clip,cr)}if(z.right<=cr.left||z.left>=cr.right)return}var dx=z.left+z.width/2-x,dy=z.top+z.height/2-y,forward=key==='ArrowRight'?dx:key==='ArrowLeft'?-dx:key==='ArrowDown'?dy:-dy,side=key==='ArrowRight'||key==='ArrowLeft'?dy:dx;if(forward>5&&forward+Math.abs(side)*2<score){score=forward+Math.abs(side)*2;best=b}});
  if(best){e.preventDefault();remoteFocus(best)}else if(root!==document){e.preventDefault()}
-});$('settingsShortcut').onclick=function(){homeOpenShortcut('provider','settingsShortcut')};$('profileShortcut').onclick=function(){homeOpenShortcut('profiles','profileShortcut')};initPremiumEntry();refreshTopClock();nav();sync(true);setInterval(function(){if(!entryAwaiting)sync(false)},15000);setInterval(function(){if(entryAwaiting&&!busy)sync(false)},3000);window.addEventListener('pagehide',function(){stop()});window.addEventListener('online',function(){sync(!active)});
+});$('settingsShortcut').onclick=function(){homeOpenShortcut('provider','settingsShortcut')};$('profileShortcut').onclick=function(){homeOpenShortcut('profiles','profileShortcut')};initPremiumEntry();refreshTopClock();nav();tvInit();sync(true);setInterval(function(){if(!entryAwaiting)sync(false)},15000);setInterval(function(){if(entryAwaiting&&!busy)sync(false)},3000);window.addEventListener('pagehide',function(){stop()});window.addEventListener('online',function(){sync(!active)});
 })();
 </script></body></html>'''
 

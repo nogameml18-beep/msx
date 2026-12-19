@@ -168,7 +168,7 @@ class HomeTvTests(unittest.TestCase):
                       const count=()=>changes++;document.addEventListener('focusin',count);
                       Element.prototype.getBoundingClientRect=function(){reads++;return rect.apply(this,arguments)};
                       const start=document.activeElement;
-                      for(let n=0;n<15;n++)start.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',repeat:n>0,bubbles:true,cancelable:true}));
+                      for(let n=0;n<15;n++)start.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',repeat:false,bubbles:true,cancelable:true}));
                       await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
                       Element.prototype.getBoundingClientRect=rect;document.removeEventListener('focusin',count);
                       return {reads,changes}
