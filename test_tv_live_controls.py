@@ -339,3 +339,126 @@ class LiveTvControlsTests(unittest.TestCase):
                     expect(grid.locator('.channelButton .channelName').filter(has_text=re.compile(r'Canal 0*1\b',re.I))).to_have_count(1)
                     page.close()
             browser.close()
+    def test_home_cinema_live_zoom_back_and_terminal_exit(self):
+        self.configure_live()
+        version, _ = self.jobs.direct_source(self.device['code'])
+        art = 'https://image.tmdb.org/t/p/w342/wv-fixture-poster.jpg'
+        backdrop = 'https://image.tmdb.org/t/p/w1280/wv-fixture-wide.jpg'
+        offerings = {
+            kind:[{'id':str(i+1),'kind':kind,'name':f'{label} {i+1:02d}','year':'2026',
+                   'category':'1','category_name':'Cinema','logo':art,'backdrop':backdrop}
+                  for i in range(12)]
+            for kind,label in (('movie','Filme'),('series','Série'))
+        }
+        storage = {
+            'wv_native_token':self.token,
+            f'wv_home_snapshot_v1:{self.device["code"]}:{version}':
+                json.dumps(dict(schema=1,at=int(time.time()*1000),**offerings))
+        }
+
+        with sync_playwright() as pw, self.launch(pw) as browser:
+            for width,height in ((1280,720),(1920,1080)):
+                with self.subTest(viewport=(width,height)):
+                    page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
+                                          viewport={'width':width,'height':height})
+                    page.set_default_timeout(8500)
+                    page.add_init_script(
+                        f"Object.entries({json.dumps(storage)}).forEach(([k,v])=>"
+                        "localStorage.setItem(k,v));window.nativeExit=[];"
+                        "window.TVXInteractionPlugin={executeAction:a=>nativeExit.push(a)}"
+                    )
+                    def serve_art(route):
+                        w,h=(1280,720) if 'wide' in route.request.url else (342,513)
+                        route.fulfill(content_type='image/svg+xml',body=
+                            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">'
+                            '<rect width="100%" height="100%" fill="purple"/></svg>')
+                    held=[]
+                    page.route('https://image.tmdb.org/**',serve_art)
+                    page.route('**/api/device/catalog/home',lambda route: held.append(route))
+                    page.goto(self.tv_origin+'/tv?from=msx',wait_until='domcontentloaded')
+                    nav=page.locator('#topNav')
+                    home=nav.locator('[data-nav=home]')
+                    live=nav.locator('[data-nav=live]')
+                    track=page.locator('.wvHomeView')
+                    hero=page.locator('.homeHero')
+                    shelves=page.locator('.homeRankings .homeSection')
+                    films=shelves.first.locator('.tile')
+                    expect(hero.locator('h1')).to_have_text('Filme 01')
+                    expect(shelves).to_have_count(2)
+                    expect(films).to_have_count(10)
+                    expect(page.locator('.wvGranted')).to_have_count(0)
+                    self.assertTrue(held,'Home did not revalidate its shared snapshot')
+                    for route in held[:]:
+                        req=route.request.post_data_json
+                        route.fulfill(json={'version':req['version'],'cache':'fresh','items':offerings[req['kind']]})
+                    track.evaluate("node=>window.integratedHome=node")
+                    first_rail=shelves.first.locator('.wvPivotTrack')
+                    first_rail.evaluate("node=>window.integratedRail=node")
+                    home.focus()
+                    page.keyboard.press('ArrowDown')
+                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    page.keyboard.press('ArrowDown')
+                    expect(films.first).to_be_focused()
+                    page.keyboard.press('ArrowRight')
+                    expect(films.nth(1)).to_be_focused()
+                    expect(page.locator('.tv-focused')).to_have_count(1)
+                    expect(films.nth(1).locator('.poster')).to_have_css('outline-width','4px')
+                    page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
+                        document.querySelector('.wvPivotTrack')).transform).m41<0""")
+                    page.keyboard.press('ArrowUp')
+                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
+                        document.querySelector('.wvHomeView')).transform).m42===0""")
+                    selected_title=hero.locator('h1').text_content()
+                    self.remote(page,live)
+                    channels=page.locator('.liveCinema .channelButton')
+                    expect(channels).to_have_count(28)
+                    preview='#play.wvLiveDocked #video'
+                    self.decoded(page,preview)
+                    stream=self.stream(100)
+                    video=page.locator(preview).element_handle()
+                    self.remote(page,channels.first)
+                    full='#play:not(.wvLiveDocked) #video'
+                    self.decoded(page,full)
+                    page.keyboard.press('Enter')
+                    expect(self.button(page,'channels')).to_be_focused()
+                    self.remote(page,self.button(page,'zoom'))
+                    expect(page.locator('#wvLiveZoom')).to_be_visible()
+                    page.keyboard.press('ArrowRight')
+                    expect(page.locator('#wvLiveZoomValue')).to_have_text('105%')
+                    page.keyboard.press('Escape')  # panel → OSD
+                    expect(self.button(page,'zoom')).to_be_focused()
+                    page.keyboard.press('Escape')  # OSD → fullscreen, same stream
+                    expect(self.button(page,'channels')).to_be_hidden()
+                    expect(page.locator(full)).to_be_visible()
+                    page.keyboard.press('Escape')  # fullscreen → preview
+                    self.decoded(page,preview)
+                    expect(channels.first).to_be_focused()
+                    self.assertTrue(page.locator(preview).evaluate('(node,prev)=>node===prev',video))
+                    expect(page.locator(preview)).to_have_css('transform','none')
+                    self.assertIs(stream,self.stream(100))
+                    self.assertFalse(stream.is_set())
+                    page.keyboard.press('Escape')
+                    expect(live).to_be_focused()
+                    page.keyboard.press('Escape')
+                    expect(home).to_be_focused()
+                    expect(hero.locator('h1')).to_have_text(selected_title)
+                    expect(page.locator('#play')).to_be_hidden()
+                    self.assertTrue(stream.wait(2),'returning to Home left the Live relay open')
+                    self.assertTrue(track.evaluate('node=>node===window.integratedHome'))
+                    self.assertTrue(first_rail.evaluate('node=>node===window.integratedRail'))
+                    # Back clears remembered shelf offsets, then asks for confirmation.
+                    page.keyboard.press('Escape')
+                    if not page.locator('#cinemaExitCancel').is_visible():
+                        page.keyboard.press('Escape')
+                    expect(page.locator('#cinemaExitCancel')).to_be_focused()
+                    page.keyboard.press('ArrowRight')
+                    expect(page.locator('#cinemaExitConfirm')).to_be_focused()
+                    expect(page.locator('#cinemaExitCancel')).not_to_have_css('background-color','rgb(255, 255, 255)')
+                    page.keyboard.press('Enter')
+                    page.wait_for_function("nativeExit.join()==='exit'")
+                    expect(page.get_by_text('WhoVision encerrado',exact=True)).to_be_visible()
+                    page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));dispatchEvent(new Event('online'))")
+                    expect(page.locator('#catalog')).to_be_hidden()
+                    self.assertEqual(page.evaluate('nativeExit'),['exit'])
+                    page.close()

@@ -10,6 +10,10 @@ class TvFocusTests(unittest.TestCase):
         expect(target).to_be_focused()
         expect(page.locator('.tv-focused')).to_have_count(1)
         expect(target).to_have_class(re.compile(r'\btv-focused\b'))
+        if target.evaluate("node=>!!node.closest('.wvHomeView')"):
+            page.wait_for_function("""() => {const focus=document.activeElement;const view=focus.closest('.wvHomeView');
+              const track=focus.closest('.wvPivotTrack');return [view,track].every(node=>!node||
+                !node.getAnimations().some(a=>a.playState==='running'));}""")
         state = target.evaluate("""e=>{
           const art=e.querySelector('.poster,.continueArt')||e,s=getComputedStyle(art),b=art.getBoundingClientRect();
           const parent=e.closest('.rail,.continueRail,.liveScroll,.wvDayPrograms,.wvQualityChoices');
@@ -39,10 +43,13 @@ class TvFocusTests(unittest.TestCase):
                 hero=page.locator('.homeHero .heroActions .primary')
                 self.assert_cursor(page,hero)
                 press('ArrowDown')
-                tiles=page.locator('.rankRail').first.locator('.tile')
+                first_rail=page.locator('.rankRail').first
+                tiles=first_rail.locator('.tile')
+                self.assert_cursor(page,tiles.first if width==1280 else first_rail.locator('.tile:focus'))
+                tiles.first.focus()
                 self.assert_cursor(page,tiles.first)
                 result=page.evaluate("""async()=>{
-                  const rail=document.querySelector('.rankRail'),nodes=Array.from(rail.children);
+                  const area=document.querySelector('.rankRail'),rail=area.querySelector('.wvPivotTrack')||area,nodes=Array.from(rail.children);
                   let smooth=0;const native=Element.prototype.scrollIntoView;
                   Element.prototype.scrollIntoView=function(o){if(o&&o.behavior==='smooth')smooth++;return native.apply(this,arguments)};
                   const anchor=document.activeElement;

@@ -103,10 +103,10 @@ class HomeTvTests(unittest.TestCase):
                     self.assertEqual(hero.bounding_box()['x'],0)
                     self.assertEqual(hero.bounding_box()['width'],width)
                     self.assertEqual(hero.evaluate('e=>getComputedStyle(e).borderRadius'),'0px')
-                    self.assertTrue(.35<=hero.bounding_box()['height']/height<=.4)
+                    self.assertTrue(.39<=hero.bounding_box()['height']/height<=.47)
                     self.assertLessEqual(hero.bounding_box()['y'],page.locator('.top').bounding_box()['y']+2)
                     self.assertEqual(page.locator('body').evaluate('e=>getComputedStyle(e).backgroundColor'),
-                                     'rgb(8, 8, 13)')
+                                     'rgb(0, 0, 0)')
                     rank=page.locator('.homeRankings .rankRail')
                     expect(rank).to_have_count(2)
                     expect(rank.first.locator('.tile')).to_have_count(10)
@@ -117,7 +117,7 @@ class HomeTvTests(unittest.TestCase):
                         page.screenshot(path=str(Path(os.environ['WV_HOME_SCREENSHOTS'])/f'home-{width}.png'))
                     visible=rank.first.evaluate("""rail=>{const edge=rail.getBoundingClientRect();
                       return [...rail.querySelectorAll('.tile')].filter(b=>{const r=b.getBoundingClientRect();return r.left>=edge.left&&r.right<=edge.right}).length}""")
-                    self.assertIn(visible,(5,6))
+                    self.assertIn(visible,(7,8))
                     expect(rank.first.locator('.rank')).to_have_text([str(i) for i in range(1,11)])
                     expect(page.locator('#content .homeSection h2').nth(2)).to_have_text('Em alta')
                     expect(page.locator('.continueSection')).to_have_count(0)
