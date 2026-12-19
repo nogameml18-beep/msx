@@ -572,7 +572,7 @@ class XtreamDirect:
         """Refresh a favorite from the current authorized category, never trust client URLs."""
         ident=identifier(ident);category=identifier(category)
         if kind not in KINDS:raise ValueError('Tipo inválido')
-        names={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
+        names={c['id']:c.get('name','') for c in self.categories(owner,revision,source,kind)}
         if category not in names:
             raise ValueError('Categoria não autorizada')
         result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
