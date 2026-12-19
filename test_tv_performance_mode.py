@@ -1,0 +1,161 @@
+"""Real /tv settings, Hero occlusion, and held D-pad behavior in Chromium."""
+import json
+import re
+import unittest
+
+from playwright.sync_api import expect
+
+import test_tv_home_profile_cache as fixture
+import test_tv_vod_virtual_catalog as vod_fixture
+
+
+class TvPerformanceModeTests(unittest.TestCase):
+    setUp = fixture.HomeTvProfileCacheTests.setUp
+    open_page = fixture.HomeTvProfileCacheTests.open_page
+    home = fixture.HomeTvProfileCacheTests.home
+
+    def test_hero_and_held_keys_at_tv_resolutions(self):
+        for width, height in ((960, 540), (1280, 720), (1920, 1080)):
+            with self.subTest(viewport=(width, height)):
+                page = self.boot(width, height)
+                hero = page.locator('.homeHero')
+                backdrop = hero.locator('.wvHeroBackdrop').first
+                expect(hero).to_have_css('visibility', 'visible')
+                self.assertEqual(backdrop.evaluate('n=>[n.getBoundingClientRect().left,n.getBoundingClientRect().top,n.getBoundingClientRect().right]'), [0, 0, width])
+                original_height = hero.evaluate('n=>n.offsetHeight')
+                page.wait_for_function('wvTourIntervals.size === 1')
+                page.locator('.homeHero .heroActions .primary').focus()
+                page.keyboard.press('ArrowDown')
+                expect(hero).to_have_css('visibility', 'hidden')
+                self.assertEqual(hero.evaluate('n=>n.offsetHeight'), original_height)
+                self.assertEqual(page.evaluate('wvTourIntervals.size'), 0)
+                rail = page.locator('.homeRankings .rankRail').first
+                track = rail.locator('.wvPivotTrack')
+                expect(rail.locator('.tile').first).to_be_focused()
+                expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0.1s')
+                page.wait_for_function("""()=> {
+                    const title=document.querySelector('.homeRankings h2');
+                    const bar=document.querySelector('.top').getBoundingClientRect();
+                    return Math.abs(title.getBoundingClientRect().top-bar.bottom-14)<2;
+                }""")
+                page.keyboard.down('ArrowRight')
+                expect(rail.locator('.tile').nth(1)).to_be_focused()
+                expect(track).to_have_css('transition-duration', '0.1s')
+                page.wait_for_timeout(120)
+                page.keyboard.down('ArrowRight')   # Chromium sets event.repeat
+                expect(rail.locator('.tile').nth(2)).to_be_focused()
+                expect(track).to_have_css('transition-duration', '0s')
+                page.keyboard.down('ArrowRight')   # too soon
+                page.keyboard.up('ArrowRight')
+                expect(track).to_have_css('transition-duration', '0.1s')
+                page.wait_for_timeout(150)
+                expect(rail.locator('.tile').nth(2)).to_be_focused()
+                page.keyboard.press('ArrowUp')
+                expect(hero).to_have_css('visibility', 'visible')
+                self.assertEqual(page.locator('.wvHomeView').evaluate('n=>new DOMMatrix(n.style.transform).m42'), 0)
+                page.wait_for_function('wvTourIntervals.size === 1')
+                page.close()
+
+    def test_remote_setting_is_immediate_persistent_and_manual_hero_works(self):
+        page = self.boot(960, 540)
+        toggle = page.locator('#wvPerformanceMode')
+        self.settings(page)
+        expect(toggle).to_have_attribute('aria-pressed', 'false')
+        page.keyboard.press('Enter')
+        expect(toggle).to_be_focused()
+        expect(toggle).to_have_attribute('aria-pressed', 'true')
+        expect(page.locator('body')).to_have_class(re.compile(r'\bperf-lite\b'))
+        expect(toggle).to_have_css('outline-width', '3px')
+        page.reload()
+        self.home(page)
+        expect(page.locator('body')).to_have_class(re.compile(r'\bperf-lite\b'))
+        self.assertEqual(page.evaluate('wvTourIntervals.size'), 0)
+        dots = page.locator('.homeHero .dots button')
+        expect(dots.nth(1)).to_be_visible()
+        dots.nth(1).focus()
+        page.keyboard.press('Enter')
+        expect(dots.nth(1)).to_have_attribute('aria-pressed', 'true')
+        page.locator('.homeHero .heroActions .primary').focus()
+        page.keyboard.press('ArrowDown')
+        expect(page.locator('.homeRankings .rankRail').first.locator('.tile').first).to_be_focused()
+        expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0s')
+        page.keyboard.press('ArrowUp')
+        expect(page.locator('.homeHero')).to_have_css('visibility', 'visible')
+        expect(page.locator('.homeHero .heroActions .primary')).to_be_focused()
+        self.settings(page)
+        expect(toggle).to_have_attribute('aria-pressed', 'true')
+        page.keyboard.press('Enter')
+        expect(toggle).to_have_attribute('aria-pressed', 'false')
+        page.reload()
+        self.home(page)
+        page.wait_for_function('wvTourIntervals.size === 1')
+
+    def boot(self, width, height):
+        page = self.open_page()
+        page.set_viewport_size({'width': width, 'height': height})
+        page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.device['token'])+');')
+        page.add_init_script("""{
+            const start=window.setInterval, stop=window.clearInterval;
+            const timers=window.wvTourIntervals=new Set();
+            window.setInterval=function(fn,ms,...args){
+                const id=start.call(this,fn,ms,...args); if(ms===8000)timers.add(id); return id;
+            };
+            window.clearInterval=function(id){timers.delete(id);return stop.call(this,id)};
+        }""")
+        page.goto(self.origin+'/tv?from=msx')
+        self.home(page)
+        return page
+
+    def settings(self, page):
+        shortcut = page.locator('#settingsShortcut')
+        shortcut.focus()
+        expect(shortcut).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(page.get_by_role('heading', name='Configurações', exact=True)).to_be_visible()
+        # Start from the adjacent tools and use the real remote mapping.
+        page.get_by_role('button', name='Modo da tela', exact=False).focus()
+        page.keyboard.press('ArrowDown')
+        expect(page.locator('#wvPerformanceMode')).to_be_focused()
+
+
+class VodPerformanceModeTests(unittest.TestCase):
+    setUp = vod_fixture.VodVirtualCatalogTests.setUp
+    page_at = vod_fixture.VodVirtualCatalogTests.page_at
+    remote = staticmethod(vod_fixture.VodVirtualCatalogTests.remote)
+
+    def test_vod_tracks_share_the_short_and_immediate_repeat_modes(self):
+        for kind, (width, height) in (('movie', (960, 540)), ('series', (1920, 1080))):
+            with self.subTest(kind=kind, viewport=(width, height)):
+                page, root, _, errors = self.page_at(width, height, kind)
+                track = root.locator('.wvVodTrack')
+                def card(index):
+                    return root.locator(f'[data-vod-index="{index}"]')
+
+                expect(card(0)).to_be_visible()
+                page.wait_for_function("""()=>document.querySelector('.wvVodTrack')
+                    .getBoundingClientRect().height>0""")
+                card(0).focus()
+                page.keyboard.down('ArrowDown')
+                expect(card(6)).to_be_focused()
+                expect(track).to_have_css('transition-duration', '0.1s')
+                page.wait_for_timeout(125)
+                page.keyboard.down('ArrowDown')
+                expect(card(12)).to_be_focused()
+                expect(track).to_have_css('transition-duration', '0s')
+                page.keyboard.down('ArrowDown')
+                page.keyboard.up('ArrowDown')
+                expect(track).to_have_css('transition-duration', '0.1s')
+                page.wait_for_timeout(150)
+                expect(card(12)).to_be_focused()
+                self.assertFalse(errors, errors)
+                page.close()
+
+
+class TvSurfaceStyleTests(unittest.TestCase):
+    def test_msx_css_has_no_expensive_layer_effects(self):
+        css = fixture.server.ASSETS['msx-tv.html'].split('<style>', 1)[1].split('</style>', 1)[0]
+        self.assertNotRegex(css, r'mix-blend-mode\s*:|filter\s*:\s*blur\(')
+        self.assertNotRegex(css, r'backdrop-filter\s*:(?!\s*none\b)')
+        for shadow in re.findall(r'box-shadow\s*:([^;}]+)', css):
+            lengths = re.findall(r'(?:^|\s)(-?\d+(?:\.\d+)?)(?:px)?(?=\s|$)', shadow)
+            self.assertTrue(len(lengths) < 3 or float(lengths[2]) == 0, shadow)

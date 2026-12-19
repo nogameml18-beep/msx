@@ -193,6 +193,11 @@ class HomeTvControlsTests(unittest.TestCase):
         self.assertTrue(hero.evaluate('(hero,previous)=>hero===previous',prior_hero))
         page.locator('.rankRail').first.get_by_role('button',name='Aurora',exact=True).focus()
         self.assert_home()
+        # The compositor hides Hero controls when shelves are onscreen.
+        # Return to the top as a remote user would, before activating Favorite.
+        expect(hero).to_have_css('visibility', 'hidden')
+        page.keyboard.press('Escape')
+        expect(hero).to_be_visible()
         expect(favorite).to_have_attribute('aria-pressed', 'true')
         self.remote(favorite)
         expect(favorite).to_have_attribute('aria-pressed', 'false')
