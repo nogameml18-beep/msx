@@ -257,7 +257,9 @@ class HomeTvControlsTests(unittest.TestCase):
                 self.remote(nav.locator('[data-nav='+route+']'))
                 expect(nav.locator('[data-nav='+route+']')).to_have_attribute('aria-current', 'page')
                 if route in ('movie', 'series'):
-                    expect(page.locator('.vodGrid .tile').first).to_be_visible()
+                    expect(page.locator('.wvVodCard').first).to_be_visible()
+                    page.keyboard.press('Escape')  # Reveal the catalog navigation before Back to Home.
+                    expect(nav.locator('[data-nav='+route+']')).to_be_focused()
                 else:
                     expect(page.locator('.liveCinema .channelButton').first).to_be_visible()
                 if route == 'live':
