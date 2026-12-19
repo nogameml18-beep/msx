@@ -1252,7 +1252,7 @@ body.perf-lite #play .wvLiveControl[data-tv-focus="true"].tv-focused .wvLiveCont
 #wvPerformanceMode[aria-pressed="true"] .settingsIcon{color:#e3c1ff}
 .wvPerformanceDescription{margin:5px 0 0;line-height:1.35}
 
-/* BEGIN MSX MODERN ACTIVATION. Blur must never escape the entry card. */
+/* BEGIN MSX MODERN ACTIVATION. Solid surfaces and compositor-only motion. */
 body.wv-premium-entry.entry-mode.layout-modern{background:#10091c radial-gradient(ellipse at 22% 43%,#3a1b61 0,#1e1035 36%,#10091c 72%)}
 body.wv-premium-entry.layout-modern .entry{position:relative;padding:40px 5vw 36px;gap:0;max-width:1700px}
 body.wv-premium-entry.layout-modern .entryBrand{position:absolute;top:14px;right:5vw}
@@ -1262,12 +1262,11 @@ body.wv-premium-entry.layout-modern .entryBrand small{color:#e5d3ff;letter-spaci
 body.wv-premium-entry.layout-modern .entryGrid{align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5vw}
 body.wv-premium-entry.layout-modern .wvActivationBrand{
  display:block;text-align:center;font-size:clamp(42px,6vw,112px);letter-spacing:-.06em;
- color:#fff;text-shadow:0 0 24px #b27cff72;animation:wvEntryFloat 7s ease-in-out infinite
+ color:#fff;animation:wvEntryFloat 7s ease-in-out infinite
 }
 body.wv-premium-entry.entry-mode.layout-modern .entryRight{
- min-width:0;background:rgba(36,21,56,.92);border:1px solid #b996dd80;
- border-radius:20px;padding:clamp(14px,3vh,34px);box-shadow:0 12px 34px #0004;
- -webkit-backdrop-filter:blur(10px)!important;backdrop-filter:blur(10px)!important;
+ min-width:0;background:#241538;border:1px solid #9c76c1;
+ border-radius:20px;padding:clamp(14px,3vh,34px);
  animation:wvEntryCard .34s ease-out both
 }
 body.wv-premium-entry.layout-modern .entryRight .entryLogin{
@@ -1294,7 +1293,7 @@ body.wv-premium-entry.layout-modern:not(.wv-entry-context-missing) #wvActivation
 body.wv-premium-entry.layout-modern:not(.wv-entry-context-missing) #wvActivationHelp{display:none}
 body.wv-premium-entry.layout-modern.wv-entry-context-missing .entryGrid{grid-template-columns:minmax(0,1fr)}
 body.wv-premium-entry.layout-modern.wv-entry-context-missing .wvActivationBrand{display:none}
-@keyframes wvEntryCard{from{transform:translate3d(18px,0,0);opacity:.3}to{transform:none;opacity:1}}
+@keyframes wvEntryCard{from{transform:translate3d(12px,0,0)}to{transform:none}}
 @keyframes wvEntryFloat{0%,100%{transform:translate3d(0,0,0);opacity:1}50%{transform:translate3d(0,-6px,0);opacity:.9}}
 @keyframes wvEntryPulse{0%,100%{opacity:1}50%{opacity:.45}}
 @media (orientation:portrait){
@@ -1302,8 +1301,14 @@ body.wv-premium-entry.layout-modern.wv-entry-context-missing .wvActivationBrand{
  body.wv-premium-entry.layout-modern .entryGrid{grid-template-columns:minmax(0,1fr);gap:14px}
  body.wv-premium-entry.layout-modern .wvActivationBrand{font-size:38px}
 }
+/* Motion and visual layout are independent preferences. */
+body.wv-premium-entry.layout-modern.perf-lite #activation *,
+body.wv-premium-entry.layout-modern.perf-lite #activation *::before,
+body.wv-premium-entry.layout-modern.perf-lite #activation *::after{animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){
- body.wv-premium-entry.layout-modern #activation *,body.wv-premium-entry.layout-modern #activation *::before{animation:none!important;transition:none!important}
+ body.wv-premium-entry.layout-modern #activation *,
+ body.wv-premium-entry.layout-modern #activation *::before,
+ body.wv-premium-entry.layout-modern #activation *::after{animation:none!important;transition:none!important}
 }
 /* END MSX MODERN ACTIVATION */
 body.wv-premium-entry.entry-mode.layout-classic{background:#130d1e}
@@ -1375,16 +1380,17 @@ window.layoutManager=(function(){
  var key='whovision_layout_mode',saved='auto';
  function normalize(mode){return mode==='modern'||mode==='classic'?mode:'auto'}
  try{saved=normalize(localStorage.getItem(key))}catch(ignore){}
- var motion=typeof window.matchMedia==='function'?window.matchMedia('(prefers-reduced-motion: reduce)'):null;
  function detect(){
   var nav=window.navigator,ua=nav.userAgent||'',css=window.CSS;
   var tizen=/Tizen[\s\/]+(\d+)(?:\.(\d+))?/i.exec(ua);
   var chrome=/(?:Chrome|Chromium)\/(\d+)/i.exec(ua);
-  if(motion&&motion.matches)return 'classic';
-  if(!css||typeof css.supports!=='function'||!(css.supports('backdrop-filter','blur(1px)')||css.supports('-webkit-backdrop-filter','blur(1px)')))return 'classic';
-  if(nav.hardwareConcurrency>0&&nav.hardwareConcurrency<4||nav.deviceMemory>0&&nav.deviceMemory<2)return 'classic';
-  if(tizen&&(Number(tizen[1])<5||Number(tizen[1])===5&&Number(tizen[2]||0)<5))return 'classic';
-  if(/web[0o]s|web\s+os|netcast|android/i.test(ua)&&(!chrome||Number(chrome[1])<85))return 'classic';
+  if(!css||typeof css.supports!=='function'||!css.supports('display','grid')||
+     !css.supports('animation-name','wvEntryCard')||!css.supports('transform','translate3d(1px,0,0)'))return 'classic';
+  // Obsolete TV/Android engines may report individual CSS features without
+  // reliably composing the animated layout. A missing UA/version alone is
+  // not a reason to downgrade an otherwise capable WebView.
+  if(/netcast/i.test(ua)||tizen&&Number(tizen[1])<4)return 'classic';
+  if(/web[0o]s|web\s+os|android/i.test(ua)&&chrome&&Number(chrome[1])<69)return 'classic';
   return 'modern'
  }
  function apply(){
@@ -1400,7 +1406,6 @@ window.layoutManager=(function(){
   apply();return persisted
  }};
  apply();
- if(motion){if(motion.addEventListener)motion.addEventListener('change',apply);else if(motion.addListener)motion.addListener(apply)}
  return manager
 })();
 </script>
