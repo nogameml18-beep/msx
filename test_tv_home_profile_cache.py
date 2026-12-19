@@ -257,6 +257,12 @@ class HomeTvProfileCacheTests(unittest.TestCase):
                 pending['series'].fulfill(response=response, json=data)
                 expect(rail.locator(f'.tile[data-item-key="{old_key}"]')).to_have_count(0)
                 target = rail.locator(f'.tile[data-item-key="{next_key}"]')
+                expect(target).to_be_focused()
+                restored.wait_for_function("""() => {
+                    const port=document.getElementById('catalog');
+                    const item=document.activeElement.querySelector('.poster');
+                    return port.scrollTop===0&&item&&item.getBoundingClientRect().top>=0;
+                }""")
                 from test_tv_focus import TvFocusTests
                 TvFocusTests.assert_cursor(self, restored, target)
                 self.assertEqual(target.locator('.poster').evaluate(
