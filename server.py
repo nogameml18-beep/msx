@@ -8100,7 +8100,7 @@ function wvLinkedWaiting(message,detail){
 }
 function initialM3uSummary(summaryToken,signal,entering){
  if(entering){wvCatalogBootStarted=Date.now();wvLinkedLoading()}
- return boundedCheck('catalog/summary',{token:summaryToken},entering?3500:8000,signal)
+ return boundedCheck('catalog/summary',{token:summaryToken,catalog_counts:true},entering?3500:8000,signal)
 }
 function showEntryCatalog(){
  if(cinemaExitCommitted)return;
@@ -14507,7 +14507,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
                 if path.endswith('/summary'):
-                    result=store.summary(owner,parental_filter=parental_filter);version=result['version']
+                    result=store.summary(owner,parental_filter=parental_filter,catalog_counts=d.get('catalog_counts') is True);version=result['version']
                 elif path.endswith('/page'):
                     result=store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),after=d.get('after',0),limit=d.get('limit',60),version=d.get('version'),parental_filter=parental_filter)
                     version=result['version']

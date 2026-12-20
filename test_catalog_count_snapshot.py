@@ -104,10 +104,13 @@ class CatalogCountSnapshotTests(unittest.TestCase):
                 text = '#EXTM3U\n#EXTINF:-1 group-title="'+category+'",Filme\nhttps://origin.example/movie/u/p/1.mp4\n'
                 return store.import_stream('fixture', io.BytesIO(text.encode()))['version']
             u = put('Filmes | Ação')
-            old = store.summary('fixture')
+            legacy = store.summary('fixture')
+            self.assertEqual(set(legacy),{'version','count','groups'})
+            old = store.summary('fixture',catalog_counts=True)
+            self.assertEqual({k:old[k] for k in legacy},legacy)
             self.assertEqual(old['count'], 1)
             self.assertTrue(old['counts_ready'])
-            self.assertEqual(store.summary('fixture')['playlist_revision_hash'], old['playlist_revision_hash'])
+            self.assertEqual(store.summary('fixture',catalog_counts=True)['playlist_revision_hash'], old['playlist_revision_hash'])
             v = put('| Filmes Legendados')
             new = store.vod_browse('fixture', v, 'movie')
             self.assertNotEqual(u, v)

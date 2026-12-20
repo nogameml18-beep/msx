@@ -330,19 +330,23 @@ class CatalogStore:
     @staticmethod
     def _active(db,owner):
         return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
-    def summary(self,owner,*,parental_filter=False):
+    def summary(self,owner,*,parental_filter=False,catalog_counts=False):
         with self.connect() as db:
             self._reindex_if_needed(db,owner)
             db.execute('BEGIN')
             a=self._active(db,owner)
-            if not a:return {'version':None,'count':0,'groups':[],'playlist_revision_hash':None,'counts_ready':False,'counts_state':'unavailable'}
+            if not a:
+                empty={'version':None,'count':0,'groups':[]}
+                if catalog_counts:empty.update(playlist_revision_hash=None,counts_ready=False,counts_state='unavailable')
+                return empty
             groups=[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['category'])
                 count=sum(row['count'] for row in groups if not row['adult'])
             else:count=a['count']
-            return {'version':a['id'],'count':count,'groups':groups,
-                    'playlist_revision_hash':playlist_revision_hash(owner,a['id']),'counts_ready':True,'counts_state':'ready'}
+            result={'version':a['id'],'count':count,'groups':groups}
+            if catalog_counts:result.update(playlist_revision_hash=playlist_revision_hash(owner,a['id']),counts_ready=True,counts_state='ready')
+            return result
     def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
