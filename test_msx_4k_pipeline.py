@@ -37,7 +37,7 @@ class Msx4kPipelineTests(unittest.TestCase):
             self.setup_m3u()
         origin = f'https://127.0.0.1:{self.http.server_port}'
         self.stack.enter_context(patch.object(server, 'PUBLIC', origin))
-        registry = {'selected': 'cinema', 'profiles': [
+        registry = {'selected': 'principal', 'profiles': [
             {'id':'principal','name':'Principal','avatar':0},
             {'id':'cinema','name':'Cinema 4K','avatar':1},
         ]}
@@ -48,15 +48,18 @@ class Msx4kPipelineTests(unittest.TestCase):
                 user_agent='Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) Chrome/87.0 MSX',
                 viewport={'width':1280,'height':720})
             page.set_default_timeout(12000)
-            page.add_init_script(f'''
-              localStorage.setItem('wv_native_token',{json.dumps(self.token)});
-              localStorage.setItem({json.dumps('wv_profiles_v1:'+self.device['code'])},{json.dumps(json.dumps(registry))});
-              window.nativePlays=[];
-              window.TVXInteractionPlugin={{isReady:()=>true,executeAction:(action,data)=>window.nativePlays.push({{action,data}})}};
-            ''')
             requests=[]
             page.on('request',lambda req:requests.append(req.url))
-            page.goto(origin+'/tv?from=msx')
+            # The first document is a host history entry. No TVX script is
+            # installed in /tv or this document.
+            page.goto(origin+'/health')
+            page.evaluate(f'''
+              localStorage.setItem('wv_native_token',{json.dumps(self.token)});
+              localStorage.setItem({json.dumps('wv_profiles_v1:'+self.device['code'])},{json.dumps(json.dumps(registry))});
+            ''')
+            page.evaluate("localStorage.setItem('wv_msx_latest_launch_v2','real-launch-123')")
+            page.goto(origin+'/tv?from=msx#wv-msx-launch=real-launch-123')
+            self.assertTrue(page.evaluate("top===window && !window.TVXInteractionPlugin"))
             page.locator('#wvEntryProfiles').get_by_role('button',name=re.compile('Cinema 4K')).click()
             expect(page.locator('#catalog')).to_be_visible()
             # Use the public search to reach the M3U item rather than internal
@@ -77,11 +80,27 @@ class Msx4kPipelineTests(unittest.TestCase):
             self.assertTrue(reply['prefer_native_player'])
             self.assertTrue(reply['is_4k'])
             self.assertEqual(reply['container_extension'],'mp4')
-            page.wait_for_function("nativePlays.some(p=>p.action.indexOf('video:')===0)")
-            action=page.evaluate("nativePlays.find(p=>p.action.indexOf('video:')===0).action")
-            self.assertEqual(action,'video:'+reply['native_video_url'])
+            page.wait_for_url(origin+'/health')
+            self.assertTrue(any(url.endswith('/msx/native-handoff') for url in requests))
+            query=dict(token=self.token,launch='real-launch-123')
+            endpoint='msx/native-handoff/consume'
+            self.assertFalse(self.post(endpoint,dict(query,launch='wrong-launch'))[1]['pending'])
+            status,result=self.post(endpoint,query)
+            self.assertEqual(status,200)
+            self.assertEqual(result['action'],'video:'+reply['native_video_url'])
+            self.assertEqual(result['data']['playerLabel'],name)
+            props=result['data']['properties']
+            self.assertIn('cinema',props['resume:key'])
+            self.assertFalse(self.post(endpoint,query)[1]['pending'])
             native=urlsplit(reply['native_video_url']).path
-            expect(page.locator('#detail')).to_be_visible()
+            self.assertEqual(props['trigger:back'],'link:'+origin+'/tv?from=msx#wv-msx-launch=real-launch-123')
+            page.goto(props['trigger:back'][5:])
+            expect(page.locator('#detailTitle')).to_have_text(name)
+            # The cinematic dialog keeps DOM focus on its virtual owner.
+            expect(page.locator('#wvMovieDetails')).to_be_focused()
+            expect(page.locator('#wvMovieDetails')).to_have_attribute('aria-activedescendant','detailPlay')
+            expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Cinema 4K')
+            expect(page.locator('#wvEntryProfiles')).to_have_count(0)
             self.assertFalse(page.evaluate("Boolean(document.getElementById('video').getAttribute('src'))"))
             self.assertFalse(any('/media/hls.min.js' in url or '/media/mpegts.min.js' in url for url in requests))
             self.assertFalse(any('/tv-media/stop' in url for url in requests))

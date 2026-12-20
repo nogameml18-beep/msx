@@ -10,6 +10,18 @@ import test_tv_home_profile_cache as fixture
 import test_tv_vod_virtual_catalog as vod_fixture
 
 
+def repeat_pair(page, key):
+    # Deliver the two repeats in one browser task. Separate Playwright calls
+    # and locator assertions can cost over 100 ms on a shared runner, making
+    # the supposedly fast second repeat eligible to advance another card.
+    page.evaluate("""key=>{
+        const options={key,repeat:true,bubbles:true,cancelable:true};
+        const target=document.activeElement;
+        target.dispatchEvent(new KeyboardEvent('keydown',options));
+        target.dispatchEvent(new KeyboardEvent('keydown',options));
+    }""",key)
+
+
 class TvPerformanceModeTests(unittest.TestCase):
     setUp = fixture.HomeTvProfileCacheTests.setUp
     open_page = fixture.HomeTvProfileCacheTests.open_page
@@ -50,10 +62,9 @@ class TvPerformanceModeTests(unittest.TestCase):
                 expect_home_focus(rail.locator('.tile').nth(edge))
                 expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
                 page.wait_for_timeout(120)
-                page.keyboard.down('ArrowRight')   # Chromium sets event.repeat
+                repeat_pair(page,'ArrowRight')
                 expect_home_focus(rail.locator('.tile').nth(edge+1))
                 expect(track).to_have_css('transition-duration', '0s')
-                page.keyboard.down('ArrowRight')   # too soon
                 page.keyboard.up('ArrowRight')
                 expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
                 page.wait_for_timeout(150)
@@ -147,10 +158,9 @@ class VodPerformanceModeTests(unittest.TestCase):
                 expect_catalog_focus(card(6))
                 expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
                 page.wait_for_timeout(125)
-                page.keyboard.down('ArrowDown')
+                repeat_pair(page,'ArrowDown')
                 expect_catalog_focus(card(12))
                 expect(track).to_have_css('transition-duration', '0s')
-                page.keyboard.down('ArrowDown')
                 page.keyboard.up('ArrowDown')
                 expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
                 page.wait_for_timeout(150)

@@ -24,6 +24,8 @@ import movie_details as movie_meta
 MOVIE_METADATA=movie_meta.Metadata()
 from tv_media_relay import HlsSessions, PREFIX as TV_MEDIA_PREFIX, NATIVE_PREFIX as TV_NATIVE_PREFIX, source_format, native_vod_metadata
 TV_MEDIA=HlsSessions()
+MSX_PENDING={}
+MSX_LOCK=threading.Lock()
 TV_NETWORK_PROBE=os.urandom(96*1024)
 from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHLY_HTML, FINANCE_HTML, TRIAL_HTML, REQUESTS_HTML, SIGNUP_HTML, BILLING_HTML, STATEMENT_HTML, CREDIT_HISTORY_HTML, with_main_device_identifiers, with_typed_device_identifier
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
@@ -4027,7 +4029,9 @@ function nativeTvPlayback(url,title){
   return bridge.playVideo(media.href,String(title||'WhoVision'))!==false
  }catch(e){return false}
 }
-function play(i,openStarted){if(!active||!i)return;if(playing&&i.kind==='live'&&i.url&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.adopt(i))return;if(typeof openStarted!=='number')openStarted=Date.now();var vodKey=cinemaOnly&&(i.kind==='movie'||i.kind==='episode')?resumeKey(i)||itemKey(i):null;if(vodKey&&pendingVodOpen&&pendingVodOpen.key===vodKey&&pendingVodOpen.serial===playSerial&&pendingVodOpen.device===profileDevice&&pendingVodOpen.profile===profileId&&pendingVodOpen.token===token&&pendingVodOpen.revision===rev)return;detailPlaybackStatus('');if(i.version&&(!v3||i.version!==v3.version)){show('detail',false);sync(true);return;}if(i._wvNativeResolved&&wvNativeVodPrefer(i)&&wvNativeVodLaunch(i,playing))return;warmMediaEngine(i);function openRequest(path,args,success){cancelMediaRequests();var serial=++playSerial,deviceToken=token,revision=rev,profile=profileId,device=profileDevice,opening=vodKey?{key:vodKey,serial:serial,device:device,profile:profile,token:deviceToken,revision:revision}:null;if(opening)pendingVodOpen=opening;function clearOpening(){if(opening&&pendingVodOpen===opening)pendingVodOpen=null}function valid(){return active&&serial===playSerial&&token===deviceToken&&rev===revision&&profileId===profile&&profileDevice===device}if(!$('detail').classList.contains('hidden'))detailPlaybackStatus('Preparando reprodução…');boundedCheck(path,Object.assign({token:deviceToken,version:revision},args,/^(xtream|catalog)\/play$/.test(path)?wvNativeVodParams(i):{}),30000).then(function(d){clearOpening();if(valid())success(d)}).catch(function(e){clearOpening();if(valid()){if(path==='xtream/play'&&(i.fastLiveToken||i.fastMovieToken)&&e.code===400){play(Object.assign({},i,{resolved:false,token:null,fastLiveToken:false,fastMovieToken:false}),openStarted);return}if(chosen!==i||$('detail').classList.contains('hidden'))details(i);detailPlaybackStatus(playbackOpenMessage(e));if(!wvMovieRestoreFocus('detailPlay'))$('detailPlay').focus()}})}if(i.direct&&!i.url){if(cinemaOnly&&i.kind==='movie'&&i.token&&!i.resolved){play(Object.assign({},i,{resolved:true,fastMovieToken:true}),openStarted);return}if(!i.resolved&&(!i.token||i.kind!=='episode')){openRequest('xtream/resolve',{kind:i.kind,category:i.category,id:i.id},function(d){play(Object.assign({},i,d,{resolved:true}),openStarted)});return;}if(i.kind==='series'){directEpisodes(i);return}openRequest('xtream/play',{item_token:i.token,category:i.category,vod_auto:!cinemaOnly&&i.kind!=='live',relay_ts:cinemaOnly&&i.kind!=='live',relay_hls:cinemaOnly},function(d){wvNativeVodRemember(i,d);play(Object.assign({},i,{url:d.url,viewTicket:d.view_ticket,alternatives:d.alternatives,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)});return;}if(i.seq&&i.version&&!i.url){openRequest('catalog/play',{version:i.version,seq:i.seq,relay_ts:cinemaOnly&&i.kind!=='live',relay_hls:cinemaOnly},function(d){wvNativeVodRemember(i,d);play(Object.assign({},i,{url:d.url,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)});return;}if(wvNativeVodSupported(i)&&wvNativeVodLegacy(i)&&!i._wvNativeResolved){
+function play(i,openStarted){if(!active||!i)return;
+ if(typeof openStarted!=='number'&&i.kind!=='live'&&(wvMsxHost||window.WhoVisionNative))wvMsxTrace('watch');
+ if(playing&&i.kind==='live'&&i.url&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.adopt(i))return;if(typeof openStarted!=='number')openStarted=Date.now();var vodKey=cinemaOnly&&(i.kind==='movie'||i.kind==='episode')?resumeKey(i)||itemKey(i):null;if(vodKey&&pendingVodOpen&&pendingVodOpen.key===vodKey&&pendingVodOpen.serial===playSerial&&pendingVodOpen.device===profileDevice&&pendingVodOpen.profile===profileId&&pendingVodOpen.token===token&&pendingVodOpen.revision===rev)return;detailPlaybackStatus('');if(i.version&&(!v3||i.version!==v3.version)){show('detail',false);sync(true);return;}if(i._wvNativeResolved&&wvNativeVodPrefer(i)&&wvNativeVodLaunch(i,playing))return;warmMediaEngine(i);function openRequest(path,args,success){cancelMediaRequests();var serial=++playSerial,deviceToken=token,revision=rev,profile=profileId,device=profileDevice,opening=vodKey?{key:vodKey,serial:serial,device:device,profile:profile,token:deviceToken,revision:revision}:null;if(opening)pendingVodOpen=opening;function clearOpening(){if(opening&&pendingVodOpen===opening)pendingVodOpen=null}function valid(){return active&&serial===playSerial&&token===deviceToken&&rev===revision&&profileId===profile&&profileDevice===device}if(!$('detail').classList.contains('hidden'))detailPlaybackStatus('Preparando reprodução…');boundedCheck(path,Object.assign({token:deviceToken,version:revision},args,/^(xtream|catalog)\/play$/.test(path)?wvNativeVodParams(i):{}),30000).then(function(d){clearOpening();if(valid())success(d)}).catch(function(e){clearOpening();if(valid()){if(path==='xtream/play'&&(i.fastLiveToken||i.fastMovieToken)&&e.code===400){play(Object.assign({},i,{resolved:false,token:null,fastLiveToken:false,fastMovieToken:false}),openStarted);return}if(chosen!==i||$('detail').classList.contains('hidden'))details(i);detailPlaybackStatus(playbackOpenMessage(e));if(!wvMovieRestoreFocus('detailPlay'))$('detailPlay').focus()}})}if(i.direct&&!i.url){if(cinemaOnly&&i.kind==='movie'&&i.token&&!i.resolved){play(Object.assign({},i,{resolved:true,fastMovieToken:true}),openStarted);return}if(!i.resolved&&(!i.token||i.kind!=='episode')){openRequest('xtream/resolve',{kind:i.kind,category:i.category,id:i.id},function(d){play(Object.assign({},i,d,{resolved:true}),openStarted)});return;}if(i.kind==='series'){directEpisodes(i);return}openRequest('xtream/play',{item_token:i.token,category:i.category,vod_auto:!cinemaOnly&&i.kind!=='live',relay_ts:cinemaOnly&&i.kind!=='live',relay_hls:cinemaOnly},function(d){wvNativeVodRemember(i,d);play(Object.assign({},i,{url:d.url,viewTicket:d.view_ticket,alternatives:d.alternatives,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)});return;}if(i.seq&&i.version&&!i.url){openRequest('catalog/play',{version:i.version,seq:i.seq,relay_ts:cinemaOnly&&i.kind!=='live',relay_hls:cinemaOnly},function(d){wvNativeVodRemember(i,d);play(Object.assign({},i,{url:d.url,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)});return;}if(wvNativeVodSupported(i)&&wvNativeVodLegacy(i)&&!i._wvNativeResolved){
  openRequest('catalog/play',{legacy_index:i._wvLegacyIndex},function(d){
   wvNativeVodRemember(i,d);
   play(Object.assign({},i,{url:d.url||i.url,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)
@@ -7196,14 +7200,16 @@ function startMsxHomePreload(){
  // profile updates only its local rows; it never restarts shared requests.
  if(!homeView())go('home');
  var owner=profileDevice,auth=token;
+ var returning=wvReturnItem();
  WvHomePreload.begin($('catalog'),function(){
   return active&&homeView()&&!playing&&!cinemaExitCommitted&&owner===profileDevice&&auth===token
  },function(){
   WvHomePreload.readyFocus($('content'),$('topNav').querySelector('[data-nav=home]'),homeFocus);
+  if(returning){details(returning);return}
   maybeExpiryNotice()
  // The APK opens the Home with its selected profile; MSX continues to
  // offer its own profile chooser and all profile settings remain available.
- },androidMinimal||wvIsMobile()?[]:profiles,profileId,function(id){
+ },returning||androidMinimal||wvIsMobile()?[]:profiles,profileId,function(id){
   if(id!==profileId)switchProfile(id)
  },wvCatalogBootStarted?Math.max(0,3500-(Date.now()-wvCatalogBootStarted)):3500);
  wvCatalogBootStarted=0
@@ -7411,7 +7417,6 @@ function wvNativePlayerData(title,key,seconds){
 
 /* BEGIN MSX NATIVE VOD */
 var wvNativeVodGrant=null,wvNativeVodOrigin=null,wvNativeVodFlight=null;
-var wvNativeVodIntent='wv_msx_vod_intent_v1',wvNativeVodReceipt='wv_msx_vod_receipt_v1';
 function wvNativeVodSupported(item){
  return !!(wvMsxHost&&item&&(item.kind==='movie'||item.kind==='episode'||item.kind==='series'&&!item.direct&&(item.seq&&item.version||wvNativeVodLegacy(item)))&&
   !/\b(?:windows|win32|win64|winnt|uwp|winrt)\b/i.test([(navigator.platform||''),(navigator.userAgent||'')].join(' ')))
@@ -7440,7 +7445,7 @@ function wvNativeVodResume(item,media){
  var ref=resumeKey(item);
  if(!ref&&wvNativeVodLegacy(item))ref='legacy|'+rev+'|'+item._wvLegacyIndex;
  if(!ref||!profileDevice||!profileId)return {key:'',seconds:0};
- var seconds=Number(item.position||0);
+ var seconds=Number(item.resumeAt||item.position||0);
  if(media&&isFinite(media.currentTime)&&media.currentTime>=10){
   seconds=media.currentTime;
   if(isFinite(media.duration)&&media.duration>0&&seconds>=media.duration-5)seconds=0
@@ -7460,39 +7465,81 @@ function wvNativeVodRestore(origin){
  }else if(origin.detail)$('detailPlay').focus();else focusFirst($('catalog'))
 }
 function wvNativeVodCancel(){var p=wvNativeVodFlight;wvNativeVodFlight=null;if(p&&p.cancel)p.cancel()}
-function wvNativeVodDispatch(url,title,bookmark,cb){
- var command='video:'+url,data=wvNativePlayerData(title,bookmark.key,bookmark.seconds);
- function send(ctx){
-  try{
-   if(!ctx||ctx.location.protocol!==location.protocol||ctx.location.host!==location.host)return false;
-   var api=ctx.TVXInteractionPlugin;
-   return !!(api&&typeof api.executeAction==='function'&&(!api.isReady||api.isReady())&&api.executeAction(command,data)!==false)
-  }catch(ignore){return false}
- }
- if(send(window)||(window.parent!==window&&send(window.parent))||send(window.opener)){cb(true);return null}
- var launch=window.wvExitLaunch,id=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
- if(!launch||!/^[a-z0-9-]{8,80}$/.test(launch)||!window.addEventListener){cb(false);return null}
- var done=false,timer=0;
- function cleanup(result){
-  if(done)return;done=true;clearTimeout(timer);window.removeEventListener('storage',reply);window.removeEventListener('pagehide',depart);
-  try{
-   var row=JSON.parse(localStorage.getItem(wvNativeVodIntent)||'null');
-   if(row&&row.id===id)localStorage.removeItem(wvNativeVodIntent)
-  }catch(ignore){}
-  cb(result)
- }
- function reply(event){
-  if(event.key!==wvNativeVodReceipt||event.newValue!==launch+':'+id)return;
-  cleanup(true)
- }
- function depart(){cleanup(false)}
- window.addEventListener('storage',reply);window.addEventListener('pagehide',depart);
+function wvMsxBridge(){
+ if(window===window.top)return {status:'missing_parent'};
  try{
-  if(localStorage.getItem('wv_msx_latest_launch_v2')!==launch){cleanup(false);return null}
-  timer=setTimeout(function(){cleanup(false)},1600);
-  localStorage.setItem(wvNativeVodIntent,JSON.stringify({launch:launch,id:id,at:Date.now(),url:url,title:data.playerLabel,resumeKey:bookmark.key,resumePosition:bookmark.seconds}))
- }catch(ignore){cleanup(false)}
- return depart
+  var api=window.TVXInteractionPlugin;
+  if(api&&typeof api.executeAction==='function'){
+   if(typeof api.isReady==='function'&&api.isReady())return {status:'ready',api:api};
+   return {status:'timeout'}
+  }
+ }catch(ignore){}
+ return {status:'plugin_not_loaded'}
+}
+function wvMsxTrace(event,status){
+ try{
+  var ref=document.referrer?new URL(document.referrer):null,android=!wvMsxHost&&window.WhoVisionNative;
+  status=status||wvMsxBridge().status;
+  post('msx/diagnostic',{event:event,window_is_top:window===window.top,msx_bridge_status:status,
+   referrer:ref?ref.origin+ref.pathname:'',
+   handoff_mode:android?'android_native_bridge':status==='ready'?'direct_tvx_plugin':wvMsxHost?'backend_msx_return':undefined
+  }).catch(function(){})
+ }catch(ignore){}
+}
+if(wvMsxHost||window.WhoVisionNative)wvMsxTrace('open');
+var wvReturnKey='wv_msx_vod_return_v3';
+function wvReturnItem(){
+ if(!wvMsxHost||!wvExitLaunch)return null;
+ try{
+  var ctx=JSON.parse(sessionStorage.getItem(wvReturnKey)||'null');
+  if(!ctx||ctx.launch!==wvExitLaunch)return null;
+  sessionStorage.removeItem(wvReturnKey);
+  if(ctx.device!==profileDevice||ctx.profile!==profileId||ctx.rev!==rev||Date.now()-ctx.at>14400000)return null;
+  var i=ctx.item;
+  if(i._wvLegacyIndex!=null)i=items[i._wvLegacyIndex];
+  if(!i||!wvNativeVodSupported(i))return null;
+  wvMsxTrace('return');return i
+ }catch(ignore){return null}
+}
+function wvReturnHost(launch){
+ cinemaBackLeaving=true;
+ function start(){
+  var entry='content:request:interaction:handoff-'+launch+'@'+location.protocol+'//'+location.host+'/msx/plugin.html';
+  location.replace('https://msx.benzac.de/?start='+encodeURIComponent(entry))
+ }
+ var guard=window.history.state&&window.history.state.wvCinemaBack===1;
+ if(!wvExitLaunch||window.history.length<=(guard?2:1)){start();return}
+ // Undo only link: and the optional Cinema guard. Root may be about:blank.
+ var timer=setTimeout(start,2500);
+ window.addEventListener('pagehide',function(){clearTimeout(timer)});
+ try{window.history.go(guard?-2:-1)}catch(ignore){clearTimeout(timer);start()}
+}
+function wvNativeVodDispatch(url,item,bookmark,cb,same){
+ var bridge=wvMsxBridge(),title=wvNativeMediaTitle(item.name),cancelled=false;
+ if(bridge.api){
+  try{
+   if(bridge.api.executeAction('video:'+url,wvNativePlayerData(title,bookmark.key,bookmark.seconds))!==false){
+    wvMsxTrace('dispatch','ready');cb(true);return null
+   }
+  }catch(ignore){}
+  bridge.status='timeout'
+ }
+ wvMsxTrace('dispatch',bridge.status);
+ boundedCheck('msx/native-handoff',{token:token,launch:wvExitLaunch,profile:profileId,native_video_url:url,
+  title:title,resumeKey:bookmark.key,seconds:bookmark.seconds},6000).then(function(result){
+   if(cancelled||!same())return;
+   if(!result||!result.launch){cb(false);return}
+   if(!wvExitLaunch){
+    try{sessionStorage.setItem('wv_msx_latest_launch_v2',result.launch)}catch(ignore){}
+    try{localStorage.setItem('wv_msx_latest_launch_v2',result.launch)}catch(ignore){}
+   }
+   var saved={};
+   ['name','group','kind','version','seq','id','category','series_id','direct','_wvLegacyIndex','position'].forEach(function(k){saved[k]=item[k]});
+   try{sessionStorage.setItem(wvReturnKey,JSON.stringify({launch:result.launch,device:profileDevice,
+    profile:profileId,rev:rev,item:saved,at:Date.now()}))}catch(ignore){}
+   cb(true);wvReturnHost(result.launch)
+  },function(){if(!cancelled)cb(false)});
+ return function(){cancelled=true}
 }
 function wvNativeVodLaunch(item,hadWeb){
  var g=wvNativeVodFor(item);
@@ -7512,7 +7559,7 @@ function wvNativeVodLaunch(item,hadWeb){
     $('nativeSelectionHint').hidden=true;
     $('playBlocked').querySelector('p').textContent='Não foi possível abrir o player nativo nesta sessão do MSX.';
     $('playNativeReturn').textContent='Abrir no player nativo MSX';$('playNativeReturn').focus()
-   }else detailPlaybackStatus('O player nativo não está acessível nesta janela do MSX.');
+   }else detailPlaybackStatus('Não foi possível preparar o vídeo. Pressione Assistir para tentar novamente.');
    return
   }
   if(hadWeb&&playing&&chosen===webOwner){
@@ -7535,7 +7582,7 @@ function wvNativeVodLaunch(item,hadWeb){
   document.addEventListener('pointerdown',clear,true)
  }
  if(hadWeb){clearPlaybackRetry();$('playMsg').textContent='Abrindo no player nativo…'}
- flight.cancel=wvNativeVodDispatch(g.url,item.name,wvNativeVodResume(item,hadWeb?$('video'):null),finish);
+ flight.cancel=wvNativeVodDispatch(g.url,item,wvNativeVodResume(item,hadWeb?$('video'):null),finish,same);
  return true
 }
 function wvNativeVodOnFault(media,item){
@@ -9802,6 +9849,61 @@ ASSETS['plugin.html'] = "<!doctype html><html lang=\"pt-BR\"><head><meta charset
 # Native VOD keeps the active /tv document instead of returning to the MSX menu.
 ASSETS['plugin.html'] = ASSETS['plugin.html'].replace('function launchTV(explicit){', "\nfunction wvNativeMediaUrl(url,where){\n if(typeof url!=='string'||where.protocol!=='https:')return '';\n var origin=where.protocol+'//'+where.host,path=url.slice(origin.length);\n if(url.slice(0,origin.length)!==origin||!/^\\/api\\/device\\/tv-media\\/native\\/[A-Za-z0-9_-]{43}\\/[a-f0-9]{32}\\.(?:mkv|mp4|m4v|webm|avi|mov|mpg|mpeg|ts|m3u8)$/.test(path))return '';\n return url\n}\nfunction wvNativeMediaTitle(value){\n return String(value||'WhoVision').replace(/[\\u0000-\\u001f\\u007f]/g,' ').slice(0,150)\n}\n// Native MSX cannot resume by a signed URL: a new grant changes on every play.\nfunction wvNativePlayerData(title,key,seconds){\n var data={playerLabel:wvNativeMediaTitle(title)};\n if(typeof key!=='string'||key.length>512||\n    !/^wvhtml-vod:(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2}){1,500}$/.test(key))return data;\n data.properties={'resume:key':key};\n if(typeof seconds==='number'&&isFinite(seconds)&&seconds>=10&&seconds<=86400)\n  data.properties['resume:position']=String(Math.floor(seconds));\n return data\n}\n\n/* BEGIN MSX NATIVE VOD RECEIVER */\nvar wvNativeVodIntent='wv_msx_vod_intent_v1',wvNativeVodReceipt='wv_msx_vod_receipt_v1';\nfunction wvNativeVodReceive(event){\n if(!event||event.key!==wvNativeVodIntent||!event.newValue||nativeWindows()||!tvLaunchId||tvExitIssued)return;\n try{\n  var origin=location.protocol+'//'+location.host;\n  if(typeof event.url!=='string'||event.url.slice(0,origin.length)!==origin||\n     !/^\\/tv\\?from=msx(?:&mac=[A-F0-9]{2}(?:%3A[A-F0-9]{2}){5})?(?:#wv-msx-launch=[a-z0-9-]+)?$/.test(event.url.slice(origin.length))||\n     event.storageArea!==localStorage||localStorage.getItem(wvNativeVodIntent)!==event.newValue||\n     localStorage.getItem(nativeLaunchKey)!==tvLaunchId||!token||nativeStoredToken()!==token)return;\n  var row=JSON.parse(event.newValue),age=Date.now()-row.at,url=wvNativeMediaUrl(row.url,location);\n  if(row.launch!==tvLaunchId||typeof row.id!=='string'||!/^[a-z0-9-]{8,80}$/.test(row.id)||\n     typeof row.at!=='number'||age<0||age>1600||!url)return;\n  localStorage.removeItem(wvNativeVodIntent);\n  if(TVXInteractionPlugin.executeAction('video:'+url,wvNativePlayerData(row.title,row.resumeKey,row.resumePosition))!==false){\n   var receipt=row.launch+':'+row.id;\n   localStorage.setItem(wvNativeVodReceipt,receipt);\n   setTimeout(function(){try{if(localStorage.getItem(wvNativeVodReceipt)===receipt)localStorage.removeItem(wvNativeVodReceipt)}catch(ignore){}},2000)\n  }\n }catch(ignore){}\n}\nif(typeof window!=='undefined'&&window.addEventListener)window.addEventListener('storage',wvNativeVodReceive);\n/* END MSX NATIVE VOD RECEIVER */\n"+'function launchTV(explicit){',1)
 
+ASSETS['plugin.html'] = (ASSETS['plugin.html']
+    .replace('function Handler(){', r'''
+// A restored link: may rebuild only the interaction iframe, without a start request.
+var vodChecking='',vodWait=[],vodReturn='';
+function checkVod(done,explicitLaunch){
+ if(!token||nativeWindows()||tvExitIssued){done(false);return}
+ var launch=explicitLaunch||nativeLaunchSession()||'';
+ if(!launch)try{launch=localStorage.getItem(nativeLaunchKey)||''}catch(ignore){}
+ if(!launch||!/^[a-z0-9-]{8,80}$/.test(launch)){done(false);return}
+ if(vodChecking&&explicitLaunch&&explicitLaunch!==vodChecking){
+  vodWait.push(function(playing){if(playing)done(true);else checkVod(done,explicitLaunch)});return
+ }
+ vodWait.push(done);
+ if(vodChecking)return;
+ vodChecking=launch;
+ var owner=token;
+ post('msx/native-handoff/consume',{token:owner,launch:launch},function(error,result){
+  vodChecking='';
+  var callbacks=vodWait;vodWait=[];
+  var play=!error&&owner===nativeStoredToken()&&result.pending===true&&
+   typeof result.action==='string'&&result.action.indexOf('video:')===0&&wvNativeMediaUrl(result.action.slice(6),location);
+  if(play){vodReturn=result.data.properties['trigger:back'];launchAttempted=true;tvLaunchId=launch}
+  callbacks.forEach(function(cb){cb(!!vodReturn)});
+  if(play)setTimeout(function(){
+   if(owner!==nativeStoredToken()||tvExitIssued)return;
+   try{if(TVXInteractionPlugin.executeAction(result.action,result.data)!==false)return}catch(ignore){}
+   TVXInteractionPlugin.executeAction(vodReturn)
+  },0)
+ })
+}
+function vodReady(){
+ resumeNativeExitPoll();
+ checkVod(function(){})
+}
+function vodRequest(id,data,cb){
+ var handoff=/^handoff-([a-z0-9-]{8,80})$/.exec(id);
+ if(!handoff&&id!=='launch'&&id!=='home'){queueRequest(id,data,cb);return}
+ checkVod(function(playing){
+  function content(page){
+   // MSX otherwise restores cached JSON on link return and can skip the plugin.
+   if(!nativeWindows()&&(playing||handoff||id==='launch'))page.restore=false;
+   cb(page)
+  }
+  if(playing)content(root('WhoVision',[button('Voltar ao Cinema',vodReturn)]));
+  else queueRequest(handoff?'launch':id,data,content)
+ },handoff&&handoff[1])
+}
+if(typeof window!=='undefined'&&window.addEventListener){
+ window.addEventListener('pageshow',function(e){if(e.persisted){vodReturn='';checkVod(function(){})}})
+}
+'''+'function Handler(){',1)
+    .replace("x.timeout=path==='catalog/summary'", "x.timeout=path==='msx/native-handoff/consume'?5000:path==='catalog/summary'",1)
+    .replace('this.ready=resumeNativeExitPoll','this.ready=vodReady',1)
+    .replace('this.handleRequest=queueRequest','this.handleRequest=vodRequest',1))
+
 @contextmanager
 def connect():
     c=sqlite3.connect(DB,timeout=10)
@@ -10154,7 +10256,7 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(body,str): body=body.encode()
         self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)))
         entry_path=urlsplit(self.path).path
-        private_entry=(entry_path.startswith('/msx/') or entry_path.startswith('/api/device/profiles')
+        private_entry=(entry_path.startswith('/api/device/msx/') or entry_path.startswith('/msx/') or entry_path.startswith('/api/device/profiles')
             or entry_path.startswith('/api/android/device/') or entry_path in (
                 '/api/device/register','/api/device/status','/api/device/bootstrap',
                 '/api/device/catalog/summary','/api/device/provider/connect','/api/device/provider/status',
@@ -10388,6 +10490,87 @@ class Handler(BaseHTTPRequestHandler):
             arr=[x for x in ATTEMPTS.get(key,[]) if x>now-seconds]
             if len(arr)>=maxn:return False
             ATTEMPTS[key]=arr+[now];return True
+    def msx_diagnostic(self,d):
+        if not self.rate(('msx-diagnostic',self.client_address[0]),240,60):return self.send(429,{'error':'Limite de eventos'})
+        # Do not log client strings, request URLs, media paths or query parameters.
+        ua=self.headers.get('User-Agent','')[:512]
+        family=next((name for pattern,name in (
+            (r'AFT\w+|Fire TV','fire_tv'),(r'Tizen|Samsung','tizen'),(r'web[o0]s|LG Browser','webos'),
+            (r'Google TV','google_tv'),(r'Android','android'),(r'MSX|Media Station X','msx'))
+            if re.search(pattern,ua,re.I)),'unknown')
+        agents=re.findall(r'\b(?:Mozilla|AppleWebKit|Chrome|Safari|MSX|Tizen|webOS|Android|Version)[/ ]\d+(?:\.\d+){0,4}\b',ua,re.I)
+        fields={'event':('open','watch','dispatch','return'),'msx_bridge_status':('ready','missing_parent','plugin_not_loaded','timeout'),
+                'handoff_mode':('direct_tvx_plugin','backend_msx_return','android_native_bridge')}
+        if any(d.get(k) not in values for k,values in fields.items()) or type(d.get('window_is_top')) is not bool:
+            return self.send(400,{'error':'Diagnóstico inválido'})
+        ref=str(d.get('referrer',''))[:200]
+        if not re.fullmatch(r'https?://(?:www\.)?msx\.benzac\.de/(?:index\.html)?',ref) and ref not in (
+                self.origin()+'/msx/plugin.html',self.origin()+'/tv',self.origin()+'/'):
+            ref=''
+        print('msx_vod',json.dumps(dict({k:d[k] for k in fields},window_is_top=d['window_is_top'],
+              platform=family,user_agent=' '.join(agents[:8]),referrer=ref)),flush=True)
+        return self.send(200,{'ok':True})
+
+    def msx_handoff(self,d,consume):
+        origin=self.origin()
+        token=d.get('token')
+        launch=d.get('launch','')
+        if not origin.startswith('https://') or not isinstance(token,str) or not re.fullmatch(r'[\w-]{43}',token,re.ASCII):
+            return self.send(403,{'error':'Sessão inválida'})
+        if not isinstance(launch,str) or (consume or launch) and not re.fullmatch('[a-z0-9-]{8,80}',launch):
+            return self.send(400,{'error':'Entrada inválida'})
+        key=(origin,digest(token))
+        # Same lifetime and process as TV_MEDIA. Never resolve a client source URL.
+        if consume:
+            with MSX_LOCK:
+                pending=MSX_PENDING.get(key)
+                if pending and pending['until']>time.monotonic() and pending['launch']==launch:
+                    MSX_PENDING.pop(key)
+                else:pending=None
+            if not pending:return self.send(200,{'pending':False})
+            url=pending['url']
+        else:
+            url=d.get('native_video_url')
+        if not isinstance(url,str) or not url.startswith(origin+TV_NATIVE_PREFIX):
+            return self.send(400,{'error':'Relay inválido'})
+        parts=url[len(origin+TV_NATIVE_PREFIX):].split('/')
+        if len(parts)!=2:return self.send(400,{'error':'Recurso inválido'})
+        try:
+            with TV_MEDIA.lease(*parts,self.authorized_tv_media,native=True) as (row,_,__):
+                if row.root!=parts[1] or not secrets.compare_digest(row.tokenhash,key[1]):raise PermissionError
+                device=row.device
+        except (PermissionError,ValueError):
+            return self.send(403,{'error':'Reprodução expirada'})
+        if consume:
+            link='link:'+origin+'/tv?from=msx#wv-msx-launch='+pending['launch']
+            props={'trigger:back':link,'trigger:stop':link,'trigger:end':link}
+            if pending['resume']:
+                props['resume:key']=pending['resume']
+                if pending['seconds']>=10:props['resume:position']=str(pending['seconds'])
+            print('msx_vod consumed',digest(url)[:12],flush=True)
+            return self.send(200,{'pending':True,'action':'video:'+url,'data':{'playerLabel':pending['title'],'properties':props}})
+        profile=d.get('profile')
+        resume=d.get('resumeKey','')
+        seconds=d.get('seconds',0)
+        if (not isinstance(profile,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}',profile)
+                or not isinstance(resume,str) or len(resume)>512 or type(seconds)!=int or not 0<=seconds<=86400):
+            return self.send(400,{'error':'Perfil ou posição inválida'})
+        if resume:
+            try:
+                if not re.fullmatch(r"wvhtml-vod:(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+",resume):raise ValueError
+                scope=json.loads(unquote(resume.split(':',1)[1]))
+                if not isinstance(scope,list) or len(scope)!=3 or scope[:2]!=[device,profile]:raise ValueError
+            except ValueError:return self.send(400,{'error':'Retomada inválida'})
+        title=re.sub(r'[\x00-\x1f\x7f{}]',' ',str(d.get('title') or 'WhoVision')[:150])
+        launch=launch or secrets.token_hex(16)
+        with MSX_LOCK:
+            now=time.monotonic()
+            for stale in [k for k,v in MSX_PENDING.items() if v['until']<=now]:del MSX_PENDING[stale]
+            if len(MSX_PENDING)>=128 and key not in MSX_PENDING:return self.send(503,{'error':'Tente novamente'})
+            MSX_PENDING[key]=dict(until=now+60,launch=launch,url=url,profile=profile,title=title,resume=resume,seconds=seconds)
+        print('msx_vod queued',digest(url)[:12],flush=True)
+        return self.send(200,{'launch':launch})
+
     def authorized_tv_media(self,row):
         with connect() as c:
             device=c.execute("""SELECT d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
@@ -10676,7 +10859,11 @@ class Handler(BaseHTTPRequestHandler):
         parts=path[len(TV_NATIVE_PREFIX if native else PREFIX):].split('/')
         if len(parts)!=2 or urlsplit(self.path).query:return self.send(400,{'error':'Requisição HLS inválida'})
         origins=self.headers.get_all('Origin',[]);sites=self.headers.get_all('Sec-Fetch-Site',[])
-        if len(origins)>1 or origins and origins[0]!=self.origin() or len(sites)>1 or any(s.lower()=='cross-site' for s in sites):
+        # The official web host may fetch a signed native file as cross-site
+        # video. Keep arbitrary origins and all ordinary web grants restricted.
+        official='https://msx.benzac.de'
+        msx=native and (origins==[official] or not origins and self.headers.get('Referer','').startswith(official+'/'))
+        if len(origins)>1 or len(sites)>1 or not msx and (origins and origins[0]!=self.origin() or any(s.lower()=='cross-site' for s in sites)):
             return self.send(403,{'error':'Origem não autorizada'})
         ranges=self.headers.get_all('Range',[])
         if len(ranges)>1:return self.send(416,{'error':'Intervalo inválido'})
@@ -10726,6 +10913,9 @@ class Handler(BaseHTTPRequestHandler):
                         headers['Content-Range']=response.getheader('Content-Range')
                         headers['Accept-Ranges']='bytes'
                     elif file_vod:headers['Accept-Ranges']='bytes'
+                    if msx:headers['Access-Control-Allow-Origin']=official
+                    if progressive_vod and not head:
+                        print('msx_vod relay',digest(self.origin()+path)[:12],response.status,ext,flush=True)
                     self.send_response(response.status)
                     for key,value in headers.items():self.send_header(key,value)
                     started=True;self.end_headers();self.close_connection=True
@@ -11697,6 +11887,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.android_installation_admin(self.read_json(8192))
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
             d=self.read_json(limit); now=int(time.time())
+            if path=='/api/device/msx/diagnostic':return self.msx_diagnostic(d)
+            if path in ('/api/device/msx/native-handoff','/api/device/msx/native-handoff/consume'):
+                return self.msx_handoff(d,path.endswith('/consume'))
             if path=='/api/device/tv-media/renew':
                 public=self.origin()
                 if not public.startswith('https://'):return self.send(404,{'error':'Não encontrado'})
