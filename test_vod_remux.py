@@ -1,4 +1,6 @@
 """Exercise the decoupled FFmpeg engine with generated, loopback-only VOD."""
+import contextlib
+import io
 import json
 import re
 import shutil
@@ -11,7 +13,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from vod_remux import RemuxEngine, RemuxError
+from vod_remux import MediaInfo, RemuxEngine, RemuxError, _media_info
 
 
 MOVIE = '/api/device/tv-media/native/' + 'A' * 43 + '/' + 'b' * 32 + '.mkv'
@@ -32,6 +34,78 @@ class RemuxPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RemuxEngine('http://localhost:55321')
 
+
+    def test_manifest_with_empty_first_segment_is_not_ready_and_cleans_process(self):
+        with tempfile.TemporaryDirectory() as work:
+            tool = Path(work)/'fake_ffmpeg'
+            tool.write_text(f'#!{sys.executable}\n'+"""
+from pathlib import Path
+import time
+Path('index.m3u8').write_bytes(b'#EXTM3U\\n#EXT-X-MAP:URI="init.mp4"\\n#EXTINF:3,\\nseg-000000.m4s\\n')
+Path('init.mp4').write_bytes(b'init')
+Path('seg-000000.m4s').touch()
+time.sleep(20)
+""")
+            tool.chmod(0o700)
+            engine = RemuxEngine('http://127.0.0.1:55321',ffmpeg=str(tool),startup_timeout=3,max_sessions=1)
+            self.addCleanup(engine.close)
+            sid=engine.start(engine.origin+MOVIE,MediaInfo('h264','ac3','matroska',12),owner='one')
+            record=engine._sessions[sid]
+            now=time.monotonic()
+            while time.monotonic()-now<2:
+                if (record.path/'seg-000000.m4s').exists(): break
+                time.sleep(.01)
+            self.assertEqual(engine.result(sid,owner='one'),('starting',None))
+            self.assertIsNone(engine.open(sid,'index.m3u8',owner='one'))
+            record.opened-=engine.startup_timeout
+            while time.monotonic()-now<2 and engine.status(sid,owner='one')!='failed':
+                time.sleep(.02)
+            self.assertEqual(engine.result(sid,owner='one'),('failed','first_segment_empty'))
+            self.assertEqual(engine.result(sid,owner='other'),('missing',None))
+            self.assertIsNotNone(record.process.poll())
+            self.assertFalse(record.path.exists())
+            self.assertNotIn(sid,engine._sessions)
+            self.assertTrue(engine.stop(sid,owner='one'))
+            self.assertEqual(engine.result(sid,owner='one'),('missing',None))
+
+    def test_process_failure_diagnostic_never_logs_raw_ffmpeg_input(self):
+        with tempfile.TemporaryDirectory() as work:
+            tool=Path(work)/'fake_ffmpeg'
+            tool.write_text(f'#!{sys.executable}\n'+"""
+import sys
+sys.stderr.write('codec not currently supported in container: https://private.test/token123/video.mkv')
+sys.exit(1)
+""")
+            tool.chmod(0o700)
+            engine=RemuxEngine('http://127.0.0.1:55321',ffmpeg=str(tool))
+            self.addCleanup(engine.close)
+            log=io.StringIO()
+            with contextlib.redirect_stdout(log):
+                sid=engine.start(engine.origin+MOVIE,MediaInfo('hevc','aac','matroska',12),owner='one')
+                until=time.monotonic()+2
+                while time.monotonic()<until and engine.status(sid,owner='one')!='failed':
+                    time.sleep(.02)
+            self.assertEqual(engine.result(sid,owner='one'),('failed','container_unsupported'))
+            self.assertIn('"diagnostic":"container_unsupported"',log.getvalue())
+            self.assertNotIn('private.test',log.getvalue())
+            self.assertNotIn('token123',log.getvalue())
+            self.assertNotIn(sid,log.getvalue())
+
+    def test_dolby_vision_requires_observed_compatible_base_layer(self):
+        def probe(profile, compat, base=1):
+            return _media_info({'streams':[{'codec_type':'video','codec_name':'hevc',
+              'side_data_list':[{'side_data_type':'DOVI configuration record','dv_profile':profile,
+                                 'dv_bl_signal_compatibility_id':compat,'bl_present_flag':base}]}]})
+        dv=probe(5,0)
+        self.assertEqual((dv.dolby_vision_profile,dv.dolby_vision_compatibility_id),(5,0))
+        self.assertTrue(dv.dolby_vision_requires_decoder)
+        self.assertTrue(probe(8,1,0).dolby_vision_requires_decoder)
+        self.assertFalse(probe(8,1).dolby_vision_requires_decoder)
+        engine=RemuxEngine('http://127.0.0.1:55321')
+        self.addCleanup(engine.close)
+        with self.assertRaises(RemuxError) as error:
+            engine.start(engine.origin+MOVIE,dv)
+        self.assertEqual(error.exception.code,'dolby_vision_requires_decoder')
 
     def test_probe_deadline_and_output_limit(self):
         with tempfile.TemporaryDirectory() as work:

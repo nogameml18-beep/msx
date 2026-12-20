@@ -10,7 +10,7 @@ const base={video_codec:'hevc',video_codec_string:'hvc1.2.4.L153.B0',remux_video
  audio_codec:'eac3',needs_remux:true,duration:1500};
 const item={kind:'movie',name:'Teste',resumeAt:130};
 const delay=()=>new Promise(resolve=>setImmediate(resolve));
-function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ticket=native}={}){
+function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ticket=native,status={state:'ready'},probeError=null,timeoutNow=false}={}){
  const requests=[],messages=[],starts=[],stops=[],v={currentTime:0,duration:50,canPlayType:can,
   seekable:{length:0},classList:{add(){}}};
  const grant={url:ticket};
@@ -18,13 +18,15 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
  const ctx={window:{MediaSource:{isTypeSupported:mse}},navigator:{platform:'Linux',userAgent:'SMART-TV Tizen'},
   location:{protocol:'https:',host:'who.example'},wvMsxHost:true,token:'A'.repeat(43),playSerial:1,chosen:item,playing:false,
   resumeReady:false,retryPosition:0,show(){},wvNativeVodFor:()=>grant,
+  Date,setTimeout:(fn,ms)=>setTimeout(fn,timeoutNow&&ms===13000?4:ms),clearTimeout,
   $:x=>x==='video'?v:{classList:{contains:()=>false},focus(){},querySelector:()=>({})},details(){},
   detailPlaybackStatus:m=>messages.push(m),beginFullLoading(){},mediaLoadingState(){},clearPlaybackRetry(){},
   detachMedia:(video)=>ctx.wvWebVodDetach(video),saveResume(){},wakeCinema(){},play:(arg)=>starts.push(arg),
   startFullMedia:(...args)=>starts.push(args),
   fetch:(url,opts)=>{stops.push([url,JSON.parse(opts.body)]);return Promise.resolve({})},
   boundedCheck:(url,data)=>{requests.push([url,data]);
-   if(url.endsWith('probe'))return Promise.resolve(meta);
+   if(url.endsWith('probe'))return probeError?Promise.reject(probeError):Promise.resolve(meta);
+   if(url.endsWith('status'))return Promise.resolve(status);
    if(pending)return new Promise(resolve=>{release=resolve});
    return Promise.resolve(reply||result);
   }
@@ -45,6 +47,7 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
  await delay();
  assert.equal(r.requests[1][0],'vod/remux/start');
  assert.equal(r.requests[1][1].offset,130);
+ assert.equal(r.requests[2][0],'vod/remux/status');
  assert.equal(r.starts[0]._wvWebVod.forceLibrary,false);
  assert.equal(r.starts[0]._wvWebVod.offset,130);
 
@@ -60,7 +63,7 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
  assert.equal(r.v.currentTime,21);
  r.ctx.wvWebVodSeek(r.v,300);
  await delay();
- assert.equal(r.requests.at(-1)[1].offset,300);
+ assert.equal(r.requests.filter(x=>x[0].endsWith('/start')).at(-1)[1].offset,300);
  r.ctx.wvWebVodDetach(r.v);
  assert.equal(r.stops[0][1].session,id);
 
@@ -89,8 +92,32 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
  r=runtime({mse:()=>true,reply:{url:'https://evil.example/api/device/vod/remux/'+other+'/index.m3u8',session:other,offset:0,duration:60}});
  r.ctx.wvWebVodLaunch(item,false);
  await delay();
- assert.equal(r.starts.length,0);
+ assert.ok(r.starts.every(x=>x.url!==other));
  assert.equal(r.stops[0][1].session,other);
+
+ r=runtime({ticket:native.replace(/mkv$/,'mp4'),
+  can:type=>type.includes('mpegurl')||type.includes('hvc1.2.')?'probably':'',
+  status:{state:'failed',diagnostic:'first_segment_empty'}});
+ r.ctx.wvWebVodLaunch(item,false);
+ await delay();
+ assert.equal(r.stops[0][1].session,id);
+ assert.equal(r.starts[0].url,native.replace(/mkv$/,'mp4'));
+ assert.equal(r.starts[0]._wvWebVodRoute,'Original');
+ assert.match(r.ctx.wvWebVodDiagnosticText(r.ctx.wvWebVodContext),/first_segment_empty/);
+ assert.doesNotMatch(r.ctx.wvWebVodDiagnosticText(r.ctx.wvWebVodContext),/who\.example|A{43}/);
+
+ r=runtime({ticket:native.replace(/mkv$/,'mp4'),pending:true,timeoutNow:true,
+  can:type=>type.includes('mpegurl')||type.includes('hvc1.2.')?'probably':''});
+ r.ctx.wvWebVodLaunch(item,false);
+ await new Promise(resolve=>setTimeout(resolve,25));
+ assert.equal(r.starts[0]._wvWebVodRoute,'Original');
+ r.release(r.result); await delay();
+ assert.equal(r.stops.at(-1)[1].session,id);
+ assert.match(r.ctx.wvWebVodDiagnosticText(r.ctx.wvWebVodContext),/remux_startup_timeout/);
+ assert.match(r.ctx.wvWebVodHlsError({details:'manifestLoadError',response:{code:502,url:'https://do-not-copy.invalid'}}),/^manifestLoadError.*HTTP 502/);
+ assert.equal(r.ctx.wvWebVodHlsError({details:'https://provider.invalid/secret'}),'Erro fatal do motor HLS');
+ assert.equal(r.ctx.wvWebVodNativeMessage({code:4,message:'https://provider.invalid/secret'}),'MEDIA_ERR_SRC_NOT_SUPPORTED');
+
 
  r=runtime();
  assert.equal(r.ctx.wvWebVodEligible(),true);
