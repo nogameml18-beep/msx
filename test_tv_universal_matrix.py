@@ -42,18 +42,20 @@ class UniversalTvMatrixTests(unittest.TestCase):
     open_page = fixture.HomeTvProfileCacheTests.open_page
     home = fixture.HomeTvProfileCacheTests.home
 
-    def test_native_safety_matrix_config_points_to_existing_json_without_a_new_flow(self):
+    def test_unsupported_matrix_points_only_to_the_html_entry(self):
         for ua in EXTREME:
             with self.subTest(ua=ua):
                 request=Request(self.origin+'/msx/start.json',headers={'User-Agent':ua})
                 with urlopen(request) as response:
                     boot=json.load(response)
-                self.assertIn('content:request:interaction:home@',boot['parameter'])
-                self.assertTrue(boot['parameter'].endswith('/msx/plugin.html'))
+                self.assertIn('content:request:interaction:launch@',boot['parameter'])
+                self.assertRegex(boot['parameter'],r'/msx/plugin\.html\?v=[a-f0-9]{10}$')
+                self.assertRegex(boot['tvUrl'],r'/tv\?v=[a-f0-9]{10}&from=msx$')
                 with urlopen(Request(self.origin+'/tv',headers={'User-Agent':ua})) as response:
                     body=response.read().decode()
                 self.assertNotIn('id="catalog"',body)
-                self.assertRegex(body,re.compile('Media Station X|MSX',re.I))
+                self.assertIn('href="/tv?from=msx"',body)
+                self.assertNotIn('interaction:home',body)
 
     def test_html_catalog_remote_back_and_activation_sessions_for_each_target(self):
         token=json.dumps(self.device['token'])

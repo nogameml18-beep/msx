@@ -82,7 +82,10 @@ class BrowserTests(unittest.TestCase):
                 if 'Windows' in ua or fail:
                     if fail:page.wait_for_load_state('networkidle')
                     self.assertEqual(page.evaluate('actions'),[])
-                    self.assertIn('Já ativei / Verificar agora',json.dumps(result,ensure_ascii=False))
+                    if fail:
+                        self.assertFalse(result['restore'])
+                        self.assertEqual([item['title'] for item in result['items']],['Abrir WhoVision'])
+                    else:self.assertIn('Já ativei / Verificar agora',json.dumps(result,ensure_ascii=False))
                     page.close()
                     return
                 page.wait_for_function('actions.length>0',timeout=5000)

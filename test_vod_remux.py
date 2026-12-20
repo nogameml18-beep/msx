@@ -1,0 +1,217 @@
+"""Exercise the decoupled FFmpeg engine with generated, loopback-only VOD."""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from vod_remux import RemuxEngine, RemuxError
+
+
+MOVIE = '/api/device/tv-media/native/' + 'A' * 43 + '/' + 'b' * 32 + '.mkv'
+SECRET = 's3cReT-url-safe-header' * 2
+
+
+class RemuxPolicyTests(unittest.TestCase):
+    def test_url_must_be_an_exact_ticket_on_owned_loopback_origin(self):
+        engine = RemuxEngine('http://127.0.0.1:55321')
+        self.addCleanup(engine.close)
+        for url in ('https://other.invalid' + MOVIE, 'http://127.0.0.2:55321' + MOVIE,
+                    'http://127.0.0.1:55322' + MOVIE, 'http://u@127.0.0.1:55321' + MOVIE,
+                    'http://127.0.0.1:55321/catalog.m3u', 'http://127.0.0.1:55321' + MOVIE + '?q=1',
+                    'http://127.0.0.1:55321' + MOVIE + '#section'):
+            with self.subTest(url=url), self.assertRaises(RemuxError) as denied:
+                engine.probe(url)
+            self.assertEqual(denied.exception.code, 'invalid_input')
+        with self.assertRaises(ValueError):
+            RemuxEngine('http://localhost:55321')
+
+
+    def test_probe_deadline_and_output_limit(self):
+        with tempfile.TemporaryDirectory() as work:
+            tool = Path(work)/'fake_ffprobe'
+            for source, budget, error in (
+                ('import time; time.sleep(5)', .2, 'probe_timeout'),
+                ('import sys; sys.stdout.buffer.write(bytes(3*1024*1024))', 2, 'probe_failed'),
+            ):
+                with self.subTest(error=error):
+                    tool.write_text(f'#!{sys.executable}\n{source}\n')
+                    tool.chmod(0o700)
+                    engine = RemuxEngine('http://127.0.0.1:55321',ffprobe=str(tool),probe_timeout=budget)
+                    began = time.monotonic()
+                    try:
+                        with self.assertRaises(RemuxError) as failed:
+                            engine.probe(engine.origin+MOVIE)
+                        self.assertEqual(failed.exception.code,error)
+                        self.assertLess(time.monotonic()-began,budget+1)
+                    finally:
+                        engine.close()
+
+
+@unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg/FFprobe required')
+class RemuxIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.files = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.files.cleanup)
+        movie = Path(cls.files.name)/'synthetic.mkv'
+        # A tiny locally generated stream: capture codecs on both ends, without user media.
+        subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error',
+                        '-f','lavfi','-i','testsrc2=size=96x64:rate=8',
+                        '-f','lavfi','-i','sine=frequency=660:sample_rate=48000',
+                        '-t','6','-c:v','libx264','-threads','1','-g','8','-sc_threshold','0',
+                        '-c:a','ac3',str(movie)], check=True, timeout=20)
+        cls.movie = movie.read_bytes()
+        hdr = Path(cls.files.name)/'synthetic-hdr.mkv'
+        try:
+            subprocess.run(['ffmpeg','-nostdin','-loglevel','error',
+                            '-f','lavfi','-i','color=c=blue:s=3840x2160:r=2,format=yuv420p10le',
+                            '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','5',
+                            '-c:v','libx265','-preset','ultrafast','-threads','1',
+                            '-x265-params','frame-threads=1:pools=1:log-level=error:keyint=2:min-keyint=2:scenecut=0:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc',
+                            '-color_trc','smpte2084','-color_primaries','bt2020','-colorspace','bt2020nc',
+                            '-c:a','eac3',str(hdr)],check=True,timeout=20,stderr=subprocess.DEVNULL)
+            cls.hdr = hdr.read_bytes()
+        except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
+            cls.hdr = None
+
+    def setUp(self):
+        self.requests = []
+        movies, seen = {MOVIE:self.movie, MOVIE.replace('.mkv','.mp4'):self.hdr}, self.requests
+        secret = SECRET
+        class Fixture(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                seen.append((self.path,self.headers.get('X-WV-Remux-Input')))
+                if self.path == MOVIE.replace('.mkv','.avi'):
+                    self.send_response(302)
+                    self.send_header('Location', MOVIE)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                movie = movies.get(self.path)
+                if not movie or self.headers.get('X-WV-Remux-Input') != secret:
+                    self.send_error(403)
+                    return
+                off = re.fullmatch(r'bytes=(\d+)-', self.headers.get('Range',''))
+                pos = int(off[1]) if off else 0
+                if pos >= len(movie):
+                    self.send_error(416)
+                    return
+                self.send_response(206 if off else 200)
+                self.send_header('Accept-Ranges', 'bytes')
+                self.send_header('Content-Type', 'video/x-matroska')
+                self.send_header('Content-Length', str(len(movie)-pos))
+                if off:
+                    self.send_header('Content-Range', f'bytes {pos}-{len(movie)-1}/{len(movie)}')
+                self.end_headers()
+                try:
+                    self.wfile.write(movie[pos:])
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+        self.server = ThreadingHTTPServer(('127.0.0.1',0), Fixture)
+        worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.origin = 'http://127.0.0.1:%s' % self.server.server_port
+        self.url = self.origin + MOVIE
+        self.engine = RemuxEngine(self.origin, request_secret=SECRET, max_sessions=1, idle_timeout=20)
+        self.addCleanup(self.engine.close)
+
+    def test_probe_uses_internal_header_cache_and_refuses_http_redirect(self):
+        info = self.engine.probe(self.url, cache_key='same-video')
+        before = len(self.requests)
+        self.assertIs(self.engine.probe(self.url, cache_key='same-video'),info)
+        self.assertEqual(before,len(self.requests))
+        self.assertGreater(before,0)
+        self.assertTrue(all(secret == SECRET for _,secret in self.requests))
+        self.assertEqual((info.video_codec,info.audio_codec),('h264','ac3'))
+        self.assertTrue(info.needs_remux)
+        self.assertRegex(info.video_codec_string,r'^avc1\.[0-9A-F]{6}$')
+        with self.assertRaises(RemuxError):
+            self.engine.probe(self.url.replace('.mkv','.avi'))
+        self.assertEqual(self.requests[-1][0],MOVIE.replace('.mkv','.avi'))
+
+    def test_remux_keeps_video_converts_only_audio_and_serves_scoped_assets(self):
+        info = self.engine.probe(self.url)
+        session = self.engine.start(self.url,info,owner='device-a')
+        self.assertIsNone(self.engine.read(session,'index.m3u8',owner='device-b'))
+        self.assertIsNone(self.engine.open(session,'../index.m3u8',owner='device-a'))
+        with self.assertRaises(RemuxError) as busy:
+            self.engine.start(self.url,info,owner='device-b')
+        self.assertEqual(busy.exception.code,'busy')
+        clip = self.wait_fragment(session)
+        probe = subprocess.run(['ffprobe','-v','error','-show_entries','stream=codec_name,codec_type,channels',
+                                '-of','compact=p=0:nk=0','-i','-'],input=clip,
+                               capture_output=True,check=True,timeout=5).stdout.decode()
+        self.assertIn('codec_name=h264|codec_type=video',probe)
+        self.assertIn('codec_name=aac|codec_type=audio|channels=2',probe)
+        self.assertFalse(self.engine.stop(session,owner='device-b'))
+        self.assertTrue(self.engine.stop(session,owner='device-a'))
+        self.assertIsNone(self.engine.open(session,'init.mp4',owner='device-a'))
+
+
+    def wait_fragment(self,session):
+        deadline = time.monotonic()+10
+        while time.monotonic() < deadline:
+            manifest = self.engine.read(session,'index.m3u8',owner='device-a')
+            if manifest or self.engine.status(session,owner='device-a') == 'failed':
+                break
+            time.sleep(.04)
+        self.assertIsNotNone(manifest,self.engine.status(session,owner='device-a'))
+        self.assertIn(b'#EXT-X-MAP:URI="init.mp4"',manifest)
+        fragment = re.search(rb'^seg-\d{6}\.m4s$',manifest,re.M)
+        self.assertIsNotNone(fragment,manifest)
+        with self.engine.open(session,'init.mp4',owner='device-a') as init:
+            with self.engine.open(session,fragment[0].decode(),owner='device-a') as part:
+                return init.read() + part.read()
+
+    def test_hevc_main10_4k_hdr_video_bits_unchanged_eac3_to_aac(self):
+        if self.hdr is None:
+            self.skipTest('synthetic x265 HDR fixture unavailable')
+        url = self.url.replace('.mkv','.mp4')
+        info = self.engine.probe(url)
+        self.assertEqual((info.video_codec,info.audio_codec),('hevc','eac3'))
+        self.assertEqual((info.width,info.height),(3840,2160))
+        self.assertTrue(info.is_hdr)
+        self.assertTrue(info.needs_remux)
+        self.assertRegex(info.remux_video_codec_string,r'^hvc1\.2\.')
+        session = self.engine.start(url,info,owner='device-a')
+        converted = self.wait_fragment(session)
+        def probe(payload):
+            return json.loads(subprocess.run([
+                'ffprobe','-v','error','-show_packets','-show_data_hash','sha256','-show_entries',
+                'stream=index,codec_name,codec_tag_string,width,height,pix_fmt,color_transfer,color_primaries,channels:'
+                'packet=stream_index,data_hash','-of','json','-i','-'],input=payload,capture_output=True,check=True,
+                timeout=8).stdout)
+        result = probe(converted)
+        old = probe(self.hdr)
+        video, audio = result['streams']
+        self.assertEqual((video['codec_name'],video['codec_tag_string']),('hevc','hvc1'))
+        self.assertEqual((video['width'],video['height'],video['pix_fmt']),(3840,2160,'yuv420p10le'))
+        self.assertEqual((video['color_transfer'],video['color_primaries']),('smpte2084','bt2020'))
+        self.assertEqual((audio['codec_name'],audio['channels']),('aac',2))
+        hashes = lambda meta:[p['data_hash'] for p in meta['packets'] if p['stream_index']==0]
+        after = hashes(result)
+        self.assertGreater(len(after),1)
+        self.assertEqual(hashes(old)[:len(after)],after)
+
+    def test_idle_reaping_stops_process_and_removes_session(self):
+        # The detached viewer cannot hold a worker or temp files forever.
+        self.engine.idle_timeout = .2
+        info = self.engine.probe(self.url)
+        session = self.engine.start(self.url,info,owner='device-a')
+        record = self.engine._sessions[session]
+        time.sleep(.75)
+        self.assertEqual(self.engine.status(session,owner='device-a'),'missing')
+        self.assertIsNotNone(record.process.poll())
+        self.assertFalse(record.path.exists())

@@ -14,11 +14,11 @@ class MsxActivationJsonTests(unittest.TestCase):
     tearDown = fixture.ApiTests.tearDown
     post = fixture.ApiTests.post
 
-    def test_netcast_claim_and_activation_recover_from_transient_list_failure(self):
+    def test_excluded_host_keeps_legacy_claim_and_recovers_from_transient_list_failure(self):
         origin = f'http://127.0.0.1:{self.http.server_port}'
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
-            page = browser.new_page(user_agent='Mozilla/5.0 (NetCast 2.0; Linux/SmartTV)')
+            page = browser.new_page(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) Media Station X')
             page.set_default_timeout(12000)
             errors = []
             status_urls = []
@@ -55,14 +55,14 @@ class MsxActivationJsonTests(unittest.TestCase):
             self.assertEqual(status, 200)
             admin = cookie.split(';')[0]
             status, body, _ = self.post('/api/admin/subresellers', {
-                'name':'NetCast reseller','email':'native-reseller@example.invalid',
+                'name':'Legacy fixture reseller','email':'native-reseller@example.invalid',
                 'password':'fixture-reseller-123','annual':True,'monthly':True}, admin)
             self.assertEqual(status, 201, body)
             status, body, seller_cookie = self.post('/api/admin/login', {
                 'email':'native-reseller@example.invalid','password':'fixture-reseller-123'})
             self.assertEqual(status, 200, body)
             status, body, _ = self.post('/api/admin/clients', {
-                'action':'claim', 'code':mac, 'pin':pin, 'name':'NetCast','contact':'123'}, seller_cookie.split(';')[0])
+                'action':'claim', 'code':mac, 'pin':pin, 'name':'Legacy fixture','contact':'123'}, seller_cookie.split(';')[0])
             self.assertEqual(status, 200, body)
             status, body, _ = self.post('/api/admin/update', {
                 'action':'activate','code':mac,'days':365,'m3u_url':'https://example.invalid/list'}, admin)

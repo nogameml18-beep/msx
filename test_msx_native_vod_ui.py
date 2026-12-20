@@ -1,4 +1,4 @@
-"""Browser integration of /tv native VOD routing; the TVX host is simulated."""
+"""Legacy native VOD in /tv; modern target devices use the web VOD tests."""
 import io
 import json
 import re
@@ -35,7 +35,8 @@ class MsxNativeVodUiTests(unittest.TestCase):
             with server.connect() as db:
                 db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())+30*86400,self.code))
         self.https()
-        agent='Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 Chrome/87.0 Safari/537.36'
+        # Roku is outside this rollout, so its existing native interaction remains covered.
+        agent='Roku/DVP MSX Mozilla/5.0 Safari/537.36'
         context=self.browser.new_context(user_agent=agent,viewport={'width':1280,'height':720},ignore_https_errors=True)
         self.addCleanup(context.close)
         page=context.new_page()
@@ -147,11 +148,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
             self.assertEqual([row['ticket'] for row in stops],[web_ticket])
             self.assertNotIn('A'*43,json.dumps(stops))
         expect(page.locator('#detail')).to_be_visible()
-        if series:
-            expect(page.locator('#detailPlay')).to_be_focused()
-        else:
-            expect(page.locator('#wvMovieDetails')).to_be_focused()
-            expect(page.locator('#wvMovieDetails')).to_have_attribute('aria-activedescendant','detailPlay')
+        expect(page.locator('#detailPlay')).to_be_focused()
         expect(page.locator('#play')).to_be_hidden()
         expected_query={'from':['msx']}
         if separated:expected_query['v']=[server.TV_BUILD]
