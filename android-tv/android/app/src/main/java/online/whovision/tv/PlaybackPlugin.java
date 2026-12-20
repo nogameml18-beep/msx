@@ -2,6 +2,7 @@ package online.whovision.tv;
 
 import android.content.Intent;
 import android.net.Uri;
+import android.provider.Settings;
 import android.webkit.WebView;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -31,13 +32,14 @@ public class PlaybackPlugin extends Plugin {
 
     @Override
     public void load() {
-        // Install before Capacitor navigates. Older WebViews keep the web player.
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-            || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+        // Install before Capacitor navigates. Never inject an unrestricted
+        // Java interface as a fallback for WebViews without document-start support.
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+        boolean canMessage = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER);
 
         WebView web = getBridge().getWebView();
         Set<String> origins = Collections.singleton("https://tv.whovision.online");
-        WebViewCompat.addWebMessageListener(web, "wvFullscreen", origins,
+        if (canMessage) WebViewCompat.addWebMessageListener(web, "wvFullscreen", origins,
             (view, message, origin, mainFrame, reply) -> {
                 if (!mainFrame || message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING) return;
                 String url = message.getData();
@@ -50,11 +52,18 @@ public class PlaybackPlugin extends Plugin {
         String version = "{versionCode:" + BuildConfig.VERSION_CODE
             + ",versionName:" + org.json.JSONObject.quote(BuildConfig.VERSION_NAME)
             + ",selfUpdateEnabled:" + BuildConfig.ENABLE_SELF_UPDATE + "}";
+        String androidId = Settings.Secure.getString(
+            getContext().getContentResolver(), Settings.Secure.ANDROID_ID);
+        String mac = org.json.JSONObject.quote(DeviceMac.fromAndroidId(androidId));
+        String player = canMessage
+            ? ",playVideo(url) {window.wvFullscreen.postMessage(url); return true; }" : "";
         WebViewCompat.addDocumentStartJavaScript(web,
             "if (window === top && location.pathname === '/tv') {"
-            + "window.WhoVisionNative = {getAppVersion(){return " + version + ";},playVideo(url) {"
-            + "window.wvFullscreen.postMessage(url); return true; }}; }", origins);
-        if (BuildConfig.ENABLE_SELF_UPDATE) {
+            + "const api = {getAppVersion(){return " + version + ";}" + player + "};"
+            + "if (new URLSearchParams(location.search).get('from') !== 'msx') {"
+            + "api.getDeviceMac = function getDeviceMac(){return " + mac + ";};}"
+            + "window.WhoVisionNative = api; }", origins);
+        if (canMessage && BuildConfig.ENABLE_SELF_UPDATE) {
             updater = new AppUpdater(getActivity(), web);
             updater.install(origins);
         }

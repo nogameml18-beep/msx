@@ -74,3 +74,24 @@ Salve o HTML da rota /tv em tv.html e execute na pasta android-tv:
     python test/test_update_ui.py tv.html
 
 CHROMIUM pode indicar o executável. O teste não instala um APK nem usa contas reais.
+
+
+## Identificador estável e recuperação
+
+A ponte síncrona `WhoVisionNative.getDeviceMac()` entrega ao documento principal
+de `https://tv.whovision.online/tv` um identificador pseudônimo, derivado somente
+no Android. Não é endereço físico de rede nem senha. O valor bruto de
+`ANDROID_ID` não passa para JavaScript. WebViews sem suporte a script de início
+do documento mantêm o fluxo web existente; a interface MSX não usa a ponte.
+
+O identificador permanece após limpar dados com a mesma chave de assinatura e o
+mesmo usuário Android. Alterar assinatura, usuário ou restaurar os padrões de
+fábrica pode alterá-lo. APKs de debug assinados por runners diferentes não
+servem para provar persistência entre reinstalações.
+
+No aplicativo vinculado, abra Configurações → Código de recuperação Android e
+guarde o código fora do APK antes de limpar os dados. Após a limpeza, abra
+Recuperar acesso no mesmo Android e informe o código de uso único. A sessão
+existente e a lista são recuperadas pelo servidor autorizado, nunca apenas pelo
+identificador. O código não restaura favoritos e preferências que só estavam no
+armazenamento local da WebView. Esse fluxo requer o correspondente servidor web.

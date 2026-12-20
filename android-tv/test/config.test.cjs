@@ -33,3 +33,11 @@ test('explicit debug compatibility flags and default cleartext opt-out', () => {
   assert.match(manifest, /android:usesCleartextTraffic="false"/);
   assert.match(read('android/app/src/debug/AndroidManifest.xml'), /android:usesCleartextTraffic="true"/);
 });
+test('injects only the derived MAC synchronously on the first-party main /tv document', () => {
+  const plugin = read('android/app/src/main/java/online/whovision/tv/PlaybackPlugin.java');
+  assert.match(plugin, /Collections\.singleton\("https:\/\/tv\.whovision\.online"\)/);
+  assert.match(plugin, /Settings\.Secure\.getString\([\s\S]*Settings\.Secure\.ANDROID_ID/);
+  assert.match(plugin, /JSONObject\.quote\(DeviceMac\.fromAndroidId\(androidId\)\)/);
+  assert.match(plugin, /addDocumentStartJavaScript\(web,[\s\S]*window === top && location\.pathname === '\/tv'[\s\S]*getDeviceMac\(\)\{return /);
+  assert.doesNotMatch(plugin, /addJavascriptInterface\(/);
+});

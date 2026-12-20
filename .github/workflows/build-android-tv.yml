@@ -6,6 +6,11 @@ on:
     paths:
       - android-tv/**
       - .github/workflows/build-android-tv.yml
+  pull_request:
+    branches: [android-tv-apk-v1]
+    paths:
+      - android-tv/**
+      - .github/workflows/build-android-tv.yml
   workflow_dispatch:
 
 permissions:
@@ -17,7 +22,7 @@ concurrency:
 
 jobs:
   apk:
-    if: github.ref == 'refs/heads/android-tv-apk-v1'
+    if: github.ref == 'refs/heads/android-tv-apk-v1' || (github.event_name == 'pull_request' && github.base_ref == 'android-tv-apk-v1')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
@@ -64,9 +69,9 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
           npm run sync
-      - name: Compile debug APK
+      - name: Test and compile debug APK
         working-directory: android-tv/android
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Verify signed APK and launcher
         run: |
           mkdir -p out
