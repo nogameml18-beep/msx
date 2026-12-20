@@ -26,6 +26,12 @@ class MsxWebVodUiTests(unittest.TestCase):
         self.exercise(False)
 
     def test_remux_manifest_failure_uses_original_and_reports_native_media_error(self):
+        self.check_original_fallback('/tv?from=msx')
+
+    def test_dedicated_msx_cinema_remux_manifest_failure_uses_original(self):
+        self.check_original_fallback(server.MSX_CINEMA_ENTRY)
+
+    def check_original_fallback(self, entry):
         server.CATALOG_V3.store.import_stream(self.code, io.BytesIO(
             b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Filme HDR 4K\n'
             b'https://example.invalid/movie/1.mp4\n'))
@@ -60,7 +66,7 @@ class MsxWebVodUiTests(unittest.TestCase):
             r.fulfill(status=206,content_type='video/mp4',body=output,
                 headers={'Content-Range':f'bytes 0-{len(output)-1}/{len(output)}','Accept-Ranges':'bytes','Cache-Control':'no-store'})
         page.route(native,original)
-        initial=self.origin+'/tv?from=msx'
+        initial=self.origin+entry
         page.goto(initial)
         page.locator('#wvEntryProfiles button').first.click()
         page.locator('#topNav [data-nav=movie]').click()

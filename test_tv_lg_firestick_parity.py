@@ -94,15 +94,15 @@ class LgFireStickParityTests(unittest.TestCase):
                 self.assertEqual(response.headers['Pragma'],'no-cache')
                 if path.endswith('.json'):
                     start=json.load(response)
-        self.assertRegex(start['tvUrl'],r'/tv\?v=[a-f0-9]{10}&from=msx$')
-        self.assertTrue(start['parameter'].endswith('/msx/plugin.html?v='+server.TV_BUILD))
-        self.assertIn("var path='"+server.TV_ENTRY+"'",server.ASSETS['plugin.html'])
+        self.assertRegex(start['tvUrl'],r'/msx/cinema\?v=[a-f0-9]{10}&from=msx$')
+        self.assertTrue(start['parameter'].endswith('/msx/plugin.html?v='+server.MSX_CINEMA_BUILD))
+        self.assertIn("wvModernHost()?'"+server.MSX_CINEMA_ENTRY+"'",server.ASSETS['plugin.html'])
 
     def test_home_poster_survives_image_error_and_reports_real_size_in_settings(self):
         page = self.open_page(user_agent=LG)
         page.set_viewport_size(dict(width=1280, height=720))
         page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.device['token'])+');')
-        page.goto(self.origin+server.TV_ENTRY)
+        page.goto(self.origin+server.MSX_CINEMA_ENTRY)
         self.home(page)
         page.wait_for_function("""()=>{
           const img=document.querySelector('.wvPivotTrack .poster img');

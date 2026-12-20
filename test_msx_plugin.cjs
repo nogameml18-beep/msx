@@ -1,9 +1,12 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
+const {execFileSync}=require('node:child_process');
+const explicitCinema=process.env.WV_NATIVE_JSON_CINEMA==='1';
 const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
-const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
+const html=explicitCinema?execFileSync('python',['-c',"import server;print(server.ASSETS['plugin.html'])"],{encoding:'utf8'}):
+  JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
 let handler, timers=new Map(), timerSerial=0, summaryError=false, focusUpdates=[], legacyItems=[], legacyMode=false, blocked=false,statusOverride=null,searchBulk=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
 const blockedStorage=process.env.WV_NO_LOCAL_STORAGE==='1', session={};
@@ -20,7 +23,11 @@ class XHR {
       case '/api/device/status':if(statusOverride){this.status=statusOverride.status;result=statusOverride.body;break}result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,playlist_id:mode==='xtream'?'test-x':'test-m',code:deviceCode,mac:'02:00:00:00:00:01'};if(legacyMode){delete result.catalog_v3;delete result.catalog_mode;delete result.playlist_id;result.revision=legacyItems.length?'legacy-ready':'legacy-empty';if(d.catalog)result.items=legacyItems;}break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
       case '/api/device/xtream/page':result={count:1,next:null,items:[{kind:d.kind,category:'7',id:d.kind==='series'?'8':'123',name:d.kind==='series'?'Série teste':'Ação',token:'private-ref'}]};if(recommendFixture&&d.kind==='movie'){result.items.push({kind:'movie',category:'7',id:'124',name:'Novo filme'},{kind:'movie',category:'99',id:'125',name:'Outra categoria'});result.count=3}break;
-      case '/api/device/xtream/search':lastQuery=d.query;if(searchBulk){const offset=d.cursor?d.cursor.offset:0;if(d.cursor)assert.deepEqual(d.cursor,{kind:1,category:0,offset});result={version:'rev-x',items:Array.from({length:60},(_,n)=>({kind:'movie',category:'7',id:String(offset+n+1000),name:'Ação '+(offset+n),category_name:'Filmes'})),next:{kind:1,category:0,offset:offset+60}};break}result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
+      case '/api/device/xtream/epg':{const now=Math.floor(Date.now()/1000);result={programs:[
+        {title:'Notícias ao vivo',start:now-5,end:now+120},{title:'Próximo jornal',start:now+120,end:now+240}]};break;}
+      case '/api/device/xtream/search':lastQuery=d.query;if(explicitCinema&&d.query==='acao'){result={items:[
+        {kind:'movie',category:'7',id:'44',name:'Ação do Futuro 4K',category_name:'Ação'},
+        {kind:'movie',category:'7',id:'45',name:'Ação na Praia HD',category_name:'Ação'}],next:null};break;}if(searchBulk){const offset=d.cursor?d.cursor.offset:0;if(d.cursor)assert.deepEqual(d.cursor,{kind:1,category:0,offset});result={version:'rev-x',items:Array.from({length:60},(_,n)=>({kind:'movie',category:'7',id:String(offset+n+1000),name:'Ação '+(offset+n),category_name:'Filmes'})),next:{kind:1,category:0,offset:offset+60}};break}result={items:[{kind:'movie',category:'7',id:'123',name:'Ação',category_name:'Filmes'}],next:null};break;
       case '/api/device/xtream/resolve':result={token:'private-ref'};break;
       case '/api/device/xtream/details':result={plot:'Sinopse real do provedor '+('aventura '.repeat(100))+'{untrusted}',genre:'Ação',duration:'90 min',rating:'8.0',cast:'Elenco teste'};break;
       case '/api/device/xtream/episodes':episodeGeneration++;result=[{id:'900',season:'2',episode:'1',name:'Final',token:'episode-'+episodeGeneration+'-900'},...Array.from({length:45},(_,i)=>({id:String(100+i),season:'1',episode:String(i+1),name:'Piloto '+(i+1),token:'episode-'+episodeGeneration+'-'+(100+i)})).reverse()];break;
@@ -42,7 +49,8 @@ class XHR {
 function checkLocal(){if(blockedStorage)throw new Error('Local storage blocked')}
 function bootNative(){
  vm.runInNewContext(script,{
-  location:{protocol:'https:',host:'example.invalid'},
+  location:{protocol:'https:',host:'example.invalid',search:explicitCinema?'?v=0123456789&mode=json':''},
+  navigator:explicitCinema?{userAgent:'Tizen MSX'}:undefined,
   localStorage:{getItem(k){checkLocal();return storage[k]||null},setItem(k,v){checkLocal();storage[k]=v},removeItem(k){checkLocal();delete storage[k]}},
   sessionStorage:{getItem:k=>session[k]||null,setItem(k,v){session[k]=v},removeItem(k){delete session[k]}},
   XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},
@@ -94,6 +102,20 @@ function grid(data){
   }
 }
 (async()=>{
+  if(explicitCinema){
+    const home=await call('home');assert.ok(home.pages[0].items.some(i=>/TV ao vivo/i.test(i.title)));
+    const cat=await call('xclivec7p0');assert.ok(cat.items[1].action.endsWith('/msx/plugin.html?v=0123456789&mode=json'));
+    const channel=await call(rawAction(cat.items[1]));
+    const guide=channel.items.find(i=>i.title==='Programação');assert.ok(guide);
+    const epg=await call(rawAction(guide));assert.ok(epg.items.some(i=>i.title==='AGORA · Notícias ao vivo'));
+    assert.ok(epg.items.some(i=>/Próximo jornal/.test(i.title)));
+    assert.ok(requests.some(([u,d])=>u.endsWith('/epg')&&d.category==='7'&&d.day));
+    const letters='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';let results;
+    for(const ch of 'ACAO 4K')results=await call(ch===' '?'sspace':'sk'+letters.indexOf(ch));
+    assert.equal(lastQuery,'acao');assert.ok(results.pages[0].items.some(i=>i.title==='Ação do Futuro 4K'));
+    assert.ok(!results.pages[0].items.some(i=>i.title==='Ação na Praia HD'));
+    console.log('MSX opt-in JSON: native EPG, intent search and explicit mode retained');return;
+  }
   if(process.env.WV_ENTRY_FIRST==='1'){
     const first=await call('home');bootNative();const again=await call('home');
     for(const screen of [first,again])assert.equal(screen.pages[0].items.find(i=>i.id==='wv_activation_pin_value').title,'12345678');

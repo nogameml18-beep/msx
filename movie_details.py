@@ -284,6 +284,26 @@ class Metadata:
             return candidate
         return self._query(('movie',query,year),fetch)
 
+    def series(self,title,year):
+        query=lookup_title(title)
+        if not query:return None
+        def fetch(deadline):
+            doc=self._request('search/tv',{'query':query,'include_adult':'false',
+                              **({'first_air_date_year':year} if year else {})},deadline)
+            exact={}
+            for row in rows(doc.get('results'),40) if doc else ():
+                ident=number(row.get('id'),1,10**12,True)
+                if (ident and row.get('adult') is not True and
+                    query in (lookup_title(row.get('name')),lookup_title(row.get('original_name')))
+                    and (not year or genuine_date(row.get('first_air_date'))[:4]==year)):
+                    exact[ident]=row
+            if len(exact)!=1:return None
+            ident,candidate=next(iter(exact.items()))
+            detail=self._request('tv/'+str(ident),{'append_to_response':'credits'},deadline)
+            if detail and detail.get('id')==ident and detail.get('adult') is not True:return detail
+            return candidate
+        return self._query(('series',query,year),fetch)
+
     def related_posters(self,related):
         """At most one public artwork batch, two workers, no N+1 detail calls."""
         if not related or not any(os.environ.get(key) for key in ('TMDB_API_KEY','TMDB_READ_ACCESS_TOKEN','TMDB_ACCESS_TOKEN')):
