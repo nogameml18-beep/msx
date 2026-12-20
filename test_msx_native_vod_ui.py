@@ -96,7 +96,18 @@ class MsxNativeVodUiTests(unittest.TestCase):
                 page.locator('#detailPlay').click()
         host.wait_for_function("window.nativeActions.some(x=>x.action.indexOf('video:')===0)")
         actions=host.evaluate("nativeActions.filter(x=>x.action.indexOf('video:')===0)")
-        self.assertEqual(actions,[{'action':'video:'+native,'data':{'playerLabel':title}}])
+        self.assertEqual(len(actions),1)
+        self.assertEqual(actions[0]['action'],'video:'+native)
+        data=actions[0]['data']
+        self.assertEqual(data['playerLabel'],title)
+        self.assertEqual(set(data['properties']),{'resume:key'})
+        from urllib.parse import unquote
+        key=data['properties']['resume:key']
+        self.assertTrue(key.startswith('wvhtml-vod:'))
+        scope=json.loads(unquote(key.split(':',1)[1]))
+        self.assertEqual(scope[:2],[self.code,'other'])
+        self.assertNotIn('A'*43,key)
+        self.assertNotIn('https:',scope[2])
         self.assertTrue(authorizations[0]['msx_native'])
         if xtream:self.assertTrue(authorizations[0]['item_token'])
         if legacy:

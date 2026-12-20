@@ -40,3 +40,22 @@ A ação `video:<URL>` é documentada na [API do MSX](https://msx.benzac.de/wiki
 Em Samsung compatível, o [player Tizen do MSX](https://msx.benzac.de/wiki/index.php?title=Tizen_Player)
 usa AVPlay nas versões suportadas. Testes automatizados com ponte
 simulada não substituem esses testes físicos.
+
+## Retomada no player nativo
+
+No MSX com suporte a [retomada nativa](https://msx.benzac.de/wiki/index.php?title=Extended_Properties),
+o URL HTTPS pode mudar a cada reprodução sem que o player perca a referência
+de retomada. O /tv entrega uma chave local estável por instalação, perfil e
+item da revisão de catálogo. Episódios diferentes não compartilham a posição.
+Se o vídeo HTML precisar ser transferido depois de já ter começado, o /tv
+pode informar o ponto que já foi reproduzido, sem revogar o acesso nativo.
+
+Na TV, assista a mais de dez segundos, aperte Voltar e volte ao mesmo título.
+Repita com outro perfil para conferir que a posição não é compartilhada.
+Após publicar uma nova revisão da lista, a posição antiga não deve aparecer
+em um item possivelmente diferente.
+
+O laboratório também usa uma mídia **sintética** MKV 3840×2160, HEVC Main 10
+e áudio E-AC-3. O teste verifica os bytes de três faixas após redirecionamento
+e decodifica ambas as faixas em software. O FFmpeg só prepara e valida a
+amostra de teste; não participa da reprodução em produção.

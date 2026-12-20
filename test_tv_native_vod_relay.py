@@ -2,6 +2,8 @@
 import io
 import json
 import re
+import shutil
+import subprocess
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler
@@ -21,9 +23,9 @@ class NativeVodTests(unittest.TestCase):
     exchange=fixture.TvHttpsRelayTests.exchange
     post=fixture.TvHttpsRelayTests.post
 
-    def native_fixture(self):
+    def native_fixture(self,payload=None):
         calls=[]
-        payload=bytes(range(256))*16
+        if payload is None:payload=bytes(range(256))*16
         class Origin(BaseHTTPRequestHandler):
             def log_message(self,*args):pass
             def do_HEAD(self):self.do_GET()
@@ -125,6 +127,49 @@ class NativeVodTests(unittest.TestCase):
         self.assertEqual(self.exchange('GET',path,extra={'Range':'bytes=0-9'})[0],502)  # not a fabricated 206
         path=self.capability(self.play('catalog',version,seq=rows['Destino inválido']['seq']),'mkv')
         self.assertEqual(self.exchange('GET',path,extra={'Range':'bytes=0-9'})[0],502)
+
+    def test_4k_main10_eac3_survives_redirect_range_and_software_decode(self):
+        ffmpeg,probe=shutil.which('ffmpeg'),shutil.which('ffprobe')
+        if not ffmpeg or not probe:self.skipTest('FFmpeg e ffprobe são necessários para a mídia sintética')
+        encoders=subprocess.check_output([ffmpeg,'-hide_banner','-encoders'],text=True,timeout=15)
+        if 'libx265' not in encoders or 'eac3' not in encoders:self.skipTest('Codificadores HEVC/E-AC-3 indisponíveis')
+        source=self.folder/'synthetic-uhd.mkv'
+        subprocess.run([ffmpeg,'-y','-v','error','-f','lavfi','-i','smptebars=size=3840x2160:rate=4',
+            '-f','lavfi','-i','sine=frequency=700:sample_rate=48000','-t','0.75','-c:v','libx265',
+            '-pix_fmt','yuv420p10le','-preset','ultrafast','-threads','1',
+            '-x265-params','pools=none:frame-threads=1:log-level=error','-c:a','eac3','-ac','2',str(source)],
+            check=True,capture_output=True,timeout=45)
+        raw=source.read_bytes()
+        origin,_,requests=self.native_fixture(raw)
+        version,rows=self.m3u_items(origin,[('movie/fixture/test/r307.mkv','UHD teste','4K')])
+        result=self.play('catalog',version,seq=rows['UHD teste']['seq'])
+        self.assertTrue(result['is_4k'] and result['prefer_native_player'])
+        self.assertNotIn('url',result)
+        path=self.capability(result,'mkv')
+        self.assertGreater(len(raw),10000)
+        one,two=len(raw)//3,len(raw)*2//3
+        blocks=[]
+        for start,end in ((0,one-1),(one,two-1),(two,len(raw)-1)):
+            status,piece,headers=self.exchange('GET',path,extra={'Range':f'bytes={start}-{end}'})
+            self.assertEqual(status,206)
+            self.assertEqual(headers['Content-Range'],f'bytes {start}-{end}/{len(raw)}')
+            self.assertEqual(headers['Content-Type'],'video/x-matroska')
+            self.assertEqual(requests[-1],('GET','/storage/file.mkv',f'bytes={start}-{end}'))
+            blocks.append(piece)
+        self.assertEqual(b''.join(blocks),raw)
+        copy=self.folder/'relayed-uhd.mkv'
+        copy.write_bytes(b''.join(blocks))
+        tracks=json.loads(subprocess.check_output([probe,'-v','error','-show_streams','-of','json',str(copy)],
+                                                timeout=20))['streams']
+        picture=next(t for t in tracks if t['codec_type']=='video')
+        sound=next(t for t in tracks if t['codec_type']=='audio')
+        self.assertEqual((picture['codec_name'],picture['profile'],picture['width'],picture['height']),
+                         ('hevc','Main 10',3840,2160))
+        self.assertEqual(sound['codec_name'],'eac3')
+        # This decodes both tracks in software, not on TV silicon. FFmpeg
+        # only generates/checks this fixture; the deployed relay never transcodes.
+        subprocess.run([ffmpeg,'-v','error','-xerror','-threads','1','-i',str(copy),'-map','0:v','-map','0:a','-f','null','-'],
+                       check=True,capture_output=True,timeout=30)
 
     def test_web_stop_does_not_close_native_but_logout_and_revision_do(self):
         origin,payload,_=self.native_fixture()
