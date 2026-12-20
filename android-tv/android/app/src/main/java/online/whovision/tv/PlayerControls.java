@@ -3,6 +3,7 @@ package online.whovision.tv;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.ContextThemeWrapper;
@@ -53,6 +54,7 @@ final class PlayerControls extends FrameLayout {
     private final ProgressBar buffering;
     private Player player;
     private AlertDialog trackDialog;
+    private long openingAt, firstFrameMs = -1;
     private Insets safe = Insets.NONE;
     private PlayerOverlayPolicy.Geometry geometry;
     private boolean locked, dragging, visible, remoteInput, reconnecting;
@@ -240,7 +242,7 @@ final class PlayerControls extends FrameLayout {
         if (liveActions) ((View) lock.getParent()).setVisibility(GONE);
         int[] modes = {AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_FILL, AspectRatioFrameLayout.RESIZE_MODE_ZOOM};
         String[] modesText = {"Ajustar", "Preencher", "Zoom"};
-        fit = action(R.id.wv_player_fit, R.drawable.wv_player_ic_fit, "Tela / Zoom", () -> {
+        fit = action(R.id.wv_player_fit, R.drawable.wv_player_ic_fit, fitLabel(), () -> {
             scale = (scale + 1) % modes.length;
             video.setResizeMode(modes[scale]);
             fitDescription(modesText[scale]);
@@ -264,6 +266,7 @@ final class PlayerControls extends FrameLayout {
         buffering.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(buffering, new LayoutParams(dp(30), dp(30), Gravity.CENTER));
         buffering.setVisibility(GONE);
+        if (!live) action(R.id.wv_vod_diagnostics, R.drawable.wv_vod_ic_info, "Diagnóstico", this::showVodDiagnostics);
         status = label("Reconectando…");
         pill(status);
         addView(status, new LayoutParams(-2, -2, Gravity.CENTER));
@@ -528,9 +531,30 @@ final class PlayerControls extends FrameLayout {
         return button;
     }
 
+    private String fitLabel() {
+        return live ? "Tela / Zoom" : "Tela cheia";
+    }
+
     private void fitDescription(String mode) {
-        fit.setContentDescription("Tela / Zoom: " + mode);
-        TooltipCompat.setTooltipText(fit, "Tela / Zoom: " + mode);
+        fit.setContentDescription(fitLabel() + ": " + mode);
+        TooltipCompat.setTooltipText(fit, fitLabel() + ": " + mode);
+    }
+
+    private void showVodDiagnostics() {
+        if (player == null) return;
+        var size = player.getVideoSize();
+        var media = player.getCurrentMediaItem();
+        var local = media == null ? null : media.localConfiguration;
+        String report = PlayerDiagnosticPolicy.report(firstFrameMs,
+            player.getTotalBufferedDuration(), size.width, size.height,
+            local == null ? null : local.mimeType,
+            player.getPlayerError() == null ? 0 : player.getPlayerError().errorCode);
+        showTrackPanel(panelBuilder().setTitle("Diagnóstico").setMessage(report)
+            .setPositiveButton("Fechar", null).create());
+    }
+
+    void vodFirstFrame() {
+        if (!live && firstFrameMs < 0) firstFrameMs = Math.max(0, SystemClock.elapsedRealtime() - openingAt);
     }
 
     void attach(Player attached) {
@@ -552,6 +576,8 @@ final class PlayerControls extends FrameLayout {
     }
 
     void ready() {
+        openingAt = SystemClock.elapsedRealtime();
+        firstFrameMs = -1;
         failure.setVisibility(GONE);
         reconnecting = false;
         status.setVisibility(GONE);

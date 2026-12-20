@@ -117,6 +117,7 @@ public class PlayerActivity extends AppCompatActivity {
         video.setPlayer(player);
         controls.attach(player);
         player.addListener(new Player.Listener() {
+            @Override public void onRenderedFirstFrame() { controls.vodFirstFrame(); }
             @Override public void onTracksChanged(Tracks tracks) { controls.tracks(tracks); }
 
             @Override public void onIsPlayingChanged(boolean playing) {
