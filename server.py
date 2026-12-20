@@ -6446,7 +6446,10 @@ function liveUnifiedGrid(c){
  var source=direct?homeLiveCategories(version):Promise.resolve((v3.groups||[]).filter(function(g){return g.kind==='live'}).map(function(g){return {id:g.category,name:g.category,count:g.count}}));
  source.then(function(items){
   if(!valid())return;
-  cats=items.map(function(row,n){return {id:row.id,name:wvCategoryCaption(row.name),rawName:row.name,key:'cat:'+String(row.id),count:row.count}});
+  cats=items.map(function(row){
+   var label=wvCategoryCaption(row.name),band=wvCategoryBand({name:label,adult:row.adult});
+   return {id:row.id,name:band===2?'🔒 '+label:label,rawName:row.name,key:'cat:'+String(row.id),count:row.count,band:band}
+  }).sort(function(a,b){return a.band-b.band});
   cats.forEach(function(cat){catButton(cat.key,cat.name)});
   freezeLiveLogicalCounts();
   var initial=cats.find(function(cat){return String(cat.id)===String(session.lastCategory)});
