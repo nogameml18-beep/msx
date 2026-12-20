@@ -1,0 +1,17 @@
+'use strict';
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const source=fs.readFileSync('server.py','utf8').split('function wvLiveNumbers(')[1].split('function liveUnifiedGrid(')[0];
+const context=vm.createContext({});
+vm.runInContext('function wvLiveNumbers('+source,context);
+const rows=[{selected:{num:'5'}},{selected:{num:'2'}},{selected:{num:'4'}}];
+const read=row=>row.num;
+const order=context.wvLiveNumbers(rows,read,true);
+assert.equal(order.provider,true);
+assert.deepEqual(Array.from(order.rows,row=>row.selected.num),['2','4','5']);
+assert.equal(context.wvLiveNumbers(rows,read,false).rows,rows);
+assert.equal(context.wvLiveNumbers(rows.concat({selected:{num:'02'}}),read,true).provider,false);
+assert.equal(context.wvLiveNumbers([{selected:{num:'0'}}],read,true).provider,false);
+assert.equal(context.wvLiveRetryTime({code:429,liveRetryAfterMs:47000},1),47000);
+assert.equal(context.wvLiveRetryTime({code:403},1),0);
+assert(context.wvLiveRetryTime({code:502},1)>0);
+console.log('Live batch: number ordering, provider delay and validation passed');

@@ -13,10 +13,11 @@ import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, urlencode
+from email.utils import parsedate_to_datetime
 
 import android_device_cloud as android_cloud
 from catalog_store import CatalogStore, CatalogIntegrityError
-from xtream_direct import XtreamDirect, source_from_m3u
+from xtream_direct import XtreamDirect, OriginCatalogError, source_from_m3u
 from source_vault import SourceVault, PREFIX
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
@@ -50,6 +51,17 @@ class TimedReader:
         if not data and self.expected is not None and self.received!=self.expected:raise ValueError('Transferência HTTP incompleta')
         return data
 
+def catalog_retry_after(raw):
+    if not isinstance(raw,str) or len(raw)>100:return None
+    raw=raw.strip()
+    if raw.isascii() and raw.isdecimal() and len(raw)<=10:return int(raw)
+    try:
+        moment=parsedate_to_datetime(raw)
+        if moment.tzinfo is None:return None
+        return max(0,int(moment.timestamp()-time.time()+.999))
+    except (ValueError,TypeError,OverflowError,OSError):return None
+
+
 @contextlib.contextmanager
 def open_catalog(url, *, timeout=15, seconds=600):
     u,port=validate_url(url)
@@ -64,12 +76,12 @@ def open_catalog(url, *, timeout=15, seconds=600):
         conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'identity'})
         response=conn.getresponse()
         if response.status!=200:
-            raise ValueError('Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos')
+            raise OriginCatalogError(response.status,catalog_retry_after(response.getheader('Retry-After')))
         if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
             raise ValueError('Codificação de catálogo não suportada')
         yield TimedReader(response,seconds=seconds)
     except (OSError,http.client.HTTPException):
-        raise ValueError('Falha de conexão com a origem do catálogo') from None
+        raise OriginCatalogError(503,message='Falha de conexão com a origem do catálogo') from None
     finally:
         if conn:conn.close()
 

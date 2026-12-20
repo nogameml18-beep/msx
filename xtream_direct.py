@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import threading
@@ -36,6 +37,29 @@ SAFE_ID = re.compile(r'^[0-9]{1,18}$')
 SAFE_EXT = re.compile(r'^[a-zA-Z0-9]{1,8}$')
 
 _ACTOR_SCAN_SLOTS = threading.BoundedSemaphore(2)
+
+class OriginCatalogError(ValueError):
+    """Safe diagnostic for an upstream response, preserving old error text."""
+    def __init__(self,status,retry_after=None,message=None):
+        super().__init__(message or 'Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos')
+        self.status=status
+        self.retry_after=retry_after
+
+
+class LiveCatalogError(ValueError):
+    """Temporary restriction on an opt-in live catalog request only."""
+    def __init__(self,status,retry_after):
+        text='O provedor limitou a consulta dos canais.' if status==429 else 'Catálogo de canais temporariamente indisponível.'
+        super().__init__(text)
+        self.status=status
+        self.retry_after=retry_after
+
+
+def _put_bounded(cache,key,value,maximum):
+    cache.pop(key,None)
+    cache[key]=value
+    while len(cache)>maximum:cache.popitem(last=False)
+
 
 def source_from_m3u(url):
     """Recognize only standard Xtream URL; return None for ordinary M3U."""
@@ -74,6 +98,17 @@ def vod_row_category(raw,names,adult_ids):
     return None
 
 
+def live_row_category(row):
+    if not isinstance(row,dict):return ''
+    primary=row.get('category_id')
+    if primary not in (None,''):return str(primary)
+    aliases=row.get('category_ids')
+    if isinstance(aliases,list) and 0<len(aliases)<=32:
+        ids={str(value) for value in aliases if SAFE_ID.fullmatch(str(value))}
+        if len(ids)==1 and all(SAFE_ID.fullmatch(str(value)) for value in aliases):return next(iter(ids))
+    return ''
+
+
 def added_timestamp(value,now):
     # Xtream's added field is a Unix timestamp, not the release date or last_modified.
     if isinstance(value,bool) or not re.fullmatch(r'[0-9]{1,10}',str(value)):return None
@@ -92,6 +127,10 @@ class XtreamDirect:
         self.secret=secrets.token_bytes(32)
         self.cache=OrderedDict()
         self.vod_indexes=OrderedDict()
+        self.live_indexes=OrderedDict()
+        self.live_bulk_unsupported=OrderedDict()
+        self.live_cooldown=OrderedDict()
+        self.live_build_slot=threading.BoundedSemaphore(1)
         self.vod_epoch=0
         self.vod_build_slots=threading.BoundedSemaphore(2)
         self.cache_bytes=cache_bytes
@@ -155,6 +194,9 @@ class XtreamDirect:
 
     def _invalidate_locked(self,owner):
         self.vod_epoch+=1
+        for cache in (self.live_indexes,self.live_bulk_unsupported):
+            for key in list(cache):
+                if key[0]==owner:cache.pop(key)
         for key in list(self.vod_indexes):
             if key[0]==owner:self.vod_indexes.pop(key)
         for key in list(self.cache):
@@ -223,6 +265,8 @@ class XtreamDirect:
             if flight['invalidated']:
                 raise ValueError('Lista atualizada; tente novamente')
             raw=flight.get('raw')
+            origin_error=flight.get('origin_error')
+        if origin_error is not None:raise OriginCatalogError(*origin_error)
         if raw is None:
             raise ValueError('Não foi possível consultar o provedor; tente novamente')
         # Parse separately outside the lock: no mutable data shared by clients.
@@ -274,6 +318,9 @@ class XtreamDirect:
                 flight['raw']=raw
             success=True
             return parsed
+        except OriginCatalogError as error:
+            with self.lock:flight['origin_error']=(error.status,error.retry_after,str(error))
+            raise
         finally:
             # Failure also releases waiters and frees the slot. No failure is cached.
             with self.lock:
@@ -282,11 +329,20 @@ class XtreamDirect:
                 if self.flights.get(key) is flight:del self.flights[key]
                 flight['event'].set()
 
-    def categories(self,owner,revision,source,kind,*,parental_filter=False):
+    def categories(self,owner,revision,source,kind,*,parental_filter=False,live_counts=False):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         result=self._cached(owner,revision,source,KINDS[kind][0])
         if not isinstance(result,list):raise ValueError('Categorias Xtream indisponíveis')
-        rows=[{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
+        rows=[]
+        for entry in result:
+            row={'id':identifier(entry['category_id']),'name':str(entry.get('category_name') or 'Sem categoria')}
+            if live_counts and kind=='live':
+                for key in ('stream_count','channel_count','streams_count','num_streams'):
+                    value=entry.get(key)
+                    if type(value) in (int,str) and re.fullmatch(r'[0-9]{1,5}',str(value)):
+                        row['_live_total']=int(value)
+                        break
+            rows.append(row)
         # Endpoints remain authoritative; a linear category accidentally returned
         # by a VOD endpoint is excluded, never reclassified into another section.
         if kind!='live':
@@ -310,12 +366,130 @@ class XtreamDirect:
             return (kind,identifier(ident),ext,parent) if with_parent else (kind,identifier(ident),ext)
         except Exception:raise ValueError('Item inválido, expirado ou não autorizado') from None
 
-    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False):
+    def _live_open_allowed(self,fingerprint):
+        with self.lock:
+            until=self.live_cooldown.get(fingerprint,0)
+        delay=math.ceil(until-time.monotonic())
+        if delay>0:raise LiveCatalogError(429,delay)
+
+    def _live_provider_failed(self,error,fingerprint):
+        status=error.status
+        if status==429:
+            retry=max(1,error.retry_after if error.retry_after is not None else 60)
+            with self.lock:
+                expires=max(time.monotonic()+retry,self.live_cooldown.get(fingerprint,0))
+                _put_bounded(self.live_cooldown,fingerprint,expires,128)
+            raise LiveCatalogError(429,retry) from None
+        if status>=500 and status!=501:
+            raise LiveCatalogError(503,max(1,error.retry_after or 2)) from None
+        raise error
+
+    @staticmethod
+    def _live_local_pressure(error):
+        if str(error) in ('Provedor ocupado; tente novamente','Muitas solicitações em espera; tente novamente',
+                          'Consulta em andamento; tente novamente','Não foi possível consultar o provedor; tente novamente'):
+            raise LiveCatalogError(503,2) from None
+
+    def _live_bulk(self,owner,revision,source,allowed,fingerprint):
+        key=(owner,revision,fingerprint)
+        now=time.monotonic()
+        def lookup():
+            with self.lock:
+                cached=self.live_indexes.get(key)
+                if cached and cached[0]>now:
+                    self.live_indexes.move_to_end(key)
+                    return True,cached[1]
+                if self.live_bulk_unsupported.get(key,0)>now:return True,None
+                return False,None
+        found,value=lookup()
+        if found:return value
+        if not self.live_build_slot.acquire(blocking=False):
+            raise LiveCatalogError(503,1)
+        try:
+            found,value=lookup()
+            if found:return value
+            with self.lock:epoch=self.vod_epoch
+            self._live_open_allowed(fingerprint)
+            try:raw=self._cached(owner,revision,source,'get_live_streams')
+            except OriginCatalogError as error:
+                # Older/category-only servers often reject a bulk request. The
+                # unchanged scoped path handles those, never a known throttle.
+                if error.status not in (400,404,405,501):
+                    self._live_provider_failed(error,fingerprint)
+                raw=None
+            except ValueError as error:
+                self._live_local_pressure(error)
+                if str(error) not in ('Resposta Xtream inválida',
+                        'Resposta do provedor muito grande; use categoria menor ou modo M3U'):
+                    raise
+                raw=None
+            index={}
+            if isinstance(raw,list) and 0<len(raw)<=30000:
+                # Keep only fields used by page/search and a hard text budget;
+                # the provider response cache already bounds the original payload.
+                used=0
+                for row in raw:
+                    if not isinstance(row,dict):continue
+                    category=live_row_category(row)
+                    stream_id=str(row.get('stream_id',''))
+                    if category not in allowed or not SAFE_ID.fullmatch(stream_id):continue
+                    compact={'category_id':category,'stream_id':stream_id}
+                    limits={'name':240,'stream_icon':2048,'cover':2048,'added':20,
+                            'num':12,'channel_number':12,'genre':100,'cast':200,'director':120,'plot':400}
+                    for field,limit in limits.items():
+                        value=row.get(field)
+                        if type(value) in (int,str):
+                            value=str(value)[:limit]
+                            compact[field]=value
+                            used+=len(value.encode('utf-8',errors='replace'))
+                    if used>5*1024*1024:
+                        index={}
+                        break
+                    index.setdefault(category,[]).append(compact)
+            with self.lock:
+                if epoch!=self.vod_epoch:
+                    raise ValueError('Lista atualizada; tente novamente')
+                if index:_put_bounded(self.live_indexes,key,(time.monotonic()+min(self.ttl,120),index),2)
+                else:_put_bounded(self.live_bulk_unsupported,key,time.monotonic()+min(self.ttl,120),32)
+            return index or None
+        finally:
+            self.live_build_slot.release()
+
+    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False,live_index=False):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         category=identifier(category)
-        allowed={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
+        fingerprint=None
+        if kind=='live' and live_index:
+            fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
+            self._live_open_allowed(fingerprint)
+        try:
+            categories=self.categories(owner,revision,source,kind,live_counts=True) if fingerprint else self.categories(owner,revision,source,kind)
+            allowed={c['id']:c['name'] for c in categories}
+        except OriginCatalogError as error:
+            if fingerprint:self._live_provider_failed(error,fingerprint)
+            raise
+        except ValueError as error:
+            if fingerprint:self._live_local_pressure(error)
+            raise
         if category not in allowed:raise ValueError('Categoria não autorizada')
-        result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
+        # An unfiltered response can be truncated, including inside its final
+        # category. Reuse it only if the provider advertised a matching count
+        # for that category; zero/unknown counts require the scoped request.
+        expected=next((row.get('_live_total') for row in categories if row['id']==category),None) if fingerprint else None
+        index=self._live_bulk(owner,revision,source,allowed,fingerprint) if expected else None
+        result=index.get(category) if index else None
+        if result is not None and (len(result)!=expected or len({row['stream_id'] for row in result})!=expected):
+            result=None
+        # Missing bulk rows do not establish that a category is empty.
+        if result is None:
+            if fingerprint:self._live_open_allowed(fingerprint)
+            try:result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
+            except OriginCatalogError as error:
+                if fingerprint:self._live_provider_failed(error,fingerprint)
+                raise
+            except ValueError as error:
+                if fingerprint:self._live_local_pressure(error)
+                raise
         if not isinstance(result,list):raise ValueError('Conteúdos Xtream indisponíveis')
         offset=max(0,int(offset));limit=max(1,min(100,int(limit)))
         if order not in ('provider','az','za','recent'):raise ValueError('Ordenação inválida')
@@ -328,7 +502,9 @@ class XtreamDirect:
             result=sorted((r for r in result if (added_timestamp(r.get('added'),now) or 0)>=now-30*86400),key=lambda r:(-int(r['added']),str(r.get(KINDS[kind][2],''))))
         for row in result:
             # Do not trust a provider that ignores the requested category filter.
-            if str(row.get('category_id',''))!=category:continue
+            if fingerprint:
+                if live_row_category(row)!=category or not SAFE_ID.fullmatch(str(row.get('stream_id',''))):continue
+            elif str(row.get('category_id',''))!=category:continue
             ident=identifier(row[KINDS[kind][2]])
             name=str(row.get('name') or 'Sem título')
             if terms and not matches_title(' '.join((name,allowed[category],str(row.get('genre') or ''),str(row.get('cast') or ''),str(row.get('director') or ''),str(row.get('plot') or ''))),terms):continue
