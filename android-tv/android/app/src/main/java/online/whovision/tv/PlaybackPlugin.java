@@ -52,6 +52,7 @@ public class PlaybackPlugin extends Plugin {
         String version = "{versionCode:" + BuildConfig.VERSION_CODE
             + ",versionName:" + org.json.JSONObject.quote(BuildConfig.VERSION_NAME)
             + ",selfUpdateEnabled:" + BuildConfig.ENABLE_SELF_UPDATE + "}";
+        String platform = org.json.JSONObject.quote(NativeBack.platform(MainActivity.isTelevision(getContext())));
         String androidId = Settings.Secure.getString(
             getContext().getContentResolver(), Settings.Secure.ANDROID_ID);
         String mac = org.json.JSONObject.quote(DeviceMac.fromAndroidId(androidId));
@@ -61,7 +62,8 @@ public class PlaybackPlugin extends Plugin {
             "if (window === top && location.pathname === '/tv') {"
             + "const api = {getAppVersion(){return " + version + ";}" + player + "};"
             + "if (new URLSearchParams(location.search).get('from') !== 'msx') {"
-            + "api.getDeviceMac = function getDeviceMac(){return " + mac + ";};}"
+            + "api.getDeviceMac = function getDeviceMac(){return " + mac + ";};"
+            + "api.getPlatform = function getPlatform(){return " + platform + ";};}"
             + "window.WhoVisionNative = api; }", origins);
         if (canMessage && BuildConfig.ENABLE_SELF_UPDATE) {
             updater = new AppUpdater(getActivity(), web);
