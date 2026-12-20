@@ -15,6 +15,26 @@ from catalog_jobs import validate_url
 
 
 PREFIX='/api/device/tv-media/'
+NATIVE_PREFIX=PREFIX+'native/'
+NATIVE_TYPES={'mp4':'video/mp4','mkv':'video/x-matroska','m4v':'video/mp4','webm':'video/webm',
+              'avi':'video/x-msvideo','mov':'video/quicktime','mpg':'video/mpeg','mpeg':'video/mpeg',
+              'ts':'video/mp2t','m3u8':'application/vnd.apple.mpegurl'}
+_NATIVE_4K=re.compile(r'(?<![a-z0-9])(?:4k|uhd|2160p?)(?![a-z0-9])',re.I)
+_NATIVE_CODEC=re.compile(r'(?<![a-z0-9])(?:hevc|h[ ._-]?265|hdr(?:10\+?)?|dolby[ ._-]?vision|dv|dts(?:[ ._-]?hd)?|e[ ._-]?ac[ ._-]?3|ac[ ._-]?3)(?![a-z0-9])',re.I)
+
+def native_vod_metadata(url, *labels, width=0, height=0, extension=''):
+    # Information only, from an authorized catalog item. It never grants
+    # rights to an arbitrary client-provided URL or changes the source codec.
+    ext=urlsplit(url).path.rsplit('.',1)[-1].lower() if url else extension.lower()
+    if ext not in NATIVE_TYPES:ext=''
+    label=' '.join(str(v)[:400] for v in labels if v)
+    def dimension(v):
+        v=str(v or '')
+        return int(v) if re.fullmatch(r'[0-9]{1,5}',v) else 0
+    ultra=(dimension(width)>=3840 or dimension(height)>=2160 or bool(_NATIVE_4K.search(label)))
+    return {'container_extension':ext,'is_4k':ultra,
+            'prefer_native_player':bool(ultra or ext not in ('','mp4','m4v','webm','m3u8') or _NATIVE_CODEC.search(label))}
+
 MANIFEST_MAX=2*1024*1024
 MEDIA_MAX=16*1024*1024
 CHUNK=32*1024
@@ -27,6 +47,7 @@ def low_latency_socket(sock):
     except (AttributeError,OSError):pass
 SESSION_SECONDS=4*3600
 SESSION_BYTES=24*1024*1024*1024
+NATIVE_SESSION_BYTES=128*1024*1024*1024
 HOURLY_BYTES=128*1024*1024*1024
 MAX_SESSIONS=64
 MAX_REFS=4096
@@ -36,7 +57,7 @@ URI_TAGS={'#EXT-X-KEY','#EXT-X-MAP','#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF',
 UNSUPPORTED={'#EXT-X-DEFINE','#EXT-X-CONTENT-STEERING','#EXT-X-PART','#EXT-X-PRELOAD-HINT',
              '#EXT-X-RENDITION-REPORT','#EXT-X-SKIP'}
 TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
-RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:m3u8|bin|ts|mp4|mkv)')
+RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:bin|'+('|'.join(NATIVE_TYPES))+r')')
 
 MAX_RANGE=8*1024*1024
 _RANGE=re.compile(r'bytes=(0|[1-9][0-9]{0,15})-(0|[1-9][0-9]{0,15})')
@@ -109,6 +130,8 @@ class Session:
     key:str=''
     sockets:set=field(default_factory=set)
     root:str=''
+    native:bool=False
+    force_logout_at:int|None=None
 
 class MediaLimit(RuntimeError):
     def __init__(self,code):
@@ -144,7 +167,7 @@ class HlsSessions:
         key=self.key(ticket)
         with self.lock:
             row=self.sessions.get(key)
-            if row and secrets.compare_digest(row.tokenhash,tokenhash):
+            if row and not row.native and secrets.compare_digest(row.tokenhash,tokenhash):
                 self._drop(key)
 
     def release_device(self, device):
@@ -170,21 +193,33 @@ class HlsSessions:
             raise PermissionError('Sessão inválida')
         return hashlib.sha256(ticket.encode()).hexdigest()
 
-    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls'):
+    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls',native_ext=None,force_logout_at=None):
         u,_=validate_url(url)
-        if mode not in ('xtream','m3u') or kind not in ('hls','live_ts','mp4','mkv') or source_format(url)!={'hls':'hls','live_ts':'ts','mp4':'mp4','mkv':'mkv'}[kind]:
-            raise ValueError('Fonte HLS inválida')
+        if mode not in ('xtream','m3u','legacy'):
+            raise ValueError('Fonte de mídia inválida')
+        if native_ext is not None:
+            if native_ext not in NATIVE_TYPES or native_vod_metadata(url)['container_extension']!=native_ext:
+                raise ValueError('Formato VOD inválido')
+            manifest=native_ext=='m3u8'
+            suffix='.'+native_ext
+        else:
+            formats={'hls':('hls','.m3u8'),'live_ts':('ts','.ts'),'mp4':('mp4','.mp4'),'mkv':('mkv','.mkv')}
+            if kind not in formats or source_format(url)!=formats[kind][0]:
+                raise ValueError('Fonte HLS inválida')
+            manifest=kind=='hls';suffix=formats[kind][1]
         ticket=secrets.token_urlsafe(32)
-        row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS,key=self.key(ticket))
+        native=native_ext is not None
+        row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS,key=self.key(ticket),
+                    native=native,force_logout_at=force_logout_at)
         with self.lock:
             self._sweep()
             # A stale preview preparation can finish after fullscreen starts.
             # Keep separate grants so their order cannot invalidate fullscreen.
-            mine=[key for key,old in self.sessions.items() if old.device==device]
-            if len(mine)>=6:self._drop(mine[0])
+            mine=[key for key,old in self.sessions.items() if old.device==device and old.native==native]
+            if len(mine)>=(2 if native else 6):self._drop(mine[0])
             if len(self.sessions)>=MAX_SESSIONS:
                 raise RuntimeError('Limite de sessões')
-            path=self._resource(row,ticket,url,kind=='hls',suffix={'hls':'.m3u8','live_ts':'.ts','mp4':'.mp4','mkv':'.mkv'}[kind])
+            path=self._resource(row,ticket,url,manifest,suffix=suffix)
             row.root=path.rsplit('/',1)[-1]
             self.sessions[row.key]=row
             return path
@@ -197,7 +232,7 @@ class HlsSessions:
         with self.lock:
             self._sweep()
             row=self.sessions.get(key)
-            if not row or not secrets.compare_digest(row.tokenhash,tokenhash) or ident not in row.refs:
+            if not row or row.native or not secrets.compare_digest(row.tokenhash,tokenhash) or ident not in row.refs:
                 raise PermissionError('Sessão inválida')
             root=row.root
             if not (root.endswith('.m3u8') and row.refs[ident][1] or root.endswith('.ts') and root==ident):
@@ -230,7 +265,7 @@ class HlsSessions:
             ident=secrets.token_hex(16)+(suffix or ('.m3u8' if manifest else '.bin'))
             row.reverse[key]=ident
             row.refs[ident]=key
-        return PREFIX+ticket+'/'+ident
+        return (NATIVE_PREFIX if row.native else PREFIX)+ticket+'/'+ident
 
     def reference(self,row,ticket,url,manifest):
         with self.lock:
@@ -243,20 +278,20 @@ class HlsSessions:
             self._sweep()
             if self.sessions.get(row.key) is not row:raise PermissionError('Sessão inválida')
             if row.deadline<=self.clock():raise MediaLimit('SESSION_TIME_LIMIT')
-            if row.used+n>SESSION_BYTES:raise MediaLimit('SESSION_BYTE_LIMIT')
+            if row.used+n>(NATIVE_SESSION_BYTES if row.native else SESSION_BYTES):raise MediaLimit('SESSION_BYTE_LIMIT')
             if self.used+n>HOURLY_BYTES:raise MediaLimit('HOURLY_BYTE_LIMIT')
             row.used+=n
             self.used+=n
 
     @contextlib.contextmanager
-    def lease(self,ticket,ident,authorize):
+    def lease(self,ticket,ident,authorize,*,native=False):
         key=self.key(ticket)
         if not RESOURCE.fullmatch(ident):
             raise PermissionError('Recurso inválido')
         with self.lock:
             self._sweep()
             row=self.sessions.get(key)
-            if not row or ident not in row.refs:
+            if not row or row.native!=native or ident not in row.refs:
                 raise PermissionError('Sessão inválida')
             if self.inflight>=16:
                 raise RuntimeError('Transporte ocupado')
@@ -322,7 +357,7 @@ class OriginFailure(ValueError):
         super().__init__(code)
 
 @contextlib.contextmanager
-def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=False,on_socket=None,off_socket=None):
+def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=False,on_socket=None,off_socket=None,native=False,method='GET'):
     """Follow only explicit bounded redirects, revalidating and pinning public DNS at every hop.
     Never forward cookies, authorization, referrer or the original URL to a different host.
     TLS downgrade is forbidden.
@@ -361,7 +396,7 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
             headers={'Accept':'*/*','Accept-Encoding':'identity','User-Agent':'WhoVision-Media/1.0','Connection':'keep-alive' if live or is_segment else 'close'}
             if range_header:
                 headers['Range']=range_header
-            conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers=headers)
+            conn.request(method,(u.path or '/')+('?' + u.query if u.query else ''),headers=headers)
             response=conn.getresponse()
             if response.status in (301,302,303,307,308):
                 locations=[v for k,v in response.getheaders() if k.lower()=='location']
@@ -382,10 +417,15 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
                     raise ValueError('Cabeçalhos ambíguos')
             if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
                 raise ValueError('Codificação inválida')
+            if native and range_header and response.status==416:
+                if not re.fullmatch(r'bytes \*/[0-9]{1,16}',response.getheader('Content-Range','')):
+                    raise OriginFailure('PROGRESSIVE_RANGE',response.status)
+                yield response,current
+                return
             if response.status not in (200,206):
                 raise OriginFailure('UPSTREAM_STATUS',response.status)
             if range_header and progressive:
-                try:progressive_range(response,range_header)
+                try:progressive_range(response,range_header,native=native)
                 except ValueError:raise OriginFailure('PROGRESSIVE_RANGE',response.status) from None
             elif range_header:
                 try:
@@ -456,14 +496,24 @@ def browser_range(value):
     if end is not None and end<start:raise ValueError('Intervalo inválido')
     return start,end
 
-def progressive_range(response,header):
-    start,end=browser_range(header)
+_NATIVE_RANGE=re.compile(r'bytes=(?:([0-9]{1,16})-([0-9]{0,16})|-([0-9]{1,16}))')
+def native_range(value):
+    match=_NATIVE_RANGE.fullmatch(value) if isinstance(value,str) else None
+    if not match:raise ValueError('Intervalo inválido')
+    start,end,suffix=(int(part) if part else None for part in match.groups())
+    if suffix==0 or start is not None and end is not None and end<start:
+        raise ValueError('Intervalo inválido')
+    return start,end,suffix
+
+def progressive_range(response,header,*,native=False):
+    start,end,suffix=native_range(header) if native else (*browser_range(header),None)
     m=_BROWSER_CONTENT_RANGE.fullmatch(response.getheader('Content-Range',''))
     length=response.getheader('Content-Length','')
     if response.status!=206 or not m or not re.fullmatch(r'[0-9]{1,16}',length) or response.getheader('Transfer-Encoding',''):
         raise ValueError('Origem MP4 sem suporte a intervalos')
     a,b,total=map(int,m.groups())
-    if not 0<=a<=b<total or a!=start or b!=(total-1 if end is None else min(end,total-1)) or int(length)!=b-a+1:
+    expected_start=max(0,total-suffix) if suffix is not None else start
+    if not 0<=a<=b<total or a!=expected_start or b!=(total-1 if end is None else min(end,total-1)) or int(length)!=b-a+1:
         raise ValueError('Intervalo MP4 inconsistente')
     return a,b,total
 

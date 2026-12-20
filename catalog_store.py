@@ -412,6 +412,11 @@ class CatalogStore:
             return {'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
                     'total':total,'items':rows,'next':offset+window if window and offset+window<total else None}
 
+    def playback_item(self,owner,version,seq):
+        with self.connect() as db:
+            row=db.execute("SELECT COALESCE(p.prefix,'')||i.url AS url,i.kind,i.category,m.name FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version JOIN shared_metadata m ON m.id=i.meta_id LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)",(owner,version,int(seq))).fetchone()
+            return dict(row) if row else None
+
     def playback_url(self,owner,version,seq):
         with self.connect() as db:
             row=db.execute("SELECT COALESCE(p.prefix,'')||i.url AS url FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)",(owner,version,int(seq))).fetchone()

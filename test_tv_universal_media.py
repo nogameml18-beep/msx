@@ -79,7 +79,7 @@ https://example.invalid/live/3.m3u8
 
 @unittest.skipUnless(shutil.which('node'), 'Node obrigatório para executar o trecho JavaScript')
 class TvUniversalCodecTests(unittest.TestCase):
-    def test_native_handoff_is_explicit_and_limited_to_current_principal_items(self):
+    def test_legacy_live_handoff_is_explicit_and_limited_to_current_principal_items(self):
         with open(server.__file__, encoding='utf-8') as f:
             source = f.read()
         script = source[source.index('function nativeSelectionRecord('):source.index('function returnSelectionToMsx(')]
@@ -94,7 +94,7 @@ const localRead=()=>registry;
 const localWrite=(key, value)=>{saved.push([key,value]);return true};
 const mediaLoadingState=()=>{};
 const video={_wvMetric:{failure:'FORMAT'},classList:{add(name){assert.equal(name,'hidden')}}};
-const movie={direct:true,version:rev,kind:'movie',id:'1',category:'2',url:'private',token:'secret'};
+const movie={direct:true,version:rev,kind:'live',id:'1',category:'2',url:'private',token:'secret'};
 assert.equal(wvOfferNativeCodecFallback(video,movie),true);
 assert.equal(focused,1);
 assert.equal(saved.length,0);
@@ -107,6 +107,7 @@ assert.equal(wvOfferNativeCodecFallback(video,movie),false);
 video._wvMetric.failure='DECODE';
 assert.equal(wvOfferNativeCodecFallback(video,{...movie,version:'stale'}),false);
 assert.equal(wvOfferNativeCodecFallback(video,{...movie,kind:'series'}),false);
+assert.equal(wvOfferNativeCodecFallback(video,{...movie,kind:'movie'}),false);
 profileId='child';
 assert.equal(wvOfferNativeCodecFallback(video,movie),false);
 profileId='principal'; wvMsxHost=false;
