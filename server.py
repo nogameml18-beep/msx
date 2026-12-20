@@ -1,3 +1,4 @@
+import base64
 import os, json, sqlite3, secrets, hashlib, hmac, re, time, threading, socket, ipaddress, http.client, ssl
 from pathlib import Path
 from contextlib import contextmanager
@@ -2044,6 +2045,130 @@ else if(wvMsxHost)window.wvBootTimer=setTimeout(function(){
 (function(){'use strict';if(document.body.classList.contains('wv-cinema-closed'))return;var $=function(id){return document.getElementById(id)},token='',items=[],rev='',active=false,busy=false,playing=false,current='home',group='',query='',limit=60,heroIndex=0,heroTimer=null,chosen=null,favs={};var cinemaOnly=true,msxCinema=true;
 var deviceTokenKey=wvMsxHost?'wv_native_token':'wv_device_token';
 try{token=localStorage.getItem(deviceTokenKey)||'';favs={}}catch(e){}
+/* APK recovery only. The Android identifier is never an authentication token
+   or a replacement for the V3 pairing number used by the existing portal. */
+var androidMacKey='wv_android_mac_v1',androidNativeMac=(function(){
+ if(wvMsxHost)return '';
+ try{
+  var bridge=window.WhoVisionNative,raw=bridge&&typeof bridge.getDeviceMac==='function'&&bridge.getDeviceMac();
+  if(typeof raw!=='string'||!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(raw)||
+     (parseInt(raw.slice(0,2),16)&3)!==2)return '';
+  return raw.toUpperCase()
+ }catch(ignore){return ''}
+})();
+if(androidNativeMac)try{
+ var previousAndroidMac=localStorage.getItem(androidMacKey);
+ // The first upgrade preserves the valid old V3 session; a session copied
+ // from a different Android device must not silently follow that backup.
+ if(previousAndroidMac&&previousAndroidMac!==androidNativeMac){
+  token='';localStorage.removeItem(deviceTokenKey);
+  localStorage.removeItem('wv_boot_device:'+deviceTokenKey)
+ }
+ localStorage.setItem(androidMacKey,androidNativeMac)
+}catch(ignore){}
+var androidNeedsChoice=!!androidNativeMac&&!token,androidRecoveryBusy=false,androidColdSaved=null;
+// Keep the shared MSX close/restore logic untouched. Only the Android
+// recovery dialog suppresses close while its one-time request is in flight.
+if(androidNativeMac){
+ var closeNormalSettings=closeSettings;
+ closeSettings=function(){
+  if(!androidRecoveryBusy||!$('wvAndroidRecoveryCode'))closeNormalSettings()
+ }
+}
+function androidRecoveryRequest(payload){
+ return fetch('/api/android/device/recovery',{method:'POST',headers:{'Content-Type':'application/json'},
+  cache:'no-store',redirect:'error',body:JSON.stringify(payload)}).then(function(r){
+  return r.json().then(function(body){
+   if(!r.ok)throw new Error(body.error||'Não foi possível concluir. Tente novamente.');
+   return body
+  })
+ })
+}
+function androidRecoveryCold(){
+ if(!$('wvAndroidRecover')){
+  premiumEntryLogin(false);wvDirectEntryReady(false);
+  var box=$('code'),caption=box.parentNode.querySelector('small'),pair=$('pairing').parentNode,
+   steps=document.querySelector('#activation .entrySteps'),title=$('wvActivationTitle'),help=$('wvActivationHelp'),
+   check=$('check'),actions=$('wvDirectEntryActions'),id=el('span','',''+androidNativeMac);
+  androidColdSaved={caption:caption,captionText:caption.textContent,pair:pair,steps:steps,check:check,checkText:check.textContent};
+  id.id='wvAndroidColdId';box.textContent='';box.appendChild(id);caption.textContent='IDENTIFICADOR ANDROID';
+  pair.style.display='none';steps.style.display='none';
+  title.textContent='Configurar o WhoVision';
+  help.textContent='Se você já usava este aparelho, recupere seu acesso com o código salvo. Na primeira vez, configure um novo vínculo.';
+  $('state').textContent='O identificador deste Android continua o mesmo após limpar os dados.';
+  var recover=btn('Recuperar acesso',androidRestoreDialog,'primary');recover.type='button';recover.id='wvAndroidRecover';
+  actions.insertBefore(recover,check);check.textContent='Configurar novo vínculo';
+  check.onclick=function(){androidRecoveryContinue();sync(true)}
+ }
+ show('catalog',false);if($('activation').classList.contains('hidden'))show('activation',true);
+}
+function androidRecoveryContinue(){
+ androidNeedsChoice=false;
+ var state=androidColdSaved,recover=$('wvAndroidRecover');
+ if(recover)recover.remove();
+ if(!state)return;
+ androidColdSaved=null;state.caption.textContent=state.captionText;
+ state.pair.style.display='';state.steps.style.display='';state.check.textContent=state.checkText;
+ state.check.onclick=function(){sync(true)};$('code').textContent='—';
+ $('state').textContent='Verificando o dispositivo…';wvDirectEntryReady(false);
+}
+function androidRestoreDialog(){
+ if(!androidNativeMac||!androidNeedsChoice)return;
+ settingsModal('Recuperar acesso no Android',function(c){
+  c.appendChild(el('p','caption','Digite o código de uso único que você guardou antes de limpar os dados. O identificador Android sozinho não libera uma lista.'));
+  var form=el('form','emptyCard'),label=el('label','','Código de recuperação'),input=el('input','search'),
+   submit=el('button','primary','Confirmar recuperação'),status=el('p','caption');
+  input.id='wvAndroidRecoveryCode';input.type='text';input.required=true;input.maxLength=40;
+  input.autocomplete='off';input.autocapitalize='characters';input.spellcheck=false;label.htmlFor=input.id;
+  status.setAttribute('role','status');submit.type='submit';
+  form.appendChild(label);form.appendChild(input);form.appendChild(submit);form.appendChild(status);c.appendChild(form);
+  form.onsubmit=function(e){
+   e.preventDefault();
+   if(androidRecoveryBusy||!androidNeedsChoice)return;
+   var value=input.value.trim();
+   if(!/^[A-Z2-7]{16}$/.test(value.toUpperCase().replace(/[-\s]/g,''))){
+    status.textContent='Informe os 16 caracteres do código de recuperação.';return
+   }
+   androidRecoveryBusy=true;submit.disabled=true;status.textContent='Verificando código…';
+   androidRecoveryRequest({action:'restore',native_mac:androidNativeMac,recovery_code:value}).then(function(d){
+    if(!d||typeof d.token!=='string'||!/^[A-Za-z0-9_-]{32,128}$/.test(d.token)||!/^[A-F0-9]{10}$/.test(d.code||'')||!d.mac)throw Error('Resposta de recuperação inválida.');
+    input.value='';token=d.token;
+    try{localStorage.setItem(deviceTokenKey,token)}catch(ignore){}
+    androidRecoveryContinue();dismissSettings();bootBind(d);
+    show('activation',false);document.body.classList.add('wv-entry-checking');$('entryChecking').classList.remove('hidden');
+    sync(true)
+   }).catch(function(error){
+    status.textContent=error.message||'Não foi possível recuperar o acesso. Tente novamente.';
+    input.focus()
+   }).then(function(){androidRecoveryBusy=false;submit.disabled=false})
+  }
+ });$('wvAndroidRecoveryCode').focus()
+}
+function androidRecoverySettings(){
+ if(!androidNativeMac||!active||!token)return;
+ settingsModal('Código de recuperação Android',function(c){
+  c.appendChild(el('p','caption','Guarde este código fora do aplicativo antes de limpar os dados. Ele funciona uma única vez, no mesmo aparelho, e expira em 30 dias.'));
+  var identifier=el('p','caption','Identificador Android: '+androidNativeMac),status=el('p','caption'),
+   result=el('strong','macValue'),generate=btn('Gerar código de uso único',function(){
+    if(generate.disabled||!active||!token)return;
+    var owner=token;generate.disabled=true;result.textContent='';copy.hidden=true;
+    status.textContent='Gerando código…';
+    androidRecoveryRequest({action:'prepare',token:owner,native_mac:androidNativeMac}).then(function(d){
+     if(!result.isConnected||owner!==token)return;
+     if(!d||!/^[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}$/.test(d.recovery_code||'')||!Number.isFinite(d.expires_at))throw Error('Resposta de recuperação inválida.');
+     result.textContent=d.recovery_code;copy.hidden=false;
+     status.textContent='Guarde o código. A geração invalida qualquer código anterior.';
+    }).catch(function(error){status.textContent=error.message||'Não foi possível gerar o código.'})
+    .then(function(){generate.disabled=false})
+   },'primary'),copy=btn('Copiar código',function(){
+    if(navigator.clipboard&&navigator.clipboard.writeText)
+     navigator.clipboard.writeText(result.textContent).then(function(){status.textContent='Código copiado.'},function(){status.textContent='Copie o código manualmente.'});
+    else status.textContent='Copie o código manualmente.'
+   });
+  result.setAttribute('aria-label','Código de uso único');status.setAttribute('role','status');
+  copy.hidden=true;c.appendChild(identifier);c.appendChild(generate);c.appendChild(result);c.appendChild(copy);c.appendChild(status)
+ })
+}
 var v3=null,requestSerial=0,after=0,history=[],nextPage=null,searchTimer=null,playSerial=0;
 var providerPoll=0,entryJob='',entryWatch=0;
 var navs=[['home','⌂','Início'],['live','▣','Ao vivo'],['movie','▤','Filmes'],['series','▷','Séries'],['sport','⚽','Futebol'],['fav','♡','Favoritos'],['recent','◷','Vistos por último'],['provider','⚙','Configurações']];
@@ -2811,7 +2936,9 @@ var playerOption=settingsButton('▷','Player e buffer',livePlayerSummary(),play
 section('Reprodução',[playerOption,settingsButton('◷','Modo de buffer',liveBufferProfile().label,liveBufferSettings),settingsButton('▣','Modo da tela',({auto:'Automático',touch:'Celular',tv:'TV'}[p.screen]),screenSettings)]);
 var performanceOption=performanceSetting();
 section('Desempenho',[performanceOption.button]);options.lastElementChild.appendChild(performanceOption.description);
-section('Aplicativo',[settingsButton('↻','Recarregar aplicativo','Buscar versão publicada',function(){location.reload()}),settingsButton('ⓘ','Informações técnicas','Última reprodução',technicalSettings)]);
+var appOptions=[settingsButton('↻','Recarregar aplicativo','Buscar versão publicada',function(){location.reload()}),settingsButton('ⓘ','Informações técnicas','Última reprodução',technicalSettings)];
+if(androidNativeMac&&token)appOptions.push(settingsButton('✦','Código de recuperação Android','Guardar acesso antes de limpar os dados',androidRecoverySettings));
+section('Aplicativo',appOptions);
 var notice=el('p','settingsNotice',refreshNote);notice.id='wvSettingsRefreshNotice';options.appendChild(notice);}
 function playlistSettings(){var c=$('content'),serial=++requestSerial;c.textContent='';c.classList.add('settingsList');c.appendChild(btn('← Configurações',function(){go('provider')}));c.appendChild(el('h1','','Minhas listas'));var profile=currentProfile(),account=el('div','accountProfile');var av=el('span','accountAvatar',avatarIcons[profile.avatar]);av.style.background=avatarColors[profile.avatar];account.appendChild(av);account.appendChild(el('strong','',profile.name));account.appendChild(btn('Trocar perfil',function(){go('profiles')},'seeAll'));c.appendChild(account);c.appendChild(el('h2','','Minhas listas'));c.appendChild(el('p','caption','Alterne entre as listas vinculadas pelo administrador.'));var msg=el('p','caption','Carregando...');c.appendChild(msg);post('playlists',{token:token}).then(function(rows){if(serial!==requestSerial||current!=='lists')return;rows=rows.filter(function(p){return p.ready});msg.textContent=rows.length?'Escolha a lista que deseja utilizar.':'Nenhuma lista liberada.';rows.forEach(function(p){var card=el('section','emptyCard'+(p.selected?' selected':''));card.appendChild(el('h2','',p.name));card.appendChild(el('p','caption',(p.mode==='xtream'?'Xtream · sob demanda':Number(p.count||0).toLocaleString('pt-BR')+' itens')+(p.selected?' · Em uso':'')));var b=btn(p.selected?'Lista atual':p.ready?'Selecionar':'Aguardando conexão',function(){b.disabled=true;post('playlists/select',{token:token,playlist:p.id}).then(function(){v3=null;rev='';current='home';nav();sync(true)}).catch(function(e){msg.textContent=e.message;b.disabled=false})},p.selected?'primary':'');b.disabled=p.selected||!p.ready;card.appendChild(b);c.appendChild(card)});if(!rows.length)c.appendChild(el('p','caption','Solicite a vinculação de uma lista ao administrador.'))}).catch(function(e){if(serial===requestSerial)msg.textContent=e.message})}
 
@@ -6105,7 +6232,7 @@ function startMsxHomePreload(){
 function showEntryCatalog(){
  if(cinemaExitCommitted)return;
  if(v3||items.length)startMsxHomePreload();
- entryAwaiting=false;show('activation',false);if(!playing){show('catalog',true);if(!WvHomePreload.active())maybeExpiryNotice()}}var pendingSync=false;function sync(full){if(cinemaExitCommitted)return;if(busy){if(full)pendingSync=true;return}if(!token&&wvMsxHost){returnToMsxHost();return}
+ entryAwaiting=false;show('activation',false);if(!playing){show('catalog',true);if(!WvHomePreload.active())maybeExpiryNotice()}}var pendingSync=false;function sync(full){if(cinemaExitCommitted)return;if(androidNeedsChoice&&!token){androidRecoveryCold();return}if(busy){if(full)pendingSync=true;return}if(!token&&wvMsxHost){returnToMsxHost();return}
  busy=true;
  var ac=typeof AbortController==='function'?new AbortController():null,signal=ac&&ac.signal;cinemaSyncAbort=ac;
  var registration=token?Promise.resolve():boundedCheck('register',{},8000,signal).then(function(d){
@@ -6130,8 +6257,9 @@ clearDetachedEntry();if(d.provider_login&&!d.catalog_v3){premiumEntryLogin(true)
 items=(j.items||[]).map(function(i){i.kind=classify(i);return i});rev=j.revision||'';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}}) ;showEntryCatalog()}).catch(function(e){WvHomePreload.abort(true);if(cinemaExitCommitted||signal&&signal.aborted)return;refreshExpiry(null);licenseInfo={};updateEntryTitle(null);premiumEntryLogin(false);if(e.invalidDevice){
  if(wvMsxHost){returnToMsxHost();return}
  token='';try{localStorage.removeItem(deviceTokenKey)}catch(ignore){}
+ if(androidNativeMac)androidNeedsChoice=true;
  $('code').textContent='—';
-}active=false;v3=null;stop();chosen=null;items=[];rev='';lastMedia={};show('detail',false);show('catalog',false);show('activation',true);$('pairing').textContent='';$('state').textContent=e.invalidDevice?(wvMsxHost?'Registro nativo não encontrado. Volte ao Media Station X.':'Registro não encontrado. Verifique novamente para cadastrar o aparelho.'):e.timeout?'A verificação demorou demais. Reconecte ou tente novamente.':'Não foi possível verificar o dispositivo ou carregar a lista. Reconecte ou tente novamente.'}).then(function(){busy=false;if(cinemaSyncAbort===ac)cinemaSyncAbort=null;if(pendingSync){pendingSync=false;sync(true)}})}
+}active=false;v3=null;stop();chosen=null;items=[];rev='';lastMedia={};show('detail',false);show('catalog',false);show('activation',true);$('pairing').textContent='';$('state').textContent=e.invalidDevice?(wvMsxHost?'Registro nativo não encontrado. Volte ao Media Station X.':'Registro não encontrado. Verifique novamente para cadastrar o aparelho.'):e.timeout?'A verificação demorou demais. Reconecte ou tente novamente.':'Não foi possível verificar o dispositivo ou carregar a lista. Reconecte ou tente novamente.';if(androidNeedsChoice)androidRecoveryCold()}).then(function(){busy=false;if(cinemaSyncAbort===ac)cinemaSyncAbort=null;if(pendingSync){pendingSync=false;sync(true)}})}
 
 
 var transportFit=0;
@@ -7483,6 +7611,11 @@ def init():
     with connect() as c:
         c.execute('CREATE TABLE IF NOT EXISTS devices(code TEXT PRIMARY KEY, tokenhash TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT "", expires INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, playlist TEXT NOT NULL DEFAULT "[]", seen INTEGER NOT NULL)')
         multi.migrate(c)
+        c.execute("""CREATE TABLE IF NOT EXISTS android_device_recovery (
+            device TEXT PRIMARY KEY, recovery_hash TEXT NOT NULL UNIQUE,
+            tokenhash TEXT NOT NULL, expires_at INTEGER NOT NULL,
+            force_logout_at INTEGER
+        )""")
 
         c.execute('CREATE TABLE IF NOT EXISTS admin_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), email TEXT NOT NULL)')
         c.execute('CREATE TABLE IF NOT EXISTS client_groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)')
@@ -8631,6 +8764,78 @@ class Handler(BaseHTTPRequestHandler):
             if not started:return self.send(503,{'error':'Não foi possível preparar o backup. Confira se há importações em andamento e espaço temporário.'})
             self.close_connection=True
         finally:BACKUP_LOCK.release()
+    def android_device_recovery(self,d):
+        action=d.get('action')
+        required={'action','native_mac'}
+        if action=='prepare':required.add('token')
+        elif action=='restore':required.add('recovery_code')
+        else:return self.send(400,{'error':'Ação de recuperação inválida'})
+        raw=d.get('native_mac')
+        if set(d)!=required or not isinstance(raw,str) or not re.fullmatch(r'(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}',raw):
+            return self.send(400,{'error':'Dados de recuperação inválidos'})
+        mac=raw.upper()
+        if (int(mac[:2],16)&3)!=2 or mac=='02:00:00:00:00:00':
+            return self.send(400,{'error':'Identificador Android inválido'})
+        ip=self.client_address[0]
+        refused={'error':'Código ou sessão de recuperação inválidos ou expirados'}
+        throttled={'error':'Aguarde antes de tentar recuperar o dispositivo'}
+        # The MAC is a pseudonymous identifier, not evidence of possession.
+        # Only the current bearer can prepare; only the single-use random
+        # code paired with this MAC can restore. Do not persist either raw.
+        if action=='prepare':
+            token=d.get('token')
+            if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):
+                return self.send(400,{'error':'Dados de recuperação inválidos'})
+            tokenhash=digest(token)
+            if not self.rate(('android-recovery-prepare-ip',ip),20,60) or not self.rate(('android-recovery-prepare',tokenhash),5,60):
+                return self.send(429,throttled,headers={'Retry-After':'60'})
+            code=base64.b32encode(secrets.token_bytes(10)).decode('ascii')
+        else:
+            raw_code=d.get('recovery_code')
+            if not isinstance(raw_code,str) or len(raw_code)>64:
+                return self.send(400,{'error':'Dados de recuperação inválidos'})
+            code=re.sub(r'[ \t\r\n-]','',raw_code)
+            if not re.fullmatch(r'[A-Za-z2-7]{16}',code):
+                return self.send(400,{'error':'Dados de recuperação inválidos'})
+            code=code.upper()
+            if not self.rate(('android-recovery-restore-ip',ip),10,60):
+                return self.send(429,throttled,headers={'Retry-After':'60'})
+        recovery_hash=digest('whovision-android-recovery-v1:'+mac+':'+code)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            now=int(time.time())
+            if action=='prepare':
+                device=c.execute("""SELECT d.code,d.expires,d.blocked,d.force_logout_at,m.archived
+                    FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+                    WHERE d.tokenhash=?""",(tokenhash,)).fetchone()
+            else:
+                device=c.execute("""SELECT d.code,d.expires,d.blocked,d.force_logout_at,m.archived
+                    FROM android_device_recovery r JOIN devices d ON d.code=r.device
+                    LEFT JOIN client_meta m ON m.code=d.code
+                    WHERE r.recovery_hash=? AND r.expires_at>? AND r.tokenhash=d.tokenhash
+                    AND r.force_logout_at IS d.force_logout_at""",(recovery_hash,now)).fetchone()
+            allowed=bool(device and not device['blocked'] and not device['archived'] and device['expires']>now
+                         and not credits.device_financial_blocked(c,device['code'],now))
+            if allowed and action=='prepare':
+                expires=now+30*86400
+                c.execute("""INSERT INTO android_device_recovery VALUES (?,?,?,?,?)
+                    ON CONFLICT(device) DO UPDATE SET recovery_hash=excluded.recovery_hash,
+                    tokenhash=excluded.tokenhash,expires_at=excluded.expires_at,
+                    force_logout_at=excluded.force_logout_at""",
+                    (device['code'],recovery_hash,tokenhash,expires,device['force_logout_at']))
+            elif allowed:
+                # BEGIN IMMEDIATE serializes token rotation and consumption, so
+                # replay can never produce another bearer even across processes.
+                token=secrets.token_urlsafe(32)
+                c.execute('DELETE FROM android_device_recovery WHERE device=?',(device['code'],))
+                c.execute('UPDATE devices SET tokenhash=? WHERE code=?',(digest(token),device['code']))
+        if not allowed:return self.send(401,refused)
+        if action=='prepare':
+            return self.send(200,{'recovery_code':'-'.join(code[i:i+4] for i in range(0,16,4)),
+                                  'expires_at':expires})
+        TV_MEDIA.release_device(device['code'])
+        return self.send(200,{'token':token,'mac':device_mac(device['code']),'code':device['code']})
+
     def do_POST(self):
         self.body_reservation=0
         try:return self._dispatch_post()
@@ -8654,6 +8859,8 @@ class Handler(BaseHTTPRequestHandler):
             origin=self.headers.get('Origin')
             if origin and origin!=self.origin():return self.send(403,{'error':'Origem não autorizada'})
             if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
+            if path=='/api/android/device/recovery':
+                return self.android_device_recovery(self.read_json(4096))
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
             d=self.read_json(limit); now=int(time.time())
             if path=='/api/device/tv-media/renew':
