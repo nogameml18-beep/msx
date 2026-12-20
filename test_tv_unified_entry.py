@@ -34,7 +34,7 @@ class UnifiedTvEntryTests(unittest.TestCase):
             'Use os dados abaixo para associar sua própria lista M3U ou Xtream ao dispositivo.')
         expect(page.locator('#state')).to_have_text('Aguardando configuração de lista.')
         expect(page.locator('.entrySteps li').first).to_contain_text(
-            'Anote o identificador (MAC) e o código temporário exibidos ao lado.')
+            'Anote o identificador (MAC) e o código temporário exibidos.')
         self.assertNotRegex(page.locator('#activation').inner_text().lower(),
                             r'revendedor|licença|venda|ativação comercial')
 

@@ -55,7 +55,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
             with self.subTest(viewport=(w,h)):
                 page,device,errors=self.open_pending(w,h)
                 expect(page.locator('body')).to_have_class(re.compile('layout-modern'))
-                expect(page.locator('#state')).to_contain_text('Nenhuma lista de reprodução vinculada')
+                expect(page.locator('#state')).to_contain_text('Dispositivo pronto.')
                 expect(page.locator('#code')).to_have_text(device['mac'])
                 expect(page.locator('#check')).to_be_focused()
                 self.assert_fits(page,w,h,'.wvActivationBrand','#code','#state','#check')
@@ -65,7 +65,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
 
     def test_manual_verify_and_automatic_poll_show_linked_catalog(self):
         page,device,errors=self.open_pending(960,540,virtual_clock=True)
-        check=page.get_by_role('button',name='Verificar ativação')
+        check=page.get_by_role('button',name='Verificar lista')
         with page.expect_response('**/api/device/status') as active:
             page.keyboard.press('Enter')
         self.assertEqual(active.value.json()['status'],'active')
@@ -94,7 +94,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
         for w,h in ((640,360),(960,540),(1280,720),(1920,1080)):
             with self.subTest(viewport=(w,h)):
                 page,device,errors=self.open_pending(w,h,provider=True)
-                expect(page.locator('#state')).to_contain_text('Dispositivo configurado')
+                expect(page.locator('#state')).to_contain_text('Dispositivo pronto.')
                 expect(page.locator('#code')).to_have_text(device['mac'])
                 form=page.locator('#providerLoginForm')
                 expect(form).to_be_visible()

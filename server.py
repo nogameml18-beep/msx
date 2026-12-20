@@ -1670,7 +1670,7 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
   display:flex;flex-wrap:nowrap;gap:7px;margin:2px 0 0
  }
  body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .wvUnifiedActions button {
-  flex:1 1 0;min-height:44px;padding:4px 7px;font-size:12px
+  flex:1 1 0;min-width:0;min-height:48px;padding:4px 7px;font-size:12px
  }
  body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .liveChannels .liveScroll {padding:2px 1px 12px}
  body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .liveChannels .channelButton {
@@ -1678,14 +1678,18 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
   color:#f8f4ff;background:#1b1427;border:1px solid #3e2e51;border-radius:11px;
  }
  body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .liveChannels .channelName {font-size:14px;line-height:1.25}
- body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .wvChannelProgram {font-size:12px}
+ body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .wvChannelProgram {font-size:12px;overflow-wrap:anywhere}
  body.wv-mobile-portrait #content .liveCategories {border:0;padding:0}
  body.wv-mobile-portrait #content .liveCategories .wvUnifiedDivider {display:none}
  body.wv-mobile-portrait.wvUnifiedLive #content .wvUnifiedShell .liveCategories .liveScroll,
  body.wv-mobile-portrait #content .liveCategories .liveScroll,
  body.wv-mobile-portrait #content .vodCategories .liveScroll {
   display:flex;flex:0 0 auto;flex-direction:row;gap:7px;max-height:none;height:auto;
-  overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain;padding:2px 1px 5px;
+  overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-inline:contain;padding:2px 1px 5px;
+ }
+ body.wv-mobile-portrait #content :is(.liveCategories,.vodCategories) .liveScroll::-webkit-scrollbar {display:none}
+ body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .liveChannels .channelButton.selected {
+  background:#302142;border-inline-start:3px solid #be85ff;
  }
  body.wv-mobile-portrait #content .liveCategories .categoryButton,
  body.wv-mobile-portrait #content .vodCategories .categoryButton {
@@ -1712,7 +1716,7 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
  body.wv-mobile-portrait #content > h1 {font-size:clamp(20px,6vw,30px);line-height:1.15}
  body.wv-mobile-portrait :is(#content .vodGrid,#content .searchGroups .grid,#content > .grid),
  body.wv-mobile-portrait[data-wv-mobile-tab="sport"] #content .liveChannels .liveScroll {
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(6px,2vw,13px);
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;
   align-items:start;width:100%;max-height:none;height:auto;overflow:visible;
  }
  body.wv-mobile-portrait :is(#content .vodGrid,#content .searchGroups .grid,#content > .grid) > .tile {
@@ -1752,6 +1756,43 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
  body.wv-mobile-portrait #content :is(.channelButton,.categoryButton,.tile):focus-visible {
   outline:2px solid #fff;outline-offset:-2px;
  }
+ body.wv-mobile-portrait #detail:not(.hidden) {
+  box-sizing:border-box;padding:calc(var(--wv-phone-top) + 8px) 12px calc(88px + env(safe-area-inset-bottom,0px));
+ }
+ body.wv-mobile-portrait #detail .detailCinema {
+  width:min(100%,460px)!important;max-height:100%;overscroll-behavior:contain;scroll-padding-block:12px;
+ }
+ body.wv-mobile-portrait #detail .detailBody h2 {
+  font-size:clamp(22px,6vw,32px);overflow-wrap:anywhere;
+ }
+ body.wv-mobile-portrait #detail #detailSynopsis {
+  display:block;max-height:none;overflow:visible;line-height:1.5;font-size:15px;overflow-wrap:anywhere;
+ }
+ body.wv-mobile-portrait #detail .detailBody .heroActions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ body.wv-mobile-portrait #detail .detailBody .heroActions button {min-width:0;min-height:48px;white-space:normal}
+ body.wv-mobile-portrait #detail :is(#detailPlay,#detailLater) {grid-column:1 / -1}
+ body.wv-mobile-portrait #content .episodeCinema {grid-template-columns:minmax(0,1fr);gap:12px}
+ body.wv-mobile-portrait #content .episodeCinema .seasonTabs {
+  flex-direction:column;overflow:visible;max-height:none;
+ }
+ body.wv-mobile-portrait #content .episodeCinema :is(.categoryButton,.episodeButton) {min-height:48px;width:100%}
+ body.wv-mobile-portrait.wvMobileSearch:not(.entry-mode):not(.wvMobileWatch) #mobileNav {
+  bottom:var(--wv-phone-keyboard,0px);
+ }
+ body.wv-mobile-portrait.wvMobileSearch:not(.entry-mode):not(.wvMobileWatch) .stage>.main {
+  padding-bottom:calc(88px + env(safe-area-inset-bottom,0px) + var(--wv-phone-keyboard,0px));
+ }
+ body.wv-mobile-portrait #wvMobileSearchRecent {
+  position:absolute;top:calc(var(--wv-phone-top) + 54px);left:12px;right:12px;z-index:3;
+  max-height:max(0px,calc(100vh - var(--wv-phone-top) - var(--wv-phone-bottom) - 64px - var(--wv-phone-keyboard,0px)));
+  padding:12px;overflow:auto;overscroll-behavior:contain;background:#1b1426;
+  border:1px solid #543c70;border-radius:12px;
+ }
+ body.wv-mobile-portrait #wvMobileSearchRecent :is(h2,p) {margin:0 0 6px;font-size:14px}
+ body.wv-mobile-portrait #wvMobileSearchRecent button {
+  display:block;min-height:44px;width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;
+ }
+
 }
 
 /* The portrait shell is never selected by the explicit MSX launch. */
@@ -1764,19 +1805,37 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
  body.wv-mobile-portrait .stage{margin:0;min-width:0;width:100%;max-width:100%}
  body.wv-mobile-portrait .side,body.wv-mobile-portrait #topNav,
  body.wv-mobile-portrait .top #device,body.wv-mobile-portrait .topClock,
- body.wv-mobile-portrait .top #refresh,body.wv-mobile-portrait .top #settingsShortcut,
+ body.wv-mobile-portrait .top #refresh,
  body.wv-mobile-portrait .top .expiryNotice{display:none!important}
  body.wv-mobile-portrait:not(.entry-mode):not(.wvMobileWatch) .stage>.top{
   display:flex!important;position:fixed;inset:0 0 auto;z-index:12;
   box-sizing:border-box;width:100%;height:var(--wv-phone-top);padding:env(safe-area-inset-top,0px) 16px 0;
-  gap:8px;border:0;background:linear-gradient(#09090de8,#09090d2e 90%,transparent);
+  gap:9px;border:0;border-bottom:1px solid #ffffff14;background:#0b0b0f;
   align-items:center;justify-content:flex-start;min-height:0;
+ }
+ /* Only on phones without a scroll timeline, the passive scroll listener
+    below supplies the same threshold. The paint rules stay portrait-only. */
+ body.wv-mobile-portrait.wvHome.wvPhoneHeaderFallback:not(.wvPhoneScrolled):not(.entry-mode):not(.wvMobileWatch):not(.wvMobileSearch) .stage>.top{
+  background:linear-gradient(#09090de8,#09090d2e 90%,transparent);
+  border-bottom-color:transparent
+ }
+ @supports (animation-timeline: scroll(root block)) and (animation-range: 0px 20px) {
+  @keyframes wv-phone-header-scrim{
+   from{background:linear-gradient(#09090de8,#09090d2e 90%,transparent);border-bottom-color:transparent}
+   to{background:#0b0b0f;border-bottom-color:#ffffff14}
+  }
+  body.wv-mobile-portrait.wvHome:not(.entry-mode):not(.wvMobileWatch):not(.wvMobileSearch):not(.wvPhoneHeaderFallback) .stage>.top{
+   animation:wv-phone-header-scrim auto steps(1,end) both;
+   animation-timeline:scroll(root block);animation-range:0px 20px;
+   /* This is a scroll-state switch, not a timed visual effect. */
+   animation-duration:auto!important;
+  }
  }
  body.wv-mobile-portrait .top>.brand{
   display:block;color:#fff;font-size:clamp(23px,6vw,34px);font-weight:900;line-height:1;letter-spacing:-.06em;
  }
  body.wv-mobile-portrait .top>.topTools{display:flex;flex:0 0 auto;min-width:0;margin-left:auto;padding:0}
- body.wv-mobile-portrait .top :is(#searchShortcut,#profileShortcut){
+ body.wv-mobile-portrait .top :is(#searchShortcut,#settingsShortcut,#profileShortcut){
   display:grid!important;place-items:center;flex:0 0 42px;width:42px;min-width:42px;height:42px;min-height:42px;
   padding:0;border-radius:50%;border:1px solid #ffffff28;background:#20172ddd;color:#fff;
  }
@@ -1791,9 +1850,9 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
  }
  body.wv-mobile-portrait:not(.entry-mode):not(.wvMobileWatch) .stage>.main{
   box-sizing:border-box;min-width:0;min-height:100vh;margin:0;
-  padding:calc(var(--wv-phone-top) + 10px) 12px calc(84px + env(safe-area-inset-bottom,0px));
+  padding:calc(var(--wv-phone-top) + 14px) 12px calc(88px + env(safe-area-inset-bottom,0px));
  }
- body.wv-mobile-portrait.wvHome:not(.entry-mode):not(.wvMobileWatch) .stage>.main{padding:0 0 calc(84px + env(safe-area-inset-bottom,0px))}
+ body.wv-mobile-portrait.wvHome:not(.entry-mode):not(.wvMobileWatch) .stage>.main{padding:0 0 calc(88px + env(safe-area-inset-bottom,0px))}
  body.wv-mobile-portrait .stage #catalog,body.wv-mobile-portrait .stage #content{min-width:0;max-width:100%}
  body.wv-mobile-portrait:not(.entry-mode):not(.wvMobileWatch) #mobileNav{
   position:fixed;display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr));inset:auto 0 0;
@@ -1819,7 +1878,20 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
   box-sizing:border-box;padding-top:var(--wv-phone-top);padding-bottom:var(--wv-phone-bottom);
  }
  body.wv-mobile-portrait.wvUnifiedLive:not(.wvMobileWatch):not(.entry-mode) .stage>.main{min-height:0;padding:0!important}
- body.wv-mobile-portrait .profileScreen .profileGrid,.wv-mobile-portrait .profilePersonal{min-width:0}
+ body.wv-mobile-portrait .profileScreen .profileGrid,
+ body.wv-mobile-portrait .profilePersonal{min-width:0}
+ body.wv-mobile-portrait #content .profileScreen>.brand,
+ body.wv-mobile-portrait #content .profileScreen>.wvLayoutPreference{display:none}
+ body.wv-mobile-portrait #content .profileScreen{min-height:0;justify-content:flex-start;padding:0 0 16px}
+ body.wv-mobile-portrait #content .profileScreen>h1{margin:0 0 6px}
+ body.wv-mobile-portrait #content .profileScreen>p{margin:0 0 12px}
+ body.wv-mobile-portrait:not(.wvMobileWatch) #settingsModal:not(.hidden){
+  padding:calc(var(--wv-phone-top) + 8px) 12px calc(88px + env(safe-area-inset-bottom,0px));
+ }
+ body.wv-mobile-portrait:not(.wvMobileWatch) #settingsModalBody{
+  max-height:100%;width:min(100%,600px);min-height:0;overflow:auto;overscroll-behavior:contain;
+ }
+ body.wv-mobile-portrait:not(.wvMobileWatch) #settingsModalBody button{min-height:48px}
  body.wv-mobile-portrait .detailCinema{display:block!important;width:min(96vw,460px)!important;max-height:85vh;overflow:auto!important}
  body.wv-mobile-portrait .detailArt{min-height:0;aspect-ratio:16/9}
  body.wv-mobile-portrait .detailBody{padding:16px}
@@ -1858,9 +1930,13 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
  body.wv-mobile-portrait #activation .wvMobileCopy:disabled{display:none}
  body.wv-mobile-portrait #activation .wvMobileCopyStatus{margin:0;font-size:12px;color:#e1bbff}
  body.wv-mobile-portrait #activation .entryFooter{position:static;justify-content:center;text-align:center}
- body.wv-mobile-portrait #activation :is(#check,#entryLoginMount button){min-height:44px}
+ body.wv-mobile-portrait #activation :is(#check,#wvDirectEntrySettings,#entryLoginMount button){min-height:44px}
  body.wv-mobile-portrait #activation #entryLoginMount input{font-size:16px}
- body.wv-mobile-portrait.wvMobileSearch .stage>.main{padding-top:calc(var(--wv-phone-top) + 60px)}
+ body.wv-mobile-portrait #activation #entryLoginMount[data-mode=locked]{display:none}
+ body.wv-mobile-portrait #activation .entryLogin:has(#entryLoginMount[data-mode=locked]){display:none}
+ body.wv-mobile-portrait.wvMobileSearch:not(.entry-mode):not(.wvMobileWatch) .stage>.main{
+  padding-top:calc(var(--wv-phone-top) + 60px)
+ }
 }
 
 body.perf-lite *,body.perf-lite *::before,body.perf-lite *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
@@ -2047,6 +2123,11 @@ var wvPhoneQuery=!wvMsxHost&&typeof matchMedia==='function'&&
  !/(?:Smart[ -]?TV|Android TV|Google TV|Tizen|Web0S|WebOS|NetCast|HbbTV|\bAFT\w*)/i.test(navigator.userAgent||'')&&
  matchMedia('(max-width: 900px) and (orientation: portrait) and (pointer: coarse)');
 function wvIsMobile(){return !!(wvPhoneQuery&&wvPhoneQuery.matches)}
+var wvPhoneHeaderTimeline=typeof CSS!=='undefined'&&typeof CSS.supports==='function'&&
+ CSS.supports('animation-timeline','scroll(root block)')&&CSS.supports('animation-range','0px 20px');
+function wvPhoneHeaderScroll(){
+ document.body.classList.toggle('wvPhoneScrolled',(window.scrollY||window.pageYOffset||0)>20)
+}
 function wvMobileIcon(key){
  var ns='http://www.w3.org/2000/svg',icon=el('span','wvMobileNavIcon'),svg=document.createElementNS(ns,'svg');
  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');
@@ -2096,7 +2177,15 @@ function wvMobileRefreshMode(){
  if(mobile){document.body.dataset.wvMobileTab=current;document.body.classList.toggle('wvMobileWatch',playing)}else {
   delete document.body.dataset.wvMobileTab;document.body.classList.remove('wvMobileWatch','wvMobileSearch')
  }
+ if(mobile!==old&&$('searchShortcut').getAttribute('aria-expanded')==='true'){
+  document.body.classList.toggle('wvMobileSearch',mobile);wvPhoneSearchOpen(mobile)
+ }else if(old&&!mobile)wvPhoneSearchOpen(false);
  if(mobile!==old){
+  if(!wvPhoneHeaderTimeline){
+   document.body.classList.toggle('wvPhoneHeaderFallback',mobile);
+   if(mobile){wvPhoneHeaderScroll();window.addEventListener('scroll',wvPhoneHeaderScroll,{passive:true})}
+   else{window.removeEventListener('scroll',wvPhoneHeaderScroll);document.body.classList.remove('wvPhoneScrolled')}
+  }
   var viewport=document.querySelector('meta[name=viewport]');
   if(viewport){var original=viewport.getAttribute('content').replace(/,\s*viewport-fit=cover/g,'');viewport.setAttribute('content',original+(mobile?', viewport-fit=cover':''))}
   applyScreen();
@@ -2728,7 +2817,44 @@ function premiumEntryLogin(allowed){
  else{[['Provedor','Código do provedor'],['Usuário','Seu usuário'],['Senha','Sua senha']].forEach(function(spec){var label=el('label','',spec[0]),input=el('input');input.type=spec[0]==='Senha'?'password':'text';input.placeholder=spec[1];input.disabled=true;label.appendChild(input);mount.appendChild(label)});var b=el('button','','Entrar');b.disabled=true;mount.appendChild(b)}
  $('entryLoginNotice').textContent=allowed?'Digite os dados da sua própria lista Xtream.':'Você pode vincular sua lista usando os dados deste dispositivo.';if(hadFocus){if(allowed)focusFirst(mount);else $('check').focus()}
 }
-function setEntryContextMissing(on){if(!msxCinema)return;document.body.classList.toggle('wv-entry-context-missing',!!on);var card=document.querySelector('.entryRight');if(!card)return;$('wvActivationTitle').textContent=on?'Retorne ao Media Station X':'Vincular Lista de Reprodução';$('wvActivationHelp').textContent=on?'Esta página não recebeu um registro nativo válido. Nenhum novo aparelho será cadastrado.':'Use os dados abaixo para associar sua própria lista M3U ou Xtream ao dispositivo.';if(on)updateEntryTitle(null)}
+function setEntryContextMissing(on){if(!msxCinema||!wvMsxHost)return;document.body.classList.toggle('wv-entry-context-missing',!!on);var card=document.querySelector('.entryRight');if(!card)return;$('wvActivationTitle').textContent=on?'Retorne ao Media Station X':'Vincular Lista de Reprodução';$('wvActivationHelp').textContent=on?'Esta página não recebeu um registro nativo válido. Nenhum novo aparelho será cadastrado.':'Use os dados abaixo para associar sua própria lista M3U ou Xtream ao dispositivo.';if(on)updateEntryTitle(null)}
+// Copy is applied at runtime so /tv and /tv?from=msx still share one
+// payload, but a launch from MSX retains its wording and existing controls.
+function wvDirectEntryInit(steps){
+ if(wvMsxHost)return;
+ var lines=['Anote o identificador (MAC) e o código temporário exibidos.',
+  'Adicione sua lista de reprodução no portal de gerenciamento.',
+  'Toque/clique em "Verificar lista" para carregar seu conteúdo.'];
+ Array.prototype.forEach.call(steps.children,function(li,i){
+  var count=li.firstElementChild;li.textContent='';li.appendChild(count);
+  li.appendChild(document.createTextNode(' '+lines[i]))
+ });
+ var footer=document.querySelector('#activation .entryFooter');
+ footer.textContent='';
+ footer.appendChild(el('small','','WhoVision é apenas um reprodutor de mídia. O aplicativo não fornece, hospeda ou distribui canais, filmes ou qualquer conteúdo audiovisual.'));
+ var check=$('check'),actions=el('div');actions.id='wvDirectEntryActions';
+ var settings=btn('Configurações',function(){
+  settingsModal('Configurações',function(body){
+   var performanceOption=performanceSetting();
+   body.appendChild(performanceOption.button);body.appendChild(performanceOption.description)
+  })
+ });settings.id='wvDirectEntrySettings';settings.hidden=true;
+ check.parentNode.insertBefore(actions,check);actions.appendChild(check);actions.appendChild(settings)
+}
+function wvDirectEntryReady(ready){
+ if(wvMsxHost)return;
+ var actions=$('wvDirectEntryActions'),settings=$('wvDirectEntrySettings');
+ actions.classList.toggle('entryInfo',ready);settings.hidden=!ready;
+ document.querySelector('.wvEntryInstructions .entryTag').textContent=ready?'Dispositivo pronto':'CONFIGURAÇÃO DO DISPOSITIVO';
+ $('wvActivationTitle').textContent=ready?'Bem-vindo ao WhoVision':'Vincular Lista de Reprodução';
+ $('wvActivationHelp').textContent=ready?
+  'Nenhuma lista de reprodução encontrada. Adicione sua lista pelo portal ou conecte suas credenciais para começar.':
+  'Use os dados abaixo para associar sua própria lista M3U ou Xtream ao dispositivo.'
+}
+function wvEntryNoCatalog(msxMessage){
+ wvDirectEntryReady(true);
+ $('state').textContent=wvMsxHost?msxMessage:'Dispositivo pronto.'
+}
 function initPremiumEntry(){
  document.body.classList.add('wv-premium-entry');if(cinemaOnly){document.body.classList.add('wv-cinema-theme');var reduce=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;var low=(Number(navigator.hardwareConcurrency)>0&&Number(navigator.hardwareConcurrency)<=2)||(Number(navigator.deviceMemory)>0&&Number(navigator.deviceMemory)<=2);document.body.classList.toggle('wv-light-motion',!!(reduce||low||legacyFireStick(navigator.userAgent)))}
  var grid=document.querySelector('.entryGrid'),right=grid.querySelector('.entryCard');right.classList.add('entryRight');
@@ -2757,7 +2883,8 @@ function initPremiumEntry(){
   var profile=$('wvLayoutChoices');if(profile&&profile._wvPaint)profile._wvPaint(detected)
  };
  window.layoutManager.apply();
- $('check').textContent='Verificar ativação';premiumEntryLogin(false);if(msxCinema&&!wvIsMobile())$('check').focus();
+ wvDirectEntryInit(steps);
+ $('check').textContent=wvMsxHost?'Verificar ativação':'Verificar lista';premiumEntryLogin(false);if(msxCinema&&!wvIsMobile())$('check').focus();
 }
 function providerLoginForm(){var form=el('form','emptyCard'),status=el('p','caption',''),submit=el('button','primary','Conectar'),inputs={};status.setAttribute('role','status');form.id='providerLoginForm';form.appendChild(el('h2','','Conectar ao provedor'));[['provider','Provedor ou código','text'],['username','Usuário','text'],['password','Senha','password']].forEach(function(spec){var label=el('label','',spec[1]),input=el('input');input.id='connect-'+spec[0];input.type=spec[2];input.required=true;input.maxLength=256;input.autocomplete='off';label.appendChild(input);form.appendChild(label);inputs[spec[0]]=input});form.appendChild(submit);form.appendChild(status);form.onsubmit=function(e){e.preventDefault();if(submit.getAttribute('aria-disabled')==='true')return;submit.setAttribute('aria-disabled','true');status.textContent='Verificando servidores...';var entry=$('activation').contains(form),requestToken=token;function currentForm(){return !entry||document.documentElement.contains(form)&&token===requestToken}function request(path,data){return entry?boundedCheck(path,data,8000):post(path,data)}var data={token:token,provider:inputs.provider.value.trim(),username:inputs.username.value,password:inputs.password.value};inputs.password.value='';request('provider/connect',data).then(function(j){if(!currentForm())return;var attempts=0;function poll(){if(!currentForm())return;if(++attempts>180){status.textContent='Operação ainda em processamento. Verifique o catálogo.';submit.removeAttribute('aria-disabled');return}request('provider/status',{token:requestToken,id:j.id,playlist:j.playlist}).then(function(r){if(!currentForm())return;if(r.state==='ready'){status.textContent='Catálogo conectado.';if(detachedEntry&&j.playlist)request('playlists/select',{token:requestToken,playlist:j.playlist}).then(function(){if(currentForm())sync(true)},function(){status.textContent='Não foi possível selecionar a lista.';submit.removeAttribute('aria-disabled')});else sync(true)}else if(r.state==='failed'){status.textContent='Nenhum servidor aceitou a conexão. Confira os dados.';submit.removeAttribute('aria-disabled')}else{status.textContent='Conectando ao servidor...';setTimeout(poll,2000)}}).catch(function(err){if(currentForm()){status.textContent=entry?'Não foi possível verificar a conexão. Tente novamente.':err.message;submit.removeAttribute('aria-disabled')}})}poll()}).catch(function(err){if(currentForm()){status.textContent=entry?'Não foi possível conectar. Confira os dados ou tente novamente.':err.message;submit.removeAttribute('aria-disabled')}})};return form}function render(returnLive){if(!active||playing)return;if(wvIsMobile())document.body.dataset.wvMobileTab=current;document.body.classList.toggle('wvHome',msxCinema&&current==='home'&&!query);document.body.classList.toggle('wvSafePersonal',msxCinema&&/^(surprise|later|recent)$/.test(current)&&!query);if(liveUnifiedView)liveUnifiedView.dispose();document.body.classList.remove('wvUnifiedLive','wvUnifiedMenu');episodeOrigin=null;$('content').classList.remove('settingsList');clearLivePreview();if(msxCinema&&homeMount())return;if(msxCinema&&cinemaOnly&&v3&&!query&&!document.body.classList.contains('wv-screen-touch')&&(current==='movie'||current==='series')){mountMsxVod($('content'),current);return}if(current==='profiles'){profileScreen();return;}if(current==='recent'){recentScreen();return;}if(current==='later'){laterScreen();return;}if(current==='provider'){settingsScreen();return}if(current==='lists'){playlistSettings();return}if(v3){if(msxCinema&&cinemaOnly&&current==='live'&&!query){if(heroTimer){clearInterval(heroTimer);heroTimer=null}liveUnifiedGrid($('content'));return}if(cinemaOnly&&query){var c=$('content');c.textContent='';if(heroTimer){clearInterval(heroTimer);heroTimer=null}var serial=++requestSerial;renderDirectSearch(c,function(){return serial===requestSerial&&active&&!playing&&!!v3});return}if(v3.direct)renderDirect(returnLive);else renderV3(returnLive);return;}if(heroTimer){clearInterval(heroTimer);heroTimer=null}var c=$('content');c.textContent='';if(!items.length){c.appendChild(el('h1','','Bem-vindo ao WhoVision'));var wait=el('section','emptyCard');wait.appendChild(el('h2','','Dispositivo ativo'));wait.appendChild(el('p','caption',licenseInfo.provider_login?'Conecte a primeira lista autorizada pelo painel.':'Aguardando envio da lista pelo painel administrativo.'));if(licenseInfo.provider_login)wait.appendChild(providerLoginForm());wait.appendChild(el('p','caption','Código: '+$('code').textContent));wait.appendChild(btn('Configurações',function(){go('provider')},'primary'));wait.appendChild(btn('↻ Verificar catálogo',function(){sync(true)}));c.appendChild(wait);return}var movies=items.filter(function(i){return i.kind==='movie'}),series=items.filter(function(i){return i.kind==='series'}),live=items.filter(function(i){return i.kind==='live'});if(current==='home'&&!query){vodHome(c,function(){return active&&!playing&&homeView()},false,items);return}var data=query?items:current==='live'?live:current==='movie'?movies:current==='series'?series:current==='sport'?live.filter(isSport):current==='fav'?items.filter(favorite):items;c.appendChild(el('h1','',query?'Buscar':({live:'TV ao vivo',movie:'Filmes',series:'Séries',sport:'Futebol e esportes',fav:'Favoritos'}[current]||'Catálogo')));if(current==='sport'&&!query)c.appendChild(el('p','caption','Canais esportivos da lista. Calendário e placares ainda não integrados.'));var bar=el('div','toolbar'),sel=el('select');sel.setAttribute('aria-label','Categoria');var groups=Array.from(new Set(data.map(function(i){return i.group})));[''].concat(groups).forEach(function(g){var o=el('option','',g||'Todas as categorias');o.value=g;sel.appendChild(o)});if(groups.indexOf(group)<0)group='';sel.value=group;sel.onchange=function(){group=sel.value;limit=60;render()};bar.appendChild(sel);c.appendChild(bar);var f=data.filter(function(i){return(!group||i.group===group)&&(!query||titleMatches(i.name+' '+i.group,query))});c.appendChild(el('p','caption',f.length+' títulos'));var grid=el('div','grid'+(current==='live'||current==='sport'?' livegrid':''));f.slice(0,limit).forEach(function(i){grid.appendChild(tile(i))});c.appendChild(grid);if(!f.length)c.appendChild(el('p','empty','Nenhum conteúdo encontrado.'));if(f.length>limit){var more=btn('Carregar mais',function(){limit+=60;render()});more.id='loadMore';c.appendChild(more)}}
 var detailReturn=null,episodeOrigin=null;function detailPlaybackStatus(message){var status=$('detailPlaybackStatus');status.textContent=message||'';status.hidden=!message}
@@ -5860,7 +5987,9 @@ function bootBlock(d){
  if(liveUnifiedView)liveUnifiedView.dispose();
  licenseInfo={};chosen=null;v3=null;items=[];rev='';lastMedia={};
  show('detail',false);show('catalog',false);show('activation',true);premiumEntryLogin(false);
- $('state').textContent=d.status==='blocked'?'Dispositivo bloqueado.':'A licença deste dispositivo venceu.'
+ if(!wvMsxHost)updateEntryTitle(d);
+ $('state').textContent=d.status==='blocked'?'Dispositivo bloqueado.':wvMsxHost?
+  'A licença deste dispositivo venceu.':'A configuração do dispositivo precisa ser atualizada.'
 }
 function bootLogout(d){
  var stamp=bootTime(d.force_logout_at);
@@ -5948,7 +6077,9 @@ function bootRequest(force){
 function licenseCheck(data,signal){return boundedCheck('status',data,8000,signal).catch(function(e){if(e.code===401&&e.message==='Dispositivo não registrado')e.invalidDevice=true;throw e})}
 var entryAwaiting=msxCinema;function updateEntryTitle(d){
  var title=$('wvActivationTitle');
- if(title)title.textContent=d&&d.status==='expired'?'Verifique a configuração do dispositivo':'Vincular Lista de Reprodução';
+ if(!wvMsxHost&&(!d||d.status!=='active'||d.catalog_v3||d.playlist_detached))wvDirectEntryReady(false);
+ if(title&&(wvMsxHost||!$('wvDirectEntryActions').classList.contains('entryInfo')))
+  title.textContent=d&&d.status==='expired'?'Verifique a configuração do dispositivo':'Vincular Lista de Reprodução';
 }
 function startMsxHomePreload(){
  if(!entryAwaiting||!active||(!v3&&!items.length))return;
@@ -5986,9 +6117,9 @@ function showEntryCatalog(){
 }else if(refreshDeferred&&!refreshSession(refreshDeferred))refreshDeferred=null;
 if(was&&d.revision!==rev){stop();chosen=null;lastMedia={};show('detail',false);}$('code').textContent=d.mac||d.code;$('pairing').textContent=d.pairing_pin||'—';updateEntryTitle(d);$('device').textContent='TV '+(d.mac||d.code);refreshExpiry(d);if(!active){if(was){bootEpoch++;bootCloseNative()}WvHomePreload.abort(true);premiumEntryLogin(false);stop();lastMedia={};show('detail',false);show('activation',true);show('catalog',false);chosen=null;$('state').textContent=({pending:'Aguardando configuração de lista.',expired:'A configuração do dispositivo precisa ser atualizada.',blocked:'Dispositivo bloqueado.'}[d.status]||'Aguardando');items=[];v3=null;rev='';return}licenseInfo=d;initProfiles(d.code);applyScreen();
 if(d.playlist_detached){WvHomePreload.abort(true);v3=null;items=[];rev='';entryAwaiting=true;showDetachedEntry(d);return}
-clearDetachedEntry();if(d.provider_login&&!d.catalog_v3){premiumEntryLogin(true);show('activation',true);show('catalog',false);$('state').textContent='Dispositivo configurado. Conecte sua lista de reprodução.';return}premiumEntryLogin(false);if(!d.catalog_v3&&!d.provider_login&&d.revision===rev&&!items.length){items=[];v3=null;rev=d.revision;show('catalog',false);show('activation',true);$('state').textContent='Dispositivo configurado. Nenhuma lista de reprodução vinculada.';return}if(!msxCinema)showEntryCatalog();if(d.catalog_v3){if(d.revision===rev&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.menuIsOpen()){showEntryCatalog();return}if(d.catalog_mode==='xtream'){if(full||!v3||d.revision!==rev){v3={version:d.revision,direct:true};items=[];rev=d.revision;resetPage();group='';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}}else showEntryCatalog();return}if(full||!v3||d.revision!==rev){var previousCatalog=v3,summaryToken=token;if(!v3&&entryAwaiting)WvHomePreload.connecting();return boundedCheck('catalog/summary',{token:summaryToken},8000,signal) .then(function(summary){if(cinemaExitCommitted||!active||signal&&signal.aborted)return;if(!summary||summary.version!==d.revision)throw Error('Catálogo alterado; atualize novamente.');v3=summary;items=[];rev=summary.version;resetPage();group='';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}},function(e){if(cinemaOnly&&was&&active&&!permissionChanged&&d.status==='active'&&previousCatalog&&v3===previousCatalog&&!v3.direct&&v3.version===d.revision&&rev===d.revision&&token===summaryToken&&e&&!e.invalidDevice&&(e.timeout||[502,503,504].indexOf(e.code)>=0)){return}throw e})}showEntryCatalog();return}if(v3){v3=null;rev=''}if(full||!was||permissionChanged||d.revision!==rev)return licenseCheck({token:token,catalog:true,supports_v3:true,supports_xtream:true},signal).then(function(j){if(cinemaExitCommitted||!active||signal&&signal.aborted)return;if(j.catalog_v3||j.revision!==d.revision){throw Error('Catálogo alterado; atualize novamente.')}if(j.status!=='active'){active=false;WvHomePreload.abort(true);stop();show('catalog',false);show('activation',true);return}if(msxCinema&&!(j.items||[]).length){
+clearDetachedEntry();if(d.provider_login&&!d.catalog_v3){premiumEntryLogin(true);show('activation',true);show('catalog',false);wvEntryNoCatalog('Dispositivo configurado. Conecte sua lista de reprodução.');return}premiumEntryLogin(false);if(!d.catalog_v3&&!d.provider_login&&d.revision===rev&&!items.length){items=[];v3=null;rev=d.revision;show('catalog',false);show('activation',true);wvEntryNoCatalog('Dispositivo configurado. Nenhuma lista de reprodução vinculada.');return}if(!msxCinema)showEntryCatalog();if(d.catalog_v3){if(d.revision===rev&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.menuIsOpen()){showEntryCatalog();return}if(d.catalog_mode==='xtream'){if(full||!v3||d.revision!==rev){v3={version:d.revision,direct:true};items=[];rev=d.revision;resetPage();group='';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}}else showEntryCatalog();return}if(full||!v3||d.revision!==rev){var previousCatalog=v3,summaryToken=token;if(!v3&&entryAwaiting)WvHomePreload.connecting();return boundedCheck('catalog/summary',{token:summaryToken},8000,signal) .then(function(summary){if(cinemaExitCommitted||!active||signal&&signal.aborted)return;if(!summary||summary.version!==d.revision)throw Error('Catálogo alterado; atualize novamente.');v3=summary;items=[];rev=summary.version;resetPage();group='';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}},function(e){if(cinemaOnly&&was&&active&&!permissionChanged&&d.status==='active'&&previousCatalog&&v3===previousCatalog&&!v3.direct&&v3.version===d.revision&&rev===d.revision&&token===summaryToken&&e&&!e.invalidDevice&&(e.timeout||[502,503,504].indexOf(e.code)>=0)){return}throw e})}showEntryCatalog();return}if(v3){v3=null;rev=''}if(full||!was||permissionChanged||d.revision!==rev)return licenseCheck({token:token,catalog:true,supports_v3:true,supports_xtream:true},signal).then(function(j){if(cinemaExitCommitted||!active||signal&&signal.aborted)return;if(j.catalog_v3||j.revision!==d.revision){throw Error('Catálogo alterado; atualize novamente.')}if(j.status!=='active'){active=false;WvHomePreload.abort(true);stop();show('catalog',false);show('activation',true);return}if(msxCinema&&!(j.items||[]).length){
  rev=d.revision;items=[];entryAwaiting=true;show('catalog',false);show('activation',true);
- $('state').textContent='Dispositivo configurado. Nenhuma lista de reprodução vinculada.';return
+ wvEntryNoCatalog('Dispositivo configurado. Nenhuma lista de reprodução vinculada.');return
 }
 items=(j.items||[]).map(function(i){i.kind=classify(i);return i});rev=j.revision||'';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}}) ;showEntryCatalog()}).catch(function(e){WvHomePreload.abort(true);if(cinemaExitCommitted||signal&&signal.aborted)return;refreshExpiry(null);licenseInfo={};updateEntryTitle(null);premiumEntryLogin(false);if(e.invalidDevice){
  if(wvMsxHost){returnToMsxHost();return}
@@ -6145,7 +6276,62 @@ function exitToMsx(confirmed){
  // Other flows (for example handoff to the native player) still return to MSX.
  stop();returnToMsxHost()
 }$('playNativeReturn').onclick=function(){returnSelectionToMsx(chosen)}
-function setSearchOpen(open){if(wvIsMobile())document.body.classList.toggle('wvMobileSearch',open);var b=$('searchShortcut');b.setAttribute('aria-expanded',String(open));b.parentNode.classList.toggle('searchOpen',open);if(open)$('search').focus()}
+// Touch-only local search UI. Reuse the catalog's existing query and result pipeline.
+function wvPhoneSearchHistory(){
+ try{
+  var entries=JSON.parse(localStorage.getItem(profileKey('wv_mobile_search_recent_v1'))||'[]');
+  return Array.isArray(entries)?entries.filter(function(term){return typeof term==='string'&&term.length>0&&term.length<=100}).slice(0,5):[];
+ }catch(e){return []}
+}
+function wvPhoneSearchRemember(value){
+ if(!wvIsMobile()||!profileDevice||!active||!document.body.classList.contains('wvMobileSearch'))return;
+ var term=String(value||'').trim().slice(0,100);if(!term)return;
+ var entries=wvPhoneSearchHistory().filter(function(old){return old.toLowerCase()!==term.toLowerCase()});
+ entries.unshift(term);
+ try{localStorage.setItem(profileKey('wv_mobile_search_recent_v1'),JSON.stringify(entries.slice(0,5)))}catch(e){}
+}
+function wvPhoneSearchOpen(open){
+ var field=$('search'),panel=$('wvMobileSearchRecent'),viewport=window.visualViewport;
+ if(!open&&!panel)return;
+ if(!panel){
+  panel=el('section','');panel.id='wvMobileSearchRecent';panel.setAttribute('aria-label','Buscas recentes');
+  field.parentNode.appendChild(panel);
+  function paint(){
+   panel.hidden=!wvIsMobile()||!document.body.classList.contains('wvMobileSearch')||!!field.value.trim();
+   if(panel.hidden)return;
+   panel.textContent='';
+   panel.appendChild(el('h2','','Buscas recentes'));
+   var entries=wvPhoneSearchHistory();
+   if(!entries.length)panel.appendChild(el('p','muted','Digite o nome de um filme, série ou canal.'));
+   entries.forEach(function(term){panel.appendChild(btn(term,function(){field.value=term;submitCatalogSearch(true);paint()}))});
+  }
+  function keyboard(){
+   if(!wvIsMobile()||!document.body.classList.contains('wvMobileSearch'))return;
+   var inset=viewport&&viewport.scale===1&&document.activeElement===field?
+    Math.round(innerHeight-viewport.height-viewport.offsetTop):0;
+   if(inset<72)inset=0;
+   var value=inset?inset+'px':'';
+   if(document.body.style.getPropertyValue('--wv-phone-keyboard')!==value)
+    document.body.style.setProperty('--wv-phone-keyboard',value);
+  }
+  panel._wvPaint=paint;panel._wvKeyboard=keyboard;
+  field.addEventListener('input',paint);
+  field.addEventListener('keydown',function(e){if(!e.isComposing&&!e.repeat&&e.key==='Enter')wvPhoneSearchRemember(field.value)});
+  $('content').addEventListener('click',function(e){if(e.target.closest('.searchGroups .tile,#content > .grid .tile'))wvPhoneSearchRemember(field.value)});
+  field.addEventListener('focus',keyboard);field.addEventListener('blur',keyboard);
+  if(viewport)viewport.addEventListener('resize',keyboard,{passive:true});
+ }
+ if(open){panel._wvPaint();panel._wvKeyboard()}else{
+  panel.hidden=true;document.body.style.removeProperty('--wv-phone-keyboard');
+ }
+}
+function setSearchOpen(open){
+ var mobile=wvIsMobile();
+ if(mobile)document.body.classList.toggle('wvMobileSearch',open);
+ var b=$('searchShortcut');b.setAttribute('aria-expanded',String(open));b.parentNode.classList.toggle('searchOpen',open);
+ if(open)$('search').focus();
+ if(mobile)wvPhoneSearchOpen(open);
+}
 function refreshTopClock(){if(liveUnifiedView&&liveUnifiedView.valid())liveUnifiedView.clock();var d=new Date();$('topClock').textContent=d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});if($('entryClock'))$('entryClock').textContent=$('topClock').textContent;paintPlaylistExpiry(licenseInfo)}
 function expiryText(value){var n=Number(value||0);return n>0&&isFinite(n)?new Date(n*1000).toLocaleDateString('pt-BR'):'Não informada'}
 function expiryWarning(d,now){var rows=[];function add(label,value){var n=Number(value||0),days=Math.ceil((n*1000-now)/86400000);if(n>0&&isFinite(n)&&days<=3)rows.push({label:label,value:n,text:days<=0?'Vencimento atingido':days===1?'Vence em 1 dia':'Vence em '+days+' dias'})}if(d&&d.status==='active'){add('Licença WhoVision',d.expires)}return rows}
