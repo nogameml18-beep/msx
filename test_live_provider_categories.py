@@ -1,17 +1,38 @@
 """Real browser coverage of a playlist with reserved category punctuation."""
 import contextlib
-import json
-from urllib.parse import parse_qs, urlsplit
-import test_tv_live_controls as controls
-from tv_browser_test_setup import select_startup_profile
 import io
+import json
 import re
+import time
 import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+import catalog_jobs
 import server
+import test_tv_live_controls as controls
 import test_tv_mobile_catalog_polish as fixture
+from tv_browser_test_setup import select_startup_profile
+
+
+class LiveTransportTests(unittest.TestCase):
+    def test_retryable_http_status_survives_provider_transport(self):
+        for code in (429,503,403):
+            with self.subTest(code=code), patch('catalog_jobs.socket.getaddrinfo',
+                    return_value=[(None,None,None,None,('8.8.8.8',80))]), patch('catalog_jobs.http.client.HTTPConnection') as connection:
+                response = connection.return_value.getresponse.return_value
+                response.status = code
+                response.getheader.return_value = '3'
+                with self.assertRaises(ValueError) as caught:
+                    with catalog_jobs.open_catalog('http://example.invalid/player_api.php?password=private'):
+                        self.fail('invalid status accepted')
+                self.assertNotIn('private',str(caught.exception))
+                if code==403:
+                    self.assertNotIsInstance(caught.exception,catalog_jobs.TemporaryCatalogError)
+                else:
+                    self.assertEqual((caught.exception.status,caught.exception.retry_after),(code,3))
 
 
 class LiveProviderCategoriesTests(unittest.TestCase):
@@ -163,6 +184,7 @@ class LiveXtreamPipeTests(unittest.TestCase):
         provider = self.jobs.direct.opener
         labels = {'7':'| HBO', '8':'| Filmes Legendados', '9':'CANAIS | 4K UHD', '10':'HBO'}
         calls = []
+        attempts = []
 
         @contextlib.contextmanager
         def source(url):
@@ -172,6 +194,10 @@ class LiveXtreamPipeTests(unittest.TestCase):
                 rows = [dict(category_id=' '+key+' ', category_name=name) for key,name in labels.items()]
             elif action == 'get_live_streams':
                 calls.append(params['category_id'][0])
+                if calls[-1]=='8':
+                    attempts.append(time.monotonic())
+                    if len(attempts)==1:
+                        raise catalog_jobs.TemporaryCatalogError('private provider details',429,'1')
                 # Some providers ignore category_id and return the entire collection.
                 rows = [dict(category_id=7, name='Separador', stream_id='-'),
                         dict(category_id=7, name='⚠ Filmes & Séries sempre atualizados', stream_id=100),
@@ -209,6 +235,9 @@ class LiveXtreamPipeTests(unittest.TestCase):
                 expect(channels).to_have_count(count)
                 expect(channels.filter(has_text=title)).to_have_count(1)
             self.assertEqual(set(calls),set(labels))
+            self.assertEqual(len(attempts),2)
+            self.assertGreaterEqual(attempts[1]-attempts[0],0.95)
+            expect(page.locator('.liveCategories [data-category="all"] small')).to_have_text('5')
             paths = [path for path,_ in self.fixture_requests]
             self.assertIn('/live/user/fake/101.ts',paths)
             self.assertNotIn('/live/user/fake/100.ts',paths)

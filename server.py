@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs, unquote, quote
 from http.cookies import CookieError, SimpleCookie
-from catalog_jobs import CatalogJobs, validate_url
+from catalog_jobs import CatalogJobs, TemporaryCatalogError, validate_url
 from parental_categories import adult_category
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
@@ -2845,7 +2845,9 @@ function post(path,data,signal){
  if(path==='status'||path==='provider/status')url=wvFreshUrl(url);
  return fetch(url,options).then(function(r){
   return r.json().catch(function(){var error=new Error('Resposta inválida');error.code=r.status;error.invalidJson=true;throw error})
-   .then(function(j){if(!r.ok){var error=new Error(j&&j.error||'Falha na consulta');error.code=r.status;if(/^vod\/remux\//.test(path)){
+   .then(function(j){if(!r.ok){var error=new Error(j&&j.error||'Falha na consulta');error.code=r.status;
+    if((path==='xtream/page'||path==='xtream/categories')&&data.kind==='live'&&j&&typeof j.retry_after_ms==='number')error.liveWait=j.retry_after_ms;
+    if(/^vod\/remux\//.test(path)){
      error.diagnostic=wvWebVodSafeCode(j&&j.diagnostic);
      var limited=wvWebVodRateInfo(j);
      if(limited){error.upstream_status=429;error.retry_after_ms=limited.wait}
@@ -4792,7 +4794,9 @@ function homeLiveCategories(version){
  var auth=token,now=Date.now();
  if(homeWarmLive&&homeWarmLive.auth===auth&&homeWarmLive.version===version&&now-homeWarmLive.at<90000)return homeWarmLive.job;
  var entry={auth:auth,version:version,at:now,job:null};homeWarmLive=entry;
- entry.job=boundedCheck('xtream/categories',{token:auth,version:version,kind:'live'},10000).catch(function(error){
+ entry.job=wvLiveCatalogRequest('xtream/categories',{token:auth,version:version,kind:'live'},10000,function(){
+  return homeWarmLive===entry&&token===auth&&v3&&v3.version===version
+ }).catch(function(error){
   if(homeWarmLive===entry)homeWarmLive=null;throw error
  });
  return entry.job
@@ -5710,6 +5714,18 @@ function wvLiveInitialChannel(rows,lastKey){
  }
  return first
 }
+// Repeat only the failed page, and only while the same catalog is active.
+function wvLiveCatalogRequest(path,args,timeout,valid){
+ return boundedCheck(path,args,timeout).catch(function(error){
+  if(!valid()||!(error.timeout||error.code===429||error.code>=500))throw error;
+  var wait=error.liveWait||(error.code===429?1200:350);
+  if(wait>10000)throw error;
+  return new Promise(function(resolve){setTimeout(resolve,wait)}).then(function(){
+   if(!valid())throw error;
+   return boundedCheck(path,args,timeout)
+  })
+ })
+}
 function liveUnifiedGrid(c){
  var scope=[profileDevice,profileId,rev].join('|'),deviceToken=token,version=v3.version,direct=!!v3.direct;
  if(liveUnifiedMemory.scope!==scope){
@@ -5855,14 +5871,7 @@ function liveUnifiedGrid(c){
   function next(cursor,rows){
    if(!valid())return Promise.resolve(rows);
    var args={token:token,version:version,kind:'live',category:cat.id,after:cursor||0,limit:100};
-   function requestPage(){return boundedCheck(direct?'xtream/page':'catalog/page',args,12000)}
-   return requestPage().catch(function(error){
-    if(!valid()||!(error.timeout||error.code===429||error.code>=500))throw error;
-    return new Promise(function(resolve){setTimeout(resolve,error.code===429?1200:350)}).then(function(){
-     if(!valid())throw error;
-     return requestPage()
-    })
-   }).then(function(d){
+   return wvLiveCatalogRequest(direct?'xtream/page':'catalog/page',args,12000,valid).then(function(d){
     if(!valid())return rows;
     if(d.version!==version)throw Error('Lista alterada');
     d.items.forEach(function(r){rows.push(Object.assign({},r,{version:version,direct:direct,group:cat.rawName}))});
@@ -5880,11 +5889,19 @@ function liveUnifiedGrid(c){
  function populateAll(){
   if(!valid()||playing||backgroundBusy||backgroundIndex>=cats.length)return;
   backgroundBusy=true;var cat=cats[backgroundIndex++];
-  load(cat).then(function(){
-   if(valid()&&!playing&&(mode==='all'||mode==='search')){
-    clearTimeout(redrawTimer);redrawTimer=setTimeout(function(){if(valid()&&!playing&&(mode==='all'||mode==='search'))display(false)},100)
+  function advance(error){
+   backgroundBusy=false;
+   if(!valid()||playing)return;
+   if((mode==='all'||mode==='search')&&!redrawTimer){
+    redrawTimer=setTimeout(function(){
+     redrawTimer=null;
+     if(valid()&&!playing&&(mode==='all'||mode==='search'))display(false)
+    },100)
    }
-  }).catch(function(){}).then(function(){backgroundBusy=false;if(valid()&&!playing)setTimeout(populateAll,25)})
+   var delay=error&&error.liveWait?Math.min(2147483647,error.liveWait):25;
+   if(backgroundIndex<cats.length)setTimeout(populateAll,delay)
+  }
+  load(cat).then(function(){advance(null)},advance)
  }
  function setMode(key,name,restoring){
   show('detail',false);mode=key;displayLimit=80;
@@ -5914,13 +5931,14 @@ function liveUnifiedGrid(c){
   var prior=document.activeElement,inChannels=channels.contains(prior),priorKey=inChannels&&prior.dataset.liveKey,currentKey=selected&&selected.key,
    priorIndex=inChannels?Array.prototype.indexOf.call(channels.children,prior):-1;
   activeRow=null;
-  var pending=mode==='all'&&Object.keys(data).length<cats.length||
+  var pending=mode==='all'&&(backgroundBusy||backgroundIndex<cats.length)&&Object.keys(data).length<cats.length||
     cats.some(function(cat){return cat.key===mode&&!Array.isArray(data[cat.key])});
   currentGroups=groups(listFor());
   categoryTrigger.textContent=catTitle.textContent+(pending?'':' '+currentGroups.length);
   catTotal.textContent=pending?'':' · '+currentGroups.length+' canais';
   status.hidden=!!currentGroups.length;
   if(!currentGroups.length)status.textContent=pending?'Carregando canais…':
+    mode==='all'&&Object.keys(data).length<cats.length?'Consulta incompleta. Selecione uma categoria para tentar novamente.':
     (mode==='search'&&!term)?'Digite o nome de um canal.':'Nenhum canal encontrado.';
   var pool=Object.create(null),keep=[],focus=null;
   Array.prototype.forEach.call(channels.querySelectorAll('.channelButton'),function(b){pool[b.dataset.liveKey]=b});
@@ -14847,6 +14865,13 @@ class Handler(BaseHTTPRequestHandler):
         except mac_password.TooManyAttempts as e:
             return self.send(429,{'error':str(e)},headers={'Retry-After':'900'})
         except PermissionError as e:return self.send(403,{'error':str(e)[:150]})
+        except TemporaryCatalogError as e:
+            if path in ('/api/device/xtream/page','/api/device/xtream/categories') and d.get('kind')=='live':
+                delay=e.retry_after or (2 if e.status==429 else 1)
+                return self.send(429 if e.status==429 else 503,
+                    {'error':'Provedor temporariamente indisponível','retry_after_ms':delay*1000},
+                    headers={'Retry-After':str(delay)})
+            return self.send(400,{'error':str(e)[:150]})
         except (ValueError,TypeError,OverflowError) as e:return self.send(400,{'error':str(e)[:150]})
         except Exception:return self.send(500,{'error':'Erro interno'})
 

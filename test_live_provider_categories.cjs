@@ -55,7 +55,8 @@ async function exerciseGrid() {
     }
   });
   const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
-  vm.runInContext(section('/* BEGIN LIVE UNIFIED GROUPING */','/* END LIVE UNIFIED GROUPING */')+
+  vm.runInContext(section('function wvLiveCatalogRequest(','function liveUnifiedGrid(')+
+    section('/* BEGIN LIVE UNIFIED GROUPING */','/* END LIVE UNIFIED GROUPING */')+
     section('function liveUnifiedGroupKey(i)','function liveUnifiedScoped(')+
     section('function forceKey(r)','function liveFavs()')+
     section('function updateCounts(){\n  Object.keys(catButtons)','function catButton(key,name)')+
@@ -68,6 +69,15 @@ async function exerciseGrid() {
   }
   assert.deepEqual(calls.slice(0,3),[['| HBO',0],['| HBO',1],['| HBO',1]]);
   assert.equal(buttons.all._wvCount.textContent,String(names.length));
+  // An authorization error and a catalog change must never trigger a second call.
+  for (const code of [403,429]) {
+    let active=true,attempts=0;
+    grid.setTimeout=(fn,ms)=>{assert.equal(ms,2500);active=false;fn()};
+    grid.boundedCheck=async()=>{attempts++;throw {code,liveWait:2500}};
+    await assert.rejects(grid.wvLiveCatalogRequest('xtream/categories',{},10000,()=>active),
+      error=>error.code===code);
+    assert.equal(attempts,1);
+  }
   for(const name of ['⚠ | AVISO DO PROVEDOR','★ Filmes & séries sempre atualizados','[PUBLICIDADE]']){
     assert.equal(context.wvLiveInitialChannel([{key:'last',name},real],'last'),real);
   }

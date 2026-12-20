@@ -36,6 +36,15 @@ def validate_url(url):
         raise ValueError('URL de catálogo inválida ou porta não permitida')
     return u,port
 
+class TemporaryCatalogError(ValueError):
+    """Keep transport status without exposing the source URL or response body."""
+    def __init__(self, message, status=503, retry_after=None):
+        super().__init__(message)
+        self.status = status
+        delay = str(retry_after or '').strip()
+        self.retry_after = int(delay) if delay.isascii() and delay.isdigit() and len(delay)<=8 else 0
+
+
 class TimedReader:
     def __init__(self,response,seconds=600):
         self.response=response
@@ -64,12 +73,15 @@ def open_catalog(url, *, timeout=15, seconds=600):
         conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'identity'})
         response=conn.getresponse()
         if response.status!=200:
-            raise ValueError('Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos')
+            message='Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos'
+            if response.status in (408,429) or 500<=response.status<600:
+                raise TemporaryCatalogError(message,response.status,response.getheader('Retry-After'))
+            raise ValueError(message)
         if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
             raise ValueError('Codificação de catálogo não suportada')
         yield TimedReader(response,seconds=seconds)
     except (OSError,http.client.HTTPException):
-        raise ValueError('Falha de conexão com a origem do catálogo') from None
+        raise TemporaryCatalogError('Falha de conexão com a origem do catálogo') from None
     finally:
         if conn:conn.close()
 
