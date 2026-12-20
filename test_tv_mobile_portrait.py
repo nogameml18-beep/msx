@@ -142,10 +142,8 @@ class MobilePortraitTests(unittest.TestCase):
                     # Hit the real mobile layout with a browser-dispatched touch gesture.
                     old=hero_dots.get_attribute('aria-label')
                     cdp=page.context.new_cdp_session(page)
-                    for event,points in [('touchStart',[{'x':310,'y':215}]),
-                                         ('touchMove',[{'x':230,'y':216}]),
-                                         ('touchMove',[{'x':140,'y':216}]),('touchEnd',[])]:
-                        cdp.send('Input.dispatchTouchEvent',{'type':event,'touchPoints':points})
+                    cdp.send('Input.synthesizeScrollGesture',dict(x=310,y=215,xDistance=-170,
+                        speed=600,preventFling=True,gestureSourceType='touch'))
                     expect(hero_dots).not_to_have_attribute('aria-label',old)
                     info.tap()
                     expect(page.locator('#detail')).to_be_visible()
