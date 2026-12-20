@@ -329,7 +329,7 @@ class CatalogStore:
                 count=sum(row['count'] for row in groups if not row['adult'])
             else:count=a['count']
             return {'version':a['id'],'count':count,'groups':groups}
-    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False):
+    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
@@ -345,8 +345,9 @@ class CatalogStore:
             if kind:
                 if kind not in ('live','movie','series'):raise ValueError('Tipo inválido')
                 where.append('i.kind=?');args.append(kind)
-            if has_art:
-                where.append("(CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END) LIKE 'https://%'")
+            art_expr="(CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END)"
+            if has_art:where.append(art_expr+" LIKE 'https://%'")
+            elif relay_art:where.append(art_expr+" LIKE 'http://%'")
             if category is not None:where.append('i.category=?');args.append(category)
             if parental_filter and not category:where.append('NOT wv_adult_category(i.category)')
             if query:
@@ -359,7 +360,7 @@ class CatalogStore:
                 for row in rows:row['adult']=adult_category(row['category'])
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
     def vod_browse(self,owner,version,kind,category=None,*,order='az',query='',offset=0,
-                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False):
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,relay_art=False):
         """Read one VOD window without changing the stored playlist schema."""
         sorts={'az':'m.search_name ASC,i.seq','za':'m.search_name DESC,i.seq',
                'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
@@ -403,7 +404,7 @@ class CatalogStore:
             # entries first for Recém adicionados and report the missing metadata honestly.
             window=max(0,min(limit,total-offset))
             sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,"
-                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_vod_year(m.name) AS year")
+                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_vod_year(m.name) AS year"+(",i.private_logo AS _relay_logo" if relay_art else ""))
             rows=[dict(r) for r in db.execute(sql+source+' ORDER BY '+sorts[order]+' LIMIT ? OFFSET ?',(*args,window,offset))]
             if parental_filter:
                 for row in rows:row['adult']=adult_category(row['category'])

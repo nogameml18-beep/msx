@@ -514,6 +514,10 @@ class XtreamDirect:
         """Bounded candidate scan of authorized VOD only; no details fan-out."""
         if kind not in ('movie','series'):raise ValueError('Tipo inválido')
         from home_curator import number, popularity, rank, valid_art
+        from artwork_thumbs import static_url
+        credentials=tuple(source.get('auth',{}).values())
+        def relay_art(value):
+            return isinstance(value,str) and value.startswith('http://') and static_url(value,credentials) is not None
         categories={c['id']:c['name'] for c in self.categories(owner,revision,source,kind) if not parental_filter or not adult_category(c['name'])}
         if not categories:return []
         action, id_field=KINDS[kind][1:]
@@ -525,7 +529,9 @@ class XtreamDirect:
                 if not isinstance(row,dict):continue
                 category=str(row.get('category_id',''))
                 if category not in categories or (expected is not None and expected!=category):continue
-                logo=next((row.get(field) for field in ('stream_icon','cover','cover_big','movie_image') if valid_art(row.get(field))),None)
+                images=[row.get(field) for field in ('stream_icon','cover','cover_big','movie_image')]
+                logo=next((url for url in images if valid_art(url)),None)
+                if logo is None:logo=next((url for url in images if relay_art(url)),None)
                 if logo is None:continue
                 try:ident=identifier(row.get(id_field))
                 except ValueError:continue
@@ -553,7 +559,7 @@ class XtreamDirect:
                 try:collect(self._cached(owner,revision,source,action,category_id=category),category)
                 except (ValueError,OSError):continue
                 if len(records)>=100:break
-        ranked=rank((item for item,_ in records.values()),kind,popularity(kind),now)
+        ranked=rank((item for item,_ in records.values()),kind,popularity(kind),now,relay_art=relay_art)
         if not tokenize:
             # Signed or source-scoped artwork stays in memory only. Provider
             # host paths may contain credentials even with no query string.
