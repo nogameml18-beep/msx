@@ -1,6 +1,10 @@
 package online.whovision.tv;
 
 import android.content.Intent;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.webkit.JavaScriptReplyProxy;
+import org.json.JSONObject;
+import org.json.JSONException;
 import android.net.Uri;
 import android.provider.Settings;
 import android.webkit.WebView;
@@ -14,6 +18,48 @@ import java.util.Set;
 @CapacitorPlugin(name = "Playback")
 public class PlaybackPlugin extends Plugin {
     private AppUpdater updater;
+    private JavaScriptReplyProxy pending;
+
+    private void installPlayer(WebView web, Set<String> origins) {
+        var launcher = getActivity().registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                JavaScriptReplyProxy target = pending;
+                pending = null;
+                Intent data = result.getData();
+                if (target != null) target.postMessage(data == null ? "{}" : data.getStringExtra("result"));
+            });
+        WebViewCompat.addWebMessageListener(web, "wvMedia3", origins,
+            (view, message, origin, mainFrame, reply) -> {
+                if (!mainFrame || pending != null ||
+                        message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING) return;
+                Uri page = Uri.parse(view.getUrl() == null ? "" : view.getUrl());
+                if (!"/tv".equals(page.getPath()) || "msx".equals(page.getQueryParameter("from"))) return;
+                try {
+                    String raw = message.getData();
+                    if (raw == null || raw.length() > 32768) throw new JSONException("payload");
+                    JSONObject json = new JSONObject(raw);
+                    Uri uri = Uri.parse(json.getString("url"));
+                    if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                            || uri.getHost() == null || uri.getUserInfo() != null)
+                        throw new JSONException("url");
+                    Intent intent = new Intent(getActivity(), PlayerActivity.class).setData(uri)
+                        .putExtra("live", "live".equals(json.getString("type")))
+                        .putExtra("position", Math.max(0L, json.optLong("startPositionMs")))
+                        .putExtra("title", json.optString("title"))
+                        .putExtra("subtitle", json.optString("subtitle"));
+                    JSONObject headers = json.optJSONObject("headers");
+                    if (headers != null) for (String key : new String[]{"User-Agent", "Referer"}) {
+                        String value = headers.optString(key);
+                        if (PlaybackPolicy.validHeader(value)) intent.putExtra(key, value);
+                    }
+                    pending = reply;
+                    launcher.launch(intent);
+                } catch (JSONException | RuntimeException invalid) {
+                    pending = null;
+                    reply.postMessage("{}");
+                }
+            });
+    }
 
     @Override
     protected void handleOnPause() {
@@ -49,6 +95,7 @@ public class PlaybackPlugin extends Plugin {
                     || uri.getHost() == null || uri.getUserInfo() != null) return;
                 getActivity().startActivity(new Intent(getActivity(), PlayerActivity.class).setData(uri));
             });
+        if (canMessage) installPlayer(web, origins);
         String version = "{versionCode:" + BuildConfig.VERSION_CODE
             + ",versionName:" + org.json.JSONObject.quote(BuildConfig.VERSION_NAME)
             + ",selfUpdateEnabled:" + BuildConfig.ENABLE_SELF_UPDATE + "}";
@@ -62,6 +109,18 @@ public class PlaybackPlugin extends Plugin {
             "if (window === top && location.pathname === '/tv') {"
             + "const api = {getAppVersion(){return " + version + ";}" + player + "};"
             + "if (new URLSearchParams(location.search).get('from') !== 'msx') {"
+            + (canMessage ? """
+                window.wvMedia3.onmessage = event => {
+                    if (typeof window.__wvOnNativePlayerClosed === 'function')
+                        window.__wvOnNativePlayerClosed(JSON.parse(event.data));
+                };
+                api.hasNativePlayer = () => true;
+                api.openNativePlayer = payload => {
+                    if (typeof payload !== 'string' || payload.length > 32768) return false;
+                    window.wvMedia3.postMessage(payload);
+                    return true;
+                };
+                """ : "")
             + "api.getDeviceMac = function getDeviceMac(){return " + mac + ";};"
             + "api.getPlatform = function getPlatform(){return " + platform + ";};}"
             + "window.WhoVisionNative = api; }", origins);
