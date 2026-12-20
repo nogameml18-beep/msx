@@ -95,6 +95,51 @@ class NativeVodTests(unittest.TestCase):
         self.assertEqual(result['container_extension'],ext)
         return urlsplit(url).path
 
+    def test_mkv_handoff_is_scoped_and_atomic(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from urllib.parse import quote
+        origin,payload,_=self.native_fixture()
+        version,rows=self.m3u_items(origin,[('movie/fixture/video.mkv','HDR','Filmes')])
+        result=self.play('catalog',version,seq=rows['HDR']['seq'])
+        url=result['native_video_url']
+        request=dict(token=self.token,launch='test-launch-1')
+        key='wvhtml-vod:'+quote(json.dumps([self.device['code'],'kids','m|'+version+'|1'],separators=(',',':')),safe='')
+        data=dict(request,native_video_url=url,title='HDR',profile='kids',resumeKey=key,seconds=73)
+        create='msx/native-handoff'
+        consume=create+'/consume'
+        self.assertEqual(self.post(create,dict(data,profile='principal'))[0],400)
+        self.assertEqual(self.post(create,dict(data,native_video_url=origin+'/movie.mkv'))[0],400)
+        self.assertEqual(self.post(create,dict(data,token='X'*43))[0],403)
+        self.assertEqual(self.post(create,data)[0],200)
+        self.assertFalse(self.post(consume,dict(request,token='X'*43))[1]['pending'])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _:self.post(consume,request)[1],range(2)))
+        plays=[r for r in results if r['pending']]
+        self.assertEqual(len(plays),1)
+        self.assertEqual(plays[0]['action'],'video:'+url)
+        props=plays[0]['data']['properties']
+        self.assertEqual((props['resume:key'],props['resume:position']),(key,'73'))
+        path=urlsplit(url).path
+        headers={'Sec-Fetch-Site':'cross-site','Origin':'https://msx.benzac.de','Range':'bytes=10-25'}
+        self.assertEqual(self.exchange('GET',path,extra=headers)[:2],(206,payload[10:26]))
+        self.assertEqual(self.exchange('GET',path,extra=dict(headers,Origin='https://msx.benzac.de.invalid'))[0],403)
+        self.assertEqual(self.post(create,data)[0],200)
+        with server.connect() as db:db.execute('UPDATE devices SET blocked=1 WHERE code=?',(self.device['code'],))
+        self.assertEqual(self.post(consume,request)[0],403)
+        self.assertFalse(self.post(consume,request)[1]['pending'])
+
+    def test_diagnostics_never_log_query_or_credentials(self):
+        body=dict(event='watch',msx_bridge_status='missing_parent',window_is_top=True,
+                  handoff_mode='backend_msx_return',referrer='https://msx.benzac.de/movie/user/secret?password=hidden')
+        with patch('builtins.print') as log:
+            status,_,_=self.exchange('POST','/api/device/msx/diagnostic',body,extra={
+                'User-Agent':'Mozilla/5.0 (AFTMM) Chrome/108.0 https://provider.invalid/movie/user/secret'})
+        self.assertEqual(status,200)
+        value=str(log.call_args_list)
+        self.assertIn('fire_tv',value)
+        self.assertIn('missing_parent',value)
+        for text in ('provider.invalid','hidden','password','secret'):self.assertNotIn(text,value)
+
     def test_m3u_direct_redirect_and_range_status_without_cookie(self):
         origin,payload,calls=self.native_fixture()
         files=[(f'movie/user/fake/r{status}.mkv',str(status),'Filmes UHD') for status in (301,302,307,308)]
@@ -283,6 +328,12 @@ class NativeVodTests(unittest.TestCase):
         episode=self.play('xtream',version,category='2',item_token=item)
         self.assertTrue(episode['prefer_native_player'] and episode['is_4k'])
         self.capability(episode,'mkv')
+        session=dict(token=self.token,launch='episode-launch')
+        self.assertEqual(self.post('msx/native-handoff',dict(session,profile='extra',
+            native_video_url=episode['native_video_url'],title='Episódio 2160p'))[0],200)
+        status,play=self.post('msx/native-handoff/consume',session)
+        self.assertEqual((status,play['action']),(200,'video:'+episode['native_video_url']))
+        self.assertFalse(self.post('msx/native-handoff/consume',session)[1]['pending'])
         live=direct._token(owner,version,'live','2')
         reply=self.play('xtream',version,item_token=live)
         self.assertEqual(set(reply),{'url'})
