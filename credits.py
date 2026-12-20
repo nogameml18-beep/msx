@@ -10,6 +10,14 @@ from provider_registry import base_url
 
 MAX_BALANCE = 1_000_000_000
 
+def _history_columns(db, table, columns):
+    # Table/column identifiers here are fixed migration constants, never user input.
+    existing={row[1] for row in db.execute("PRAGMA table_info("+table+")")}
+    for name, definition in columns:
+        if name not in existing:
+            db.execute("ALTER TABLE "+table+" ADD COLUMN "+name+" "+definition)
+
+
 def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_credit_ledger (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -117,6 +125,22 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS annual_access (
         group_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))""")
 
+    _history_columns(db,"reseller_credit_ledger",(
+        ("event_type","TEXT"),("device_code","TEXT"),("customer_name","TEXT"),("event_note","TEXT")))
+    _history_columns(db,"monthly_operations",(
+        ("event_type","TEXT"),("customer_name","TEXT"),("balance_after","INTEGER")))
+    _history_columns(db,"admin_annual_events",(
+        ("event_type","TEXT"),("actor","TEXT"),("customer_name","TEXT"),("balance_after","INTEGER")))
+    db.execute("CREATE INDEX IF NOT EXISTS credit_history_period ON reseller_credit_ledger(created_at,group_id,id)")
+    db.execute("CREATE INDEX IF NOT EXISTS admin_annual_history_period ON admin_annual_events(created_at,group_id,id)")
+    for table in ("reseller_credit_ledger","monthly_operations","admin_annual_events"):
+        for verb in ("UPDATE","DELETE"):
+            db.execute("CREATE TRIGGER IF NOT EXISTS history_"+table+"_"+verb.lower()+
+                       " BEFORE "+verb+" ON "+table+
+                       " BEGIN SELECT RAISE(ABORT,'Histórico financeiro somente inclusão'); END")
+
+
+
 def parent_of(db, group):
     row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
     return row[0] if row else None
@@ -160,7 +184,7 @@ def balance(db, group):
     row = db.execute("SELECT balance_after FROM reseller_credit_ledger WHERE group_id=? ORDER BY id DESC LIMIT 1", (group,)).fetchone()
     return row[0] if row else 0
 
-def adjust(db, data, actor, now):
+def adjust(db, data, actor, now, *, event_type=None, device_code=None, customer_name=None, event_note=None):
     group, delta, request = data.get("group_id"), data.get("delta"), data.get("request_id")
     reason = data.get("reason")
     if type(group) is not int or group <= 0 or group > 2**63-1:
@@ -186,8 +210,10 @@ def adjust(db, data, actor, now):
     if not 0 <= after <= MAX_BALANCE:
         raise ValueError("Saldo insuficiente ou limite excedido")
     cur = db.execute("""INSERT INTO reseller_credit_ledger
-        (group_id,request_id,delta,balance_after,reason,actor,created_at) VALUES (?,?,?,?,?,?,?)""",
-        (group, request, delta, after, reason, actor, now))
+        (group_id,request_id,delta,balance_after,reason,actor,created_at,event_type,device_code,customer_name,event_note)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (group, request, delta, after, reason, actor, now,event_type or ("credit_add" if delta>0 else "credit_remove"),
+         device_code,customer_name,event_note))
     return {"ok": True, "id": cur.lastrowid, "balance": after, "replayed": False}
 
 def snapshot(db, group=None):
@@ -245,12 +271,14 @@ def operation(db, data, actor, now, reseller_group=None):
         result=adjust(db,dict(group_id=group,delta=delta,request_id=key,reason=reason),actor,now)
         if reseller_group is not None:result["own_balance"]=balance(db,reseller_group)
     else:
-        row=db.execute("""SELECT d.expires,d.blocked,m.archived,m.group_id,m.category FROM devices d
+        row=db.execute("""SELECT d.expires,d.blocked,d.name,m.archived,m.group_id,m.category FROM devices d
             JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
         if not row or row["group_id"]!=group:raise ValueError("Cliente não autorizado")
         if row["blocked"] or row["archived"]:raise ValueError("Cliente bloqueado ou arquivado")
         delta=-1
-        result=adjust(db,dict(group_id=group,delta=delta,request_id=key,reason="Licença anual: "+code),actor,now)
+        result=adjust(db,dict(group_id=group,delta=delta,request_id=key,reason="Licença anual: "+code),actor,now,
+                      event_type="renewal" if row["category"]=="annual" else "activation_annual",
+                      device_code=code,customer_name=row["name"],event_note=reason)
         expires=(now if row["category"]=="trial" else max(now,row["expires"]))+365*86400
         db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
         db.execute("UPDATE client_meta SET category='annual' WHERE code=?",(code,))
@@ -436,7 +464,7 @@ def monthly_activate(db,data,actor,now,group=None):
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):raise ValueError("Identificador inválido")
     if not isinstance(code,str) or not re.fullmatch(r"[0-9A-F]{10}",code):raise ValueError("Dispositivo inválido")
     if name is not None and (not isinstance(name,str) or not 1<=len(name.strip())<=100):raise ValueError("Nome inválido")
-    row=db.execute("""SELECT d.expires,d.blocked,m.group_id,COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
+    row=db.execute("""SELECT d.expires,d.blocked,d.name,m.group_id,COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
     if not row or (group is not None and row["group_id"]!=group):raise PermissionError("Cliente não autorizado")
     if group is not None and not monthly_enabled(db,group):raise PermissionError("Plano mensal não liberado para esta revenda")
@@ -454,8 +482,11 @@ def monthly_activate(db,data,actor,now,group=None):
     db.execute("INSERT INTO client_meta(code,category) VALUES (?,'monthly') ON CONFLICT(code) DO UPDATE SET category='monthly'",(code,))
     check_monthly_capacity(db,code,before,now)
     db.execute("DELETE FROM claimable_devices WHERE code=?",(code,))
-    db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at)
-        VALUES (?,?,?,?,?,?,?,?)""",(request,fingerprint,row["group_id"],code,actor,0 if row["category"]=="trial" else row["expires"],expires,now))
+    group_id=row["group_id"]
+    db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at,event_type,customer_name,balance_after)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",(request,fingerprint,group_id,code,actor,0 if row["category"]=="trial" else row["expires"],expires,now,
+        "renewal" if row["category"]=="monthly" else "activation_monthly",name.strip() if name else row["name"],
+        balance(db,group_id) if group_id is not None else None))
     return {"ok":True,"expires":expires,"replayed":False}
 
 def monthly_report(db,viewer,period,scope,page,now):
@@ -892,3 +923,61 @@ def financial_statement(db,viewer,period,scope,kind,page,now,export=False):
     rows=[dict(r) for r in db.execute(query+"""SELECT e.*,COALESCE(g.name,CASE WHEN e.group_id IS NULL THEN 'WhoVision' ELSE 'Revenda removida' END) AS reseller"""+condition+
         " ORDER BY e.created_at DESC,e.event_id DESC LIMIT ? OFFSET ?",[*params,20000 if export else 50,0 if export else (page-1)*50])]
     return {"period":period,"scope":scope,"kind":kind,"choices":choices,"rows":rows,"totals":totals,"page":page,"pages":pages}
+
+
+def record_admin_annual(db,group,code,actor,now,renewal):
+    # Admin issuance does not consume a reseller credit. Keep the exact wallet snapshot if linked.
+    row=db.execute("SELECT name FROM devices WHERE code=?",(code,)).fetchone()
+    db.execute("""INSERT INTO admin_annual_events(group_id,code,created_at,event_type,actor,customer_name,balance_after)
+        VALUES (?,?,?,?,?,?,?)""",(group,code,now,"renewal" if renewal else "activation_annual",
+        actor,row["name"],balance(db,group) if group is not None else None))
+
+
+def credit_history(db,viewer,reseller_id,kind,period,page,now):
+    """One audit view over the append-only credit, annual issuance, and monthly events."""
+    kinds={"all","credit_add","credit_remove","activation_annual","activation_monthly","renewal"}
+    if kind not in kinds or period not in ("7d","30d","all") or type(page) is not int or not 1<=page<=100000:
+        raise ValueError("Filtros do extrato inválidos")
+    if reseller_id is not None and (type(reseller_id) is not int or not 1<=reseller_id<=2**63-1):
+        raise ValueError("Revenda inválida")
+    if viewer is not None and reseller_id not in (None,viewer):
+        raise PermissionError("Extrato de outra revenda não autorizado")
+    scope=viewer if viewer is not None else reseller_id
+    # Apply the owner and time restriction at each source. Historical rows lack immutable snapshots;
+    # show only values actually stored, never today's customer name or balance for an old event.
+    where="WHERE created_at>=?"
+    binds=[0 if period=="all" else now-int(period[:-1])*86400]
+    if scope is not None:
+        where+=" AND group_id=?"
+        binds.append(scope)
+    events=f"""WITH e AS (
+      SELECT 'ledger-'||id AS id,created_at,group_id AS reseller_id,actor AS actor_id,
+        COALESCE(event_type,CASE WHEN reason LIKE 'Licença anual: %' THEN 'activation_annual'
+         WHEN delta>0 THEN 'credit_add' ELSE 'credit_remove' END) AS type,
+        delta AS amount,balance_after,COALESCE(device_code,CASE WHEN reason LIKE 'Licença anual: %' THEN substr(reason,16) END) AS code,
+        customer_name,COALESCE(event_note,reason) AS note FROM reseller_credit_ledger {where}
+      UNION ALL SELECT 'monthly-'||id,created_at,group_id,actor,
+        COALESCE(event_type,CASE WHEN previous_expires>created_at THEN 'renewal' ELSE 'activation_monthly' END),
+        0,balance_after,code,customer_name,NULL FROM monthly_operations {where}
+      UNION ALL SELECT 'admin-annual-'||id,created_at,group_id,COALESCE(actor,'admin'),
+        COALESCE(event_type,'activation_annual'),0,balance_after,code,customer_name,NULL FROM admin_annual_events {where}
+    )"""
+    condition="" if kind=="all" else "WHERE e.type=?"
+    params=binds*3+([] if kind=="all" else [kind])
+    count=db.execute(events+" SELECT COUNT(*) FROM e "+condition,params).fetchone()[0]
+    pages=max(1,(count+49)//50)
+    page=min(page,pages)
+    rows=[dict(row) for row in db.execute(events+""" SELECT e.*,g.name AS reseller_name
+        FROM e LEFT JOIN client_groups g ON g.id=e.reseller_id """+condition+
+        " ORDER BY e.created_at DESC,e.id DESC LIMIT 50 OFFSET ?",[*params,(page-1)*50])]
+    for row in rows:
+        code=row.pop("code")
+        row["device_mac"]=("02:"+":".join(code[i:i+2] for i in range(0,10,2))) if code and re.fullmatch(r"[0-9A-F]{10}",code) else None
+        if viewer is not None:
+            # Do not disclose the admin's login email or another reseller's account ID.
+            row["actor_id"]="admin" if row["actor_id"].startswith("admin") else "reseller"
+    wallets=[dict(row) for row in db.execute("""SELECT a.group_id AS id,g.name
+        FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
+        ORDER BY g.name COLLATE NOCASE,a.group_id""")] if viewer is None else []
+    return {"rows":rows,"page":page,"pages":pages,"count":count,"wallets":wallets,
+            "balance":balance(db,scope) if scope is not None else None,"unlimited":scope is None}

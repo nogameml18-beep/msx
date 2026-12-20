@@ -25,6 +25,7 @@ HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <style>
 :root{color-scheme:dark;--bg:#0b0a0f;--panel:#15131b;--line:#2b2735;--accent:#b879ff;--muted:#a5a0ae}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f6f2fa;font:16px system-ui}main{max-width:950px;margin:auto;padding:20px}a{color:var(--accent)}h1{font-size:26px;margin:16px 0}h2{font-size:18px;margin:0 0 12px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px}.wallet{padding:14px;border:1px solid var(--line);border-radius:10px}.balance{font-size:26px;font-weight:700;color:var(--accent);margin-top:8px}label{display:block;margin:12px 0 5px}input,select,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:12px;background:#201b2a;width:100%}button{background:#7540ba;border:0;font-weight:600;margin-top:16px}button:disabled{opacity:.5}small{color:var(--muted)}.entry{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}.positive{color:#44d69c}.negative{color:#ff9baf}#status{min-height:24px}.resellerCard{border:1px solid var(--line);border-left:4px solid #44d69c;border-radius:12px;padding:14px;margin:10px 0;background:#17151e;overflow-wrap:anywhere}.resellerCard.suspended{border-left-color:#ff687c}.resellerCard h3{margin:0 0 4px}.resellerStats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}.resellerStats>div{background:#231e2b;padding:10px;border-radius:8px;min-width:0}.resellerStats strong{display:block;font-size:22px}.resellerActions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.resellerActions a{font-weight:600}.resellerActions details a{display:block;margin:8px 0}.resellerActions summary{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap}.toolbar button,.toolbar a{width:auto;margin:0;padding:10px}.treeIndent{border-left:1px solid #423451;padding-left:10px}.statusActive{color:#44d69c}.statusSuspended{color:#ff687c}@media(min-width:680px){.resellerStats{grid-template-columns:repeat(4,minmax(0,1fr))}} [hidden]{display:none!important}
 </style></head><body><main><a href="/admin">← Voltar ao painel</a><h1 id="pageTitle">Créditos e saldo</h1>
+<p><a href="/admin/credits/history">Extrato de créditos</a></p>
 <p id="pageIntro"><small>Créditos de licença WhoVision. Consulte os saldos e as últimas 100 movimentações.</small></p>
 <div id="status" role="status" aria-live="polite"></div>
 <section class="panel" id="principal" hidden><h2>Seu saldo principal</h2><div class="balance" id="rootBalance"></div><p><small>1 crédito = 1 TV por 365 dias. O administrador tem créditos ilimitados. Revendas distribuem apenas créditos disponíveis.</small></p><div id="rootHistory"></div></section>
@@ -377,4 +378,67 @@ function filters(page){return {period:data.period,scope:data.scope,kind:data.kin
 $('filter').onsubmit=e=>{e.preventDefault();load({period:$('period').value,scope:$('scope').value,kind:$('kind').value,page:'1'})};$('prev').onclick=()=>{if(data&&data.page>1)load(filters(data.page-1))};$('next').onclick=()=>{if(data&&data.page<data.pages)load(filters(data.page+1))};
 $('export').onclick=async()=>{if(!data||busy)return;busy=true;$('export').disabled=true;try{const d=await api({...filters(1),export:'1'});const cell=v=>{let s=String(v??'');if(typeof v==='string'&&/^[\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};const rows=[['Quando','Movimentação','Referência','Revenda','Créditos','Valor em centavos','Saldo de créditos'],...d.rows.map(r=>[date(r.created_at),r.description,r.reference,r.reseller,r.credits,r.cents,r.balance])];const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(cell).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='whovision-extrato-'+d.period+'.csv';a.click();URL.revokeObjectURL(url);msg('Planilha gerada com '+d.rows.length+' registros.')}catch(e){msg(e.message)}finally{busy=false;$('export').disabled=false}};
 load({});
+</script></body></html>'''
+
+CREDIT_HISTORY_HTML = r'''<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WhoVision | Extrato de créditos</title><style>
+:root{color-scheme:dark;--panel:#15131b;--line:#362b46;--muted:#b4a9c4;--accent:#c99aff}
+*{box-sizing:border-box}body{margin:0;background:#0b0a0f;color:#f7f4fa;font:16px system-ui}main{max-width:900px;margin:auto;padding:clamp(14px,4vw,28px)}
+a{color:var(--accent)}h1{margin-bottom:6px}h2{font-size:18px}p{margin:8px 0}.panel,.entry{background:var(--panel);border:1px solid var(--line);padding:14px;border-radius:12px}
+.panel{margin-top:16px}.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:12px;align-items:end}
+label{display:grid;gap:4px;min-width:0}button,select{min-height:44px;max-width:100%;padding:8px 10px;font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;background:#211b2b}
+button{background:#6032a1}button:disabled{opacity:.55}.entry{margin:8px 0;overflow-wrap:anywhere}.entry div:first-child{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.creditIn{color:#57e1aa}.creditOut{color:#ff9cae}.muted{color:var(--muted)}nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}[hidden]{display:none!important}
+</style></head><body><main><a href="/admin/credits">← Créditos e saldo</a><h1>Extrato de créditos</h1>
+<p id="balance" aria-live="polite"></p>
+<form class="panel filters" id="filter"><label id="walletFilter" hidden>Revenda<select id="wallet"><option value="">Todas</option></select></label>
+<label>Movimentação<select id="kind"><option value="all">Todas</option><option value="credit_add">Entrada</option><option value="credit_remove">Saída</option>
+<option value="activation_annual">Ativação anual</option><option value="activation_monthly">Ativação mensal</option><option value="renewal">Renovação</option></select></label>
+<label>Período<select id="period"><option value="7d">Últimos 7 dias</option><option value="30d" selected>Últimos 30 dias</option><option value="all">Todo o histórico</option></select></label>
+<button id="apply">Filtrar</button></form>
+<p id="status" role="status" class="muted"></p><section id="entries" aria-label="Movimentações"></section>
+<nav aria-label="Páginas do extrato"><button type="button" id="previous" disabled>Anterior</button><span id="pager"></span><button type="button" id="next" disabled>Próxima</button></nav>
+</main><script>
+(function(){
+const $=id=>document.getElementById(id);
+const labels={credit_add:'Entrada',credit_remove:'Saída',activation_annual:'Ativação anual',activation_monthly:'Ativação mensal',renewal:'Renovação'};
+let page=1,pages=1,busy=false,walletsLoaded=false,applied;
+const date=new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'});
+function node(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
+function buttons(){
+ $('apply').disabled=busy;$('previous').disabled=busy||page<=1;$('next').disabled=busy||page>=pages;
+}
+function values(){return {type:$('kind').value,period:$('period').value,reseller_id:$('wallet').value}}
+async function show(index,filters){
+ if(busy)return;busy=true;buttons();$('status').textContent='Carregando movimentações…';
+ const q=new URLSearchParams({type:filters.type,period:filters.period,page:String(index)});
+ if(filters.reseller_id)q.set('reseller_id',filters.reseller_id);
+ try{
+  const response=await fetch('/api/admin/credits/history?'+q,{cache:'no-store'}),data=await response.json();
+  if(!response.ok)throw Error(data.error||'Não foi possível consultar o extrato');
+  if(!walletsLoaded&&data.wallets.length){
+   for(const w of data.wallets){const o=node('option',w.name);o.value=String(w.id);$('wallet').append(o)}
+   $('walletFilter').hidden=false;walletsLoaded=true;
+  }
+  applied=filters;page=data.page;pages=data.pages;
+  $('balance').textContent=data.unlimited?'Saldo do administrador: créditos ilimitados':'Saldo atual: '+data.balance+' créditos';
+  const entries=$('entries');entries.replaceChildren();
+  for(const r of data.rows){
+   const item=node('article','','entry'),line=node('div',''),value=(r.amount>0?'+':'')+r.amount;
+   line.append(node('strong',labels[r.type]),node('strong',value,r.amount>0?'creditIn':r.amount<0?'creditOut':'muted'));item.append(line);
+   item.append(node('p',[date.format(new Date(r.created_at*1000)),r.reseller_name||'Administração',r.device_mac,r.customer_name].filter(Boolean).join(' · '),'muted'));
+   if(r.note)item.append(node('p',r.note));
+   if(r.balance_after!==null)item.append(node('p','Saldo após: '+r.balance_after+' créditos'));
+   entries.append(item);
+  }
+  $('pager').textContent='Página '+page+' de '+pages;
+  $('status').textContent=data.count?data.count+' movimentações':'Nenhuma movimentação para estes filtros.';
+ }catch(e){$('status').textContent=e.message}finally{busy=false;buttons()}
+}
+$('filter').onsubmit=e=>{e.preventDefault();show(1,values())};
+$('previous').onclick=()=>show(page-1,applied);
+$('next').onclick=()=>show(page+1,applied);
+show(1,values());
+})();
 </script></body></html>'''
