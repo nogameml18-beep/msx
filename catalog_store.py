@@ -412,6 +412,26 @@ class CatalogStore:
             return {'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
                     'total':total,'items':rows,'next':offset+window if window and offset+window<total else None}
 
+    def movie_metadata(self,owner,revision,seq,*,parental_filter=False):
+        """A bounded local candidate window, without playback URLs or credentials."""
+        with self.connect() as db:
+            db.execute('BEGIN')
+            active=self._active(db,owner)
+            if not active or active['id']!=revision:return None,[]
+            sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,"
+                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo "
+                 "FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE i.version=? AND i.kind='movie'")
+            storage=active['storage_id']
+            item=db.execute(sql+' AND i.seq=?',(storage,seq)).fetchone()
+            if not item:return None,[]
+            if parental_filter and adult_category(item['category']):return dict(item),[]
+            known={}
+            scope=' AND NOT wv_adult_category(i.category)' if parental_filter else ''
+            for filter,args,limit in ((' AND i.category=?',(item['category'],),180),('',(),660)):
+                for row in db.execute(sql+scope+filter+' ORDER BY i.seq LIMIT ?', (storage,*args,limit)):
+                    known.setdefault(row['seq'],dict(row))
+            return dict(item),list(known.values())
+
     def playback_item(self,owner,version,seq):
         with self.connect() as db:
             row=db.execute("SELECT COALESCE(p.prefix,'')||i.url AS url,i.kind,i.category,m.name FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version JOIN shared_metadata m ON m.id=i.meta_id LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)",(owner,version,int(seq))).fetchone()

@@ -282,7 +282,7 @@ class MobilePortraitTests(unittest.TestCase):
                     expect(hero_dots).not_to_have_attribute('aria-label',old)
                     info.tap()
                     expect(page.locator('#detail')).to_be_visible()
-                    page.locator('#detailClose').tap()
+                    page.locator('#detailClose:visible, #wvMobileBack:visible').tap()
                     expect(page.locator('#detail')).to_be_hidden()
                 page.close()
 

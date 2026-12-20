@@ -1,0 +1,217 @@
+"""Normalized, bounded metadata for an already authorized movie."""
+import json
+import math
+import os
+import re
+import threading
+import time
+from collections import OrderedDict
+from datetime import date
+from urllib.parse import urlencode
+from urllib.request import HTTPSHandler, Request, build_opener
+
+from home_curator import _FixedHostRedirects, title_key
+
+_YEAR=re.compile(r'(?:18|19|20|21)\d{2}')
+_TITLE_YEAR=re.compile(r'[\[(]((?:18|19|20|21)\d{2})[\])]')
+_IMAGE=re.compile(r'/[a-zA-Z0-9_-]{1,100}\.jpg')
+_SENSITIVE=re.compile(r'://|\b(?:token|password|username|api[_-]?key)\s*=',re.I)
+
+
+def text(value,limit=240,private=()):
+    if not isinstance(value,str):return ''
+    value=' '.join(value.split())
+    if (_SENSITIVE.search(value) or
+        any(isinstance(secret,str) and secret and
+            (re.search(r'(?<!\w)'+re.escape(secret)+r'(?!\w)',value,re.I)
+             or len(secret)>=6 and secret.lower() in value.lower()) for secret in private)):
+        return ''
+    return value[:limit]
+
+
+def string_list(value,private=(),limit=16):
+    if isinstance(value,str):value=re.split(r'\s*[,;|]\s*',value)
+    if not isinstance(value,list):return []
+    return list(dict.fromkeys(filter(None,(text(row.get('name') if isinstance(row,dict) else row,100,private)
+                                           for row in value[:limit]))))
+
+
+def number(value,minimum,maximum,integer=False):
+    if type(value) not in (str,int,float):return None
+    try:value=float(value)
+    except (ValueError,OverflowError):return None
+    if not math.isfinite(value) or not minimum<=value<=maximum:return None
+    if integer:return int(value) if value.is_integer() else None
+    return round(value,1)
+
+
+def duration(raw):
+    if isinstance(raw,str):
+        clock=re.fullmatch(r'(\d{1,2}):([0-5]\d):([0-5]\d)',raw.strip())
+        if clock:
+            return number(int(clock[1])*60+int(clock[2]),1,600,True)
+        minutes=re.fullmatch(r'(\d{1,3})\s*(?:min(?:utos?)?\.?|m)?',raw.strip(),re.I)
+        if not minutes:return None
+        raw=minutes[1]
+    return number(raw,1,600,True)
+
+
+def genuine_date(raw):
+    if not isinstance(raw,str) or not re.fullmatch(r'\d{4}-\d\d-\d\d',raw):return ''
+    try:return date.fromisoformat(raw).isoformat()
+    except ValueError:return ''
+
+
+def known_year(item):
+    value=str(item.get('year') or '')
+    match=_YEAR.match(value) or _TITLE_YEAR.search(item.get('name',''))
+    return (match[1] if match.re is _TITLE_YEAR else match[0]) if match else ''
+
+
+def image(value,size):
+    if isinstance(value,str) and _IMAGE.fullmatch(value):
+        return 'https://image.tmdb.org/t/p/'+size+value
+    return ''
+
+
+def public_tmdb_art(raw,backdrop=False):
+    if not isinstance(raw,str):return ''
+    candidate=re.fullmatch(r'https://image\.tmdb\.org/t/p/(?:w\d+|original)(/[A-Za-z0-9_-]{1,100}\.jpg)',raw)
+    return image(candidate[1],'w780' if backdrop else 'w185') if candidate else ''
+
+
+def rows(value,limit):
+    return [r for r in value[:limit] if isinstance(r,dict)] if isinstance(value,list) else []
+
+
+def normalize(item,info=None,tmdb=None,*,private=()):
+    provider=info if isinstance(info,dict) else {}
+    movie=tmdb if isinstance(tmdb,dict) else {}
+    p=lambda *names:next((provider[n] for n in names if provider.get(n) not in (None,'',[])),None)
+    clean=lambda value,limit=240:text(value,limit,private)
+    trusted_title=clean(item.get('name')) or 'Sem título'
+    credits=movie.get('credits') if isinstance(movie.get('credits'),dict) else {}
+    crew=rows(credits.get('crew'),120)
+    cast=[dict(name=name,character=clean(person.get('character'),120),photo=image(person.get('profile_path'),'w185'),
+               id=number(person.get('id'),1,10**12,True))
+          for person in rows(credits.get('cast'),24) if (name:=clean(person.get('name'),100))]
+    if not cast:
+        for person in rows(p('cast','actors'),24):
+            name=clean(person.get('name'),100)
+            if name:cast.append(dict(name=name,character=clean(person.get('character'),120),photo=''))
+        if not cast:cast=[dict(name=name,character='',photo='') for name in string_list(p('cast','actors'),private,24)]
+    cert=''
+    releases=movie.get('release_dates') if isinstance(movie.get('release_dates'),dict) else {}
+    for region in rows(releases.get('results'),200):
+        if region.get('iso_3166_1')=='BR':
+            cert=next((value for row in rows(region.get('release_dates'),32)
+                      if (value:=clean(row.get('certification'),20))),'')
+            break
+    released=genuine_date(movie.get('release_date')) or genuine_date(p('release_date','releasedate','releaseDate'))
+    yr=released[:4] or known_year({'year':p('year','releasedate','releaseDate') or item.get('year'),'name':trusted_title})
+    rt=duration(movie.get('runtime')) or duration(p('duration_minutes','runtime','duration'))
+    if not rt:
+        secs=number(p('duration_secs'),60,36000,True)
+        rt=round(secs/60) if secs else None
+    rating=number(movie.get('vote_average'),0.1,10)
+    if rating is None:rating=number(p('rating','vote_average'),0.1,10)
+    return dict(title=clean(movie.get('title')) or clean(p('name','title')) or trusted_title,
+        original_title=clean(movie.get('original_title')) or clean(p('original_title','o_name')),
+        release_date=released,year=yr,genres=string_list(movie.get('genres') or p('genre','genres'),private),
+        runtime_minutes=rt,certification=cert or clean(p('certification','mpaa'),20),
+        rating=rating,vote_count=number(movie.get('vote_count') or p('vote_count'),0,10**9,True),
+        countries=string_list(movie.get('production_countries') or p('country','countries'),private),
+        studios=string_list(movie.get('production_companies') or p('production_company','studios'),private),
+        tagline=clean(movie.get('tagline') or p('tagline'),500),
+        overview=clean(movie.get('overview'),4000) or clean(p('plot','description','overview'),4000),
+        directors=string_list([r for r in crew if r.get('job')=='Director'],private) or string_list(p('director'),private),
+        writers=string_list([r for r in crew if r.get('job') in ('Writer','Screenplay','Story')],private) or string_list(p('writer','writers'),private),
+        cast=cast,backdrop=image(movie.get('backdrop_path'),'w780'),category=clean(item.get('category')),
+        backdrop_source=provider.get('backdrop_path') or provider.get('backdrop') or provider.get('backdrops'))
+
+
+class Metadata:
+    """Public metadata only: bounded parallelism and positive/negative cache."""
+    def __init__(self,capacity=512,clock=time.monotonic):
+        self.capacity=capacity
+        self.clock=clock
+        self.cache=OrderedDict()
+        self.lock=threading.Lock()
+        self.slots=threading.BoundedSemaphore(4)
+        self.pending=set()
+
+    def _request(self,endpoint,query,deadline):
+        token=os.environ.get('TMDB_READ_ACCESS_TOKEN') or os.environ.get('TMDB_ACCESS_TOKEN')
+        key=os.environ.get('TMDB_API_KEY')
+        if not (token or key):return None
+        time_left=deadline-self.clock()
+        if time_left<=0:return None
+        headers={'Accept':'application/json'}
+        params=dict(query,language='pt-BR')
+        if token:headers['Authorization']='Bearer '+token
+        else:params['api_key']=key
+        request=Request('https://api.themoviedb.org/3/'+endpoint+'?'+urlencode(params),headers=headers)
+        with build_opener(HTTPSHandler(),_FixedHostRedirects()).open(request,timeout=min(1.4,time_left)) as reply:
+            payload=bytearray()
+            while self.clock()<deadline and len(payload)<=512*1024:
+                chunk=reply.read1(min(32768,512*1024+1-len(payload)))
+                if not chunk:
+                    doc=json.loads(payload)
+                    return doc if isinstance(doc,dict) else None
+                payload.extend(chunk)
+        return None
+
+    def _query(self,key,work):
+        now=self.clock()
+        with self.lock:
+            old=self.cache.pop(key,None)
+            if old and old[0]>now:
+                self.cache[key]=old
+                return old[1]
+            if key in self.pending or not self.slots.acquire(blocking=False):return None
+            self.pending.add(key)
+        result=None
+        try:
+            result=work(now+2.6)
+        except (OSError,ValueError,TypeError,AttributeError):
+            pass
+        finally:
+            with self.lock:
+                self.pending.discard(key)
+                self.slots.release()
+                self.cache[key]=(self.clock()+(21600 if result else 120),result)
+                while len(self.cache)>self.capacity:self.cache.popitem(last=False)
+        return result
+
+    def movie(self,title,year):
+        query=title_key(title)
+        if not query:return None
+        def fetch(deadline):
+            doc=self._request('search/movie',{'query':query,'include_adult':'false',**({'year':year} if year else {})},deadline)
+            exact={}
+            for row in rows(doc.get('results'),40) if doc else ():
+                ident=number(row.get('id'),1,10**12,True)
+                if (ident and row.get('adult') is not True
+                    and query in (title_key(row.get('title')),title_key(row.get('original_title')))
+                    and (not year or genuine_date(row.get('release_date'))[:4]==year)):
+                    exact[ident]=row
+            if len(exact)!=1:return None
+            ident=next(iter(exact))
+            detail=self._request('movie/'+str(ident),{'append_to_response':'credits,release_dates'},deadline)
+            if detail and detail.get('id')==ident and detail.get('adult') is not True:return detail
+            return exact[ident]
+        return self._query(('movie',query,year),fetch)
+
+    def actor(self,ident):
+        if type(ident) is not int or not 1<=ident<=10**12:return []
+        def fetch(deadline):
+            data=self._request('person/'+str(ident)+'/movie_credits',{},deadline)
+            matches=set()
+            for row in rows(data.get('cast'),500) if data else ():
+                yr=genuine_date(row.get('release_date'))[:4]
+                if not yr or row.get('adult') is True:continue
+                for name in (row.get('title'),row.get('original_title')):
+                    key=title_key(name)
+                    if key:matches.add((key,yr))
+            return matches
+        return self._query(('actor',ident),fetch) or []

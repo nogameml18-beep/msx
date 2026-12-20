@@ -634,6 +634,38 @@ class XtreamDirect:
             return {'version':revision,'items':page['items'],'next':nxt,'scanned':cat['name']}
         return {'version':revision,'items':[],'next':None,'scanned':''}
 
+    def movie_metadata(self,owner,revision,source,category,ident,*,parental_filter=False):
+        category=identifier(category)
+        ident=identifier(ident)
+        names={cat['id']:cat['name'] for cat in self.categories(owner,revision,source,'movie')}
+        if category not in names:raise ValueError('Categoria não autorizada')
+        if parental_filter and adult_category(names[category]):raise PermissionError('Categoria protegida')
+        adults=frozenset(key for key,value in names.items() if adult_category(value))
+        source_rows=self._cached(owner,revision,source,'get_vod_streams',category_id=category)
+        if not isinstance(source_rows,list):raise ValueError('Catálogo indisponível')
+        def complete(row,group):
+            try:stream_id=identifier(row.get('stream_id'))
+            except ValueError:return None
+            ext=str(row.get('container_extension') or 'mp4')
+            if not SAFE_EXT.fullmatch(ext):return None
+            return dict(id=stream_id,kind='movie',direct=True,category=group,category_name=names[group],
+                        name=str(row.get('name') or 'Sem título')[:240],logo=row.get('stream_icon') or '',
+                        year=row.get('year') or row.get('releaseDate') or row.get('releasedate') or '',
+                        token=self._token(owner,revision,'movie',stream_id,ext))
+        item=None
+        related=[]
+        for raw in source_rows:
+            if vod_row_category(raw,names,adults)!=category:continue
+            if str(raw.get('stream_id'))==ident:item=complete(raw,category)
+            if len(related)<300:
+                candidate=complete(raw,category)
+                if candidate:related.append(candidate)
+        if not item:return None,{},[]
+        try:doc=self._cached(owner,revision,source,'get_vod_info',vod_id=ident)
+        except (OSError,ValueError):doc=None
+        info=doc.get('info') if isinstance(doc,dict) else None
+        return item,info if isinstance(info,dict) else {},related
+
     def details(self,owner,revision,source,kind,category,ident):
         item=self.resolve_item(owner,revision,source,kind,category,ident)
         if kind not in ('movie','series'):return {}
