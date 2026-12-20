@@ -40,7 +40,7 @@ class AdminMultiplatformIntegration(unittest.TestCase):
             expect(page.locator('.dashboardGrid')).to_be_visible()
             for i,(d,_) in enumerate(records):
                 r=page.request.post(origin+'/api/admin/update',data=dict(
-                    action='activate',code=d['code'],name=('Android Fixture','LG Fixture')[i],
+                    action='activate',code=d['code'],m3u_url='https://example.invalid/catalog',name=('Android Fixture','LG Fixture')[i],
                     days=(2,30)[i]))
                 self.assertEqual(r.status,200,r.text())
             page.reload()

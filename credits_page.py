@@ -1,3 +1,25 @@
+M3U_FIELD = '<label for="m3uUrl">Lista de reprodução M3U (URL)</label><input id="m3uUrl" name="m3u_url" type="url" required maxlength="4000" autocomplete="off" spellcheck="false" placeholder="https://servidor.com/get.php?..." aria-describedby="m3uHint m3uError"><small id="m3uHint"></small><p role="alert" id="m3uError" style="color:#ff90a1"></p>'
+M3U_SCRIPT = r'''function bindPlaylist(device){
+ const input=$('m3uUrl'),saved=!!(device&&device.has_catalog);
+ input.required=!saved;
+ input.value='';
+ input.setCustomValidity('');
+ $('m3uError').textContent='';
+ $('m3uHint').textContent=saved?'A lista atual será mantida. Para substituir a lista principal, informe outra URL.':'Obrigatória para ativar o dispositivo. Deve começar com http:// ou https://.';
+ input.oninput=()=>{input.setCustomValidity('');$('m3uError').textContent=''};
+ input.oninvalid=()=>{$('m3uError').textContent='Informe uma lista de reprodução M3U válida para ativar o dispositivo.';input.setCustomValidity($('m3uError').textContent)}
+}
+function validPlaylist(){
+ const input=$('m3uUrl'),value=input.value.trim();
+ if(!value&&!input.required)return true;
+ try{
+  const u=new URL(value);
+  if(/^https?:[/][/][^/]/i.test(value)&&u.hostname&&!u.username&&!u.password&&!u.hash&&!/\s/.test(value)&&!value.includes('\\'))return true
+ }catch(ignore){}
+ input.setCustomValidity('Informe uma lista de reprodução M3U válida para ativar o dispositivo.');
+ input.reportValidity();return false
+}
+'''
 HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Créditos</title>
 <style>
@@ -14,7 +36,7 @@ HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <label for="qty">Quantidade</label><input id="qty" type="number" min="1" max="1000000000" step="1" required>
 <label for="reason">Justificativa</label><input id="reason" minlength="3" maxlength="250" required>
 <button id="submit">Confirmar movimentação</button></form></section>
-<section class="panel" id="license" hidden><p><a href="/admin/monthly">Ativação mensal (30 dias, sem créditos anuais)</a></p><h2>Ativação / renovação anual</h2><p>1 crédito por TV. A validade ativa será prorrogada por 365 dias.</p><label for="device">Cliente atribuído</label><select id="device"></select><button id="activate">Ativar / renovar com 1 crédito</button></section>
+<section class="panel" id="license" hidden><p><a href="/admin/monthly">Ativação mensal (30 dias, sem créditos anuais)</a></p><h2>Ativação / renovação anual</h2><p>1 crédito por TV. A validade ativa será prorrogada por 365 dias.</p><label for="device">Cliente atribuído</label><select id="device"></select>''' + M3U_FIELD + '''<button id="activate">Ativar / renovar com 1 crédito</button></section>
 <section class="panel" id="entryPanel"><h2>Extrato recente</h2><div id="entries"></div></section>
 </main><script>
 const $=id=>document.getElementById(id);
@@ -68,6 +90,8 @@ async function load(){
   }
   const requested=new URLSearchParams(location.search).get('code');
   if(requested&&Array.from($('device').options).some(o=>o.value===requested))$('device').value=requested;
+  $('device').onchange=()=>bindPlaylist(devices.find(d=>d.code===$('device').value));
+  $('device').onchange();
   $('license').hidden=networkOnly||!data.annual_enabled;$('activate').disabled=!data.annual_enabled||!$('device').value;
  }
  if(!data.entries.length)$('entries').append(node('p','Nenhuma movimentação registrada.'));
@@ -114,19 +138,20 @@ $('create').addEventListener('submit',async e=>{
  }catch(e){msg(e.message+' · Se o resultado for incerto, confira a rede antes de repetir.')}
  finally{$('newPassword').value='';$('createButton').disabled=false}
 });
+''' + M3U_SCRIPT + '''
 function requestId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}
 $('activate').addEventListener('click',async()=>{
  if(!licensePending){
-  if(!$('device').value||!confirm('Consumir 1 crédito anual para '+$('device').selectedOptions[0].textContent+'?'))return;
-  licensePending={action:'annual',group_id:ownGroup,code:$('device').value,reason:'Ativação ou renovação anual',request_id:requestId()};
+  if(!$('device').value||!validPlaylist()||!confirm('Consumir 1 crédito anual para '+$('device').selectedOptions[0].textContent+'?'))return;
+  licensePending={action:'annual',m3u_url:$('m3uUrl').value.trim(),group_id:ownGroup,code:$('device').value,reason:'Ativação ou renovação anual',request_id:requestId()};
  }
- $('activate').disabled=true;$('device').disabled=true;
+ $('activate').disabled=true;$('device').disabled=true;$('m3uUrl').disabled=true;msg('Validando lista e licença…');
  try{
   const r=await api('/api/admin/credits',licensePending);licensePending=null;
   try{await load()}catch(e){}
   msg('Licença registrada. Validade: '+new Date(r.expires*1000).toLocaleDateString('pt-BR'));
  }catch(e){if(e.definite)licensePending=null;msg(e.definite?e.message:'Resultado incerto. Use Tentar novamente para repetir sem nova cobrança.')}
- finally{$('device').disabled=!!licensePending;$('activate').disabled=!licensePending&&!$('device').value;$('activate').textContent=licensePending?'Tentar novamente':'Ativar / renovar com 1 crédito'}
+ finally{$('m3uUrl').disabled=!!licensePending;$('device').disabled=!!licensePending;$('activate').disabled=!licensePending&&!$('device').value;$('activate').textContent=licensePending?'Tentar novamente':'Ativar / renovar com 1 crédito'}
 });
 $('form').addEventListener('submit',async event=>{
  event.preventDefault();
@@ -224,19 +249,20 @@ api().then(d=>{data=d;render()}).catch(e=>msg(e.message));
 
 MONTHLY_HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Plano mensal</title><style>
 :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b0a0f;color:#f6f2fa;font:16px system-ui}main{max-width:850px;margin:auto;padding:16px}a{color:#b879ff}section{padding:16px;background:#15131b;border:1px solid #2b2735;border-radius:14px;margin:12px 0}h1{font-size:26px}h2{font-size:18px}label{display:block}select,input,button{font:inherit;border:1px solid #2b2735;background:#201b2a;color:inherit;border-radius:8px;padding:11px;max-width:100%}select,input{width:100%;margin:6px 0 12px}button{cursor:pointer}button.primary{background:#7540ba;width:100%}button:disabled{opacity:.5}.entry{padding:12px 0;border-top:1px solid #2b2735;overflow-wrap:anywhere}small{color:#a5a0ae}[hidden]{display:none!important}
-</style></head><body><main><a href="/admin">← Voltar ao painel</a><h1>Ativação mensal</h1><p><a href="/admin/finance">Consultar extrato por competência</a></p><p>30 dias por operação. Não utiliza créditos anuais. A validade restante será preservada.</p><p id="status" role="status"></p><section id="license" hidden><h2>Ativar ou renovar cliente</h2><p id="monthlyCapacity"></p><form id="form"><label for="device">Cliente / TV</label><select id="device" required></select><label for="name">Nome do cliente</label><input id="name" maxlength="100" required><button class="primary" id="activate">Confirmar 30 dias</button></form></section><section id="permissions" hidden><h2>Permissão mensal das revendas</h2><div id="accounts"></div></section><section><h2>Histórico mensal</h2><p id="total"></p><div id="history"></div></section></main><script>
+</style></head><body><main><a href="/admin">← Voltar ao painel</a><h1>Ativação mensal</h1><p><a href="/admin/finance">Consultar extrato por competência</a></p><p>30 dias por operação. Não utiliza créditos anuais. A validade restante será preservada.</p><p id="status" role="status"></p><section id="license" hidden><h2>Ativar ou renovar cliente</h2><p id="monthlyCapacity"></p><form id="form"><label for="device">Cliente / TV</label><select id="device" required></select><label for="name">Nome do cliente</label><input id="name" maxlength="100" required>''' + M3U_FIELD + '''<button class="primary" id="activate">Confirmar 30 dias</button></form></section><section id="permissions" hidden><h2>Permissão mensal das revendas</h2><div id="accounts"></div></section><section><h2>Histórico mensal</h2><p id="total"></p><div id="history"></div></section></main><script>
 const $=id=>document.getElementById(id);let pending=null,devices=[],busy=false;
 function node(tag,t){const e=document.createElement(tag);e.textContent=t;return e}
 function msg(t){$('status').textContent=t}
 function date(t){return new Date(t*1000).toLocaleDateString('pt-BR')}
 async function api(path,body){let r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),j=await r.json();if(!r.ok){let e=Error(j.error||'Falha');e.definite=r.status>=400&&r.status<500;throw e}return j}
-function fillName(){$('name').value=devices.find(d=>d.code===$('device').value)?.name||''}
+''' + M3U_SCRIPT + '''
+function fillName(){const d=devices.find(d=>d.code===$('device').value);$('name').value=d?.name||'';bindPlaylist(d)}
 async function load(){const data=await api('/api/admin/monthly');$('license').hidden=!data.enabled;if(!data.enabled)msg('Plano mensal não liberado para esta revenda.');$('monthlyCapacity').textContent=data.capacity?'TVs mensais na rede: '+data.capacity.network+' / '+(data.capacity.limit===null?'ilimitado':data.capacity.limit)+'. Limites superiores também se aplicam.':'Administrador: sem limite próprio; os limites das revendas continuam valendo.';
 devices=(await api('/api/admin/devices')).filter(d=>!d.archived&&!d.blocked);let selected=$('device').value||new URLSearchParams(location.search).get('code');$('device').replaceChildren();for(const d of devices){let o=node('option',(d.name||d.mac)+' · '+d.mac);o.value=d.code;$('device').append(o)}if(devices.some(d=>d.code===selected))$('device').value=selected;fillName();$('activate').disabled=!devices.length;
 $('permissions').hidden=!data.accounts;$('accounts').replaceChildren();for(const a of data.accounts||[]){let row=node('div','');row.className='entry';row.append(node('p',a.name+' · '+(a.enabled?'Mensal liberado':'Mensal não liberado')));let b=node('button',a.enabled?'Revogar mensal':'Liberar mensal');b.onclick=async()=>{if(busy||!confirm('Alterar permissão mensal desta revenda?'))return;busy=true;b.disabled=true;try{await api('/api/admin/monthly',{action:'permission',group_id:a.group_id,enabled:!a.enabled});await load();msg('Permissão atualizada.')}catch(e){msg(e.message)}finally{busy=false;b.disabled=false}};row.append(b);$('accounts').append(row)}
 $('total').textContent=data.total+' operações mensais registradas';$('history').replaceChildren();for(const h of data.history){let r=node('div','');r.className='entry';r.append(node('strong',h.code+' · '+h.reseller),node('p','+30 dias · Nova validade: '+date(h.expires)),node('small',new Date(h.created_at*1000).toLocaleString('pt-BR')));$('history').append(r)}}
 $('device').onchange=fillName;
-$('form').onsubmit=async e=>{e.preventDefault();if(busy)return;if(!pending){if(!confirm('Acrescentar 30 dias sem consumir créditos anuais?'))return;pending={action:'activate',code:$('device').value,name:$('name').value,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}}busy=true;$('activate').disabled=true;$('device').disabled=true;$('name').disabled=true;try{let r=await api('/api/admin/monthly',pending);pending=null;try{await load()}catch(_){}msg('Licença mensal registrada. Validade: '+date(r.expires))}catch(e){if(e.definite)pending=null;msg(e.definite?e.message:'Resultado incerto. Tente novamente sem duplicar a ativação.')}finally{busy=false;$('device').disabled=!!pending;$('name').disabled=!!pending;$('activate').disabled=!devices.length;$('activate').textContent=pending?'Tentar novamente':'Confirmar 30 dias'}};
+$('form').onsubmit=async e=>{e.preventDefault();if(busy)return;if(!pending){if(!validPlaylist()||!confirm('Acrescentar 30 dias sem consumir créditos anuais?'))return;pending={action:'activate',m3u_url:$('m3uUrl').value.trim(),code:$('device').value,name:$('name').value,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}}busy=true;$('activate').disabled=true;$('device').disabled=true;$('name').disabled=true;$('m3uUrl').disabled=true;msg('Validando lista e licença…');try{let r=await api('/api/admin/monthly',pending);pending=null;try{await load()}catch(_){}msg('Licença mensal registrada. Validade: '+date(r.expires))}catch(e){if(e.definite)pending=null;msg(e.definite?e.message:'Resultado incerto. Tente novamente sem duplicar a ativação.')}finally{busy=false;$('device').disabled=!!pending;$('name').disabled=!!pending;$('m3uUrl').disabled=!!pending;$('activate').disabled=!devices.length;$('activate').textContent=pending?'Tentar novamente':'Confirmar 30 dias'}};
 load().catch(e=>msg(e.message));
 </script></body></html>'''
 
@@ -274,7 +300,7 @@ function msg(s){$('status').textContent=s}
 function fillTrialName(){ $('name').value=devices.find(d=>d.code===$('device').value)?.name||'' }
 async function api(body){const r=await fetch('/api/admin/trial',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});const d=await r.json();if(!r.ok){const e=Error(d.error||'Falha');e.definite=r.status>=400&&r.status<500;throw e}return d}
 async function load(){const d=await api();devices=d.eligible;$('form').hidden=!d.enabled;const selected=$('device').value||new URLSearchParams(location.search).get('code');$('device').replaceChildren();for(const item of devices){const o=document.createElement('option');o.value=item.code;o.textContent=(item.name||'Sem nome')+' · '+item.code;$('device').append(o)}if(devices.some(x=>x.code===selected))$('device').value=selected;fillTrialName();$('activate').disabled=!devices.length;if(!d.enabled)msg('Nenhuma modalidade comercial autorizada.');else if(!devices.length)msg('Nenhum dispositivo novo elegível.');else msg('Selecione um dispositivo para liberar o teste.')}
-$('device').onchange=fillTrialName;$('form').onsubmit=async e=>{e.preventDefault();if(busy)return;if(!pending){if(!$('device').value||!confirm('Liberar 7 dias gratuitos neste dispositivo?'))return;pending={code:$('device').value,name:$('name').value,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}}busy=true;$('activate').disabled=true;$('device').disabled=true;$('name').disabled=true;try{const r=await api(pending);pending=null;try{await load()}catch(_){}msg('Teste liberado até '+new Date(r.expires*1000).toLocaleString('pt-BR'))}catch(e){if(e.definite)pending=null;msg(e.definite?e.message:'Resultado incerto. Tente novamente sem duplicar o teste.')}finally{busy=false;$('device').disabled=!!pending;$('name').disabled=!!pending;$('activate').disabled=!devices.length;$('activate').textContent=pending?'Tentar novamente':'Liberar 7 dias'}};
+$('device').onchange=fillTrialName;$('form').onsubmit=async e=>{e.preventDefault();if(busy)return;if(!pending){if(!$('device').value||!confirm('Liberar 7 dias gratuitos neste dispositivo?'))return;pending={code:$('device').value,name:$('name').value,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}}busy=true;$('activate').disabled=true;$('device').disabled=true;$('name').disabled=true;try{const r=await api(pending);pending=null;try{await load()}catch(_){}msg('Teste liberado até '+new Date(r.expires*1000).toLocaleString('pt-BR'))}catch(e){if(e.definite)pending=null;msg(e.definite?e.message:'Resultado incerto. Tente novamente sem duplicar o teste.')}finally{busy=false;$('device').disabled=!!pending;$('name').disabled=!!pending;$('m3uUrl').disabled=!!pending;$('activate').disabled=!devices.length;$('activate').textContent=pending?'Tentar novamente':'Liberar 7 dias'}};
 load().catch(e=>msg(e.message));
 </script></body></html>'''
 

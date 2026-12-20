@@ -51,6 +51,11 @@ class ApiTests(unittest.TestCase):
             c.request('POST',path,body=json.dumps(data),headers=headers)
             r=c.getresponse();return r.status,json.loads(r.read()),r.getheader('Set-Cookie')
         finally:c.close()
+    def legacy_playlist(self,*devices):
+        # Legacy accounts predate V3. Keep the primary V3 slot empty for catalog tests.
+        with server.connect() as db:
+            db.executemany('UPDATE devices SET playlist=? WHERE code=?',
+                           [(json.dumps(server.parse_m3u(M3U.decode())),d['code']) for d in devices])
     def test_bounded_http_connections_overload_and_recovery(self):
         import socket,time
         from http.server import BaseHTTPRequestHandler
@@ -145,6 +150,7 @@ class ApiTests(unittest.TestCase):
         for n in range(workers):
             st,device,_=self.post('/api/device/register',{})
             self.assertEqual(st,200)
+            self.legacy_playlist(device)
             self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Load fixture','days':365},cookie)[0],200)
             rows=['#EXTM3U']
             for item in range(125):
@@ -396,6 +402,7 @@ class ApiTests(unittest.TestCase):
         trial=claim('Lifecycle trial')
         for device,key in ((monthly,'monthly'),(trial,'trial')):
             self.assertEqual(self.post('/api/admin/trial',{'code':device['code'],'name':'Lifecycle '+key,'request_id':'lifecycle-trial-'+key+'-0001'},payer)[0],200)
+        self.legacy_playlist(monthly,annual)
         self.assertEqual(self.post('/api/admin/monthly',{'action':'activate','code':monthly['code'],'request_id':'lifecycle-monthly-0001'},payer)[0],200)
         for group,cookie,req in ((parent,admin,'lifecycle-transfer-01'),(child,creditor,'lifecycle-transfer-02')):
             self.assertEqual(self.post('/api/admin/credits',{'action':'transfer','group_id':group,'quantity':1,'reason':'Lifecycle fixture','request_id':req},cookie)[0],200)
@@ -878,6 +885,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(result['status'],'blocked' if category=='monthly' else 'active')
         d=devices['monthly']
         self.assertEqual(self.post('/api/device/playlists',{'token':d['token']})[0],403)
+        self.legacy_playlist(d)
         self.assertEqual(self.post('/api/admin/monthly',{'action':'activate','code':d['code'],'request_id':'blocked-monthly-12345'},admin)[0],403)
         payment={'action':'payment','group_id':parent,'invoice_id':ident,'amount_cents':100,'method':'pix','reference':'Recebido','request_id':'auto-pay-test-00001'}
         self.assertEqual(self.post(path,payment,admin)[0],200)
@@ -1106,6 +1114,7 @@ class ApiTests(unittest.TestCase):
         groups=get('/api/admin/client-groups',cookie)[1]
         ga,gb=groups[0]['id'],groups[1]['id']
         for device,group in ((a,ga),(b,gb)):
+            self.legacy_playlist(device)
             self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Fixture','days':365},cookie)[0],200)
             self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Fixture','group_id':group,'category':'annual'},cookie)[0],200)
         credentials={'email':'revenda@example.invalid','password':'test-only-passphrase'}
@@ -1173,6 +1182,7 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(self.post('/api/admin/credits',collect,cookie)[1]['unlimited'])
         _,device,_=self.post('/api/device/register',{})
         self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Test TV','category':'annual','group_id':groups[0]['id']},cookie)[0],200)
+        self.legacy_playlist(device)
         annual={'action':'annual','group_id':groups[0]['id'],'code':device['code'],'reason':'Annual license','request_id':'annual-test-00001'}
         status,receipt,_=self.post('/api/admin/credits',annual,reseller)
         self.assertEqual(status,200)
@@ -1220,7 +1230,8 @@ class ApiTests(unittest.TestCase):
         payload={'token':device['token'],'provider':provider,'username':'alice','password':'fixture'}
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
         self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
-        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Fixture','days':365},admin)[0],200)
+        # Pre-existing license without a list, eligible for provider login.
+        with server.connect() as db:db.execute('UPDATE devices SET expires=? WHERE code=?',(int(server.time.time())+86400,device['code']))
         before=self.post('/api/device/status',{'token':device['token']})[1]['expires']
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],200)
         self.assertTrue(self.post('/api/device/status',{'token':device['token']})[1]['provider_login'])
@@ -1291,7 +1302,7 @@ class ApiTests(unittest.TestCase):
         devices=[]
         for g in (group,other):
             _,d,_=self.post('/api/device/register',{})
-            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Migration fixture','days':365,'category':'annual'},admin)[0],200)
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','m3u_url':'https://example.invalid/catalog','code':d['code'],'name':'Migration fixture','days':365,'category':'annual'},admin)[0],200)
             self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'group_id':g,'name':'Migration fixture','category':'annual'},admin)[0],200)
             server.CATALOG_V3.enqueue(d['code'],'https://old.example.invalid/get.php?username=alice&password=fixture&type=m3u_plus&output=m3u8')
             self.assertTrue(server.CATALOG_V3.process_one())
@@ -1381,7 +1392,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(server.CATALOG_V3.provider.identity(child['group_id'])['code'],q)
         self.assertEqual(self.post('/api/admin/reseller-provider',{'group_id':parent['group_id'],'action':'code','code':q},admin)[0],400)
         _,device,_=self.post('/api/device/register',{})
-        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Fixture','days':365},admin)[0],200)
+        # Pre-existing license without a list, eligible for provider login.
+        with server.connect() as db:db.execute('UPDATE devices SET expires=? WHERE code=?',(int(server.time.time())+86400,device['code']))
         self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Fixture','group_id':parent['group_id'],'category':'annual'},admin)[0],200)
         self.assertEqual(self.post('/api/admin/provider-login',{'action':'enable','code':device['code']},reseller)[0],200)
         self.assertEqual(self.post('/api/admin/reseller-provider',{'group_id':parent['group_id'],'action':'add','url':'https://example.invalid'},reseller)[0],200)
@@ -1463,6 +1475,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/clients',payload,a)[0],200)
         self.assertEqual(self.post('/api/admin/clients',payload,b)[0],403)
         self.assertNotIn('pairing_pin',self.post('/api/device/status',{'token':device['token']})[1])
+        self.legacy_playlist(device)
         annual={'action':'annual','group_id':groups[0],'code':device['code'],'reason':'Annual license','request_id':'self-annual-00001'}
         self.assertEqual(self.post('/api/admin/credits',annual,a)[0],403)
         self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':groups[0],'annual':True,'monthly':False},admin)[0],200)
@@ -1540,7 +1553,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/client-groups',{'action':'add','name':'Revenda A'},cookie)[0],200)
         group=get('/api/admin/client-groups',cookie)[1][0]
         for d in (a,b):
-            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Original','days':365},cookie)[0],200)
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','m3u_url':'https://example.invalid/catalog','code':d['code'],'name':'Original','days':365},cookie)[0],200)
         before={d['code']:d for d in get('/api/admin/devices',cookie)[1]}
         edit={'action':'edit','code':a['code'],'name':'Cliente atualizado','group_id':group['id'],'category':'annual','contact':'Contato teste','notes':'Nota teste'}
         self.assertEqual(self.post('/api/admin/clients',edit)[0],401)
@@ -1578,7 +1591,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/device/provider/status',{'token':a['token'],'id':'unknown'})[0],403)
         self.assertEqual(server.CATALOG_V3.playlist_rows(a['code']),[])
         self.assertEqual(self.post('/api/device/catalog/page',{'token':a['token']})[0],403)
-        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':a['mac'],'name':'test','days':365},cookie)[0],200)
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','m3u_url':'https://example.invalid/catalog','code':a['mac'],'name':'test','days':365},cookie)[0],200)
         self.assertEqual(self.post('/api/device/status',{'token':a['token']})[1]['status'],'active')
         self.post('/api/admin/update',{'action':'block','code':a['mac']},cookie)
         self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
@@ -1684,6 +1697,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'name':'Fixture','group_id':group,'category':category},admin)[0],200)
             devices.append(d)
         self.assertEqual(self.post('/api/admin/credits',{'action':'transfer','group_id':group,'quantity':2,'reason':'Purchase','request_id':'modalities-credit-001'},admin)[0],200)
+        self.legacy_playlist(*devices)
         annual={'action':'annual','group_id':group,'code':devices[0]['code'],'reason':'Annual license','request_id':'modalities-annual-001'}
         monthly={'action':'activate','code':devices[1]['code'],'request_id':'modalities-monthly-001'}
         self.assertEqual(self.post('/api/admin/credits',annual,r)[0],200)
@@ -1725,6 +1739,7 @@ class ApiTests(unittest.TestCase):
             _,d,_=self.post('/api/device/register',{})
             self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'group_id':g,'name':'Fixture','category':'unclassified'},admin)[0],200)
             devices.append(d)
+        self.legacy_playlist(*devices)
         def activate(d,cookie,n):
             return self.post(path,{'action':'activate','code':d['code'],'request_id':'capacity-test-000'+str(n)},cookie)
         self.assertEqual(activate(devices[0],r,1)[0],200)
@@ -1772,6 +1787,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(server.credits.detail(db,group,None,row['created_at'])['counts']['trial'],1)
             self.assertEqual(server.credits.monthly_usage(db,group,row['created_at'])['network'],0)
         self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':d['code'],'group_id':group,'name':'Fixture','category':'monthly'},admin)[0],400)
+        self.legacy_playlist(d)
         st,paid,_=self.post('/api/admin/monthly',{'action':'activate','code':d['code'],'request_id':'trial-convert-000001'},r)
         self.assertEqual(st,200)
         with server.connect() as db:
@@ -1787,6 +1803,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post(path,{'code':annual_device['code'],'name':'Annual fixture','request_id':'trial-annual-000001'},r)[0],200)
         self.assertEqual(self.post('/api/admin/reseller-modalities',{'group_id':group,'annual':True,'monthly':True},admin)[0],200)
         self.assertEqual(self.post('/api/admin/credits',{'action':'transfer','group_id':group,'quantity':1,'reason':'Purchase','request_id':'trial-credit-000001'},admin)[0],200)
+        self.legacy_playlist(annual_device)
         st,annual,_=self.post('/api/admin/credits',{'action':'annual','group_id':group,'code':annual_device['code'],'reason':'Trial conversion','request_id':'trial-annual-000002'},r)
         self.assertEqual(st,200)
         with server.connect() as db:
@@ -1808,6 +1825,7 @@ class ApiTests(unittest.TestCase):
         _,other,_=self.post('/api/device/register',{})
         self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Monthly client','group_id':group,'category':'monthly'},admin)[0],200)
         path='/api/admin/monthly'
+        self.legacy_playlist(device)
         payload={'action':'activate','code':device['code'],'request_id':'monthly-operation-001','name':'Monthly client'}
         perm={'action':'permission','group_id':group,'enabled':True}
         self.assertEqual(self.post(path,payload,reseller)[0],403)
@@ -1839,6 +1857,7 @@ class ApiTests(unittest.TestCase):
             _,_,cookie=self.post('/api/admin/login',{'email':name.lower()+'@example.invalid','password':'test-password-123'})
             cookie=cookie.split(';')[0]
             _,device,_=self.post('/api/device/register',{})
+            self.legacy_playlist(device)
             self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':name,'days':365},admin)[0],200)
             self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':device['code'],'name':name,'group_id':g['group_id'],'category':'annual'},admin)[0],200)
             self.assertEqual(self.post('/api/admin/reseller-provider',{'action':'add','group_id':g['group_id'],'url':'https://example.invalid'},cookie)[0],200)
@@ -1883,6 +1902,7 @@ class ApiTests(unittest.TestCase):
         _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0]
         code=device['code'];token=device['token'];jobs=server.CATALOG_V3
+        self.legacy_playlist(device)
         self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':code,'name':'Race fixture','days':365},cookie)[0],200)
         ids=[]
         for name,url in [('Local A','https://example.invalid/catalog'),('Local B','https://example.invalid/catalog'),('Direct','http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')]:
@@ -1973,6 +1993,7 @@ class ApiTests(unittest.TestCase):
         _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0]
         for d in (a,b):
+            self.legacy_playlist(d)
             self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'test','days':365},cookie)
         def add(name):
             st,j,_=self.post('/api/admin/playlists',{'action':'add','code':a['code'],'name':name,'url':'https://example.invalid/catalog'},cookie)
@@ -2005,6 +2026,7 @@ class ApiTests(unittest.TestCase):
         cookie=cookie.split(';')[0]
         jobs=server.CATALOG_V3
         for d in (a,b):
+            self.legacy_playlist(d)
             self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'test','days':365},cookie)
             self.assertEqual(self.post('/api/admin/catalog/import',{'code':d['code'],'url':'https://example.invalid/catalog'},cookie)[0],202)
             self.assertTrue(jobs.process_one())
@@ -2042,6 +2064,7 @@ class ApiTests(unittest.TestCase):
         cookie=cookie.split(';')[0]
         jobs=server.CATALOG_V3
         self.assertEqual(self.post('/api/device/playlists/refresh',{'token':a['token']})[0],403)
+        self.legacy_playlist(a)
         self.post('/api/admin/update',{'action':'activate','code':a['code'],'name':'Refresh','days':365},cookie)
         for name,url in [('Direct','http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'),('Local','https://example.invalid/catalog')]:
             st,job,_=self.post('/api/admin/playlists',{'action':'add','code':a['code'],'name':name,'url':url},cookie)
@@ -2101,6 +2124,7 @@ class ApiTests(unittest.TestCase):
         _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0]
         jobs=server.CATALOG_V3
+        self.legacy_playlist(a,b)
         for d in (a,b):self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Test','days':365},cookie)
         def add(d,name,url):
             st,j,_=self.post('/api/admin/playlists',{'action':'add','code':d['code'],'name':name,'url':url},cookie)
@@ -2173,6 +2197,7 @@ class ApiTests(unittest.TestCase):
         _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         cookie=cookie.split(';')[0];jobs=server.CATALOG_V3
         for d in (a,b):
+            self.legacy_playlist(d)
             self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Test','days':365},cookie)
             st,j,_=self.post('/api/admin/playlists',{'action':'add','code':d['code'],'name':'Direct','url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'},cookie)
             self.assertEqual(st,202);jobs.process_one()
@@ -2213,6 +2238,7 @@ class ApiTests(unittest.TestCase):
             direct=n%2==1
             user='alice' if n%4==1 else 'bob'
             blocked=n>=12
+            self.legacy_playlist(device)
             self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Load fixture '+str(n),'days':365},cookie)[0],200)
             url='http://example.invalid/get.php?username='+user+'&password=fake&type=m3u_plus&output=mpegts' if direct else 'https://example.invalid/catalog'
             status,job,_=self.post('/api/admin/playlists',{'action':'add','code':device['code'],'name':'Synthetic list','url':url},cookie)
@@ -2275,6 +2301,7 @@ class ApiTests(unittest.TestCase):
         status,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         self.assertEqual(status,200);cookie=cookie.split(';')[0]
         for d in (a,b):
+            self.legacy_playlist(d)
             self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'test','days':365},cookie)[0],200)
         status,j,_=self.post('/api/admin/catalog/import',{'code':a['code'],'url':'https://example.invalid/catalog?password=fake'},cookie)
         self.assertEqual(status,202)
