@@ -8,7 +8,7 @@ const { join } = require('node:path');
 const script = join(__dirname, '../scripts/gradle-ci.sh');
 const central = "Could not GET 'https://repo.maven.apache.org/maven2/org/example/example.pom'. Received status code 429 from server: Too Many Requests";
 
-function run(t, message, failures) {
+function run(t, message, failures, mirror = false) {
   const dir = mkdtempSync(join(tmpdir(), 'wv-gradle-ci-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'gradlew'), `#!/usr/bin/env bash
@@ -22,7 +22,7 @@ fi
   const result = spawnSync('bash', [script, ':app:testDebugUnitTest'], {
     cwd: dir, encoding: 'utf8',
     env: { ...process.env, PATH: dir + ':' + process.env.PATH, RUNNER_TEMP: dir,
-      WV_TEST_FAILURES: String(failures), WV_TEST_ERROR: message }
+      WV_CI_USE_GOOGLE_CENTRAL_MIRROR: String(mirror), WV_TEST_FAILURES: String(failures), WV_TEST_ERROR: message }
   });
   assert.ok(readdirSync(dir).every(name => !name.startsWith('whovision-gradle.')));
   const calls = readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n');
@@ -60,4 +60,14 @@ test('the CI Gradle source is the Google-managed Central mirror, not a fallback'
   const selection = /if \(System\.getenv\("WV_CI_USE_GOOGLE_CENTRAL_MIRROR"\) == "true"\) \{\s*maven \{ url = uri\("https:\/\/maven-central\.storage-download\.googleapis\.com\/maven2\/"\) \}\s*\} else \{\s*mavenCentral\(\)/g;
   assert.equal([...config.matchAll(selection)].length, 2);
   assert.match(workflow, /env:\s+WV_CI_USE_GOOGLE_CENTRAL_MIRROR: 'true'/);
+});
+
+test('mirror mode retries its configured source but never retries direct Central', t => {
+  const mirror = central.replace('repo.maven.apache.org', 'maven-central.storage-download.googleapis.com');
+  const configured = run(t, mirror, 1, true);
+  assert.equal(configured.result.status, 0, configured.result.stderr);
+  assert.equal(configured.calls.length, 2);
+  const other = run(t, central, 1, true);
+  assert.equal(other.result.status, 42);
+  assert.equal(other.calls.length, 1);
 });
