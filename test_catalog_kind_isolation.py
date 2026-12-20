@@ -198,7 +198,7 @@ class KindIsolationTests(unittest.TestCase):
                     page.close()
 
 
-    def test_slow_reindex_summary_retries_once_without_losing_session(self):
+    def test_slow_reindex_opens_active_retry_and_recovers_without_losing_session(self):
         from playwright.sync_api import expect,sync_playwright
         from tv_browser_test_setup import select_startup_profile
         import server
@@ -251,25 +251,36 @@ class KindIsolationTests(unittest.TestCase):
                         expect(page.locator('#activation')).to_be_visible()
                         self.assertEqual(len(requests),1)
                     else:
-                        with page.expect_request('**/api/device/catalog/summary',timeout=2500):
-                            page.clock.run_for(8150)
+                        page.clock.run_for(3550)
+                        expect(page.locator('#wvLinkedRecovery')).to_be_visible()
+                        expect(page.locator('#wvLinkedRecovery')).to_contain_text('Tempo limite')
+                        expect(page.locator('#activation')).to_be_hidden()
+                        self.assertEqual(len(requests),1)
+                        calls[0].fulfill(status=503,body='first request timed out')
+                        with page.expect_request('**/api/device/catalog/summary',timeout=3500):
+                            page.clock.run_for(3150)
+                        # Request event precedes the Playwright route callback.
+                        for _ in range(10):
+                            if len(calls)==2:break
+                            page.wait_for_timeout(20)
+                        self.assertEqual(len(calls),2)
                         self.assertEqual(len(requests),2)
                         if scenario=='timeout':
-                            expect(page.locator('#entryChecking')).to_contain_text('Organizando sua lista...')
-                            page.clock.run_for(6200)  # Simulate a 14s reindex past the MSX watchdog.
-                            self.assertEqual(page.evaluate('window.testHistoryGo'),0)
-                            self.assertEqual(len(calls),2)
                             calls[1].continue_()
                             expect(page.locator('#catalog')).to_be_visible()
                             expect(page.locator('#activation')).to_be_hidden()
-                            self.assertEqual(page.url,base+path)
-                            self.assertEqual(navs,[base+path])
-                            self.assertEqual(page.evaluate('(key)=>localStorage.getItem(key)',token_key),device['token'])
                         else:
-                            expect(page.locator('#entryChecking')).to_contain_text('Organizando sua lista...')
-                            page.clock.run_for(8100)
-                            expect(page.locator('#activation')).to_be_visible()
-                            self.assertEqual(len(requests),2)
+                            page.clock.run_for(3550)
+                            expect(page.locator('#wvLinkedRecovery')).to_be_visible()
+                            expect(page.locator('#activation')).to_be_hidden()
+                            calls[1].fulfill(status=503,body='second request timed out')
+                            page.unroute('**/api/device/catalog/summary')
+                            page.locator('#wvLinkedRetry').click()
+                            expect(page.locator('#catalog')).to_be_visible()
+                        self.assertEqual(page.evaluate('window.testHistoryGo'),0)
+                        self.assertEqual(page.url,base+path)
+                        self.assertEqual(navs,[base+path])
+                        self.assertEqual(page.evaluate('(key)=>localStorage.getItem(key)',token_key),device['token'])
                     page.unroute_all(behavior='ignoreErrors')
                     page.close()
 

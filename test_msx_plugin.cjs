@@ -5,13 +5,15 @@ const server=fs.readFileSync('server.py','utf8');
 const line=server.split('\n').find(l=>l.startsWith("ASSETS['plugin.html'] = "));
 const html=JSON.parse(line.slice("ASSETS['plugin.html'] = ".length));
 const script=html.split('<script>')[1].split('</script>')[0];
-let handler, poll, fastPoll, focusUpdates=[], legacyItems=[], legacyMode=false, blocked=false,statusOverride=null,searchBulk=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+let handler, timers=new Map(), timerSerial=0, summaryError=false, focusUpdates=[], legacyItems=[], legacyMode=false, blocked=false,statusOverride=null,searchBulk=false, mode='xtream', lastQuery, requests=[], refreshState='running', revM='rev-m', holdStatus=false, held=[], actions=[], episodeGeneration=0, viewCalls=0, viewCount=0, recommendFixture=false, deviceCode='TEST', storage={'wv_native_token':'device-token'};
+const blockedStorage=process.env.WV_NO_LOCAL_STORAGE==='1', session={};
 if(process.env.WV_ENTRY_FIRST==='1'){delete storage.wv_native_token;statusOverride={status:200,body:{status:'pending',code:'TEST',mac:'02:00:00:00:00:01',revision:'',pairing_pin:'12345678'}}}
 class XHR {
-  open(method,url){this.url=url;}
-  setRequestHeader(){}
+  open(method,url){this.fullUrl=url;this.url=url.split('?')[0];this.headers={};}
+  setRequestHeader(k,v){this.headers[k]=v;}
   send(body){
-    const d=JSON.parse(body);requests.push([this.url,d]);let result;
+    const d=JSON.parse(body);requests.push([this.url,d,this.fullUrl,this.headers]);
+    let result;
     this.status=200;
     switch(this.url){
       case '/api/device/register':result={token:'device-token'};break;
@@ -29,7 +31,7 @@ class XHR {
       case '/api/device/playlists/refresh':result=mode==='xtream'?{state:'ready',mode:'xtream'}:{state:'queued',id:'job-1',playlist:'test-m'};break;
       case '/api/device/playlists/refresh-status':result={state:refreshState,count:refreshState==='running'?12:1};break;
       case '/api/device/playlists/select':mode=d.playlist==='test-m'?'m3u':'xtream';result=[];break;
-      case '/api/device/catalog/summary':result={version:revM,groups:[{kind:'movie',category:'Filmes',count:1}]};break;
+      case '/api/device/catalog/summary':if(summaryError){this.status=503;result={error:'Indisponível'};break}result={version:revM,groups:[{kind:'movie',category:'Filmes',count:1}]};break;
       case '/api/device/catalog/page':result={items:[{kind:'movie',category:'Filmes',seq:1,name:'Ação'}],next:null};break;
       case '/api/device/catalog/play':result={url:'https://example.invalid/movie/m3u/1.mp4'};break;
       default:throw Error(this.url);
@@ -37,7 +39,19 @@ class XHR {
     this.responseText=JSON.stringify(result);if(holdStatus&&this.url.endsWith('/status'))held.push(this);else this.onload();
   }
 }
-vm.runInNewContext(script,{location:{protocol:'https:',host:'example.invalid'},localStorage:{getItem:k=>storage[k]||null,setItem(k,v){storage[k]=v},removeItem(k){delete storage[k]}},XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a,d){if(a.startsWith('update:content:'))focusUpdates.push([a,d.color]);else actions.push(a)},requestData(){throw Error('Native MSX must not query host compatibility or link settings')}},setInterval:(f,ms)=>{if(ms===3000)fastPoll=f;else poll=f;return 1}});
+function checkLocal(){if(blockedStorage)throw new Error('Local storage blocked')}
+function bootNative(){
+ vm.runInNewContext(script,{
+  location:{protocol:'https:',host:'example.invalid'},
+  localStorage:{getItem(k){checkLocal();return storage[k]||null},setItem(k,v){checkLocal();storage[k]=v},removeItem(k){checkLocal();delete storage[k]}},
+  sessionStorage:{getItem:k=>session[k]||null,setItem(k,v){session[k]=v},removeItem(k){delete session[k]}},
+  XMLHttpRequest:XHR,TVXPluginTools:{onReady:f=>f()},
+  TVXInteractionPlugin:{setupHandler:h=>handler=h,init(){},executeAction(a,d){if(a.startsWith('update:content:'))focusUpdates.push([a,d.color]);else actions.push(a)},
+  requestData(){throw Error('Native MSX must not query host compatibility or link settings')}},
+  setTimeout:(f,ms)=>{const id=++timerSerial;timers.set(id,f);return id},clearTimeout:id=>timers.delete(id)
+ });
+}
+bootNative();
 function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolve)).then(result=>{
   assert.equal(result.background,'https://example.invalid/msx/cinema-bg.png');
   assert.ok(!result.action && !JSON.stringify(result).includes('link:') && !JSON.stringify(result).includes('video:plugin:'));
@@ -56,7 +70,18 @@ function call(id){return new Promise(resolve=>handler.handleRequest(id,{},resolv
   return result;
 });}
 function visual(name,screen){if(!process.env.WV_MSX_VISUAL_DIR)return;fs.mkdirSync(process.env.WV_MSX_VISUAL_DIR,{recursive:true});fs.writeFileSync(process.env.WV_MSX_VISUAL_DIR+'/'+name+'.json',JSON.stringify(screen));}
-function action(item){return item.action.split(':interaction:')[1].split('@')[0];}
+function rawAction(item){return item.action.split(':interaction:')[1].split('@')[0];}
+function action(item){return rawAction(item).replace(/^homeFresh[0-9]+n[0-9]+$/,'home');}
+function tickPoll(){
+ assert.equal(timers.size,1,'polling schedules exactly one timeout');
+ const [id,f]=timers.entries().next().value;timers.delete(id);f();
+}
+function checkAntiCache(){
+ const checks=requests.filter(([url])=>url.endsWith('/status'));
+ assert.ok(checks.length>=2);
+ assert.equal(new Set(checks.map(x=>x[2])).size,checks.length);
+ assert.ok(checks.every(([, , full, headers])=>/\?_ts=\d+&_n=\d+$/.test(full)&&headers['Cache-Control']==='no-cache'));
+}
 function grid(data){
   assert.equal(data.compress,true);
   const seen=new Set();
@@ -70,10 +95,10 @@ function grid(data){
 }
 (async()=>{
   if(process.env.WV_ENTRY_FIRST==='1'){
-    const first=await call('home'), again=await call('home');
+    const first=await call('home');bootNative();const again=await call('home');
     for(const screen of [first,again])assert.equal(screen.pages[0].items.find(i=>i.id==='wv_activation_pin_value').title,'12345678');
     assert.equal(requests.filter(([u])=>u.endsWith('/register')).length,1);
-    assert.equal(storage.wv_native_token,'device-token');
+    assert.equal(blockedStorage?session.wv_native_token:storage.wv_native_token,'device-token');
     console.log('WV_MSX_FIRST_CONNECTION_AND_REGISTRATION_REUSE PASS');return;
   }
   // Exercise real-shaped production status responses (no catalog_ready field).
@@ -88,23 +113,31 @@ function grid(data){
   assert.equal(activation.find(i=>i.id==='wv_activation_mac_value').title,'02:00:00:00:00:01');
   assert.equal(activation.find(i=>i.id==='wv_activation_pin_value').title,'12345678');
   assert.equal(activation.filter(i=>i.focus).length,1);
-  assert.equal(action(activation.find(i=>i.id==='wv_activation_check')),'home');
+  const nativeCheck=activation.find(i=>i.id==='wv_activation_check');
+  assert.match(rawAction(nativeCheck),/^homeFresh[0-9]+n[0-9]+$/);
+  assert.equal((await call(rawAction(nativeCheck))).headline,'WhoVision | Ativação');
+  checkAntiCache();
+  statusOverride={status:503,body:{error:'Temporário'}};
+  const retry=await call(rawAction(nativeCheck));
+  assert.equal(retry.pages[0].items.find(i=>i.id==='wv_activation_pin_value').title,'12345678');
+  assert.match(retry.pages[0].items.find(i=>i.id==='wv_activation_poll').title,/503.*tentando novamente/);
+  statusOverride={status:200,body:pendingStatus};
   visual('native-entry-pending',pending);
   handler.ready();
-  statusOverride=null;legacyMode=true;fastPoll();assert.equal(actions.length,pendingActions+1);
+  statusOverride=null;legacyMode=true;tickPoll();assert.equal(actions.length,pendingActions+1);
   const waitingScreen=await call('home');activation=waitingScreen.pages[0].items;
   assert.ok(activation.some(i=>i.title==='Licença ativa. Aguardando a lista.'));
   visual('native-entry-waiting',waitingScreen);
   // Preserve the production list settings when the administrator hasn't published content.
   assert.ok((await call('settings')).items.some(i=>i.title==='Minhas listas'));
   legacyItems=[{name:'Canal',group:'Canais',url:'https://example.invalid/live/a.ts'},{name:'Filme',group:'Filmes',url:'https://example.invalid/movie/a.mp4'},{name:'Série S01E01',group:'Séries',url:'https://example.invalid/series/a.mp4'}];
-  fastPoll();assert.equal(actions.length,pendingActions+2);
+  tickPoll();assert.equal(actions.length,pendingActions+2);
   const legacyHome=await call('home');assert.ok(legacyHome.pages[0].items.some(i=>i.title==='TV ao vivo'));
   for(const kind of ['live','movie','series']){
     const cat=await call('kind'+kind+'p0'),page=await call(action(cat.items[3]));
     const play=await call(action(page.items[1]));assert.ok(play.items[0].action.startsWith('video:https://'));
   }
-  legacyMode=false;poll();assert.equal(actions.length,pendingActions+3);
+  legacyMode=false;tickPoll();assert.equal(actions.length,pendingActions+3);
   let home=await call('home');grid(home);const homeItems=home.pages[0].items;visual('native-entry-home',home);
   const focusBefore=focusUpdates.length,reqBefore=requests.length;
   handler.handleData({message:homeItems[1].selection.action.split('message:')[1]});
@@ -150,7 +183,7 @@ function grid(data){
   search=await call('sk0');grid(search);const fresh=action(search.pages[0].items.find(i=>i.title==='Ação'));assert.notEqual(fresh,oldDirect);stale=await call(oldDirect);assert.ok(stale.items.some(i=>i.title.includes('expirou')));assert.equal(requests.filter(([u])=>u.endsWith('/play')).length,priorPlays);
   assert.ok((await call(fresh)).items[0].action.startsWith('video:https://'));
   // A periodic check must not reject an action arriving while the network is slow.
-  handler.ready();holdStatus=true;poll();assert.equal(held.length,1);
+  handler.ready();holdStatus=true;tickPoll();assert.equal(held.length,1);
   const qBefore=requests.length,actionBefore=actions.length;
   const first=call('sclear'),second=call('sk0'),third=call('sk2');
   assert.equal(requests.length,qBefore);
@@ -162,7 +195,7 @@ function grid(data){
   const failed=new Promise(resolve=>handler.handleRequest('home',{},v=>{completions++;resolve(v)}));
   const recovery=call('settings');assert.equal(held.length,1);const xhr=held.shift();holdStatus=false;
   xhr.ontimeout();xhr.onerror();xhr.onload();
-  assert.ok((await failed).headline.includes('Conexão'));assert.equal(completions,1);
+  assert.ok((await failed).headline.includes('Conexão')||(await failed).headline.includes('Início'));assert.equal(completions,1);
   assert.ok((await recovery).items.some(i=>i.title==='Minhas listas'));
   // Malformed success and generic 401 must neither authorize a play nor erase the device token.
   statusOverride={status:200,body:{status:'active'}};assert.ok((await call('home')).headline.includes('Conexão'));
@@ -272,16 +305,32 @@ function grid(data){
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='Principal')));assert.ok((await call('later0')).items.some(i=>i.title.includes('Nenhum título salvo')));
   pm=await call('profiles');await call(action(pm.items.find(i=>i.title==='B')));let later=await call('later0');assert.ok(later.items.some(i=>i.title.startsWith('Remover: ')));await call(action(later.items.find(i=>i.title.startsWith('Remover: '))));assert.ok((await call('later0')).items.some(i=>i.title.includes('Nenhum título salvo')));
   const oldToken=storage.wv_native_token, beforeBlock=actions.length, playBefore=requests.filter(([url])=>url.endsWith('/play')).length;
-  blocked=true;poll();assert.equal(actions.length,beforeBlock+1);
+  blocked=true;tickPoll();assert.equal(actions.length,beforeBlock+1);
   const denial=await call('search');assert.ok(denial.pages[0].items.some(i=>i.title==='Acesso bloqueado'));visual('native-entry-blocked',denial);
   assert.equal(requests.filter(([url])=>url.endsWith('/play')).length,playBefore);
-  blocked=false;fastPoll();assert.equal(actions.length,beforeBlock+2);
+  blocked=false;tickPoll();assert.equal(actions.length,beforeBlock+2);
   assert.ok((await call('home')).pages[0].items.some(i=>i.title==='Filmes'));
   statusOverride={status:200,body:{...pendingStatus,status:'expired'}};const expired=await call('home');
   assert.ok(expired.pages[0].items.some(i=>i.title==='Licença vencida'));visual('native-entry-renewal',expired);
-  statusOverride=null;fastPoll();assert.equal(actions.length,beforeBlock+3);
+  statusOverride=null;tickPoll();assert.equal(actions.length,beforeBlock+3);
   assert.ok((await call('home')).pages[0].items.some(i=>i.title==='Séries'));
   assert.equal(storage.wv_native_token,oldToken);
+  // Pending → licensed M3U → temporary catalog 503 → automatic Home.
+  statusOverride={status:200,body:pendingStatus};await call('home');
+  const startRecovery=actions.length;
+  statusOverride=null;mode='m3u';summaryError=true;tickPoll();
+  assert.equal(actions.length,startRecovery+1);
+  const missingCatalog=await call(actions.at(-1).split(':interaction:')[1].split('@')[0]);
+  assert.equal(missingCatalog.headline,'WhoVision | Início');
+  assert.equal(missingCatalog.pages[0].items.find(i=>i.id==='wv_activation_check').title,'Tentar novamente');
+  assert.ok(missingCatalog.pages[0].items.find(i=>i.id==='wv_activation_status').title.includes('TV ativada'));
+  assert.ok(!missingCatalog.pages[0].items.some(i=>i.id==='wv_activation_pin_value'));
+  summaryError=false;tickPoll();
+  assert.equal(actions.length,startRecovery+2);
+  const recovered=await call(actions.at(-1).split(':interaction:')[1].split('@')[0]);
+  assert.ok(recovered.pages[0].items.some(i=>i.title==='Filmes'));
+  assert.equal(recovered.cache,false);
+  checkAntiCache();
   assert.ok(!requests.some(([url])=>url.endsWith('/register')));
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

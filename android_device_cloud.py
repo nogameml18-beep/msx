@@ -4,16 +4,12 @@ The MAC alias is never used to authorize or locate a session. It merely helps
 an already authorized WebView and an authenticated portal operator correlate a
 device. Canonical V3 codes and their possession checks remain authoritative.
 """
-import re
-
-_MAC = re.compile(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')
+from device_identity import normalize_mac
 
 
 def normalize_native_mac(value):
-    if not isinstance(value, str) or not _MAC.fullmatch(value):
-        raise ValueError('Identificador Android inválido')
-    value = value.upper()
-    if int(value[:2], 16) & 3 != 2 or value == '02:00:00:00:00:00':
+    value = normalize_mac(value)
+    if not value or int(value[:2], 16) & 3 != 2 or value == '02:00:00:00:00:00':
         raise ValueError('Identificador Android inválido')
     return value
 
@@ -56,6 +52,14 @@ def migrate(db):
               INSERT INTO android_device_cloud(device,config_revision) VALUES ({row}.code,1)
               ON CONFLICT(device) DO UPDATE SET config_revision=config_revision+1;
             END""")
+    for operation, row in (('INSERT','NEW'),('UPDATE','NEW'),('DELETE','OLD')):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS wv_device_provider_permission_{operation.lower()}
+            AFTER {operation} ON provider_login_allowed
+            WHEN EXISTS(SELECT 1 FROM devices WHERE code={row}.code)
+            BEGIN
+              INSERT INTO android_device_cloud(device,config_revision) VALUES ({row}.code,1)
+              ON CONFLICT(device) DO UPDATE SET config_revision=config_revision+1;
+            END""")
 
 
 def register_alias(db, code, alias):
@@ -82,6 +86,7 @@ def migrate_catalog(db):
         ('direct_playlists', 'owner', ('INSERT','UPDATE','DELETE'), 'revision'),
         ('device_playlist_choice', 'device', ('INSERT','UPDATE','DELETE'), 'playlist'),
         ('device_playlists', 'device', ('UPDATE',), 'name'),
+        ('removed_primary', 'device', ('INSERT','DELETE'), None),
     ):
         for op in operations:
             row = 'OLD' if op == 'DELETE' else 'NEW'

@@ -134,7 +134,7 @@ class PlaylistExpiryTests(unittest.TestCase):
                     payload=response.json()
                     payload['playlist_exp_date']=last['expiry']
                     route.fulfill(response=response,json=payload)
-                page.route('**/api/device/status',status)
+                page.route('**/api/device/status?*',status)
                 # This badge matrix changes mock time/expiry six times; do not
                 # consume the production provider-refresh quota in a visual test.
                 page.route('**/api/device/playlists/refresh',lambda r:r.fulfill(status=200,json={'state':'ready','mode':'xtream'}))

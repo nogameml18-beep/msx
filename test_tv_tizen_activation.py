@@ -28,9 +28,9 @@ class TizenActivationTests(unittest.TestCase):
     setUp = bootstrap.TvBootstrapTests.setUp
     tearDown = bootstrap.TvBootstrapTests.tearDown
 
-    def prepare(self, msx=False, legacy=LEGACY, browser=None):
+    def prepare(self, msx=False, legacy=LEGACY, browser=None, ua=TIZEN):
         device = fixture.ApiTests.post(self, '/api/device/register', {})[1]
-        page = (browser or self.browser).new_page(user_agent=TIZEN, viewport={'width':1280,'height':720})
+        page = (browser or self.browser).new_page(user_agent=ua, viewport={'width':1280,'height':720})
         self.addCleanup(page.close)
         page.set_default_timeout(9000)
         page.add_init_script('localStorage.setItem('+json.dumps('wv_native_token' if msx else 'wv_device_token')+
@@ -77,12 +77,12 @@ class TizenActivationTests(unittest.TestCase):
         self.assertEqual((result['status'], result['mac']),('active',device['mac']))
         self.assertTrue(result['catalog_v3'])
         self.assertNotIn('pairing_pin',result)
-        expect(page.locator('#state')).to_have_text(re.compile('Vínculo confirmado'))
+        expect(page.locator('#activation')).to_be_hidden()
         expect(page.locator('#pairing')).not_to_have_text(re.compile(r'^[-—]?$'))
-        expect(page.locator('#wvEntryDiagnostic')).to_have_text(re.compile(r'HTTP 503'))
-        expect(page.locator('#check')).to_be_enabled()
+        expect(page.locator('#wvLinkedRecovery')).to_contain_text(re.compile(r'HTTP 503'))
+        expect(page.locator('#wvLinkedRetry')).to_be_enabled()
         page.unroute(re.compile(r'/api/device/catalog/summary(?:\?|$)'))
-        page.locator('#check').click()
+        page.locator('#wvLinkedRetry').click()
         self.assert_home(page)
 
     def test_activation_with_quota_error_and_no_sessionstorage(self):
@@ -107,8 +107,9 @@ class TizenActivationTests(unittest.TestCase):
             page.locator('#check').click()
         self.assertEqual(status.value.json()['catalog_state'],'loading')
         self.assertEqual(status.value.request.headers.get('cache-control'),'no-cache')
-        expect(page.locator('#state')).to_have_text(re.compile('A lista está sendo preparada'))
-        expect(page.locator('#wvEntryDiagnostic')).to_have_text(re.compile('Importação em andamento'))
+        expect(page.locator('#activation')).to_be_hidden()
+        expect(page.locator('#wvLinkedRecovery')).to_contain_text('A lista está sendo preparada')
+        expect(page.locator('#wvLinkedRecovery')).to_contain_text('A verificação continua automaticamente')
         self.assertTrue(jobs.process_one())
         self.assert_home(page)
 
@@ -120,7 +121,7 @@ class TizenActivationTests(unittest.TestCase):
         self.assertEqual([r.status for r in responses],[200,200,400,401])
         self.assertTrue(responses[1].json()['playlists'][0]['selected'])
         for response in responses:
-            self.assertEqual(response.headers['cache-control'],'no-store, no-cache, must-revalidate, proxy-revalidate')
+            self.assertEqual(response.headers['cache-control'],'no-store, no-cache, must-revalidate, max-age=0')
             self.assertEqual(response.headers['pragma'],'no-cache')
             self.assertEqual(response.headers['expires'],'0')
         page.wait_for_timeout(100)

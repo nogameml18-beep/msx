@@ -49,14 +49,14 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.addCleanup(http.shutdown)
         self.origin=server.PUBLIC=f'https://127.0.0.1:{http.server_port}'
 
-    def page(self, width=390,height=844, device=None, msx=False, context=None):
+    def page(self, width=390,height=844, device=None, msx=False, context=None, native_mac=MAC):
         touch=width<height
         ctx=context or self.browser.new_context(ignore_https_errors=True,viewport={'width':width,'height':height},
               has_touch=touch,user_agent=('Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/120.0 Mobile Safari/537.36'
                                         if touch else 'WhoVision Android TV Chrome/120.0'))
         page=ctx.new_page()
         page.set_default_timeout(10000)
-        page.add_init_script('window.WhoVisionNative={getDeviceMac:function(){return '+json.dumps(MAC)+
+        page.add_init_script('window.WhoVisionNative={getDeviceMac:function(){return '+json.dumps(native_mac)+
             ';},getPlatform:function(){return '+json.dumps('android_mobile' if touch else 'android_tv')+';}}')
         if device:
             key='wv_native_token' if msx else 'wv_device_token'
@@ -158,7 +158,7 @@ class AndroidCloudUiTests(unittest.TestCase):
         page.clock.run_for(5200)
         expect(page.locator('#catalog')).to_be_hidden()
         page.evaluate("delete document.hidden")
-        with page.expect_response('**/api/device/status') as auto:
+        with page.expect_response('**/api/device/status?*') as auto:
             page.clock.run_for(5000)
         self.assertEqual(auto.value.json()['status'],'active')
         page.clock.run_for(3900)
@@ -201,7 +201,7 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.assertEqual(proof['sameSite'],'Strict')
         self.assertEqual(proof['path'],'/api/android/device/session')
         self.home(page)
-        page.evaluate('localStorage.clear()')
+        page.evaluate("localStorage.clear(); sessionStorage.removeItem('wv_device_token')")
         with page.expect_response(lambda r:'/api/android/device/session' in r.url and
             r.request.post_data_json.get('action')=='resume') as resumed:
             page.reload()
@@ -221,10 +221,36 @@ class AndroidCloudUiTests(unittest.TestCase):
         # A previous continuity proof cannot reopen an administrator-ended session.
         with server.connect() as db:
             db.execute('UPDATE devices SET force_logout_at=? WHERE code=?',(int(time.time())+1,d['code']))
-        page.evaluate('localStorage.clear()')
+        page.evaluate("localStorage.clear(); sessionStorage.removeItem('wv_device_token')")
         with page.expect_response(lambda r:'/api/android/device/session' in r.url and
             r.request.post_data_json.get('action')=='resume') as revoked:
             page.reload()
         self.assertEqual(revoked.value.status,401)
         expect(page.locator('#catalog')).to_be_hidden()
+        page.close()
+
+    def test_pending_android_manual_check_uses_safe_panel_pairing(self):
+        admin=self.admin()
+        d=self.new_device(admin,active=False,authorize=False)
+        page,url=self.page(1280,720,d,native_mac=MAC.lower().replace(':','-'))
+        # Simulate an older bridge emitting lowercase/hyphenated MAC. The
+        # identifier displayed to the user must match the bootstrap alias.
+        observed=[]
+        page.on('request',lambda request:observed.append(request.url) if '/api/device/bootstrap?' in request.url else None)
+        page.goto(url)
+        expect(page.locator('#wvAndroidEntryMac')).to_have_text('MAC: '+MAC)
+        page.locator('#wvAndroidEntryVerify').click()
+        expect(page.locator('#wvAndroidEntryAssist')).to_be_visible()
+        page.locator('#wvAndroidEntryAssist').click()
+        expect(page.locator('#code')).to_have_text(MAC)
+        expect(page.locator('#wvAndroidV3PanelMac')).to_contain_text(d['mac'])
+        expect(page.locator('#pairing')).to_have_text(re.compile(r'^\d{8}$'))
+        self.assertTrue(any('native_mac='+MAC.replace(':','%3A') in link for link in observed))
+        self.assertEqual(self.post('/api/admin/update',dict(action='activate',
+            code=d['mac'].lower().replace(':','-'),name='Device',days=365,
+            category='annual',m3u_url='https://example.invalid/catalog'),admin)[0],200)
+        page.locator('#check').focus()
+        page.keyboard.press('Enter')
+        self.home(page)
+        self.assertEqual(page.locator('#code').text_content(),MAC)
         page.close()

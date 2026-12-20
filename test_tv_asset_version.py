@@ -37,8 +37,13 @@ class TvAssetVersionTests(unittest.TestCase):
                         self.assertTrue(asset.headers['Content-Type'].startswith('application/javascript'))
                         self.assertGreater(len(asset.read()),10000)
 
-    def test_native_json_and_plugin_cache_contract_unchanged(self):
+    def test_native_json_and_plugin_never_cache_activation(self):
         origin=f'http://127.0.0.1:{self.http.server_port}'
-        with urlopen(origin+'/msx/plugin.html') as response:
-            self.assertEqual(response.headers['Cache-Control'],'no-store')
-            self.assertNotIn('wvMediaAssetVersion',response.read().decode())
+        for path in ('/msx/plugin.html','/msx/start.json'):
+            with self.subTest(path=path), urlopen(origin+path) as response:
+                self.assertEqual(response.headers.get_all('Cache-Control'),
+                                 ['no-store, no-cache, must-revalidate, max-age=0'])
+                self.assertEqual(response.headers['Pragma'],'no-cache')
+                self.assertEqual(response.headers['Expires'],'0')
+                self.assertEqual(response.headers['Vary'],'Origin, User-Agent')
+                self.assertNotIn('wvMediaAssetVersion',response.read().decode())

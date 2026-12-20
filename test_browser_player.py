@@ -75,20 +75,21 @@ class BrowserTests(unittest.TestCase):
                 action,url=start['parameter'].split('@')
                 self.assertEqual(action.split(':')[-1],'home' if 'Windows' in ua else 'launch')
                 page.goto(url)
-                if fail:page.route('**/tv?from=msx',lambda r:r.fulfill(status=503))
+                if fail:page.route(re.compile(r'/tv\?from=msx(?:&|$)'),lambda r:r.fulfill(status=503))
                 result=page.evaluate("id=>new Promise(done=>handler.handleRequest(id,{},done))",action.split(':')[-1])
                 self.assertNotIn('Compatibilidade',json.dumps(result))
                 self.assertEqual(result['background'],base+'/msx/cinema-bg.png')
                 if 'Windows' in ua or fail:
                     if fail:page.wait_for_load_state('networkidle')
                     self.assertEqual(page.evaluate('actions'),[])
-                    self.assertIn('Verificar ativação',json.dumps(result,ensure_ascii=False))
+                    self.assertIn('Já ativei / Verificar agora',json.dumps(result,ensure_ascii=False))
                     page.close()
                     return
                 page.wait_for_function('actions.length>0',timeout=5000)
                 actions=page.evaluate('actions')
                 self.assertEqual(len(actions),1)
-                self.assertRegex(actions[0],r'^'+re.escape('link:'+base+'/tv?from=msx')+r'#wv-msx-launch=[a-z0-9-]{8,80}$')
+                self.assertRegex(actions[0],r'^'+re.escape('link:'+base+'/tv?from=msx')+
+                    r'&mac=[A-F0-9]{2}(?:%3A[A-F0-9]{2}){5}#wv-msx-launch=[a-z0-9-]{8,80}$')
                 return page
             launch('Media Station X UWP (Windows NT 10.0)')
             launch('Web0S SmartTV',True)
@@ -431,13 +432,14 @@ class BrowserTests(unittest.TestCase):
                     # Fail closed on a transient status error, preserve the registered device,
                     # and recover immediately on the next successful online check.
                     saved_token=page.evaluate("localStorage.getItem('wv_device_token')")
-                    page.route('**/api/device/status',lambda route:route.fulfill(status=503,content_type='application/json',body='{"error":"fixture outage"}'))
+                    page.route('**/api/device/status?*',lambda route:route.fulfill(status=503,content_type='application/json',body='{"error":"fixture outage"}'))
                     page.evaluate("window.dispatchEvent(new Event('online'))")
-                    expect(page.locator('#activation')).to_be_visible()
-                    expect(page.locator('#state')).to_contain_text('Não foi possível verificar')
+                    expect(page.locator('#activation')).to_be_hidden()
+                    expect(page.locator('#wvLinkedRecovery')).to_contain_text('HTTP 503')
+                    expect(page.locator('#wvLinkedRetry')).to_be_focused()
                     expect(page.locator('#catalog')).to_be_hidden()
                     self.assertEqual(page.evaluate("localStorage.getItem('wv_device_token')"),saved_token)
-                    page.unroute('**/api/device/status')
+                    page.unroute('**/api/device/status?*')
                     page.evaluate("window.dispatchEvent(new Event('online'))")
                     expect(page.locator('#catalog')).to_be_visible()
                     expect(page.locator('#code')).to_have_text(mac)

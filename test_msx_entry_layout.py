@@ -51,7 +51,7 @@ class MsxEntryLayoutTests(unittest.TestCase):
                 data = route.fetch().json()
                 data.update(status='active', provider_login=True, catalog_v3=False)
                 route.fulfill(json=data)
-            page.route('**/api/device/status', status)
+            page.route('**/api/device/status?*', status)
         page.goto(self.origin+'/tv?from=msx')
         expect(page.locator('#activation')).to_be_visible()
         expect(page.locator('#code')).to_have_text(device['mac'])
@@ -171,7 +171,7 @@ class MsxEntryLayoutTests(unittest.TestCase):
                     expect(page.locator('#cinemaExitCancel')).to_be_focused()
                     page.keyboard.press('Enter')
                     expect(check).to_be_focused()
-                    with page.expect_response('**/api/device/status'):
+                    with page.expect_response('**/api/device/status?*'):
                         page.keyboard.press('Enter')
                     expect(check).to_be_focused()
                     page.close()

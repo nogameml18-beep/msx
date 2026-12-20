@@ -193,12 +193,14 @@ class CatalogJobs:
             catalog=self._active(db,selected) if selected else None
             return rows,revision,selected,(catalog['id'] if catalog else ''),bool(choice and choice[0]=='!tv-detached'),primary_removed
     def selected_owner(self,device):
-        # Hot path for every status/catalog/media request. Resolve the choice
-        # in one SQLite snapshot, without reading import jobs or list details.
+        with self.store.connect() as db:
+            return self._selected_owner(db,device)
+
+    @staticmethod
+    def _selected_owner(db,device):
         # Ordering must match playlist_rows: explicit ready choice, primary,
         # then oldest ready additional list (id breaks timestamp ties).
-        with self.store.connect() as db:
-            row=db.execute("""WITH candidates(id,priority,created) AS (
+        row=db.execute("""WITH candidates(id,priority,created) AS (
                 SELECT ?,0,0
                 UNION ALL
                 SELECT id,1,created FROM device_playlists WHERE device=?
@@ -214,6 +216,25 @@ class CatalogJobs:
             ORDER BY priority,created,id
             LIMIT 1""",(device,device,device,device)).fetchone()
         return None if row and row['id']=='!tv-detached' else row['id'] if row else device
+
+    def activation_snapshot(self,db,device,legacy,*,diagnostics=False):
+        # Same attached transaction as the license read. Neither legacy nor
+        # a prior selection may mask a deliberate detach.
+        counter=db.execute('SELECT revision FROM media.android_playlist_revisions WHERE device=?',(device,)).fetchone()
+        owner=self._selected_owner(db,device)
+        revision=counter[0] if counter else 0
+        if owner is None:return owner,None,'[]','detached',revision
+        if db.execute('SELECT 1 FROM media.removed_primary WHERE device=?',(device,)).fetchone():legacy='[]'
+        catalog=self._active(db,owner)
+        stage='ready' if catalog or legacy!='[]' else 'waiting'
+        if stage=='waiting' and diagnostics:
+            job=db.execute("SELECT state FROM media.import_jobs WHERE owner=? "
+                "OR owner IN (SELECT id FROM media.device_playlists WHERE device=?) "
+                "ORDER BY CASE WHEN state IN ('queued','running') THEN 0 ELSE 1 END, "
+                "updated DESC,rowid DESC LIMIT 1",(device,device)).fetchone()
+            if job and job['state'] in ('queued','running','failed'):
+                stage='failed' if job['state']=='failed' else 'loading'
+        return owner,catalog,legacy,stage,revision
     @staticmethod
     def has_saved_playlist(db,device):
         return bool(db.execute("""WITH owners(id) AS (

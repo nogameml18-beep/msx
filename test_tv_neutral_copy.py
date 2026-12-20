@@ -47,7 +47,7 @@ class NeutralTvCopyTests(unittest.TestCase):
             def allow(route):
                 response=route.fetch()
                 route.fulfill(response=response,json=dict(response.json(),provider_login=True))
-            page.route('**/api/device/status',allow)
+            page.route('**/api/device/status?*',allow)
         page.goto(self.origin+('/tv?from=msx' if msx else '/tv'))
         expect(page.locator('#activation')).to_be_visible()
         expect(page.locator('#code')).to_have_text(d['mac'])
@@ -100,7 +100,7 @@ class NeutralTvCopyTests(unittest.TestCase):
                     expect(entry.locator('#entryLoginMount')).to_be_hidden()
                     settings=entry.get_by_role('button',name='Configurações',exact=True)
                     self.assertLessEqual(settings.bounding_box()['y']+settings.bounding_box()['height'],h)
-                with page.expect_response('**/api/device/status'):
+                with page.expect_response('**/api/device/status?*'):
                     title.click()
                 entry.get_by_role('button',name='Configurações',exact=True).click()
                 expect(page.get_by_role('dialog',name='Configurações')).to_be_visible()
@@ -113,7 +113,7 @@ class NeutralTvCopyTests(unittest.TestCase):
     def test_msx_pairing_copy_is_unchanged(self):
         page,_=self.open_pairing(1280,720,msx=True)
         entry=page.locator('#activation')
-        expect(entry.get_by_role('button',name='Verificar ativação',exact=True)).to_be_visible()
+        expect(entry.get_by_role('button',name='Já ativei / Verificar agora',exact=True)).to_be_visible()
         expect(entry.locator('.entrySteps li').first).to_contain_text('exibidos ao lado')
         expect(entry.get_by_text(DISCLAIMER,exact=True)).to_have_count(0)
         expect(entry.get_by_role('button',name='Configurações',exact=True)).to_have_count(0)

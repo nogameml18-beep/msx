@@ -19,7 +19,7 @@ ROOT = pathlib.Path("msx-visual-json")
 OUT = pathlib.Path("msx-visual-evidence")
 OUT.mkdir(exist_ok=True)
 EXPECTED = {
-    "native-entry-pending": "Verificar ativação",
+    "native-entry-pending": "Já ativei / Verificar agora",
     "native-entry-waiting": "Licença ativa",
     "native-entry-blocked": "Acesso bloqueado",
     "native-entry-renewal": "Licença vencida",
@@ -140,7 +140,7 @@ def run():
                     }""")
                     if name.startswith("native-entry-") and name != "native-entry-home":
                         required = {
-                            "native-entry-pending": ["Aguardando ativação", "Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "12345678", "Informe o MAC", "Verificar ativação", "Fechar MSX"],
+                            "native-entry-pending": ["Aguardando ativação", "Endereço MAC", "02:00:00:00:00:01", "Código de vínculo", "12345678", "Informe o MAC", "Já ativei / Verificar agora", "Fechar MSX"],
                             "native-entry-waiting": ["Licença ativa", "Endereço MAC", "02:00:00:00:00:01", "Cadastre a lista no painel", "Verificar catálogo", "Fechar MSX"],
                             "native-entry-blocked": ["Acesso bloqueado", "Endereço MAC", "02:00:00:00:00:01", "Verificar ativação", "Fechar MSX"],
                             "native-entry-renewal": ["Licença vencida", "Endereço MAC", "02:00:00:00:00:01", "Informe o MAC", "Verificar renovação", "Fechar MSX"],

@@ -743,7 +743,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                     cursor(search)
                     expect(surface).to_have_attribute('aria-label','Prévia: Canal 32')
                     refresh=page.locator('#refresh')
-                    with page.expect_response(lambda res: res.url.endswith('/api/device/status')):
+                    with page.expect_response(lambda res: res.url.split('?',1)[0].endswith('/api/device/status')):
                         refresh.click()
                     expect(refresh).not_to_have_attribute('aria-busy','true')
                     cursor(refresh)
