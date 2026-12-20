@@ -500,12 +500,9 @@ final class PlayerControls extends FrameLayout {
     }
 
     private void alignBuffering() {
-        boolean beside = visible && geometry != null && geometry.playDp == 48;
-        int dx = beside ? dp(geometry.sideDp + geometry.playDp / 2 + 54) : 0;
-        int dy = visible && geometry != null
-            ? centerShift + (beside ? 0 : dp(geometry.playDp / 2 + 12)) : 0;
-        buffering.setTranslationX((safe.left - safe.right) / 2f + dx);
-        buffering.setTranslationY((safe.top - safe.bottom) / 2f + dy);
+        // Replace the middle glyph without obscuring its touch/focus target.
+        buffering.setTranslationX((safe.left - safe.right) / 2f);
+        buffering.setTranslationY((safe.top - safe.bottom) / 2f + (visible ? centerShift : 0));
     }
 
     private void refreshPlayback() {
@@ -514,8 +511,10 @@ final class PlayerControls extends FrameLayout {
         toggle.setImageResource(pause ? R.drawable.wv_player_ic_pause : R.drawable.wv_player_ic_play);
         toggle.setContentDescription(pause ? "Pausar" : "Reproduzir");
         TooltipCompat.setTooltipText(toggle, pause ? "Pausar" : "Reproduzir");
-        buffering.setVisibility(!locked && !reconnecting && !failure.isShown() &&
-            pause && player.getPlaybackState() == Player.STATE_BUFFERING ? VISIBLE : GONE);
+        boolean loading = !locked && !reconnecting && !failure.isShown() &&
+            pause && player.getPlaybackState() == Player.STATE_BUFFERING;
+        buffering.setVisibility(loading ? VISIBLE : GONE);
+        toggle.setImageAlpha(loading ? 0 : 255);
         alignBuffering();
         renderProgress();
     }
