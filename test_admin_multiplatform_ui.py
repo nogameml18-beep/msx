@@ -1,5 +1,6 @@
 """Browser contract for the new monthly dashboard, including Android access."""
 import os
+import re
 import time
 import unittest
 from urllib.parse import urlsplit
@@ -78,13 +79,15 @@ class AdminMultiplatformUiTests(unittest.TestCase):
             self.assertIn(('/api/admin/playlists',dict(code=android['code'],action='refresh',playlist='primary',
                 url='https://provider.invalid/get.php?type=m3u_plus',apply_on_device=True)),calls)
             row.get_by_role('button',name='Opções do cliente').click()
-            expect(modal.get_by_role('button',name='Gerenciar vínculo Android')).to_be_visible()
+            expect(modal.get_by_role('button',name='Gerenciar vínculo Android')).to_have_count(0)
+            expect(modal.get_by_role('button',name=re.compile('Aprovar|Identificar|Buscar pedidos'))).to_have_count(0)
             expect(modal.get_by_text('Forçar logout')).to_have_count(0)
             modal.get_by_role('button',name='Cancelar').click()
             page.get_by_role('button',name='Ativar',exact=True).click()
             expect(page.get_by_role('heading',name='Ativação mensal')).to_be_visible()
             expect(page.locator('#m3uUrl')).to_have_attribute('required','')
-            expect(page.locator('#installationHelp')).not_to_have_attribute('open','')
+            expect(page.locator('#installationHelp')).to_have_count(0)
+            expect(page.get_by_role('button',name=re.compile('Aprovar|Identificar|Buscar pedidos'))).to_have_count(0)
             page.get_by_role('button',name='Revendas',exact=True).click()
             expect(page.get_by_role('button',name='+ Nova revenda')).to_be_visible()
             page.get_by_role('button',name='Extrato',exact=True).click()

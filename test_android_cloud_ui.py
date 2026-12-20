@@ -1,12 +1,10 @@
 """Real HTTP/HTTPS, Chromium and backend catalog lifecycle for the Android app."""
-import io
 import json
 import os
 import re
 import ssl
 import subprocess
 import threading
-import time
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
@@ -18,6 +16,7 @@ import test_android_provider_origin as provider_helpers
 
 
 MAC = 'A2:1B:33:77:19:F0'
+FIXED_MAC = '06:D5:D4:BB:50:70'
 
 
 class AndroidCloudUiTests(unittest.TestCase):
@@ -62,6 +61,15 @@ class AndroidCloudUiTests(unittest.TestCase):
             key='wv_native_token' if msx else 'wv_device_token'
             page.add_init_script(f'if(!sessionStorage.getItem("seeded")){{localStorage.setItem("{key}",{json.dumps(device["token"])});sessionStorage.setItem("seeded","1")}}')
         return page,self.origin+'/tv'+('?from=msx' if msx else '')
+
+    def activate_fixed_mac(self,admin):
+        server.CATALOG_V3.opener=sources
+        status,data,_=self.post('/api/admin/monthly',{
+            'action':'activate','plan':'monthly','days':30,'category':'monthly',
+            'code':FIXED_MAC,'request_id':'direct-ui-activation-0001',
+            'name':'Android MAC fixo','m3u_url':'https://example.invalid/catalog'},admin)
+        self.assertEqual(status,200,data)
+        return data
 
     def home(self,page):
         expect(page.locator('#catalog')).to_be_visible(timeout=12000)
@@ -187,50 +195,37 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.assertFalse(page.locator('#activation').is_visible())
         page.close()
 
-    def test_localstorage_empty_restores_with_https_cookie_but_mac_alone_cannot(self):
+    def test_fixed_mac_enters_directly_after_first_open_and_clearing_app_data(self):
         self.https()
         admin=self.admin()
-        d=self.new_device(admin,authorize=False)
-        server.CATALOG_V3.store.import_stream(d['code'],io.BytesIO(fixture.M3U))
-        page,url=self.page(device=d)
+        self.activate_fixed_mac(admin)
+        page,url=self.page(native_mac=FIXED_MAC)
+        requests=[]
+        page.on('request',lambda req:requests.append(req.url))
         with page.expect_response(lambda r:'/api/android/device/session' in r.url and
-            r.request.post_data_json.get('action')=='remember') as persisted:
+            r.request.post_data_json.get('action')=='open') as opened:
             page.goto(url)
-        self.assertEqual(persisted.value.status,200)
-        jar=page.context.cookies(self.origin+'/api/android/device/session')
-        proof=next(c for c in jar if c['name']=='__Secure-wv_android')
-        self.assertTrue(proof['secure'] and proof['httpOnly'])
-        self.assertEqual(proof['sameSite'],'Strict')
-        self.assertEqual(proof['path'],'/api/android/device/session')
+        self.assertEqual(opened.value.status,200,opened.value.text())
+        first=opened.value.json()
         self.home(page)
-        page.evaluate("localStorage.clear(); sessionStorage.removeItem('wv_device_token')")
+        self.assertFalse(any('/api/android/device/approval' in u or '/api/device/provider/connect' in u for u in requests))
+        self.assertIsNotNone(page.evaluate('localStorage.getItem("wv_device_token")'))
+        page.context.clear_cookies()
+        page.evaluate('localStorage.clear();sessionStorage.clear()')
         with page.expect_response(lambda r:'/api/android/device/session' in r.url and
-            r.request.post_data_json.get('action')=='resume') as resumed:
+            r.request.post_data_json.get('action')=='open') as resumed:
             page.reload()
         self.assertEqual(resumed.value.status,200)
-        self.assertEqual(resumed.value.json()['code'],d['code'])
+        second=resumed.value.json()
+        self.assertEqual(second['mac'],FIXED_MAC)
+        self.assertEqual(second['code'],first['code'])
+        self.assertNotEqual(second['token'],first['token'])
         self.home(page)
-
-        fresh,url=self.page()
-        with fresh.expect_response(lambda r:'/api/android/device/session' in r.url and
-            r.request.post_data_json.get('action')=='resume') as denied:
-            fresh.goto(url)
-        self.assertEqual(denied.value.status,401)
-        expect(fresh.locator('#wvAndroidEntry')).to_be_visible()
-        expect(fresh.locator('#catalog')).to_be_hidden()
-        expect(fresh.locator('#pairing, #check')).to_have_count(0)
-        fresh.close()
-
-        # A previous continuity proof cannot reopen an administrator-ended session.
-        with server.connect() as db:
-            db.execute('UPDATE devices SET force_logout_at=? WHERE code=?',(int(time.time())+1,d['code']))
-        page.evaluate("localStorage.clear(); sessionStorage.removeItem('wv_device_token')")
-        with page.expect_response(lambda r:'/api/android/device/session' in r.url and
-            r.request.post_data_json.get('action')=='resume') as revoked:
-            page.reload()
-        self.assertEqual(revoked.value.status,401)
-        expect(page.locator('#catalog')).to_be_hidden()
         page.close()
+        tv,url=self.page(1280,720,native_mac=FIXED_MAC)
+        tv.goto(url)
+        self.home(tv)
+        tv.close()
 
     def test_android_uses_only_canonical_native_mac_on_transport_and_old_link_url(self):
         admin=self.admin()
@@ -252,22 +247,24 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.assertEqual(status.post_data_json['native_mac'],MAC)
         page.close()
 
-    def test_android_cold_boot_never_registers_shadow_mac_even_on_form_submit(self):
+    def test_unbound_android_mac_stays_on_clean_entry_without_approval_or_shadow_registration(self):
         self.https()
-        page,url=self.page(390,844)
+        page,url=self.page(390,844,native_mac=FIXED_MAC)
         forbidden=[]
         page.on('request',lambda req:forbidden.append(req.url)
-                if '/api/device/register' in req.url or '/api/device/provider/connect' in req.url else None)
-        with page.expect_response('**/api/android/device/session') as resume:
+                if '/api/device/register' in req.url or '/api/device/provider/connect' in req.url or
+                   '/api/android/device/approval' in req.url else None)
+        with page.expect_response(lambda r:'/api/android/device/session' in r.url and
+            r.request.post_data_json.get('action')=='open') as denied:
             page.goto(url)
-        self.assertEqual(resume.value.status,401)
+        self.assertEqual(denied.value.status,404)
         self.assertEqual(forbidden,[])
         form=page.locator('#wvAndroidEntryForm')
         form.get_by_label('Provedor',exact=True).fill('http://example.invalid:8080')
         form.get_by_label('Usuário',exact=True).fill('alice')
         form.get_by_label('Senha',exact=True).fill('fixture')
         form.get_by_role('button',name='Entrar',exact=True).click()
-        expect(form.get_by_role('status')).to_contain_text('Este aparelho ainda não foi vinculado')
+        expect(form.get_by_role('status')).to_contain_text('Acesso ainda não está ativo para este MAC')
         expect(form.get_by_label('Senha',exact=True)).to_have_value('')
         expect(page.locator('#catalog')).to_be_hidden()
         self.assertEqual(forbidden,[])

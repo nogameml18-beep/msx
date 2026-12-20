@@ -1,5 +1,4 @@
 """Monthly admin shell. Existing authenticated APIs keep ownership and billing rules."""
-from android_approval_page import apply as android_approval
 from credits_page import DEVICE_IDENTIFIER_ATTRS, DEVICE_IDENTIFIER_JS
 from mac_admin_password_page import SCRIPT as MAC_PASSWORD_SCRIPT
 
@@ -187,9 +186,7 @@ function drawActivation(){
   field('newMacPassword','Senha do MAC (opcional)','password','minlength="8" maxlength="128" autocomplete="new-password"')+'</details>'+
   '<p id="activationStatus" role="status"></p><button class="primary" id="activate">Ativar mensal (30 dias)</button></form>'+
   '<p><a href="/admin/trial">Liberar teste grátis</a></p>'+
-  '<details class="card" id="installationHelp"><summary>Vínculo seguro do aparelho</summary><p class="subtle">Para instalações Android novas ou recuperadas, confirme o pedido do aparelho antes de liberar acesso. Nenhuma lista é exposta apenas pelo MAC.</p>'+
-  btn('Gerenciar vínculo Android','data-wv-android-approval="activation"')+
-  (account.role==='reseller'?btn('Vincular TV com código','id="claim"'):'')+'</details></div>';
+  (account.role==='reseller'?'<section class="card">'+btn('Vincular TV com código','id="claim"')+'</section>':'')+'</div>';
  const code=$('activationCode'),url=$('m3uUrl');
  url.oninput=()=>url.setCustomValidity('');
  code.oninput=()=>code.setCustomValidity('');
@@ -216,7 +213,6 @@ function drawActivation(){
    }catch(err){
     if(!at.isConnected)return;
     $('activationStatus').textContent=err.message;
-    if(/instalação autorizada|aprova|vínculo.*Android/i.test(err.message))$('installationHelp').open=true;
    }
   })
  };
@@ -296,7 +292,7 @@ function options(d){
  modal(d.name||'Opções do cliente','<div class="stack">'+btn('Editar nome e WhatsApp','id="editClient"')+
   btn('Senha do MAC','id="clientMac"')+
   btn(d.blocked?'Desbloquear':'Bloquear','id="blockClient"')+
-  (d.native_mac?btn('Gerenciar vínculo Android','data-wv-android-approval="client" data-wv-mac="'+esc(d.native_mac)+'"'):'')+'</div>','');
+  '</div>','');
  $('editClient').onclick=()=>modal('Editar nome e WhatsApp',
   field('editName','Nome do cliente','text','required maxlength="100" value="'+esc(d.name||'')+'"')+
   field('editWhatsApp','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.customer_whatsapp||'')+'"'),
@@ -438,8 +434,6 @@ load().catch(()=>{});
 
 
 def render():
-    # The explicit Android proof remains available as a secondary workflow,
-    # not a primary action. Password proof goes through the existing adapter.
     import json
     attrs = json.dumps(DEVICE_IDENTIFIER_ATTRS.strip(), ensure_ascii=False).replace("</", "<\\/")
     script = DEVICE_IDENTIFIER_JS + '\nconst DEVICE_PATTERN='+attrs+';\n'+SCRIPT
@@ -447,4 +441,4 @@ def render():
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             '<title>WhoVision | Painel</title><style>'+STYLE+'</style></head><body>'+BODY+
             '<script>'+MAC_PASSWORD_SCRIPT+'</script><script>'+script+'</script></body></html>')
-    return android_approval(html,'v2')
+    return html
