@@ -11616,7 +11616,7 @@ class Handler(BaseHTTPRequestHandler):
                 return current,200
         messages={401:'Dispositivo não registrado',403:'Dispositivo sem licença ativa',409:'Lista alterada; atualize o catálogo'}
         legacy='legacy_index' in d
-        if series and (legacy or set(d)-{'token','version','category','id','actor','actor_name'}):
+        if series and (legacy or set(d)-{'token','version','category','id','seq','actor','actor_name'}):
             return self.send(400,{'error':'Referência de série inválida'})
         current,status=device()
         if not current:return self.send(status,{'error':messages[status]})
@@ -11649,26 +11649,41 @@ class Handler(BaseHTTPRequestHandler):
         parental=True
         info={};private=();candidates=[]
         if series:
-            if not published or published['mode']!='xtream':
-                return self.send(404,{'error':'Série indisponível nesta lista'})
-            picked=catalog.direct_source(owner)
-            if not picked or picked[0]!=revision:return self.send(409,{'error':messages[409]})
-            source=picked[1]
-            private=tuple(source.get('auth',{}).values())
-            category,ident=d.get('category'),d.get('id')
-            if not all(isinstance(v,str) and re.fullmatch(r'[0-9]{1,18}',v) for v in (category,ident)):
-                return self.send(400,{'error':'Referência de série inválida'})
-            try:
-                categories={c['id']:c['name'] for c in catalog.direct.categories(owner,revision,source,'series')}
-                if category not in categories or adult_category(categories[category]):
-                    return self.send(403,{'error':'Categoria protegida'})
-                item=catalog.direct.resolve_item(owner,revision,source,'series',category,ident)
-                info=catalog.direct.details(owner,revision,source,'series',category,ident)
-                item=dict(item,category=category,category_name=categories[category],direct=True)
-            except ValueError:
-                return self.send(404,{'error':'Série indisponível nesta lista'})
-            except OSError:
-                return self.send(502,{'error':'O provedor não respondeu'})
+            if not published:return self.send(404,{'error':'Série indisponível nesta lista'})
+            if published['mode']=='xtream':
+                if 'seq' in d:return self.send(400,{'error':'Referência de série inválida'})
+                picked=catalog.direct_source(owner)
+                if not picked or picked[0]!=revision:return self.send(409,{'error':messages[409]})
+                source=picked[1]
+                private=tuple(source.get('auth',{}).values())
+                category,ident=d.get('category'),d.get('id')
+                if not all(isinstance(v,str) and re.fullmatch(r'[0-9]{1,18}',v) for v in (category,ident)):
+                    return self.send(400,{'error':'Referência de série inválida'})
+                try:
+                    categories={c['id']:c['name'] for c in catalog.direct.categories(owner,revision,source,'series')}
+                    if category not in categories or adult_category(categories[category]):
+                        return self.send(403,{'error':'Categoria protegida'})
+                    item=catalog.direct.resolve_item(owner,revision,source,'series',category,ident)
+                    info=catalog.direct.details(owner,revision,source,'series',category,ident)
+                    item=dict(item,category=category,category_name=categories[category],direct=True)
+                except ValueError:
+                    return self.send(404,{'error':'Série indisponível nesta lista'})
+                except OSError:
+                    return self.send(502,{'error':'O provedor não respondeu'})
+            else:
+                seq=d.get('seq')
+                if type(seq) is not int or not 1<=seq<=2000000:
+                    return self.send(400,{'error':'Referência de série inválida'})
+                # The selected catalog and revision are authenticated above. Read
+                # the same row the playback resolver uses, never a URL from the client.
+                with catalog.store.connect() as db:
+                    row=db.execute("""SELECT i.seq,i.kind,i.category,m.name
+                        FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
+                        WHERE i.version=? AND i.seq=? AND i.kind='series'""",
+                        (published['storage_id'],seq)).fetchone()
+                if not row:return self.send(404,{'error':'Série indisponível nesta lista'})
+                item=dict(row)
+            item=dict(item,name=movie_meta.series_title(item['name']))
         elif legacy:
             raw=json.loads(current['playlist'])
             if not isinstance(raw,list) or ix>=len(raw) or not isinstance(raw[ix],dict):
@@ -11716,8 +11731,33 @@ class Handler(BaseHTTPRequestHandler):
         if series and tmdb:
             tmdb=dict(tmdb,title=tmdb.get('name'),original_title=tmdb.get('original_name'),
                       release_date=tmdb.get('first_air_date'))
+            ratings=tmdb.get('content_ratings') or {}
+            if isinstance(ratings,dict):
+                for row in movie_meta.rows(ratings.get('results'),200):
+                    if row.get('iso_3166_1')=='BR':
+                        info=dict(info,certification=row.get('rating'));break
         result=movie_meta.normalize(item,info,tmdb,private=private)
         if tmdb:result['metadata_source']='tmdb'
+        if series:
+            result['seasons']=movie_meta.number(info.get('seasons') or (tmdb or {}).get('number_of_seasons'),1,999,True)
+            if not actor_requested:
+                # Bounded candidate windows; no per-item provider calls.
+                try:
+                    if item.get('direct'):
+                        same=catalog.direct.vod_browse(owner,revision,source,'series',item['category'],
+                            limit=50,parental_filter=True,order='recent')['items']
+                        all_year=catalog.direct.vod_browse(owner,revision,source,'series',
+                            limit=60,parental_filter=True,order='year',release_year=result['year'])['items'] if result['year'] else []
+                        candidates=[dict(row,direct=True) for row in same+all_year]
+                    else:
+                        same=catalog.store.page(owner,kind='series',category=item['category'],version=revision,
+                            parental_filter=True,limit=96)['items']
+                        all_year=catalog.store.page(owner,kind='series',query=result['year'],version=revision,
+                            parental_filter=True,limit=96)['items'] if result['year'] else []
+                        candidates=same+all_year
+                except (ValueError,OSError,KeyError):
+                    candidates=[]
+
         pending_backdrop=result.pop('backdrop_source')
         result['category_name']=movie_meta.text(name_group,160,private)
         result['category']=item['category'] if item.get('direct') else result['category_name']
@@ -11793,7 +11833,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not series and title==selected_actor_title and (not year or not selected_actor_year or year==selected_actor_year):continue
                     if not series and row.get('id')==item.get('id') and row.get('category')==item.get('category'):continue
                     key=(title,year) if title else None
-                else:key=movie_meta.title_key(name)
+                else:
+                    name=movie_meta.series_title(name) if series else name
+                    key=movie_meta.title_key(name)
                 if not key or key in shown or not when(row,key,year):continue
                 cover=thumb=''
                 for field in ('_relay_logo','poster','cover','logo','stream_icon'):
@@ -11801,9 +11843,12 @@ class Handler(BaseHTTPRequestHandler):
                     if cover or thumb:break
                 tmdb_poster=match.poster(row) if is_actor else ''
                 if tmdb_poster and not static_url(tmdb_poster,private,tmdb=True):tmdb_poster=''
+                episode_name=movie_meta.text(row.get('name'),240,private) if series and not is_actor and row.get('seq') else ''
                 row={k:row[k] for k in ('id','seq','category','direct','token','legacy_index','_wvLegacyIndex','_wvLegacyVersion') if k in row}
+                if series:row.pop('token',None)
+                if episode_name:row['series_episode_name']=episode_name
                 label=movie_meta.text(group,160,private)
-                row.update(name=name,kind='movie',version=revision,year=year,logo=cover,
+                row.update(name=name,kind='movie' if is_actor or not series else 'series',version=revision,year=year,logo=cover,
                            thumb=thumb,category_name=label,group=label)
                 if tmdb_poster:row['tmdb_poster']=tmdb_poster
                 if not row.get('direct'):row['category']=label
@@ -11816,7 +11861,7 @@ class Handler(BaseHTTPRequestHandler):
         if not actor_requested:
             related=result['related_category']+result['related_year']
             missing=[row for row in related if not (row['logo'] or row['thumb'])]
-            posters=MOVIE_METADATA.related_posters(missing)
+            posters=MOVIE_METADATA.related_posters(missing,series=True) if series else MOVIE_METADATA.related_posters(missing)
             for row in missing:
                 poster=posters.get((movie_meta.lookup_title(row['name']),row['year']))
                 if poster and static_url(poster,private,tmdb=True):row['tmdb_poster']=poster

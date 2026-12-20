@@ -15,7 +15,7 @@ class MsxSeriesCinemaTests(unittest.TestCase):
         self.assertNotIn("wvMsxSeriesStart", ordinary)
         self.assertIn("wvMsxHtmlOnly&&wvMovieEnabled()", cinema)
         self.assertIn("s.track.scrollHeight", cinema)
-        self.assertIn("resumeItem(best)", cinema)
+        self.assertIn("resumeItem(upcoming)", cinema)
         html = InlineScripts()
         html.feed(cinema)
         result = subprocess.run(["node", "--expose-internals", "-e", """
@@ -35,13 +35,15 @@ class MsxSeriesBrowserTests(unittest.TestCase):
         from unittest.mock import patch
         from playwright.sync_api import expect
         tmdb = {"id": 55, "name": "Série 2140", "first_air_date": "2023-01-01",
-                "credits": {"cast": [{"id": 37, "name": "Ada Exemplo", "character": "Ada"}]}}
+                "credits": {"cast": [{"id": 37, "name": "Ada Exemplo", "character": "Ada", "profile_path": "/cast.jpg"}]}}
         films = {(server.movie_meta.actor_title("Filme 2140"), "2024"): ""}
         with patch.object(server.MOVIE_METADATA, "series", return_value=tmdb), \
                 patch.object(server.MOVIE_METADATA, "actor", return_value=films):
             for width,height in ((1280,720),(1920,1080)):
                 with self.subTest(width=width):
                     page, catalog, _, errors = self.page_at(width,height,"series","/msx/cinema?from=msx")
+                    page.route("https://image.tmdb.org/**",lambda r:r.fulfill(
+                        content_type="image/svg+xml",body='<svg xmlns="http://www.w3.org/2000/svg" width="185" height="185"/>'))
                     card=catalog.locator('.wvVodCard[data-vod-index="0"]')
                     key=card.get_attribute('data-item-key')
                     self.remote(page,card)
@@ -54,11 +56,20 @@ class MsxSeriesBrowserTests(unittest.TestCase):
                     self.assertEqual((box['x'],box['y'],box['width'],box['height']),(0,0,width,height))
                     actor=panel.get_by_role('button',name='Ada Exemplo · Ada')
                     expect(actor).to_be_visible()
+                    image=actor.locator("img")
+                    expect(image).to_have_count(1)
+                    image.evaluate("img=>window.originalActorPhoto=img")
                     actor.click()
                     expect(panel.get_by_role('heading',name='Ada Exemplo · Filmes na lista')).to_be_visible()
                     expect(panel.get_by_role('button',name='Filme 2140',exact=True)).to_be_visible()
+                    result=panel.get_by_role('button',name='Filme 2140',exact=True)
+                    result.evaluate("b=>b.click()")
+                    expect(panel.locator('#wvMovieDetails')).to_be_visible()
+                    page.keyboard.press('Escape')
+                    expect(result).to_have_attribute('data-series-focus','true')
                     page.keyboard.press('Escape')
                     expect(actor).to_have_attribute('data-series-focus','true')
+                    self.assertTrue(image.evaluate("img=>img===window.originalActorPhoto"))
                     page.keyboard.press('Escape')
                     expect(catalog.locator('[data-item-key="'+key+'"]')).to_have_attribute('data-tv-focus','true')
                     self.assertEqual(errors,[])
@@ -98,3 +109,63 @@ https://example.invalid/series/u/p/35.mp4
         page.keyboard.press("Escape")
         expect(panel.get_by_role('button',name='Ver temporadas')).to_have_attribute('data-series-focus','true')
         self.assertEqual(errors,[])
+
+    def test_series_cinema_geometry_posters_and_nested_back(self):
+        from unittest.mock import patch
+        from playwright.sync_api import expect
+        cast=[{"id":400+n,"name":"Ator %s"%n,"character":"Personagem", "profile_path":"/cast.jpg"}
+              for n in range(12)]
+        meta={"id":55,"name":"Série 2140 (2024)","first_air_date":"2024-01-01",
+              "number_of_seasons":1,"vote_average":7.8,"overview":"Sinopse confirmada",
+              "genres":[{"name":"Aventura"}],"credits":{"cast":cast},
+              "content_ratings":{"results":[{"iso_3166_1":"BR","rating":"16"}]}}
+        with patch.object(server.MOVIE_METADATA,"series",return_value=meta):
+            for width,height,code in ((960,540,166),(1280,720,10009),(1920,1080,461)):
+                with self.subTest(size=(width,height)):
+                    page,catalog,_,errors=self.page_at(width,height,"series","/msx/cinema?from=msx")
+                    cdp=page.context.new_cdp_session(page)
+                    cdp.send("Emulation.setCPUThrottlingRate",{"rate":6})
+                    page.route("https://image.tmdb.org/**",lambda r:r.fulfill(
+                        content_type="image/svg+xml",body='<svg xmlns="http://www.w3.org/2000/svg" width="185" height="185"/>'))
+                    card=catalog.locator('.wvVodCard[data-vod-index="0"]')
+                    self.remote(page,card)
+                    panel=page.locator("#detail")
+                    expect(panel.locator(".wvSeriesCert")).to_have_text("16")
+                    expect(panel.locator("#detailSynopsis")).to_have_text("Sinopse confirmada")
+                    expect(panel.locator("#detailTitle")).not_to_contain_text("(2024)")
+                    season=panel.get_by_role("button",name="Ver temporadas")
+                    season.click()
+                    expect(panel.get_by_role("button",name="Episódio 1 · Piloto")).to_be_visible()
+                    page.keyboard.press("Escape")
+                    expect(season).to_have_attribute("data-series-focus","true")
+                    rail=panel.locator('.wvSeriesRelated[data-rail="category"]')
+                    year=panel.locator('.wvSeriesRelated[data-rail="year"]')
+                    expect(year.get_by_role("heading")).to_have_text("Lançados em 2024")
+                    img=rail.locator("img").first
+                    expect(img).to_be_visible()
+                    page.wait_for_function("document.querySelector('.wvSeriesCover img').naturalWidth > 0")
+                    geometry=panel.evaluate("""p=>{
+                      const rect=e=>e.getBoundingClientRect();
+                      const port=p.querySelector('.wvSeriesDetailPort');
+                      const cast=p.querySelector('.wvSeriesCast');
+                      const poster=p.querySelector('.wvSeriesCover');
+                      const tip=rect(p.querySelector('#detailClose'));
+                      const img=cast.querySelector('img');
+                      const cards=[...cast.querySelectorAll('button')].filter(b=>rect(b).right<=innerWidth*.95);
+                      return {actors:cards.length,castBottom:rect(cast).bottom,fh:innerHeight,
+                              castTop:rect(cast).top,backBottom:tip.bottom,ratio:rect(poster).width/rect(poster).height,
+                              scroll:port.scrollTop,bg:getComputedStyle(p).backgroundColor,
+                              align:getComputedStyle(img).objectPosition};
+                    }""")
+                    self.assertGreaterEqual(geometry["actors"],8,geometry)
+                    self.assertLess(geometry["castBottom"],height)
+                    self.assertGreater(geometry["castTop"],geometry["backBottom"])
+                    self.assertAlmostEqual(geometry["ratio"],2/3,places=2)
+                    self.assertEqual((geometry["scroll"],geometry["bg"],geometry["align"]),(0,"rgb(8, 10, 18)","50% 20%"))
+                    original=rail.locator("button").first.get_attribute("id")
+                    rail.locator("button").first.evaluate("b=>b.click()")
+                    expect(panel).to_have_attribute("aria-activedescendant","detailPlay")
+                    page.evaluate("(keyCode)=>document.dispatchEvent(new KeyboardEvent('keydown',{keyCode,bubbles:true}))",code)
+                    expect(panel).to_have_attribute("aria-activedescendant",original)
+                    self.assertEqual(errors,[])
+                    page.close()

@@ -352,7 +352,7 @@ class XtreamDirect:
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
     def vod_browse(self,owner,revision,source,kind,category=None,*,order='az',query='',offset=0,
-                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False):
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,release_year=None):
         """Return one sorted window of permitted VOD; never sign the whole catalogue."""
         from home_curator import number
         if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):
@@ -477,7 +477,7 @@ class XtreamDirect:
             source_rows=[]
         threshold=now-30*86400
         terms=search_terms(str(query)[:180])
-        order_cache=compiled['orders'] if compiled and not query else None
+        order_cache=compiled['orders'] if compiled and not query and not release_year else None
         order_key=(parental_filter,category,order,adult_category_open if category in adult else False,
                    threshold//60 if recent_only else None)
         filtered=None
@@ -492,7 +492,7 @@ class XtreamDirect:
               'rating':lambda r:(-float(r['rating']),*alpha(r))}
         if filtered is None:
             filtered=[r for r in source_rows if (not recent_only or (r['added_at'] or 0)>=threshold)
-                      and all(term in r['_search'] for term in terms)]
+                      and (not release_year or r.get('year')==release_year) and all(term in r['_search'] for term in terms)]
             filtered.sort(key=keys[order],reverse=order=='za')
             if order_cache is not None:
                 with self.lock:
