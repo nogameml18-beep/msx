@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, urlencode
 
+import android_device_cloud as android_cloud
 from catalog_store import CatalogStore, CatalogIntegrityError
 from xtream_direct import XtreamDirect, source_from_m3u
 from source_vault import SourceVault, PREFIX
@@ -108,10 +109,15 @@ class CatalogJobs:
                 CREATE TABLE IF NOT EXISTS view_receipts(nonce TEXT PRIMARY KEY,created INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS view_receipts_created ON view_receipts(created);
                 CREATE TABLE IF NOT EXISTS removed_primary (device TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS android_pending_playlist_apply (
+                    job TEXT PRIMARY KEY, device TEXT NOT NULL, previous_choice TEXT
+                );
                 CREATE TABLE IF NOT EXISTS device_playlist_choice (
                     device TEXT PRIMARY KEY, playlist TEXT NOT NULL
                 );
             """)
+            db.execute('BEGIN IMMEDIATE')
+            android_cloud.migrate_catalog(db)
         self._protect_existing_sources()
     def _protect_existing_sources(self):
         # Validate the key for existing encrypted rows and upgrade older plaintext
@@ -161,17 +167,31 @@ class CatalogJobs:
     def playlist_rows(self,device):
         with self.store.connect() as db:
             db.execute('BEGIN')
-            rows=[]
-            for p in db.execute('SELECT id,name FROM device_playlists WHERE device=? ORDER BY created,id',(device,)):
-                a=self._active(db,p['id'])
-                job=db.execute('SELECT state,count FROM import_jobs WHERE owner=? ORDER BY created DESC,rowid DESC LIMIT 1',(p['id'],)).fetchone()
-                rows.append(dict(p,count=a['count'] if a else 0,mode=a['mode'] if a else None,ready=bool(a),state=job['state'] if job else 'ready' if a else None,processed=job['count'] if job else 0))
-            default=self._active(db,device)
-            if default:rows.insert(0,dict(id=device,name='Lista principal',count=default['count'],mode=default['mode'],ready=True,state='ready'))
+            return self._playlist_rows(db,device)
+    def _playlist_rows(self,db,device):
+        rows=[]
+        for p in db.execute('SELECT id,name FROM device_playlists WHERE device=? ORDER BY created,id',(device,)):
+            a=self._active(db,p['id'])
+            job=db.execute('SELECT state,count FROM import_jobs WHERE owner=? ORDER BY created DESC,rowid DESC LIMIT 1',(p['id'],)).fetchone()
+            rows.append(dict(p,count=a['count'] if a else 0,mode=a['mode'] if a else None,ready=bool(a),state=job['state'] if job else 'ready' if a else None,processed=job['count'] if job else 0))
+        default=self._active(db,device)
+        if default:rows.insert(0,dict(id=device,name='Lista principal',count=default['count'],mode=default['mode'],ready=True,state='ready'))
+        choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
+        available=[r['id'] for r in rows if r['ready']]
+        selected=None if choice and choice[0]=='!tv-detached' else choice[0] if choice and choice[0] in available else available[0] if available else None
+        return [dict(r,selected=r['id']==selected) for r in rows]
+    def android_playlist_snapshot(self,device,*,active=True):
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            counter=db.execute('SELECT revision FROM android_playlist_revisions WHERE device=?',(device,)).fetchone()
+            revision=counter[0] if counter else 0
+            if not active:return [],revision,None,'',False,False
+            rows=self._playlist_rows(db,device)
+            selected=next((r['id'] for r in rows if r['selected']),None)
             choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
-            available=[r['id'] for r in rows if r['ready']]
-            selected=None if choice and choice[0]=='!tv-detached' else choice[0] if choice and choice[0] in available else available[0] if available else None
-            return [dict(r,selected=r['id']==selected) for r in rows]
+            primary_removed=bool(db.execute('SELECT 1 FROM removed_primary WHERE device=?',(device,)).fetchone())
+            catalog=self._active(db,selected) if selected else None
+            return rows,revision,selected,(catalog['id'] if catalog else ''),bool(choice and choice[0]=='!tv-detached'),primary_removed
     def selected_owner(self,device):
         # Hot path for every status/catalog/media request. Resolve the choice
         # in one SQLite snapshot, without reading import jobs or list details.
@@ -242,12 +262,12 @@ class CatalogJobs:
         with self.store.connect() as db:
             if not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não vinculada ao dispositivo')
         return ident
-    def add_playlist(self,device,name,url):
+    def add_playlist(self,device,name,url,*,apply=False):
         name=str(name).strip()
         if not 1<=len(name)<=80:raise ValueError('Nome da lista inválido')
         validate_url(url)
         ident=device+':'+uuid.uuid4().hex
-        return self._enqueue(ident,url,new_playlist=(device,name))
+        return self._enqueue(ident,url,new_playlist=(device,name),apply_device=device if apply else None)
     def rename_playlist(self,device,ident,name):
         name=str(name).strip()
         if not 1<=len(name)<=80:raise ValueError('Nome inválido')
@@ -279,6 +299,8 @@ class CatalogJobs:
         with self.store.connect() as db:
             db.execute("UPDATE import_jobs SET state='failed',source='',message='Importação interrompida; envie novamente',updated=? WHERE state='running'",(int(time.time()),))
             db.execute("UPDATE catalog_versions SET state='failed' WHERE state='loading'")
+            db.execute("""DELETE FROM android_pending_playlist_apply WHERE NOT EXISTS
+                (SELECT 1 FROM import_jobs WHERE id=android_pending_playlist_apply.job AND state='queued')""")
         self.store.collect_inactive()
     def check_space(self):
         # Explicit budget also protects hosted volumes when statvfs reports the
@@ -291,24 +313,28 @@ class CatalogJobs:
             except FileNotFoundError:pass
         if (budget>0 and size>=budget*1_000_000) or shutil.disk_usage(path.parent).free<MIN_FREE_BYTES:
             raise ValueError('Espaço de armazenamento insuficiente para importar')
-    def enqueue(self,owner,url):
+    def enqueue(self,owner,url,*,apply_device=None):
         validate_url(url)
-        return self._enqueue(owner,url)
+        return self._enqueue(owner,url,apply_device=apply_device)
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
-    def enqueue_scoped_provider(self,owner,group,user,password,output,*,detached=False):
-        from provider_registry import credentials
-        auth,output=credentials(user,password,output)
+    def enqueue_scoped_provider(self,owner,group,user,password,output,*,detached=False,origin_hint=None):
+        from provider_registry import credentials, scoped_dns_origin
         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
         urls=self.scoped_provider_urls(owner,group)
+        if origin_hint is not None:
+            # Only the matched registered origin gets the credentials. It is
+            # checked again against the current scoped DNS list by the worker.
+            urls=[scoped_dns_origin(origin_hint,urls)]
         if not urls:raise ValueError('Provedor sem DNS disponível')
+        auth,output=credentials(user,password,output)
         request={'type':'provider','group':group,'auth':auth,'output':output,'urls':urls}
         if detached:
             target=owner+':'+uuid.uuid4().hex
             return self._enqueue(target,json.dumps(request,ensure_ascii=False),new_playlist=(owner,'Lista conectada pela TV'),detached=True)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
-    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None,detached=False):
+    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None,detached=False,apply_device=None):
         # Direct sources do not need a full catalog on disk.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -336,8 +362,26 @@ class CatalogJobs:
                 if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
                 db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
             db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
+            if apply_device is not None:
+                # The latest explicit push for this device has priority over
+                # an older pending job (both can still publish their content).
+                db.execute('DELETE FROM android_pending_playlist_apply WHERE device=?',(apply_device,))
+                choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(apply_device,)).fetchone()
+                db.execute('INSERT INTO android_pending_playlist_apply VALUES (?,?,?)',
+                           (job,apply_device,choice[0] if choice else None))
         self.wake.set()
         return {'id':job,'state':'queued','playlist':owner}
+    @staticmethod
+    def _apply_published_playlist(db,job):
+        row=db.execute('SELECT device,previous_choice FROM android_pending_playlist_apply WHERE job=?',
+                       (job['id'],)).fetchone()
+        if not row:return
+        choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(row[0],)).fetchone()
+        # A manual selection or logout after queueing wins over delayed publication.
+        if (choice[0] if choice else None)==row[1]:
+            db.execute("""INSERT INTO device_playlist_choice VALUES (?,?)
+                ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist""",(row[0],job['owner']))
+        db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
     @staticmethod
     def origin_key(url):
         u,port=validate_url(url)
@@ -503,6 +547,7 @@ class CatalogJobs:
                         db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(job['owner'],))
                         db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))
                         db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
+                        self._apply_published_playlist(db,job)
                         db.execute("UPDATE import_jobs SET state='ready',source='',count=0,message='Xtream conectado; catálogo sob demanda',updated=? WHERE id=?",(int(time.time()),job['id']))
                     self.direct.invalidate(job['owner'])
                     try:self.store.collect_inactive()
@@ -516,6 +561,7 @@ class CatalogJobs:
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
                     db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(owner,revision,self.vault.seal(source,'m3u:'+owner+':'+revision)))
+                    self._apply_published_playlist(db,job)
                 if migration:self.verify_migration(job['owner'],migration)
                 with self.opener(source) as stream:
                     result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=publish_local)
@@ -529,6 +575,7 @@ class CatalogJobs:
                 elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=? AND state='running'",(message,int(time.time()),job['id']))
+                    db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
             try:self.store.collect_inactive()
             except Exception:pass  # Retry maintenance on the next import/startup.
             return True

@@ -1,0 +1,96 @@
+"""Private Android device metadata and cloud catalog revision counters.
+
+The MAC alias is never used to authorize or locate a session. It merely helps
+an already authorized WebView and an authenticated portal operator correlate a
+device. Canonical V3 codes and their possession checks remain authoritative.
+"""
+import re
+
+_MAC = re.compile(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')
+
+
+def normalize_native_mac(value):
+    if not isinstance(value, str) or not _MAC.fullmatch(value):
+        raise ValueError('Identificador Android inválido')
+    value = value.upper()
+    if int(value[:2], 16) & 3 != 2 or value == '02:00:00:00:00:00':
+        raise ValueError('Identificador Android inválido')
+    return value
+
+
+def migrate(db):
+    # Called in the same startup transaction as devices and client_meta.
+    db.execute("""CREATE TABLE IF NOT EXISTS android_device_cloud(
+        device TEXT PRIMARY KEY, native_mac TEXT UNIQUE, config_revision INTEGER NOT NULL DEFAULT 0,
+        legacy_playlist_revision INTEGER NOT NULL DEFAULT 0
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS wv_android_cloud_device_config
+        AFTER UPDATE OF name,expires,blocked,ui_mode,player_config,force_logout_at ON devices
+        WHEN OLD.name IS NOT NEW.name OR OLD.expires IS NOT NEW.expires
+          OR OLD.blocked IS NOT NEW.blocked OR OLD.ui_mode IS NOT NEW.ui_mode
+          OR OLD.player_config IS NOT NEW.player_config OR OLD.force_logout_at IS NOT NEW.force_logout_at
+        BEGIN
+          INSERT INTO android_device_cloud(device,config_revision) VALUES (NEW.code,1)
+          ON CONFLICT(device) DO UPDATE SET config_revision=config_revision+1;
+        END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS wv_android_cloud_legacy_playlist
+        AFTER UPDATE OF playlist ON devices WHEN OLD.playlist IS NOT NEW.playlist
+        BEGIN
+          INSERT INTO android_device_cloud(device,legacy_playlist_revision) VALUES (NEW.code,1)
+          ON CONFLICT(device) DO UPDATE SET legacy_playlist_revision=legacy_playlist_revision+1;
+        END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS wv_android_cloud_device_removed
+        AFTER DELETE ON devices BEGIN
+          DELETE FROM android_device_cloud WHERE device=OLD.code;
+        END""")
+    for operation, row, fields, condition in (
+        ('INSERT', 'NEW', '', ''),
+        ('UPDATE', 'NEW', ' OF group_id,category,contact,notes,archived',
+         ' WHEN OLD.group_id IS NOT NEW.group_id OR OLD.category IS NOT NEW.category'
+         ' OR OLD.contact IS NOT NEW.contact OR OLD.notes IS NOT NEW.notes OR OLD.archived IS NOT NEW.archived'),
+        ('DELETE', 'OLD', '', ''),
+    ):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS wv_android_cloud_client_{operation.lower()}
+            AFTER {operation}{fields} ON client_meta{condition}
+            BEGIN
+              INSERT INTO android_device_cloud(device,config_revision) VALUES ({row}.code,1)
+              ON CONFLICT(device) DO UPDATE SET config_revision=config_revision+1;
+            END""")
+
+
+def register_alias(db, code, alias):
+    # Only call with a current active device bearer and in a write transaction.
+    if alias.startswith('02:') and db.execute('SELECT 1 FROM devices WHERE code=? AND code<>?',
+            (alias.replace(':', '')[2:], code)).fetchone():
+        return False
+    db.execute("""INSERT OR IGNORE INTO android_device_cloud(device,native_mac) VALUES (?,?)""", (code,alias))
+    db.execute("""UPDATE OR IGNORE android_device_cloud SET native_mac=?
+        WHERE device=? AND native_mac IS NULL""", (alias,code))
+    row = db.execute('SELECT native_mac FROM android_device_cloud WHERE device=?', (code,)).fetchone()
+    return bool(row and row[0] == alias)
+
+
+def migrate_catalog(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS android_playlist_revisions(
+        device TEXT PRIMARY KEY, revision INTEGER NOT NULL
+    )""")
+    # Counters are advanced in the same transaction as publication/selection,
+    # never on queue acceptance. Published replace/switch may affect more than
+    # one row; clients only rely on monotonicity, not a contiguous sequence.
+    for table, key, operations, update_field in (
+        ('catalog_active', 'owner', ('INSERT','UPDATE','DELETE'), 'version'),
+        ('direct_playlists', 'owner', ('INSERT','UPDATE','DELETE'), 'revision'),
+        ('device_playlist_choice', 'device', ('INSERT','UPDATE','DELETE'), 'playlist'),
+        ('device_playlists', 'device', ('UPDATE',), 'name'),
+    ):
+        for op in operations:
+            row = 'OLD' if op == 'DELETE' else 'NEW'
+            field = f' OF {update_field}' if op == 'UPDATE' else ''
+            when = (f' WHEN OLD.{update_field} IS NOT NEW.{update_field}'
+                    if op == 'UPDATE' else '')
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS wv_android_{table}_{op.lower()}
+                AFTER {op}{field} ON {table}{when}
+                BEGIN
+                  INSERT INTO android_playlist_revisions(device,revision) VALUES(substr({row}.{key},1,10),1)
+                  ON CONFLICT(device) DO UPDATE SET revision=revision+1;
+                END""")

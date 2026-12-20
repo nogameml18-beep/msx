@@ -103,9 +103,9 @@ class AdminMultiplatformUiTests(unittest.TestCase):
             modal.locator('#xtreamServer').fill('https://provider.example/')
             modal.locator('#xtreamUser').fill('fixture')
             modal.locator('#xtreamPass').fill('temporary-only')
-            modal.get_by_role('button',name='Enviar nova origem').click()
-            expect(modal.locator('#configMessage')).to_contain_text('Origem enviada')
-            self.assertIn(('/api/admin/playlists',dict(code='123456789A',action='refresh',playlist='primary',
+            modal.get_by_role('button',name='Atualizar lista no aparelho').click()
+            expect(modal.locator('#configMessage')).to_contain_text('O aparelho receberá a atualização')
+            self.assertIn(('/api/admin/playlists',dict(code='123456789A',action='refresh',playlist='primary',apply_on_device=True,
                            url='https://provider.example/get.php?username=fixture&password=temporary-only&type=m3u_plus')),posts)
             expect(modal.locator('#xtreamPass')).to_have_value('')
             modal.get_by_role('button',name='Fechar configuração').click()

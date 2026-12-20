@@ -25,7 +25,7 @@ class AndroidMacRecoveryUiTests(unittest.TestCase):
             key="wv_native_token" if msx else "wv_device_token"
             page.add_init_script('if(!sessionStorage.seeded){localStorage.setItem("'+key+'",'+
                                  json.dumps(self.device['token'])+');sessionStorage.seeded="1";}')
-        return page,self.origin+('/tv?from=msx' if msx else '/tv')
+        return page,self.origin+('/tv?from=msx' if msx else '/tv?link=1' if native_mac and not existing else '/tv')
 
     def test_android_clean_storage_requires_code_then_restores_existing_tv_or_mobile(self):
         for mobile in (False,True):

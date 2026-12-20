@@ -89,7 +89,8 @@ class UniversalTvPlatformTests(unittest.TestCase):
         path = self.origin + '/tv'
         def fault(route):
             response = route.fetch()
-            script = "window.WvTvLegacy.mainStarted();sync(true);"
+            script = ("window.WvTvLegacy.mainStarted();"
+                      "if(androidNativeMac)androidEntryStart();else sync(true);")
             html = response.text()
             self.assertIn(script,html)
             route.fulfill(response=response,body=html.replace(script, "throw Error('fixture startup interruption');",1))
