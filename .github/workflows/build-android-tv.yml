@@ -95,6 +95,9 @@ jobs:
           signer_output=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$candidate")
           cert_sha=$(sha256sum "$fixture_dir/test.der" | cut -d' ' -f1)
           grep -Fqx "Signer #1 certificate SHA-256 digest: $cert_sha" <<< "$signer_output"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump xmltree "$candidate" AndroidManifest.xml > "$fixture_dir/manifest.txt"
+          grep -F 'android.intent.category.LEANBACK_LAUNCHER' "$fixture_dir/manifest.txt"
+          grep -E 'android:usesCleartextTraffic.*0x12\)0x0$' "$fixture_dir/manifest.txt"
           rm -f -- "$candidate"
       # Never expose the stable signing key to any pull request, including same-repo PRs.
       - name: Build release with stable signing
