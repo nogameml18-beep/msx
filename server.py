@@ -2845,7 +2845,12 @@ function post(path,data,signal){
  if(path==='status'||path==='provider/status')url=wvFreshUrl(url);
  return fetch(url,options).then(function(r){
   return r.json().catch(function(){var error=new Error('Resposta inválida');error.code=r.status;error.invalidJson=true;throw error})
-   .then(function(j){if(!r.ok){var error=new Error(j&&j.error||'Falha na consulta');error.code=r.status;if(/^vod\/remux\//.test(path))error.diagnostic=wvWebVodSafeCode(j&&j.diagnostic);throw error}return j})
+   .then(function(j){if(!r.ok){var error=new Error(j&&j.error||'Falha na consulta');error.code=r.status;if(/^vod\/remux\//.test(path)){
+     error.diagnostic=wvWebVodSafeCode(j&&j.diagnostic);
+     var limited=wvWebVodRateInfo(j);
+     if(limited){error.upstream_status=429;error.retry_after_ms=limited.wait}
+     if(j&&j.catalog_match==='no_match')error.catalog_match='no_match';
+    }throw error}return j})
  })
 }
 function wvCatalogLabel(value){return String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()}
@@ -4088,7 +4093,7 @@ c.appendChild(el('p','caption','4K/HDR libera a seleção adaptativa de resoluç
 c.appendChild(settingsButton('▣','Enquadramento do ao vivo',p.fit==='cover'?'Preencher tela':'Imagem completa',function(){cycle('fit',['contain','cover'])}));
 c.appendChild(settingsButton('⏱','Tempo de abertura',p.timing?'Mostrar':'Não mostrar',function(){cycle('timing',[false,true])}));c.appendChild(settingsButton('▶','Maratona inteligente',p.marathon?'Ativada · próximo episódio':'Desativada',function(){cycle('marathon',[false,true])}));})}
 function screenSettings(){settingsModal('Modo da tela',function(c){c.appendChild(el('p','','Automático adapta a interface à tela. Celular amplia os controles; TV prioriza a navegação pelo controle remoto. Não força a rotação do aparelho.'));[['auto','Automático'],['touch','Celular'],['tv','TV']].forEach(function(a){c.appendChild(btn(a[1]+(preferences().screen===a[0]?' ✓':''),function(){if(setPreference('screen',a[0])){closeSettings();settingsScreen()}},preferences().screen===a[0]?'primary':''))})})}
-function diagnosticReason(code){var reasons={NETWORK:['WV-NET','Falha de transporte','Verifique a conexão e tente novamente. O navegador não distingue todas as causas de rede.'],TIMEOUT:['WV-TIME','Abertura excedeu o tempo limite','Tente novamente ou use o buffer estável.'],STALL:['WV-STALL','Reprodução interrompida por falta de dados','Verifique a conexão e o provedor. A reconexão respeita o limite de tentativas.'],DECODE:['WV-DECODE','Falha de decodificação','O formato ou codec pode não ser compatível com este aparelho.'],FORMAT:['WV-FORMAT','Formato indisponível','Experimente o player nativo MSX ou solicite ao provedor outro formato.'],HTTP:['WV-HTTPS','Origem sem HTTPS','Use HTTPS no provedor ou o player nativo MSX.'],ADDRESS:['WV-URL','Endereço de mídia inválido','Solicite ao responsável a revisão da lista.'],ENGINE:['WV-ENGINE','Motor de mídia indisponível','Atualize o navegador ou teste outro aparelho.'],AUTOPLAY:['WV-PLAY','Início automático impedido','Pressione reproduzir para iniciar.'],AUTH:['WV-AUTH','Autorização recusada','Confira a licença e a lista liberada.'],REVISION:['WV-LIST','Lista alterada','Volte ao catálogo e selecione novamente.'],SERVICE:['WV-SERVICE','Consulta ao servidor falhou','Tente novamente. A causa exata não foi confirmada.'],START:['WV-START','Não foi possível iniciar','Tente novamente ou utilize outro motor compatível.'],TS_TRANSPORT:['WV-TS','Falha no motor MPEG-TS','Causa exata não identificada; consulte a compatibilidade e o transporte.']};return Object.prototype.hasOwnProperty.call(reasons,code)?reasons[code]:null}
+function diagnosticReason(code){var reasons={UPSTREAM_RATE:['WV-429','Limite do provedor','Aguarde o prazo informado pelo provedor antes de tentar novamente.'],COMPAT_BUSY:['WV-COMPAT-BUSY','Fila do modo compatível ocupada','Aguarde uma vaga ou selecione a versão 1080p disponível.'],NETWORK:['WV-NET','Falha de transporte','Verifique a conexão e tente novamente. O navegador não distingue todas as causas de rede.'],TIMEOUT:['WV-TIME','Abertura excedeu o tempo limite','Tente novamente ou use o buffer estável.'],STALL:['WV-STALL','Reprodução interrompida por falta de dados','Verifique a conexão e o provedor. A reconexão respeita o limite de tentativas.'],DECODE:['WV-DECODE','Falha de decodificação','O formato ou codec pode não ser compatível com este aparelho.'],FORMAT:['WV-FORMAT','Formato indisponível','Experimente o player nativo MSX ou solicite ao provedor outro formato.'],HTTP:['WV-HTTPS','Origem sem HTTPS','Use HTTPS no provedor ou o player nativo MSX.'],ADDRESS:['WV-URL','Endereço de mídia inválido','Solicite ao responsável a revisão da lista.'],ENGINE:['WV-ENGINE','Motor de mídia indisponível','Atualize o navegador ou teste outro aparelho.'],AUTOPLAY:['WV-PLAY','Início automático impedido','Pressione reproduzir para iniciar.'],AUTH:['WV-AUTH','Autorização recusada','Confira a licença e a lista liberada.'],REVISION:['WV-LIST','Lista alterada','Volte ao catálogo e selecione novamente.'],SERVICE:['WV-SERVICE','Consulta ao servidor falhou','Tente novamente. A causa exata não foi confirmada.'],START:['WV-START','Não foi possível iniciar','Tente novamente ou utilize outro motor compatível.'],TS_TRANSPORT:['WV-TS','Falha no motor MPEG-TS','Causa exata não identificada; consulte a compatibilidade e o transporte.']};return Object.prototype.hasOwnProperty.call(reasons,code)?reasons[code]:null}
 function retryDiagnostic(m){var cause=diagnosticReason(m.retryCause),recent=Array.isArray(m.retryCauses)?m.retryCauses.slice(-5).map(function(code){var reason=typeof code==='string'&&diagnosticReason(code);return reason?reason[0]:code==='UNKNOWN'?'Não identificada':null}).filter(Boolean):[];return Number.isFinite(m.retryCount)&&m.retryCount>0?'Reaberturas nesta sessão: '+Math.min(9999,Math.floor(m.retryCount))+' · Última causa: '+(cause?cause[0]+' · '+cause[1]:'Não identificada')+(recent.length?'\nÚltimas causas (até 5): '+recent.join(' → '):''):''}
 function diagnosticReport(m){if(!m||!m.format)return 'WhoVision · Web V3\nNenhuma reprodução registrada nesta sessão.';var format=['HTML5','HLS nativo','HLS.js','mpegts.js','TS nativo','Preparação HLS'].indexOf(m.format)>=0?m.format:'Não identificado',reason=diagnosticReason(m.failure),n=function(x){return typeof x==='number'&&isFinite(x)&&x>=0?x:null},seconds=function(x){var a=n(x);return a===null?'Não disponível':(a/1000).toFixed(2)+' s'},w=n(m.width),h=n(m.height),buffer=n(m.maxBufferAhead);return ['WhoVision · Web V3','Motor: '+format,'Tipo: '+(m.live?'Ao vivo':'Sob demanda'),'Modo de buffer: '+(m.mode==='fast'?'Rápido':m.mode==='stable'?'Estável':'Normal'),'Estado: '+(reason?reason[0]+' · '+reason[1]:m.openMs!==undefined?'Reprodução iniciada':'Abertura não concluída'),'Tempo de abertura (playing): '+seconds(m.openMs),!m.live?'Primeiro quadro apresentado: '+seconds(m.firstFrameMs):'',!m.live?'Comando até primeiro quadro: '+seconds(m.actionFirstFrameMs):'',retryDiagnostic(m),m.wvVod||wvWebVodMediaDetail(m).join('\n'),m.checkpointStorageFailed===true?'Histórico: não foi possível confirmar a gravação local do progresso.':'','Resolução: '+(w&&h?w+' × '+h:'Não disponível'),n(m.initialWidth)&&n(m.initialHeight)&&(m.initialWidth!==w||m.initialHeight!==h)?'Resolução inicial: '+m.initialWidth+' × '+m.initialHeight:'',m.quality==='uhd'?'Qualidade HLS: 4K/HDR adaptativa':m.quality==='auto'?'Qualidade HLS: automática':'',['SDR','PQ','HLG'].indexOf(m.sourceRange)>=0?'Faixa de vídeo informada pela variante HLS: '+m.sourceRange+' (não comprova saída HDR)':'','Eventos de espera: '+(n(m.waits)||0),'Tempo de espera após abertura: '+seconds(m.stallMs),'Maior buffer adiante observado: '+(buffer===null?'Não disponível':buffer.toFixed(1)+' s'),reason?'Orientação: '+reason[2]:''].filter(Boolean).join('\n')}
 function localDecodeCapabilities(video){var cases=[['AVC/H.264','avc1.640028'],['HEVC Main','hvc1.1.6.L153.B0'],['HEVC Main 10','hvc1.2.4.L153.B0'],['HEVC Main 10 (hev1)','hev1.2.4.L153.B0'],['Dolby Vision perfil 5','dvhe.05.06'],['Dolby Vision perfil 8','dvh1.08.06']];return ['','Compatibilidade declarada pelo navegador (não é teste de reprodução nem identificação do codec do filme):'].concat(cases.map(function(pair){var value='';try{value=video.canPlayType('video/mp4; codecs="'+pair[1]+'"')}catch(e){return pair[0]+': não consultável'}return pair[0]+': '+(value==='probably'?'provável':value==='maybe'?'possível':'não declarado')})).join('\n')}
@@ -4605,7 +4610,7 @@ function vodCandidates(primary,alternatives,video){
 function startFullMedia(url,forceLibrary,preferredUrl){var v=$('video');if(chosen.kind!=='live'&&!forceLibrary){if(!chosen.vodPrimary)chosen.vodPrimary=url;var candidates=vodCandidates(chosen.vodPrimary,chosen.alternatives,v);if(preferredUrl&&candidates.indexOf(preferredUrl)>=0)candidates=[preferredUrl].concat(candidates.filter(function(x){return x!==preferredUrl}));if(!chosen.vodTried)chosen.vodTried=[];var next=candidates.find(function(x){return chosen.vodTried.indexOf(x)<0});if(next){url=next;chosen.url=next;chosen.vodTried.push(next)}}if(chosen.kind!=='live'){if(forceLibrary)chosen.vodLibraryUrl=url;else if(chosen.vodLibraryUrl===url)forceLibrary=true}resetTransport();show('playRetry',false);show('playBlocked',false);show('playDiagnosticsBlocked',false);show('playNativeReturn',false);v._wvNativeCodecOffer=null;v._wvNativeVodManual=null;v.classList.remove('hidden');v.controls=!$('play').classList.contains('cinemaMode');beginFullLoading(v,chosen.name);attachMedia(v,url,chosen.kind==='live',function(message){$('playMsg').textContent=message},function(message,transient){if(!playing||!active||!chosen)return;clearCinemaIdle();clearMarathon();var pos=wvWebVodPosition(v);if(chosen.kind!=='live'&&resumeReady&&!v.seeking&&isFinite(pos)&&pos>=0)retryPosition=pos;saveResume(true);if(wvWebVodOnFault(v,chosen)||wvNativeVodOnFault(v,chosen))return;if(chosen.kind!=='live'&&!forceLibrary&&v._wvMetric&&v._wvMetric.format==='HLS nativo'&&['FORMAT','DECODE','START','TIMEOUT'].indexOf(v._wvMetric.failure)>=0){resumeSeek=retryPosition;resumeReady=false;startFullMedia(url,true);return}if(chosen.kind!=='live'&&v._wvMetric&&['HTTP','FORMAT','DECODE','ENGINE','ADDRESS'].indexOf(v._wvMetric.failure)>=0&&vodCandidates(chosen.vodPrimary,chosen.alternatives,v).some(function(x){return chosen.vodTried.indexOf(x)<0})){resumeSeek=retryPosition;resumeReady=false;startFullMedia(url);return}if(v._wvMetric&&v._wvMetric.failure==='HTTP'){v.controls=false;v.classList.add('hidden');mediaLoadingState(v,'ready');show('playBlocked',true);show('playNativeReturn',msxCinema&&!cinemaOnly);$('nativeSelectionHint').hidden=!msxCinema||cinemaOnly;$('playMsg').textContent='';if(msxCinema&&!cinemaOnly)$('playNativeReturn').focus();else $('back').focus();return}if(chosen.kind==='live'&&liveUnifiedFullFallback(chosen))return;if(wvOfferNativeCodecFallback(v,chosen))return;
  if(chosen.kind==='live'&&chosen._wvUnifiedAuto){detachMedia(v);mediaLoadingState(v,'ready');$('playMsg').textContent='Nenhuma qualidade abriu. Use Qualidade para tentar novamente.';enterLiveControls();var liveQualityControl=$('wvQualityButton');if(liveQualityControl)liveQualityControl.focus();return}
  if(chosen.kind==='live'&&chosen._wvQualitySwap){detachMedia(v);mediaLoadingState(v,'ready');$('playMsg').textContent='Qualidade indisponível. Selecione outra qualidade.';enterLiveControls();var quality=$('wvQualityButton');if(quality)quality.focus();return}if(chosen.kind==='live'&&cinemaOnly&&(transient||chosen.previewHandoff)&&autoRetryCount<2){chosen.previewHandoff=false;autoRetryCount++;show('playRetry',false);mediaLoadingState(v,'opening','Reconectando transmissão…');$('playMsg').textContent='';clearTimeout(playbackRetryTimer);playbackRetryTimer=setTimeout(function(){playbackRetryTimer=null;retryPlayback()},autoRetryCount===1?0:1000);return}show('playRetry',true);if(chosen.kind==='live'&&chosen.previewHandoff){chosen.previewHandoff=false;if(autoRetryCount<2){autoRetryCount++;$('playMsg').textContent='Reconectando transmissão…';playbackRetryTimer=setTimeout(function(){playbackRetryTimer=null;retryPlayback()},750);return}}if(transient&&autoRetryCount<2){autoRetryCount++;var delay=autoRetryCount*1500;$('playMsg').textContent=message+' Reconectando ('+autoRetryCount+'/2)…';clearTimeout(playbackRetryTimer);playbackRetryTimer=setTimeout(function(){playbackRetryTimer=null;retryPlayback()},delay)}else $('playMsg').textContent=message+' Tente novamente ou volte ao catálogo.'},forceLibrary,{started:chosen._wvOpenStarted,audit:chosen._wvRetryAudit,startupLimit:chosen._wvWebVodRoute&&wvWebVodContext&&wvNativeVodFor(chosen)===wvWebVodContext.g?8000:chosen._wvUnifiedAuto&&(chosen._wvUnifiedVariants||[]).length>1?7500:25000,hlsChoice:liveUnifiedScoped(chosen)?liveUnifiedHlsChoice(chosen):null})}
-function retryPlayback(){if(!active||!playing||!chosen||retryBusy)return;clearMarathon();clearTimeout(playbackRetryTimer);playbackRetryTimer=null;retryBusy=true;$('playRetry').disabled=true;var item=chosen,serial=++playSerial,v=$('video'),deviceToken=token,revision=rev,preferredUrl=item.kind!=='live'&&v._wvMetric&&v._wvMetric.openMs!==undefined&&!v._wvMetric.linearOnly?item.url:null;if(item.kind!=='live'){var cause=lastMedia&&lastMedia.failure,known=['NETWORK','TIMEOUT','STALL','DECODE','FORMAT','HTTP','ADDRESS','ENGINE','AUTOPLAY','AUTH','REVISION','SERVICE','START','TS_TRANSPORT'];var previous=item._wvRetryAudit,code=known.indexOf(cause)>=0?cause:'UNKNOWN',recent=previous&&Array.isArray(previous.recent)?previous.recent.filter(function(c){return known.indexOf(c)>=0||c==='UNKNOWN'}).slice(-4):[];item._wvRetryAudit={count:Math.min(9999,((previous&&previous.count)||0)+1),cause:code,recent:recent.concat(code)};item._wvOpenStarted=Date.now();if(lastMedia){lastMedia.retryCount=item._wvRetryAudit.count;lastMedia.retryCause=item._wvRetryAudit.cause;lastMedia.retryCauses=item._wvRetryAudit.recent.slice()}}if(item.kind!=='live'&&resumeReady&&!v.seeking&&!(v.classList&&v.classList.contains&&v.classList.contains('hidden'))&&isFinite(v.currentTime)&&v.currentTime>=0)retryPosition=wvWebVodPosition(v);saveResume(true);resumeReady=false;if(item.kind==='live'&&cinemaOnly){beginFullLoading(v,item.name);mediaLoadingState(v,'opening','Reconectando transmissão…');show('playRetry',false)}detachMedia(v);$('playMsg').textContent=item.kind==='live'&&cinemaOnly?'':'Verificando licença e reabrindo transmissão…';
+function retryPlayback(){if(!active||!playing||!chosen||retryBusy||wvWebVodRetryLocked(chosen))return;clearMarathon();clearTimeout(playbackRetryTimer);playbackRetryTimer=null;retryBusy=true;$('playRetry').disabled=true;var item=chosen,serial=++playSerial,v=$('video'),deviceToken=token,revision=rev,preferredUrl=item.kind!=='live'&&v._wvMetric&&v._wvMetric.openMs!==undefined&&!v._wvMetric.linearOnly?item.url:null;if(item.kind!=='live'){var cause=lastMedia&&lastMedia.failure,known=['UPSTREAM_RATE','COMPAT_BUSY','NETWORK','TIMEOUT','STALL','DECODE','FORMAT','HTTP','ADDRESS','ENGINE','AUTOPLAY','AUTH','REVISION','SERVICE','START','TS_TRANSPORT'];var previous=item._wvRetryAudit,code=known.indexOf(cause)>=0?cause:'UNKNOWN',recent=previous&&Array.isArray(previous.recent)?previous.recent.filter(function(c){return known.indexOf(c)>=0||c==='UNKNOWN'}).slice(-4):[];item._wvRetryAudit={count:Math.min(9999,((previous&&previous.count)||0)+1),cause:code,recent:recent.concat(code)};item._wvOpenStarted=Date.now();if(lastMedia){lastMedia.retryCount=item._wvRetryAudit.count;lastMedia.retryCause=item._wvRetryAudit.cause;lastMedia.retryCauses=item._wvRetryAudit.recent.slice()}}if(item.kind!=='live'&&resumeReady&&!v.seeking&&!(v.classList&&v.classList.contains&&v.classList.contains('hidden'))&&isFinite(v.currentTime)&&v.currentTime>=0)retryPosition=wvWebVodPosition(v);saveResume(true);resumeReady=false;if(item.kind==='live'&&cinemaOnly){beginFullLoading(v,item.name);mediaLoadingState(v,'opening','Reconectando transmissão…');show('playRetry',false)}detachMedia(v);$('playMsg').textContent=item.kind==='live'&&cinemaOnly?'':'Verificando licença e reabrindo transmissão…';
  function valid(){return active&&playing&&chosen===item&&serial===playSerial&&token===deviceToken&&rev===revision}
  function requestDirect(action,args){if(!valid())return Promise.reject(Error('Reprodução alterada'));return boundedCheck('xtream/'+action,Object.assign({token:deviceToken,version:revision},args),30000)}
  function directToken(){if(item.kind==='episode'&&item.series_id)return requestDirect('resolve',{kind:'series',category:item.category,id:item.series_id}).then(function(d){return requestDirect('episodes',{item_token:d.token})}).then(function(rows){var ep=rows.find(function(e){return String(e.id)===String(item.id)});if(!ep)throw Error('Episódio indisponível.');return ep.token});if(item.kind==='episode')return Promise.resolve(item.token);return requestDirect('resolve',{kind:item.kind,category:item.category,id:item.id}).then(function(d){return d.token})}
@@ -8234,6 +8239,7 @@ var wvWebVodReasons={
  busy:'Serviço de preparação ocupado',probe_busy:'Serviço de inspeção ocupado',storage:'Armazenamento de preparação indisponível',
  remux_stop_unconfirmed:'O encerramento do remux não foi confirmado',attempt_cancelled:'Preparação cancelada',service_unavailable:'Serviço de preparação indisponível',
  missing_session:'A sessão de preparação desapareceu',invalid_response:'Resposta de preparação inválida',
+ upstream_rate_limited:'Limite de conexões do provedor (HTTP 429)',
  playback_deadline:'O player não abriu a mídia no prazo',original_failed:'O navegador não abriu a versão Original',
  unauthorised:'A autorização da reprodução não é mais válida'
 };
@@ -8246,6 +8252,38 @@ function wvWebVodSafeCode(value){
 function wvWebVodReason(err,fallback){
  return wvWebVodSafeCode(err&&err.diagnostic)||(err&&err.code===429?'busy':err&&(err.code===401||err.code===403)?'unauthorised':
    err&&err.invalidJson?'invalid_response':fallback)
+}
+// Only typed, bounded metadata from the local relay enters the report. Do not
+// infer upstream status from a generic 429 produced by WhoVision's own limits.
+function wvWebVodRateInfo(value){
+ if(!value||value.diagnostic!=='upstream_rate_limited'||value.upstream_status!==429)return null;
+ var n=value.retry_after_ms;
+ return {wait:typeof n==='number'&&isFinite(n)&&n>=0&&n<=9007199254740991?Math.ceil(n):0}
+}
+function wvWebVodHold(state,rate){
+ state.cooldownUntil=Math.max(state.cooldownUntil||0,Date.now()+rate.wait);
+ var wait=Math.max(0,Math.ceil((state.cooldownUntil-Date.now())/1000));
+ var text='O provedor limitou a reprodução (HTTP 429). '+wvWebVodWaitLabel(wait);
+ wvWebVodNote(state,'Provedor','upstream_rate_limited');
+ if(wait)state.media=state.media.concat(['Provedor · retry_after_ms: '+rate.wait]).slice(-8);
+ return text
+}
+function wvWebVodWaitLabel(seconds){
+ return seconds>900?'Aguarde o prazo do provedor antes de tentar novamente.':
+  seconds>0?'Aguarde '+seconds+' s antes de tentar novamente.':'Tente novamente em instantes.'
+}
+function wvWebVodCatalogOutcome(state,report){
+ if(!report||report.catalog_match!=='no_match'||state.catalogNoMatch)return;
+ state.catalogNoMatch=true;
+ state.media=state.media.concat(['Catálogo · nenhuma versão Full HD/HD equivalente encontrada.']).slice(-8)
+}
+function wvWebVodRetryLocked(item){
+ if(!wvWebVodEligible())return false;
+ var state=wvWebVodContext,g=wvNativeVodFor(item);
+ if(!state||state.g!==g||!(Date.now()<state.cooldownUntil))return false;
+ var left=Math.max(1,Math.ceil((state.cooldownUntil-Date.now())/1000));
+ $('playMsg').textContent='O provedor limitou a reprodução (HTTP 429). '+wvWebVodWaitLabel(left);
+ return true
 }
 function wvWebVodNote(state,stage,reason){
  var msg=wvWebVodSafeCode(reason);
@@ -8410,6 +8448,7 @@ function wvWebVodBlock(item,hadWeb,message,detailOnly){
  $('playMsg').textContent='';$('playRetry').focus()
 }
 function wvWebVodOriginal(item,hadWeb,state,offset,manual,cleanup){
+ if(wvWebVodRetryLocked(item))return false;
  if(!state||state.switching||wvNativeVodFor(item)!==state.g||(!manual&&state.originalTried)||!wvWebVodOriginalAllowed(state,$('video'),manual))return false;
  var native=$('video'),owner=hadWeb?chosen:null,old=native._wvWebVod;
  cleanup=cleanup||wvWebVodCancel()||wvWebVodRelease(old);
@@ -8454,6 +8493,7 @@ function wvWebVodCompatMse(){
 function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
  var g=wvNativeVodFor(item),v=$('video');
  if(!g)return false;
+ if(wvWebVodRetryLocked(item))return true;
  if(requested==null&&wvWebVodHasOpening(item))return true;
  var previous=wvWebVodCancel();
  var state=wvWebVodContext&&wvWebVodContext.g===g?wvWebVodContext:{g:g,meta:null,notes:[],media:[],route:'Preparação HLS',
@@ -8463,10 +8503,50 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
      offset=typeof requested==='number'?requested:hadWeb?(resumeReady&&!v.seeking?wvWebVodPosition(v):Number(retryPosition)||0):Number(item.resumeAt||item.position)||0;
  wvWebVodPending=op;
  function same(){return wvWebVodPending===op&&playSerial===op.serial&&wvNativeVodFor(item)===g&&(!hadWeb||playing&&chosen===owner)}
- function failed(reason,detailOnly){
+ function failed(reason,detailOnly,report){
   if(!same())return;
+  wvWebVodCatalogOutcome(state,report);
+  var rate=wvWebVodRateInfo(report);
+  if(!rate&&reason==='upstream_rate_limited')rate={wait:2000,reliable:false};
+  if(rate){
+   var message=wvWebVodHold(state,rate);
+   lastMedia={format:'Preparação HLS',failure:'UPSTREAM_RATE',wvVod:wvWebVodDiagnosticText(state)};
+   // Only retry once automatically, after the server's wait and small jitter.
+   // Closing the detail/player cancels this timer through the normal op path.
+   if(rate.reliable!==false&&rate.wait>0&&rate.wait<=6000&&!state.upstreamRetried){
+    state.upstreamRetried=true;
+    var stop=wvWebVodCancel();
+    op.session=null;op.pendingStart=false;wvWebVodPending=op;
+    if(hadWeb){mediaLoadingState(v,'opening',message);$('playMsg').textContent=message}
+    else detailPlaybackStatus(message);
+    var restartAt=state.cooldownUntil+150+Math.floor(Math.random()*200);
+    var stopped=stop?Promise.race([stop,new Promise(function(resolve){op.timer=setTimeout(function(){resolve(false)},1500)})]):Promise.resolve(true);
+    stopped.then(function(ok){
+     if(!same())return;
+     clearTimeout(op.timer);
+     if(!ok){
+      wvWebVodCancel();wvWebVodNote(state,'Encerramento do remux','remux_stop_unconfirmed');
+      lastMedia.wvVod=wvWebVodDiagnosticText(state);wvWebVodBlock(item,hadWeb,message);return
+     }
+     op.poll=setTimeout(function(){
+      if(!same())return;
+      wvWebVodCancel();wvWebVodLaunch(item,hadWeb,offset,forceRemux)
+     },Math.max(0,restartAt-Date.now()))
+    });
+    return
+   }
+   wvWebVodCancel();wvWebVodBlock(item,hadWeb,message);return
+  }
+  // A failing copy remux is not proof of missing HEVC hardware. Search the
+  // authorized catalogue only on a known legacy Fire Stick in this branch.
+  if(reason==='ffmpeg_failed'&&op.phase!=='probe'&&!compat&&!state.compatTried&&
+     legacyFireStick(navigator.userAgent)&&state.meta&&(Number(state.meta.width)>1920||Number(state.meta.height)>1080)){
+   state.compatTried=true;
+   wvWebVodNote(state,'Remux da versão 4K','ffmpeg_failed');
+   wvWebVodLaunch(item,hadWeb,offset,'compat_preflight');return
+  }
   var cleanup=wvWebVodCancel();wvWebVodNote(state,op.phase==='probe'?'Inspeção':'Remux/manifesto',reason);
-  lastMedia={format:'Preparação HLS',failure:reason==='remux_startup_timeout'||reason==='probe_timeout'?'TIMEOUT':'ENGINE',wvVod:wvWebVodDiagnosticText(state)};
+  lastMedia={format:'Preparação HLS',failure:reason==='compat_busy'?'COMPAT_BUSY':reason==='remux_startup_timeout'||reason==='probe_timeout'?'TIMEOUT':'ENGINE',wvVod:wvWebVodDiagnosticText(state)};
   if(forceRemux!=='compat'&&forceRemux!=='compat_preflight'&&reason!=='unauthorised'&&reason!=='remux_stop_unconfirmed'&&wvWebVodOriginal(item,hadWeb,state,offset,false,cleanup))return;
   var msg=detailOnly?wvWebVodMessage(state.meta):wvWebVodReasons[reason]+'. Não foi possível preparar a reprodução.';
   if(forceRemux==='compat'||forceRemux==='compat_preflight')msg+=' WV-4K-DECODER · Escolha Full HD (1080p). '+state.media.join(' · ');
@@ -8514,6 +8594,7 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   if(op.attempt)args.attempt=op.attempt;
   if(forceRemux==='compat_preflight')args.preflight=true;
   return boundedCheck(compat?'vod/remux/compat':'vod/remux/start',args,10500).then(function(r){
+   if(compat&&same())wvWebVodCatalogOutcome(state,r);
    if(compat&&same()&&r&&r.alternative_url){
     var alternate=wvNativeMediaUrl(r.alternative_url,location);
     if(alternate){op.pendingStart=false;begin(alternate,null,false,'Versão do catálogo');
@@ -8548,12 +8629,13 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   })
  }).catch(function(e){
   failed(wvWebVodReason(e,op.phase==='probe'?e&&e.timeout?'probe_timeout':'probe_failed':
-    e&&e.timeout?'remux_startup_timeout':'service_unavailable'))
+    e&&e.timeout?'remux_startup_timeout':'service_unavailable'),false,e)
  });
  function inspect(){
   return boundedCheck('vod/remux/probe',{token:op.token,native_video_url:g.url},12500).catch(function(e){
    var reason=wvWebVodReason(e,'');
-   if(!same()||['busy','probe_busy'].indexOf(reason)<0)throw e;
+   if(!same()||['busy','probe_busy'].indexOf(reason)<0||(op.busyWaits||0)>=3)throw e;
+   op.busyWaits=(op.busyWaits||0)+1;
    return new Promise(function(resolve,reject){
     op.poll=setTimeout(function(){if(!same()){resolve(null);return}inspect().then(resolve,reject)},350)
    })
@@ -8567,6 +8649,9 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   if(!same())return;
   boundedCheck('vod/remux/status',{token:session.token,session:session.session},1800).then(function(r){
    if(!same())return;
+   if(compat&&r&&r.state==='ready'&&r.package!=='validated'){
+    op.poll=setTimeout(function(){pollManifest(session)},400);return
+   }
    if(r&&r.state==='ready'){begin(session.url,session,session.forceLibrary,compat?'Compatível / H.264':session.forceLibrary?'Remux / HLS.js':'Remux / HLS nativo');return}
    if(r&&r.state==='starting'){
     if(op.progress&&r.progress){
@@ -8576,11 +8661,11 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
     }
     op.poll=setTimeout(function(){pollManifest(session)},400);return
    }
-   failed(wvWebVodSafeCode(r&&r.diagnostic)||(r&&r.state==='missing'?'missing_session':'invalid_response'))
+   failed(wvWebVodSafeCode(r&&r.diagnostic)||(r&&r.state==='missing'?'missing_session':'invalid_response'),false,r)
   },function(e){
    if(!same())return;
    var reason=wvWebVodReason(e,'');
-   if(reason){failed(reason);return}
+   if(reason){failed(reason,false,e);return}
    op.poll=setTimeout(function(){pollManifest(session)},400)
   })
  }
@@ -8630,12 +8715,34 @@ function wvWebVodUhdDecode(metric,meta,item){
  var m=meta||{};
  var uhd=metric&&(Number(metric.width)>1920||Number(metric.height)>1080||Number(m.width)>1920||Number(m.height)>1080||
   /\b(?:4k|uhd|2160p)\b/i.test(String(item&&item.name||''))&&m.video_codec==='hevc'&&/10/.test(m.pixel_format||''));
- if(!metric||!uhd||!(metric.mediaErrorCode===3||metric.failure==='DECODE')||metric.firstFrameMs!=null)return '';
+ if(!metric||!uhd||!(metric.mediaErrorCode===3||metric.mediaErrorCode===4||metric.failure==='DECODE')||metric.firstFrameMs!=null)return '';
  return 'Este vídeo é 4K. O descodificador deste aparelho pode não suportar 4K no navegador do MSX. Escolha Full HD (1080p) ou teste numa TV 4K ou no app nativo.'
 }
 function wvWebVodOnFault(v,item){
  var s=wvWebVodContext,m=v._wvMetric,g=wvNativeVodFor(item);
  if(!wvWebVodEligible()||!m||!s||!g||s.g!==g||!item._wvWebVodRoute)return false;
+ // Native video errors often omit the HTTP response status. Read the
+ // already-recorded cooldown (no additional upstream connection) first.
+ var probeUrl=item._wvWebVodRoute==='Versão do catálogo'?wvNativeMediaUrl(item.url,location):g.url;
+ if(!m.wvVodProviderChecked&&/\.(?:mkv|mp4|m4v|mov|webm|avi|mpg|mpeg|ts)$/.test(probeUrl||'')&&
+    ['NETWORK','TIMEOUT','START','DECODE','FORMAT','ENGINE'].indexOf(m.failure)>=0){
+  if(m.wvVodProviderPending)return true;
+  m.wvVodProviderPending=true;
+  var generation=playSerial;
+  function verified(rate){
+   if(!playing||chosen!==item||v._wvMetric!==m||generation!==playSerial||wvWebVodContext!==s)return;
+   m.wvVodProviderPending=false;m.wvVodProviderChecked=true;
+   if(rate){
+    var text=wvWebVodHold(s,rate);
+    m.failure='UPSTREAM_RATE';m.wvVod=wvWebVodDiagnosticText(s);
+    wvWebVodBlock(item,true,text);return
+   }
+   wvWebVodOnFault(v,item)
+  }
+  boundedCheck('vod/remux/provider-status',{token:token,native_video_url:probeUrl},1800).then(function(r){verified(wvWebVodRateInfo(r))},
+   function(e){verified(wvWebVodRateInfo(e))});
+  return true
+ }
  var compatible=item._wvWebVodRoute==='Compatível / H.264',catalog=item._wvWebVodRoute==='Versão do catálogo';
  var parts=wvWebVodMediaDetail(m),uhd=compatible||catalog?'':wvWebVodUhdDecode(m,s.meta,item);
  if(uhd&&typeof v.requestVideoFrameCallback!=='function'){
@@ -12499,11 +12606,14 @@ class Handler(BaseHTTPRequestHandler):
         if not service:return self.send(404,b'','text/plain')
         return service.serve(self,path,TV_MEDIA)
 
-    def native_relay_log(self,status,stage,*,wait_ms=None):
+    def native_relay_log(self,status,stage,*,wait_ms=None,elapsed_ms=None,layer=None,upstream_status=None,retry_after_ms=None):
         if self.rate('native-relay-diagnostic',1200,60):
             # No request URL, query, token, hostname, or origin supplied by a client.
             item={'method':self.command,'status':status,'stage':stage}
-            if wait_ms is not None:item['wait_ms']=wait_ms
+            item.update(layer=layer,upstream_status=upstream_status,retry_after_ms=retry_after_ms,
+                        wait_ms=wait_ms,elapsed_ms=elapsed_ms,exit_code=None,stderr_category=None,
+                        segments_ready=None,bytes_out=None,
+                        fallback_reason='upstream_rate_limited' if upstream_status==429 else None)
             print('msx_vod relay '+json.dumps(item),flush=True)
 
     def native_relay_origin(self,internal=False):
@@ -12583,6 +12693,9 @@ class Handler(BaseHTTPRequestHandler):
         if len(ranges)>1:return fail(416,'RANGE_REJECTED','Intervalo inválido')
         header=ranges[0] if ranges else None
         started=False
+        began=time.monotonic()
+        wait_ms=0
+        layer=None
         try:
             with TV_MEDIA.lease(parts[0],parts[1],self.authorized_tv_media,native=native) as (row,url,manifest), ExitStack() as relay_access:
                 ext=parts[1].rsplit('.',1)[-1]
@@ -12601,6 +12714,14 @@ class Handler(BaseHTTPRequestHandler):
                 if header:
                     try:(native_range if progressive_vod else browser_range)(header)
                     except ValueError:return fail(416,'RANGE_REJECTED','Intervalo inválido')
+                if native:
+                    access=vod_remux_http.relay_access(self.server)
+                    # Manifest/segment CDN requests use the same authorized
+                    # origin scope as the root asset, not a new cooldown key.
+                    provider=access.provider_key(row,row.refs[row.root][0])
+                    service=vod_remux_http.for_handler(self)
+                    layer=(service.input_layer(parts[0]) if internal and service else '1_native_4k')
+                    access.provider_check(provider)
                 reader=None
                 if progressive_vod and not internal:
                     reader=relay_access.enter_context(vod_remux_http.original_access(self,row,url))
@@ -12617,6 +12738,10 @@ class Handler(BaseHTTPRequestHandler):
                     if reader is None:
                         self.native_relay_log(503,'INPUT_WAIT_TIMEOUT',wait_ms=input_wait_ms)
                         return self.send(503,{'error':'A origem não liberou a leitura no prazo'})
+                    if not self.authorized_tv_media(row):raise PermissionError('Sessão inválida')
+                if native:
+                    relay_access.enter_context(access.provider(provider,reader))
+                    wait_ms=round((time.monotonic()-began)*1000)
                     if not self.authorized_tv_media(row):raise PermissionError('Sessão inválida')
                 def track_media_socket(sock):
                     if reader:reader.track(sock)
@@ -12661,7 +12786,8 @@ class Handler(BaseHTTPRequestHandler):
                     status=200 if head_length is not None else response.status
                     if native:self.native_relay_log(status,'REMUX_INPUT' if internal else
                         'HEAD_RANGE_FALLBACK' if head_length is not None else 'PROGRESSIVE_VOD' if progressive_vod else 'MEDIA',
-                        wait_ms=input_wait_ms if internal else None)
+                        wait_ms=wait_ms,elapsed_ms=round((time.monotonic()-began)*1000),layer=layer,
+                        upstream_status=response.status)
                     self.send_response(status)
                     for key,value in headers.items():self.send_header(key,value)
                     started=True;self.end_headers();self.close_connection=True
@@ -12672,6 +12798,13 @@ class Handler(BaseHTTPRequestHandler):
                         except (BrokenPipeError,ConnectionResetError):
                             # Browser seek/stop can cancel an outstanding range normally.
                             return
+        except vod_remux_http.ProviderLimited as error:
+            self.native_relay_log(429,'UPSTREAM_RATE_LIMITED',wait_ms=wait_ms,
+                elapsed_ms=round((time.monotonic()-began)*1000),layer=layer,
+                upstream_status=429,retry_after_ms=error.ms)
+            return vod_remux_http.provider_reply(self,error,headers={
+                'Access-Control-Allow-Origin':cors,'Vary':'Origin',
+                'Access-Control-Expose-Headers':'Retry-After'} if cors else None)
         except (PermissionError,RuntimeError,ValueError,OSError) as error:
             if started:
                 self.close_connection=True
@@ -12686,7 +12819,9 @@ class Handler(BaseHTTPRequestHandler):
             # Never log paths, hostnames, credentials, tickets or exception text.
             media_type='hls' if parts[1].endswith('.m3u8') else 'ts' if parts[1].endswith('.ts') else 'vod' if parts[1].endswith(('.mp4','.mkv')) else 'segment'
             print('WV_TV_MEDIA_ORIGIN '+json.dumps({'format':media_type,'reason':code,'upstream_status':origin_status}),flush=True)
-            if native:self.native_relay_log(502,code)
+            if native:self.native_relay_log(502,code,wait_ms=wait_ms,layer=layer,
+                                            elapsed_ms=round((time.monotonic()-began)*1000),
+                                            upstream_status=origin_status)
             return self.send(502,{'error':'Origem de mídia indisponível','diagnostic':code},
                 headers={'Access-Control-Allow-Origin':cors,'Vary':'Origin'} if cors else None)
 
@@ -13524,10 +13659,10 @@ class Handler(BaseHTTPRequestHandler):
                 except movie_favorites.FavoriteProblem as error:
                     return self.send(error.status,{'error':str(error)})
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
-            if path in (vod_remux_http.PREFIX+'probe',vod_remux_http.PREFIX+'start',vod_remux_http.PREFIX+'compat',vod_remux_http.PREFIX+'status',vod_remux_http.PREFIX+'stop'):
+            if path in (vod_remux_http.PREFIX+'probe',vod_remux_http.PREFIX+'provider-status',vod_remux_http.PREFIX+'start',vod_remux_http.PREFIX+'compat',vod_remux_http.PREFIX+'status',vod_remux_http.PREFIX+'stop'):
                 body=self.read_json(4096)
                 service=vod_remux_http.for_handler(self,server_class=BoundedHTTPServer,
-                    create=path.endswith(('/probe','/start','/compat')) and self.origin().startswith('https://'))
+                    create=path.endswith(('/probe','/provider-status','/start','/compat')) and self.origin().startswith('https://'))
                 if not service:return self.send(404,{'error':'Não encontrado'})
                 return service.post(self,path,body,TV_MEDIA)
             d=self.read_json(limit); now=int(time.time())

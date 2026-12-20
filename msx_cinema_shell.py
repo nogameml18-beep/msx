@@ -41,10 +41,6 @@ def cinema_remux_startup(html):
   status=webRemux?'not_required':status||wvMsxBridge().status;""")
     html = once(html, "'android_native_bridge':wvWebVodEligible()?'web_remux'",
                 "'android_native_bridge':webRemux?'web_remux'")
-    html = once(html, "   if(r&&r.state==='ready'){begin(session.url", """   if(compat&&r&&r.state==='ready'&&r.package!=='validated'){
-    op.poll=setTimeout(function(){pollManifest(session)},400);return
-   }
-   if(r&&r.state==='ready'){begin(session.url""")
     html = once(html, "if(forceRemux!=='compat'&&forceRemux!=='compat_preflight'&&reason!=='unauthorised'",
                 "if(forceRemux!=='compat'&&reason!=='unauthorised'")
     html = once(html, " if(s.compatTried&&(compatible||catalog)){\n  var job=v._wvWebVod;",

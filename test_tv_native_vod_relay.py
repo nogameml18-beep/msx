@@ -23,7 +23,7 @@ class NativeVodTests(unittest.TestCase):
     exchange=fixture.TvHttpsRelayTests.exchange
     post=fixture.TvHttpsRelayTests.post
 
-    def native_fixture(self,payload=None):
+    def native_fixture(self,payload=None,provider_limit=None):
         calls=[]
         if payload is None:payload=bytes(range(256))*16
         class Origin(BaseHTTPRequestHandler):
@@ -33,6 +33,12 @@ class NativeVodTests(unittest.TestCase):
                 path=urlsplit(self.path).path
                 ran=self.headers.get('Range')
                 calls.append((self.command,path,ran))
+                if path.endswith(('/provider-busy.mkv','/provider-busy.m3u8')) or (provider_limit and provider_limit.is_set()):
+                    self.send_response(429)
+                    self.send_header('Retry-After','27')
+                    self.send_header('Content-Length','0')
+                    self.end_headers()
+                    return
                 redirect=re.search(r'/r(301|302|307|308)\.mkv$',path)
                 if redirect:
                     self.send_response(int(redirect[1]))
