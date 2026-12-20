@@ -290,7 +290,7 @@ function create(root, cb) {
   cb=cb||{};
   var item=null,details={},opt={},rows=[],active=null,track=null,statusNode=null,playButton=null,favButton=null,laterButton=null,progress=null,fill=null;
   var visible=false,touch=false,measureFrame=0,paintFrame=0,loaded=false,limitY=0,lastArrow=0,lastKey='';
-  var images=[],imageJobs=[];
+  var images=[],imageJobs=[],portraits=Object.create(null),portraitKeys=[];
   root.setAttribute('role','application');
   root.setAttribute('aria-label','Detalhes do filme');
   root.tabIndex=-1;
@@ -302,6 +302,18 @@ function create(root, cb) {
     var custom=callback('isTouch');
     return typeof custom==='boolean'?custom:!!(document.body.classList.contains('wv-mobile-portrait') ||
       global.matchMedia&&global.matchMedia('(max-width:900px) and (orientation:portrait) and (pointer:coarse)').matches);
+  }
+  function keepPortraits() {
+    each(root.querySelectorAll('.wvmdPortrait img.wvmdLoaded'),function(img){
+      var url=img.getAttribute('src');
+      if(!url||!img.complete||!img.naturalWidth)return;
+      var index=portraitKeys.indexOf(url);
+      if(index>=0)portraitKeys.splice(index,1);
+      portraitKeys.push(url);portraits[url]=img;
+      img.parentNode.removeChild(img);
+    });
+    // Keep only decoded thumbnails; don't retain hidden detail trees or backdrops.
+    while(portraitKeys.length>48)delete portraits[portraitKeys.shift()];
   }
   function cancelImages() {
     images=[];
@@ -342,6 +354,11 @@ function create(root, cb) {
       if(src&&result.indexOf(src)<0)result.push(src);
     });
     if(!result.length)return;
+    if(kind==='portrait'&&portraits[result[0]]){
+      var cached=portraits[result[0]];
+      delete portraits[result[0]];portraitKeys.splice(portraitKeys.indexOf(result[0]),1);
+      add(p,cached);return;
+    }
     var img=node('img');img.alt='';img.setAttribute('decoding','async');
     img.setAttribute('loading','eager');img.setAttribute('referrerpolicy','no-referrer');
     add(p,img);images.push({img:img,src:result,at:0,row:row||null,timer:0});
@@ -421,7 +438,7 @@ function create(root, cb) {
   function draw(focusKey, keepTouch) {
     var scroll=keepTouch&&touch?root.scrollTop:0, prior=statusNode?statusNode.textContent:'',
         position=keepTouch&&!touch&&track?track.style.transform:'translate3d(0,0,0)';
-    cancelImages();empty(root);rows=[];active=null;loaded=false;limitY=0;
+    keepPortraits();cancelImages();empty(root);rows=[];active=null;loaded=false;limitY=0;
     track=add(root,node('div','wvmdTrack'));
     track.style.transform=position;
     var bRow=row('back',null);
@@ -593,6 +610,11 @@ function create(root, cb) {
     item=next||{};details=assign({},data);opt=assign({},options);
     visible=true;root.hidden=false;touch=mobile();root.classList.toggle('wvmdTouch',touch);
     statusNode=null;draw(opt.focusTarget,false);
+    if(touch&&opt.actorPosition){
+      var rail=root.querySelector('.wvmdCast .wvmdRailViewport');
+      root.scrollTop=opt.actorPosition.top;
+      if(rail)rail.scrollLeft=opt.actorPosition.left;
+    }
     if(!touch){try{root.focus({preventScroll:true});}catch(ignore){root.focus();}}
   }
   function patch(data,options) {
@@ -601,17 +623,18 @@ function create(root, cb) {
     if(data||wasLater!==!!opt.canLater){if(data)assign(details,data);draw(active&&active.key,true);}
     else labelActions();
   }
-  function hide() {
+  function hide(keep) {
     if(measureFrame)cancelFrame(measureFrame);
     if(paintFrame)cancelFrame(paintFrame);
     measureFrame=0;paintFrame=0;lastArrow=0;lastKey='';visible=false;loaded=false;root.hidden=true;cancelImages();
+    if(keep)keepPortraits();else{portraits=Object.create(null);portraitKeys=[];}
     root.removeAttribute('aria-activedescendant');empty(root);active=null;rows=[];track=null;statusNode=null;
     playButton=null;favButton=null;laterButton=null;progress=null;fill=null;
     item=null;details={};opt={};
   }
   function status(message) {if(statusNode)statusNode.textContent=text(message);}
   global.addEventListener('resize',onResize);
-  return {show:show, patch:patch, hide:hide, isVisible:function(){return visible;}, handleKey:handleKey,
+  return {show:show, patch:patch, hide:hide, initials:initials, isVisible:function(){return visible;}, handleKey:handleKey,
     focusControl:focusControl,captureFocus:function(){return active&&active.key;},status:status,
     destroy:function(){hide();global.removeEventListener('resize',onResize);}};
 }

@@ -32,7 +32,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
     open_page=fixture.HomeTvProfileCacheTests.open_page
     phone=phone_fixture.MobilePortraitTests.phone
 
-    def film_page(self, mobile=False, *, hold=False, size=None, ua=None, android_tv=False, rich=False, actor_state='complete'):
+    def film_page(self, mobile=False, *, hold=False, size=None, ua=None, android_tv=False, rich=False, actor_state='complete', actor_art_cases=False):
         page=self.phone((390,844)) if mobile else (
             self.open_page(user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LVY48F) Chrome/59.0 Safari/537.36 MSX')
             if os.environ.get('WV_DETAIL_THROTTLE')=='1' else self.page)
@@ -57,12 +57,22 @@ class MovieDetailBrowserTests(unittest.TestCase):
                                     'photo':ART if n%2 else ''} for n in range(1,13)],
                              related_category=[dict(self.related,id=str(n),name=f'Título relacionado {n}')
                                                for n in range(4,16)])
+        actor_rows=[self.related]
+        if actor_art_cases:
+            actor_rows.extend([
+                dict(self.missing,thumb='/api/device/artwork-thumb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                     tmdb_poster='https://image.tmdb.org/t/p/w185/filmography.jpg'),
+                dict(self.missing,id='19',name='Palhaço (2025) [DUB]',logo='https://art.example.net/broken.jpg')
+            ])
+            page.route('**/api/device/artwork-thumb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',lambda r:r.fulfill(status=404))
+            page.route('**/t/p/w185/filmography.jpg',lambda r:r.fulfill(content_type='image/png',body=picture))
+            page.route('https://art.example.net/broken.jpg',lambda r:r.fulfill(status=404))
         def enrich(route):
             params=route.request.post_data_json
             self.detail_calls.append(params)
             if params.get('actor') or params.get('actor_name'):
                 route.fulfill(json={'actor_search_state':actor_state,
-                                    'actor_results':[self.related] if str(params.get('actor'))=='7' and actor_state=='complete' else []})
+                                    'actor_results':actor_rows if str(params.get('actor'))=='7' and actor_state=='complete' else []})
             elif params.get('id')=='4':
                 route.fulfill(json=dict(MAIN,title='O Viajante',cast=[],related_category=[],related_year=[]))
             elif hold:
@@ -287,6 +297,60 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 self.code(page,166)
                 expect(actor).to_be_visible()
                 expect(root).to_have_attribute('aria-activedescendant',actor.get_attribute('id'))
+                page.close()
+
+    def test_actor_covers_cut_and_avatar_survive_real_navigation(self):
+        for mode in ('aftm','android_tv','mobile'):
+            with self.subTest(mode=mode):
+                mobile=mode=='mobile'
+                ua='Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX' if mode=='aftm' else None
+                page=self.film_page(
+                    mobile,ua=ua,android_tv=mode=='android_tv',actor_art_cases=True)
+                if mode=='aftm':
+                    cpu=page.context.new_cdp_session(page)
+                    cpu.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                detail=self.open_detail(page,mobile)
+                root=detail.locator('#wvMovieDetails')
+                actor=root.get_by_role('button',name=re.compile('Ana Luz'))
+                expect(actor.locator('img.wvmdLoaded')).to_have_count(1)
+                actor.evaluate("b=>{window.beforeCast=b.querySelector('img');window.castSrc=window.beforeCast.getAttribute('src')}")
+                if mobile:actor.tap()
+                else:
+                    page.keyboard.press('ArrowDown')
+                    expect(root).to_have_attribute('aria-activedescendant','wvmd-actor-0')
+                    page.keyboard.press('Enter')
+                overlay=detail.locator('#wvMovieActorSearch')
+                def assert_surface(actor_mode):
+                    surface=overlay if actor_mode else root
+                    expect(surface).to_be_visible()
+                    expect(root if actor_mode else overlay).to_be_hidden()
+                    for element in (detail,surface):
+                        expect(element).to_have_css('background-color','rgb(8, 10, 18)')
+                        expect(element).to_have_css('opacity','1')
+                        expect(element).to_have_css('transition-property','none')
+                        expect(element).to_have_css('animation-name','none')
+                assert_surface(True)
+                first=overlay.locator('#wvActorResult0')
+                expect(first.locator('img')).to_have_attribute('src',re.compile('artwork-thumb/'))
+                page.wait_for_function("document.querySelector('#wvActorResult0 img').naturalWidth > 0")
+                backup=overlay.locator('#wvActorResult1 img')
+                expect(backup).to_have_attribute('src',re.compile('filmography.jpg$'))
+                expect(backup).to_be_visible()
+                page.wait_for_function("document.querySelector('#wvActorResult1 img').naturalWidth > 0")
+                expect(overlay.locator('#wvActorResult2 .wvActorInitials')).to_have_text('PA')
+                if mobile:first.tap()
+                else:
+                    page.keyboard.press('ArrowDown')
+                    page.keyboard.press('Enter')
+                expect(root.locator('#detailTitle')).to_have_text('O Viajante')
+                assert_surface(False)
+                self.code(page,4 if mobile else 461)
+                assert_surface(True)
+                self.code(page,4 if mobile else 461)
+                assert_surface(False)
+                self.assertTrue(actor.locator('img').evaluate(
+                    "img=>img===window.beforeCast&&img.getAttribute('src')===window.castSrc&&img.naturalWidth>0&&getComputedStyle(img).visibility==='visible'"))
+                if not mobile:expect(root).to_have_attribute('aria-activedescendant','wvmd-actor-0')
                 page.close()
 
     def test_actor_overlay_mobile_unavailable_does_not_claim_no_matches(self):

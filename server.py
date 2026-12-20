@@ -11537,6 +11537,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {'legacy_index':index,'_wvLegacyIndex':index,'_wvLegacyVersion':revision,
                         'id':index,'kind':'movie','name':movie_meta.text(name),
                         'category':group,'group':group,'category_name':group,'logo':record.get('logo',''),
+                        'poster':record.get('poster'),'cover':record.get('cover'),'stream_icon':record.get('stream_icon'),
                         'year':record.get('year'),'cast':record.get('cast') or record.get('actors'),
                         'original_title':record.get('original_title')}
             item=legacy_row(raw[ix],ix)
@@ -11647,11 +11648,17 @@ class Handler(BaseHTTPRequestHandler):
                     key=(title,year) if title else None
                 else:key=movie_meta.title_key(name)
                 if not key or key in shown or not when(row,key,year):continue
-                cover,thumb=artwork(row.get('_relay_logo') or row.get('poster') or row.get('cover') or row.get('logo') or row.get('stream_icon'))
+                cover=thumb=''
+                for field in ('_relay_logo','poster','cover','logo','stream_icon'):
+                    cover,thumb=artwork(row.get(field))
+                    if cover or thumb:break
+                tmdb_poster=match.poster(row) if is_actor else ''
+                if tmdb_poster and not static_url(tmdb_poster,private,tmdb=True):tmdb_poster=''
                 row={k:row[k] for k in ('id','seq','category','direct','token','legacy_index','_wvLegacyIndex','_wvLegacyVersion') if k in row}
                 label=movie_meta.text(group,160,private)
                 row.update(name=name,kind='movie',version=revision,year=year,logo=cover,
                            thumb=thumb,category_name=label,group=label)
+                if tmdb_poster:row['tmdb_poster']=tmdb_poster
                 if not row.get('direct'):row['category']=label
                 shown.add(key)
                 found.append(row)
