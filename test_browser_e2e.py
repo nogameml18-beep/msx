@@ -894,7 +894,7 @@ class BrowserTests(unittest.TestCase):
                     cards.first.click()
                     expect(page.locator('#detail')).to_be_visible()
                     page.locator('#detailFav').click()
-                    expect(page.locator('#detailFav')).to_contain_text('Remover')
+                    expect(page.locator('#detailFav')).to_contain_text('Favoritado')
                     page.locator('#detailPlay').click()
                     expect(page.locator('#play')).to_be_visible()
                     page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)

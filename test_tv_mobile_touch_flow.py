@@ -27,18 +27,15 @@ class MobileTouchFlowTests(unittest.TestCase):
                 hero.locator('.heroInfoButton').tap()
                 detail=page.locator('#detail')
                 expect(detail).to_be_visible()
-                self.assert_back_target(button,width,height)
-                expect(detail.locator('#wvMobileBack')).to_be_visible()
-                # The fixed top action stays above the panel, without
-                # consuming the bottom-navigation exclusion of the overlay.
-                back_box=button.bounding_box()
-                panel=detail.locator('.detailCinema').bounding_box()
+                movie_back=detail.locator('#detailClose')
+                self.assert_back_target(movie_back,width,height)
+                expect(button).to_be_hidden()  # The film owns one back affordance.
+                panel=detail.locator('#wvMovieDetails').bounding_box()
                 nav=page.locator('#mobileNav').bounding_box()
-                self.assertLessEqual(back_box['y']+back_box['height'],panel['y'])
                 self.assertLessEqual(panel['y']+panel['height'],nav['y'])
                 detail.locator('#detailTitle').tap()
                 expect(detail).to_be_visible()
-                self.tap_backdrop(page,detail,width)
+                movie_back.tap()
                 expect(detail).to_be_hidden()
                 expect(button).to_be_hidden()
                 page.locator('#searchShortcut').tap()

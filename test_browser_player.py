@@ -32,7 +32,7 @@ def provider(url):
     elif action.endswith('_categories'):result=[{'category_id':'1','category_name':'Ação e aventura'}]
     elif action=='get_series':result=[{'series_id':8,'category_id':'1','name':'Série de ação','cover':'https://art.example.invalid/portrait.svg'}]
     elif action=='get_series_info':result={'info':{'plot':'Uma aventura'},'episodes':{'2':[{'id':'11','title':'Final da temporada seguinte','episode_num':1,'container_extension':'webm'}],'1':[{'id':'10','title':'Segundo episódio','episode_num':2,'container_extension':'webm'},{'id':'9','title':'Piloto','episode_num':1,'container_extension':'webm'}]}}
-    elif action=='get_vod_info':result={'info':{'plot':'Sinopse de teste realista','genre':'Ação','duration':'00:45'}}
+    elif action=='get_vod_info':result={'info':{'plot':'Sinopse de teste realista','genre':'Ação','duration':'00:45:00'}}
     elif action=='get_short_epg':result={'epg_listings':[{'title':'Notícias','start_timestamp':'1700000000','stop_timestamp':'1700003600'}]}
     elif action=='get_live_streams':result=[{'stream_id':n,'category_id':'1','name':'Canal teste '+str(n)} for n in (2,3,4)]
     elif action=='get_vod_streams':result=[{'stream_id':n,'category_id':'1','name':'Filme '+str(n),'genre':'Ação','container_extension':'webm','stream_icon':'https://art.example.invalid/portrait.svg'} for n in range(1,64)]
@@ -146,7 +146,9 @@ class BrowserTests(unittest.TestCase):
             jobs.direct.playback=playback
             page.route('**/movie.webm',lambda route:route.fulfill(path=clip,content_type='video/webm'))
             page.locator('.homeSection .tile').first.click()
-            expect(page.locator('#detailFacts .detailFact')).to_have_count(4)
+            expect(page.locator('#detailFacts .detailFact')).to_have_count(1)
+            expect(page.locator('#detailFacts')).not_to_contain_text(re.compile('undefined|null|NaN'))
+            expect(page.get_by_role('heading',name='Sobre o filme')).to_be_visible()
             page.locator('#detailPlay').click()
             page.wait_for_function("document.querySelector('#video').currentTime>0.1",timeout=6000)
             expect(page.locator('.wvFullLoading')).to_be_hidden()
@@ -291,11 +293,16 @@ class BrowserTests(unittest.TestCase):
                     match.click()
                     expect(page.locator('#detailSynopsis')).to_contain_text('Sinopse de teste realista')
                     expect(page.locator('#detailFacts')).to_contain_text('Gênero')
-                    expect(page.locator('#detailFacts')).to_contain_text('00:45')
+                    expect(page.locator('#detailFacts')).to_contain_text('45 min')
                     # D-pad and Tab stay in the dialog; remote Back restores the selected tile.
-                    page.locator('#detailClose').focus()
+                    movie=page.locator('#wvMovieDetails')
+                    expect(movie).to_be_focused()
+                    expect(movie).to_have_attribute('aria-activedescendant','detailPlay')
+                    page.keyboard.press('ArrowUp')
+                    expect(movie).to_have_attribute('aria-activedescendant','detailClose')
                     page.keyboard.press('Tab')
-                    expect(page.locator('#detailPlay')).to_be_focused()
+                    expect(movie).to_be_focused()
+                    expect(movie).to_have_attribute('aria-activedescendant','detailPlay')
                     page.keyboard.press('ArrowDown')
                     self.assertTrue(page.evaluate("document.getElementById('detail').contains(document.activeElement)"))
                     page.keyboard.press('Escape')

@@ -147,7 +147,11 @@ class MsxNativeVodUiTests(unittest.TestCase):
             self.assertEqual([row['ticket'] for row in stops],[web_ticket])
             self.assertNotIn('A'*43,json.dumps(stops))
         expect(page.locator('#detail')).to_be_visible()
-        expect(page.locator('#detailPlay')).to_be_focused()
+        if series:
+            expect(page.locator('#detailPlay')).to_be_focused()
+        else:
+            expect(page.locator('#wvMovieDetails')).to_be_focused()
+            expect(page.locator('#wvMovieDetails')).to_have_attribute('aria-activedescendant','detailPlay')
         expect(page.locator('#play')).to_be_hidden()
         self.assertEqual(parse_qs(urlsplit(page.url).query),{'from':['msx']})
         self.assertFalse(errors)

@@ -95,7 +95,10 @@ class Msx4kPipelineTests(unittest.TestCase):
             native=urlsplit(reply['native_video_url']).path
             self.assertEqual(props['trigger:back'],'link:'+origin+'/tv?from=msx#wv-msx-launch=real-launch-123')
             page.goto(props['trigger:back'][5:])
-            expect(page.locator('#detailPlay')).to_be_focused()
+            expect(page.locator('#detailTitle')).to_have_text(name)
+            # The cinematic dialog keeps DOM focus on its virtual owner.
+            expect(page.locator('#wvMovieDetails')).to_be_focused()
+            expect(page.locator('#wvMovieDetails')).to_have_attribute('aria-activedescendant','detailPlay')
             expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Cinema 4K')
             expect(page.locator('#wvEntryProfiles')).to_have_count(0)
             self.assertFalse(page.evaluate("Boolean(document.getElementById('video').getAttribute('src'))"))
