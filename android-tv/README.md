@@ -33,10 +33,14 @@ cd android
 ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-O APK é assinado apenas com a chave de depuração do ambiente de compilação. O
-workflow não publica em lojas, não faz deploy e não usa credenciais de produção.
-Se o teste seguinte tiver assinatura diferente, será necessário desinstalar
-o APK anterior, o que pode apagar os dados locais desse app.
+O APK de teste continua assinado pela chave de depuração do ambiente. Na branch
+`android-tv-apk-v1`, pushes e execuções manuais com os quatro Secrets de
+assinatura também produzem o artefato **WhoVision-AndroidTV-stable**, contendo
+`WhoVision-AndroidTV.apk` (release), o checksum SHA-256 e a impressão digital
+do certificado. Pull requests nunca recebem a chave privada. Sem os quatro
+Secrets (todos ausentes), só o artefato debug é produzido. Configuração parcial
+ou inválida falha em vez de publicar um APK com outra assinatura silenciosamente.
+O workflow não publica em lojas nem faz deploy.
 
 **Somente para testes iniciais.** Por solicitação, o APK debug permite HTTP e
 conteúdo misto e habilita as ferramentas de depuração do WebView. Não distribua
@@ -45,6 +49,41 @@ permissões e a depuração, e defina a estratégia de assinatura de produção.
 
 Homologação física: instalar em Android TV e em TV Box, conferir a abertura
 em paisagem, setas/OK/Voltar, login/ativação, reprodução e retorno ao launcher.
+
+## Configurar a assinatura estável
+
+Se já existir um APK de distribuição instalado, use **a mesma chave privada e
+cadeia de assinatura** desse APK. Criar uma nova chave é apropriado somente para
+iniciar um canal novo. Em um computador confiável e fora do repositório:
+
+```sh
+umask 077
+keytool -genkeypair -v -storetype PKCS12 -keystore whovision-release.p12 \
+  -alias whovision-release -keyalg RSA -keysize 3072 -sigalg SHA256withRSA -validity 10000
+base64 < whovision-release.p12 | tr -d '\r\n' > whovision-release.p12.b64
+```
+
+No GitHub, em Settings → Secrets and variables → Actions, configure
+`ANDROID_KEYSTORE_BASE64` com o conteúdo do arquivo `.b64`,
+`ANDROID_KEYSTORE_PASSWORD` com a senha do arquivo, `ANDROID_KEY_ALIAS` com
+`whovision-release` e `ANDROID_KEY_PASSWORD` com a senha da chave (a mesma
+senha do arquivo no exemplo PKCS12). Não envie chaves nem senhas por chat.
+Guarde cópia offline protegida da chave e remova o arquivo Base64 local quando
+terminar. Compare a impressão digital do certificado no primeiro APK estável com
+a da chave e nos APKs seguintes. Use o artefato estável para atualizações,
+nunca o debug. Para um build local release, configure essas mesmas variáveis
+exceto `ANDROID_KEYSTORE_BASE64`, usando `ANDROID_KEYSTORE_PATH` para indicar
+o arquivo da chave, e rode `./gradlew :app:assembleRelease` na pasta android.
+
+Desde o Android 8, o `ANDROID_ID` é específico à combinação de chave de
+assinatura, usuário e aparelho. O MAC derivado permanece entre limpezas,
+atualizações e reinstalações **sob essa mesma combinação** (sujeito às exceções
+do sistema, por exemplo quando o app já estava instalado antes de uma migração
+para Android 8). Instalações de debug com outra chave não aceitam atualização
+direta e podem produzir outro MAC após a troca. Planeje a migração/revínculo
+autorizado antes da troca; não há como garantir preservação do MAC entre
+assinaturas diferentes. No Google Play, verifique o certificado de assinatura
+do app distribuído (não apenas o da chave de upload).
 
 ## Atualização no APK
 

@@ -5,3 +5,7 @@ node_modules/
 *.keystore
 .env*
 out/
+out-stable/
+*.p12
+*.jks
+*.keystore
