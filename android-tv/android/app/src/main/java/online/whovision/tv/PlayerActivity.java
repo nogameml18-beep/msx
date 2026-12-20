@@ -50,6 +50,17 @@ import java.util.List;
 @UnstableApi
 public class PlayerActivity extends AppCompatActivity {
     static final int LIVE_FAVORITE = 1;
+    static final int VOD_CHECKPOINT = 2;
+    static final String CHECKPOINT_RECEIVER = "wvCheckpointReceiver";
+    private final NativePlaybackCheckpoint checkpoint = new NativePlaybackCheckpoint();
+    private ResultReceiver checkpointReceiver;
+    private final Runnable checkpointTick = new Runnable() {
+        @Override public void run() {
+            if (checkpointReceiver == null || player == null || ended || isFinishing()) return;
+            if (player.isPlaying()) emitCheckpoint(false);
+            handler.postDelayed(this, NativePlaybackCheckpoint.INTERVAL_MS);
+        }
+    };
     private String exitReason = "";
     private boolean liveFailed;
     private final Runnable retry = this::prepare;
@@ -86,6 +97,7 @@ public class PlayerActivity extends AppCompatActivity {
             getWindow().setAttributes(lp);
         }
         live = getIntent().getBooleanExtra("live", false);
+        if (!live) checkpointReceiver = getIntent().getParcelableExtra(CHECKPOINT_RECEIVER);
         position = state == null ? getIntent().getLongExtra("position", 0) : state.getLong("position");
         if (state != null) {
             duration = state.getLong("duration");
@@ -232,6 +244,10 @@ public class PlayerActivity extends AppCompatActivity {
                 if (playing) handler.postDelayed(stable, 20000);
             }
 
+            @Override public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+                if (!playWhenReady) emitCheckpoint(true);
+            }
+
             @Override public void onPlayerError(PlaybackException error) {
                 errorCode = error.errorCode;
                 if (!live && error.errorCode >= PlaybackException.ERROR_CODE_DECODER_INIT_FAILED &&
@@ -259,6 +275,22 @@ public class PlayerActivity extends AppCompatActivity {
             }
         });
         prepare();
+        if (checkpointReceiver != null) handler.postDelayed(checkpointTick, NativePlaybackCheckpoint.INTERVAL_MS);
+    }
+
+    private void emitCheckpoint(boolean immediate) {
+        if (live || ended || checkpointReceiver == null || player == null || isFinishing()) return;
+        long current = player.getCurrentPosition(), total = player.getDuration();
+        if (!checkpoint.record(SystemClock.elapsedRealtime(), current, total, immediate)) return;
+        Bundle sample = new Bundle();
+        sample.putLong("positionMs", current);
+        sample.putLong("durationMs", total);
+        checkpointReceiver.send(VOD_CHECKPOINT, sample);
+    }
+
+    @Override protected void onPause() {
+        emitCheckpoint(true);
+        super.onPause();
     }
 
     private List<MediaCodecInfo> preferredDecoders(String mime, boolean secure, boolean tunneling)
@@ -453,6 +485,7 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     @Override protected void onStop() {
+        emitCheckpoint(true);
         remember();
         handler.removeCallbacksAndMessages(null);
         recoveryPending = false;
