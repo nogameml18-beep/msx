@@ -39,6 +39,33 @@ class ArtworkThumbTests(unittest.TestCase):
         now[0]+=thumbs.TICKET_AGE+1
         self.assertIsNone(cache.grant(ticket))
 
+    def test_concurrent_catalog_and_actor_requests_share_the_decoded_jpeg(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError
+        started,release=threading.Event(),threading.Event()
+        encoded=artwork()
+        def upstream(_):
+            started.set()
+            self.assertTrue(release.wait(3))
+            return encoded,'image/png'
+        fetch=MagicMock(side_effect=upstream)
+        cache=thumbs.ArtworkThumbs(fetch=fetch)
+        url='http://covers.example.org/posters/public.png'
+        home=cache.grant(cache.issue(url,('first','catalog','r1')).removeprefix(thumbs.PREFIX))
+        actor=cache.grant(cache.issue(url,('second','catalog','r1')).removeprefix(thumbs.PREFIX))
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            original=executor.submit(cache.render,home)
+            self.assertTrue(started.wait(2))
+            duplicate=executor.submit(cache.render,actor)
+            try:
+                with self.assertRaises(TimeoutError):duplicate.result(timeout=.10)
+            finally:release.set()
+            original_jpeg=original.result(timeout=2)
+            self.assertIsNotNone(original_jpeg)
+            self.assertEqual(duplicate.result(timeout=2),original_jpeg)
+        self.assertTrue(original_jpeg.startswith(b'\xff\xd8'))
+        fetch.assert_called_once()
+
     def test_static_asset_and_credentials_validation(self):
         for raw in ('file:///logo.png','https://covers.example.org/logo.png',
                 'https://covers.example.org/images/logo.png?token=foo',

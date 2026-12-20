@@ -323,11 +323,11 @@ function create(root, cb) {
   }
   function keepPortraits() {
     each(root.querySelectorAll('.wvmdPortrait img.wvmdLoaded'),function(img){
-      var url=img.getAttribute('src');
-      if(!url||!img.complete||!img.naturalWidth)return;
-      var index=portraitKeys.indexOf(url);
+      var key=img._wvPortraitKey;
+      if(!key||!img.complete||!img.naturalWidth)return;
+      var index=portraitKeys.indexOf(key);
       if(index>=0)portraitKeys.splice(index,1);
-      portraitKeys.push(url);portraits[url]=img;
+      portraitKeys.push(key);portraits[key]=img;
       img.parentNode.removeChild(img);
     });
     // Keep only decoded thumbnails; don't retain hidden detail trees or backdrops.
@@ -372,7 +372,7 @@ function create(root, cb) {
     job.timer=setTimeout(function(){finish(false);},4000);
     img.src=job.src[0];
   }
-  function image(p, url, kind, row) {
+  function image(p, url, kind, row, actorKey) {
     var prepared=Array.isArray(url),urls=prepared?url:[url], result=[];
     each(urls,function(value){
       if(!text(value))return;
@@ -380,12 +380,15 @@ function create(root, cb) {
       if(src&&result.indexOf(src)<0)result.push(src);
     });
     if(!result.length)return;
-    if(kind==='portrait'&&portraits[result[0]]){
-      var cached=portraits[result[0]];
-      delete portraits[result[0]];portraitKeys.splice(portraitKeys.indexOf(result[0]),1);
+    // A provider can use one portrait URL for different roles. Keep
+    // the mounted image by film and cast entry, not just the HTTP URL.
+    var key=kind==='portrait'?JSON.stringify([item.version,item.id,item.seq,item._wvLegacyIndex,actorKey,result[0]]):'';
+    if(key&&portraits[key]){
+      var cached=portraits[key];
+      delete portraits[key];portraitKeys.splice(portraitKeys.indexOf(key),1);
       add(p,cached);return;
     }
-    var img=node('img');img.alt='';img.setAttribute('decoding','async');
+    var img=node('img');img.alt='';img._wvPortraitKey=key;img.setAttribute('decoding','async');
     img.setAttribute('loading','eager');img.setAttribute('referrerpolicy','no-referrer');
     if(kind==='poster'){img.width=154;img.height=231;}
     var near=kind==='backdrop'||row&&row.items.length<=(kind==='poster'?6:3);
@@ -459,7 +462,7 @@ function create(root, cb) {
       visual.setAttribute('aria-hidden','true');
       var posters=actor?entry.photo:callback('posters',[entry])||
           [entry.thumb,entry.poster,entry.cover,entry.logo,entry.stream_icon,entry.backdrop];
-      image(visual,posters,actor?'portrait':'poster',r);
+      image(visual,posters,actor?'portrait':'poster',r,actor?[entry.tmdb_person_id||entry.id,title,entry.character,card.id]:null);
       add(card,node('strong','wvmdCardName',title));
       if(actor&&text(entry.character))add(card,node('span','wvmdCardDetail',text(entry.character)));
     });

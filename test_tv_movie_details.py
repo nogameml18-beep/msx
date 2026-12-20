@@ -59,6 +59,9 @@ class MovieDetailBrowserTests(unittest.TestCase):
                                                for n in range(4,16)])
         actor_rows=[self.related]
         if actor_art_cases:
+            # Two real cast nodes can share a placeholder or provider portrait.
+            # The earlier URL-only cache lost one and flashed its initials on Back.
+            self.main['cast']=[dict(person,photo=ART) for person in MAIN['cast']]
             actor_rows.extend([
                 dict(self.missing,thumb='/api/device/artwork-thumb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
                      tmdb_poster='https://image.tmdb.org/t/p/w185/filmography.jpg'),
@@ -359,13 +362,14 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 page.close()
 
     def test_actor_covers_cut_and_avatar_survive_real_navigation(self):
-        for mode in ('aftm','android_tv','mobile'):
+        for mode in ('aftm','msx_cinema','android_tv','mobile'):
             with self.subTest(mode=mode):
                 mobile=mode=='mobile'
-                ua='Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX' if mode=='aftm' else None
+                ua='Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX' if mode in ('aftm','msx_cinema') else None
                 page=self.film_page(
-                    mobile,ua=ua,android_tv=mode=='android_tv',actor_art_cases=True)
-                if mode=='aftm':
+                    mobile,ua=ua,android_tv=mode=='android_tv',actor_art_cases=True,
+                    msx_entry='/msx/cinema?from=msx' if mode=='msx_cinema' else None)
+                if mode in ('aftm','msx_cinema'):
                     cpu=page.context.new_cdp_session(page)
                     cpu.send('Emulation.setCPUThrottlingRate',{'rate':6})
                 detail=self.open_detail(page,mobile)
@@ -373,6 +377,9 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 actor=root.get_by_role('button',name=re.compile('Ana Luz'))
                 expect(actor.locator('img.wvmdLoaded')).to_have_count(1)
                 actor.evaluate("b=>{window.beforeCast=b.querySelector('img');window.castSrc=window.beforeCast.getAttribute('src')}")
+                other=root.get_by_role('button',name=re.compile('Davi Serra')).locator('img')
+                expect(other).to_have_class('wvmdLoaded')
+                other.evaluate('img=>{window.beforeOtherCast=img}')
                 if mobile:actor.tap()
                 else:
                     page.keyboard.press('ArrowDown')
@@ -409,6 +416,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 assert_surface(False)
                 self.assertTrue(actor.locator('img').evaluate(
                     "img=>img===window.beforeCast&&img.getAttribute('src')===window.castSrc&&img.naturalWidth>0&&getComputedStyle(img).visibility==='visible'"))
+                self.assertTrue(other.evaluate('img=>img===window.beforeOtherCast&&img.naturalWidth>0'))
                 if not mobile:expect(root).to_have_attribute('aria-activedescendant','wvmd-actor-0')
                 page.close()
 

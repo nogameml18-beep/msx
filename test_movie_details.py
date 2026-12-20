@@ -297,7 +297,9 @@ class ActorFilmographyHttpTests(unittest.TestCase):
         categories=[{'category_id':'1','category_name':'Action'}, {'category_id':'2','category_name':'Drama'},
                     {'category_id':'3','category_name':'XXX'}]
         streams=[{'stream_id':'1','category_id':'1','name':'Selected (2020)'},
-                 {'stream_id':'2','category_id':'2','name':'Visible (2021)','cast':'Átora, Other'},
+                 {'stream_id':'2','category_id':'2','name':'Visible (2021)','cast':'Átora, Other',
+                  'stream_icon':'http://cdn.example.invalid/images/privateFixture/poster.jpg',
+                  'cover_big':'http://cdn.example.invalid/posters/safe.png'},
                  {'stream_id':'3','category_id':'3','name':'Forbidden (2021)','cast':'Átora'},
                  {'stream_id':'4','category_id':'2','name':'Similar (2021)','cast':'Distinta Átora'}]
         def upstream(_owner,_revision,_source,action,**params):
@@ -317,6 +319,9 @@ class ActorFilmographyHttpTests(unittest.TestCase):
             self.assertEqual(result['actor_search_state'],'partial')
             self.assertEqual([x['name'] for x in result['actor_results']],['Visible (2021)'])
             self.assertEqual(result['actor_results'][0]['category'],'2')
+            self.assertRegex(result['actor_results'][0]['thumb'],r'^/api/device/artwork-thumb/[A-Za-z0-9_-]{32}$')
+            self.assertEqual(result['actor_results'][0]['logo'],'')
+            self.assertNotIn('cdn.example.invalid',str(result))
             self.assertNotIn('privateFixture',str(result))
             self.assertEqual(self.post(url,{**payload,'actor_name':'Stranger'})[0],404)
             tmdb.assert_called_once_with('Átora')

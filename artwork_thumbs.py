@@ -96,7 +96,7 @@ class ArtworkThumbs:
         self.by_content={}
         self.cache=OrderedDict()
         self.used=0
-        self.pending=set()
+        self.pending={}
         self.capacity,self.bytes_limit,self.fetch,self.clock=capacity,bytes_limit,fetch,clock
 
     def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False):
@@ -132,8 +132,25 @@ class ArtworkThumbs:
                     self.cache.move_to_end(key)
                     return item[1]
                 self.used-=len(self.cache.pop(key)[1])
-            if key in self.pending or not self.admitted.acquire(blocking=False):return None
-            self.pending.add(key)
+            if not self.admitted.acquire(blocking=False):return None
+            ready=self.pending.get(key)
+            leader=ready is None
+            if leader:
+                ready=self.pending[key]=threading.Event()
+        if not leader:
+            # The library and actor results can request the same poster at
+            # once. Share the authorized render instead of treating a cold,
+            # already-running download as a missing poster. Followers hold
+            # bounded admission, never worker slots or the thumbnail lock.
+            try:
+                if not ready.wait(3.0):return None
+                with self.lock:
+                    item=self.cache.get(key)
+                    if item and item[0]>self.clock():
+                        self.cache.move_to_end(key)
+                        return item[1]
+                return None
+            finally:self.admitted.release()
         acquired=False
         try:
             acquired=self.slots.acquire(timeout=0.8)
@@ -154,6 +171,7 @@ class ArtworkThumbs:
             return None
         finally:
             with self.lock:
-                self.pending.discard(key)
+                self.pending.pop(key,None)
+                ready.set()
                 if acquired:self.slots.release()
                 self.admitted.release()

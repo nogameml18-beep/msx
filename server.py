@@ -11912,8 +11912,10 @@ class Handler(BaseHTTPRequestHandler):
                     key=movie_meta.title_key(name)
                 if not key or key in shown or not when(row,key,year):continue
                 cover=thumb=''
-                for field in ('_relay_logo','poster','cover','logo','stream_icon'):
-                    cover,thumb=artwork(row.get(field))
+                art_candidates=row.get('_artwork_options') or []
+                art_candidates=art_candidates+[row.get(field) for field in ('_relay_logo','poster','cover','logo','stream_icon')]
+                for candidate_art in art_candidates:
+                    cover,thumb=artwork(candidate_art)
                     if cover or thumb:break
                 tmdb_poster=match.poster(row) if is_actor else ''
                 if tmdb_poster and not static_url(tmdb_poster,private,tmdb=True):tmdb_poster=''

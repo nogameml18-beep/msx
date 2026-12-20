@@ -653,6 +653,7 @@ class XtreamDirect:
             return dict(id=stream_id,kind='movie',direct=True,category=group,category_name=names[group],
                         name=str(row.get('name') or 'Sem título')[:240],
                         logo=row.get('stream_icon') or row.get('poster') or row.get('cover') or row.get('logo') or '',
+                        _artwork_options=[row.get(name) for name in ('stream_icon','poster','cover','cover_big','logo')],
                         year=row.get('year') or row.get('releaseDate') or row.get('releasedate') or '',
                         cast=row.get('cast') or row.get('actors') or '',original_title=row.get('original_title') or '',
                         token=self._token(owner,revision,'movie',stream_id,ext))
@@ -701,6 +702,7 @@ class XtreamDirect:
                     if not SAFE_EXT.fullmatch(ext):continue
                     row.update(id=ident,kind='movie',direct=True,category=group,category_name=names[group],
                                logo=raw.get('stream_icon') or raw.get('poster') or raw.get('cover') or raw.get('logo') or '',
+                        _artwork_options=[raw.get(name) for name in ('stream_icon','poster','cover','cover_big','logo')],
                                token=self._token(owner,revision,'movie',ident,ext))
                     found.append(row)
                     if len(found)>=limit:
