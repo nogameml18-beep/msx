@@ -20,3 +20,27 @@ def select_startup_profile(page):
       }, {once:true});
     })()
     """)
+
+
+def expect_catalog_focus(locator):
+    """The remote anchor may own focus; its painted descendant remains the target."""
+    from playwright.sync_api import expect
+
+    expect(locator).to_have_attribute('data-tv-focus', 'true')
+    assert locator.evaluate("""node=>{
+      const owner=document.activeElement;
+      return owner===node || (owner===node.closest('.wvVodCatalog') &&
+        node.id && owner.getAttribute('aria-activedescendant')===node.id);
+    }""")
+
+
+def expect_home_focus(locator):
+    """Require the painted Home target and its native or virtual owner."""
+    from playwright.sync_api import expect
+
+    expect(locator).to_have_attribute('data-tv-focus', 'true')
+    assert locator.evaluate("""node=>{
+      const owner=document.activeElement;
+      return owner===node || (owner===node.closest('.stage') &&
+        node.id && owner.getAttribute('aria-activedescendant')===node.id);
+    }""")

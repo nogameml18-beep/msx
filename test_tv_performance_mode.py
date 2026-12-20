@@ -4,6 +4,7 @@ import re
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus, expect_catalog_focus
 
 import test_tv_home_profile_cache as fixture
 import test_tv_vod_virtual_catalog as vod_fixture
@@ -31,8 +32,8 @@ class TvPerformanceModeTests(unittest.TestCase):
                 self.assertEqual(page.evaluate('wvTourIntervals.size'), 0)
                 rail = page.locator('.homeRankings .rankRail').first
                 track = rail.locator('.wvPivotTrack')
-                expect(rail.locator('.tile').first).to_be_focused()
-                expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0.145s')
+                expect_home_focus(rail.locator('.tile').first)
+                expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0s')
                 page.wait_for_function("""()=> {
                     const title=document.querySelector('.homeRankings h2');
                     const bar=document.querySelector('.top').getBoundingClientRect();
@@ -46,17 +47,17 @@ class TvPerformanceModeTests(unittest.TestCase):
                 }''')
                 rail.locator('.tile').nth(edge-1).focus()
                 page.keyboard.down('ArrowRight')
-                expect(rail.locator('.tile').nth(edge)).to_be_focused()
-                expect(track).to_have_css('transition-duration', '0.145s')
+                expect_home_focus(rail.locator('.tile').nth(edge))
+                expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
                 page.wait_for_timeout(120)
                 page.keyboard.down('ArrowRight')   # Chromium sets event.repeat
-                expect(rail.locator('.tile').nth(edge+1)).to_be_focused()
+                expect_home_focus(rail.locator('.tile').nth(edge+1))
                 expect(track).to_have_css('transition-duration', '0s')
                 page.keyboard.down('ArrowRight')   # too soon
                 page.keyboard.up('ArrowRight')
-                expect(track).to_have_css('transition-duration', '0.145s')
+                expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
                 page.wait_for_timeout(150)
-                expect(rail.locator('.tile').nth(edge+1)).to_be_focused()
+                expect_home_focus(rail.locator('.tile').nth(edge+1))
                 page.keyboard.press('ArrowUp')
                 expect(hero).to_have_css('visibility', 'visible')
                 self.assertEqual(page.locator('.wvHomeView').evaluate('n=>new DOMMatrix(n.style.transform).m42'), 0)
@@ -84,11 +85,11 @@ class TvPerformanceModeTests(unittest.TestCase):
         expect(dots.nth(1)).to_have_attribute('aria-pressed', 'true')
         page.locator('.homeHero .heroActions .primary').focus()
         page.keyboard.press('ArrowDown')
-        expect(page.locator('.homeRankings .rankRail').first.locator('.tile').first).to_be_focused()
+        expect_home_focus(page.locator('.homeRankings .rankRail').first.locator('.tile').first)
         expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0s')
         page.keyboard.press('ArrowUp')
         expect(page.locator('.homeHero')).to_have_css('visibility', 'visible')
-        expect(page.locator('.homeHero .heroActions .primary')).to_be_focused()
+        expect_home_focus(page.locator('.homeHero .heroActions .primary'))
         self.settings(page)
         expect(toggle).to_have_attribute('aria-pressed', 'true')
         page.keyboard.press('Enter')
@@ -143,17 +144,17 @@ class VodPerformanceModeTests(unittest.TestCase):
                     .getBoundingClientRect().height>0""")
                 card(0).focus()
                 page.keyboard.down('ArrowDown')
-                expect(card(6)).to_be_focused()
-                expect(track).to_have_css('transition-duration', '0.145s')
+                expect_catalog_focus(card(6))
+                expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
                 page.wait_for_timeout(125)
                 page.keyboard.down('ArrowDown')
-                expect(card(12)).to_be_focused()
+                expect_catalog_focus(card(12))
                 expect(track).to_have_css('transition-duration', '0s')
                 page.keyboard.down('ArrowDown')
                 page.keyboard.up('ArrowDown')
-                expect(track).to_have_css('transition-duration', '0.145s')
+                expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
                 page.wait_for_timeout(150)
-                expect(card(12)).to_be_focused()
+                expect_catalog_focus(card(12))
                 self.assertFalse(errors, errors)
                 page.close()
 

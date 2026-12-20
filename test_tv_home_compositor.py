@@ -4,6 +4,7 @@ import statistics
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_profile_cache as fixture
 
@@ -34,9 +35,9 @@ class HomeCompositorTests(unittest.TestCase):
                 header = page.locator('#topNav [data-nav=home]')
                 header.focus()
                 page.keyboard.press('ArrowDown')
-                expect(page.locator('.homeHero .heroActions .primary')).to_be_focused()
+                expect_home_focus(page.locator('.homeHero .heroActions .primary'))
                 page.keyboard.press('ArrowDown')
-                expect(first).to_be_focused()
+                expect_home_focus(first)
                 page.wait_for_function("""()=>[document.querySelector('.wvHomeView'),
                   ...document.querySelectorAll('.wvPivotTrack')].every(el=>
                   el&&el.getAnimations().every(a=>a.playState!=='running'&&a.playState!=='pending'))""")
@@ -55,7 +56,7 @@ class HomeCompositorTests(unittest.TestCase):
                 self.assertTrue(immediate['finite'],immediate)
                 self.assertLess(immediate['x'],immediate['before']-5,immediate)
                 self.assertIn('translate3d',immediate['style'])
-                expect(films.nth(edge)).to_be_focused()
+                expect_home_focus(films.nth(edge))
 
                 sample = self.burst(page)
                 self.assertTrue(sample['longTaskSupported'],'Chromium must supply real long-task telemetry')
@@ -113,7 +114,7 @@ class HomeCompositorTests(unittest.TestCase):
             // all app callbacks of that frame, not just callbacks before ours.
             requestAnimationFrame(at=>setTimeout(()=>{
               probe.first={at,before,x:val(),style:film.track.style.transform,
-                           next:document.activeElement===tiles[edge],finite:Number.isFinite(val())};
+                           next:(document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement)===tiles[edge],finite:Number.isFinite(val())};
             },0));
           },true);
         }""",edge)
@@ -141,8 +142,8 @@ class HomeCompositorTests(unittest.TestCase):
               frames.push({at,y:current,
                 topSafe:r.width>0&&r.height>0&&bar.contains(hit)&&!p.view.contains(bar),
                 maskSafe:movingY>=-1||edge>=r.bottom-1,
-                stableHints:getComputedStyle(p.view).willChange.split(/,\\s*/).includes('transform')&&
-                  p.rails.every(a=>(getComputedStyle(a.track).willChange==='transform')===a.track.contains(document.activeElement))});
+                stableHints:getComputedStyle(p.view).willChange==='auto'&&
+                  p.rails.every(a=>getComputedStyle(a.track).willChange==='auto')});
               done();
             }));
           }

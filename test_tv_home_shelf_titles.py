@@ -2,6 +2,7 @@
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_pivot as pivot
 
@@ -58,17 +59,17 @@ class HomeShelfTitlesTests(unittest.TestCase):
                 expect(series).to_have_count(10)
                 page.locator('#topNav [data-nav=home]').focus()
                 page.keyboard.press('ArrowDown')
-                expect(primary).to_be_focused()
+                expect_home_focus(primary)
                 self.assert_shelf_title(page,cont,normal=True)
 
                 for shelf,focus in ((cont,cont.locator('.continueTile')),(sections.first,movies.first),
                                     (sections.last,series.first)):
                     page.keyboard.press('ArrowDown')
-                    expect(focus).to_be_focused()
+                    expect_home_focus(focus)
                     self.assert_shelf_title(page,shelf,normal=False)
                 for shelf,focus in ((sections.first,movies.first),(cont,cont.locator('.continueTile'))):
                     page.keyboard.press('ArrowUp')
-                    expect(focus).to_be_focused()
+                    expect_home_focus(focus)
                     self.assert_shelf_title(page,shelf,normal=False)
 
                 # Remove using the real remote control action from the lower
@@ -79,7 +80,7 @@ class HomeShelfTitlesTests(unittest.TestCase):
                 expect(primary).to_be_focused()
                 self.assert_shelf_title(page,sections.first,normal=True)
                 page.keyboard.press('ArrowDown')
-                expect(movies.first).to_be_focused()
+                expect_home_focus(movies.first)
                 self.assert_shelf_title(page,sections.first,normal=False)
                 self.assert_tail_and_reversal(page,rails.first)
                 page.close()
@@ -90,7 +91,7 @@ class HomeShelfTitlesTests(unittest.TestCase):
         first_left=position(0)
         for i in range(1,tiles.count()):
             page.keyboard.press('ArrowRight')
-            expect(tiles.nth(i)).to_be_focused()
+            expect_home_focus(tiles.nth(i))
         self.settled(page)
         tail=rail.evaluate("""r=>{
           const clip=r.getBoundingClientRect(),track=r.querySelector('.wvPivotTrack');
@@ -110,13 +111,14 @@ class HomeShelfTitlesTests(unittest.TestCase):
           const r=document.querySelector('.homeRankings .rankRail'), track=r.querySelector('.wvPivotTrack');
           const tiles=[...track.querySelectorAll('.tile')], results=[];
           const x=()=>new DOMMatrix(track.style.transform).m41;
-          while(document.activeElement!==tiles[index]&&results.length<tiles.length){
+          const effective=()=>document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement;
+          while(effective()!==tiles[index]&&results.length<tiles.length){
             const before=x();
             document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{
               key:'ArrowLeft',bubbles:true,cancelable:true
             }));
             await new Promise(done=>requestAnimationFrame(frame=>setTimeout(()=>{
-              results.push({frame,before,after:x(),focus:tiles.indexOf(document.activeElement)});
+              results.push({frame,before,after:x(),focus:tiles.indexOf(effective())});
               done();
             },0)));
           }

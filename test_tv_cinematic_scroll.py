@@ -5,6 +5,7 @@ import statistics
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus, expect_catalog_focus
 import test_tv_home_profile_cache as fixture
 
 
@@ -51,18 +52,17 @@ class CinematicScrollTests(unittest.TestCase):
         hero.locator('h1').evaluate('(h,title)=>h.textContent=title', previous_title)
 
         styles = page.evaluate("""()=>{
-          const bg=getComputedStyle(document.body,'::before'), r=document.querySelector('#refresh');
-          return [bg.position,bg.pointerEvents,bg.backgroundImage,bg.animationName,
-            bg.zIndex,getComputedStyle(r,'::after').animationName,
-            r.getAnimations({subtree:true}).length];
+          const bg=getComputedStyle(document.body), plane=getComputedStyle(document.body,'::before'),
+                refresh=document.querySelector('#refresh');
+          return [bg.backgroundImage,plane.content,plane.position,plane.animationName,
+            getComputedStyle(refresh,'::after').animationName,refresh.getAnimations({subtree:true}).length];
         }""")
-        self.assertEqual(styles[:2], ['fixed', 'none'])
-        self.assertIn('rgba(76, 46, 168, 0.24)', styles[2])
-        self.assertIn('rgba(28, 56, 128, 0.16)', styles[2])
-        self.assertEqual(styles[3:], ['none','0','none',0])
+        self.assertIn('linear-gradient', styles[0])
+        self.assertEqual(styles[0].count('gradient('), 1)
+        self.assertEqual(styles[1:], ['none', 'static', 'none', 'none', 0])
         page.locator('#topNav [data-nav=home]').focus()
         page.keyboard.press('ArrowDown')
-        expect(primary).to_be_focused()
+        expect_home_focus(primary)
         # Real computed foreground/background and plate, not theme constants
         # alone. The white focus border is checked frame by frame below.
         contrast = page.evaluate(r'''()=>{
@@ -94,16 +94,17 @@ class CinematicScrollTests(unittest.TestCase):
             page.keyboard.press('ArrowUp')
             expect(row.locator('.tv-focused')).to_have_count(1)
         page.keyboard.press('ArrowUp')
-        expect(primary).to_be_focused()
+        expect_home_focus(primary)
         self.settled(track)
         first_row = rows.first
         tiles = first_row.locator('.wvPivotTrack .tile')
         page.keyboard.press('ArrowDown')
-        expect(tiles.first).to_be_focused()
+        expect_home_focus(tiles.first)
         self.settled(track)
-        expect(track).to_have_css('transition-duration', '0.145s')
+        expect(track).to_have_css('transition-duration', '0s')
         frame_gaps = page.evaluate("""async()=>{
-          const frames=[], rail=document.activeElement.closest('.rail'), holders=[...rail.querySelectorAll('.tile')];
+          const effective=()=>document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement;
+          const frames=[], rail=effective().closest('.rail'), holders=[...rail.querySelectorAll('.tile')];
           let reads=0,smooth=0;
           const rect=Element.prototype.getBoundingClientRect, scroll=Element.prototype.scrollIntoView;
           for (const key of [...Array(9).fill('ArrowRight'),...Array(9).fill('ArrowLeft')]) {
@@ -112,7 +113,7 @@ class CinematicScrollTests(unittest.TestCase):
             try {document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));}
             finally {Element.prototype.getBoundingClientRect=rect;Element.prototype.scrollIntoView=scroll;}
             await new Promise(done=>requestAnimationFrame(at=>{
-              const active=document.activeElement, art=active.querySelector('.poster');
+              const active=effective(), art=active.querySelector('.poster');
               const box=art&&rect.call(art), clip=rect.call(rail);
               frames.push({at,index:holders.indexOf(active),marked:art&&
                 getComputedStyle(art,'::after').borderTopColor==='rgb(255, 255, 255)',
@@ -142,15 +143,15 @@ class CinematicScrollTests(unittest.TestCase):
         first = vod.locator('[data-vod-index="0"]')
         vod.locator('[data-vod-category=all]').focus()
         page.keyboard.press('ArrowRight')
-        expect(first).to_be_focused()
+        expect_catalog_focus(first)
         viewport = vod.locator('.wvVodViewport')
         for index in (6, 12, 6, 0):
-            press = 'ArrowDown' if index > int(page.evaluate('document.activeElement.dataset.vodIndex')) else 'ArrowUp'
+            press = 'ArrowDown' if index > int(page.evaluate("(document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement).dataset.vodIndex")) else 'ArrowUp'
             page.keyboard.press(press)
-            expect(vod.locator(f'[data-vod-index="{index}"]')).to_be_focused()
+            expect_catalog_focus(vod.locator(f'[data-vod-index="{index}"]'))
         track = vod.locator('.wvVodTrack')
         self.assertIn('translate3d', track.evaluate('n=>n.style.transform'))
-        expect(track).to_have_css('transition-duration','0.145s')
-        expect(track).to_have_css('will-change','transform')
+        expect(track).to_have_css('transition-duration', '0s' if page.evaluate("document.body.classList.contains('wv-tv-ultra')") else '0.072s')
+        expect(track).to_have_css('will-change','auto')
         self.assertEqual(viewport.evaluate('n=>n.scrollTop'), 0)
         self.assertLessEqual(vod.locator('.wvVodCard').count(), 42)

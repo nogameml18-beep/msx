@@ -13,6 +13,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from tv_browser_test_setup import expect_home_focus
 
 from tv_browser_test_setup import select_startup_profile
 
@@ -108,8 +109,11 @@ class HomeTvTests(unittest.TestCase):
                     self.assertEqual(hero.evaluate('e=>getComputedStyle(e).borderRadius'),'0px')
                     self.assertLess(hero.bounding_box()['height'],height*.60)
                     self.assertLessEqual(hero.bounding_box()['y'],page.locator('.top').bounding_box()['y']+2)
-                    self.assertEqual(page.locator('body').evaluate('e=>getComputedStyle(e).backgroundColor'),
-                                     'rgb(7, 9, 19)')
+                    backdrop = page.locator('body').evaluate(
+                        "e=>[getComputedStyle(e).backgroundImage,getComputedStyle(e,'::before').position]")
+                    self.assertIn('linear-gradient',backdrop[0])
+                    self.assertIn('rgb(7, 9, 19)',backdrop[0])
+                    self.assertNotEqual(backdrop[1],'fixed')
                     rank=page.locator('.homeRankings .rankRail')
                     expect(rank).to_have_count(2)
                     expect(rank.first.locator('.tile')).to_have_count(10)
@@ -130,18 +134,18 @@ class HomeTvTests(unittest.TestCase):
                     first=page.get_by_role('button',name='Aurora',exact=True)
                     page.locator('#topNav [data-nav=home]').focus()
                     page.keyboard.press('ArrowDown')
-                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    expect_home_focus(hero.locator('.heroActions .primary'))
                     page.keyboard.press('ArrowDown')
-                    expect(first).to_be_focused()
+                    expect_home_focus(first)
                     page.keyboard.press('ArrowUp')
-                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    expect_home_focus(hero.locator('.heroActions .primary'))
                     first.focus()
                     page.keyboard.press('ArrowRight')
-                    expect(second).to_be_focused()
+                    expect_home_focus(second)
                     expect(hero.locator('h1')).to_have_text('O Viajante')
                     expect(hero.locator('.wvHeroBackdrop')).to_have_count(0)
                     page.keyboard.press('ArrowLeft')
-                    expect(first).to_be_focused()
+                    expect_home_focus(first)
                     page.keyboard.press('Enter')
                     expect(page.locator('#detailTitle')).to_have_text('Aurora')
                     expect(page.locator('#detailFacts')).to_contain_text('1h 42min')
@@ -161,26 +165,27 @@ class HomeTvTests(unittest.TestCase):
                     # Series is framed by the camera, never by native document scroll.
                     self.assertEqual(page.evaluate('document.scrollingElement.scrollTop'),0)
                     page.keyboard.press('ArrowUp')
-                    expect(rank.first.locator('.tile').first).to_be_focused()
+                    expect_home_focus(rank.first.locator('.tile').first)
                     page.wait_for_function("!document.querySelector('.wvHomeView').getAnimations().some(a=>a.playState==='running')",timeout=1500)
                     before=rank.first.locator('.tile').first.element_handle()
                     burst=page.evaluate("""async () => {
                       const rect=Element.prototype.getBoundingClientRect;
                       let reads=0,changes=0;
-                      const count=()=>changes++;document.addEventListener('focusin',count);
+                      const observer=new MutationObserver(records=>changes+=records.length);
+                      observer.observe(document.querySelector('.stage'),{attributeFilter:['aria-activedescendant']});
                       Element.prototype.getBoundingClientRect=function(){reads++;return rect.apply(this,arguments)};
                       const start=document.activeElement;
                       for(let n=0;n<15;n++)start.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',repeat:false,bubbles:true,cancelable:true}));
                       await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
-                      Element.prototype.getBoundingClientRect=rect;document.removeEventListener('focusin',count);
+                      Element.prototype.getBoundingClientRect=rect;observer.disconnect();
                       return {reads,changes}
                     }""")
-                    expect(rank.first.locator('.tile').last).to_be_focused()
+                    expect_home_focus(rank.first.locator('.tile').nth(1))
                     self.assertLessEqual(burst['changes'],1)
                     self.assertLessEqual(burst['reads'],2)
                     self.assertTrue(rank.first.locator('.tile').first.evaluate('(item,previous)=>item===previous',before))
                     page.keyboard.press('ArrowUp')
-                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    expect_home_focus(hero.locator('.heroActions .primary'))
                     page.wait_for_function("new DOMMatrix(getComputedStyle(document.querySelector('.wvHomeView')).transform).m42===0",timeout=1500)
                     self.assertEqual(page.evaluate('document.scrollingElement.scrollTop'),0)
                     page.locator('#topNav [data-nav=live]').click()

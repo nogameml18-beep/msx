@@ -3,6 +3,7 @@ import json
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 import test_tv_home_profile_cache as fixture
 
 
@@ -48,9 +49,9 @@ class HomeFullbleedTests(unittest.TestCase):
 
                 page.locator('#topNav [data-nav=home]').focus()
                 page.keyboard.press('ArrowDown')
-                expect(hero.locator('.heroActions .primary')).to_be_focused()
+                expect_home_focus(hero.locator('.heroActions .primary'))
                 page.keyboard.press('ArrowDown')
-                expect(page.locator('.rankRail').first.locator('.tile').first).to_be_focused()
+                expect_home_focus(page.locator('.rankRail').first.locator('.tile').first)
                 expect(header).to_have_css('background-color','rgb(17, 22, 43)')
                 covers=page.evaluate("""()=>{
                     const viewport=document.getElementById('catalog'),bar=document.querySelector('.stage>.top').getBoundingClientRect();

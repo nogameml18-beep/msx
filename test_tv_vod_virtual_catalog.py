@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from tv_browser_test_setup import select_startup_profile
+from tv_browser_test_setup import expect_catalog_focus, select_startup_profile
 
 import server
 from catalog_jobs import CatalogJobs
@@ -95,13 +95,17 @@ class VodVirtualCatalogTests(unittest.TestCase):
         self.assertTrue(jobs.process_one())
         self.token = device['token']
 
-    def page_at(self,width,height,kind):
-        page = self.browser.new_page(viewport={'width':width,'height':height},
-                                     user_agent='SMART-TV Tizen MSX')
+    def page_at(self,width,height,kind,path='/tv?from=msx'):
+        ua = ('SMART-TV Tizen MSX' if 'from=msx' in path else
+              'Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36')
+        page = self.browser.new_page(viewport={'width':width,'height':height}, user_agent=ua)
         select_startup_profile(page)
         self.addCleanup(page.close)
         page.set_default_timeout(7500)
-        page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.token)+');')
+        token = json.dumps(self.token)
+        page.add_init_script(
+            f'localStorage.setItem("wv_native_token",{token});'
+            f'localStorage.setItem("wv_device_token",{token});')
         page.add_init_script("""window.vodDetailsCalls=[];
           const fetch0=window.fetch;
           window.fetch=function(input,init){
@@ -120,7 +124,7 @@ class VodVirtualCatalogTests(unittest.TestCase):
         page.route(ORIGIN+'**',art)
         errors = []
         page.on('pageerror',lambda e:errors.append(str(e)))
-        page.goto(self.origin+'/tv?from=msx')
+        page.goto(self.origin+path)
         tab = page.locator(f'#topNav [data-nav={kind}]')
         expect(tab).to_be_visible()
         expect(page.locator('#wvHomePreload')).to_have_count(0, timeout=5500)
@@ -166,23 +170,23 @@ class VodVirtualCatalogTests(unittest.TestCase):
                         return root.locator(f'.wvVodCard[data-vod-index="{i}"]')
                     card(0).focus()
                     page.keyboard.press('ArrowLeft')
-                    expect(catalogue).to_be_focused()
+                    expect_catalog_focus(catalogue)
                     page.keyboard.press('ArrowRight')
-                    expect(card(0)).to_be_focused()
+                    expect_catalog_focus(card(0))
                     page.keyboard.press('ArrowRight')
-                    expect(card(1)).to_be_focused()
+                    expect_catalog_focus(card(1))
                     page.keyboard.press('ArrowDown')
-                    expect(card(7)).to_be_focused()
+                    expect_catalog_focus(card(7))
                     page.keyboard.press('ArrowUp')
-                    expect(card(1)).to_be_focused()
+                    expect_catalog_focus(card(1))
                     page.keyboard.press('ArrowUp')
-                    expect(root.locator('#wvVodOrder')).to_be_focused()
+                    expect_catalog_focus(root.locator('#wvVodOrder'))
                     page.keyboard.press('ArrowDown')
-                    expect(card(1)).to_be_focused()
+                    expect_catalog_focus(card(1))
 
                     for logical in range(7,116,6):
                         page.keyboard.press('ArrowDown')
-                        expect(card(logical)).to_be_focused()
+                        expect_catalog_focus(card(logical))
                         self.assertLessEqual(cards.count(),48)
                     # More than the first network page loaded; early rows left DOM.
                     expect(card(0)).to_have_count(0)
@@ -195,11 +199,99 @@ class VodVirtualCatalogTests(unittest.TestCase):
                     page.keyboard.press('Escape')
                     expect(tab).to_be_focused()
                     page.keyboard.press('ArrowDown')
-                    expect(card(115)).to_be_focused()
+                    expect_catalog_focus(card(115))
                     page.keyboard.press('Escape')
                     expect(tab).to_be_focused()
                     page.keyboard.press('Escape')
                     expect(page.locator('#topNav [data-nav=home]')).to_have_attribute('aria-current','page')
+                    self.assertEqual(errors,[])
+                    page.close()
+
+    def test_weak_cpu_dpad_never_replays_catalog_moves(self):
+        for path, kind in (('/tv?from=msx','movie'), ('/tv','series')):
+            for width,height in ((960,540),(1280,720),(1920,1080)):
+                with self.subTest(path=path,viewport=(width,height)):
+                    page,root,_,errors = self.page_at(width,height,kind,path)
+                    session = page.context.new_cdp_session(page)
+                    session.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                    first=root.locator('.wvVodCard[data-vod-index="0"]')
+                    expect(first).to_be_visible()
+                    first.focus()
+                    result=page.evaluate("""async()=>{
+                      const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+                      const anchor=document.querySelector('.wvVodCatalog');
+                      const focusNode=()=>document.activeElement===anchor?
+                        document.getElementById(anchor.getAttribute('aria-activedescendant')):document.activeElement;
+                      const index=()=>Number(focusNode().dataset.vodIndex);
+                      const key=(key,repeat=false)=>document.activeElement.dispatchEvent(
+                        new KeyboardEvent('keydown',{key,repeat,bubbles:true,cancelable:true}));
+                      const reads=[];
+                      const record=label=>{
+                        if(/msxVodRemoteKey|msxVodScheduleKey/.test(new Error().stack))reads.push(label);
+                      };
+                      const patch=(obj,name)=>{
+                        const descriptor=Object.getOwnPropertyDescriptor(obj,name);
+                        if(!descriptor||!descriptor.configurable)return;
+                        if(descriptor.get){
+                          const get=descriptor.get;
+                          Object.defineProperty(obj,name,{...descriptor,get(){
+                            record(name);return get.call(this);
+                          }});
+                        }else if(typeof descriptor.value==='function'){
+                          const value=descriptor.value;
+                          Object.defineProperty(obj,name,{...descriptor,value:function(...args){
+                            record(name);return value.apply(this,args);
+                          }});
+                        }
+                      };
+                      for(const name of ['getBoundingClientRect','getClientRects','scrollHeight','clientWidth'])
+                        patch(Element.prototype,name);
+                      for(const name of ['offsetTop','offsetLeft','offsetWidth','offsetHeight'])
+                        patch(HTMLElement.prototype,name);
+                      patch(window,'getComputedStyle');
+                      let nativeFocusCalls=0;
+                      const originalFocus=HTMLElement.prototype.focus;
+                      HTMLElement.prototype.focus=function(...args){
+                        nativeFocusCalls++;return originalFocus.apply(this,args);
+                      };
+                      const before=[];
+                      for(let cycle=0;cycle<6;cycle++){
+                        for(const step of ['ArrowRight','ArrowDown','ArrowRight','ArrowUp','ArrowLeft','ArrowLeft']){
+                          const from=index();
+                          key(step);await frame();await frame();
+                          before.push([step,index()-from]);
+                        }
+                      }
+                      const start=index();
+                      for(let i=0;i<30;i++)key('ArrowRight',i!==0);
+                      await frame();await frame();
+                      const repeatBurst=index()-start;
+                      key('ArrowLeft');await frame();await frame();
+                      for(let i=0;i<30;i++)key('ArrowRight');
+                      await frame();await frame();
+                      const clickBurst=index()-start,card=index();
+                      for(let reset=0;reset<6&&index()>0;reset++){
+                        key('ArrowLeft');await frame();await frame();
+                      }
+                      for(const step of ['ArrowLeft','ArrowUp','ArrowDown','ArrowRight']){
+                        key(step);await frame();await frame();
+                      }
+                      const viewport=document.querySelector('.wvVodViewport');
+                      return {before,clickBurst,repeatBurst,card,final:index(),reads,nativeFocusCalls,anchorActive:document.activeElement===anchor,anchorRole:anchor.getAttribute('role'),scroll:viewport.scrollTop,
+                        scrollX:viewport.scrollLeft,pageScroll:document.scrollingElement.scrollTop};
+                    }""")
+                    expected=[('ArrowRight',1),('ArrowDown',6),('ArrowRight',1),
+                              ('ArrowUp',-6),('ArrowLeft',-1),('ArrowLeft',-1)]*6
+                    self.assertEqual([tuple(step) for step in result['before']],expected,result)
+                    self.assertEqual(result['repeatBurst'],1,result)
+                    self.assertEqual(result['clickBurst'],1,result)
+                    self.assertEqual(result['card'],1,result)
+                    self.assertEqual(result['final'],0,result)
+                    self.assertEqual(result['reads'],[],result)
+                    self.assertEqual(result['nativeFocusCalls'],1,result)
+                    self.assertTrue(result['anchorActive'],result)
+                    self.assertEqual(result['anchorRole'],'application',result)
+                    self.assertEqual([result['scroll'],result['scrollX'],result['pageScroll']],[0,0,0],result)
                     self.assertEqual(errors,[])
                     page.close()
 
@@ -223,25 +315,32 @@ class VodVirtualCatalogTests(unittest.TestCase):
                 # Keep details held so settled editorial text must come from the index.
                 card(1).focus()
                 page.evaluate('window.vodDetailsCalls.length=0')
-                page.evaluate('window.vodLastFocus=performance.now()')
+                page.evaluate("""()=>window.addEventListener('keydown', e=>{
+                  if(e.key==='ArrowRight')window.vodLastFocus=performance.now();
+                },true)""")
                 page.keyboard.press('ArrowRight')
+                # A second deliberate step follows the first paint-frame commit,
+                # rather than queuing hidden movement inside the same frame.
+                expect_catalog_focus(card(2))
                 page.keyboard.press('ArrowRight')
-                expect(card(3)).to_be_focused()
+                expect_catalog_focus(card(3))
                 first_title = card(3).locator('.wvVodCardTitle').text_content().strip()
                 expect(root.locator('.wvVodTitle')).to_have_text(first_title,timeout=1000)
                 expect(root.locator('.wvVodFacts')).to_contain_text('2024',timeout=180)
                 expect(root.locator('.wvVodSynopsis')).to_contain_text('Sinopse local',timeout=180)
                 page.wait_for_function('window.vodDetailsCalls.length===1',timeout=1100)
                 first = page.evaluate('window.vodDetailsCalls[0].at-window.vodLastFocus')
-                self.assertGreaterEqual(first,225)
-                self.assertLess(first,500)
+                # The network stays quiet for the hardware budget (450 ms)
+                # measured from the last key, not from setup before the burst.
+                self.assertGreaterEqual(first,425)
+                self.assertLess(first,750)
                 desired_title = card(4).locator('.wvVodCardTitle').text_content().strip()
                 target['release'] = str(int(desired_title.split()[-1]))
                 with page.expect_response(lambda response:response.url.endswith('/xtream/details') and
                                           str(response.request.post_data_json.get('id'))==target['release'],
                                           timeout=2500) as enriched:
                     page.keyboard.press('ArrowRight')
-                    expect(card(4)).to_be_focused()
+                    expect_catalog_focus(card(4))
                     expect(root.locator('.wvVodTitle')).to_have_text(desired_title,timeout=1000)
                 self.assertEqual(enriched.value.status,200)
                 final_title = desired_title
@@ -256,7 +355,7 @@ class VodVirtualCatalogTests(unittest.TestCase):
                 order = root.locator('#wvVodOrder')
                 card(4).focus()
                 page.keyboard.press('ArrowUp')
-                expect(order).to_be_focused()
+                expect_catalog_focus(order)
                 page.keyboard.press('Enter')
                 expect(order).to_have_accessible_name(re.compile(r'Ordenação:\s*Z[–-]A'))
                 expect(card(0).locator('.wvVodCardTitle')).to_have_text(f'{word} 2140')
@@ -269,6 +368,19 @@ class VodVirtualCatalogTests(unittest.TestCase):
                 expect(detail).to_be_visible()
                 page.keyboard.press('Escape')
                 expect(detail).to_be_hidden()
-                expect(card(4)).to_be_focused()
+                expect_catalog_focus(card(4))
+
+                # Pointer engines need not move native focus on a click.
+                # Clicking a different result must restore that exact card,
+                # not the old aria-activedescendant when the dialog closes.
+                page.keyboard.press('ArrowLeft')
+                expect_catalog_focus(card(3))
+                clicked=card(1)
+                card_title=clicked.locator('.wvVodCardTitle').text_content()
+                clicked.dispatch_event('click')
+                expect(page.locator('#detailTitle')).to_have_text(card_title)
+                expect(root).not_to_have_attribute('aria-activedescendant',re.compile('.+'))
+                page.keyboard.press('Escape')
+                expect_catalog_focus(clicked)
                 self.assertEqual(errors,[])
                 page.close()

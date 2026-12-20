@@ -2,6 +2,7 @@
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_controls as fixtures
 
@@ -11,7 +12,7 @@ class HomeUtilityNavigationTests(unittest.TestCase):
 
     def expect_cursor(self, target):
         page = self.page
-        expect(target).to_be_focused()
+        expect_home_focus(target)
         expect(page.locator('.tv-focused')).to_have_count(1)
         page.wait_for_function("""button => {
             const rect=button.getBoundingClientRect(), bar=document.querySelector('.top').getBoundingClientRect();

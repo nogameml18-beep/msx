@@ -6,6 +6,7 @@ import unittest
 from tv_browser_test_setup import select_startup_profile
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_profile_cache as fixture
 
@@ -72,8 +73,9 @@ class UnifiedTvEntryTests(unittest.TestCase):
         expect(page.locator('#profileShortcut')).to_have_attribute('aria-label',re.compile('Segundo'))
         page.locator('#topNav [data-nav=home]').focus()
         page.keyboard.press('ArrowRight')
-        expect(page.locator('#topNav [data-nav=live]')).to_be_focused()
+        expect_home_focus(page.locator('#topNav [data-nav=live]'))
         page.keyboard.press('ArrowRight')
+        expect_home_focus(page.locator('#topNav [data-nav=movie]'))
         page.keyboard.press('Enter')
         expect(page.locator('.wvVodCatalog[data-kind=movie]')).to_be_visible()
         page.keyboard.press('Escape')

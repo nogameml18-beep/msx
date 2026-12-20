@@ -3,16 +3,20 @@ import re
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 
 class TvFocusTests(unittest.TestCase):
     def assert_cursor(self, page, target):
-        expect(target).to_be_focused()
+        if target.evaluate("node=>!!node.closest('.wvHomeView,.stage>.top')"):
+            expect_home_focus(target)
+        else:
+            expect(target).to_be_focused()
         expect(page.locator('.tv-focused')).to_have_count(1)
         expect(target).to_have_class(re.compile(r'\btv-focused\b'))
         if target.evaluate("node=>!!node.closest('.wvHomeView')"):
             page.evaluate("() => new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))")
-            page.wait_for_function("""() => {const focus=document.activeElement;const view=focus.closest('.wvHomeView');
+            page.wait_for_function("""() => {const focus=document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement;const view=focus.closest('.wvHomeView');
               const track=focus.closest('.wvPivotTrack');return [view,track].every(node=>!node||
                 !node.getAnimations().some(a=>a.playState==='running'));}""")
         state = target.evaluate("""e=>{
@@ -46,7 +50,7 @@ class TvFocusTests(unittest.TestCase):
                 press('ArrowDown')
                 first_rail=page.locator('.rankRail').first
                 tiles=first_rail.locator('.tile')
-                self.assert_cursor(page,tiles.first if width==1280 else first_rail.locator('.tile:focus'))
+                self.assert_cursor(page,tiles.first if width==1280 else first_rail.locator('.tile.tv-focused'))
                 tiles.first.focus()
                 self.assert_cursor(page,tiles.first)
                 result=page.evaluate("""async()=>{
@@ -60,7 +64,7 @@ class TvFocusTests(unittest.TestCase):
                   return {same:nodes.every((e,i)=>rail.children[i]===e),smooth};
                 }""")
                 self.assertEqual(result,{'same':True,'smooth':0})
-                self.assert_cursor(page,tiles.last)
+                self.assert_cursor(page,tiles.nth(1))
                 tiles.first.focus()
                 page.evaluate('''async()=>{
                   const e=document.activeElement,ev=(type,repeat)=>new KeyboardEvent(type,{key:'ArrowRight',repeat,bubbles:true,cancelable:true});

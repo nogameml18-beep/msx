@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs,urlsplit
 
-from tv_browser_test_setup import select_startup_profile
+from tv_browser_test_setup import expect_catalog_focus, select_startup_profile
 
 from playwright.sync_api import expect,sync_playwright
 
@@ -161,16 +161,16 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         page.wait_for_timeout(300)
         expect(archive).to_have_attribute('aria-current','false')
         page.keyboard.press('ArrowRight')
-        expect(card(0)).to_be_focused()
+        expect_catalog_focus(card(0))
         expect(all_cat).to_have_attribute('aria-current','true')
         page.keyboard.press('ArrowLeft')
-        expect(all_cat).to_be_focused()
+        expect_catalog_focus(all_cat)
         self.remote(page,archive)
         expect(archive).to_have_attribute('aria-current','true')
-        expect(card(0)).to_be_focused()
+        expect_catalog_focus(card(0))
         expect(card(0).locator('.wvVodCardTitle')).to_contain_text('Arquivo')
         page.keyboard.press('ArrowLeft')
-        expect(archive).to_be_focused()
+        expect_catalog_focus(archive)
         adventure=self.cat(movie_root,11)
         self.remote(page,adventure)
         expect(adventure).to_have_attribute('aria-current','true')
@@ -183,7 +183,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         page.wait_for_timeout(420)
         expect(guarded).to_have_attribute('aria-current','false')
         page.keyboard.press('ArrowRight')
-        expect(card(0)).to_be_focused()
+        expect_catalog_focus(card(0))
         expect(guarded).to_have_attribute('aria-current','false')
         expect(movie_root.locator('.wvVodCardTitle').filter(has_text=EXCLUDED)).to_have_count(0)
         self.remote(page,guarded)
@@ -196,7 +196,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         expect(movie_root.locator('.wvVodCardTitle').filter(has_text=EXCLUDED)).to_have_count(0)
         self.remote(page,self.cat(movie_root,'search'))
         search=page.get_by_role('searchbox',name='Título')
-        expect(search).to_be_focused()
+        expect_catalog_focus(search)
         search.fill('Luar')
         page.keyboard.press('Enter')
         expect(cards).to_have_count(1)
@@ -209,9 +209,9 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         expect(movie_root.locator('.wvVodViewport')).not_to_have_attribute('aria-busy','true')
         card(0).focus()
         page.keyboard.press('ArrowRight')
-        expect(card(1)).to_be_focused()
+        expect_catalog_focus(card(1))
         page.keyboard.press('ArrowDown')
-        expect(card(7)).to_be_focused()
+        expect_catalog_focus(card(7))
         # Beyond the two visible rows, the mounted buffer is also eager;
         # wait for the idle warm to give the next six covers their real src.
         buffered=movie_root.locator('.wvVodRow[data-vod-row="2"] .wvVodCard img')
@@ -226,7 +226,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         self.assertTrue(bar.evaluate("""e=>{const c=getComputedStyle(e),m=c.backgroundColor.match(/rgba?\\((.*)\\)/);
           return m&&m[1].split(',').length===3&&c.opacity==='1'&&c.backdropFilter==='none'}"""))
         page.keyboard.press('ArrowDown')
-        expect(card(7)).to_be_focused()
+        expect_catalog_focus(card(7))
         page.keyboard.press('Escape')
         self.remote(page,series)
         expect(series_root.locator('.wvVodCard').first).to_be_visible()
@@ -263,7 +263,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
         self.assertEqual(frame['category'],'all',frame)
         self.assertGreaterEqual(frame['cards'],12,frame)
         self.assertLess(frame['elapsed'],85,frame)
-        expect(all_cat).to_be_focused()
+        expect_catalog_focus(all_cat)
         expect(all_cat).to_have_attribute('aria-current','true')
         expect(order).to_have_accessible_name(re.compile('A[–-]Z'))
         self.assertEqual(cache_calls,[])

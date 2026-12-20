@@ -3,6 +3,7 @@ import json
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_profile_cache as home_fixture
 
@@ -24,9 +25,9 @@ class HomeRemotePerformanceTests(unittest.TestCase):
                 home = page.locator('#topNav [data-nav=home]')
                 home.focus()
                 page.keyboard.press('ArrowDown')
-                expect(page.locator('.homeHero .heroActions .primary')).to_be_focused()
+                expect_home_focus(page.locator('.homeHero .heroActions .primary'))
                 page.keyboard.press('ArrowDown')
-                expect(row.locator('.tile').first).to_be_focused()
+                expect_home_focus(row.locator('.tile').first)
                 result = page.evaluate("""async ()=>{
                     const tiles=[...document.querySelectorAll('.homeRankings .tile')];
                     const track=document.querySelector('.wvHomeView');
@@ -55,14 +56,15 @@ class HomeRemotePerformanceTests(unittest.TestCase):
                           await frame();
                         }
                       }
-                      const before=document.activeElement;
+                      const logical=()=>document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement;
+                      const before=logical();
                       elapsed.push(send('ArrowLeft'));
                       const synchronous=document.querySelector('.tv-focused')===before.previousElementSibling;
                       for(let j=0;j<12;j++) send('ArrowLeft',true);
                       before.dispatchEvent(new KeyboardEvent('keyup',{key:'ArrowLeft',bubbles:true}));
                       await frame();
                       const index=[...before.closest('.wvPivotTrack').querySelectorAll('.tile')].indexOf(before);
-                      const active=[...before.closest('.wvPivotTrack').querySelectorAll('.tile')].indexOf(document.activeElement);
+                      const active=[...before.closest('.wvPivotTrack').querySelectorAll('.tile')].indexOf(logical());
                       const current=[...document.querySelectorAll('.homeRankings .tile')];
                       const css=[document.querySelector('.top'),track,...current].map(n=>getComputedStyle(n));
                       return {reads,scans,elapsed,index,active,synchronous,
@@ -81,6 +83,7 @@ class HomeRemotePerformanceTests(unittest.TestCase):
                 self.assertEqual(result['reads'],0,result)
                 self.assertEqual(result['scans'],0,result)
                 self.assertEqual(result['active'],result['index']-1,result)
+                self.assertFalse(result['synchronous'],result)
                 self.assertFalse(result['all'] or result['filter'],result)
                 average = sum(result['elapsed']) / len(result['elapsed'])
                 print(f' Chromium {width}×{height}: {average:.2f} ms mean synchronous key dispatch')

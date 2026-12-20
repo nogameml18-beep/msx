@@ -15,7 +15,7 @@ from urllib.parse import parse_qs,urlsplit
 from playwright.sync_api import sync_playwright,expect
 from catalog_jobs import CatalogJobs
 from test_catalog_api import M3U
-from tv_browser_test_setup import select_startup_profile
+from tv_browser_test_setup import select_startup_profile, expect_home_focus
 
 import server
 
@@ -126,7 +126,7 @@ class BrowserTests(unittest.TestCase):
             page.keyboard.press('ArrowRight')
             # The D-pad commits focus on an animation frame. Check the
             # expected next item, rather than sampling the prior :focus.
-            expect(movie_tiles.nth(1)).to_be_focused()
+            expect_home_focus(movie_tiles.nth(1))
             expect(page.locator('.homeHero h1')).to_have_text(movie_tiles.nth(1).get_attribute('aria-label'))
             admin('block')
             page.reload()
