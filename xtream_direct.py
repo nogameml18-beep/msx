@@ -455,16 +455,42 @@ class XtreamDirect:
         finally:
             self.live_build_slot.release()
 
+    def _live_cached_scope(self,owner,revision,fingerprint,category):
+        # During a provider pause, if both reads are already cached for this
+        # exact authorized source and revision, no upstream retry is needed.
+        cat_key=(owner,revision,fingerprint,'get_live_categories',())
+        item_key=(owner,revision,fingerprint,'get_live_streams',(('category_id',category),))
+        now=time.monotonic()
+        with self.lock:
+            cats=self.cache.get(cat_key)
+            rows=self.cache.get(item_key)
+            if not cats or not rows or now-min(cats[0],rows[0])>min(self.ttl,300):return None
+        try:
+            names={identifier(row['category_id']):str(row.get('category_name') or 'Sem categoria')
+                for row in json.loads(cats[1]) if isinstance(row,dict)}
+            items=json.loads(rows[1])
+        except (ValueError,TypeError,KeyError):return None
+        if category not in names or not isinstance(items,list):return None
+        return names,items
+
     def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False,live_index=False):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         category=identifier(category)
         fingerprint=None
+        cached_scope=None
         if kind=='live' and live_index:
             fingerprint=hmac.digest(self.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
-            self._live_open_allowed(fingerprint)
+            try:self._live_open_allowed(fingerprint)
+            except LiveCatalogError:
+                cached_scope=self._live_cached_scope(owner,revision,fingerprint,category)
+                if cached_scope is None:raise
         try:
-            categories=self.categories(owner,revision,source,kind,live_counts=True) if fingerprint else self.categories(owner,revision,source,kind)
-            allowed={c['id']:c['name'] for c in categories}
+            if cached_scope is not None:
+                allowed=cached_scope[0]
+                categories=[]
+            else:
+                categories=self.categories(owner,revision,source,kind,live_counts=True) if fingerprint else self.categories(owner,revision,source,kind)
+                allowed={c['id']:c['name'] for c in categories}
         except OriginCatalogError as error:
             if fingerprint:self._live_provider_failed(error,fingerprint)
             raise
@@ -477,8 +503,8 @@ class XtreamDirect:
         # for that category; zero/unknown counts require the scoped request.
         expected=next((row.get('_live_total') for row in categories if row['id']==category),None) if fingerprint else None
         index=self._live_bulk(owner,revision,source,allowed,fingerprint) if expected else None
-        result=index.get(category) if index else None
-        if result is not None and (len(result)!=expected or len({row['stream_id'] for row in result})!=expected):
+        result=cached_scope[1] if cached_scope is not None else index.get(category) if index else None
+        if index and result is not None and (len(result)!=expected or len({row['stream_id'] for row in result})!=expected):
             result=None
         # Missing bulk rows do not establish that a category is empty.
         if result is None:

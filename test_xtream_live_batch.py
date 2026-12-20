@@ -85,3 +85,16 @@ class XtreamLiveBatchTests(unittest.TestCase):
             {'category_id':'49','stream_id':'','name':'Malformed stream'},
         ]
         self.assertEqual([x['id'] for x in self.page(49)['items']],['99'])
+
+    def test_already_cached_selected_category_works_during_provider_delay(self):
+        self.categories[-1].pop('stream_count')
+        self.assertEqual(self.page(49)['count'],1)
+        self.bulk_error=xt.OriginCatalogError(429,37)
+        with self.assertRaises(xt.LiveCatalogError):self.page(1)
+        before=list(self.calls)
+        self.assertEqual(self.page(49)['count'],1)
+        with self.assertRaises(xt.LiveCatalogError):self.page(48)
+        self.assertEqual(self.calls,before)
+        self.adapter.invalidate('OWNER')
+        with self.assertRaises(xt.LiveCatalogError):self.page(49)
+        self.assertEqual(self.calls,before)
