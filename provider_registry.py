@@ -20,6 +20,25 @@ def credentials(user,password,output):
     if output not in ('mpegts','m3u8'):raise ValueError('Formato inválido')
     return dict(username=user,password=password),output
 
+def scoped_dns_origin(value, enabled):
+    """Resolve user-facing URL or DNS against an already authorized DNS list."""
+    if not isinstance(value,str) or len(value)>512:
+        raise PermissionError('Provedor não autorizado')
+    value=value.strip()
+    try:
+        if re.match(r'https?://',value,re.I):
+            candidates={base_url(value)}
+        elif re.fullmatch(r'(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?/?',value):
+            candidates={base_url(scheme+'://'+value) for scheme in ('https','http')}
+        else:
+            candidates=set()
+    except ValueError:
+        candidates=set()
+    matched=candidates.intersection(enabled)
+    if len(matched)!=1:
+        raise PermissionError('Provedor não autorizado')
+    return next(iter(matched))
+
 class ProviderRegistry:
     def __init__(self,store):
         self.store=store

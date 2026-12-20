@@ -85,3 +85,60 @@ class AdminMultiplatformIntegration(unittest.TestCase):
                 self.assertEqual(response.json().get('notice_message'), 'Manutenção de teste no Android' if i==0 else None)
             self.assertEqual(errors,[])
             browser.close()
+
+    def test_fixed_android_mac_search_selects_canonical_record_and_updates_playlist(self):
+        from urllib.parse import urlencode
+
+        origin=f'http://127.0.0.1:{self.http.server_port}'
+        alias='EA:21:67:89:D2:43'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None)
+            page=browser.new_page(viewport=dict(width=390,height=844))
+            errors=[]
+            page.on('pageerror',lambda error:errors.append(str(error)))
+            page.on('dialog',lambda dialog:dialog.accept())
+            d=page.request.post(origin+'/api/device/register',data={}).json()
+            page.goto(origin+'/admin')
+            page.locator('#email').fill('admin@example.invalid')
+            page.locator('#password').fill(server.PASSWORD)
+            page.locator('#loginForm button').click()
+            expect(page.locator('.dashboardGrid')).to_be_visible()
+            dup=page.request.post(origin+'/api/device/register',data={}).json()
+            for device,name in ((d,'Android por MAC'),(dup,'Outro aparelho')):
+                r=page.request.post(origin+'/api/admin/update',data=dict(action='activate',
+                    code=device['code'],m3u_url='https://example.invalid/catalog',name=name,days=30))
+                self.assertEqual(r.status,200,r.text())
+            query=urlencode(dict(mac=d['mac'],platform='android_mobile',native_mac=alias))
+            boot_url=origin+'/api/device/bootstrap?'+query
+            headers={'Authorization':'Bearer '+d['token']}
+            initial=page.request.get(boot_url,headers=headers).json()
+            self.assertTrue(initial['native_mac_registered'])
+            page.reload()
+            page.get_by_role('button',name='Abrir menu').click()
+            page.locator('#nav [data-page=clients]').click()
+            page.locator('#search').fill(alias.lower().replace(':',''))
+            row=page.locator('.clientRows .clientRow')
+            expect(row).to_have_count(1)
+            expect(row).to_contain_text('Android por MAC')
+            row.locator('[data-device-action=configure]').click()
+            box=page.get_by_role('dialog')
+            playlist=box.locator('#linkedPlaylist')
+            expect(playlist.locator('option')).to_have_count(2)
+            playlist.select_option(d['code'])
+            box.locator('#sourceType').select_option('xtream')
+            box.locator('#xtreamServer').fill('https://example.invalid')
+            box.locator('#xtreamUser').fill('alice')
+            box.locator('#xtreamPass').fill('test-private')
+            with page.expect_response(lambda r:r.url.endswith('/api/admin/playlists') and r.status==202) as accepted:
+                box.get_by_role('button',name='Atualizar lista no aparelho').click()
+            post=accepted.value.request.post_data_json
+            self.assertEqual(post['code'],d['code'])
+            self.assertTrue(post['apply_on_device'])
+            expect(box.locator('#xtreamPass')).to_have_value('')
+            self.assertTrue(server.CATALOG_V3.process_one())
+            updated=page.request.get(boot_url,headers=headers).json()
+            self.assertGreater(updated['playlist_revision'],initial['playlist_revision'])
+            self.assertEqual(updated['playlists'][0]['mode'],'xtream')
+            self.assertNotIn('test-private',str(updated))
+            self.assertEqual(errors,[])
+            browser.close()
