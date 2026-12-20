@@ -86,6 +86,25 @@ def actor_name(value):
     return ' '.join(re.findall(r'[^\W_]+',folded(value)))
 
 
+_LOOKUP_TAGS=re.compile(r'\[\s*(?:l|(?:id|vod|tmdb)\s*[:#-]\s*\d{1,12})\s*\]')
+_LOOKUP_PREFIX=re.compile(r'^'+_QUALITY+r'(?:\s+|[|:·-]\s*)')
+_LOOKUP_CODE=re.compile(r'^#\d{1,12}\s*(?:[|:·-]\s*)')
+
+
+def lookup_title(value):
+    # Keep real numerals (1917, 2001, Blade Runner 2049) and only strip
+    # explicitly marked provider codes, presentation symbols and quality tags.
+    value=folded(value)
+    value=''.join(' ' if unicodedata.category(ch) in ('So','Sk','Cf') or ch=='\ufe0f' else ch for ch in value)
+    value=_TAG_GROUP.sub(' ',_LOOKUP_TAGS.sub(' ',value)).strip()
+    previous=None
+    while previous!=value:
+        previous=value
+        value=_LOOKUP_CODE.sub('',_LOOKUP_PREFIX.sub('',value))
+        value=_YEAR_DECORATION.sub('',_TRAILING_DECORATION.sub('',value)).strip(' -|:·')
+    return ' '.join(re.findall(r'[^\W_]+',value))
+
+
 def actor_title(value):
     value=_TAG_GROUP.sub(' ',folded(value)).strip()
     # When tags follow the release year, remove them before peeling
@@ -198,6 +217,7 @@ class Metadata:
         self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(4)
         self.pending=set()
+        self.poster_batch=threading.BoundedSemaphore(1)
 
     def _request(self,endpoint,query,deadline):
         token=os.environ.get('TMDB_READ_ACCESS_TOKEN') or os.environ.get('TMDB_ACCESS_TOKEN')
@@ -242,24 +262,71 @@ class Metadata:
                 while len(self.cache)>self.capacity:self.cache.popitem(last=False)
         return result
 
+    def _exact_movie(self,query,year,deadline):
+        doc=self._request('search/movie',{'query':query,'include_adult':'false',**({'year':year} if year else {})},deadline)
+        exact={}
+        for row in rows(doc.get('results'),40) if doc else ():
+            ident=number(row.get('id'),1,10**12,True)
+            if (ident and row.get('adult') is not True
+                and query in (lookup_title(row.get('title')),lookup_title(row.get('original_title')))
+                and (not year or genuine_date(row.get('release_date'))[:4]==year)):
+                exact[ident]=row
+        return next(iter(exact.items())) if len(exact)==1 else (None,None)
+
     def movie(self,title,year):
-        query=title_key(title)
+        query=lookup_title(title)
         if not query:return None
         def fetch(deadline):
-            doc=self._request('search/movie',{'query':query,'include_adult':'false',**({'year':year} if year else {})},deadline)
-            exact={}
-            for row in rows(doc.get('results'),40) if doc else ():
-                ident=number(row.get('id'),1,10**12,True)
-                if (ident and row.get('adult') is not True
-                    and query in (title_key(row.get('title')),title_key(row.get('original_title')))
-                    and (not year or genuine_date(row.get('release_date'))[:4]==year)):
-                    exact[ident]=row
-            if len(exact)!=1:return None
-            ident=next(iter(exact))
+            ident,candidate=self._exact_movie(query,year,deadline)
+            if not candidate:return None
             detail=self._request('movie/'+str(ident),{'append_to_response':'credits,release_dates'},deadline)
             if detail and detail.get('id')==ident and detail.get('adult') is not True:return detail
-            return exact[ident]
+            return candidate
         return self._query(('movie',query,year),fetch)
+
+    def related_posters(self,related):
+        """At most one public artwork batch, two workers, no N+1 detail calls."""
+        if not related or not any(os.environ.get(key) for key in ('TMDB_API_KEY','TMDB_READ_ACCESS_TOKEN','TMDB_ACCESS_TOKEN')):
+            return {}
+        work=list(dict.fromkeys((lookup_title(row['name']),row['year']) for row in related[:8]))
+        if not self.poster_batch.acquire(blocking=False):
+            return {}
+        expires=self.clock()+.85
+        result={}
+        lock=threading.Lock()
+        remaining=[2]
+        ready=threading.Event()
+
+        def worker():
+            try:
+                while self.clock()<expires:
+                    with lock:
+                        if not work:return
+                        query,year=work.pop(0)
+                    if not query:continue
+                    def fetch(_deadline):
+                        _,candidate=self._exact_movie(query,year,expires)
+                        return image(candidate.get('poster_path'),'w185') if candidate else None
+                    poster=self._query(('poster',query,year),fetch)
+                    if poster:
+                        with lock:result[(query,year)]=poster
+            finally:
+                with lock:
+                    remaining[0]-=1
+                    if not remaining[0]:
+                        self.poster_batch.release()
+                        ready.set()
+
+        for _ in range(2):
+            try:threading.Thread(target=worker,daemon=True).start()
+            except RuntimeError:
+                with lock:
+                    remaining[0]-=1
+                    if not remaining[0]:
+                        self.poster_batch.release()
+                        ready.set()
+        ready.wait(.9)
+        with lock:return dict(result)
 
     def actor(self,ident):
         """Return title/year aliases mapped to public posters, an empty map for verified empty credits,

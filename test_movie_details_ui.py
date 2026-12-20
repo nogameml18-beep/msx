@@ -163,3 +163,56 @@ class MovieDetailsUITests(unittest.TestCase):
         self.assertEqual(page.locator('#wvMovieDetails').evaluate('r=>r.scrollTop'),0)
         self.assertIn('translate3d', page.locator('.wvmdTrack').evaluate('t=>t.style.transform'))
         self.assertEqual(page.locator('.wvmdFocused').count(),1)
+
+
+    def test_back_and_scrolling_content_have_disjoint_viewports(self):
+        for width,height,touch in [(1280,720,False),(1920,1080,False),(360,800,True),(390,844,True)]:
+            with self.subTest(size=(width,height)):
+                page=self.open(width,height,touch=touch)
+                self.show(page,self.data(),{'canLater':True})
+                port=page.locator('.wvmdPort')
+                expect(port).to_be_visible()
+                expected=port.evaluate("""el=>{
+                  const back=document.querySelector('#detailClose').getBoundingClientRect();
+                  const clip=el.getBoundingClientRect();
+                  return clip.top>=back.bottom+4 && clip.bottom<=innerHeight;
+                }""")
+                self.assertTrue(expected)
+                if touch:
+                    port.evaluate("el=>{el.scrollTop=el.scrollHeight}")
+                else:
+                    for i in range(4):page.keyboard.press('ArrowDown')
+                    expect(page.locator('.wvmdFocused')).to_have_attribute('id','wvMovieCategory')
+                page.wait_for_function("""()=>{
+                  const about=document.querySelector('.wvmdAbout').getBoundingClientRect();
+                  const back=document.querySelector('#detailClose').getBoundingClientRect();
+                  return about.top>back.bottom && about.bottom<=innerHeight;
+                }""")
+                page.locator('#detailClose').click()
+                self.assertEqual(page.evaluate('actions[0][0]'),'back')
+
+    def test_poster_prewarm_stays_near_the_active_viewport(self):
+        for touch,size in ((False,(1280,720)),(True,(390,844))):
+            with self.subTest(touch=touch):
+                page=self.open(*size,touch=touch)
+                page.route('https://images.example.net/**',lambda r:r.fulfill(content_type='image/svg+xml',
+                    body='<svg xmlns="http://www.w3.org/2000/svg" width="154" height="231"><rect width="154" height="231" fill="#8263aa"/></svg>'))
+                data=self.data()
+                for index,row in enumerate(data['related_category']):
+                    row['poster']=f'https://images.example.net/cover-{index}.jpg'
+                data['related_category'][0]['name']='Lenda de Vitória 4K HDR [DUB]'
+                self.show(page,data)
+                row=page.locator('.wvmdMore .wvmdRailViewport')
+                self.assertIn('LV',row.locator('.wvmdPoster').first.inner_text())
+                first=row.locator('img').first
+                distant=row.locator('img').nth(15)
+                expect(first).to_have_class('wvmdLoaded')
+                self.assertIsNone(distant.get_attribute('src'))
+                if touch:
+                    row.evaluate('el=>{el.scrollLeft=15*132}')
+                else:
+                    page.keyboard.press('ArrowDown')
+                    page.keyboard.press('ArrowDown')
+                    for _ in range(15):page.keyboard.press('ArrowRight')
+                expect(distant).to_have_class('wvmdLoaded')
+                self.assertGreater(distant.evaluate('img=>img.naturalWidth'),0)
