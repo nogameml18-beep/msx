@@ -291,6 +291,7 @@ function setPassword(d){
 function options(d){
  modal(d.name||'Opções do cliente','<div class="stack">'+btn('Editar nome e WhatsApp','id="editClient"')+
   btn('Senha do MAC','id="clientMac"')+
+  btn('Sincronização de perfis','id="clientCloud"')+
   btn(d.blocked?'Desbloquear':'Bloquear','id="blockClient"')+
   '</div>','');
  $('editClient').onclick=()=>modal('Editar nome e WhatsApp',
@@ -302,10 +303,26 @@ function options(d){
    await refresh();drawRows();tell('Cliente atualizado.');
   });
  $('clientMac').onclick=()=>setPassword(d);
+ $('clientCloud').onclick=()=>cloudAccount(d);
  $('blockClient').onclick=()=>modal(d.blocked?'Desbloquear aparelho':'Bloquear aparelho',
   '<p>'+(d.blocked?'O acesso poderá voltar se a licença estiver válida.':'O aparelho deixa de acessar o catálogo.')+'</p>',
   d.blocked?'Desbloquear':'Bloquear',async()=>{
    await api('clients',{action:d.blocked?'unblock':'block',code:d.code});await refresh();drawRows();tell('Situação atualizada.');
+  });
+}
+function cloudAccount(d){
+ modal('Sincronização de perfis',
+  '<p>Vincule somente aparelhos do mesmo cliente. O aparelho vinculado terá acesso aos perfis, favoritos e histórico compartilhados.</p>'+
+  field('profileCloudOrigin','MAC do outro aparelho','text','required maxlength="32" autocomplete="off" spellcheck="false"')+
+  '<div class="actions">'+btn('Separar aparelho da conta','id="cloudUnlink"')+'</div>',
+  'Vincular à conta',async()=>{
+   await api('clients',{action:'cloud_link',code:d.code,source:$('profileCloudOrigin').value.trim()});
+   tell('Aparelho vinculado à conta de perfis.');
+  });
+ $('cloudUnlink').onclick=()=>modal('Separar aparelho','<p>O histórico fica nos outros aparelhos. Este aparelho terá uma conta de perfis separada.</p>',
+  'Separar aparelho',async()=>{
+   await api('clients',{action:'cloud_unlink',code:d.code});
+   tell('Aparelho separado da conta.');
   });
 }
 function whatsapp(d){
