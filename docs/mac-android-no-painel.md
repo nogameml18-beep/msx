@@ -4,9 +4,13 @@ O `/tv` no APK usa o valor de `WhoVisionNative.getDeviceMac()` como identidade f
 
 ## Ativação e entrada direta
 
-No painel, cadastre o MAC fixo em **Ativar**, informe uma lista M3U e libere o plano mensal. O servidor associa o MAC a um código interno e só entrega uma sessão quando a licença está ativa e desbloqueada. Na primeira abertura, após limpar os dados ou reinstalar, o app consulta o servidor pelo MAC e entra na Home/perfis sem pedir Provedor, Usuário ou Senha. O cookie seguro continua disponível como restauração da sessão entre aberturas.
+No painel, cadastre o MAC fixo em **Ativar**, informe uma lista M3U e libere o plano mensal. O servidor associa o MAC a um código interno e só entrega uma sessão quando a licença está ativa, sem bloqueio e com uma lista disponível. Na primeira abertura, após limpar os dados ou reinstalar, o app consulta o servidor pelo MAC e entra na Home/perfis sem pedir Provedor, Usuário ou Senha. O cookie seguro continua disponível como restauração da sessão entre aberturas.
 
 MAC sem cadastro, licença pendente ou vencida e dispositivo bloqueado não recebem sessão. A ativação paga continua exigindo M3U. O teste grátis mantém seu fluxo próprio. O MSX HTML/JSON e navegadores sem a ponte nativa preservam o fluxo anterior.
+
+## Segurança da sessão
+
+O MAC pode ser imitado. Quem conhecer o MAC de um aparelho elegível poderá abrir uma sessão e invalidar o acesso anterior. O servidor exige HTTPS, limita as tentativas e mantém a Senha do MAC para operações administrativas. O catálogo continua exigindo o token da sessão.
 
 ## Validação
 

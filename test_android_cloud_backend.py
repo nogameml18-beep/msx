@@ -230,3 +230,16 @@ class AndroidCloudBackendTests(unittest.TestCase):
         status,blocked,_=self.android_session('open',self.FIXED_MAC)
         self.assertEqual((status,blocked['state']),(403,'blocked'))
         self.assertEqual(self.post('/api/android/device/approval',{'action':'request'})[0],404)
+
+    def test_missing_or_detached_playlist_does_not_rotate_session(self):
+        cookie=self.admin()
+        status,body,_=self.post('/api/admin/trial',dict(code=self.FIXED_MAC,
+            name='Teste Android',request_id='trial-native-mac-06'),cookie)
+        self.assertEqual(status,200,body)
+        self.assertEqual(self.android_session('open',self.FIXED_MAC)[0],403)
+        self.activate_fixed_mac(cookie)
+        status,session,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual(status,200,session)
+        server.CATALOG_V3.detach_playlist(session['code'])
+        self.assertEqual(self.android_session('open',self.FIXED_MAC)[0],403)
+        self.assertEqual(self.post('/api/device/status',dict(token=session['token']))[0],200)

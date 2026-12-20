@@ -89,6 +89,29 @@ class AndroidMacPortalApiTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT native_mac FROM android_device_cloud').fetchone()[0],MAC)
 
+    def test_first_activation_creates_one_native_mac_only_after_valid_m3u(self):
+        admin=self.admin()
+        data=dict(action='activate',code=MAC,name='Android',request_id='first-android-direct')
+        self.assertEqual(self.post('/api/admin/monthly',data,admin)[0],400)
+        with server.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],0)
+        data['m3u_url']=SOURCE
+        for replay in (False,True):
+            status,body,_=self.post('/api/admin/monthly',data,admin)
+            self.assertEqual(status,200,body)
+            self.assertEqual(body['replayed'],replay)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT native_mac FROM android_device_cloud').fetchone()[0],MAC)
+
+    def test_first_trial_does_not_require_a_playlist(self):
+        status,body,_=self.post('/api/admin/trial',dict(code=MAC,name='Teste Android',
+            request_id='trial-native-mac-06'),self.admin())
+        self.assertEqual(status,200,body)
+        with server.connect() as db:
+            row=db.execute('SELECT d.expires,a.native_mac FROM devices d JOIN android_device_cloud a ON a.device=d.code').fetchone()
+            self.assertEqual(row['native_mac'],MAC)
+            self.assertGreater(row['expires'],time.time())
+
     def test_bootstrap_requires_same_device_bearer_and_no_mac_only_recovery(self):
         authorized=self.authorized_alias()
         other=self.register()

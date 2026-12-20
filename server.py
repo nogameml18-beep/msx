@@ -1,7 +1,7 @@
 import base64
 import os, json, sqlite3, secrets, hashlib, hmac, re, time, threading, socket, ipaddress, http.client, ssl
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs, unquote, quote
 from http.cookies import CookieError, SimpleCookie
@@ -9,6 +9,8 @@ from catalog_jobs import CatalogJobs, validate_url
 from parental_categories import adult_category
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
+import android_ota
+from android_ota_ui import apply as with_android_ota
 import movie_favorites
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -2511,8 +2513,7 @@ function wvDisplayMac(value){
  wvMacCookie(mac)
 }
 token=wvReadDeviceToken();favs={};
-/* APK-only cold start: the server checks this fixed MAC against a panel-bound
-   alias and an active license before issuing a fresh V3 session token. */
+// Only the APK bridge selects MAC entry.
 var androidMacKey='wv_android_mac_v1',androidNativeMac=wvReadAndroidNativeMac();
 function wvReadAndroidNativeMac(){
  if(wvMsxHost)return '';
@@ -2533,13 +2534,10 @@ function wvMayBeAndroidApp(){
 }
 function wvRememberNativeMac(mac){
  var previousAndroidMac=wvStorageRead('local',androidMacKey)||wvStorageRead('session',androidMacKey);
- // Keep valid sessions with an unchanged real MAC; don't carry over an
- // installation key or a logout marker from a different backed-up device.
+ // Discard a session restored from a different device.
  if(previousAndroidMac&&previousAndroidMac!==mac){
   token='';wvDropDeviceToken();
   wvStorageDrop('local','wv_boot_device:'+deviceTokenKey);
-  wvStorageDrop('local','wv_android_installation_key_v1');
-  wvStorageDrop('local','wv_android_installation_logout_v1')
  }
  wvStorageSave('local',androidMacKey,mac);wvStorageSave('session',androidMacKey,mac);
  wvStorageDrop('local',deviceTokenKey+':mac');wvStorageDrop('session',deviceTokenKey+':mac')
@@ -2560,7 +2558,7 @@ var androidRecoveryBusy=false;
 // on their existing flow; recovery is opt-in and requires proof of possession.
 var androidMinimal=!!androidNativeMac,androidRecoverLink=androidMinimal&&/(?:[?&])recover=1(?:&|$)/.test(location.search),androidRecoveryOffered=false;
 var androidEntryOpened=false,androidEntryFlight=false,androidSessionRemembered='',androidCloudPending=null,androidCloudReady=false;
-var androidResumeNext=0,androidBridgeWaiting=false,androidBridgeProbe=null,androidPendingToken='';
+var androidResumeNext=0,androidBridgeWaiting=false,androidBridgeProbe=null;
 function wvStartAndroidWhenReady(ready){
  if(androidNativeMac||!wvMayBeAndroidApp()){ready();return}
  androidBridgeWaiting=true;WvHomePreload.connecting('Identificando aparelho…');
@@ -2634,11 +2632,13 @@ function androidEntryStart(){
   }
   var delay=d&&d.unavailable?Math.max(15000,d.retryFor||0):15000;
   androidResumeNext=Date.now()+delay;
+  if(androidRecoverLink&&androidOfferRecovery())return;
   show('activation',true);
   if(!$('wvAndroidEntryForm')._wvSubmitting)androidEntryFeedback(d&&d.denied?d.message:'');
   androidEntryRetry(delay)
  }
  androidPersistedSession({action:'resume',native_mac:androidNativeMac}).then(function(d){
+  if(settled||cinemaExitCommitted||token)return;
   if(valid(d)||d&&d.unavailable){finish(d);return}
   androidPersistedSession({action:'open',native_mac:androidNativeMac}).then(finish)
  })
@@ -3874,20 +3874,12 @@ function androidProviderEntryForm(){
   form.appendChild(wrapper)
  });
  submit.type='submit';form.appendChild(submit);form.appendChild(status);
- form.addEventListener('input',function(event){
-  // Autofill/filled fields must not make registration silently stop.
-  if(event.isTrusted&&form.contains(document.activeElement)){
-   form._wvEditingUntil=Date.now()+8000
-  }
- });
  form.onsubmit=function(e){
   e.preventDefault();if(sending)return;
-  // Provider access is valid only for an already authorized device. A cold
-  // APK must ask via the installation-key path, not create a shadow 02 row.
-  if(!token||androidPendingToken===token){
+  if(!token){
    inputs.password.value='';
-   form._wvEditingUntil=0;
-   androidEntryFeedback('Acesso ainda não está ativo para este MAC. Consulte o painel.');return
+   androidEntryFeedback('Acesso ainda não está ativo para este MAC. Consulte o painel.');
+   return
   }
   sending=true;form._wvSubmitting=true;submit.setAttribute('aria-busy','true');androidEntryFeedback('Conectando...');
   var deadline=Date.now()+90000,credential=token;
@@ -4133,7 +4125,7 @@ function screenHighDynamicRange(){try{return typeof matchMedia==='function'&&mat
 var wvLiveOpenTimer=null;
 function clearLiveOpenToast(){clearTimeout(wvLiveOpenTimer);var n=$('wvLiveOpenTime');if(n)n.remove()}
 function showLiveOpenTime(ms){clearLiveOpenToast();var n=el('div','','Canal aberto em '+(ms/1000).toFixed(1).replace('.',',')+'s');n.id='wvLiveOpenTime';n.setAttribute('role','status');$('play').appendChild(n);wvLiveOpenTimer=setTimeout(clearLiveOpenToast,3000)}
-function attachMedia(v,url,isLive,onMessage,onFailure,forceLibrary,opening){detachMedia(v,url);if(!isLive&&chosen&&chosen._wvWebVod&&chosen._wvWebVod.url===url)v._wvWebVod=chosen._wvWebVod;var liveStarted=opening&&opening.liveStarted!=null?opening.liveStarted:performance.now();var tvTicket=tvRelayTicket(url);if(tvTicket)v._wvTvRelay={ticket:tvTicket,token:token};var epoch=v._wvMediaEpoch,prefs=preferences(),started=Date.now(),profile=bufferProfile(bootVodBuffer(prefs.buffer),isLive),effective=opening&&opening.liveProfile||isLive&&liveBufferProfile(),metric={format:'HTML5',waits:0,mode:effective?effective.id:bootVodBuffer(prefs.buffer),live:!!isLive,bufferAhead:null,maxBufferAhead:null,stallMs:0};if(!isLive&&chosen&&chosen._wvWebVodRoute&&wvWebVodContext&&wvNativeVodFor(chosen)===wvWebVodContext.g)metric.wvVod=wvWebVodDiagnosticText(wvWebVodContext);if(!isLive&&opening&&opening.audit){metric.retryCount=opening.audit.count;metric.retryCause=opening.audit.cause;metric.retryCauses=Array.isArray(opening.audit.recent)?opening.audit.recent.slice(-5):[]}if(v!==livePreview)lastMedia=metric;v._wvMetric=metric;v.classList.toggle('wv-live-cover',!!isLive&&prefs.fit==='cover');v._wvOpened=function(){v._wvOpened=null;if(!metric.wvVod||frameRequest===null){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null}if(v._wvMediaEpoch===epoch&&!failed){mediaLoadingState(v,'ready');metric.failure=null;metric.openMs=Date.now()-started;sampleResolution();if(isLive&&wvPlayerPrefs.timing===true&&!(opening&&opening.managedLive&&opening.liveStarted==null))showLiveOpenTime(Math.max(0,performance.now()-liveStarted));if(!isLive&&prefs.timing)onMessage('Abertura: '+(metric.openMs/1000).toFixed(2)+' s')}};v.addEventListener('playing',v._wvOpened,{once:true});if(v===livePreview){v._wvPreviewFrame=function(){if(valid()&&!failed&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0)mediaLoadingState(v,'ready')};v.addEventListener('loadeddata',v._wvPreviewFrame);v.addEventListener('canplay',v._wvPreviewFrame)}var waitingSince=null,stallTimer=null,stallPosition=0,mediaRecoveryTimer=null,mediaRecovered=false,frameRequest=null;if(!isLive&&typeof v.requestVideoFrameCallback==='function'){try{frameRequest=v.requestVideoFrameCallback(function(){frameRequest=null;if(valid()&&!failed){var now=Date.now();metric.firstFrameMs=Math.max(0,now-started);if(metric.wvVod&&metric.openMs!==undefined){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null}if(opening&&Number.isFinite(opening.started))metric.actionFirstFrameMs=Math.max(metric.firstFrameMs,now-opening.started)}})}catch(e){}}function clearMediaRecovery(){clearTimeout(mediaRecoveryTimer);mediaRecoveryTimer=null}function sampleResolution(){if(!valid()||failed)return;var w=Number(v.videoWidth),h=Number(v.videoHeight);if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return;if(!metric.initialWidth){metric.initialWidth=w;metric.initialHeight=h}metric.width=w;metric.height=h}function sampleBuffer(){if(!valid())return;try{var t=v.currentTime,r=v.buffered,ahead=0;for(var n=0;n<r.length;n++){if(r.start(n)<=t&&r.end(n)>=t){ahead=Math.max(0,r.end(n)-t);break}}metric.bufferAhead=ahead;metric.maxBufferAhead=Math.max(metric.maxBufferAhead||0,ahead)}catch(e){}}function finishWaiting(){clearTimeout(stallTimer);stallTimer=null;if(waitingSince!==null){metric.stallMs+=Math.max(0,Date.now()-waitingSince);waitingSince=null}}function resumed(){clearMediaRecovery();finishWaiting();sampleBuffer();if(!isLive)sampleResolution()}v.onwaiting=function(){if(valid()&&!failed&&!v.paused&&!v.ended&&!v.seeking){metric.waits++;if(!(opening&&opening.managedLive)&&metric.openMs!==undefined&&waitingSince===null){waitingSince=Date.now();stallPosition=Number(v.currentTime);stallTimer=setTimeout(function(){stallTimer=null;if(!valid()||failed||v.paused||v.ended||v.seeking||v.readyState>=3||Math.abs(Number(v.currentTime)-stallPosition)>0.25){finishWaiting();return}fail('A reprodução ficou sem dados por muito tempo.',true,'STALL')},isLive&&cinemaOnly&&v!==livePreview?7000:20000)}sampleBuffer()}};if(!isLive)v.addEventListener('resize',sampleResolution);v.addEventListener('progress',sampleBuffer);v.addEventListener('playing',resumed);v.addEventListener('pause',finishWaiting);v.addEventListener('seeking',finishWaiting);v.addEventListener('ended',finishWaiting);v._wvBufferCleanup=function(){if(frameRequest!==null&&typeof v.cancelVideoFrameCallback==='function'){try{v.cancelVideoFrameCallback(frameRequest)}catch(e){}frameRequest=null}clearMediaRecovery();finishWaiting();if(!isLive)v.removeEventListener('resize',sampleResolution);v.removeEventListener('progress',sampleBuffer);v.removeEventListener('playing',resumed);v.removeEventListener('pause',finishWaiting);v.removeEventListener('seeking',finishWaiting);v.removeEventListener('ended',finishWaiting)};function valid(){return v._wvMediaEpoch===epoch}function msg(t){if(valid())onMessage(t)}var failed=false;function fail(t,transient,code){if(!valid()||failed)return;if(!(opening&&opening.managedLive)&&!(!isLive&&wvNativeVodFor(chosen)&&['FORMAT','DECODE'].indexOf(code)>=0)&&tvTicket&&!forceLibrary&&!metric.openMs&&['FORMAT','DECODE','START','TIMEOUT'].indexOf(code)>=0&&(metric.format==='HLS nativo'||metric.format==='TS nativo')){failed=true;attachMedia(v,url,isLive,onMessage,onFailure,true,opening);return}failed=true;clearMediaRecovery();finishWaiting();metric.failure=code||'START';if(!(opening&&opening.managedLive))mediaLoadingState(v,'failed',t);clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;if(!(opening&&opening.managedLive))msg(t);if(onFailure)onFailure(t,!!transient)}if(!isLive)v._wvResumeFailure=function(){if(valid()&&!failed){v.pause();fail('Não foi possível confirmar a posição de retomada.',true,'TIMEOUT')}};v._wvError=function(){var code=v.error&&v.error.code;if(code===1)return;if(!isLive&&code>=2&&code<=4){metric.mediaErrorCode=code;metric.mediaErrorMessage=wvWebVodNativeMessage(v.error)}if(!isLive&&code===3){if(v.videoWidth>0)metric.width=v.videoWidth;if(v.videoHeight>0)metric.height=v.videoHeight}fail(vodDecodeMessage(code,isLive,typeof navigator==='undefined'?'':navigator.userAgent),code===2,code===2?'NETWORK':code===3?'DECODE':code===4?'FORMAT':'START')};v.addEventListener('error',v._wvError);v._wvStartupTimer=setTimeout(function(){fail('A transmissão demorou para abrir.',true,'TIMEOUT')},opening&&opening.startupLimit||25000);function start(){if(!valid()||failed)return;var promise=v.play();if(promise&&promise.catch)promise.catch(function(e){if(valid()&&e.name!=='AbortError'){if(e.name==='NotAllowedError'){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;metric.failure='AUTOPLAY';mediaLoadingState(v,'ready');msg('Pressione reproduzir para iniciar.')}else fail('Não foi possível iniciar a reprodução.',false)}})}
+function attachMedia(v,url,isLive,onMessage,onFailure,forceLibrary,opening){detachMedia(v,url);if(!isLive&&chosen&&chosen._wvWebVod&&chosen._wvWebVod.url===url)v._wvWebVod=chosen._wvWebVod;var liveStarted=opening&&opening.liveStarted!=null?opening.liveStarted:performance.now();var tvTicket=tvRelayTicket(url);if(tvTicket)v._wvTvRelay={ticket:tvTicket,token:token};var epoch=v._wvMediaEpoch,prefs=preferences(),started=Date.now(),profile=bufferProfile(bootVodBuffer(prefs.buffer),isLive),effective=opening&&opening.liveProfile||isLive&&liveBufferProfile(),metric={format:'HTML5',waits:0,mode:effective?effective.id:bootVodBuffer(prefs.buffer),live:!!isLive,bufferAhead:null,maxBufferAhead:null,stallMs:0};if(!isLive&&chosen&&chosen._wvWebVodRoute&&wvWebVodContext&&wvNativeVodFor(chosen)===wvWebVodContext.g)metric.wvVod=wvWebVodDiagnosticText(wvWebVodContext);if(!isLive&&opening&&opening.audit){metric.retryCount=opening.audit.count;metric.retryCause=opening.audit.cause;metric.retryCauses=Array.isArray(opening.audit.recent)?opening.audit.recent.slice(-5):[]}if(v!==livePreview)lastMedia=metric;v._wvMetric=metric;v.classList.toggle('wv-live-cover',!!isLive&&prefs.fit==='cover');v._wvOpened=function(){v._wvOpened=null;if(!metric.wvVod||frameRequest===null){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null}if(v._wvMediaEpoch===epoch&&!failed){mediaLoadingState(v,'ready');metric.failure=null;metric.openMs=Date.now()-started;sampleResolution();if(isLive&&wvPlayerPrefs.timing===true&&!(opening&&opening.managedLive&&opening.liveStarted==null))showLiveOpenTime(Math.max(0,performance.now()-liveStarted));if(!isLive&&prefs.timing)onMessage('Abertura: '+(metric.openMs/1000).toFixed(2)+' s')}};v.addEventListener('playing',v._wvOpened,{once:true});if(v===livePreview){v._wvPreviewFrame=function(){if(valid()&&!failed&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0)mediaLoadingState(v,'ready')};v.addEventListener('loadeddata',v._wvPreviewFrame);v.addEventListener('canplay',v._wvPreviewFrame)}var waitingSince=null,stallTimer=null,stallPosition=0,mediaRecoveryTimer=null,mediaRecovered=false,frameRequest=null;if(!isLive&&typeof v.requestVideoFrameCallback==='function'){try{frameRequest=v.requestVideoFrameCallback(function(){frameRequest=null;if(valid()&&!failed){var now=Date.now();metric.firstFrameMs=Math.max(0,now-started);if(metric.wvVod&&metric.openMs!==undefined){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null}if(opening&&Number.isFinite(opening.started))metric.actionFirstFrameMs=Math.max(metric.firstFrameMs,now-opening.started)}})}catch(e){}}function clearMediaRecovery(){clearTimeout(mediaRecoveryTimer);mediaRecoveryTimer=null}function sampleResolution(){if(!valid()||failed)return;var w=Number(v.videoWidth),h=Number(v.videoHeight);if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return;if(!metric.initialWidth){metric.initialWidth=w;metric.initialHeight=h}metric.width=w;metric.height=h}function sampleBuffer(){if(!valid())return;try{var t=v.currentTime,r=v.buffered,ahead=0;for(var n=0;n<r.length;n++){if(r.start(n)<=t&&r.end(n)>=t){ahead=Math.max(0,r.end(n)-t);break}}metric.bufferAhead=ahead;metric.maxBufferAhead=Math.max(metric.maxBufferAhead||0,ahead)}catch(e){}}function finishWaiting(){clearTimeout(stallTimer);stallTimer=null;if(waitingSince!==null){metric.stallMs+=Math.max(0,Date.now()-waitingSince);waitingSince=null}}function resumed(){clearMediaRecovery();finishWaiting();sampleBuffer();if(!isLive)sampleResolution()}v.onwaiting=function(){if(valid()&&!failed&&!v.paused&&!v.ended&&!v.seeking){metric.waits++;if(!(opening&&opening.managedLive)&&metric.openMs!==undefined&&waitingSince===null){waitingSince=Date.now();stallPosition=Number(v.currentTime);stallTimer=setTimeout(function(){stallTimer=null;if(!valid()||failed||v.paused||v.ended||v.seeking||v.readyState>=3||Math.abs(Number(v.currentTime)-stallPosition)>0.25){finishWaiting();return}fail('A reprodução ficou sem dados por muito tempo.',true,'STALL')},isLive&&cinemaOnly&&v!==livePreview?7000:20000)}sampleBuffer()}};if(!isLive)v.addEventListener('resize',sampleResolution);v.addEventListener('progress',sampleBuffer);v.addEventListener('playing',resumed);v.addEventListener('pause',finishWaiting);v.addEventListener('seeking',finishWaiting);v.addEventListener('ended',finishWaiting);v._wvBufferCleanup=function(){if(frameRequest!==null&&typeof v.cancelVideoFrameCallback==='function'){try{v.cancelVideoFrameCallback(frameRequest)}catch(e){}frameRequest=null}clearMediaRecovery();finishWaiting();if(!isLive)v.removeEventListener('resize',sampleResolution);v.removeEventListener('progress',sampleBuffer);v.removeEventListener('playing',resumed);v.removeEventListener('pause',finishWaiting);v.removeEventListener('seeking',finishWaiting);v.removeEventListener('ended',finishWaiting)};function valid(){return v._wvMediaEpoch===epoch}function msg(t){if(valid())onMessage(t)}var failed=false;function fail(t,transient,code){if(!valid()||failed)return;if(!(opening&&opening.managedLive)&&!(!isLive&&wvNativeVodFor(chosen)&&['FORMAT','DECODE'].indexOf(code)>=0)&&tvTicket&&!forceLibrary&&!metric.openMs&&['FORMAT','DECODE','START','TIMEOUT'].indexOf(code)>=0&&(metric.format==='HLS nativo'||metric.format==='TS nativo')){failed=true;attachMedia(v,url,isLive,onMessage,onFailure,true,opening);return}failed=true;clearMediaRecovery();finishWaiting();metric.failure=code||'START';if(!(opening&&opening.managedLive))mediaLoadingState(v,'failed',t);clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;if(!(opening&&opening.managedLive))msg(t);if(onFailure)onFailure(t,!!transient)}if(!isLive)v._wvResumeFailure=function(){if(valid()&&!failed){v.pause();fail('Não foi possível confirmar a posição de retomada.',true,'TIMEOUT')}};v._wvError=function(){var code=v.error&&v.error.code;if(code===1)return;if(!isLive&&code>=2&&code<=4){sampleBuffer();metric.mediaErrorCode=code;metric.mediaErrorMessage=wvWebVodNativeMessage(v.error)}if(!isLive&&code===3){if(v.videoWidth>0)metric.width=v.videoWidth;if(v.videoHeight>0)metric.height=v.videoHeight}fail(vodDecodeMessage(code,isLive,typeof navigator==='undefined'?'':navigator.userAgent),code===2,code===2?'NETWORK':code===3?'DECODE':code===4?'FORMAT':'START')};v.addEventListener('error',v._wvError);v._wvStartupTimer=setTimeout(function(){fail('A transmissão demorou para abrir.',true,'TIMEOUT')},opening&&opening.startupLimit||25000);function start(){if(!valid()||failed)return;var promise=v.play();if(promise&&promise.catch)promise.catch(function(e){if(valid()&&e.name!=='AbortError'){if(e.name==='NotAllowedError'){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;metric.failure='AUTOPLAY';mediaLoadingState(v,'ready');msg('Pressione reproduzir para iniciar.')}else fail('Não foi possível iniciar a reprodução.',false)}})}
 var parsed;try{parsed=new URL(url);if(!/^https?:$/.test(parsed.protocol))throw Error()}catch(e){fail('Endereço de mídia inválido.',false,'ADDRESS');return}var path=parsed.pathname.toLowerCase(),hls=/\.m3u8$/.test(path),ts=/\.ts$/.test(path);
 if(location.protocol==='https:'&&parsed.protocol==='http:'){fail(cinemaOnly?'Não foi possível preparar o transporte seguro desta transmissão.':'Origem HTTP: utilize o player nativo MSX.',false,'HTTP');return}
 if(hls&&!forceLibrary&&v.canPlayType('application/vnd.apple.mpegurl')&&!(parsed.origin===location.origin&&path.indexOf('/api/device/hls/')===0&&typeof MediaSource!=='undefined')){metric.format='HLS nativo';v.src=url;start();return}
@@ -4289,8 +4281,14 @@ function nativeTvPlayback(url,title,item){
  }catch(e){return false}
 }
 function play(i,openStarted){if(!active||!i)return;
- if(typeof openStarted!=='number'&&i.kind!=='live'&&(wvMsxHost||window.WhoVisionNative))wvMsxTrace('watch');
- if(playing&&i.kind==='live'&&i.url&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.adopt(i))return;if(typeof openStarted!=='number')openStarted=Date.now();var vodKey=cinemaOnly&&(i.kind==='movie'||i.kind==='episode')?resumeKey(i)||itemKey(i):null;if(vodKey&&pendingVodOpen&&pendingVodOpen.key===vodKey&&pendingVodOpen.serial===playSerial&&pendingVodOpen.device===profileDevice&&pendingVodOpen.profile===profileId&&pendingVodOpen.token===token&&pendingVodOpen.revision===rev)return;detailPlaybackStatus('');if(i.version&&(!v3||i.version!==v3.version)){show('detail',false);sync(true);return;}if(!i._wvWebVodPrepared&&i._wvNativeResolved&&wvNativeVodPrefer(i)&&wvNativeVodLaunch(i,playing&&chosen&&itemKey(chosen)===itemKey(i)))return;warmMediaEngine(i);function openRequest(path,args,success){cancelMediaRequests();var serial=++playSerial,deviceToken=token,revision=rev,profile=profileId,device=profileDevice,opening=vodKey?{key:vodKey,serial:serial,device:device,profile:profile,token:deviceToken,revision:revision}:null;if(opening)pendingVodOpen=opening;function clearOpening(){if(opening&&pendingVodOpen===opening)pendingVodOpen=null}function valid(){return active&&serial===playSerial&&token===deviceToken&&rev===revision&&profileId===profile&&profileDevice===device}if(!$('detail').classList.contains('hidden'))detailPlaybackStatus('Preparando reprodução…');boundedCheck(path,Object.assign({token:deviceToken,version:revision},args,/^(xtream|catalog)\/play$/.test(path)?wvNativeVodParams(i):{}),30000).then(function(d){clearOpening();if(valid())success(d)}).catch(function(e){clearOpening();if(valid()){if(path==='xtream/play'&&(i.fastLiveToken||i.fastMovieToken)&&e.code===400){play(Object.assign({},i,{resolved:false,token:null,fastLiveToken:false,fastMovieToken:false}),openStarted);return}if(chosen!==i||$('detail').classList.contains('hidden'))details(i);detailPlaybackStatus(playbackOpenMessage(e));if(!wvMovieRestoreFocus('detailPlay'))$('detailPlay').focus()}})}if(i.direct&&!i.url){if(cinemaOnly&&i.kind==='movie'&&i.token&&!i.resolved){play(Object.assign({},i,{resolved:true,fastMovieToken:true}),openStarted);return}if(!i.resolved&&(!i.token||i.kind!=='episode')){openRequest('xtream/resolve',{kind:i.kind,category:i.category,id:i.id},function(d){play(Object.assign({},i,d,{resolved:true}),openStarted)});return;}if(i.kind==='series'){directEpisodes(i);return}openRequest('xtream/play',{item_token:i.token,category:i.category,vod_auto:!cinemaOnly&&i.kind!=='live',relay_ts:cinemaOnly&&i.kind!=='live',relay_hls:cinemaOnly},function(d){wvNativeVodRemember(i,d);play(Object.assign({},i,{url:d.url,headers:d.headers||i.headers,viewTicket:d.view_ticket,alternatives:d.alternatives,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)});return;}if(i.seq&&i.version&&!i.url){openRequest('catalog/play',{version:i.version,seq:i.seq,relay_ts:cinemaOnly&&i.kind!=='live',relay_hls:cinemaOnly},function(d){wvNativeVodRemember(i,d);play(Object.assign({},i,{url:d.url,headers:d.headers||i.headers,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)});return;}if(wvNativeVodSupported(i)&&wvNativeVodLegacy(i)&&!i._wvNativeResolved){
+ var firstOpen=typeof openStarted!=='number';
+ if(firstOpen&&wvWebVodHasOpening(i))return;
+ if(playing&&i.kind==='live'&&i.url&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.adopt(i))return;
+ if(firstOpen)openStarted=Date.now();
+ var vodKey=(cinemaOnly||wvWebVodEligible())&&(i.kind==='movie'||i.kind==='episode')?resumeKey(i)||itemKey(i):null;
+ if(vodKey&&pendingVodOpen&&pendingVodOpen.key===vodKey&&pendingVodOpen.serial===playSerial&&pendingVodOpen.device===profileDevice&&pendingVodOpen.profile===profileId&&pendingVodOpen.token===token&&pendingVodOpen.revision===rev)return;
+ if(firstOpen&&i.kind!=='live'&&(wvMsxHost||window.WhoVisionNative))wvMsxTrace('watch');
+ detailPlaybackStatus('');if(i.version&&(!v3||i.version!==v3.version)){show('detail',false);sync(true);return;}if(!i._wvWebVodPrepared&&i._wvNativeResolved&&wvNativeVodPrefer(i)&&wvNativeVodLaunch(i,playing&&chosen&&itemKey(chosen)===itemKey(i)))return;warmMediaEngine(i);function openRequest(path,args,success){cancelMediaRequests();var serial=++playSerial,deviceToken=token,revision=rev,profile=profileId,device=profileDevice,opening=vodKey?{key:vodKey,serial:serial,device:device,profile:profile,token:deviceToken,revision:revision}:null;if(opening)pendingVodOpen=opening;function clearOpening(){if(opening&&pendingVodOpen===opening)pendingVodOpen=null}function valid(){return active&&serial===playSerial&&token===deviceToken&&rev===revision&&profileId===profile&&profileDevice===device}if(!$('detail').classList.contains('hidden'))detailPlaybackStatus('Preparando reprodução…');boundedCheck(path,Object.assign({token:deviceToken,version:revision},args,/^(xtream|catalog)\/play$/.test(path)?wvNativeVodParams(i):{}),30000).then(function(d){clearOpening();if(valid())success(d)}).catch(function(e){clearOpening();if(valid()){if(path==='xtream/play'&&(i.fastLiveToken||i.fastMovieToken)&&e.code===400){play(Object.assign({},i,{resolved:false,token:null,fastLiveToken:false,fastMovieToken:false}),openStarted);return}if(chosen!==i||$('detail').classList.contains('hidden'))details(i);detailPlaybackStatus(playbackOpenMessage(e));if(!wvMovieRestoreFocus('detailPlay'))$('detailPlay').focus()}})}if(i.direct&&!i.url){if(cinemaOnly&&i.kind==='movie'&&i.token&&!i.resolved){play(Object.assign({},i,{resolved:true,fastMovieToken:true}),openStarted);return}if(!i.resolved&&(!i.token||i.kind!=='episode')){openRequest('xtream/resolve',{kind:i.kind,category:i.category,id:i.id},function(d){play(Object.assign({},i,d,{resolved:true}),openStarted)});return;}if(i.kind==='series'){directEpisodes(i);return}openRequest('xtream/play',{item_token:i.token,category:i.category,vod_auto:!cinemaOnly&&i.kind!=='live',relay_ts:cinemaOnly&&i.kind!=='live',relay_hls:cinemaOnly},function(d){wvNativeVodRemember(i,d);play(Object.assign({},i,{url:d.url,headers:d.headers||i.headers,viewTicket:d.view_ticket,alternatives:d.alternatives,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)});return;}if(i.seq&&i.version&&!i.url){openRequest('catalog/play',{version:i.version,seq:i.seq,relay_ts:cinemaOnly&&i.kind!=='live',relay_hls:cinemaOnly},function(d){wvNativeVodRemember(i,d);play(Object.assign({},i,{url:d.url,headers:d.headers||i.headers,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)});return;}if(wvNativeVodSupported(i)&&wvNativeVodLegacy(i)&&!i._wvNativeResolved){
  openRequest('catalog/play',{legacy_index:i._wvLegacyIndex},function(d){
   wvNativeVodRemember(i,d);
   play(Object.assign({},i,{url:d.url||i.url,relayTicket:d.relay_ticket,_wvNativeResolved:true}),openStarted)
@@ -7559,7 +7557,7 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
  bootBind(d);
  if(bootLogout(d))return;
  bootRequest(false);
- setEntryContextMissing(false);var was=active,returnHomeOnEntry=msxCinema&&(!was||entryAwaiting),permissionChanged=!!licenseInfo.provider_login!==!!d.provider_login;active=d.status==='active';androidPendingToken=androidNativeMac&&d.status==='pending'&&!d.playlist_detached?token:'';if(active&&!was)cinemaBufferStart=setTimeout(liveBufferProbe,900);entryAwaiting=msxCinema&&(!active||!was||entryAwaiting||!d.catalog_v3&&!items.length);if(d.status==='active'&&d.playlist_id&&(refreshDeferred&&refreshSession(refreshDeferred)&&refreshDeferred.owner===d.playlist_id||refreshJob&&refreshSession(refreshJob)&&refreshJob.owner===d.playlist_id)){
+ setEntryContextMissing(false);var was=active,returnHomeOnEntry=msxCinema&&(!was||entryAwaiting),permissionChanged=!!licenseInfo.provider_login!==!!d.provider_login;active=d.status==='active';if(active&&!was)cinemaBufferStart=setTimeout(liveBufferProbe,900);entryAwaiting=msxCinema&&(!active||!was||entryAwaiting||!d.catalog_v3&&!items.length);if(d.status==='active'&&d.playlist_id&&(refreshDeferred&&refreshSession(refreshDeferred)&&refreshDeferred.owner===d.playlist_id||refreshJob&&refreshSession(refreshJob)&&refreshJob.owner===d.playlist_id)){
  if(refreshHasPlayback()){licenseInfo=d;refreshExpiry(d);if(refreshDeferred)refreshDeferred.pendingRevision=d.revision;return}
  if(refreshDeferred){refreshDeferred=null;full=true}
 }else if(refreshDeferred&&!refreshSession(refreshDeferred))refreshDeferred=null;
@@ -7712,7 +7710,7 @@ var wvWebVodReasons={
  output_limit:'Limite de saída do remux atingido',dolby_vision_requires_decoder:'A camada base não é compatível com HEVC padrão',
  unsupported_video:'Codec de vídeo incompatível',invalid_offset:'Posição de reprodução inválida',
  busy:'Serviço de preparação ocupado',probe_busy:'Serviço de inspeção ocupado',storage:'Armazenamento de preparação indisponível',
- attempt_cancelled:'Preparação cancelada',service_unavailable:'Serviço de preparação indisponível',
+ remux_stop_unconfirmed:'O encerramento do remux não foi confirmado',attempt_cancelled:'Preparação cancelada',service_unavailable:'Serviço de preparação indisponível',
  missing_session:'A sessão de preparação desapareceu',invalid_response:'Resposta de preparação inválida',
  playback_deadline:'O player não abriu a mídia no prazo',original_failed:'O navegador não abriu a versão Original',
  unauthorised:'A autorização da reprodução não é mais válida'
@@ -7737,6 +7735,14 @@ function wvWebVodDiagnosticText(state){
  var p=state.meta&&Number(state.meta.dolby_vision_profile),compat=state.meta&&Number(state.meta.dolby_vision_compatibility_id);
  return (state.route?'Rota VOD: '+state.route+'\n':'')+(p>=1&&p<=10?'Dolby Vision: perfil '+p+(compat>=0&&compat<=15?' · camada base '+compat:'')+'\n':'')+
   state.notes.join('\n')+(state.media.length?(state.notes.length?'\n':'')+state.media.join('\n'):'')
+}
+function wvWebVodOpeningKey(item){
+ return item&&(item.kind==='movie'||item.kind==='episode')?JSON.stringify([token,profileDevice,profileId,rev,item.kind,itemKey(item)]):''
+}
+function wvWebVodHasOpening(item){
+ if(!wvWebVodEligible())return false;
+ var key=wvWebVodOpeningKey(item),p=wvWebVodPending,s=wvWebVodContext;
+ return !!(key&&(p&&p.serial===playSerial&&p.key===key||s&&s.switching&&s.switching.serial===playSerial&&s.switching.key===key))
 }
 function wvWebVodCan(v,type){
  try{var answer=v.canPlayType(type);return answer==='maybe'||answer==='probably'}catch(ignore){return false}
@@ -7772,17 +7778,18 @@ function wvWebVodMode(meta,v,remux){
  return ''
 }
 function wvWebVodStop(data){
- try{fetch('/api/device/vod/remux/stop',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify(data),keepalive:true}).catch(function(){})}catch(ignore){}
+ try{return fetch('/api/device/vod/remux/stop',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify(data),keepalive:true}).then(function(r){return !!r&&r.ok!==false},function(){return false})}catch(ignore){return Promise.resolve(false)}
 }
 function wvWebVodRelease(s){
- if(s&&s.session&&!s.released){s.released=true;wvWebVodStop({token:s.token,session:s.session})}
+ if(s&&s.session&&!s.released){s.released=true;return wvWebVodStop({token:s.token,session:s.session})}
+ return null
 }
 function wvWebVodCancel(){
- var op=wvWebVodPending;if(!op)return;
+ var op=wvWebVodPending;if(!op)return null;
  wvWebVodPending=null;clearTimeout(op.timer);clearTimeout(op.poll);
- if(op.pendingStart&&op.attempt&&!op.session)wvWebVodStop({token:op.token,attempt:op.attempt});
- wvWebVodRelease(op.session)
+ if(op.pendingStart&&op.attempt&&!op.session)return wvWebVodStop({token:op.token,attempt:op.attempt});
+ return wvWebVodRelease(op.session)
 }
 function wvWebVodDetach(v,next){
  var s=v._wvWebVod;
@@ -7853,37 +7860,58 @@ function wvWebVodBlock(item,hadWeb,message,detailOnly){
  $('playRetry').disabled=false;show('playRetry',true);show('playDiagnosticsBlocked',true);wvWebVodControls(item);
  $('playMsg').textContent='';$('playRetry').focus()
 }
-function wvWebVodOriginal(item,hadWeb,state,offset,manual){
- if(!state||wvNativeVodFor(item)!==state.g||(!manual&&state.originalTried)||!wvWebVodOriginalAllowed(state,$('video'),manual))return false;
- wvWebVodCancel();state.originalTried=true;
- wvWebVodStartState(item,hadWeb,state,state.g.url,null,false,offset,'Original');return true
+function wvWebVodOriginal(item,hadWeb,state,offset,manual,cleanup){
+ if(!state||state.switching||wvNativeVodFor(item)!==state.g||(!manual&&state.originalTried)||!wvWebVodOriginalAllowed(state,$('video'),manual))return false;
+ var native=$('video'),owner=hadWeb?chosen:null,old=native._wvWebVod;
+ cleanup=cleanup||wvWebVodCancel()||wvWebVodRelease(old);
+ if(hadWeb)detachMedia(native);
+ var selection={serial:playSerial,key:wvWebVodOpeningKey(item)};
+ state.switching=selection;
+ function afterStop(ok){
+  if(state.switching!==selection)return;
+  state.switching=null;
+  if(wvWebVodContext!==state||playSerial!==selection.serial||wvNativeVodFor(item)!==state.g||(hadWeb&&(!playing||chosen!==owner)))return;
+  if(!ok){
+   wvWebVodNote(state,'Encerramento do remux','remux_stop_unconfirmed');
+   lastMedia={format:'Preparação HLS',failure:'SERVICE',wvVod:wvWebVodDiagnosticText(state)};
+   wvWebVodBlock(item,hadWeb,'Não foi possível confirmar o encerramento do remux. Tente novamente.');return
+  }
+  state.originalTried=true;
+  wvWebVodStartState(item,hadWeb,state,state.g.url,null,false,offset,'Original')
+ }
+ if(!cleanup){afterStop(true);return true}
+ // Do not open a new provider connection before the old process confirms it was released.
+ var timer=setTimeout(function(){afterStop(false)},1500);
+ cleanup.then(function(ok){clearTimeout(timer);afterStop(ok===true)},function(){clearTimeout(timer);afterStop(false)});
+ return true
 }
 function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
  var g=wvNativeVodFor(item),v=$('video');
  if(!g)return false;
- if(wvWebVodPending&&wvWebVodPending.serial===playSerial&&wvWebVodPending.g===g&&requested==null)return true;
- wvWebVodCancel();
+ if(requested==null&&wvWebVodHasOpening(item))return true;
+ var previous=wvWebVodCancel();
  var state=wvWebVodContext&&wvWebVodContext.g===g?wvWebVodContext:{g:g,meta:null,notes:[],media:[],route:'Preparação HLS',
   originalTried:false,remuxTried:false};
  wvWebVodContext=state;
- var owner=hadWeb?chosen:null,op={g:g,serial:playSerial,token:token,attempt:wvWebVodAttempt(),phase:'probe',inPlayer:hadWeb},
+ var owner=hadWeb?chosen:null,op={g:g,serial:playSerial,key:wvWebVodOpeningKey(item),token:token,attempt:wvWebVodAttempt(),phase:'probe',inPlayer:hadWeb},
      offset=typeof requested==='number'?requested:hadWeb?(resumeReady&&!v.seeking?wvWebVodPosition(v):Number(retryPosition)||0):Number(item.resumeAt||item.position)||0;
  wvWebVodPending=op;
  function same(){return wvWebVodPending===op&&playSerial===op.serial&&wvNativeVodFor(item)===g&&(!hadWeb||playing&&chosen===owner)}
  function failed(reason,detailOnly){
   if(!same())return;
-  wvWebVodCancel();wvWebVodNote(state,op.phase==='probe'?'Inspeção':'Remux/manifesto',reason);
+  var cleanup=wvWebVodCancel();wvWebVodNote(state,op.phase==='probe'?'Inspeção':'Remux/manifesto',reason);
   lastMedia={format:'Preparação HLS',failure:reason==='remux_startup_timeout'||reason==='probe_timeout'?'TIMEOUT':'ENGINE',wvVod:wvWebVodDiagnosticText(state)};
-  if(reason!=='unauthorised'&&wvWebVodOriginal(item,hadWeb,state,offset,false))return;
+  if(reason!=='unauthorised'&&reason!=='remux_stop_unconfirmed'&&wvWebVodOriginal(item,hadWeb,state,offset,false,cleanup))return;
   var msg=detailOnly?wvWebVodMessage(state.meta):wvWebVodReasons[reason]+'. Não foi possível preparar a reprodução.';
   wvWebVodBlock(item,hadWeb,msg,detailOnly)
  }
- op.timer=setTimeout(function(){failed(op.phase==='probe'?'probe_timeout':'remux_startup_timeout')},13000);
+ op.timer=setTimeout(function(){failed(op.phase==='probe'?'probe_timeout':'remux_startup_timeout')},16000);
  var preparation='Preparando reprodução compatível…';
  if(hadWeb){
   clearPlaybackRetry();
   if(requested!=null)saveResume(true);
-  if(v._wvWebVod)detachMedia(v);
+  previous=previous||wvWebVodRelease(v._wvWebVod);
+  detachMedia(v);
   beginFullLoading(v,item.name);mediaLoadingState(v,'opening',preparation);$('playMsg').textContent=preparation;
   wvWebVodControls(item)
  }else detailPlaybackStatus(preparation);
@@ -7891,7 +7919,12 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   if(hadWeb){failed('unsupported_video',true);return true}
   begin(g.url,null,false,'HLS do provedor');return true
  }
- boundedCheck('vod/remux/probe',{token:op.token,native_video_url:g.url},6500).then(function(meta){
+ var readyToProbe=previous?Promise.race([previous,new Promise(function(resolve){setTimeout(function(){resolve(false)},1500)})]):Promise.resolve(true);
+ readyToProbe.then(function(ready){
+  if(!same())return null;
+  if(!ready){failed('remux_stop_unconfirmed');return null}
+  return boundedCheck('vod/remux/probe',{token:op.token,native_video_url:g.url},6500)
+ }).then(function(meta){
   if(!same())return;
   state.meta=meta;wvWebVodControls(hadWeb?item:null);
   var remux=!!(meta&&meta.needs_remux)||forceRemux===true||hadWeb;
@@ -7905,7 +7938,13 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   if(op.attempt)args.attempt=op.attempt;
   return boundedCheck('vod/remux/start',args,5500).then(function(r){
    var s=r&&typeof r.session==='string'&&/^[A-Za-z0-9_-]{20,64}$/.test(r.session)?{session:r.session,token:op.token}:null;
-   if(!same()){wvWebVodRelease(s);return}
+   if(!same()){
+    // A replayed start can return the same session ID to a second alias.
+    // Cancel this stale attempt only, not another player's shared remux.
+    if(s&&op.attempt)wvWebVodStop({token:op.token,attempt:op.attempt});
+    else wvWebVodRelease(s);
+    return
+   }
    op.session=s;op.pendingStart=false;
    var duration=Number(r&&r.duration)||total,base=Number(r&&r.offset),url=wvWebVodManifest(r&&r.url);
    if(!s||!url||url.split('/').slice(-2)[0]!==s.session||!isFinite(duration)||duration<=0||!isFinite(base)||base<0||base>=duration){
@@ -7975,10 +8014,17 @@ function wvWebVodHlsError(data){
  var msg=typeof key==='string'&&Object.prototype.hasOwnProperty.call(labels,key)?key+' · '+labels[key]:'Erro fatal do motor HLS';
  return msg+(status>=400&&status<=599&&Math.floor(status)===status?' (HTTP '+status+')':'')
 }
+function wvWebVodUhdDecode(metric){
+ if(!metric||metric.mediaErrorCode!==3||metric.mediaErrorMessage!=='PIPELINE_ERROR_DECODE'||
+    !(Number(metric.width)>1920||Number(metric.height)>1080)||metric.bufferAhead!==0||metric.firstFrameMs!=null)return '';
+ return 'Este vídeo é 4K. O descodificador deste aparelho pode não suportar 4K no navegador do MSX. Escolha Full HD (1080p) ou teste numa TV 4K ou no app nativo.'
+}
 function wvWebVodOnFault(v,item){
  var s=wvWebVodContext,m=v._wvMetric,g=wvNativeVodFor(item);
  if(!wvWebVodEligible()||!m||!s||!g||s.g!==g||!item._wvWebVodRoute)return false;
- var parts=wvWebVodMediaDetail(m);if(parts.length)s.media=s.media.concat(parts).slice(-8);m.wvVod=wvWebVodDiagnosticText(s);
+ var parts=wvWebVodMediaDetail(m),uhd=wvWebVodUhdDecode(m);
+ if(uhd)parts.push('WV-4K-DECODER · '+uhd);
+ if(parts.length)s.media=s.media.concat(parts).slice(-8);m.wvVod=wvWebVodDiagnosticText(s);
  var offset=Number(retryPosition)||0;
  if(item._wvWebVodRoute==='Direto'&&!s.remuxTried&&['FORMAT','DECODE','START','TIMEOUT'].indexOf(m.failure)>=0)
   return wvWebVodLaunch(item,true,null,true);
@@ -7986,7 +8032,7 @@ function wvWebVodOnFault(v,item){
   item._wvWebVodRoute==='Original'?'original_failed':m.failure==='FORMAT'||m.failure==='DECODE'?'unsupported_video':'service_unavailable');
  m.wvVod=wvWebVodDiagnosticText(s);
  if(item._wvWebVodRoute!=='Original'&&wvWebVodOriginal(item,true,s,offset,false))return true;
- var msg=parts.length?'Não foi possível reproduzir este vídeo. '+parts.join(' · ')+'.':
+ var msg=uhd?(parts[0]+'. '+uhd):parts.length?'Não foi possível reproduzir este vídeo. '+parts.join(' · ')+'.':
   m.failure==='TIMEOUT'?'A transmissão não apresentou um quadro no prazo.':'Não foi possível reproduzir este vídeo neste aparelho.';
  wvWebVodBlock(item,true,msg);return true
 }
@@ -10506,7 +10552,7 @@ body:not(.entry-mode) .stage>.top>.topTools{margin-left:auto!important}
 """
 
 ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace('</head>',TV_WEBOS_LEGACY_CSS+'</head>',1)
-ASSETS['msx-tv.html'] = with_movie_details(ASSETS['msx-tv.html'])
+ASSETS['msx-tv.html'] = with_android_ota(with_movie_details(ASSETS['msx-tv.html']))
 
 
 
@@ -10932,24 +10978,8 @@ def home_background(catalog, owner, revision, mode, kind, *, parental_filter=Fal
     return rows, 8 if popularity_pending(kind) else None
 
 
-def android_version():
-    """Never require an update when release metadata is absent or malformed."""
-    disabled = dict(versionCode=0, versionName='', apkUrl='', changelog='', mandatory=False)
-    name = os.getenv('ANDROID_LATEST_VERSION_NAME', '').strip()
-    url = os.getenv('ANDROID_LATEST_APK_URL', '').strip()
-    try:
-        code = int(os.getenv('ANDROID_LATEST_VERSION_CODE', '0'))
-        parsed = urlsplit(url)
-        if (not 0 < code <= 2100000000 or not name or len(name) > 80
-                or parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
-                or parsed.port == 0 or parsed.fragment or len(url) > 4096
-                or re.search(r'[\s\\\x00-\x1f]', url)):
-            return disabled
-    except ValueError:
-        return disabled
-    return dict(versionCode=code, versionName=name, apkUrl=url,
-                changelog=os.getenv('ANDROID_LATEST_CHANGELOG', '').strip()[:4000],
-                mandatory=os.getenv('ANDROID_UPDATE_MANDATORY', '').strip().lower() in ('1','true','yes','on'))
+def android_version(installed=None):
+    return android_ota.version(installed)
 
 
 @contextmanager
@@ -11046,35 +11076,7 @@ class Handler(BaseHTTPRequestHandler):
         return bool(identity and identity['role']=='admin')
     @staticmethod
     def unbound_android_mac():
-        return 'MAC ainda não cadastrado no painel.'
-
-    def resolve_or_create_android_device(self,identity,db,value,now):
-        """Resolve a panel-entered fixed Android MAC and bind a new device row."""
-        code=operator_device_code(db,value)
-        if re.fullmatch(r'[0-9A-F]{10}',code or '') and db.execute(
-                'SELECT 1 FROM devices WHERE code=?',(code,)).fetchone():
-            return code
-        try:mac=android_cloud.normalize_native_mac(value)
-        except ValueError:return code
-        row=db.execute('''SELECT d.code FROM android_device_cloud a JOIN devices d ON d.code=a.device
-            WHERE a.native_mac=?''',(mac,)).fetchone()
-        if row:return row['code']
-        group=identity.get('group_id') if identity['role']=='reseller' else None
-        for _ in range(8):
-            candidate=secrets.token_hex(5).upper()
-            if (candidate==mac.replace(':','')[2:] or
-                db.execute('SELECT 1 FROM devices WHERE code=?',(candidate,)).fetchone() or
-                db.execute('SELECT 1 FROM android_device_cloud WHERE native_mac=?',(device_mac(candidate),)).fetchone()):
-                continue
-            db.execute('INSERT INTO devices(code,tokenhash,seen) VALUES (?,?,?)',
-                       (candidate,digest(secrets.token_urlsafe(32)),now))
-            db.execute('INSERT INTO billing_device_usage(code,registered_at) VALUES (?,?)',(candidate,now))
-            db.execute('INSERT INTO client_meta(code,group_id,category) VALUES (?,?,?)',
-                       (candidate,group,'unclassified'))
-            if not android_cloud.register_alias(db,candidate,mac):
-                raise ValueError('MAC já vinculado a outro dispositivo')
-            return candidate
-        raise ValueError('Não foi possível cadastrar o MAC. Tente novamente.')
+        return 'MAC não cadastrado no painel.'
 
     def client_access(self,identity,code,db):
         if not identity:return False
@@ -11111,8 +11113,38 @@ class Handler(BaseHTTPRequestHandler):
             data.get('category','monthly')!='monthly'):
             raise ValueError('Somente o plano mensal de 30 dias está disponível para ativação e renovação.')
 
+    @staticmethod
+    def activation_target(db,value):
+        code=operator_device_code(db,value)
+        mac=android_cloud.normalize_mac(value)
+        if not mac or db.execute('SELECT 1 FROM devices WHERE code=?',(code,)).fetchone():
+            return code,None
+        mac=android_cloud.normalize_native_mac(mac)
+        for _ in range(5):
+            candidate=secrets.token_hex(5).upper()
+            if device_mac(candidate)!=mac and operator_device_code(db,device_mac(candidate))==candidate:
+                if not db.execute('SELECT 1 FROM devices WHERE code=?',(candidate,)).fetchone():
+                    return candidate,mac
+        raise ValueError('Cadastro ocupado. Tente novamente.')
+
+    @staticmethod
+    def create_android_device(db,identity,code,mac):
+        # Recheck both namespaces after staging the M3U, under the write lock.
+        if db.execute('SELECT 1 FROM devices WHERE code IN (?,?) UNION ALL '
+                      'SELECT 1 FROM android_device_cloud WHERE native_mac IN (?,?)',
+                      (code,device_code(mac),mac,device_mac(code))).fetchone():
+            raise ValueError('Cadastro alterado. Tente novamente.')
+        now=int(time.time())
+        db.execute('INSERT INTO devices(code,tokenhash,seen) VALUES(?,?,?)',
+                   (code,digest(secrets.token_urlsafe(32)),now))
+        db.execute('INSERT INTO billing_device_usage(code,registered_at) VALUES (?,?)',(code,now))
+        db.execute("INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'unclassified')",
+                   (code,identity.get('group_id')))
+        db.execute('''INSERT INTO android_device_cloud(device,native_mac) VALUES (?,?)
+                      ON CONFLICT(device) DO UPDATE SET native_mac=excluded.native_mac''',(code,mac))
+
     @contextmanager
-    def activation_db(self,identity,code,data,plan):
+    def activation_db(self,identity,code,data,plan,new_mac=None):
         """Stage network I/O before reserving the wallet. Publish on the same
         SQLite connection and in the same transaction as the license."""
         if not plan:
@@ -11147,7 +11179,9 @@ class Handler(BaseHTTPRequestHandler):
         published=False
         if url:
             with connect() as db:
-                authorize(db)
+                if not new_mac:authorize(db)
+                elif identity['role']=='reseller' and not credits.monthly_enabled(db,identity['group_id']):
+                    raise PermissionError('Plano mensal não liberado para esta revenda')
                 if not replay(db):
                     try:
                         origin,port=validate_url(url)
@@ -11171,6 +11205,7 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as c:
                 if catalog:c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
                 c.execute('BEGIN IMMEDIATE')
+                if new_mac:self.create_android_device(c,identity,code,new_mac)
                 row=authorize(c)
                 replayed=replay(c)
                 if not replayed:
@@ -11409,6 +11444,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {'legacy_index':index,'_wvLegacyIndex':index,'_wvLegacyVersion':revision,
                         'id':index,'kind':'movie','name':movie_meta.text(name),
                         'category':group,'group':group,'category_name':group,'logo':record.get('logo',''),
+                        'poster':record.get('poster'),'cover':record.get('cover'),'stream_icon':record.get('stream_icon'),
                         'year':record.get('year'),'cast':record.get('cast') or record.get('actors'),
                         'original_title':record.get('original_title')}
             item=legacy_row(raw[ix],ix)
@@ -11519,11 +11555,17 @@ class Handler(BaseHTTPRequestHandler):
                     key=(title,year) if title else None
                 else:key=movie_meta.title_key(name)
                 if not key or key in shown or not when(row,key,year):continue
-                cover,thumb=artwork(row.get('_relay_logo') or row.get('poster') or row.get('cover') or row.get('logo') or row.get('stream_icon'))
+                cover=thumb=''
+                for field in ('_relay_logo','poster','cover','logo','stream_icon'):
+                    cover,thumb=artwork(row.get(field))
+                    if cover or thumb:break
+                tmdb_poster=match.poster(row) if is_actor else ''
+                if tmdb_poster and not static_url(tmdb_poster,private,tmdb=True):tmdb_poster=''
                 row={k:row[k] for k in ('id','seq','category','direct','token','legacy_index','_wvLegacyIndex','_wvLegacyVersion') if k in row}
                 label=movie_meta.text(group,160,private)
                 row.update(name=name,kind='movie',version=revision,year=year,logo=cover,
                            thumb=thumb,category_name=label,group=label)
+                if tmdb_poster:row['tmdb_poster']=tmdb_poster
                 if not row.get('direct'):row['category']=label
                 shown.add(key)
                 found.append(row)
@@ -11740,7 +11782,7 @@ class Handler(BaseHTTPRequestHandler):
         header=ranges[0] if ranges else None
         started=False
         try:
-            with TV_MEDIA.lease(parts[0],parts[1],self.authorized_tv_media,native=native) as (row,url,manifest):
+            with TV_MEDIA.lease(parts[0],parts[1],self.authorized_tv_media,native=native) as (row,url,manifest), ExitStack() as relay_access:
                 ext=parts[1].rsplit('.',1)[-1]
                 live_ts=not native and ext=='ts'
                 progressive_vod=native and parts[1]==row.root and ext in NATIVE_TYPES and not manifest
@@ -11757,8 +11799,21 @@ class Handler(BaseHTTPRequestHandler):
                 if header:
                     try:(native_range if progressive_vod else browser_range)(header)
                     except ValueError:return fail(416,'RANGE_REJECTED','Intervalo inválido')
-                socket_opts=dict(on_socket=lambda sock:TV_MEDIA.track_socket(row,sock),
-                                 off_socket=lambda sock:TV_MEDIA.untrack_socket(row,sock))
+                if progressive_vod and not internal and not relay_access.enter_context(
+                        vod_remux_http.original_access(self,row,url)):
+                    return fail(503,'REMUX_PREPARING','Preparando reprodução compatível')
+                if internal:
+                    remux=vod_remux_http.for_handler(self)
+                    reader=relay_access.enter_context(remux.internal_input(row,url,self.connection))
+                    if reader is None:return fail(503,'INPUT_BUSY','Origem ocupada')
+                else:reader=None
+                def track_media_socket(sock):
+                    if reader:reader.track(sock)
+                    TV_MEDIA.track_socket(row,sock)
+                def untrack_media_socket(sock):
+                    if reader:reader.untrack(sock)
+                    TV_MEDIA.untrack_socket(row,sock)
+                socket_opts=dict(on_socket=track_media_socket,off_socket=untrack_media_socket)
                 with (
                     native_file_response(url,header,method='HEAD' if head else 'GET',**socket_opts) if progressive_vod else
                     generic_tv_response(upstream(url,header,progressive=bool(header),live=live_ts,
@@ -11793,8 +11848,8 @@ class Handler(BaseHTTPRequestHandler):
                     if cors:headers.update({'Access-Control-Allow-Origin':cors,'Vary':'Origin',
                         'Access-Control-Expose-Headers':'Accept-Ranges, Content-Length, Content-Range, Content-Type'})
                     status=200 if head_length is not None else response.status
-                    if native:self.native_relay_log(status,'HEAD_RANGE_FALLBACK' if head_length is not None else
-                        'PROGRESSIVE_VOD' if progressive_vod else 'MEDIA')
+                    if native:self.native_relay_log(status,'REMUX_INPUT' if internal else
+                        'HEAD_RANGE_FALLBACK' if head_length is not None else 'PROGRESSIVE_VOD' if progressive_vod else 'MEDIA')
                     self.send_response(status)
                     for key,value in headers.items():self.send_header(key,value)
                     started=True;self.end_headers();self.close_connection=True
@@ -11851,8 +11906,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200,thumbnail,'image/jpeg',{'Cross-Origin-Resource-Policy':'same-origin'})
 
     def device_bootstrap(self):
-        # Bootstrap still requires a V3 bearer. Fixed-MAC cold start is handled
-        # separately by android_device_session with license and alias checks.
+        # A known MAC is an identifier only, not proof of ownership.
         params=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
         if (set(params)-{'mac','platform','version','_ts','_n','native_mac','device_id'} or any(len(v)!=1 for v in params.values())
             or any(key in params and not re.fullmatch(r'[0-9]{1,16}',params[key][0]) for key in ('_ts','_n'))):
@@ -12043,7 +12097,14 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(TV_MEDIA_PREFIX):return self.serve_tv_media(path)
             if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
             if PUBLIC_ORIGINS and path!='/health':self.origin()
-            if path=='/api/android/version':return self.send(200,android_version())
+            if path=='/api/android/version':
+                query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                values=query.get('versionCode')
+                if values is None:return self.send(200,android_version())
+                if (len(values)!=1 or not re.fullmatch(r'[0-9]{1,10}',values[0])
+                        or int(values[0])>android_ota.MAX_CODE):
+                    return self.send(400,{'error':'Versão instalada inválida'})
+                return self.send(200,android_version(int(values[0])))
             if path.startswith(ARTWORK_PREFIX):return self.serve_artwork_thumb(path)
             if path=='/admin/backup':
                 if not self.auth():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
@@ -12405,7 +12466,7 @@ class Handler(BaseHTTPRequestHandler):
         action=d.get('action')
         expected={'remember':{'action','native_mac','token'},'resume':{'action','native_mac'},
                   'open':{'action','native_mac'}}
-        if action not in expected or set(d)!=expected[action]:
+        if not isinstance(action,str) or action not in expected or set(d)!=expected[action]:
             return self.send(400,{'error':'Dados de sessão inválidos'})
         mac=android_cloud.normalize_native_mac(d.get('native_mac'))
         cookie_name='__Secure-wv_android'
@@ -12419,9 +12480,11 @@ class Handler(BaseHTTPRequestHandler):
             if (not self.rate(('android-mac-open-ip',ip),30,60) or
                 not self.rate(('android-mac-open',mac),6,60)):
                 return self.send(429,{'error':'Verifique novamente em instantes'},headers={'Retry-After':'60'})
-            now=int(time.time())
+            catalog=CATALOG_V3
             with connect() as c:
+                if catalog:c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
                 c.execute('BEGIN IMMEDIATE')
+                now=int(time.time())
                 row=c.execute("""SELECT d.code,d.expires,d.blocked,d.playlist,
                         COALESCE(m.archived,0) AS archived
                     FROM android_device_cloud a JOIN devices d ON d.code=a.device
@@ -12433,11 +12496,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(403,{'state':'pending','message':'Aguardando ativação no painel.'})
                 if row['expires']<=now:
                     return self.send(403,{'state':'expired','message':'A licença deste dispositivo venceu.'})
+                # Use the same list selection as /status, including explicit detachment.
+                if catalog:
+                    _,_,_,stage,_=catalog.activation_snapshot(c,row['code'],row['playlist'])
+                    ready=stage=='ready'
+                else:ready=row['playlist']!='[]'
+                if not ready:
+                    return self.send(403,{'state':'waiting','message':'Aguardando lista de reprodução.'})
                 bearer=secrets.token_urlsafe(32)
                 c.execute('UPDATE devices SET tokenhash=?,seen=? WHERE code=?',(digest(bearer),now,row['code']))
                 c.execute('DELETE FROM android_session_continuity WHERE device=?',(row['code'],))
                 c.execute('DELETE FROM android_device_recovery WHERE device=?',(row['code'],))
                 result={'token':bearer,'code':row['code'],'mac':mac,'native_mac':mac}
+            TV_MEDIA.release_device(row['code'])
             return self.send(200,result,headers={'Cache-Control':'no-store'})
         if action=='remember':
             bearer=d.get('token')
@@ -12683,9 +12754,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
-                    code=self.resolve_or_create_android_device(identity,c,d.get('code',''),now)
+                    code,new_mac=self.activation_target(c,d.get('code',''))
+                    if new_mac:self.create_android_device(c,identity,code,new_mac)
                     if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
                     phone=customer_wa.normalize(d['customer_whatsapp']) if 'customer_whatsapp' in d else None
+                    if not code and android_cloud.normalize_mac(d.get('code')):return self.send(404,{'error':self.unbound_android_mac()})
                     self.require_mac_password(c,identity,code,d)
                     result=credits.trial_activate(c,dict(d,code=code),'admin' if identity['role']=='admin' else 'reseller:'+str(identity['id']),now,identity.get('group_id'))
                     if not result['replayed']:mac_password.configure(c,code,identity,d)
@@ -12761,12 +12834,9 @@ class Handler(BaseHTTPRequestHandler):
                 action=d.get('action')
                 activation='monthly' if action=='activate' else None
                 if activation:self.require_monthly_plan(d)
-                if activation:
-                    with connect() as db:
-                        db.execute('BEGIN IMMEDIATE')
-                        code=self.resolve_or_create_android_device(identity,db,d.get('code',''),now)
-                else:code=''
-                with self.activation_db(identity,code,d,activation) as c:
+                with connect() as db:
+                    code,new_mac=self.activation_target(db,d.get('code','')) if activation else ('',None)
+                with self.activation_db(identity,code,d,activation,new_mac) as c:
                     if action=='limit':
                         if identity['role']!='admin':return self.send(403,{'error':'Somente o administrador define limites mensais'})
                         group=d.get('group_id')
@@ -13646,20 +13716,18 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/update':
                 identity=self.identity()
                 if not identity or identity['role']!='admin':return self.send(401,{'error':'Entre no painel'})
-                action=d.get('action')
                 with connect() as db:
-                    if action=='activate':
-                        db.execute('BEGIN IMMEDIATE')
-                        code=self.resolve_or_create_android_device(identity,db,d.get('code',''),now)
+                    if d.get('action')=='activate':code,new_mac=self.activation_target(db,d.get('code',''))
                     else:code=operator_device_code(db,d.get('code',''))
                     self.require_mac_password(db,identity,code,d)
+                action=d.get('action')
                 if action=='activate':
                     self.require_monthly_plan(d)
                     # Old admin clients may post a 30-day grant here. It
                     # goes through exactly the same validation/accounting.
                     payload=dict(d)
                     payload.setdefault('request_id',secrets.token_hex(16))
-                    with self.activation_db(identity,code,payload,'monthly') as c:
+                    with self.activation_db(identity,code,payload,'monthly',new_mac) as c:
                         result=credits.monthly_activate(c,dict(payload,code=code),'admin',now)
                         if not result['replayed']:mac_password.configure(c,code,identity,payload)
                     return self.send(200,result)

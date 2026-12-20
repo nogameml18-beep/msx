@@ -208,8 +208,7 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.assertEqual(opened.value.status,200,opened.value.text())
         first=opened.value.json()
         self.home(page)
-        self.assertNotIn('/api/android/device/approval',requests)
-        self.assertNotIn('/api/device/provider/connect',requests)
+        self.assertFalse(any('/api/android/device/approval' in u or '/api/device/provider/connect' in u for u in requests))
         self.assertIsNotNone(page.evaluate('localStorage.getItem("wv_device_token")'))
         page.context.clear_cookies()
         page.evaluate('localStorage.clear();sessionStorage.clear()')
@@ -223,6 +222,10 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.assertNotEqual(second['token'],first['token'])
         self.home(page)
         page.close()
+        tv,url=self.page(1280,720,native_mac=FIXED_MAC)
+        tv.goto(url)
+        self.home(tv)
+        tv.close()
 
     def test_android_uses_only_canonical_native_mac_on_transport_and_old_link_url(self):
         admin=self.admin()

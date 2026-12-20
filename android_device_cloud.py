@@ -65,7 +65,6 @@ def migrate(db):
 def register_alias(db, code, alias):
     # The caller must be a trusted panel write or a bearer-authenticated
     # bootstrap. Keep this helper free of request or identity assumptions.
-    # Only call with a current active device bearer and in a write transaction.
     if alias.startswith('02:') and db.execute('SELECT 1 FROM devices WHERE code=? AND code<>?',
             (alias.replace(':', '')[2:], code)).fetchone():
         return False

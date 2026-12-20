@@ -20,7 +20,7 @@ function fixture(){
  const ctx=vm.createContext({
   Promise,Date,JSON,Math,RegExp,location:{protocol:'https:'},document:{hidden:false},
   androidNativeMac:'06:D5:D4:BB:50:70',androidEntryFlight:false,androidResumeNext:0,
-  androidPendingToken:'',token:'',active:false,cinemaExitCommitted:false,
+  androidRecoverLink:false,token:'',active:false,cinemaExitCommitted:false,
   wvStorageRead:(_,key)=>storage[key]||'',wvStorageSave:(_,key,value)=>{storage[key]=value;return true},
   wvStorageDrop:(_,key)=>{delete storage[key]},wvSaveDeviceToken:()=>{},
   wvMac:value=>value,bootBind:()=>{binds++},sync:()=>{opens++},show:()=>{},
