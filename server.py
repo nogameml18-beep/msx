@@ -735,7 +735,7 @@ body.wvHome .homeHero{position:relative;isolation:isolate;align-items:flex-end;m
 .wvHome .homeHero>.dots button{min-width:28px;min-height:30px}
 .wvHome .homeHero>.dots button.active:after{background:#d8a9ff}
 .wvHome .wvCoverPlaceholder[hidden]{display:none}
-.wvHome .wvCoverPlaceholder{color:#d8baf5;font-size:16px;font-weight:700}
+.wvHome .wvCoverPlaceholder{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none}
 .wvHome #content .tile .poster,.wvHome #content .continueArt{background:linear-gradient(145deg,#26193a,#130e1c 73%)}
 .wvHome #content .tile .poster.live img{object-fit:contain;padding:8px}
 .wvHome #content .tile:not(:focus){border-color:#2c2337}
