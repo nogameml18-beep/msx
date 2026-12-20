@@ -28,7 +28,7 @@ class ModernMsxNavigationTests(unittest.TestCase):
         request, plugin=start.split('@')
         page.goto(plugin)
         if failed_probe:
-            page.route(re.compile(r'/tv\?v=[a-f0-9]{10}&from=msx(?:&|$)'),lambda route:route.fulfill(status=503,body='Temporarily unavailable'))
+            page.route(re.compile(r'/msx/cinema\?v=[a-f0-9]{10}&from=msx(?:&|$)'),lambda route:route.fulfill(status=503,body='Temporarily unavailable'))
         return page,request.rsplit(':',1)[-1]
 
     def test_modern_launch_and_failed_probe_never_return_a_gray_catalog(self):
@@ -44,11 +44,11 @@ class ModernMsxNavigationTests(unittest.TestCase):
             self.assertEqual([item['title'] for item in fallback['items']],titles)
         page.wait_for_load_state('networkidle')
         self.assertEqual(page.evaluate('actions'),[])
-        page.unroute(re.compile(r'/tv\?v=[a-f0-9]{10}&from=msx(?:&|$)'))
+        page.unroute(re.compile(r'/msx/cinema\?v=[a-f0-9]{10}&from=msx(?:&|$)'))
         page.evaluate('requestMsx','launchRetry')
         page.wait_for_function("actions.some(a=>a.indexOf('link:')===0)")
         target=page.evaluate("actions.find(a=>a.indexOf('link:')===0).slice(5)")
-        self.assertEqual(urlsplit(target).path,'/tv')
+        self.assertEqual(urlsplit(target).path,'/msx/cinema')
         self.assertRegex(target,r'\?v=[a-f0-9]{10}&from=msx')
         self.assertIn('#wv-msx-launch=',target)
         page.close()

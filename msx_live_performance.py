@@ -85,7 +85,10 @@ def with_msx_live_performance(html):
   quality._wvValue.textContent=label;quality.setAttribute"""),
     )
     for source, target in edits:
-        if source not in html:
+        if source not in html and source.startswith("var targets=[p.querySelector('.wvLiveDrawerHead"):
+            # The companion Ao Vivo PR adds category buttons to this header.
+            source = "var targets=focusTargets(p.querySelector('.wvLiveDrawerHead')).concat(Array.prototype.slice.call(p.querySelectorAll('.wvQuickChannel')));"
+        if html.count(source) != 1:
             raise ValueError("MSX live template changed: " + source[:90])
         html = html.replace(source, target, 1)
     return html
