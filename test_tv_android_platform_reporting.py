@@ -43,7 +43,14 @@ class AndroidBridgePlatformTests(unittest.TestCase):
                 params=parse_qs(urlsplit(resp.url).query)
                 self.assertEqual(params['platform'],[expected])
                 self.assertEqual(params['version'],['tv-3.1.0' if msx else '2.7.4'])
-                self.assertEqual(params['mac'],[self.device['mac']])
+                if msx:
+                    self.assertEqual(params['mac'],[self.device['mac']])
+                    self.assertNotIn('native_mac',params)
+                    self.assertNotIn('device_id',params)
+                else:
+                    self.assertEqual(params['mac'],['B2:10:20:30:40:50'])
+                    self.assertEqual(params['native_mac'],params['mac'])
+                    self.assertEqual(params['device_id'],[self.code])
                 with server.connect() as db:
                     row=db.execute('SELECT platform,app_version FROM devices WHERE code=?',(self.code,)).fetchone()
                     self.assertEqual(tuple(row),(expected,params['version'][0]))
@@ -72,13 +79,15 @@ class AndroidBridgePlatformTests(unittest.TestCase):
         self.assertEqual(result.status,200)
         session=result.json()['force_logout_at']
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        expect(page.locator('#wvDetachedEntry')).to_contain_text('remotamente')
+        expect(page.locator('#wvAndroidEntryStatus')).to_contain_text('remotamente')
+        expect(page.locator('#wvDetachedEntry')).to_have_count(0)
         self.assertEqual(page.evaluate("localStorage.wv_android_mac_v1"),'B2:10:20:30:40:50')
         key='wv_bootstrap_v1:wv_device_token:'+self.code
         self.assertEqual(page.evaluate('k=>JSON.parse(localStorage.getItem(k)).last_force_logout_handled_at',key),session)
         self.assertIsNone(server.CATALOG_V3.selected_owner(self.code))
         page.reload()
-        expect(page.locator('#wvDetachedEntry')).to_contain_text('remotamente')
+        expect(page.locator('#wvAndroidEntryStatus')).to_contain_text('remotamente')
+        expect(page.locator('#wvDetachedEntry')).to_have_count(0)
         expect(page.locator('#catalog')).to_be_hidden()
         self.assertEqual(page.evaluate("localStorage.wv_android_mac_v1"),'B2:10:20:30:40:50')
         self.assertEqual(self.errors,[])

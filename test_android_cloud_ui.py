@@ -64,9 +64,8 @@ class AndroidCloudUiTests(unittest.TestCase):
         return page,self.origin+'/tv'+('?from=msx' if msx else '')
 
     def home(self,page):
-        if not page.evaluate('matchMedia("(orientation: portrait)").matches'):
-            page.locator('#wvEntryProfiles button').first.click()
-        expect(page.locator('#catalog')).to_be_visible()
+        expect(page.locator('#catalog')).to_be_visible(timeout=12000)
+        expect(page.locator('#wvEntryProfiles')).to_have_count(0)
         expect(page.locator('#activation')).to_be_hidden()
 
     def test_android_entry_three_blocks_all_sizes_clipboard_focus_and_msx_isolation(self):
@@ -84,8 +83,11 @@ class AndroidCloudUiTests(unittest.TestCase):
                 self.assertEqual(shell.locator(':scope > *').count(),3)
                 self.assertEqual(shell.locator('input').count(),3)
                 expect(shell.get_by_role('button',name='Entrar',exact=True)).to_be_visible()
-                expect(page.locator('#pairing')).to_be_hidden()
-                expect(page.locator('.entrySteps')).to_be_hidden()
+                expect(page.locator('#activation > *')).to_have_count(1)
+                expect(page.locator('#pairing, #check, .entrySteps')).to_have_count(0)
+                expect(shell.locator('form button')).to_have_count(2)
+                expect(shell.get_by_role('button',name='Mostrar senha')).to_be_visible()
+                expect(page.get_by_text(re.compile('Verificar agora|Vincular pelo painel|Opções de vínculo'))).to_have_count(0)
                 submit=shell.get_by_role('button',name='Entrar',exact=True)
                 mac=page.locator('#wvAndroidEntryMac')
                 expect(mac).to_have_text('MAC: '+MAC)
@@ -216,6 +218,7 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.assertEqual(denied.value.status,401)
         expect(fresh.locator('#wvAndroidEntry')).to_be_visible()
         expect(fresh.locator('#catalog')).to_be_hidden()
+        expect(fresh.locator('#pairing, #check')).to_have_count(0)
         fresh.close()
 
         # A previous continuity proof cannot reopen an administrator-ended session.
@@ -229,28 +232,67 @@ class AndroidCloudUiTests(unittest.TestCase):
         expect(page.locator('#catalog')).to_be_hidden()
         page.close()
 
-    def test_pending_android_manual_check_uses_safe_panel_pairing(self):
+    def test_android_uses_only_canonical_native_mac_on_transport_and_old_link_url(self):
         admin=self.admin()
         d=self.new_device(admin,active=False,authorize=False)
         page,url=self.page(1280,720,d,native_mac=MAC.lower().replace(':','-'))
-        # Simulate an older bridge emitting lowercase/hyphenated MAC. The
-        # identifier displayed to the user must match the bootstrap alias.
-        observed=[]
-        page.on('request',lambda request:observed.append(request.url) if '/api/device/bootstrap?' in request.url else None)
-        page.goto(url)
+        requests=[]
+        page.on('request',lambda request:requests.append(request) if '/api/device/' in request.url else None)
+        with page.expect_response('**/api/device/bootstrap?**'):
+            page.goto(url+'?link=1')
         expect(page.locator('#wvAndroidEntryMac')).to_have_text('MAC: '+MAC)
-        page.locator('#wvAndroidEntryVerify').click()
-        expect(page.locator('#wvAndroidEntryAssist')).to_be_visible()
-        page.locator('#wvAndroidEntryAssist').click()
-        expect(page.locator('#code')).to_have_text(MAC)
-        expect(page.locator('#wvAndroidV3PanelMac')).to_contain_text(d['mac'])
-        expect(page.locator('#pairing')).to_have_text(re.compile(r'^\d{8}$'))
-        self.assertTrue(any('native_mac='+MAC.replace(':','%3A') in link for link in observed))
-        self.assertEqual(self.post('/api/admin/update',dict(action='activate',
-            code=d['mac'].lower().replace(':','-'),name='Device',days=365,
-            category='annual',m3u_url='https://example.invalid/catalog'),admin)[0],200)
-        page.locator('#check').focus()
-        page.keyboard.press('Enter')
-        self.home(page)
-        self.assertEqual(page.locator('#code').text_content(),MAC)
+        expect(page.locator('#pairing, #check, #wvAndroidPanelPairing')).to_have_count(0)
+        expect(page.get_by_text(d['mac'],exact=False)).to_have_count(0)
+        bootstrap=next(r for r in requests if '/api/device/bootstrap?' in r.url)
+        self.assertIn('bootstrap?mac='+MAC.replace(':','%3A'),bootstrap.url)
+        self.assertIn('native_mac='+MAC.replace(':','%3A'),bootstrap.url)
+        self.assertIn('device_id='+d['code'],bootstrap.url)
+        self.assertNotIn(d['mac'].replace(':','%3A'),bootstrap.url)
+        status=next(r for r in requests if '/api/device/status?' in r.url)
+        self.assertEqual(status.post_data_json['native_mac'],MAC)
+        page.close()
+
+    def test_android_cold_boot_does_not_register_until_explicit_login(self):
+        self.https()
+        page,url=self.page(390,844)
+        registers=[]
+        page.on('request',lambda request:registers.append(request) if '/api/device/register' in request.url else None)
+        page.route('**/api/device/provider/connect',lambda route:route.fulfill(status=403,json={'error':'not approved'}))
+        with page.expect_response('**/api/android/device/session') as resume:
+            page.goto(url)
+        self.assertEqual(resume.value.status,401)
+        self.assertEqual(registers,[])
+        form=page.locator('#wvAndroidEntryForm')
+        form.get_by_label('Provedor',exact=True).fill('http://example.invalid:8080')
+        form.get_by_label('Usuário',exact=True).fill('alice')
+        form.get_by_label('Senha',exact=True).fill('fixture')
+        with page.expect_response(lambda response:'/api/device/register' in response.url) as registration:
+            with page.expect_response('**/api/device/provider/connect') as attempt:
+                form.get_by_role('button',name='Entrar',exact=True).click()
+        self.assertEqual(len(registers),1)
+        self.assertEqual(registration.value.request.post_data_json,{'native_mac':MAC})
+        result=registration.value.json()
+        self.assertEqual(result['mac'],MAC)
+        self.assertNotIn('pairing_pin',result)
+        self.assertEqual(attempt.value.request.post_data_json,dict(token=result['token'],
+            provider='http://example.invalid:8080',username='alice',password='fixture'))
+        expect(form.get_by_role('status')).to_contain_text('Confira')
+        expect(page.locator('#activation > *')).to_have_count(1)
+        expect(page.locator('#pairing, #check')).to_have_count(0)
+        expect(form.locator('button')).to_have_count(2)
+        page.close()
+
+    def test_explicit_recovery_still_available_after_an_unrelated_pending_registration(self):
+        pending=self.new_device(self.admin(),active=False,authorize=False)
+        page,url=self.page(1280,720,pending)
+        with page.expect_response('**/api/device/status?**'):
+            page.goto(url)
+        expect(page.locator('#wvAndroidRecoveryCode')).to_have_count(0)
+        provisional=page.evaluate("localStorage.getItem('wv_device_token')")
+        self.assertEqual(provisional,pending['token'])
+        with page.expect_response('**/api/device/status?**'):
+            page.goto(url+'?recover=1')
+        expect(page.locator('#wvAndroidRecoveryCode')).to_be_focused()
+        self.assertEqual(page.evaluate("localStorage.getItem('wv_device_token')"),provisional)
+        expect(page.locator('#pairing, #check')).to_have_count(0)
         page.close()
