@@ -32,14 +32,19 @@ class MovieDetailBrowserTests(unittest.TestCase):
     open_page=fixture.HomeTvProfileCacheTests.open_page
     phone=phone_fixture.MobilePortraitTests.phone
 
-    def film_page(self, mobile=False, *, hold=False):
+    def film_page(self, mobile=False, *, hold=False, size=None, ua=None, android_tv=False, rich=False):
         page=self.phone((390,844)) if mobile else (
             self.open_page(user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LVY48F) Chrome/59.0 Safari/537.36 MSX')
             if os.environ.get('WV_DETAIL_THROTTLE')=='1' else self.page)
+        if ua:
+            page=self.open_page(user_agent=ua)
+        if size:
+            page.set_viewport_size({'width':size[0],'height':size[1]})
         if mobile:
             page.add_init_script("window.WhoVisionNative={getPlatform(){return 'android_mobile'}}")
         else:
-            page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.device["token"])+");")
+            key='wv_device_token' if android_tv else 'wv_native_token'
+            page.add_init_script(f'localStorage.setItem({json.dumps(key)},{json.dumps(self.device["token"])});')
         self.detail_calls=[]
         self.detail_held=[]
         self.related=dict(RELATED,version=self.revision,thumb='/api/device/artwork-thumb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
@@ -47,6 +52,11 @@ class MovieDetailBrowserTests(unittest.TestCase):
         picture=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX9sAAAAASUVORK5CYII=')
         page.route('**/api/device/artwork-thumb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',lambda r:r.fulfill(content_type='image/png',body=picture))
         self.main=dict(MAIN,related_category=[self.related,self.missing],related_year=[self.related])
+        if rich:
+            self.main.update(cast=[{'id':n,'name':f'Integrante do Elenco {n}','character':f'Personagem {n}',
+                                    'photo':ART if n%2 else ''} for n in range(1,13)],
+                             related_category=[dict(self.related,id=str(n),name=f'Título relacionado {n}')
+                                               for n in range(4,16)])
         def enrich(route):
             params=route.request.post_data_json
             self.detail_calls.append(params)
@@ -60,7 +70,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
             else:
                 route.fulfill(json=self.main)
         page.route('**/api/device/movie/details',enrich)
-        page.goto(self.origin+('/tv' if mobile else '/tv?from=msx'))
+        page.goto(self.origin+('/tv' if mobile or android_tv else '/tv?from=msx'))
         expect(page.locator('.homeHero h1')).to_have_text('Aurora')
         expect(page.locator('#wvHomePreload')).to_have_count(0)
         return page
@@ -101,7 +111,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
         detail=self.open_detail(page,False)
         expect(bar).to_be_hidden()
         expect(page.locator('#catalog #content')).to_have_css('visibility','hidden')
-        expect(detail).to_have_css('background-color','rgb(7, 9, 19)')
+        expect(detail).to_have_css('background-color','rgb(8, 10, 18)')
         rect=detail.bounding_box()
         self.assertEqual((rect['x'],rect['y']),(0,0))
         actions=detail.locator('.wvmdActions')
@@ -181,6 +191,61 @@ class MovieDetailBrowserTests(unittest.TestCase):
         page.keyboard.press('Escape')
         expect(page.locator('#play')).to_be_hidden()
         expect(page.locator('.homeHero')).to_be_visible()
+
+    def test_cinema_v2_fold_in_msx_and_android_tv(self):
+        cases=[
+            ((960,540),'Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX',False,True),
+            ((1280,720),'Mozilla/5.0 Web0S LG SmartTV Chrome/53.0 MSX',False,False),
+            ((1920,1080),'Mozilla/5.0 SMART-TV Tizen/2.3 Chrome/47.0 MSX',False,False),
+            ((1280,720),'Mozilla/5.0 Android TV Chrome/120.0',True,False),
+            ((1920,1080),'Mozilla/5.0 Android TV Chrome/120.0',True,False),
+        ]
+        for size,ua,android_tv,throttle in cases:
+            with self.subTest(size=size,ua=ua):
+                page=self.film_page(size=size,ua=ua,android_tv=android_tv,rich=True)
+                errors=[]
+                page.on('pageerror',lambda error:errors.append(str(error)))
+                if throttle:
+                    session=page.context.new_cdp_session(page)
+                    session.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                detail=self.open_detail(page,False)
+                root=detail.locator('#wvMovieDetails')
+                expect(root).to_have_attribute('aria-activedescendant','detailPlay')
+                expect(detail.locator('.wvmdActor')).to_have_count(12)
+                expect(detail.locator('.wvmdMore .wvmdPoster img')).to_have_count(12)
+                expect(detail.locator('.wvmdMore .wvmdPoster img.wvmdLoaded')).to_have_count(12)
+                numbers=root.evaluate("""r=>{
+                  const rect=s=>r.querySelector(s).getBoundingClientRect();
+                  const cast=rect('.wvmdCast .wvmdRailViewport'), more=rect('.wvmdMore .wvmdRailViewport');
+                  const fitting=(s,viewport)=>[...r.querySelectorAll(s)].filter(b=>{
+                    const bdr=b.getBoundingClientRect();
+                    return bdr.left>=viewport.left-.1&&bdr.right<=viewport.right+.1;
+                  });
+                  const cover=rect('.wvmdMore .wvmdPoster');
+                  return {actors:fitting('.wvmdActor',cast).filter(b=>b.getBoundingClientRect().bottom<=innerHeight).length,
+                    cards:fitting('.wvmdMore .wvmdPoster',more).length, heading:rect('.wvmdMore h2').top,
+                    peek:Math.round(innerHeight-cover.top), cover:cover.height, scroll:r.scrollTop};
+                }""")
+                print(f'CINEMA_V2_HOST {"Android" if android_tv else "MSX"} {size[0]}x{size[1]} {numbers}',flush=True)
+                self.assertGreaterEqual(numbers['actors'],8,numbers)
+                self.assertIn(numbers['cards'],(6,7),numbers)
+                self.assertGreater(numbers['peek'],24,numbers)
+                self.assertLess(numbers['peek'],numbers['cover'],numbers)
+                self.assertEqual(numbers['scroll'],0)
+                expect(page.locator('.stage > .top')).to_be_hidden()
+                for focus in ['wvmd-actor-0','wvmd-related-category-0','wvmd-related-year-0','wvMovieCategory']:
+                    page.keyboard.press('ArrowDown')
+                    expect(root).to_have_attribute('aria-activedescendant',focus)
+                page.wait_for_function("""()=>{const r=document.querySelector('#wvMovieDetails');
+                  const a=r.querySelector('.wvmdAbout').getBoundingClientRect();
+                  const rows=[...r.querySelectorAll('.wvmdSection')].map(e=>e.getBoundingClientRect());
+                  return !r.scrollTop&&a.top>=0&&a.bottom<=innerHeight&&rows.every((b,i)=>!i||rows[i-1].bottom<=b.top);
+                }""")
+                self.code(page,166)  # Vewd/HbbTV physical Back.
+                expect(detail).to_be_hidden()
+                expect(page.locator('.stage > .top')).to_be_visible()
+                self.assertFalse(errors)
+                page.close()
 
     def test_mobile_details_first_paint_when_enrichment_is_pending_and_category_route(self):
         page=self.film_page(mobile=True,hold=True)

@@ -20,7 +20,7 @@ class MovieDetailsUITests(unittest.TestCase):
         page.set_content('<!doctype html><style>' + STYLE + '</style><body class="' +
                          ('perf-lite' if lite else '') + '">' + HTML + '</body><script>' + SCRIPT + '</script>')
         page.evaluate("""touch=>{window.actions=[];let cb={isTouch:()=>touch};
-          for(const name of ['play','favorite','related','actor','category','back'])
+          for(const name of ['play','favorite','later','related','actor','category','back'])
              cb[name]=(...v)=>actions.push([name,...v]);
           window.film=WvMovieDetails.create(document.querySelector('#wvMovieDetails'), cb);
           document.addEventListener('keydown',e=>{if(film.handleKey(e))e.preventDefault()});
@@ -75,6 +75,59 @@ class MovieDetailsUITests(unittest.TestCase):
                 }''')
                 page.keyboard.press('Escape')
                 self.assertEqual(page.evaluate('actions[2][0]'),'back')
+
+    def test_cinema_v2_first_fold_and_compact_save(self):
+        for width,height in [(960,540),(1280,720),(1920,1080)]:
+            with self.subTest(size=(width,height)):
+                page=self.open(width,height)
+                if width==960:
+                    session=page.context.new_cdp_session(page)
+                    session.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                data=dict(self.data(),title='Uma aventura espacial e a última história da capitã (2020)',overview=' '.join(['Uma aventura do cinema com uma sinopse longa.']*30))
+                self.show(page,data,{'canLater':True,'progress':.42})
+                page.wait_for_function("""()=>document.querySelector('.wvmdTrack').style.transform==='translate3d(0px, 0px, 0px)'""")
+                result=page.evaluate("""()=> {
+                  const rect=s=>document.querySelector(s).getBoundingClientRect();
+                  const style=s=>getComputedStyle(document.querySelector(s));
+                  const rail=rect('.wvmdCast .wvmdRailViewport');
+                  const inset=rect('.wvmdEditorial');
+                  const heading=rect('.wvmdMore h2'), poster=rect('.wvmdMore .wvmdPoster');
+                  const actors=[...document.querySelectorAll('.wvmdActor')].filter(b=>{
+                    const r=b.getBoundingClientRect();
+                    return r.right<=rail.right+.1&&r.bottom<=innerHeight&&r.left>=rail.left;
+                  }).length;
+                  return {actors, heading:heading.top, peek:innerHeight-poster.top,
+                    cut:poster.bottom>innerHeight, actorBottom:rail.bottom, editorial:inset.width,
+                    back:rect('#detailClose').width, play:rect('#detailPlay').height,
+                    later:rect('#detailLater').width, uppercase:style('#detailTitle').textTransform,
+                    posterHeight:poster.height, backdrop:rect('.wvmdBackdrop').height,
+                    gradients:getComputedStyle(document.querySelector('.wvmdBackdrop'),'::after').backgroundImage,
+                    synopsis:rect('#detailSynopsis').height, synopsisLine:parseFloat(style('#detailSynopsis').lineHeight)};
+                }""")
+                print(f'CINEMA_V2 {width}x{height} {result}',flush=True)
+                self.assertGreaterEqual(result['actors'],8,result)
+                self.assertLessEqual(result['actors'],10,result)
+                self.assertGreaterEqual(result['heading'],result['actorBottom'],result)
+                self.assertTrue(.77*height<=result['heading']<=.86*height,result)
+                self.assertGreater(result['peek'],24,result)
+                self.assertTrue(result['cut'],result)
+                self.assertTrue(.64*height<=result['backdrop']<=.71*height,result)
+                self.assertTrue(.52*width<=result['editorial']<=.56*width,result)
+                self.assertEqual(result['uppercase'],'uppercase')
+                self.assertEqual(result['gradients'].count('linear-gradient'),2)
+                self.assertTrue(result['synopsisLine']*2.8<=result['synopsis']<=3*result['synopsisLine']+.1,result)
+                if width==1280:
+                    self.assertTrue(38<=result['back']<=42,result)
+                    self.assertTrue(40<=result['play']<=44,result)
+                expect(page.locator('.wvmdCertificate')).to_have_text('16')
+                expect(page.locator('.wvmdCertificate')).to_have_css('background-color','rgb(190, 28, 46)')
+                later=page.get_by_role('button',name='Assistir mais tarde',exact=True)
+                expect(later).to_have_attribute('aria-pressed','false')
+                page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');page.keyboard.press('Enter')
+                self.assertEqual(page.evaluate('actions[0][0]'),'later')
+                page.evaluate('film.patch(null,{later:true})')
+                expect(page.get_by_role('button',name='Remover de Assistir mais tarde')).to_have_attribute('aria-pressed','true')
+                self.assertEqual(page.locator('#wvMovieDetails').evaluate('r=>r.scrollTop'),0)
 
     def test_sparse_html_safe_touch_and_performance_mode(self):
         page=self.open(390,844,touch=True)

@@ -2,7 +2,7 @@
 from movie_details_ui import HTML, SCRIPT, STYLE
 
 ACTOR_CSS = r"""
-#detail.wv-movie-mode{position:fixed;z-index:9100;padding:0;display:block;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#070913}
+#detail.wv-movie-mode{position:fixed;z-index:9100;padding:0;display:block;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#080a12}
 body.wvMovieDetailOpen .stage>.top,body.wvMovieDetailOpen #mobileNav{display:none!important}
 body.wvMovieDetailOpen #catalog #content,body.wvMovieDetailOpen .side{visibility:hidden!important}
 body.wvMovieDetailOpen{overflow:hidden}
