@@ -1739,19 +1739,33 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
  body.wv-mobile-portrait .stage{margin:0;min-width:0;width:100%;max-width:100%}
  body.wv-mobile-portrait .side,body.wv-mobile-portrait #topNav,
  body.wv-mobile-portrait .top #device,body.wv-mobile-portrait .topClock,
- body.wv-mobile-portrait .top #refresh,body.wv-mobile-portrait .top #settingsShortcut,
+ body.wv-mobile-portrait .top #refresh,
  body.wv-mobile-portrait .top .expiryNotice{display:none!important}
  body.wv-mobile-portrait:not(.entry-mode):not(.wvMobileWatch) .stage>.top{
   display:flex!important;position:fixed;inset:0 0 auto;z-index:12;
   box-sizing:border-box;width:100%;height:var(--wv-phone-top);padding:env(safe-area-inset-top,0px) 16px 0;
-  gap:8px;border:0;background:linear-gradient(#09090de8,#09090d2e 90%,transparent);
+  gap:9px;border:0;border-bottom:1px solid #ffffff14;background:#0b0b0f;
   align-items:center;justify-content:flex-start;min-height:0;
+ }
+ /* Older engines use a solid bar throughout, so scrolled text is always masked.
+    On supported engines the scroll position drives a single, discrete change. */
+ @supports (animation-timeline: scroll(root block)) and (animation-range: 0px 20px) {
+  @keyframes wv-phone-header-scrim{
+   from{background:linear-gradient(#09090de8,#09090d2e 90%,transparent);border-bottom-color:transparent}
+   to{background:#0b0b0f;border-bottom-color:#ffffff14}
+  }
+  body.wv-mobile-portrait.wvHome:not(.entry-mode):not(.wvMobileWatch):not(.wvMobileSearch) .stage>.top{
+   animation:wv-phone-header-scrim auto steps(1,end) both;
+   animation-timeline:scroll(root block);animation-range:0px 20px;
+   /* This is a scroll-state switch, not a timed visual effect. */
+   animation-duration:auto!important;
+  }
  }
  body.wv-mobile-portrait .top>.brand{
   display:block;color:#fff;font-size:clamp(23px,6vw,34px);font-weight:900;line-height:1;letter-spacing:-.06em;
  }
  body.wv-mobile-portrait .top>.topTools{display:flex;flex:0 0 auto;min-width:0;margin-left:auto;padding:0}
- body.wv-mobile-portrait .top :is(#searchShortcut,#profileShortcut){
+ body.wv-mobile-portrait .top :is(#searchShortcut,#settingsShortcut,#profileShortcut){
   display:grid!important;place-items:center;flex:0 0 42px;width:42px;min-width:42px;height:42px;min-height:42px;
   padding:0;border-radius:50%;border:1px solid #ffffff28;background:#20172ddd;color:#fff;
  }
@@ -1766,7 +1780,7 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
  }
  body.wv-mobile-portrait:not(.entry-mode):not(.wvMobileWatch) .stage>.main{
   box-sizing:border-box;min-width:0;min-height:100vh;margin:0;
-  padding:calc(var(--wv-phone-top) + 10px) 12px calc(84px + env(safe-area-inset-bottom,0px));
+  padding:calc(var(--wv-phone-top) + 14px) 12px calc(84px + env(safe-area-inset-bottom,0px));
  }
  body.wv-mobile-portrait.wvHome:not(.entry-mode):not(.wvMobileWatch) .stage>.main{padding:0 0 calc(84px + env(safe-area-inset-bottom,0px))}
  body.wv-mobile-portrait .stage #catalog,body.wv-mobile-portrait .stage #content{min-width:0;max-width:100%}
@@ -1794,7 +1808,13 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
   box-sizing:border-box;padding-top:var(--wv-phone-top);padding-bottom:var(--wv-phone-bottom);
  }
  body.wv-mobile-portrait.wvUnifiedLive:not(.wvMobileWatch):not(.entry-mode) .stage>.main{min-height:0;padding:0!important}
- body.wv-mobile-portrait .profileScreen .profileGrid,.wv-mobile-portrait .profilePersonal{min-width:0}
+ body.wv-mobile-portrait .profileScreen .profileGrid,
+ body.wv-mobile-portrait .profilePersonal{min-width:0}
+ body.wv-mobile-portrait #content .profileScreen>.brand,
+ body.wv-mobile-portrait #content .profileScreen>.wvLayoutPreference{display:none}
+ body.wv-mobile-portrait #content .profileScreen{min-height:0;justify-content:flex-start;padding:0 0 16px}
+ body.wv-mobile-portrait #content .profileScreen>h1{margin:0 0 6px}
+ body.wv-mobile-portrait #content .profileScreen>p{margin:0 0 12px}
  body.wv-mobile-portrait .detailCinema{display:block!important;width:min(96vw,460px)!important;max-height:85vh;overflow:auto!important}
  body.wv-mobile-portrait .detailArt{min-height:0;aspect-ratio:16/9}
  body.wv-mobile-portrait .detailBody{padding:16px}
@@ -1835,7 +1855,9 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
  body.wv-mobile-portrait #activation .entryFooter{position:static;justify-content:center;text-align:center}
  body.wv-mobile-portrait #activation :is(#check,#entryLoginMount button){min-height:44px}
  body.wv-mobile-portrait #activation #entryLoginMount input{font-size:16px}
- body.wv-mobile-portrait.wvMobileSearch .stage>.main{padding-top:calc(var(--wv-phone-top) + 60px)}
+ body.wv-mobile-portrait.wvMobileSearch:not(.entry-mode):not(.wvMobileWatch) .stage>.main{
+  padding-top:calc(var(--wv-phone-top) + 60px)
+ }
 }
 
 body.perf-lite *,body.perf-lite *::before,body.perf-lite *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}

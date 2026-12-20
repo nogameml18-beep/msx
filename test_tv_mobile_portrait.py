@@ -17,6 +17,7 @@ class MobilePortraitTests(unittest.TestCase):
     setUp = fixture.HomeTvProfileCacheTests.setUp
     open_page = fixture.HomeTvProfileCacheTests.open_page
     checkpoint = fixture.HomeTvProfileCacheTests.checkpoint
+    home = fixture.HomeTvProfileCacheTests.home
     WIDTHS = ((360,800),(390,844),(412,915))
 
     def phone(self, size, *, touch=True, stored=True):
@@ -68,6 +69,101 @@ class MobilePortraitTests(unittest.TestCase):
                 page.set_viewport_size({'width':size[1],'height':size[0]})
                 expect(page.locator('body')).not_to_have_class(re.compile('wv-mobile-portrait'))
                 expect(nav).to_be_hidden()
+                page.close()
+
+    def test_portrait_toolbar_and_profile_spacing(self):
+        for size in self.WIDTHS[:2]:
+            with self.subTest(size=size):
+                page=self.phone(size)
+                profiles=f'wv_profiles_v1:{self.device["code"]}'
+                saved={'selected':'principal','profiles':[{'id':'principal','name':'Principal','avatar':0}]
+                       + [{'id':f'guest{n}','name':f'Visita {n}','avatar':n} for n in range(1,5)]}
+                page.add_init_script(f"localStorage.setItem({json.dumps(profiles)},{json.dumps(json.dumps(saved))})")
+                page.goto(self.origin+'/tv')
+                expect(page.locator('.homeHero h1')).to_be_visible()
+                header=page.locator('.stage > .top')
+                settings=header.get_by_role('button',name='Configurações',exact=True)
+                profile=header.locator('#profileShortcut')
+                search=header.locator('#searchShortcut')
+                expect(settings).to_be_visible()
+                self.assertIn('linear-gradient',header.evaluate('e=>getComputedStyle(e).backgroundImage'))
+                expect(header).to_have_css('background-color','rgba(0, 0, 0, 0)')
+                for control in (search,settings,profile):
+                    rect=control.bounding_box()
+                    self.assertGreaterEqual(rect['width'],40)
+                    self.assertGreaterEqual(rect['height'],40)
+                bounds=[x.bounding_box() for x in (search,settings,profile)]
+                for before,after in zip(bounds,bounds[1:]):
+                    self.assertAlmostEqual(after['x']-before['x']-before['width'],9,delta=1)
+                page.evaluate('scrollTo(0,120)')
+                page.wait_for_function('scrollY>20')
+                expect(header).to_have_css('background-color','rgb(11, 11, 15)')
+                expect(header).to_have_css('background-image','none')
+                page.evaluate('scrollTo(0,0)')
+                expect(header).to_have_css('background-color','rgba(0, 0, 0, 0)')
+                search.tap()
+                expect(page.get_by_role('textbox',name='Buscar conteúdo')).to_be_visible()
+                expect(header).to_have_css('background-color','rgb(11, 11, 15)')
+                expect(page.locator('.stage > .main')).to_have_css('padding-top','118px')
+                search.tap()
+                expect(header).to_have_css('background-color','rgba(0, 0, 0, 0)')
+                settings.tap()
+                config=page.get_by_role('heading',name='Configurações',exact=True)
+                expect(config).to_be_visible()
+                expect(header).to_have_css('background-color','rgb(11, 11, 15)')
+                self.assertGreater(config.bounding_box()['y'],header.bounding_box()['height'])
+
+                profile.tap()
+                screen=page.locator('.profileScreen')
+                title=screen.get_by_role('heading',name='Quem vai assistir?',exact=True)
+                expect(title).to_be_visible()
+                expect(header.locator('.brand')).to_be_visible()
+                expect(screen.locator('.brand')).to_be_hidden()
+                layout=screen.locator('.wvLayoutPreference')
+                expect(layout).to_be_hidden()
+                self.assertGreaterEqual(title.bounding_box()['y'],header.bounding_box()['height']+8)
+                subtitle=screen.locator(':scope > p')
+                self.assertGreaterEqual(subtitle.bounding_box()['y'],header.bounding_box()['height']+8)
+                self.assert_no_overflow(page)
+                # Keep a long-profile viewport scrollable regardless of platform fonts.
+                page.evaluate("""() => {
+                  const end = document.createElement('div');
+                  end.style.height = '100vh';
+                  document.querySelector('#content').appendChild(end);
+                  scrollTo(0, 150);
+                }""")
+                page.wait_for_function('scrollY>50')
+                expect(header).to_have_css('background-color','rgb(11, 11, 15)')
+                self.assertGreater(
+                    header.evaluate("""e=>{const r=e.getBoundingClientRect();
+                      return Number(e.contains(document.elementFromPoint(20,r.bottom/2)));}"""),0)
+                self.assertEqual(header.bounding_box()['y'],0)
+                page.set_viewport_size({'width':size[1],'height':size[0]})
+                expect(page.locator('body')).not_to_have_class(re.compile('wv-mobile-portrait'))
+                expect(layout).to_be_visible()
+                expect(screen.locator('.brand')).to_be_visible()
+                page.close()
+
+    def test_tv_profile_preserves_logo_and_layout_preference(self):
+        token=json.dumps(self.device['token'])
+        for route,ua,key in (
+            ('/tv?from=msx','SMART-TV Tizen MSX','wv_native_token'),
+            ('/tv','Mozilla/5.0 Android TV Chrome/120.0.0.0','wv_device_token'),
+        ):
+            with self.subTest(route=route):
+                page=self.open_page(user_agent=ua)
+                page.add_init_script(f"localStorage.setItem({json.dumps(key)},{token});")
+                page.goto(self.origin+route)
+                self.home(page)
+                page.locator('#profileShortcut').click()
+                screen=page.locator('.profileScreen')
+                expect(screen.locator('h1')).to_have_text('Quem vai assistir?')
+                expect(screen.locator('.brand')).to_be_visible()
+                classic=screen.get_by_role('button',name='Clássico',exact=True)
+                expect(classic).to_be_visible()
+                classic.focus()
+                page.keyboard.press('Enter')
+                expect(classic).to_have_attribute('aria-pressed','true')
                 page.close()
 
     def test_scope_excludes_msx_and_mouse(self):
