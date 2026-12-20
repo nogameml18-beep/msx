@@ -4,16 +4,12 @@ The MAC alias is never used to authorize or locate a session. It merely helps
 an already authorized WebView and an authenticated portal operator correlate a
 device. Canonical V3 codes and their possession checks remain authoritative.
 """
-import re
-
-_MAC = re.compile(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')
+from device_identity import normalize_mac
 
 
 def normalize_native_mac(value):
-    if not isinstance(value, str) or not _MAC.fullmatch(value):
-        raise ValueError('Identificador Android inválido')
-    value = value.upper()
-    if int(value[:2], 16) & 3 != 2 or value == '02:00:00:00:00:00':
+    value = normalize_mac(value)
+    if not value or int(value[:2], 16) & 3 != 2 or value == '02:00:00:00:00:00':
         raise ValueError('Identificador Android inválido')
     return value
 
