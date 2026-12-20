@@ -85,6 +85,35 @@ class UnifiedTvEntryTests(unittest.TestCase):
         self.assertEqual(page.url,self.origin+'/tv')
         self.assertEqual(requests,[])
 
+    def test_media3_returns_progress_to_same_detail(self):
+        page = self.open_page()
+        page.add_init_script(f"""localStorage.setItem('wv_device_token',{json.dumps(self.device['token'])});
+          window.nativeOpened=[];
+          window.WhoVisionNative={{hasNativePlayer:()=>true,
+            openNativePlayer(json){{nativeOpened.push(JSON.parse(json));return true}}}};""")
+        media = self.origin+'/fixture-native.mp4'
+        def authorize(route):
+            response = route.fetch()
+            route.fulfill(response=response, json=dict(response.json(), url=media))
+        page.route('**/api/device/xtream/play', authorize)
+        page.goto(self.origin+'/tv')
+        page.locator('#topNav [data-nav=movie]').click()
+        page.locator('.wvVodCard').first.click()
+        play = page.locator('#detailPlay')
+        play.focus()
+        page.keyboard.press('Enter')
+        page.wait_for_function('nativeOpened.length===1')
+        payload = page.evaluate('nativeOpened[0]')
+        self.assertEqual((payload['url'], payload['type'], payload['startPositionMs']), (media, 'vod', 0))
+        page.evaluate('window.__wvOnNativePlayerClosed({positionMs:30000,durationMs:200000,ended:false})')
+        page.wait_for_function("""() => {
+            const button=document.getElementById('detailPlay'), owner=document.activeElement;
+            return button===owner || (owner.id==='wvMovieDetails' && button.classList.contains('wvmdFocused'))
+        }""", timeout=5000)
+        expect(page.locator('#play')).to_be_hidden()
+        self.assertTrue(page.evaluate("""Object.keys(localStorage).some(k=>k.includes('wv_resume_v1') &&
+            Object.values(JSON.parse(localStorage[k])).some(i=>i.position===30 && i.duration===200))"""))
+
     def test_optional_native_bridge_receives_authorized_media_and_falls_back(self):
         page = self.open_page()
         page.add_init_script(f"""localStorage.setItem('wv_device_token',{json.dumps(self.device['token'])});
@@ -128,6 +157,12 @@ class UnifiedTvEntryTests(unittest.TestCase):
 class UnifiedTvLiveBridgeTests(unittest.TestCase):
     # End-to-end with the same backed relay/TS fixture as the MSX player tests.
     def test_android_live_preview_stays_web_until_fullscreen_ok(self):
+        self.exercise_live_bridge(False)
+
+    def test_media3_live_returns_to_channel(self):
+        self.exercise_live_bridge(True)
+
+    def exercise_live_bridge(self, media3):
         import test_tv_live_controls as live
         from playwright.sync_api import sync_playwright
         for helper in ('start_http','exchange','post'):
@@ -140,6 +175,12 @@ class UnifiedTvLiveBridgeTests(unittest.TestCase):
             select_startup_profile(page)
             page.add_init_script(f"""localStorage.setItem('wv_device_token',{json.dumps(self.token)});
                 window.nativeOpened=[];window.WhoVisionNative={{playVideo(u,t){{nativeOpened.push([u,t])}}}};""")
+            if media3:
+                page.add_init_script("""window.addEventListener('DOMContentLoaded',()=>{
+                  window.WhoVisionNative={hasNativePlayer:()=>true, openNativePlayer(json){
+                    window.nativeOpened.push(JSON.parse(json));return true
+                  }}
+                })""")
             page.goto(self.tv_origin+'/tv')
             page.locator('#topNav [data-nav=live]').click()
             live.LiveTvControlsTests.decoded(self,page,'#play.wvLiveDocked #video')
@@ -149,7 +190,14 @@ class UnifiedTvLiveBridgeTests(unittest.TestCase):
             row.focus()
             page.keyboard.press('Enter')
             page.wait_for_function('nativeOpened.length===1')
-            url,title=page.evaluate('nativeOpened[0]')
+            if media3:
+                payload = page.evaluate('nativeOpened[0]')
+                self.assertEqual((payload['type'],payload['startPositionMs']),('live',0))
+                url,title = payload['url'],payload['title']
+                page.evaluate('window.__wvOnNativePlayerClosed({positionMs:0,durationMs:0,ended:false})')
+                expect(page.locator('.channelButton:focus')).to_contain_text('Canal 01')
+            else:
+                url,title=page.evaluate('nativeOpened[0]')
             self.assertTrue(url.startswith(self.tv_origin+'/api/device/tv-media/'),url)
             self.assertIn('Canal 01',title)
             expect(page.locator('#play')).to_be_hidden()
