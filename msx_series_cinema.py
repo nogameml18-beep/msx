@@ -482,7 +482,9 @@ def apply(html):
         ("$('detailPlay').onclick=function(){if(chosen)", "$('detailPlay').onclick=function(){if(wvMsxSeriesState){wvSeriesPlayPrimary(wvMsxSeriesState);return}if(chosen)"),
         ("$('detailLater').onclick=function(){if(chosen", "$('detailLater').onclick=function(){if(wvMsxSeriesState){var s=wvMsxSeriesState;if(laterToggle(s.item,false))wvSeriesButtonState(s);return}if(chosen"),
         ("$('detailFav').onclick=function(){if(chosen)", "$('detailFav').onclick=function(){if(wvMsxSeriesState){var s=wvMsxSeriesState;if(toggleFav(s.item)!==false)wvSeriesButtonState(s);return}if(chosen)"),
-        ("$('detailClose').onclick=function(){playSerial++;", "$('detailClose').onclick=function(){if(wvSeriesExit())return;wvMsxSeriesTrail=[];playSerial++;"),
+        # The base /tv layer also prepends a Back handler (PR #135).
+        # Anchor on the assignment, not the mutable first statement.
+        ("$('detailClose').onclick=function(){", "$('detailClose').onclick=function(){if(wvSeriesExit())return;wvMsxSeriesTrail=[];"),
         ("function cinemaBack(){", "function cinemaBack(){if(wvMsxSeriesState&&!playing){var state=wvMsxSeriesState;requestAnimationFrame(function(){if(wvMsxSeriesState===state)$('detailClose').click()});return}"),
         ("if(wvMovieKey(e))", "if(wvMsxSeriesKey(e)||wvMovieKey(e))"),
         ("if(origin.detail&&wvMovieFrame()", "if(origin.detail&&wvSeriesPlayingBack(chosen))return;\n if(origin.detail&&wvMovieFrame()"),

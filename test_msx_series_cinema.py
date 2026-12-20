@@ -9,6 +9,56 @@ from test_tv_webos_legacy_js import InlineScripts
 
 
 class MsxSeriesCinemaTests(unittest.TestCase):
+    def test_back_handlers_compose_without_consuming_tv_parity(self):
+        # Run the actual generated handler, not a literal substring of its
+        # first statements. Both parities must own Back only in their scope.
+        routes = {}
+        for route in ("msx-tv.html", "msx-cinema.html"):
+            parser = InlineScripts()
+            parser.feed(server.ASSETS[route])
+            routes[route] = parser.scripts
+        result = subprocess.run(["node", "--expose-internals", "-e", """
+          const {parse}=require('internal/deps/acorn/acorn/dist/acorn');
+          const assert=require('assert'), vm=require('vm');
+          const routes=JSON.parse(require('fs').readFileSync(0,'utf8'));
+          function find(node){
+            if(!node || typeof node!=='object')return null;
+            if(node.type==='AssignmentExpression'){
+              const l=node.left, o=l.object;
+              if(l.type==='MemberExpression'&&l.property.name==='onclick'&&o.type==='CallExpression'&&
+                 o.callee.name==='$'&&o.arguments[0].value==='detailClose')return node.right;
+            }
+            for(const key of Object.keys(node)){
+              const child=node[key];
+              if(Array.isArray(child)){for(const item of child){const found=find(item);if(found)return found}}
+              else {const found=find(child);if(found)return found}
+            }
+            return null;
+          }
+          function run(route, cinemaOwns, parityOwns, kind){
+            const traces=[];
+            for (const source of routes[route]){
+              const fn=find(parse(source,{ecmaVersion:5}));
+              if(!fn)continue;
+              const ctx={chosen:{kind},playSerial:0,detailReturn:null,wvMsxSeriesTrail:['saved'],
+                wvSeriesExit:()=>{traces.push('cinema');return cinemaOwns},
+                wvParitySeriesBack:()=>{traces.push('parity');return parityOwns},
+                show:(id,on)=>{assert.strictEqual(id,'detail');assert.strictEqual(on,false);traces.push('close')},
+                msxVodRestoreDetail:()=>true};
+              vm.runInNewContext('('+source.slice(fn.start,fn.end)+')()',ctx);
+              assert.strictEqual(ctx.playSerial,traces.includes('close')?1:0);
+              return traces;
+            }
+            assert.fail('No detail Back handler for '+route);
+          }
+          assert.deepStrictEqual(run('msx-tv.html',true,true,'series'),['parity']);
+          assert.deepStrictEqual(run('msx-tv.html',false,false,'movie'),['close']);
+          assert.deepStrictEqual(run('msx-cinema.html',true,true,'series'),['cinema']);
+          assert.deepStrictEqual(run('msx-cinema.html',false,true,'series'),['cinema','parity']);
+          assert.deepStrictEqual(run('msx-cinema.html',false,false,'series'),['cinema','parity','close']);
+        """], input=json.dumps(routes), text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_isolated_presentation_and_es5(self):
         ordinary = server.ASSETS["msx-tv.html"]
         cinema = msx_series_cinema.apply(ordinary)
