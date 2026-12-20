@@ -449,6 +449,31 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
         if conn:conn.close()
         if opened is not None:opened.close()
 
+@contextlib.contextmanager
+def native_file_response(url,range_header=None,*,method='GET',**kwargs):
+    """Provide metadata even when an upstream video server does not implement HEAD."""
+    want_head=method=='HEAD'
+    # Catch only errors opening the upstream request, not caller I/O after yield.
+    with contextlib.ExitStack() as stack:
+        try:
+            result=stack.enter_context(upstream(url,range_header,progressive=bool(range_header),
+                native=True,method=method,**kwargs))
+        except OriginFailure as e:
+            if not want_head or e.code!='UPSTREAM_STATUS' or e.status not in (405,501):raise
+            result=stack.enter_context(upstream(url,range_header or 'bytes=0-0',progressive=True,native=True,method='GET',**kwargs))
+            if range_header:
+                yield (*result,None)
+                return
+            response,_=result
+            total=response.getheader('Content-Range','').rsplit('/',1)[-1]
+            if response.status not in (206,416) or not total.isdecimal():
+                raise OriginFailure('HEAD_METADATA_UNAVAILABLE',response.status)
+            # For a client Range, preserve upstream's exact validation. For
+            # an ordinary HEAD, the one-byte probe supplies the total length.
+            yield (*result,int(total))
+            return
+        yield (*result,None)
+
 def stream_failure_reason(error):
     # Fixed vocabulary only: never copy raw exception text or media URLs.
     if isinstance(error,MediaLimit) and error.code in ('SESSION_TIME_LIMIT','SESSION_BYTE_LIMIT','HOURLY_BYTE_LIMIT','STREAM_TIME_LIMIT'):

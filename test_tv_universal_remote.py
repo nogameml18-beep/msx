@@ -16,7 +16,8 @@ class UniversalRemoteKeysTests(unittest.TestCase):
         html=server.ASSETS['msx-tv.html']
         begin=html.index('var wvKeyNames=');end=html.index('var liveExtendedCache=',begin)
         back=re.search(r'^function cinemaBackKey\(.*$',html,re.M).group(0)
-        js=html[begin:end]+back+'''
+        clock=html[html.index('function wvWebVodPosition('):html.index('function wvWebVodManifest(')]
+        js=html[begin:end]+back+'\n'+clock+'''
         const assert=require('node:assert/strict');
         const window={KeyEvent:{VK_BACK:900,VK_LEFT:901,VK_PLAY:902},VK_ENTER:903};
         const code=c=>({key:'Unidentified',keyCode:c});
@@ -39,6 +40,9 @@ class UniversalRemoteKeysTests(unittest.TestCase):
         const wakeCinema=()=>{},transportSeekable=()=>true,seekTransport=n=>{calls.push(n);return true};
         for(const n of [19,415,10252,412,417,413])assert.equal(wvRemoteTransport({},normalizedRemoteKey(code(n))),true);
         assert.deepEqual(calls,['pause','play','pause',15,35,'back']);
+        video._wvWebVod={offset:240,duration:7200};
+        assert.equal(wvRemoteTransport({},'MediaFastForward'),true);
+        assert.equal(calls[calls.length-1],275);
         assert.equal(wvRemoteTransport({target:input},'MediaPlay'),false);
         '''
         result=subprocess.run(['node','-e',js],text=True,capture_output=True)

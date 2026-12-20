@@ -1,4 +1,4 @@
-"""Exercise the shipped MSX HTML, real VOD API and HTTPS Range relay together."""
+"""Outside the web VOD rollout, exercise native MSX, VOD API and HTTPS Range."""
 import json
 import os
 import re
@@ -45,7 +45,7 @@ class Msx4kPipelineTests(unittest.TestCase):
             browser = pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None,
                                          args=['--no-proxy-server'])
             page = browser.new_page(ignore_https_errors=True,
-                user_agent='Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) Chrome/87.0 MSX',
+                user_agent='Roku/DVP MSX Mozilla/5.0 Safari/537.36',
                 viewport={'width':1280,'height':720})
             page.set_default_timeout(12000)
             requests=[]
@@ -96,9 +96,7 @@ class Msx4kPipelineTests(unittest.TestCase):
             self.assertEqual(props['trigger:back'],'link:'+origin+server.TV_ENTRY+'#wv-msx-launch=real-launch-123')
             page.goto(props['trigger:back'][5:])
             expect(page.locator('#detailTitle')).to_have_text(name)
-            # The cinematic dialog keeps DOM focus on its virtual owner.
-            expect(page.locator('#wvMovieDetails')).to_be_focused()
-            expect(page.locator('#wvMovieDetails')).to_have_attribute('aria-activedescendant','detailPlay')
+            expect(page.locator('#detailPlay')).to_be_focused()
             expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Cinema 4K')
             expect(page.locator('#wvEntryProfiles')).to_have_count(0)
             self.assertFalse(page.evaluate("Boolean(document.getElementById('video').getAttribute('src'))"))

@@ -85,7 +85,7 @@ class TvUniversalCodecTests(unittest.TestCase):
         script = source[source.index('function nativeSelectionRecord('):source.index('function returnSelectionToMsx(')]
         checks = r'''
 const assert=require('node:assert/strict');
-let msxCinema=true, active=true, wvMsxHost=true, rev='catalog-v1', profileId='principal',
+let msxCinema=true, active=true, wvMsxHost=true, wvMsxHtmlOnly=false, rev='catalog-v1', profileId='principal',
     profileDevice='device', licenseInfo={playlist_id:'list'}, v3={direct:true,version:rev};
 let saved=[], registry=null, focused=0, elements={};
 const $=id=>elements[id]||(elements[id]={focus(){focused++},querySelector(){return {}}});
@@ -110,7 +110,10 @@ assert.equal(wvOfferNativeCodecFallback(video,{...movie,kind:'series'}),false);
 assert.equal(wvOfferNativeCodecFallback(video,{...movie,kind:'movie'}),false);
 profileId='child';
 assert.equal(wvOfferNativeCodecFallback(video,movie),false);
-profileId='principal'; wvMsxHost=false;
+profileId='principal'; wvMsxHtmlOnly=true;
+assert.equal(wvOfferNativeCodecFallback(video,movie),false);
+assert.equal(focused,1);   // no native fallback button opened on modern MSX.
+wvMsxHtmlOnly=false; wvMsxHost=false;
 assert.equal(wvOfferNativeCodecFallback(video,movie),false);
 '''
         result = subprocess.run(['node', '-'], input=script + checks, text=True, capture_output=True)

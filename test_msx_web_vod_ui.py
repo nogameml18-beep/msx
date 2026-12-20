@@ -1,0 +1,115 @@
+"""Real /tv playback wiring; the media service is a small HTTP fixture."""
+import io
+import json
+import re
+import subprocess
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect
+
+import server
+import test_android_cloud_ui as tls
+import test_tv_bootstrap as bootstrap
+
+
+class MsxWebVodUiTests(unittest.TestCase):
+    setUp = bootstrap.TvBootstrapTests.setUp
+    tearDown = bootstrap.TvBootstrapTests.tearDown
+    https = tls.AndroidCloudUiTests.https
+
+    def test_supported_mkv_plays_inside_msx_and_stops_remux_on_back(self):
+        self.exercise(True)
+
+    def test_unsupported_hevc_stays_in_details_without_native_handoff(self):
+        self.exercise(False)
+
+    def exercise(self, playable):
+        server.CATALOG_V3.store.import_stream(self.code, io.BytesIO(
+            b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Filme HDR 4K\n'
+            b'https://example.invalid/movie/1.mkv\n'))
+        self.https()
+        media_root = Path(self.tmp.name)/'fixture'
+        media_root.mkdir()
+        if playable:
+            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-threads','1','-f','lavfi','-i',
+                'testsrc2=s=160x90:r=15','-t','7','-c:v','libx264','-threads','1','-g','15','-pix_fmt','yuv420p',
+                '-f','hls','-hls_time','2','-hls_segment_type','fmp4','-hls_list_size','0',str(media_root/'index.m3u8')],check=True)
+        native=self.origin+'/api/device/tv-media/native/'+'A'*43+'/'+'b'*32+'.mkv'
+        sessions=('Z'*28,'Y'*28)
+        page=self.browser.new_page(ignore_https_errors=True,
+            user_agent='Mozilla/5.0 Linux Android 9 MSX Chrome/138.0',viewport={'width':1280,'height':720})
+        self.addCleanup(page.close)
+        page.set_default_timeout(12000)
+        page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.device['token'])+");")
+        page.add_init_script("""window.nativeActions=[];window.TVXInteractionPlugin={
+            isReady:function(){return true;},executeAction:function(){nativeActions.push(arguments[0]);}
+        };""")
+        if not playable:
+            page.add_init_script("""HTMLMediaElement.prototype.canPlayType=function(){return '';};
+                if(window.MediaSource)MediaSource.isTypeSupported=function(){return false;};
+            """)
+        stops=[]; starts=[]; requests=[]
+        page.on('request',lambda request:requests.append(request.url))
+        page.route('**/api/device/catalog/play',lambda r:r.fulfill(json={
+            'prefer_native_player':True,'native_video_url':native,'container_extension':'mkv'}))
+        page.route('**/api/device/vod/remux/probe',lambda r:r.fulfill(json={
+            'video_codec':'h264' if playable else 'hevc','audio_codec':'',
+            'video_codec_string':'avc1.640028' if playable else 'hvc1.2.4.L153.B0',
+            'remux_video_codec_string':'avc1.640028' if playable else 'hvc1.2.4.L153.B0',
+            'needs_remux':True,'duration':1200}))
+        def start(r):
+            start_args=r.request.post_data_json
+            starts.append(start_args)
+            session=sessions[len(starts)-1]
+            path='/api/device/vod/remux/'+session+'/index.m3u8'
+            r.fulfill(json=dict(url=self.origin+path,session=session,offset=start_args['offset'],duration=1200))
+        def stop(r):
+            stops.append(r.request.post_data_json)
+            r.fulfill(json={'success':True})
+        def serve(r):
+            name=urlsplit(r.request.url).path.rsplit('/',1)[-1]
+            file=media_root/name
+            if not file.is_file():
+                r.fulfill(status=404)
+            else:
+                r.fulfill(path=file,content_type='application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp4')
+        page.route('**/api/device/vod/remux/start',start)
+        page.route('**/api/device/vod/remux/stop',stop)
+        for session in sessions:
+            page.route('**/api/device/vod/remux/'+session+'/*',serve)
+        initial=self.origin+'/tv?from=msx'
+        page.goto(initial)
+        page.locator('#wvEntryProfiles button').first.click()
+        page.locator('#topNav [data-nav=movie]').click()
+        page.locator('#content .wvVodCard, #content .tile').get_by_text('Filme HDR 4K',exact=True).first.click()
+        expect(page.locator('#detail')).to_be_visible()
+        page.locator('#detailPlay').click()
+        if playable:
+            expect(page.locator('#play')).to_be_visible()
+            page.wait_for_function("document.getElementById('video').currentTime>.2",timeout=14000)
+            self.assertEqual(starts[0]['native_video_url'],native)
+            expect(page.locator('#mediaDuration')).to_have_text('20:00')
+            self.assertFalse(page.evaluate("!!window.location.pathname.match(/msx\\/plugin/)"))
+            # The fMP4 window cannot seek to minute four. Restart at the
+            # absolute position and release the previous job.
+            with page.expect_response('**/api/device/vod/remux/stop'):
+                page.locator('#mediaSeek').evaluate("s=>{s.value='240';s.dispatchEvent(new Event('change',{bubbles:true}));}")
+            self.assertEqual(starts[1]['offset'],240)
+            self.assertEqual(stops[0]['session'],sessions[0])
+            expect(page.locator('#mediaElapsed')).to_have_text(re.compile(r'^4:0[0-6]$'))
+            with page.expect_response('**/api/device/vod/remux/stop'):
+                page.keyboard.press('Escape')
+            self.assertEqual(stops[1]['session'],sessions[1])
+            expect(page.locator('#play')).to_be_hidden()
+        else:
+            expect(page.locator('#detail')).to_contain_text('HEVC')
+            self.assertFalse(starts)
+        self.assertEqual(page.url,initial)
+        self.assertFalse(page.evaluate('nativeActions.length'))
+        self.assertFalse(any('/native-handoff' in u for u in requests))
+
+
+if __name__=='__main__':
+    unittest.main()
