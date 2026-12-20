@@ -738,7 +738,7 @@ class BrowserTests(unittest.TestCase):
                     if self.path.startswith('/player_api.php'):
                         with fake_open('http://example.invalid'+self.path) as stream:body=stream.read()
                         self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
-                    if self.path.startswith('/formats/'):
+                    if self.path.startswith('/movie/formats/'):
                         name=self.path.split('?',1)[0].rsplit('/',1)[1]
                         if not re.fullmatch(r'sample\.(ts|m3u8)|segment[0-9]{3}\.ts',name):self.send_error(404);return
                         body=(base/name).read_bytes()
@@ -751,7 +751,7 @@ class BrowserTests(unittest.TestCase):
                         except (BrokenPipeError,ConnectionResetError):pass
                         return
                     if self.path=='/catalog':
-                        body=('#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttp://127.0.0.1:25461/movie/1.webm\n#EXTINF:-1 group-title="Filmes",Format HLS\nhttp://127.0.0.1:25461/formats/sample.m3u8\n#EXTINF:-1 group-title="Filmes",Format MPEGTS\nhttp://127.0.0.1:25461/formats/sample.ts\n#EXTINF:-1 group-title="TV",Example channel\nhttp://127.0.0.1:25461/live/2.ts\n').encode()
+                        body=('#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttp://127.0.0.1:25461/movie/1.webm\n#EXTINF:-1 group-title="Filmes",Format HLS\nhttp://127.0.0.1:25461/movie/formats/sample.m3u8\n#EXTINF:-1 group-title="Filmes",Format MPEGTS\nhttp://127.0.0.1:25461/movie/formats/sample.ts\n#EXTINF:-1 group-title="TV",Example channel\nhttp://127.0.0.1:25461/live/2.ts\n').encode()
                         self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
                     if not self.path.startswith(('/movie/','/series/')):
                         self.send_error(404);return
