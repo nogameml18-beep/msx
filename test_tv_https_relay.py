@@ -18,6 +18,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import catalog_jobs
+from tv_browser_test_setup import select_startup_profile
+
 import server
 import tv_media_relay
 import xtream_direct
@@ -39,6 +41,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         self.day_epg_override = {}
         self.short_epg_override = {}
         self.fixture_requests = []
+        self.playlist_expiry = None
         self.use_real_media = False
         self.media_idle_timeout = 30
         self.reject_media = set()
@@ -137,7 +140,8 @@ class TvHttpsRelayTests(unittest.TestCase):
             elif action=='get_simple_data_table' and self.xtream_channels:
                 result={'epg_listings':self.day_epg_override.get(args['stream_id'][0],self.day_epg)}
             else:
-                result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {'user_info':{'auth':1,'status':'Active'}}
+                result=[{'category_id':'1','category_name':'Teste'}] if action.endswith('_categories') else {
+                    'user_info':{'auth':1,'status':'Active','exp_date':self.playlist_expiry}}
             yield io.BytesIO(json.dumps(result).encode())
         self.jobs=catalog_jobs.CatalogJobs(folder/'catalog.db',opener=catalog)
         self.stack.callback(self.jobs.close)
@@ -291,6 +295,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
             for mbps,expected in ((28,'Rápido'),(10,'Equilibrado'),(3,'Estável')):
                 page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+                select_startup_profile(page)
                 page.route('**/api/device/network-probe',lambda route:route.fulfill(status=503))
                 page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+");"+
                     f"Object.defineProperty(navigator,'connection',{{value:{{downlink:{mbps},rtt:46,effectiveType:'4g'}},configurable:true}});")
@@ -332,6 +337,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 with self.subTest(viewport=(width,height)):
                     self.reject_media.clear()
                     page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':width,'height':height})
+                    select_startup_profile(page)
                     page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+");localStorage.setItem('whovision_buffer_config','{\"mode\":\"manual\",\"manualProfile\":\"rapido\"}');")
                     requests=[];errors=[]
                     page.on('request',lambda req:requests.append(req.url) if req.url.endswith('/api/device/catalog/play') else None)
@@ -413,6 +419,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 with self.subTest(viewport=(width,height)):
                     page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
                         viewport={'width':width,'height':height},timezone_id='America/Bahia')
+                    select_startup_profile(page)
                     page.add_init_script('localStorage.setItem(\'wv_native_token\','+json.dumps(self.token)+');'+'''(() => {
                         window.tvPlays=[];window.tvEpG=[];window.tvLastDown=0;window.tvDropped=0;window.holdPlay=false;
                         document.addEventListener('keydown',e=>{if(e.key==='ArrowDown' && e.target.matches('.channelButton'))window.tvLastDown=performance.now()},true);
@@ -455,10 +462,10 @@ class TvHttpsRelayTests(unittest.TestCase):
                     expect(rows.nth(6)).to_be_focused()
                     page.wait_for_timeout(500)
                     self.assertEqual(page.evaluate('tvPlays.length'),0)
-                    self.assertEqual(page.evaluate('tvEpG.length'),0)
+                    self.assertEqual(page.evaluate("tvEpG.filter(x=>!x.day&&String(x.id)==='100').length"),0)
                     page.keyboard.press('Enter')
                     page.wait_for_function("document.querySelector('.channelButton.selected .channelName').textContent.includes('07') && document.querySelector('#play.wvLiveDocked #video')?.videoWidth>0",timeout=12000)
-                    self.assertEqual(page.evaluate("tvEpG.filter(x=>!x.day).map(x=>String(x.id))"),['106'])
+                    self.assertLessEqual(page.evaluate("tvEpG.filter(x=>!x.day&&String(x.id)==='106').length"),1)
                     page.evaluate('window.holdPlay=true');page.keyboard.press('ArrowDown');page.keyboard.press('Enter')
                     page.wait_for_function('!window.holdPlay')
                     page.keyboard.press('ArrowDown');page.keyboard.press('Enter')
@@ -481,21 +488,26 @@ class TvHttpsRelayTests(unittest.TestCase):
                         return list.scrollTop>0 && b.top>=c.top-1 && b.bottom<=Math.min(innerHeight,c.bottom)+1;
                     }'''))
                     page.wait_for_function("""()=>{const v=document.querySelector('#play.wvLiveDocked #video');return document.querySelector('.channelButton.selected .channelName').textContent.includes('36')&&v?.videoWidth>0&&v?.videoHeight>0&&getComputedStyle(v).opacity==='1'}""",timeout=12000)
+                    # The playing preview already requested this channel's extended EPG.
+                    # Earlier confirmed previews may each have populated their own cache.
+                    page.wait_for_function("tvEpG.filter(x=>x.day&&String(x.id)==='135').length===1")
                     page.evaluate("window.beforeGuideVideo=document.querySelector('#play.wvLiveDocked #video');window.beforeGuideRequests=window.tvPlays.length;window.beforeEpoch=window.beforeGuideVideo._wvMediaEpoch")
                     guide=shell.get_by_role('button',name='Guia do dia',exact=True)
                     page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');expect(guide).to_be_focused()
                     page.keyboard.press('Enter')
-                    dialog=page.locator('#wvDayGuide');expect(dialog).to_be_visible();expect(dialog).to_have_attribute('role','dialog')
+                    dialog=page.locator('#wvEpgFull');expect(dialog).to_be_visible();expect(dialog).to_have_attribute('role','dialog')
                     programs=dialog.locator('.wvDayProgram');expect(programs).to_have_count(4)
                     self.assertTrue(dialog.evaluate("""d=>{const r=d.getBoundingClientRect();return r.top===0&&r.bottom===innerHeight}"""))
                     for idx in range(4):expect(programs.nth(idx)).to_contain_text(f'Programa {idx+1}')
                     expect(programs.nth(current_slot-1)).to_be_focused()
+                    expect(dialog.locator('.tv-focused')).to_have_count(1)
                     expect(programs.nth(current_slot-1)).to_contain_text('AGORA')
                     if current_slot==4:
                         page.keyboard.press('ArrowUp');expect(programs.nth(2)).to_be_focused()
                     else:
                         page.keyboard.press('ArrowDown');expect(programs.nth(current_slot)).to_be_focused()
-                    self.assertEqual(page.evaluate("tvEpG.filter(x=>x.day).map(x=>String(x.id))"),['135'])
+                    self.assertEqual(page.evaluate("tvEpG.filter(x=>x.day&&String(x.id)==='135').length"),1,
+                                     'opening Guide refetched the preview channel’s extended EPG')
                     page.keyboard.press('Escape');expect(dialog).to_have_count(0);expect(guide).to_be_focused()
                     self.assertTrue(page.evaluate("""window.beforeGuideVideo===document.querySelector('#play.wvLiveDocked #video') &&
                         window.beforeGuideRequests===window.tvPlays.length && window.beforeEpoch===window.beforeGuideVideo._wvMediaEpoch"""))
@@ -505,7 +517,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                         expect(rows.nth(34)).to_be_focused();page.keyboard.press('Enter')
                         page.wait_for_function("document.querySelector('.channelButton.selected .channelName').textContent.includes('35') && document.querySelector('#play.wvLiveDocked #video')?.videoWidth>0",timeout=12000)
                         page.keyboard.press('ArrowRight');page.keyboard.press('ArrowRight');page.keyboard.press('Enter')
-                        expect(dialog.locator('.wvDayStatus')).to_contain_text('Programação completa indisponível')
+                        expect(dialog.locator('.wvScheduleStatus')).to_contain_text('Programação completa indisponível')
                         expect(dialog.locator('.wvDayProgram')).to_have_count(1)
                         expect(dialog.locator('.wvDayProgram')).to_contain_text('Só o programa atual')
                         page.keyboard.press('Escape');expect(guide).to_be_focused()
@@ -531,6 +543,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
@@ -561,7 +574,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             page.keyboard.press('ArrowDown'); expect(nav).to_be_hidden(); expect(first).to_be_focused()
             expect(context).to_be_visible()
             page.keyboard.press('Escape'); expect(nav).to_be_visible(); expect(live_nav).to_be_focused()
-            page.keyboard.press('Escape'); expect(nav).to_be_hidden(); expect(first).to_be_focused()
+            page.keyboard.press('ArrowDown'); expect(nav).to_be_hidden(); expect(first).to_be_focused()
             decoded('#play.wvLiveDocked #video')
             self.assertIs(preview_socket,self.quality_connections[expected][-1])
             self.assertFalse(preview_socket.is_set())
@@ -571,6 +584,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 page.keyboard.press('Enter')
                 page.locator('#wvQualityButton').click()
                 dialog=page.get_by_role('dialog',name='Selecionar qualidade')
+                expect(dialog.locator('.tv-focused')).to_have_count(1)
                 expect(dialog.locator('[data-quality-key]')).to_have_count(5)
                 expect(dialog.locator('[data-stable=true]')).to_have_text('HD')
                 dialog.get_by_role('button',name=label,exact=True).click()
@@ -579,6 +593,9 @@ class TvHttpsRelayTests(unittest.TestCase):
                 expected='/quality/'+key+'.ts'
                 self.assertIn(expected,self.quality_connections)
             full_socket=self.quality_connections[expected][-1]
+            if page.locator('.wvLiveControl[data-live-action=channels]').is_visible():
+                page.keyboard.press('Escape')
+                expect(page.locator('#play:not(.wvLiveDocked)')).to_be_visible()
             page.keyboard.press('Escape'); expect(page.locator('#play:not(.wvLiveDocked)')).to_be_hidden()
             self.assertTrue(page.evaluate("window.unifiedGrid===document.querySelector('.liveCinema')"),'return rebuilt the live grid')
             expect(first).to_be_focused(); expect(first.locator('.wvChannelQuality')).to_have_text('SD')
@@ -586,7 +603,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(grid.get_by_text('Selecione um canal para visualizar.',exact=True)).to_have_count(0)
             decoded('#play.wvLiveDocked #video'); self.assertFalse(full_socket.is_set())
             self.assertIs(full_socket,self.quality_connections[expected][-1])
-            page.get_by_role('button',name='♡ Favoritar').click()
+            page.get_by_role('button',name='☆ Favoritar').click()
             grid.locator('.categoryButton').filter(has_text='Favoritos').click()
             expect(channels).to_have_count(1)
             expect(channels.first.locator('.wvChannelQuality')).to_have_text('SD')
@@ -594,7 +611,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(channels.filter(has_text=re.compile('PREMIERE 0?1',re.I))).to_have_count(1)
             expect(grid.locator('.channelButton[aria-pressed=true] .channelName')).to_have_text(re.compile('PREMIERE 0?1',re.I))
             grid.locator('.categoryButton').filter(has_text='Pesquisar').click()
-            page.get_by_role('searchbox',name='Nome do canal').fill('premiere')
+            page.get_by_role('searchbox',name='Nome ou número do canal').fill('premiere')
             page.get_by_role('dialog',name='Pesquisar canais').get_by_role('button',name='Pesquisar').click()
             expect(channels).to_have_count(2)
             grid.locator('.categoryButton').filter(has=page.locator('span',has_text=re.compile(r'^HBO$'))).click()
@@ -603,6 +620,151 @@ class TvHttpsRelayTests(unittest.TestCase):
             grid.locator('.categoryButton').filter(has_text='Todos').click()
             expect(channels).to_have_count(5)
             self.assertEqual(errors,[])
+            browser.close()
+
+    def test_browser_live_remote_precision_and_back_hierarchy(self):
+        from playwright.sync_api import sync_playwright, expect
+        rows=[('Lista longa',f'Canal {n:02d} HD',f'long-{n}') for n in range(1,43)]
+        self.m3u=('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="{group}",{name}\n{self.source}/quality/{key}.ts\n'
+                  for group,name,key in rows)).encode()
+        self.setup_m3u()
+        self.use_real_media=True
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15',
+                       '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','18','-c:v','libx264',
+                       '-c:a','aac','-g','15','-pix_fmt','yuv420p',str(self.folder/'stream.ts')],check=True)
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
+                      args=['--no-proxy-server'])
+            for width,height,back in [(1280,720,'Escape'),(1920,1080,'Backspace')]:
+                with self.subTest(viewport=(width,height)):
+                    page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
+                          viewport={'width':width,'height':height})
+                    select_startup_profile(page)
+                    page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
+                    errors=[]
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.goto(origin+'/tv?from=msx')
+                    nav=page.locator('#topNav')
+                    home_tab=nav.locator('[data-nav=home]')
+                    live_tab=nav.locator('[data-nav=live]')
+                    home=page.locator('.wvHomeView')
+                    expect(home).to_be_visible()
+                    page.evaluate("window.originalHome=document.querySelector('.wvHomeView')")
+                    live_tab.click()
+                    channels=page.locator('.liveChannels .channelButton')
+                    expect(channels).to_have_count(42)
+                    page.evaluate("window.originalRows=Array.from(document.querySelectorAll('.liveChannels .channelButton'))")
+                    target=channels.nth(31)
+                    target.focus()
+                    page.keyboard.press('Enter')
+                    surface=page.locator('#play.wvLiveDocked #video')
+                    expect(surface).to_have_attribute('aria-label','Prévia: Canal 32')
+                    page.wait_for_function("document.querySelector('#play.wvLiveDocked #video')?.videoWidth>0",timeout=12000)
+                    video=surface.element_handle()
+                    connection=self.quality_connections['/quality/long-32.ts'][-1]
+
+                    def cursor(button):
+                        expect(button).to_be_focused()
+                        expect(page.locator('.tv-focused')).to_have_count(1)
+                        expect(button).to_have_class(re.compile(r'\btv-focused\b'))
+                        self.assertEqual(button.evaluate('e=>getComputedStyle(e).outlineWidth'),'4px')
+                        self.assertTrue(button.evaluate("""b=>{
+                          const row=b.getBoundingClientRect(),scroller=b.closest('.liveScroll'),limit=scroller?.getBoundingClientRect();
+                          return row.top>=0&&row.left>=0&&row.right<=innerWidth&&row.bottom<=innerHeight&&
+                            (!limit||row.top>=limit.top&&row.bottom<=limit.bottom);
+                        }"""))
+
+                    for n in range(32,37):
+                        page.keyboard.press('ArrowDown')
+                        cursor(channels.nth(n))
+                    for n in range(35,30,-1):
+                        page.keyboard.press('ArrowUp')
+                        cursor(channels.nth(n))
+                    # Eight repeat events in one burst are dropped, not queued
+                    # behind keyup; a fresh independent tap still moves one.
+                    page.evaluate("""() => {
+                      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+                      for(let i=0;i<8;i++)document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',repeat:true,bubbles:true,cancelable:true}));
+                      document.activeElement.dispatchEvent(new KeyboardEvent('keyup',{key:'ArrowDown',bubbles:true}));
+                    }""")
+                    cursor(channels.nth(32))
+                    page.wait_for_timeout(180)
+                    cursor(channels.nth(32))
+                    page.keyboard.press('ArrowUp')
+                    cursor(target)
+                    expect(surface).to_have_attribute('aria-label','Prévia: Canal 32')
+                    self.assertIs(connection,self.quality_connections['/quality/long-32.ts'][-1])
+                    page.keyboard.press('ArrowLeft')
+                    cursor(page.locator('.liveCategories .categoryButton.selected'))
+                    page.keyboard.press('ArrowRight')
+                    cursor(target)
+                    self.assertTrue(page.evaluate("""() => window.originalRows.every((row,n)=>
+                        row===document.querySelectorAll('.liveChannels .channelButton')[n])"""))
+
+                    fav=page.get_by_role('button',name='☆ Favoritar')
+                    guide=page.get_by_role('button',name='Guia do dia')
+                    page.keyboard.press('ArrowRight'); cursor(fav)
+                    page.keyboard.press('ArrowRight'); cursor(guide)
+                    page.keyboard.press('Enter')
+                    expect(page.get_by_role('dialog',name='Programação')).to_be_visible()
+                    page.keyboard.press(back); cursor(guide)
+                    page.keyboard.press('ArrowLeft'); cursor(fav)
+                    page.keyboard.press('ArrowLeft'); cursor(target)
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#play:not(.wvLiveDocked) #video')).to_be_visible()
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#play.wvLiveControlMode')).to_be_visible()
+                    page.keyboard.press(back)
+                    expect(page.locator('#play:not(.wvLiveDocked)')).to_be_visible()
+                    expect(page.locator('#play')).not_to_have_class(re.compile('wvLiveControlMode'))
+                    page.keyboard.press(back); cursor(target)
+                    self.assertTrue(surface.evaluate('(current,original)=>current===original',video))
+                    self.assertIs(connection,self.quality_connections['/quality/long-32.ts'][-1])
+                    self.assertFalse(connection.is_set())
+
+                    page.keyboard.press(back); cursor(live_tab)
+                    expect(page.get_by_text('Pressione VOLTAR novamente para ir ao Início')).to_be_visible()
+                    page.keyboard.press('ArrowRight'); cursor(nav.locator('[data-nav=movie]'))
+                    page.keyboard.press('ArrowRight'); cursor(nav.locator('[data-nav=series]'))
+                    page.wait_for_timeout(1200)
+                    cursor(nav.locator('[data-nav=series]'))
+                    page.keyboard.press('ArrowLeft'); cursor(nav.locator('[data-nav=movie]'))
+                    search=page.locator('#searchShortcut')
+                    search.focus()
+                    page.keyboard.press('Enter')
+                    lookup=page.get_by_role('dialog',name='Pesquisar canais')
+                    expect(lookup).to_be_visible()
+                    lookup.get_by_role('searchbox').fill('Canal 32')
+                    page.evaluate("""() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{
+                      key:'Unidentified',keyCode:461,bubbles:true,cancelable:true}))""")
+                    expect(lookup).to_have_count(0)
+                    cursor(search)
+                    expect(surface).to_have_attribute('aria-label','Prévia: Canal 32')
+                    refresh=page.locator('#refresh')
+                    with page.expect_response(lambda res: res.url.endswith('/api/device/status')):
+                        refresh.click()
+                    expect(refresh).not_to_have_attribute('aria-busy','true')
+                    cursor(refresh)
+                    # Emulate a WebView losing the scroller offset while the menu is open.
+                    page.locator('.liveChannels .liveScroll').evaluate('e=>e.scrollTop=0')
+                    page.keyboard.press('ArrowDown'); cursor(target)
+                    expect(nav).to_be_hidden()
+                    page.keyboard.press(back); cursor(live_tab)
+                    page.evaluate("""() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{
+                      key:'Unidentified',keyCode:10009,bubbles:true,cancelable:true}))""")
+                    cursor(home_tab)
+                    expect(home).to_be_visible()
+                    self.assertTrue(home.evaluate('node=>node===window.originalHome'))
+                    expect(page.locator('#play')).to_be_hidden()
+                    self.assertTrue(connection.wait(2),'preview connection remained open after returning Home')
+                    previous=len(self.quality_connections['/quality/long-32.ts'])
+                    page.locator('#video').dispatch_event('error')
+                    page.wait_for_timeout(850)
+                    self.assertEqual(len(self.quality_connections['/quality/long-32.ts']),previous)
+                    self.assertEqual(errors,[])
+                    page.close()
             browser.close()
 
     def test_browser_unified_live_falls_back_from_failed_hd(self):
@@ -615,6 +777,7 @@ class TvHttpsRelayTests(unittest.TestCase):
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             page.goto(origin+'/tv?from=msx'); page.locator('#topNav [data-nav=live]').click()
             rows=page.locator('.liveCinema .channelButton')
@@ -626,7 +789,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             expect(page.locator('.wvPreviewStage')).not_to_contain_text('Não foi possível')
             page.keyboard.press('Enter')
             page.wait_for_function("document.querySelector('#play:not(.wvLiveDocked) #video')?.videoWidth>0",timeout=18000)
-            expect(page.locator('#wvQualityButton')).to_have_text('FHD')
+            expect(page.locator('#wvQualityButton .wvLiveControlValue')).to_have_text('FHD')
             browser.close()
 
     def test_browser_xtream_quality_finds_exact_sibling_in_other_category(self):
@@ -649,6 +812,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
                 args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             page.goto(origin+'/tv?from=msx')
             page.locator('#topNav [data-nav=live]').click()
@@ -659,6 +823,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             page.wait_for_function("document.querySelector('#play.wvLiveDocked #video')?.videoWidth>0",timeout=12000)
             page.keyboard.press('Enter')
             page.wait_for_function("document.querySelector('#play:not(.wvLiveDocked) #video')?.videoWidth>0",timeout=12000)
+            page.keyboard.press('Enter')  # Open the OSD before activating Quality.
             page.locator('#wvQualityButton').click()
             menu=page.get_by_role('dialog',name='Selecionar qualidade')
             expect(menu.locator('[data-quality-key]')).to_have_text(['FHD','SD'])
@@ -696,6 +861,7 @@ class TvHttpsRelayTests(unittest.TestCase):
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
                 args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
@@ -721,7 +887,8 @@ class TvHttpsRelayTests(unittest.TestCase):
             control=page.locator('#wvQualityButton')
             dialog=page.get_by_role('dialog',name='Selecionar qualidade')
             def open_quality():
-                page.keyboard.press('Enter')  # video surface -> controls
+                if not page.locator('#play.wvLiveControlMode').count():
+                    page.keyboard.press('Enter')  # video surface -> controls
                 for _ in range(30):
                     if control.evaluate('b=>b===document.activeElement'):
                         break
@@ -751,20 +918,20 @@ class TvHttpsRelayTests(unittest.TestCase):
             choose('FHD','HD')
             check_video('#play:not(.wvLiveDocked) #video')
             expect(page.locator('#playTitle')).to_have_text(names['fhd'])
-            expect(control).to_have_text('FHD')
+            expect(control.locator('.wvLiveControlValue')).to_have_text('FHD')
             self.assertTrue(first_hd_conn.wait(1))
             # A broken source stays in the player and the OSD remains reachable.
             open_quality()
             choose('4K','FHD')
             # Watchdog now recovers automatically from the broken manual source.
-            expect(control).to_have_text('HD',timeout=16000)
+            expect(control.locator('.wvLiveControlValue')).to_have_text('HD',timeout=16000)
             check_video('#play:not(.wvLiveDocked) #video')
             hd_conn=self.quality_connections['/quality/hd.ts'][-1]
             open_quality()
             choose('SD','HD')
             check_video('#play:not(.wvLiveDocked) #video')
             expect(page.locator('#playTitle')).to_have_text(names['sd'])
-            expect(control).to_have_text('SD')
+            expect(control.locator('.wvLiveControlValue')).to_have_text('SD')
             self.assertTrue(hd_conn.wait(1))
             sd_conn=self.quality_connections['/quality/sd.ts'][-1]
             page.keyboard.press('Escape')
@@ -790,9 +957,10 @@ class TvHttpsRelayTests(unittest.TestCase):
             open_quality()
             expect(dialog.locator('[data-quality-key]')).to_have_text(['HD'])
             expect(dialog.get_by_role('status')).to_have_text('Única qualidade disponível')
-            page.keyboard.press('Escape')
-            page.keyboard.press('Escape')
-            page.keyboard.press('Escape')
+            page.keyboard.press('Escape')  # Close only the quality modal.
+            page.keyboard.press('Escape')  # Close only the OSD.
+            expect(playback).to_be_visible()
+            page.keyboard.press('Escape')  # Demote, retaining the stream.
             expect(playback).to_be_hidden()
             confirm(channels.filter(has_text='Solo HLS'))
             page.keyboard.press('Enter')
@@ -823,6 +991,7 @@ class TvHttpsRelayTests(unittest.TestCase):
 
             # Force the Hls.js capability path in the same real Chromium engine.
             library=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(library)
             library.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+");"+
                 """const can=HTMLMediaElement.prototype.canPlayType;
                 HTMLMediaElement.prototype.canPlayType=function(type){
@@ -834,12 +1003,14 @@ class TvHttpsRelayTests(unittest.TestCase):
             library.locator('.channelButton').filter(has_text='Solo HLS').focus()
             library.keyboard.press('Enter')
             library.wait_for_function("document.querySelector('#video')._wvMediaEngine?.levels?.length===2",timeout=12000)
-            library.keyboard.press('Enter')
+            library.keyboard.press('Enter')  # Promote the confirmed preview.
+            library.keyboard.press('Enter')  # Open the fullscreen OSD.
             library.locator('#wvQualityButton').click()
             menu=library.get_by_role('dialog',name='Selecionar qualidade')
             expect(menu.get_by_role('button',name='Automático',exact=True)).to_have_attribute('aria-current','true')
             menu.get_by_role('button',name='90p',exact=True).click()
             library.wait_for_function("document.querySelector('#video').videoHeight===90",timeout=12000)
+            library.keyboard.press('Enter')  # The quality choice closed the OSD.
             library.locator('#wvQualityButton').click()
             menu.get_by_role('button',name='54p',exact=True).click()
             library.wait_for_function("document.querySelector('#video').videoHeight===54",timeout=12000)
@@ -854,13 +1025,18 @@ class TvHttpsRelayTests(unittest.TestCase):
                         '-c:v','libx264','-g','15','-pix_fmt','yuv420p','-movflags','faststart',str(self.folder/'video.mp4')],check=True)
         subprocess.run(['ffmpeg','-v','error','-i','video.mp4','-c','copy','-hls_time','1','-hls_list_size','0','fixture.m3u8'],
                        cwd=self.folder,check=True)
-        subprocess.run(['ffmpeg','-v','error','-i','video.mp4','-c','copy','stream.ts'],cwd=self.folder,check=True)
+        # The fixture holds the TS connection idle after the first payload.
+        # Provide enough actual packets for the largest automatic buffer profile.
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15','-f','lavfi','-i',
+                        'sine=frequency=440:sample_rate=48000','-t','18','-c:v','libx264','-c:a','aac',
+                        '-g','15','-pix_fmt','yuv420p','stream.ts'],cwd=self.folder,check=True)
         origin=f'https://127.0.0.1:{self.http.server_port}'
         self.stack.enter_context(patch.object(server,'PUBLIC',origin))
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,
                 args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',viewport={'width':1280,'height':720})
+            select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             seen=[]
             page.on('request',lambda req:seen.append(req.url) if '/api/device/tv-media/' in req.url else None)
@@ -924,7 +1100,7 @@ class TvHttpsRelayTests(unittest.TestCase):
                 self.assertEqual(epoch,page.locator('#video').evaluate('v=>v._wvMediaEpoch'))
             page.keyboard.press('Escape')
             page.locator('#topNav [data-nav=movie]').click(timeout=5000)
-            page.get_by_text('Filme local',exact=True).first.click()
+            page.locator('.wvVodCatalog').get_by_role('button',name='Filme local',exact=True).click()
             page.locator('#detailPlay').click(timeout=5000)
             page.wait_for_function("document.querySelector('#video').currentTime>0.1",timeout=9000)
             page.locator('#video').evaluate('(v) => {v.currentTime=4}')

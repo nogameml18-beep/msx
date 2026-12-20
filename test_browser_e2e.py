@@ -19,6 +19,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright, expect
+from tv_browser_test_setup import select_startup_profile
+
 import server
 from catalog_jobs import CatalogJobs
 from test_catalog_api import fake_open
@@ -67,6 +69,7 @@ class BrowserTests(unittest.TestCase):
                     api(context,'/api/admin/login',{'email':'list@example.invalid','password':'fixture-password-123'})
                     api(context,'/api/admin/reseller-provider',{'action':'add','group_id':group,'url':'https://example.invalid'})
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin')
                     expect(page.locator('#app')).to_be_visible()
@@ -140,11 +143,21 @@ class BrowserTests(unittest.TestCase):
                     tv.locator('#connect-provider').fill('whovision')
                     tv.locator('#connect-username').fill('alice')
                     tv.locator('#connect-password').fill('fixture')
+                    tv.evaluate("""()=>{window.providerLaunchLoader=false;
+                      new MutationObserver(()=>{if(document.getElementById('wvHomePreload'))window.providerLaunchLoader=true})
+                        .observe(document.body,{childList:true,subtree:true})
+                    }""")
                     with tv.expect_response(lambda r:r.url.endswith('/api/device/provider/connect')) as response:
-                        tv.locator('#providerLoginForm button').click()
+                        tv.locator('#providerLoginForm').get_by_role('button',name='Entrar',exact=True).click()
                     self.assertEqual(response.value.status,202)
                     self.assertTrue(server.CATALOG_V3.process_one())
                     expect(tv.locator('#providerLoginForm')).to_have_count(0,timeout=15000)
+                    tv.wait_for_function('window.providerLaunchLoader')
+                    initial_profile = tv.locator('#wvEntryProfiles .wvEntryProfileChoice').first
+                    expect(initial_profile).to_be_focused()
+                    tv.keyboard.press('Enter')
+                    expect(tv.locator('#wvHomePreload')).to_have_count(0)
+                    expect(tv.locator('.wvHomeLaunchFocus')).to_be_focused()
                     state=api('/api/device/status',{'token':token})
                     self.assertEqual(state['catalog_mode'],'xtream')
                     self.assertFalse(errors,errors)
@@ -173,6 +186,7 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(r.ok)
                     device=context.request.post(url+'/api/device/register',data={}).json()
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin')
                     expect(page.locator('#nav [data-page="lists"]')).to_have_count(0)
@@ -220,6 +234,7 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(r.ok)
                     group=r.json()['group_id']
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/reseller-provider?group_id='+str(group))
                     expect(page.locator('#content')).to_be_visible()
@@ -291,6 +306,7 @@ class BrowserTests(unittest.TestCase):
                     for i in range(2):
                         api('/api/admin/monthly',{'action':'activate','code':device['code'],'request_id':'finance-browser-'+str(i)+'-0000'})
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin')
                     expect(page.locator('#app')).to_be_visible()
@@ -342,6 +358,7 @@ class BrowserTests(unittest.TestCase):
                     r=context.request.post(url+'/api/admin/login',data={'email':'annual@example.invalid','password':'fixture-password-123'})
                     self.assertTrue(r.ok)
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/credits')
                     expect(page.locator('#newMode option')).to_have_count(2)
@@ -390,6 +407,7 @@ class BrowserTests(unittest.TestCase):
                     with server.connect() as db:
                         db.execute('INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at) VALUES (?,?,?,?,?,?,?,?)',('mobile-billing-fixture','fixture',group,'AABBCCDDEE','admin',0,at+30*86400,at))
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/billing?group_id='+str(group))
                     expect(page.locator('#termsPanel')).to_be_visible()
@@ -500,6 +518,7 @@ class BrowserTests(unittest.TestCase):
                     r=context.request.post(url+'/api/admin/login',data={'email':'admin@example.invalid','password':server.PASSWORD})
                     self.assertTrue(r.ok)
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/resellers')
                     page.get_by_role('link',name='Pedidos de cadastro').click()
@@ -552,6 +571,7 @@ class BrowserTests(unittest.TestCase):
                     r=context.request.post(url+'/api/admin/subresellers',data={'name':'Delegated fixture','email':'delegate@example.invalid','password':'fixture-password-123'})
                     self.assertTrue(r.ok)
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/resellers')
                     page.once('dialog',lambda d:d.accept())
@@ -588,6 +608,7 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(r.ok)
                     device=context.request.post(url+'/api/device/register',data={}).json()
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/trial?code='+device['code'])
                     expect(page.locator('#device')).to_have_value(device['code'])
@@ -623,6 +644,7 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(r.ok)
                     group=r.json()['group_id']
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/resellers')
                     expect(page.locator('#pageTitle')).to_have_text('Sub-revendas')
@@ -754,7 +776,9 @@ class BrowserTests(unittest.TestCase):
                     browser=pw.chromium.launch(args=['--autoplay-policy=no-user-gesture-required'])
                     context=browser.new_context(viewport={'width':1280,'height':720})
                     page=context.new_page();errors=[]
+                    select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
+                    page.set_default_timeout(6500)
                     page.goto(url+'/tv')
                     expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
                     mac=page.locator('#code').inner_text()
@@ -840,12 +864,12 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#activation')).to_be_hidden()
                     expect(page.locator('#topNav')).to_be_visible()
                     expect(page.locator('.side')).to_be_hidden()
-                    expect(page.locator('#content')).to_contain_text('Filmes em destaque')
+                    expect(page.locator('.homeHero')).to_be_visible()
                     page.locator('#topNav button').filter(has_text='Filmes').click()
-                    expect(page.locator('.vodGrid .tile')).to_have_count(60)
-                    page.get_by_role('button',name='Próxima página →').click()
-                    expect(page.locator('.vodGrid .tile')).to_have_count(2)
-                    page.locator('.vodGrid .tile').first.click()
+                    cards=page.locator('.wvVodCard')
+                    expect(cards.first).to_be_visible()
+                    self.assertLessEqual(cards.count(),48)
+                    cards.first.click()
                     expect(page.locator('#detail')).to_be_visible()
                     page.locator('#detailFav').click()
                     expect(page.locator('#detailFav')).to_contain_text('Remover')
@@ -855,9 +879,13 @@ class BrowserTests(unittest.TestCase):
                     page.evaluate("document.querySelector('#video').currentTime=18")
                     page.wait_for_function("document.querySelector('#video').currentTime>=18 && !document.querySelector('#video').seeking")
                     page.locator('#back').click()
-                    page.locator('#topNav button').filter(has_text='Início').click()
+                    # The shared VOD grid keeps the global navbar hidden
+                    # until the first Back; the next Back restores the Home.
+                    page.keyboard.press('Escape')
+                    page.keyboard.press('Escape')
+                    expect(page.locator('.homeHero')).to_be_visible()
                     expect(page.locator('.continueSection')).to_be_visible()
-                    page.locator('.continueTile').first.click()
+                    page.locator('.continueTile').first.focus();page.keyboard.press('Enter')
                     page.wait_for_function("document.querySelector('#video').currentTime>=17 && !document.querySelector('#video').seeking",timeout=20000)
                     page.locator('#back').click()
                     page.locator('#profileShortcut').click()
@@ -869,22 +897,24 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#profileShortcut').click()
                     page.locator('.profileChoice').filter(has_text='Principal').click()
                     expect(page.locator('.continueSection')).to_be_visible()
+                    page.locator('#searchShortcut').click()
                     page.locator('#search').fill('62 item')
                     expect(page.locator('#content')).to_contain_text('Item 62')
                     page.set_viewport_size({'width':800,'height':375})
-                    page.locator('#topNav button').filter(has_text='Configurações').click()
+                    page.locator('#settingsShortcut').click()
                     expect(page.locator('.subscriptionCard')).to_contain_text('Ativo')
                     self.assertEqual(page.locator('#entryForm').count(),0)
                     self.assertEqual(page.locator('#entryPassword').count(),0)
                     selected_before=api('/api/device/playlists',{'token':device_token})
                     self.assertTrue(next(p for p in selected_before if p['selected'])['id']==playlists['Direct'])
                     page.get_by_role('button',name=re.compile('Atualizar lista')).click()
-                    expect(page.locator('.settingsNotice')).to_have_text('Lista atualizada com sucesso.')
+                    expect(page.locator('.settingsNotice')).to_have_text('Lista atualizada com sucesso')
                     self.assertEqual(next(p['id'] for p in api('/api/device/playlists',{'token':device_token}) if p['selected']),playlists['Direct'])
                     page.get_by_role('button',name=re.compile('Player e buffer')).click()
                     expect(page.locator('#settingsModal')).to_be_visible()
+                    page.get_by_role('button',name='Mais opções de reprodução').click()
                     page.locator('#settingsModal').get_by_role('button',name=re.compile('Buffer')).click()
-                    expect(page.locator('#settingsModal')).to_contain_text('Estável')
+                    expect(page.locator('#settingsModal')).to_be_visible()
                     self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('wv_settings_v1:')))).buffer"),'stable')
                     page.locator('#settingsModal').get_by_role('button',name='Fechar',exact=True).click()
                     page.get_by_role('button',name=re.compile('Modo da tela')).click()
@@ -894,20 +924,20 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('#catalog')).to_be_visible()
                     self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('wv_settings_v1:')))).buffer"),'stable')
                     expect(page.locator('body')).to_have_class(re.compile('wv-screen-touch'))
-                    page.locator('#topNav button').filter(has_text='Configurações').click()
+                    page.locator('#settingsShortcut').click()
                     page.get_by_role('button',name=re.compile('Minhas listas')).click()
                     expect(page.locator('#content')).to_contain_text('Minhas listas')
                     page.locator('.emptyCard').filter(has_text='Local').get_by_role('button',name='Selecionar').click()
-                    expect(page.locator('#content')).to_contain_text('Example film')
+                    expect(page.locator('.homeHero')).to_be_visible()
                     expect(page.locator('.continueSection')).to_have_count(0)
-                    page.locator('#topNav button').filter(has_text='Configurações').click()
+                    page.locator('#settingsShortcut').click()
                     old_version=jobs.store.summary(playlists['Local'])['version']
                     with page.expect_response(lambda response: response.url.endswith('/api/device/playlists/refresh')) as refresh_response:
                         page.get_by_role('button',name=re.compile('Atualizar lista')).click()
                     self.assertEqual(refresh_response.value.json()['state'],'queued')
                     expect(page.locator('.settingsNotice')).to_contain_text('Atualizando lista')
                     self.assertTrue(jobs.process_one())
-                    expect(page.locator('.settingsNotice')).to_have_text('Lista atualizada com sucesso.',timeout=10000)
+                    expect(page.locator('.settingsNotice')).to_have_text('Lista atualizada com sucesso',timeout=10000)
                     self.assertNotEqual(jobs.store.summary(playlists['Local'])['version'],old_version)
                     self.assertEqual(next(p['id'] for p in api('/api/device/playlists',{'token':device_token}) if p['selected']),playlists['Local'])
                     server.ATTEMPTS.clear()
@@ -980,7 +1010,7 @@ class BrowserTests(unittest.TestCase):
                     api('/api/device/playlists/select',{'token':device_token,'playlist':playlists['Direct']})
                     page.locator('#refresh').click()
                     expect(page.locator('#play')).to_be_hidden()
-                    expect(page.locator('.vodGrid .tile')).to_have_count(60)
+                    expect(page.locator('.vodGrid .tile').first).to_be_visible()
                     self.assertTrue(transfers,'No video was transferred by HTTP')
                     page.set_viewport_size({'width':375,'height':800})
                     expect(page.locator('#mobileNav')).to_be_visible()

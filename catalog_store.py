@@ -10,6 +10,7 @@ import uuid
 import unicodedata
 from contextlib import contextmanager
 from urllib.parse import urlsplit
+from parental_categories import adult_category
 
 MAX_ITEMS = 2_000_000
 MAX_BYTES = 1_000_000_000
@@ -136,6 +137,7 @@ class CatalogStore:
         try:
             db.row_factory=sqlite3.Row
             db.create_function('wv_normalize',1,normalize,deterministic=True)
+            db.create_function('wv_adult_category',1,adult_category,deterministic=True)
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA cache_size=-8192')
             with db:
@@ -223,13 +225,18 @@ class CatalogStore:
     @staticmethod
     def _active(db,owner):
         return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
-    def summary(self,owner):
+    def summary(self,owner,*,parental_filter=False):
         with self.connect() as db:
             db.execute('BEGIN')
             a=self._active(db,owner)
             if not a:return {'version':None,'count':0,'groups':[]}
-            return {'version':a['id'],'count':a['count'],'groups':[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]}
-    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None):
+            groups=[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]
+            if parental_filter:
+                for group in groups:group['adult']=adult_category(group['category'])
+                count=sum(row['count'] for row in groups if not row['adult'])
+            else:count=a['count']
+            return {'version':a['id'],'count':count,'groups':groups}
+    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
@@ -245,13 +252,68 @@ class CatalogStore:
                 if kind not in ('live','movie','series'):raise ValueError('Tipo inválido')
                 where.append('i.kind=?');args.append(kind)
             if category is not None:where.append('i.category=?');args.append(category)
+            if parental_filter and not category:where.append('NOT wv_adult_category(i.category)')
             if query:
                 terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
                 for term in terms:
                     where.append('(instr(m.search_name,?)>0 OR instr(wv_normalize(i.category),?)>0)');args.extend([term,term])
-            sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
+            sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id"+(",i.private_logo='' AS _public_logo" if home_metadata else "")+" FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
+            if parental_filter:
+                for row in rows:row['adult']=adult_category(row['category'])
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
+    def vod_browse(self,owner,version,kind,category=None,*,order='az',query='',offset=0,
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False):
+        """Read one VOD window without changing the stored playlist schema."""
+        sorts={'az':'m.search_name ASC,i.seq','za':'m.search_name DESC,i.seq',
+               'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
+               'rating':'m.search_name,i.seq'}
+        if kind not in ('movie','series') or order not in sorts:raise ValueError('Tipo ou ordenação inválida')
+        offset=max(0,min(2000000,int(offset)));limit=max(1,min(96,int(limit)))
+        year_pattern=re.compile(r'[({\[]((?:19|20)[0-9]{2})[)}\]]')
+        def year(name):
+            matched=year_pattern.search(name or '')
+            return matched[1] if matched else None
+        with self.connect() as db:
+            db.create_function('wv_vod_year',1,year,deterministic=True)
+            db.execute('BEGIN')
+            current=self._active(db,owner)
+            if not current or current['id']!=version:raise ValueError('Lista alterada; atualize o catálogo')
+            storage=current['storage_id']
+            groups=[dict(r) for r in db.execute(
+                'SELECT category AS id,category AS name,count FROM catalog_groups WHERE version=? AND kind=? ORDER BY category',
+                (storage,kind))]
+            if parental_filter:
+                for group in groups:group['adult']=adult_category(group['name'])
+            args=[storage,kind]
+            clauses=['i.version=?','i.kind=?']
+            restricted=parental_filter and (category in (None,'') or not adult_category_open or bool(query) or recent_only)
+            if restricted:clauses.append('NOT wv_adult_category(i.category)')
+            if category not in (None,''):
+                if category not in {g['id'] for g in groups}:raise ValueError('Categoria não autorizada')
+                clauses.append('i.category=?');args.append(category)
+            if recent_only:
+                recent_category=' AND category=?' if parental_filter and category not in (None,'') else ''
+                safe_recent=' AND NOT wv_adult_category(category)' if restricted else ''
+                clauses.append('i.seq IN (SELECT seq FROM catalog_items WHERE version=? AND kind=?'+recent_category+safe_recent+' ORDER BY seq DESC LIMIT 96)')
+                args.extend((storage,kind))
+                if recent_category:args.append(category)
+            for term in re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE):
+                clauses.append('instr(m.search_name,?)>0');args.append(term)
+            source=' FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE '+' AND '.join(clauses)
+            total=db.execute('SELECT COUNT(*)'+source,args).fetchone()[0]
+            # Ordinary playlists do not declare date added or rating. Keep the newest listed
+            # entries first for Recém adicionados and report the missing metadata honestly.
+            window=max(0,min(limit,total-offset))
+            sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,"
+                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_vod_year(m.name) AS year")
+            rows=[dict(r) for r in db.execute(sql+source+' ORDER BY '+sorts[order]+' LIMIT ? OFFSET ?',(*args,window,offset))]
+            if parental_filter:
+                for row in rows:row['adult']=adult_category(row['category'])
+            catalog_total=sum(g['count'] for g in groups if not g.get('adult'))
+            return {'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
+                    'total':total,'items':rows,'next':offset+window if window and offset+window<total else None}
+
     def playback_url(self,owner,version,seq):
         with self.connect() as db:
             row=db.execute("SELECT COALESCE(p.prefix,'')||i.url AS url FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)",(owner,version,int(seq))).fetchone()
