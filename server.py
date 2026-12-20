@@ -24,6 +24,7 @@ import movie_details as movie_meta
 MOVIE_METADATA=movie_meta.Metadata()
 from tv_media_relay import HlsSessions, PREFIX as TV_MEDIA_PREFIX, NATIVE_PREFIX as TV_NATIVE_PREFIX, source_format, native_vod_metadata
 import vod_remux_http
+import vod_catalog_fallback
 TV_MEDIA=HlsSessions()
 MSX_PENDING={}
 MSX_LOCK=threading.Lock()
@@ -7838,6 +7839,7 @@ var wvWebVodReasons={
  audio_unsupported:'Faixa de áudio incompatível com a preparação',container_unsupported:'Contêiner incompatível com a preparação',
  output_limit:'Limite de saída do remux atingido',dolby_vision_requires_decoder:'A camada base não é compatível com HEVC padrão',
  unsupported_video:'Codec de vídeo incompatível',invalid_offset:'Posição de reprodução inválida',
+ compat_busy:'Modo compatível ocupado. Tente em instantes',compat_disabled:'Modo compatível indisponível',compat_unsupported:'Este vídeo não pode ser convertido com segurança',
  busy:'Serviço de preparação ocupado',probe_busy:'Serviço de inspeção ocupado',storage:'Armazenamento de preparação indisponível',
  remux_stop_unconfirmed:'O encerramento do remux não foi confirmado',attempt_cancelled:'Preparação cancelada',service_unavailable:'Serviço de preparação indisponível',
  missing_session:'A sessão de preparação desapareceu',invalid_response:'Resposta de preparação inválida',
@@ -7862,7 +7864,7 @@ function wvWebVodNote(state,stage,reason){
 function wvWebVodDiagnosticText(state){
  if(!state)return '';
  var p=state.meta&&Number(state.meta.dolby_vision_profile),compat=state.meta&&Number(state.meta.dolby_vision_compatibility_id);
- return (state.route?'Rota VOD: '+state.route+'\n':'')+(p>=1&&p<=10?'Dolby Vision: perfil '+p+(compat>=0&&compat<=15?' · camada base '+compat:'')+'\n':'')+
+ return (state.route?'Rota VOD: '+state.route+'\n':'')+(state.layer?'Camada: '+state.layer+'\n':'')+(p>=1&&p<=10?'Dolby Vision: perfil '+p+(compat>=0&&compat<=15?' · camada base '+compat:'')+'\n':'')+
   state.notes.join('\n')+(state.media.length?(state.notes.length?'\n':'')+state.media.join('\n'):'')
 }
 function wvWebVodOpeningKey(item){
@@ -7967,15 +7969,40 @@ function wvWebVodControls(item){
 }
 function wvWebVodStartState(item,hadWeb,state,url,session,library,offset,route,issue){
  state.route=route;
+ state.layer=route==='Compatível / H.264'?'3_server_h264_compat':route==='Versão do catálogo'?'2_catalog_fhd_fallback':'1_native_4k';
  if(hadWeb){
   var owner=chosen;resumeSeek=session?0:offset;retryBusy=false;$('playRetry').disabled=false;retryPosition=session?session.offset:offset;resumeReady=false;
   owner._wvWebVod=session;owner.url=url;owner.alternatives=[];owner.vodPrimary=url;owner.vodTried=[];
   owner._wvWebVodRoute=route;owner.vodLibraryUrl=null;wvWebVodControls(owner);
   if(issue){wvWebVodBlock(item,true,issue);return}
-  startFullMedia(url,library);return
+  startFullMedia(url,library);
+  if(session&&route==='Compatível / H.264')wvWebVodCompatPause(owner,session);
+  return
  }
  play(Object.assign({},item,{url:url,_wvWebVod:session,_wvWebVodPrepared:true,_wvWebVodRoute:route,
   _wvWebVodIssue:issue||'',resumeAt:session?0:offset,alternatives:[]}),item._wvOpenStarted||Date.now())
+}
+function wvWebVodCompatPause(owner,session){
+ var v=$('video');
+ function cleanup(){v.removeEventListener('pause',onPause);v.removeEventListener('play',onPlay)}
+ function onPause(){
+  if(!playing||chosen!==owner||v._wvWebVod!==session||v.ended){cleanup();return}
+  if(!v.paused||session.released)return;
+  retryPosition=wvWebVodPosition(v);saveResume(true);
+  session.compatStop=wvWebVodRelease(session)
+ }
+ function onPlay(){
+  if(!playing||chosen!==owner||v._wvWebVod!==session){cleanup();return}
+  if(!session.compatStop)return;
+  cleanup();v.pause();
+  var offset=retryPosition,context=wvWebVodContext;
+  Promise.race([session.compatStop,new Promise(function(resolve){setTimeout(function(){resolve(false)},1500)})]).then(function(ok){
+   if(!playing||chosen!==owner||wvWebVodContext!==context)return;
+   if(ok)wvWebVodLaunch(owner,true,offset,'compat');
+   else wvWebVodBlock(owner,true,'Não foi possível confirmar o encerramento da sessão anterior.')
+  })
+ }
+ v.addEventListener('pause',onPause);v.addEventListener('play',onPlay)
 }
 function wvWebVodBlock(item,hadWeb,message,detailOnly){
  if(!hadWeb){
@@ -8030,12 +8057,14 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   if(!same())return;
   var cleanup=wvWebVodCancel();wvWebVodNote(state,op.phase==='probe'?'Inspeção':'Remux/manifesto',reason);
   lastMedia={format:'Preparação HLS',failure:reason==='remux_startup_timeout'||reason==='probe_timeout'?'TIMEOUT':'ENGINE',wvVod:wvWebVodDiagnosticText(state)};
-  if(reason!=='unauthorised'&&reason!=='remux_stop_unconfirmed'&&wvWebVodOriginal(item,hadWeb,state,offset,false,cleanup))return;
+  if(forceRemux!=='compat'&&forceRemux!=='compat_preflight'&&reason!=='unauthorised'&&reason!=='remux_stop_unconfirmed'&&wvWebVodOriginal(item,hadWeb,state,offset,false,cleanup))return;
   var msg=detailOnly?wvWebVodMessage(state.meta):wvWebVodReasons[reason]+'. Não foi possível preparar a reprodução.';
+  if(forceRemux==='compat'||forceRemux==='compat_preflight')msg+=' WV-4K-DECODER · Escolha Full HD (1080p). '+state.media.join(' · ');
   wvWebVodBlock(item,hadWeb,msg,detailOnly)
  }
  op.timer=setTimeout(function(){failed(op.phase==='probe'?'probe_timeout':'remux_startup_timeout')},16000);
- var preparation='Preparando reprodução compatível…';
+ var compat=forceRemux==='compat'||forceRemux==='compat_preflight';
+ var preparation=compat?'Buscando uma versão compatível…':'Preparando reprodução compatível…';
  if(hadWeb){
   clearPlaybackRetry();
   if(requested!=null)saveResume(true);
@@ -8052,20 +8081,34 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
  readyToProbe.then(function(ready){
   if(!same())return null;
   if(!ready){failed('remux_stop_unconfirmed');return null}
-  return boundedCheck('vod/remux/probe',{token:op.token,native_video_url:g.url},6500)
+  return inspect()
  }).then(function(meta){
   if(!same())return;
   state.meta=meta;wvWebVodControls(hadWeb?item:null);
   var remux=!!(meta&&meta.needs_remux)||forceRemux===true||hadWeb;
-  var mode=wvWebVodMode(meta,v,remux);
+  var mode=compat?(wvWebVodCan(v,'application/vnd.apple.mpegurl')?'native-hls':'mse-hls'):wvWebVodMode(meta,v,remux);
   if(!mode&&!remux){remux=true;mode=wvWebVodMode(meta,v,true)}
-  if(!mode){failed(meta&&meta.dolby_vision_requires_decoder?'dolby_vision_requires_decoder':'unsupported_video',true);return}
+  if(!mode){
+   if(meta&&(Number(meta.width)>1920||Number(meta.height)>1080)&&!state.compatTried){
+    state.compatTried=true;
+    state.media=state.media.concat(['WV-4K-DECODER · O navegador não declarou um formato compatível.']).slice(-8);
+    wvWebVodCancel();wvWebVodLaunch(item,hadWeb,offset,'compat_preflight');return
+   }
+   failed(meta&&meta.dolby_vision_requires_decoder?'dolby_vision_requires_decoder':'unsupported_video',true);return
+  }
   if(!remux){begin(g.url,null,false,'Direto');return}
   op.phase='start';state.remuxTried=true;op.pendingStart=true;
   var total=Number(meta.duration),args={token:op.token,native_video_url:g.url,offset:Math.max(0,offset)};
   if(requested==null&&isFinite(total)&&offset>=total-5){offset=0;args.offset=0}
   if(op.attempt)args.attempt=op.attempt;
-  return boundedCheck('vod/remux/start',args,5500).then(function(r){
+  if(forceRemux==='compat_preflight')args.preflight=true;
+  return boundedCheck(compat?'vod/remux/compat':'vod/remux/start',args,10500).then(function(r){
+   if(compat&&same()&&r&&r.alternative_url){
+    var alternate=wvNativeMediaUrl(r.alternative_url,location);
+    if(alternate){op.pendingStart=false;begin(alternate,null,false,'Versão do catálogo');
+     $('playMsg').textContent='Reproduzindo versão '+(r.quality==='Full HD'?'Full HD':r.quality==='HD'?'HD':'alternativa')+' compatível com este aparelho';
+     setTimeout(function(){if(wvWebVodContext===state&&state.route==='Versão do catálogo')$('playMsg').textContent=''},4200);return}
+   }
    var s=r&&typeof r.session==='string'&&/^[A-Za-z0-9_-]{20,64}$/.test(r.session)?{session:r.session,token:op.token}:null;
    if(!same()){
     // A replayed start can return the same session ID to a second alias.
@@ -8087,11 +8130,20 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   failed(wvWebVodReason(e,op.phase==='probe'?e&&e.timeout?'probe_timeout':'probe_failed':
     e&&e.timeout?'remux_startup_timeout':'service_unavailable'))
  });
+ function inspect(){
+  return boundedCheck('vod/remux/probe',{token:op.token,native_video_url:g.url},6500).catch(function(e){
+   var reason=wvWebVodReason(e,'');
+   if(!same()||['busy','probe_busy'].indexOf(reason)<0)throw e;
+   return new Promise(function(resolve,reject){
+    op.poll=setTimeout(function(){if(!same()){resolve(null);return}inspect().then(resolve,reject)},350)
+   })
+  })
+ }
  function pollManifest(session){
   if(!same())return;
   boundedCheck('vod/remux/status',{token:session.token,session:session.session},1800).then(function(r){
    if(!same())return;
-   if(r&&r.state==='ready'){begin(session.url,session,session.forceLibrary,session.forceLibrary?'Remux / HLS.js':'Remux / HLS nativo');return}
+   if(r&&r.state==='ready'){begin(session.url,session,session.forceLibrary,compat?'Compatível / H.264':session.forceLibrary?'Remux / HLS.js':'Remux / HLS nativo');return}
    if(r&&r.state==='starting'){op.poll=setTimeout(function(){pollManifest(session)},400);return}
    failed(wvWebVodSafeCode(r&&r.diagnostic)||(r&&r.state==='missing'?'missing_session':'invalid_response'))
   },function(e){
@@ -8143,18 +8195,28 @@ function wvWebVodHlsError(data){
  var msg=typeof key==='string'&&Object.prototype.hasOwnProperty.call(labels,key)?key+' · '+labels[key]:'Erro fatal do motor HLS';
  return msg+(status>=400&&status<=599&&Math.floor(status)===status?' (HTTP '+status+')':'')
 }
-function wvWebVodUhdDecode(metric){
- if(!metric||metric.mediaErrorCode!==3||metric.mediaErrorMessage!=='PIPELINE_ERROR_DECODE'||
-    !(Number(metric.width)>1920||Number(metric.height)>1080)||metric.bufferAhead!==0||metric.firstFrameMs!=null)return '';
+function wvWebVodUhdDecode(metric,meta,item){
+ var m=meta||{};
+ var uhd=metric&&(Number(metric.width)>1920||Number(metric.height)>1080||Number(m.width)>1920||Number(m.height)>1080||
+  /\b(?:4k|uhd|2160p)\b/i.test(String(item&&item.name||''))&&m.video_codec==='hevc'&&/10/.test(m.pixel_format||''));
+ if(!metric||!uhd||!(metric.mediaErrorCode===3||metric.failure==='DECODE')||metric.firstFrameMs!=null)return '';
  return 'Este vídeo é 4K. O descodificador deste aparelho pode não suportar 4K no navegador do MSX. Escolha Full HD (1080p) ou teste numa TV 4K ou no app nativo.'
 }
 function wvWebVodOnFault(v,item){
  var s=wvWebVodContext,m=v._wvMetric,g=wvNativeVodFor(item);
  if(!wvWebVodEligible()||!m||!s||!g||s.g!==g||!item._wvWebVodRoute)return false;
- var parts=wvWebVodMediaDetail(m),uhd=wvWebVodUhdDecode(m);
+ var parts=wvWebVodMediaDetail(m),uhd=wvWebVodUhdDecode(m,s.meta,item);
+ if(uhd&&typeof v.requestVideoFrameCallback!=='function'){
+  try{if(Number(v.webkitDecodedFrameCount)>0||v.getVideoPlaybackQuality&&
+     v.getVideoPlaybackQuality().totalVideoFrames>0)uhd=''}catch(ignore){}
+ }
  if(uhd)parts.push('WV-4K-DECODER · '+uhd);
  if(parts.length)s.media=s.media.concat(parts).slice(-8);m.wvVod=wvWebVodDiagnosticText(s);
  var offset=Number(retryPosition)||0;
+ if(uhd&&!s.compatTried){s.compatTried=true;return wvWebVodLaunch(item,true,offset,'compat')}
+ if(s.compatTried&&(item._wvWebVodRoute==='Compatível / H.264'||item._wvWebVodRoute==='Versão do catálogo')){
+  wvWebVodBlock(item,true,'Não foi possível abrir esta versão compatível.');return true
+ }
  if(item._wvWebVodRoute==='Direto'&&!s.remuxTried&&['FORMAT','DECODE','START','TIMEOUT'].indexOf(m.failure)>=0)
   return wvWebVodLaunch(item,true,null,true);
  wvWebVodNote(s,item._wvWebVodRoute,m.failure==='TIMEOUT'?'playback_deadline':
@@ -8177,7 +8239,7 @@ function wvWebVodSeek(v,value){
  for(var j=0;j<v.seekable.length;j++)if(v.seekable.start(j)<=local&&v.seekable.end(j)>=local){
   try{v.currentTime=local;wakeCinema();return true}catch(ignore){return false}
  }
- return wvWebVodLaunch(chosen,true,time,true)
+ return wvWebVodLaunch(chosen,true,time,s.url&&chosen._wvWebVodRoute==='Compatível / H.264'?'compat':true)
 }
 /* END MSX WEB VOD */
 
@@ -11744,7 +11806,8 @@ class Handler(BaseHTTPRequestHandler):
         item=items[index]
         url=item.get('url')
         name,group=item.get('name',''),item.get('group','')
-        if not isinstance(url,str) or classify(group,name,url) not in ('movie','series','episode'):
+        kind=classify(group,name,url) if isinstance(url,str) else ''
+        if kind not in ('movie','series','episode'):
             return self.send(400,{'error':'Referência VOD inválida'})
         # Recheck both databases after reading the inline JSON. The persistent
         # revision counter avoids reloading the legacy catalogue on every Range.
@@ -11754,7 +11817,62 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized_tv_media(grant):
             return self.send(409,{'error':'Lista ou sessão alterada'})
         return self.tv_play_result({'url':url},request,{**dict(device),'force_logout_at':row['force_logout_at']},
-            owner,revision,'legacy',token,native_hints={'labels':(name,group)})
+            owner,revision,'legacy',token,native_hints={'labels':(name,group),'vod_item':{'kind':kind,'name':name,'group':group,'legacy_index':index}})
+
+    def vod_compat_alternative(self,row,token):
+        """Search only the currently authorized copy of the signed movie."""
+        from catalog_store import classify
+        from parental_categories import adult_category
+        original=row.vod_item
+        if not original or original.get('kind')!='movie' or CATALOG_V3 is None:
+            return None
+        if not self.authorized_tv_media(row):raise PermissionError
+        url=None;ref=None
+        if row.mode=='m3u':
+            store=CATALOG_V3.store
+            def fetch(term,cursor):
+                return store.page(row.owner,kind='movie',query=term,after=cursor or 0,limit=60,
+                                  version=row.revision,parental_filter=True)
+            found=vod_catalog_fallback.find_equivalent(original,fetch)
+            if found:url=store.playback_url(row.owner,row.revision,found['seq'])
+        elif row.mode=='xtream':
+            source=CATALOG_V3.direct_source(row.owner)
+            if not source or source[0]!=row.revision:raise PermissionError
+            direct=CATALOG_V3.direct;config=source[1]
+            categories=direct.categories(row.owner,row.revision,config,'movie',parental_filter=True)
+            categories.sort(key=lambda c:(not bool(re.search(r'\b(?:fhd|1080p|hd)\b',c['name'],re.I)),str(c['id'])!=str(original['category'])))
+            def fetch(term,cursor):
+                index=cursor or 0
+                if index>=len(categories):return {'items':[],'next':None}
+                cat=categories[index]
+                result=direct.page(row.owner,row.revision,config,'movie',cat['id'],limit=60,query=term,parental_filter=True)
+                return {'items':[{**item,'category_name':cat['name']} for item in result['items']],
+                        'next':index+1 if index+1<len(categories) else None}
+            found=vod_catalog_fallback.find_equivalent(original,fetch)
+            if found:
+                ref=direct.resolve_item(row.owner,row.revision,config,'movie',found['category'],found['id'])
+                url=direct.playback(row.owner,row.revision,config,ref['token'])
+        elif row.mode=='legacy':
+            with connect() as c:
+                record=c.execute('SELECT playlist FROM devices WHERE code=? AND tokenhash=?',(row.device,row.tokenhash)).fetchone()
+            if not record:raise PermissionError
+            items=json.loads(record['playlist'])
+            def fetch(term,cursor):
+                rows=[]
+                for index,item in enumerate(items[:MAX_CATALOG_ITEMS]):
+                    name,group,url=item.get('name',''),item.get('group',''),item.get('url','')
+                    if not adult_category(group) and classify(group,name,url)=='movie':
+                        rows.append({'kind':'movie','legacy_index':index,'name':name,'group':group})
+                return {'items':rows,'next':None}
+            found=vod_catalog_fallback.find_equivalent(original,fetch)
+            if found:url=items[found['legacy_index']]['url']
+        else:return None
+        if not self.authorized_tv_media(row):raise PermissionError
+        ext=native_vod_metadata(url)['container_extension'] if url else None
+        if not ext:return None
+        path=TV_MEDIA.issue(row.device,row.tokenhash,row.owner,row.revision,row.mode,url,
+                            native_ext=ext,force_logout_at=row.force_logout_at)
+        return {'alternative_url':self.origin()+path,'quality':found['quality']}
 
     def native_play_fields(self,url,hints,device,owner,revision,mode,token):
         if hints is None:return {}
@@ -11764,7 +11882,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin.startswith('https://') and result['container_extension']:
             try:
                 path=TV_MEDIA.issue(device['code'],digest(token),owner,revision,mode,url,
-                    native_ext=result['container_extension'],force_logout_at=device['force_logout_at'])
+                    native_ext=result['container_extension'],force_logout_at=device['force_logout_at'],vod_item=hints.get('vod_item'))
                 result['native_video_url']=origin+path
             except (ValueError,RuntimeError):
                 pass
@@ -12791,10 +12909,10 @@ class Handler(BaseHTTPRequestHandler):
                 except movie_favorites.FavoriteProblem as error:
                     return self.send(error.status,{'error':str(error)})
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
-            if path in (vod_remux_http.PREFIX+'probe',vod_remux_http.PREFIX+'start',vod_remux_http.PREFIX+'status',vod_remux_http.PREFIX+'stop'):
+            if path in (vod_remux_http.PREFIX+'probe',vod_remux_http.PREFIX+'start',vod_remux_http.PREFIX+'compat',vod_remux_http.PREFIX+'status',vod_remux_http.PREFIX+'stop'):
                 body=self.read_json(4096)
                 service=vod_remux_http.for_handler(self,server_class=BoundedHTTPServer,
-                    create=path.endswith(('/probe','/start')) and self.origin().startswith('https://'))
+                    create=path.endswith(('/probe','/start','/compat')) and self.origin().startswith('https://'))
                 if not service:return self.send(404,{'error':'Não encontrado'})
                 return service.post(self,path,body,TV_MEDIA)
             d=self.read_json(limit); now=int(time.time())
@@ -13523,6 +13641,7 @@ class Handler(BaseHTTPRequestHandler):
                             artwork=d.get('artwork') is True,media_meta=native_requested)
                         if native_requested:
                             native_hints=result.pop('_native_hints',{})
+                            if d.get('kind')=='movie':native_hints['vod_item']={'kind':'movie','id':str(result['id']),'category':str(result['category']),'name':result['name'],'group':result.get('group','')}
                             if d.get('kind')=='movie':resolved_url=direct.playback(owner,revision,config,result['token'])
                     elif path.endswith('/details'):result=direct.details(owner,revision,config,d.get('kind'),d.get('category'),d.get('id'))
                     elif path.endswith('/epg'):
@@ -13582,7 +13701,7 @@ class Handler(BaseHTTPRequestHandler):
                 denied=recheck_license()
                 if denied:return self.send(*denied)
                 if path.endswith('/play'):
-                    hints={'labels':(media['name'],media['category'])} if media and media['kind'] in ('movie','series','episode') else None
+                    hints={'labels':(media['name'],media['category']),'vod_item':{'kind':media['kind'],'name':media['name'],'group':media['category'],'seq':d['seq']}} if media and media['kind'] in ('movie','series','episode') else None
                     return self.tv_play_result(result,d,device,owner,version,'m3u',token,native_hints=hints)
                 if path.endswith('/page'):issue_page_artwork(result['items'],version)
                 return self.send(200,result)

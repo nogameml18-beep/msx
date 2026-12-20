@@ -1,9 +1,8 @@
 """Bounded, on-demand HLS/fMP4 packaging, using only local media relay input.
 
-The engine copies video; it never attempts to repair an unsupported video
-codec by transcoding it. Only compatible AAC audio is copied. Other audio
-is converted to stereo AAC. Callers must authenticate the original relay
-ticket and owner before using this module.
+The normal tier copies video. An explicitly authorized last-resort tier
+uses a separately capped H.264 compatibility job. Callers authenticate relay
+ticket, device and ownership before calling either tier.
 """
 from __future__ import annotations
 
@@ -41,6 +40,7 @@ _DIAGNOSTICS = frozenset({
     'manifest_too_large','init_segment_missing','init_segment_empty','first_segment_missing',
     'first_segment_empty','ffmpeg_failed','audio_unsupported','container_unsupported','output_limit',
     'dolby_vision_requires_decoder','service_unavailable','attempt_cancelled',
+    'compat_disabled','compat_busy','compat_unsupported',
 })
 
 
@@ -150,6 +150,7 @@ class _Session:
     info: MediaInfo
     ready: bool = False
     stderr: bytearray = field(default_factory=bytearray)
+    compat_device: object = None
 
 
 def _codec_data(raw: str) -> bytes:
@@ -218,6 +219,26 @@ def _media_info(payload: dict) -> MediaInfo:
                      video.get('color_primaries') or '',dv_profile,dv_compat,dv_only)
 
 
+def _env_int(key, default, low, high):
+    try:
+        return max(low,min(high,int(os.environ.get(key,default))))
+    except ValueError:
+        return default
+
+
+def _compat_output(info, height, threads):
+    resize = (r'scale=w=min(1920\,iw):h=min('+str(height)+r'\,ih)'
+              ':force_original_aspect_ratio=decrease:force_divisible_by=2')
+    if info.is_hdr:
+        resize += (',zscale=transfer=linear:npl=100,format=gbrpf32le,'
+                   'tonemap=tonemap=hable:desat=2,zscale=primaries=bt709:transfer=bt709:matrix=bt709')
+    return ['-vf',resize+',fps=fps=30,format=yuv420p','-c:v','libx264','-preset','ultrafast','-tune','zerolatency',
+            '-profile:v','high','-level:v','4.0','-pix_fmt','yuv420p','-threads:v',str(threads),
+            '-crf','23','-maxrate','3500k','-bufsize','7000k','-force_key_frames','expr:gte(t,n_forced*2)',
+            '-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709',
+            '-c:a','aac','-ac','2','-b:a','128k','-threads:a','1']
+
+
 class RemuxEngine:
     """Loopback-only demux and packaging with owned, bounded rolling sessions.
 
@@ -245,6 +266,10 @@ class RemuxEngine:
         self.request_secret = request_secret
         self.max_sessions = max_sessions
         self.idle_timeout = idle_timeout
+        self.compat_enabled = os.environ.get('WHOVISION_4K_TRANSCODE_ENABLED','true').strip().lower() in ('true','1','yes','on')
+        self.compat_jobs = _env_int('WHOVISION_4K_TRANSCODE_MAX_JOBS',1,1,4)
+        self.compat_threads = _env_int('WHOVISION_4K_TRANSCODE_THREADS',2,1,4)
+        self.compat_height = _env_int('WHOVISION_4K_COMPAT_MAX_HEIGHT',720,360,1080)
         self.startup_timeout = startup_timeout
         self.max_runtime = max_runtime
         self.max_session_bytes = max_session_bytes
@@ -400,12 +425,18 @@ class RemuxEngine:
                     pass
         return self._initial_burst
 
-    def start(self, input_url: str, info: MediaInfo, *, offset=0, owner=None) -> str:
+    def start(self, input_url: str, info: MediaInfo, *, offset=0, owner=None, compat=False, device=None) -> str:
         url = self._validate(input_url)
         if not isinstance(info,MediaInfo) or info.video_codec not in ('h264','hevc'):
             raise RemuxError('unsupported_video')
         if info.dolby_vision_requires_decoder:
             raise RemuxError('dolby_vision_requires_decoder')
+        if compat:
+            if not self.compat_enabled:
+                raise RemuxError('compat_disabled')
+            if (not device or not owner or info.width<1 or info.height<1 or
+                    (info.width<=1920 and info.height<=1080) or info.width*info.height>4096*2160):
+                raise RemuxError('compat_unsupported')
         if (type(offset) not in (int,float) or not math.isfinite(offset) or offset < 0 or
                 offset > 172800 or (offset and (info.duration is None or offset >= info.duration))):
             raise RemuxError('invalid_offset')
@@ -413,7 +444,11 @@ class RemuxEngine:
             if self._closed.is_set():
                 raise RemuxError('closed')
             self._expire()
-            if len(self._sessions) >= self.max_sessions:
+            jobs=[s for s in self._sessions.values() if s.compat_device is not None]
+            if compat and (len(jobs)>=self.compat_jobs or any(s.compat_device==device or s.owner==owner for s in jobs)):
+                log_outcome('compat_slot','refused','compat_busy',metrics={'layer':'3_server_h264_compat'})
+                raise RemuxError('compat_busy')
+            if not compat and len(self._sessions)-len(jobs)>=self.max_sessions:
                 raise RemuxError('busy')
             if shutil.disk_usage(self._temp.name).free < 128*_MIB:
                 raise RemuxError('storage')
@@ -422,17 +457,23 @@ class RemuxEngine:
             args = [self.ffmpeg,'-hide_banner','-loglevel','error','-nostdin',
                     '-fflags','+genpts','-threads','1','-readrate','1.0',
                     '-probesize','1048576','-analyzeduration','1000000']
-            if self._can_burst():
+            if not compat and self._can_burst():
                 args += ['-readrate_initial_burst','4']
             if offset:
                 args += ['-ss',f'{offset:.3f}']
+            if compat:
+                args += ['-filter_threads','1']
             args += [*self._input(url),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
-                     '-map_metadata','-1','-map_chapters','-1','-c:v','copy']
-            if info.video_codec == 'hevc':
+                     '-map_metadata','-1','-map_chapters','-1']
+            if compat:
+                args += _compat_output(info,self.compat_height,self.compat_threads)
+            else:
+                args += ['-c:v','copy']
+            if not compat and info.video_codec == 'hevc':
                 args += ['-tag:v','hvc1']
-            if info.audio_compatible:
+            if not compat and info.audio_compatible:
                 args += ['-c:a','copy']
-            elif info.audio_codec:
+            elif not compat and info.audio_codec:
                 args += ['-c:a','aac','-ac','2','-b:a','192k','-threads:a','1']
             args += ['-max_muxing_queue_size','256','-muxing_queue_data_threshold',str(16*_MIB),
                      '-max_interleave_delta','2000000','-f','hls','-hls_time','2','-hls_list_size','12',
@@ -463,7 +504,10 @@ class RemuxEngine:
                     elapsed_ms=round((time.monotonic()-began)*1000),
                     bytes=0,segments=0,stderr_summary='none')) from None
             now = time.monotonic()
-            self._sessions[session_id] = _Session(process,directory,owner,now,now,info)
+            self._sessions[session_id] = _Session(process,directory,owner,now,now,info,
+                                                compat_device=device if compat else None)
+            if compat:
+                log_outcome('compat_slot','opened',metrics={'layer':'3_server_h264_compat'})
             if self._worker is None:
                 self._worker = threading.Thread(target=self._watch,daemon=True,name='wv-vod-remux-reaper')
                 self._worker.start()
@@ -486,11 +530,14 @@ class RemuxEngine:
         self._stderr(s)
         s.process.stderr.close()
         shutil.rmtree(s.path, ignore_errors=True)
+        if s.compat_device is not None:
+            log_outcome('compat_slot','closed',metrics={'layer':'3_server_h264_compat',
+                'elapsed_ms':round((time.monotonic()-s.opened)*1000)})
 
     def _expire(self) -> None:
         now = time.monotonic()
         for sid, s in list(self._sessions.items()):
-            if now-s.touched >= self.idle_timeout or now-s.opened >= self.max_runtime:
+            if now-s.touched >= (min(25,self.idle_timeout) if s.compat_device is not None else self.idle_timeout) or now-s.opened >= self.max_runtime:
                 self._drop(sid)
         for sid, entry in list(self._failures.items()):
             if now >= entry[2]:
@@ -613,7 +660,7 @@ class RemuxEngine:
             if s:
                 self._refresh(session_id,s)
                 if session_id in self._sessions:
-                    s.touched=time.monotonic()
+                    if s.compat_device is None:s.touched=time.monotonic()
                     return ('ready' if s.ready else 'starting'),None
             failed=self._failures.get(session_id)
             if failed and failed[0]==owner:
@@ -651,7 +698,8 @@ class RemuxEngine:
             except (OSError,ValueError):
                 os.close(fd)
                 return None
-            s.touched = time.monotonic()
+            if s.compat_device is None or name.startswith('seg-'):
+                s.touched = time.monotonic()
             return stream
 
     def read(self, session_id: str, name: str, *, owner=None) -> bytes | None:
