@@ -2631,7 +2631,7 @@ function playerSettings(){
    var b=settingsButton(['◷','▷','▣','⏱'][i],name,display[i](read(i)),function(){change(1)});b.id='wvPlayerOption-'+keys[i];
    function change(delta){
     var list=values[i],x=list[(list.indexOf(read(i))+delta+list.length)%list.length],saved=true;
-    if(i===0){try{localStorage.setItem(liveBufferKey,JSON.stringify({mode:'manual',manualProfile:x}));liveBufferConfig=liveBufferValid({mode:'manual',manualProfile:x});bootOverride=true}catch(e){saved=false}}
+    if(i===0)saved=liveBufferSet('manual',x);
     else{var next=Object.assign({},wvPlayerPrefs);next[keys[i]]=x;saved=localWrite(wvPlayerPrefsKey,next);if(saved)wvPlayerPrefs=next}
     if(!saved){note.textContent='Não foi possível salvar neste aparelho.';return}
     b.querySelector('small').textContent=display[i](read(i));
@@ -2881,8 +2881,17 @@ queue.forEach(function(load){load()});
 var liveBufferProfiles={rapido:{id:'rapido',label:'Rápido',maxBufferLength:10,maxMaxBufferLength:20,backBufferLength:8,timeoutMs:6000,stashInitialSize:64*1024,liveBufferLatencyChasing:true,stallMs:2500},equilibrado:{id:'equilibrado',label:'Equilibrado',maxBufferLength:20,maxMaxBufferLength:35,backBufferLength:12,timeoutMs:8000,stashInitialSize:192*1024,liveBufferLatencyChasing:true,stallMs:3200},estavel:{id:'estavel',label:'Estável',maxBufferLength:35,maxMaxBufferLength:60,backBufferLength:15,timeoutMs:12000,stashInitialSize:384*1024,liveBufferLatencyChasing:false,stallMs:4500}};
 var liveBufferKey='whovision_buffer_config',liveBufferConfig={mode:'auto',manualProfile:'rapido'},liveBufferAuto='equilibrado',liveBufferAt=0,liveBufferFaults=[],liveBufferSamples=[],liveBufferLastProbe=null,liveBufferProbeJob=null;
 function liveBufferValid(c){return {mode:c&&c.mode==='manual'?'manual':'auto',manualProfile:c&&Object.prototype.hasOwnProperty.call(liveBufferProfiles,c.manualProfile)?c.manualProfile:'rapido'}}
-try{liveBufferConfig=liveBufferValid(JSON.parse(localStorage.getItem(liveBufferKey)||'null'))}catch(e){}
-function liveBufferSet(mode,profile){bootOverride=true;liveBufferConfig=liveBufferValid({mode:mode,manualProfile:profile});try{localStorage.setItem(liveBufferKey,JSON.stringify(liveBufferConfig))}catch(e){}}
+var liveBufferLocal=false;
+try{
+ var liveSaved=JSON.parse(localStorage.getItem(liveBufferKey)||'null');
+ liveBufferConfig=liveBufferValid(liveSaved);
+ liveBufferLocal=!!liveSaved&&(liveSaved.mode==='auto'||liveSaved.mode==='manual'&&liveSaved.manualProfile===liveBufferConfig.manualProfile)
+}catch(e){}
+function liveBufferSet(mode,profile){
+ var next=liveBufferValid({mode:mode,manualProfile:profile});
+ try{localStorage.setItem(liveBufferKey,JSON.stringify(next))}catch(e){return false}
+ liveBufferConfig=next;liveBufferLocal=true;return true
+}
 function liveBufferDecide(mbps,rtt,count,kind){if(count>=2||rtt>=300||mbps>0&&mbps<6||/^(slow-2g|2g)$/.test(kind||''))return 'estavel';if(mbps>=15&&rtt>0&&rtt<150&&count===0)return 'rapido';return 'equilibrado'}
 function liveBufferEvaluate(){
  var now=Date.now(),n=(typeof navigator!=='undefined'&&navigator.connection)||{},p=liveBufferLastProbe&&now-liveBufferLastProbe.at<300000?liveBufferLastProbe:null;
@@ -2894,8 +2903,13 @@ function liveBufferEvaluate(){
  }
  return m
 }
+function liveBufferRemoteDefault(){
+ // The device bootstrap includes 'balanced' even for untouched accounts.
+ // It is a neutral Live default, not a command to turn off auto or a saved choice.
+ return !liveBufferLocal&&typeof bootConfig!=='undefined'&&({low:'rapido',high:'estavel'})[bootConfig.buffer_mode]||''
+}
 function liveBufferProfile(){
- var remote=typeof bootConfig!=='undefined'&&!bootOverride&&({low:'rapido',balanced:'equilibrado',high:'estavel'})[bootConfig.buffer_mode];
+ var remote=liveBufferRemoteDefault();
  if(remote)return liveBufferProfiles[remote];
  liveBufferEvaluate();return liveBufferProfiles[liveBufferConfig.mode==='manual'?liveBufferConfig.manualProfile:liveBufferAuto]}
 function liveBufferMediaSample(mbps){if(!isFinite(mbps)||mbps<=0||mbps>1000)return;liveBufferSamples.push({mbps:mbps,at:Date.now()});if(liveBufferSamples.length>12)liveBufferSamples.shift();liveBufferEvaluate()}
@@ -2925,8 +2939,9 @@ function liveBufferSettings(){
   function paint(){
    var mbps=liveBufferEvaluate(),auto=liveBufferConfig.mode==='auto',recommend=liveBufferProfiles[liveBufferAuto],selected=liveBufferProfile();
    var activeId=lastMedia&&lastMedia.live&&liveBufferProfiles[lastMedia.mode]&&$('video').readyState>=2?lastMedia.mode:null;
-   status.textContent=(auto?'Automático · Perfil para sua conexão: ':'Manual · Perfil selecionado: ')+selected.label+
-    (mbps>0&&auto?' ('+Math.round(mbps)+' Mbps estimados)':'')+(activeId&&activeId!==selected.id?' · Ativo no canal: '+liveBufferProfiles[activeId].label:'')+
+   var isRemote=!!liveBufferRemoteDefault();
+   status.textContent=(isRemote?'Perfil inicial do painel: ':auto?'Automático · Perfil para sua conexão: ':'Manual · Perfil selecionado: ')+selected.label+
+    (mbps>0&&auto&&!isRemote?' ('+Math.round(mbps)+' Mbps estimados)':'')+(activeId&&activeId!==selected.id?' · Ativo no canal: '+liveBufferProfiles[activeId].label:'')+
     ' · Aplicado na próxima abertura ou reconexão.'+(busy?' Medindo conexão…':probeFailed?' Medição indisponível no momento.':'');
    manualRow.classList.toggle('hidden',auto);
    Object.keys(modes).forEach(function(k){modes[k].setAttribute('aria-pressed',String(k===liveBufferConfig.mode));modes[k].classList.toggle('primary',k===liveBufferConfig.mode)});
@@ -5777,7 +5792,7 @@ function boundedCheck(path,data,timeout,externalSignal){if(/^(xtream|catalog)\/p
  function cancel(){if(controller)controller.abort();end(reject,Error('Consulta cancelada'))}if(externalSignal){if(externalSignal.aborted){cancel();return}externalSignal.addEventListener('abort',cancel,{once:true})}cinemaRequests.add(cancel);function end(fn,value){mediaRequests.delete(controller);cinemaRequests.delete(cancel);if(finished)return;finished=true;clearTimeout(timer);if(externalSignal)externalSignal.removeEventListener('abort',cancel);fn(value)}Promise.resolve().then(function(){return post(path,data,controller&&controller.signal)}).then(function(value){end(resolve,value)},function(e){end(reject,e)})})}
 /* BEGIN DEVICE BOOTSTRAP */
 var APP_VERSION='tv-3.1.0',bootDevice='',bootMac='',bootLast=0,bootFlight=null,bootEpoch=0;
-var bootConfig={},bootUi='auto',bootOverride=false,bootRemoteExit=false,bootHandled=0;
+var bootConfig={},bootUi='auto',bootRemoteExit=false,bootHandled=0;
 function bootPlatform(){
  var ua=navigator.userAgent||'',capacitor=false;
  try{capacitor=!!(window.Capacitor&&window.Capacitor.getPlatform()==='android')}catch(ignore){}
@@ -5812,7 +5827,6 @@ function bootApply(d,changed){
  if(['low','balanced','high'].indexOf(p.buffer_mode)>=0)next.buffer_mode=p.buffer_mode;
  if(typeof p.https_relay==='boolean')next.https_relay=p.https_relay;
  if(['web','exoplayer'].indexOf(p.android_player)>=0)next.android_player=p.android_player;
- if(changed||next.buffer_mode!==bootConfig.buffer_mode)bootOverride=false;
  bootConfig=next;
  var mode=['animated','performance'].indexOf(d.ui_mode)>=0?d.ui_mode:'auto';
  if(changed||bootUi!==mode)bootMode(mode)
@@ -5832,7 +5846,8 @@ function bootBind(d){
  }
 }
 function bootVodBuffer(local){
- return ({low:'fast',balanced:'normal',high:'stable'})[bootConfig.buffer_mode]||local
+ // The neutral bootstrap default must not replace the saved VOD setting.
+ return ({low:'fast',high:'stable'})[bootConfig.buffer_mode]||local
 }
 function bootCloseNative(){
  try{if(!wvMsxHost&&window.WhoVisionNative&&typeof window.WhoVisionNative.stopVideo==='function')window.WhoVisionNative.stopVideo()}catch(ignore){}

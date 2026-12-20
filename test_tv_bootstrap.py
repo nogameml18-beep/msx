@@ -186,7 +186,7 @@ class TvBootstrapTests(unittest.TestCase):
             window.fixture={
               configure:bootApply,
               native:nativeTvPlayback,
-              vod:()=>bufferProfile(bootVodBuffer('normal'),false).target,
+              vod:(mode='normal')=>bufferProfile(bootVodBuffer(mode),false).target,
               live:()=>liveBufferProfile().id,
               relay:path=>boundedCheck(path,{},1000),
               isNew:bootNewExit
@@ -213,6 +213,10 @@ class TvBootstrapTests(unittest.TestCase):
                 for source in ('xtream','catalog'):
                     page.evaluate('s=>fixture.relay(s+"/play")',source)
                     self.assertEqual(sent[-1]['tv_relay'],relay)
+        # Default 'balanced' no longer erases the validated advanced local VOD choice.
+        page.evaluate("fixture.configure({player_config:{buffer_mode:'balanced'},ui_mode:'auto'},false)")
+        self.assertEqual(page.evaluate("fixture.vod('stable')"),30)
+        self.assertEqual(page.evaluate("fixture.vod('fast')"),8)
         self.assertFalse(page.evaluate('fixture.isNew(50,{session_started_at:55})'))
         self.assertFalse(page.evaluate('fixture.isNew(60,{last_force_logout_handled_at:60})'))
         self.assertTrue(page.evaluate('fixture.isNew(61,{last_force_logout_handled_at:60})'))
