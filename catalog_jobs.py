@@ -154,10 +154,11 @@ class CatalogJobs:
             if added:db.execute('INSERT INTO direct_views VALUES (?,?,?,?,?,?,1) ON CONFLICT(owner,revision,kind,category,item,day) DO UPDATE SET views=views+1',(owner,revision,kind,cat,ident,day))
             db.execute('DELETE FROM direct_views WHERE owner=? AND day<?',(owner,day-29))
         return {'recorded':bool(added)}
-    def top_views(self,owner,revision,config,kind):
-        if kind not in ('movie','series'):raise ValueError('Tipo inválido')
+    def top_views(self,owner,revision,config,kind,*,days=30):
+        if kind not in ('movie','series') or type(days) is not int or days not in (7,30):
+            raise ValueError('Tipo ou período inválido')
         with self.store.connect() as db:
-            rows=db.execute('SELECT category,item,SUM(views) AS views FROM direct_views WHERE owner=? AND revision=? AND kind=? AND day>=? GROUP BY category,item ORDER BY views DESC,item,category LIMIT 10',(owner,revision,kind,int(time.time())//86400-29)).fetchall()
+            rows=db.execute('SELECT category,item,SUM(views) AS views FROM direct_views WHERE owner=? AND revision=? AND kind=? AND day>=? GROUP BY category,item ORDER BY views DESC,item,category LIMIT 10',(owner,revision,kind,int(time.time())//86400-(days-1))).fetchall()
         items=[]
         for row in rows:
             try:item=self.direct.resolve_item(owner,revision,config,kind,row['category'],row['item'])

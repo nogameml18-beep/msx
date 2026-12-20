@@ -260,6 +260,9 @@ def apply(html):
     for old,new in patches:
         if old==new:
             continue
+        if html.count(old)!=1 and old=="show('detail',true);$('detailPlay').focus();if(i.direct":
+            old="show('detail',true);$('detailPlay').focus();wvParitySeriesOpen(i,detailCurrent);if(i.direct"
+            new="show('detail',true);if(!wvMsxSeriesStart(i))$('detailPlay').focus();wvParitySeriesOpen(i,detailCurrent);if(i.direct"
         if html.count(old)!=1:
             raise ValueError('Series Cinema anchor changed: '+old[:90])
         html=html.replace(old,new,1)
