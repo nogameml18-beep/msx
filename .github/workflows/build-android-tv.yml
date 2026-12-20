@@ -73,7 +73,7 @@ jobs:
           npm run sync
       - name: Test and compile debug APK
         working-directory: android-tv/android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+        run: bash ../scripts/gradle-ci.sh :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Test release signing with a disposable key
         if: github.event_name == 'pull_request'
         working-directory: android-tv/android
