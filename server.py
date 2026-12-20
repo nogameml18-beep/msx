@@ -662,10 +662,11 @@ body.wvHome.wvHomeTrack .wvHomeView{
  position:relative;display:flow-root;padding-bottom:18px;transform:translate3d(0,0,0);
  will-change:transform;backface-visibility:hidden
 }
-body.wvHome.wvHomeTrack .wvHomeView.wvHomeCameraMove{transition:transform var(--wv-track-ms,100ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1))}
+body.wvHome.wvHomeTrack .wvHomeView.wvHomeCameraMove{transition:transform var(--wv-track-ms,80ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1))}
 /* Only inner artwork is paint-contained: the cursor outline belongs outside it. */
 body.wvHome #content .tile .poster,body.wvHome #content .continueArt,
-.wvUnifiedShell .channelLogo{contain:layout style paint}
+.wvUnifiedShell .channelLogo,.wvVodPoster{contain:layout style paint}
+body.wv-tv-focus .wvVodCard,body.wv-tv-focus .wvUnifiedShell .channelButton{transition:none;box-shadow:none}
 .wvUnifiedShell .channelButton{contain:layout style}
 .wvUnifiedShell .channelButton.selected .channelName:before{animation:none}
 body.wvHome.wvHomeTrack .wvHomeView .rail,body.wvHome.wvHomeTrack .wvHomeView .continueRail{contain:layout style}
@@ -840,7 +841,7 @@ body.wvHome.wvHomeTrack .wvPivotTrack{
  align-items:start;padding:5px 8px 7px;transform:translate3d(0,0,0);
  will-change:transform;backface-visibility:hidden;
 }
-body.wvHome.wvHomeTrack .wvPivotTrack.wvPivotMove{transition:transform var(--wv-track-ms,100ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1))}
+body.wvHome.wvHomeTrack .wvPivotTrack.wvPivotMove{transition:transform var(--wv-track-ms,80ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1))}
 body.wvHome.wvHomeTrack #content [data-wv-pivot] .tile,
 body.wvHome.wvHomeTrack #content [data-wv-pivot] .continueCard{
  width:100%;min-width:0;max-width:none;padding:0;overflow:visible;border-color:transparent;position:relative;
@@ -1090,7 +1091,7 @@ body.wvVodBrowse.wvVodMenu .stage>.top .topTools{margin-left:auto}
 }
 .wvVodTrack{
  position:relative;width:100%;height:100%;
- transition:transform var(--wv-track-ms,100ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1));
+ transition:transform var(--wv-track-ms,80ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1));
 }
 .wvVodRow{
  position:absolute;left:0;right:0;height:var(--wv-vod-row-px,250px);
@@ -2327,11 +2328,15 @@ function tile(i,rank,opts){
   b._wvHeroCandidate=i;
   b.addEventListener('focus',function(){
    if(!homeView()||!active||playing)return;
-   activateDeferredPoster(b._wvPosterImage);
+   // Camera movement owns the visible-cover queue; do not start a decode in focusin.
+   if(!homeCameraCommitting||!homeCameraActive()){
+    if(!tvEnabled())activateDeferredPoster(b._wvPosterImage);
+    else homeWhenQuiet().then(function(ok){if(ok&&document.activeElement===b)activateDeferredPoster(b._wvPosterImage)})
+   }
    var hero=homeNavHero;
    var neighbors=[b.nextElementSibling,b.previousElementSibling].map(function(node){return node&&node._wvHeroCandidate}).filter(Boolean);
-   if(hero)homeWhenQuiet().then(function(ok){
-    if(ok&&active&&!playing&&homeView()&&document.activeElement===b&&homeNavHero===hero)
+   if(hero)tvScheduleFocusPreview(hero,b,function(){
+    if(active&&homeView()&&homeNavHero===hero)
      drawHero(hero,hero._wvSlides&&hero._wvSlides.length?hero._wvSlides:[i],i,null,neighbors)
    })
   })
@@ -2371,10 +2376,16 @@ function drawHomeRail(rail,state){
 function heroVisible(h){if(document.hidden)return false;var r=h.getBoundingClientRect();return r.top>=-4&&r.bottom<=window.innerHeight+4}
 function syncHeroDots(h,dots,arr){
  while(dots.children.length>arr.length)dots.lastElementChild.remove();
- for(var n=dots.children.length;n<arr.length;n++){(function(index){var b=btn('',function(){heroIndex=index;drawHero(h,h._wvSlides||arr);remoteFocus(b)});
+ for(var n=dots.children.length;n<arr.length;n++){(function(index){var b=btn('',function(){tvCancelFocusPreview(h);heroIndex=index;drawHero(h,h._wvSlides||arr);remoteFocus(b)});
  b.setAttribute('aria-label','Destaque '+(index+1));
  b.addEventListener('focus',function(){
-  if(homeCameraActive()&&homeCameraCommitting&&h._wvSelectedSlide!==index){heroIndex=index;drawHero(h,h._wvSlides||arr)}
+  if(!homeCameraCommitting||h._wvSelectedSlide===index)return;
+  tvScheduleFocusPreview(h,b,function(){
+   var slides=h._wvSlides||arr;
+   if(homeNavHero===h&&homeView()&&b.parentNode===dots&&dots.children[index]===b&&slides[index]){
+    heroIndex=index;drawHero(h,slides)
+   }
+  })
  });
  dots.appendChild(b)})(n)}
  Array.prototype.forEach.call(dots.children,function(b,index){var active=index===h._wvSelectedSlide;if(b.classList.contains('active')!==active)b.classList.toggle('active',active);if(b.getAttribute('aria-pressed')!==String(active))b.setAttribute('aria-pressed',String(active))});
@@ -2465,13 +2476,28 @@ function drawHero(h,arr,focused,prepared,neighbors){
  // Only the artwork / provider metadata is deferred. A held Arrow key must
  // not ask the provider for every intermediate poster it crosses.
  h._wvHeroWork=setTimeout(function(){
-  if(!valid())return;
-  homeHeroDetails(h,i,scope).then(function(info){if(info&&valid())text(info)});
-  if(!prepared||!prepared.image)homeHeroCandidate(h,i,scope).then(function(candidate){if(valid())homeHeroPicture(h,candidate&&candidate.image||null)});
-  h._wvHeroWarm=setTimeout(function(){homeWhenQuiet().then(function(ok){if(ok&&valid())homeHeroWarm(h,arr,slide,valid,neighbors)})},130);
+  homeWhenQuiet().then(function(ok){
+   if(!ok||!valid())return;
+   homeHeroDetails(h,i,scope).then(function(info){if(info)return homeWhenQuiet().then(function(quiet){if(quiet&&valid())text(info)})});
+   if(!prepared||!prepared.image)homeHeroCandidate(h,i,scope).then(function(candidate){return homeWhenQuiet().then(function(quiet){if(quiet&&valid())homeHeroPicture(h,candidate&&candidate.image||null)})});
+   h._wvHeroWarm=setTimeout(function(){homeWhenQuiet().then(function(quiet){if(quiet&&valid())homeHeroWarm(h,arr,slide,valid,neighbors)})},130)
+  });
  },35)
 }
 var homeQuietTimer=0,homeQuietJobs=[];
+var tvArrowAt=-Infinity;
+function tvCancelFocusPreview(owner){clearTimeout(owner._wvFocusPreview);owner._wvFocusPreview=0}
+function tvScheduleFocusPreview(owner,node,show){
+ tvCancelFocusPreview(owner);
+ var due=performance.now()+200;
+ function settle(){
+  var wait=Math.max(due,tvArrowAt+200)-performance.now();
+  if(wait>0){owner._wvFocusPreview=setTimeout(settle,Math.ceil(wait));return}
+  owner._wvFocusPreview=0;
+  if(node.isConnected&&node===document.activeElement&&!playing&&!cinemaExitCommitted)show()
+ }
+ owner._wvFocusPreview=setTimeout(settle,200)
+}
 function homeRemoteBusy(){return performance.now()<homeCameraQuiet}
 function homeQuietFlush(){
  homeQuietTimer=0;
@@ -2769,7 +2795,13 @@ function recentScreen(returnKey){if(heroTimer){clearInterval(heroTimer);heroTime
 var homeCoverActive=0,homeCoverQueue=[],homeCoverScope=null;
 function homeCoverCancel(){if(homeCoverScope&&homeCoverScope.controller)homeCoverScope.controller.abort();homeCoverScope=null;homeCoverQueue.splice(0).forEach(function(task){task.finish(null)})}
 function homeCoverFetch(path,data,signal){return boundedCheck(path,data,8000,signal)}
-function pumpHomeCovers(){while(homeCoverActive<2&&homeCoverQueue.length){var task=homeCoverQueue.shift();if(!task.valid()){task.finish(null);continue}homeCoverActive++;(function(job){Promise.resolve().then(function(){return job.valid()?job.load():null}).then(job.finish,function(){job.finish(null)}).then(function(){homeCoverActive--;pumpHomeCovers()},function(){homeCoverActive--;pumpHomeCovers()})})(task)}}
+var homeCoverPaused=false;
+function pumpHomeCovers(){
+ if(homeCoverQueue.length&&homeRemoteBusy()){
+  if(!homeCoverPaused){homeCoverPaused=true;homeWhenQuiet().then(function(ok){homeCoverPaused=false;if(ok)pumpHomeCovers()})}
+  return
+ }
+ while(homeCoverActive<2&&homeCoverQueue.length){var task=homeCoverQueue.shift();if(!task.valid()){task.finish(null);continue}homeCoverActive++;(function(job){Promise.resolve().then(function(){return job.valid()?job.load():null}).then(job.finish,function(){job.finish(null)}).then(function(){homeCoverActive--;pumpHomeCovers()},function(){homeCoverActive--;pumpHomeCovers()})})(task)}}
 function homeCoverRequest(i,valid){var version=v3.version,serial=requestSerial,profile=profileId,device=profileDevice,sourceToken=token;function scopeValid(){return active&&!playing&&v3&&v3.version===version&&requestSerial===serial&&profileId===profile&&profileDevice===device&&token===sourceToken}if(!homeCoverScope||!homeCoverScope.valid()){homeCoverCancel();homeCoverScope={valid:scopeValid,requests:Object.create(null),controller:typeof AbortController==='function'?new AbortController():null}}var kind=i.kind==='episode'?'series':i.kind,id=i.kind==='episode'?i.series_id:i.id,key=i.direct?[kind,i.category,id].join('|'):'m|'+i.seq,cache=homeCoverScope.requests,signal=homeCoverScope.controller&&homeCoverScope.controller.signal;if(!scopeValid()||!valid())return Promise.resolve(null);if(!cache[key]){cache[key]=new Promise(function(resolve){homeCoverQueue.push({valid:scopeValid,finish:resolve,load:function(){return i.direct?homeCoverFetch('xtream/resolve',{token:sourceToken,version:version,kind:kind,category:i.category,id:id,artwork:true},signal):homeCoverFetch('catalog/page',{token:sourceToken,version:version,after:i.seq-1,limit:1},signal).then(function(d){return d.items.find(function(row){return row.seq===i.seq})||null})}});pumpHomeCovers()})}return cache[key]}
 // Replace only the history rail and restore its exact logical focus after playback.
 function refreshReturnedHistory(content,target){
@@ -3254,6 +3286,10 @@ function mountMsxVod(c,kind){
   function received(d){
    if(!alive()||n!==generation)return;
    if(!d||d.version!==version){rejected();return}
+   // A prefetch response may arrive mid-burst; only a missing focused page is urgent.
+   if(positioned&&homeRemoteBusy()&&(requested<offset||requested>=offset+96)){
+    homeWhenQuiet().then(function(ok){if(ok)received(d)});return
+   }
    delete flight[offset];indexError=false;catalogLoadedAt=d.cachedAt||Date.now();
    updateCategoryIndex(d.categories);
    if(Number.isFinite(d.catalog_total))catalogTotal=d.catalog_total;
@@ -3309,7 +3345,12 @@ function mountMsxVod(c,kind){
   }
   else {poster.classList.add('wvVodPosterFallback');poster.textContent=kind==='movie'?'Filme':'Série'}
   b.appendChild(poster);b.appendChild(el('strong','wvVodCardTitle',i.name||'Sem título'));b.appendChild(el('small','wvVodCardYear',homeYear(i.year)||''));
-  b.addEventListener('focus',function(){if(!valid())return;last=n;requested=-1;rememberPosition();showItem(i)});
+  b.addEventListener('focus',function(){
+   if(!valid())return;
+   last=n;requested=-1;rememberPosition();
+   cancelDetails();activeKey='';
+   tvScheduleFocusPreview(root,b,function(){if(valid())showItem(i)})
+  });
   return b
  }
  function warmVodPosters(){
@@ -3373,10 +3414,19 @@ function mountMsxVod(c,kind){
   if(moved)prune(Math.max(0,rowFirst-1),rowFirst+5);
   // One page ahead only near the visible boundary.
   var offset=Math.floor(target/96)*96;
-  if(!localItems&&target%96>=78&&offset+96<count)loadPage(offset+96);
+  if(!localItems&&target%96>=78&&offset+96<count&&!flight[offset+96]&&!pages[offset+96]){
+   var epoch=generation;
+   if(root._wvNextPage!==offset+96){
+    root._wvNextPage=offset+96;
+    homeWhenQuiet().then(function(ok){
+     root._wvNextPage=null;if(ok&&generation===epoch&&valid())loadPage(offset+96)
+    })
+   }
+  }
   return b
  }
  function cancelDetails(){
+  tvCancelFocusPreview(root);
   clearTimeout(focusTimer);focusTimer=null;++paintGeneration;
   if(detailController){detailController.abort();detailController=null}
  }
@@ -3412,15 +3462,22 @@ function mountMsxVod(c,kind){
   if(cached){setBackdrop(cached.backdrop||i.backdrop);return}
   focusTimer=setTimeout(function(){
    if(!valid()||seq!==paintGeneration)return;
+   if(homeRemoteBusy()){
+    homeWhenQuiet().then(function(ok){if(ok)requestDetails()});return
+   }
+   requestDetails()
+  },Math.max(0,275-(performance.now()-tvArrowAt)));
+  function requestDetails(){
+   if(!valid()||seq!==paintGeneration)return;
    setBackdrop(i.backdrop);
    if(!i.direct||!i.id)return;
    var controller=typeof AbortController==='function'?new AbortController():null;detailController=controller;
    boundedCheck('xtream/details',{token:auth,version:version,kind:kind,category:i.category,id:i.id},8000,controller&&controller.signal).then(function(info){
     if(!valid()||seq!==paintGeneration||!info)return;detailController=null;detailCache.set(key,info);
     while(detailCache.size>40)detailCache.delete(detailCache.keys().next().value);
-    showMemory(i,info);setBackdrop(info.backdrop||i.backdrop)
+    return homeWhenQuiet().then(function(ok){if(ok&&valid()&&seq===paintGeneration){showMemory(i,info);setBackdrop(info.backdrop||i.backdrop)}})
    }).catch(function(){if(detailController===controller)detailController=null})
-  },280)
+  }
  }
  function activate(i,b){
   if(!valid()||staging||cards[Number(b.dataset.vodIndex)]!==b)return;restoreTarget=b;rememberPosition();cancelDetails();
@@ -3746,14 +3803,13 @@ function liveUnifiedFullFallback(item){
 }
 function liveGridFocus(button,container){
  if(!button)return;
+ if(container){
+  var box=container.getBoundingClientRect(),row=button.getBoundingClientRect(),height=container.clientHeight,
+      top=box.top+container.clientTop,bottom=top+height,pad=row.height+12>height?0:6;
+  if(row.top<top+pad)container.scrollTop+=row.top-top-pad;
+  else if(row.bottom>bottom-pad)container.scrollTop+=row.bottom-bottom+pad
+ }
  if(document.activeElement!==button){try{button.focus({preventScroll:true})}catch(e){button.focus()}}
- if(!container)return;
- var box=container.getBoundingClientRect(),row=button.getBoundingClientRect(),top=box.top+container.clientTop,bottom=top+container.clientHeight,pad=6;
- // Use the actual scrollport (not its outer border or the browser viewport).
- // Only this column scrolls, and scroll-behavior is instant.
- if(row.height+pad*2>container.clientHeight)pad=0;
- if(row.top<top+pad)container.scrollTop+=row.top-top-pad;
- else if(row.bottom>bottom-pad)container.scrollTop+=row.bottom-bottom+pad
 }
 function liveWatchdog(v,valid,threshold,fault,ready){
  var timer=null,last=0,moved=0,started=false,disposed=false;
@@ -4350,8 +4406,16 @@ function liveUnifiedGrid(c){
   do{node=step>0?node.nextElementSibling:node.previousElementSibling}while(node&&(node.tagName!=='BUTTON'||node.hidden||node.disabled));
   return node
  }
+ var liveFocusFrame=0,liveFocusJob=null;
+ function flushLiveFocus(){
+  if(liveFocusFrame)cancelAnimationFrame(liveFocusFrame);liveFocusFrame=0;
+  var job=liveFocusJob;liveFocusJob=null;
+  if(job&&valid()&&!playing&&document.activeElement===job.from&&job.to.isConnected)
+   liveGridFocus(job.to,job.port)
+ }
  function keys(e,key){
   if(!valid()||playing||!$('settingsModal').classList.contains('hidden')||!$('detail').classList.contains('hidden'))return false;
+  if(liveFocusJob&&key!=='ArrowUp'&&key!=='ArrowDown')flushLiveFocus();
   var a=document.activeElement,day=$('wvDayGuide'),dialog=shell.querySelector('.wvUnifiedDialog');
   if(typeof liveScheduleRemote==='function'&&$('wvEpgFull'))return liveScheduleRemote(e,key);
   if(day){
@@ -4405,9 +4469,12 @@ function liveUnifiedGrid(c){
   }
   if(key==='ArrowUp'||key==='ArrowDown'){
    if(!verticalStep(e,key))return true;
-   var next=neighbor(a,key==='ArrowDown'?1:-1);
-   if(next)liveGridFocus(next,col===middle?channels:categories);
-   else if(key==='ArrowUp'&&!e.repeat)menu(true);
+   var job=liveFocusJob,from=job&&job.from===a?job.to:a,
+       next=neighbor(from,key==='ArrowDown'?1:-1);
+   if(next){
+    liveFocusJob={from:a,to:next,port:col===middle?channels:categories};
+    if(!liveFocusFrame)liveFocusFrame=requestAnimationFrame(flushLiveFocus)
+   }else if(!job&&key==='ArrowUp'&&!e.repeat)menu(true);
    return true
   }
   if(col===left&&key==='ArrowRight')liveGridFocus(focusedChannel(),channels);
@@ -5952,8 +6019,8 @@ function msxVodLeave(next){
 }
 function msxVodCategoryFocus(view,node){
  if(!usableFocus(node))return false;
- remoteFocus(node);
  var port=node.closest('.wvVodCategories,.wvVodSidebar');
+ try{node.focus({preventScroll:true})}catch(e){node.focus()}
  if(port)tvReveal(node,port);
  return true
 }
@@ -6178,15 +6245,15 @@ function homeCameraMount(root){
 }
 function homeCameraRefresh(invalidate){
  if(invalidate)homeNavDirty=true;
- if(homeCameraFrame||!homeCameraActive())return;
+ if(homeCameraFrame||!homeCameraActive()&&!homeCameraKeys.length)return;
  homeCameraFrame=requestAnimationFrame(function(){
-  homeCameraFrame=0;if(!homeNavAlive()||!homeCameraActive())return;
+  homeCameraFrame=0;if(!homeNavAlive()){homeCameraKeys=[];homeCameraEnter=false;return}
   var graph=homeNavDirty||!homeNavGraph?homeNavBuild():homeNavGraph,a=document.activeElement,queued=homeCameraKeys;homeCameraKeys=[];
   queued.forEach(function(key){homeRemoteKey(key,a)});
   if(homeNavPending){homeNavCommit();return}
   if(homeCameraEnter){homeCameraEnter=false;if(a&&a.tagName==='BUTTON'){a.click();return}}
   var item=graph.map.get(a);
-  if(item)homeCameraPosition(item,graph.rows[item.row],graph)
+  if(item&&homeCameraActive())homeCameraPosition(item,graph.rows[item.row],graph)
  })
 }
 function homeNavInvalidate(){homeCameraRefresh(true)}
@@ -6249,16 +6316,41 @@ function homeCameraPosition(item,row,graph,animated){
  homeCameraWrite(Math.max(0,Math.min(max,Math.round(y))),animated);
  homeCameraWarm(item,graph)
 }
+var homeVisibleCoverJob=null,homeVisibleCoverWaiting=false;
 function homeWarmVisible(item,row,graph){
- if(!row.track)return;
- var before=graph.rows[item.row-1],after=graph.rows[item.row+1],moving=graph.rows[item.row];
- var y=homeCameraY;
- [before,moving,after].forEach(function(layer){
-  if(!layer||!layer.track||layer.y-y<graph.headerHeight-1||layer.bottom-y>graph.viewportHeight+1)return;
-  var rail=layer.rail,left=rail._wvPivotX||0,start=0;
-  while(start<layer.items.length&&layer.items[start].right<left)start++;
-  for(var i=start;i<Math.min(layer.items.length,start+8);i++)activateDeferredPoster(layer.items[i].node._wvPosterImage)
- })
+ if(!row.track){homeVisibleCoverJob=null;return}
+ homeVisibleCoverJob={item:item,row:row,graph:graph,y:homeCameraY};
+ function run(){
+  homeVisibleCoverWaiting=false;
+  if(homeRemoteBusy()){
+   homeVisibleCoverWaiting=true;
+   homeWhenQuiet().then(function(ok){if(ok)run();else homeVisibleCoverWaiting=false});return
+  }
+  var job=homeVisibleCoverJob;
+  if(!job||!homeNavAlive()||homeNavGraph!==job.graph||homeCameraY!==job.y||document.activeElement!==job.item.node)return;
+  if(homeCameraDecode){homeVisibleCoverWaiting=true;homeCameraDecode.then(run);return}
+  var rows=job.graph.rows,items=[job.item],activeRow=job.row;
+  [activeRow,rows[job.item.row-1],rows[job.item.row+1]].forEach(function(layer){
+   if(!layer||!layer.track||layer.y-job.y<job.graph.headerHeight-1||layer.bottom-job.y>job.graph.viewportHeight+1)return;
+   var left=layer.rail._wvPivotX||0;
+   layer.items.forEach(function(card){if(card.right>left&&card.left<left+layer.width)items.push(card)})
+  });
+  var batch=[];
+  for(var n=0;n<items.length&&batch.length<3;n++){
+   var img=items[n].node._wvPosterImage;
+   if(img&&img.isConnected&&activateDeferredPoster(img))batch.push(posterSettled(img))
+  }
+  if(batch.length){
+   homeVisibleCoverWaiting=true;
+   homeCameraDecode=Promise.all(batch).then(function(){homeCameraDecode=null});
+   homeCameraDecode.then(function(){homeWhenQuiet().then(function(ok){if(ok)run();else homeVisibleCoverWaiting=false})})
+  }
+ }
+ if(!homeVisibleCoverWaiting){
+  homeVisibleCoverWaiting=true;
+  // The focus-bearing frame can paint before starting any additional artwork.
+  setTimeout(function(){homeWhenQuiet().then(function(ok){if(ok)run();else homeVisibleCoverWaiting=false})},0)
+ }
 }
 function homeCameraWarm(item,graph){
  var warmKey=String(homeCameraY);
@@ -6397,7 +6489,7 @@ function homeNavCommit(){
  var item=pending.item,row=pending.row,camera=homeCameraActive(),target=item.node;
  // Focus and transform are committed in the same requestAnimationFrame.
  if(camera)homeCameraPosition(item,row,homeNavGraph,true);
- homeCameraCommitting=true;homePaintItem=camera?item:null;
+ homeCameraCommitting=true;homePaintItem=item;
  try{target.focus({preventScroll:true})}catch(e){target.focus()}
  finally{homeCameraCommitting=false;homePaintItem=null}
  if(row.rail&&!row.track&&row.rail.contains(target)){
@@ -6407,23 +6499,20 @@ function homeNavCommit(){
  }
  if(camera){
   homeWarmVisible(item,row,homeNavGraph);
-  if(activate&&target.tagName==='BUTTON')target.click()
-  return
+ }else if(row.reset)homeNavTop();
+ else{
+  var scroll=homeNavScroll(),y=scroll.scrollTop,view=innerHeight||document.documentElement.clientHeight;
+  if(item.y<y+10)scroll.scrollTop=Math.max(0,item.y-10);
+  else if(item.bottom>y+view-12)scroll.scrollTop=Math.max(0,item.bottom-view+12)
  }
- if(row.reset){homeNavTop();return}
- var scroll=homeNavScroll(),y=scroll.scrollTop,view=innerHeight||document.documentElement.clientHeight;
- if(item.y<y+10)scroll.scrollTop=Math.max(0,item.y-10);
- else if(item.bottom>y+view-12)scroll.scrollTop=Math.max(0,item.bottom-view+12)
+ if(activate&&target.tagName==='BUTTON')target.click()
 }
 function homeRemoteKey(key,activeNode){
  if(!homeNavAlive())return false;
- var camera=homeCameraActive();
- if(camera){
-  if(homeNavDirty||!homeNavGraph){
-   // Measurements belong to the refresh frame, never the user's key event.
-   if(homeCameraKeys.length<16)homeCameraKeys.push(key);
-   homeCameraRefresh(false);return true
-  }
+ if(homeNavDirty||!homeNavGraph){
+  // Measurements belong to the refresh frame, also on small overscanned screens.
+  if(homeCameraKeys.length<16)homeCameraKeys.push(key);
+  homeCameraRefresh(false);return true
  }
  if(homeNavPending&&homeNavPending.origin!==activeNode){homeNavPending=null}
  var graph=homeNavDirty||!homeNavGraph?homeNavBuild():homeNavGraph,map=graph.map,
@@ -6589,22 +6678,25 @@ function tvScheduleMove(root,node,key,repeat){
  if(!tvMoveFrame)tvMoveFrame=requestAnimationFrame(function(){
   tvMoveFrame=0;var job=tvMove;tvMove=null;
   if(!job||cinemaExitCommitted||remoteRoot()!==job.root||document.activeElement!==job.origin)return;
+  // Resolve fast clicks from the cached graph; paint/reveal only the final target.
+  var node=job.origin;
   job.keys.forEach(function(direction){
-   var node=document.activeElement,rail=node.closest('.rail,.continueRail,#topNav');
-   if(rail&&job.root.contains(rail)&&usableFocus(node)&&(direction==='ArrowLeft'||direction==='ArrowRight')){
+   var rail=node.closest('.rail,.continueRail,#topNav');
+   if(rail&&job.root.contains(rail)&&(direction==='ArrowLeft'||direction==='ArrowRight')){
     var next=adjacentRemoteRail(rail,node,direction==='ArrowRight'?1:-1);
-    if(next){remoteFocus(next);return}
+    if(next){node=next;return}
     if(next===false&&rail.id!=='topNav')return
    }
-   tvGridOrFallback(job.root,node,direction)
+   node=tvGridOrFallback(job.root,node,direction)||node
   });
+  if(node!==job.origin)remoteFocus(node);
   var currentNode=document.activeElement;
   if(job.activate&&currentNode&&currentNode.tagName==='BUTTON'&&usableFocus(currentNode))currentNode.click()
  });
  return true
 }
 function tvGridOrFallback(root,node,key){
- if(!tvEnabled())return false;
+ if(!tvEnabled())return null;
  var parent=node&&node.parentElement,step=/Right|Down/.test(key)?1:-1;
  // Grid membership and columns are cached until a DOM or viewport change.
  if(root===document&&node&&node.classList.contains('tile')&&parent&&parent.matches('.grid,.vodGrid')&&!parent.classList.contains('livegrid')){
@@ -6617,9 +6709,9 @@ function tvGridOrFallback(root,node,key){
   }
   if(grid.columns&&grid.indexes.has(node)){
    var index=grid.indexes.get(node),horizontal=key==='ArrowLeft'||key==='ArrowRight',to=index+step*(horizontal?1:grid.columns);
-   if(horizontal&&Math.floor(index/grid.columns)!==Math.floor(to/grid.columns))return true;
-   if(grid.items[to]){remoteFocus(grid.items[to]);return true}
-   if(horizontal)return true
+   if(horizontal&&Math.floor(index/grid.columns)!==Math.floor(to/grid.columns))return null;
+   if(grid.items[to])return grid.items[to]
+   if(horizontal)return null
   }
  }
  // Fallback only: measure once per layout, memoize each directional edge.
@@ -6629,7 +6721,7 @@ function tvGridOrFallback(root,node,key){
   tvGraph={root:root,rows:rows,points:points,edges:edges};tvGraphDirty=false
  }
  var graph=tvGraph,p=graph.points.get(node),memo=graph.edges.get(node);
- if(!p){var first=tvPick();if(first)remoteFocus(first);return true}
+ if(!p)return tvPick()
  if(!memo){memo=Object.create(null);graph.edges.set(node,memo)}
  if(!(key in memo)){
   var best=null,min=Infinity,h=/Left|Right/.test(key);
@@ -6638,7 +6730,7 @@ function tvGridOrFallback(root,node,key){
   });
   memo[key]=best
  }
- var target=memo[key];if(target&&target.isConnected)remoteFocus(target);return true
+ var target=memo[key];return target&&target.isConnected?target:null
 }
 function tvInit(){
  if(!msxCinema)return;
@@ -6667,13 +6759,15 @@ function tvInit(){
 document.addEventListener('pointerdown',function(){document.body.classList.remove('wv-remote')});
 document.addEventListener('keydown',function(e){
  var key=normalizedRemoteKey(e),direction=key==='ArrowUp'||key==='ArrowDown'||key==='ArrowLeft'||key==='ArrowRight';
- if(direction&&msxCinema&&!playing)homeCameraQuiet=performance.now()+500;
+ if((direction||key==='Enter')&&tvEnabled()&&!playing){
+  var at=performance.now();homeCameraQuiet=at+275;if(direction)tvArrowAt=at
+ }
  if(!tvArrowAllowed(e,key)){e.preventDefault();return}
  if(direction&&msxCinema&&!playing&&(homeCameraActive()||msxVodView&&msxVodView.valid())){
   document.body.classList.toggle('wv-nav-burst',e.repeat);
  }
  if(key==='Enter'&&tvMove&&tvMove.origin===document.activeElement&&e.target.tagName==='BUTTON'){if(!e.repeat)tvMove.activate=true;e.preventDefault();return}
- if(key==='Enter'&&homeCameraActive()&&(homeNavPending||homeCameraKeys.length)){if(!e.repeat)homeCameraEnter=true;e.preventDefault();return}
+ if(key==='Enter'&&homeNavAlive()&&(homeNavPending||homeCameraKeys.length)){if(!e.repeat)homeCameraEnter=true;e.preventDefault();return}
  if(key==='Enter'&&homeNavPending){homeNavCommit();if(!e.repeat&&homeNavAlive()&&document.activeElement.tagName==='BUTTON'){e.preventDefault();document.activeElement.click();return}}if((direction||key==='Enter')&&!document.body.classList.contains('wv-remote'))document.body.classList.add('wv-remote');if(msxVodSearchRemote(e,key)||liveRemoteKey(e)||liveCatalogRemote(e,key)||vodRemoteKey(e,key)){e.preventDefault();e.stopPropagation();return}
  var root=remoteRoot(),a=document.activeElement,typing=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable;if(root===document&&!typing&&key==='Enter'&&msxVodScheduleKey(e,key,a)){e.preventDefault();e.stopPropagation();return}if((cinemaOnly||root===$('activation'))&&!typing&&key==='Enter'&&e.key!=='Enter'&&!e.repeat&&a&&a.tagName==='BUTTON'&&usableFocus(a)&&root.contains(a)){e.preventDefault();a.click();return}if((cinemaOnly||root===$('activation'))&&!typing&&key==='Enter'&&e.repeat){e.preventDefault();return}if(root===$('activation')&&(key==='ArrowUp'||key==='ArrowDown')){
   var list=focusTargets(root),index=list.indexOf(a),next=index<0?list[0]:list[index+(key==='ArrowDown'?1:-1)];

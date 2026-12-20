@@ -220,7 +220,7 @@ class VodVirtualCatalogTests(unittest.TestCase):
                     else:
                         held[ident]=route
                 page.route('**/api/device/xtream/details',detail_route)
-                # Keep details held so immediate text must come from the index.
+                # Keep details held so settled editorial text must come from the index.
                 card(1).focus()
                 page.evaluate('window.vodDetailsCalls.length=0')
                 page.evaluate('window.vodLastFocus=performance.now()')
@@ -228,11 +228,9 @@ class VodVirtualCatalogTests(unittest.TestCase):
                 page.keyboard.press('ArrowRight')
                 expect(card(3)).to_be_focused()
                 first_title = card(3).locator('.wvVodCardTitle').text_content().strip()
-                expect(root.locator('.wvVodTitle')).to_have_text(first_title,timeout=180)
+                expect(root.locator('.wvVodTitle')).to_have_text(first_title,timeout=1000)
                 expect(root.locator('.wvVodFacts')).to_contain_text('2024',timeout=180)
                 expect(root.locator('.wvVodSynopsis')).to_contain_text('Sinopse local',timeout=180)
-                page.wait_for_timeout(120)
-                self.assertEqual(page.evaluate('window.vodDetailsCalls.length'),0)
                 page.wait_for_function('window.vodDetailsCalls.length===1',timeout=1100)
                 first = page.evaluate('window.vodDetailsCalls[0].at-window.vodLastFocus')
                 self.assertGreaterEqual(first,225)
@@ -244,7 +242,7 @@ class VodVirtualCatalogTests(unittest.TestCase):
                                           timeout=2500) as enriched:
                     page.keyboard.press('ArrowRight')
                     expect(card(4)).to_be_focused()
-                    expect(root.locator('.wvVodTitle')).to_have_text(desired_title,timeout=180)
+                    expect(root.locator('.wvVodTitle')).to_have_text(desired_title,timeout=1000)
                 self.assertEqual(enriched.value.status,200)
                 final_title = desired_title
                 page.wait_for_function('window.vodDetailsCalls[0].aborted',timeout=700)
