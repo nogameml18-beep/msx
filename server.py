@@ -2128,8 +2128,43 @@ window.layoutManager=(function(){
  <p class="wvHomePreloadTitle">Carregando conteúdos...</p>
  <p class="wvHomePreloadStage">Preparando sua experiência...</p>
  <div class="wvHomePreloadBar" aria-hidden="true"><span class="wvHomePreloadFill wvBootFill"></span></div></section>
-</div><aside class="side"><div class="brand">Who<b>Vision</b></div><nav id="sideNav"></nav></aside><div class="stage"><header class="top"><div class="brand">Who<b>Vision</b></div><nav id="topNav" aria-label="Menu principal"></nav><div class="topTools"><button id="refresh" aria-label="Atualizar">↻</button><span id="expiryNotice" class="expiryNotice" hidden></span><time id="topClock" class="topClock"></time><div class="searchControl"><button id="searchShortcut" aria-label="Buscar conteúdo" title="Buscar conteúdo" aria-expanded="false"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg></button><input id="search" class="search" placeholder="Buscar conteúdo" aria-label="Buscar conteúdo"></div></div><small id="device" class="muted">Conectando...</small><button id="settingsShortcut" aria-label="Configurações" title="Configurações"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/></svg></button><button id="profileShortcut" class="profileShortcut" aria-label="Trocar perfil">●</button></header><main class="main"><section id="activation" class="entry hidden"><header class="entryBrand"><div class="brand">Who<b>Vision</b></div><small>SMART TV PLAYER</small></header><div class="entryGrid"><article class="entryCard"><div class="entryTag">CONFIGURAÇÃO DO DISPOSITIVO</div><h1>Vincular Lista de Reprodução</h1><p class="caption">Use os dados abaixo para associar sua própria lista M3U ou Xtream ao dispositivo.</p><div class="macPanel"><small>MAC VIRTUAL DO DISPOSITIVO</small><div id="code" class="macValue">— — —</div><div id="pairing" class="caption" aria-live="polite"></div></div><div id="state" class="entryState" role="status">Verificando o dispositivo...</div><ol class="entrySteps"><li><b>1</b> Anote o identificador (MAC) e o código temporário exibidos ao lado.</li><li><b>2</b> Use esses dados para associar a sua lista de reprodução.</li><li><b>3</b> Aguarde a atualização automática ou selecione Verificar ativação.</li></ol><button id="check" type="button">↻ Verificar ativação</button></article></div><footer class="entryFooter"><span class="wvClassicVersion">WhoVision · Reprodutor de mídia · V3</span><span class="wvModernVersion">WhoVision · V3</span></footer></section><section id="catalog" class="hidden"><div id="wvPlatformNotice" role="status" aria-live="polite"></div><div id="content"></div></section><section id="play" class="hidden"><div class="player"><video id="video" controls playsinline webkit-playsinline preload="metadata" tabindex="0"></video><section id="playBlocked" class="playBlocked hidden" aria-label="Reprodução indisponível"><strong>Reprodução indisponível neste modo</strong><p>Esta transmissão usa HTTP. O navegador HTTPS não pode abri-la com segurança.</p><p id="nativeSelectionHint" class="caption" hidden>Em Configurações do MSX, abra Seleção do Cinema para continuar. Para transferir o conteúdo, use o perfil Principal e uma lista Xtream compartilhada.</p><button id="playNativeReturn" class="primary hidden">Voltar ao player nativo MSX</button></section><div class="playerbar"><button id="back">← Voltar</button><h2 id="playTitle"></h2><button id="cinemaToggle" aria-pressed="false">Modo Cinema</button><label class="sleepLabel">Desligar reprodução <select id="sleepSelect" aria-label="Temporizador de reprodução"><option value="0">Desativado</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option><option value="90">90 min</option></select></label><button id="playFav">♡ Favoritar</button></div><div id="premiumTransport" class="premiumTransport" aria-label="Controles de reprodução"><input id="mediaSeek" type="range" min="0" max="0" step="1" value="0" aria-label="Posição do vídeo" disabled><div class="mediaTimes"><span id="mediaElapsed">0:00</span><span id="mediaDuration">—</span></div><div class="transportButtons"><button id="mediaBack10" aria-label="Retroceder 10 segundos" disabled><span aria-hidden="true">↶</span><small>10 s</small></button><button id="mediaToggle" aria-label="Reproduzir" disabled><span aria-hidden="true">▶</span><small>Reproduzir</small></button><button id="mediaForward10" aria-label="Avançar 10 segundos" disabled><span aria-hidden="true">↷</span><small>10 s</small></button><button id="mediaFit" aria-label="Ajustar tela"><span aria-hidden="true">⛶</span><small>Original</small></button><button id="mediaTracks" aria-label="Áudio e legendas"><span aria-hidden="true">▤</span><small>Áudio e legendas</small></button><button id="playDiagnostics" aria-label="Diagnóstico"><span aria-hidden="true">ⓘ</span><small>Diagnóstico</small></button></div></div><p id="playMsg" class="caption" role="status"></p><button id="playRetry" class="hidden">↻ Tentar novamente</button><button id="marathonToggle" class="hidden" aria-pressed="false">Maratona: desativada</button><section id="marathonPanel" class="marathonPanel hidden" aria-label="Próximo episódio"><strong id="marathonTitle"></strong><p id="marathonCountdown" role="status" class="caption"></p><div class="heroActions"><button id="marathonNext" class="primary">Assistir próximo agora</button><button id="marathonCancel">Cancelar</button></div></section></div></section></main></div><nav id="mobileNav" class="mobileNav"></nav><div id="settingsModal" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Configurações"><article id="settingsModalBody" class="settingsDialog"></article></div><div id="detail" class="dialog hidden" role="dialog" aria-modal="true" aria-labelledby="detailTitle"><article class="detailCinema"><div id="detailArt" class="detailArt" aria-hidden="true"></div><div class="detailBody"><small id="detailGroup" class="muted"></small><h2 id="detailTitle"></h2><p id="detailType" class="caption"></p><p id="detailPlaybackStatus" class="caption" role="status" hidden></p><div id="detailFacts" class="detailFacts"></div><p id="detailSynopsis" class="detailSynopsis"></p><div class="heroActions"><button id="detailPlay" class="primary">▶ Assistir</button><button id="detailFav">♡ Favoritar</button><button id="detailLater">＋ Assistir mais tarde</button><button id="detailClose">Fechar</button></div></div></article></div>
+</div><aside class="side"><div class="brand">Who<b>Vision</b></div><nav id="sideNav"></nav></aside><div class="stage"><header class="top"><div class="brand">Who<b>Vision</b></div><nav id="topNav" aria-label="Menu principal"></nav><div class="topTools"><button id="refresh" aria-label="Atualizar">↻</button><span id="expiryNotice" class="expiryNotice" hidden></span><time id="topClock" class="topClock"></time><div class="searchControl"><button id="searchShortcut" aria-label="Buscar conteúdo" title="Buscar conteúdo" aria-expanded="false"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg></button><input id="search" class="search" placeholder="Buscar conteúdo" aria-label="Buscar conteúdo"></div></div><small id="device" class="muted">Conectando...</small><button id="settingsShortcut" aria-label="Configurações" title="Configurações"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/></svg></button><button id="profileShortcut" class="profileShortcut" aria-label="Trocar perfil">●</button></header><main class="main"><section id="activation" class="entry hidden"><header class="entryBrand"><div class="brand">Who<b>Vision</b></div><small>SMART TV PLAYER</small></header><div class="entryGrid"><article class="entryCard"><div class="entryTag">CONFIGURAÇÃO DO DISPOSITIVO</div><h1>Vincular Lista de Reprodução</h1><p class="caption">Use os dados abaixo para associar sua própria lista M3U ou Xtream ao dispositivo.</p><div class="macPanel"><small>MAC VIRTUAL DO DISPOSITIVO</small><div id="code" class="macValue">— — —</div><div id="pairing" class="caption" aria-live="polite"></div></div><div id="state" class="entryState" role="status">Verificando o dispositivo...</div><p id="wvEntryDiagnostic" class="caption" role="status" hidden style="margin:4px 0;overflow-wrap:break-word"></p><ol class="entrySteps"><li><b>1</b> Anote o identificador (MAC) e o código temporário exibidos ao lado.</li><li><b>2</b> Use esses dados para associar a sua lista de reprodução.</li><li><b>3</b> Aguarde a atualização automática ou selecione Verificar ativação.</li></ol><button id="check" type="button">↻ Verificar ativação</button></article></div><footer class="entryFooter"><span class="wvClassicVersion">WhoVision · Reprodutor de mídia · V3</span><span class="wvModernVersion">WhoVision · V3</span></footer></section><section id="catalog" class="hidden"><div id="wvPlatformNotice" role="status" aria-live="polite"></div><div id="content"></div></section><section id="play" class="hidden"><div class="player"><video id="video" controls playsinline webkit-playsinline preload="metadata" tabindex="0"></video><section id="playBlocked" class="playBlocked hidden" aria-label="Reprodução indisponível"><strong>Reprodução indisponível neste modo</strong><p>Esta transmissão usa HTTP. O navegador HTTPS não pode abri-la com segurança.</p><p id="nativeSelectionHint" class="caption" hidden>Em Configurações do MSX, abra Seleção do Cinema para continuar. Para transferir o conteúdo, use o perfil Principal e uma lista Xtream compartilhada.</p><button id="playNativeReturn" class="primary hidden">Voltar ao player nativo MSX</button></section><div class="playerbar"><button id="back">← Voltar</button><h2 id="playTitle"></h2><button id="cinemaToggle" aria-pressed="false">Modo Cinema</button><label class="sleepLabel">Desligar reprodução <select id="sleepSelect" aria-label="Temporizador de reprodução"><option value="0">Desativado</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option><option value="90">90 min</option></select></label><button id="playFav">♡ Favoritar</button></div><div id="premiumTransport" class="premiumTransport" aria-label="Controles de reprodução"><input id="mediaSeek" type="range" min="0" max="0" step="1" value="0" aria-label="Posição do vídeo" disabled><div class="mediaTimes"><span id="mediaElapsed">0:00</span><span id="mediaDuration">—</span></div><div class="transportButtons"><button id="mediaBack10" aria-label="Retroceder 10 segundos" disabled><span aria-hidden="true">↶</span><small>10 s</small></button><button id="mediaToggle" aria-label="Reproduzir" disabled><span aria-hidden="true">▶</span><small>Reproduzir</small></button><button id="mediaForward10" aria-label="Avançar 10 segundos" disabled><span aria-hidden="true">↷</span><small>10 s</small></button><button id="mediaFit" aria-label="Ajustar tela"><span aria-hidden="true">⛶</span><small>Original</small></button><button id="mediaTracks" aria-label="Áudio e legendas"><span aria-hidden="true">▤</span><small>Áudio e legendas</small></button><button id="playDiagnostics" aria-label="Diagnóstico"><span aria-hidden="true">ⓘ</span><small>Diagnóstico</small></button></div></div><p id="playMsg" class="caption" role="status"></p><button id="playRetry" class="hidden">↻ Tentar novamente</button><button id="marathonToggle" class="hidden" aria-pressed="false">Maratona: desativada</button><section id="marathonPanel" class="marathonPanel hidden" aria-label="Próximo episódio"><strong id="marathonTitle"></strong><p id="marathonCountdown" role="status" class="caption"></p><div class="heroActions"><button id="marathonNext" class="primary">Assistir próximo agora</button><button id="marathonCancel">Cancelar</button></div></section></div></section></main></div><nav id="mobileNav" class="mobileNav"></nav><div id="settingsModal" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Configurações"><article id="settingsModalBody" class="settingsDialog"></article></div><div id="detail" class="dialog hidden" role="dialog" aria-modal="true" aria-labelledby="detailTitle"><article class="detailCinema"><div id="detailArt" class="detailArt" aria-hidden="true"></div><div class="detailBody"><small id="detailGroup" class="muted"></small><h2 id="detailTitle"></h2><p id="detailType" class="caption"></p><p id="detailPlaybackStatus" class="caption" role="status" hidden></p><div id="detailFacts" class="detailFacts"></div><p id="detailSynopsis" class="detailSynopsis"></p><div class="heroActions"><button id="detailPlay" class="primary">▶ Assistir</button><button id="detailFav">♡ Favoritar</button><button id="detailLater">＋ Assistir mais tarde</button><button id="detailClose">Fechar</button></div></div></article></div>
 <script>
+// Local storage is optional on a TV WebView. Keep only small values needed
+// for this document; never put an imported playlist in the fallback.
+var wvEntryStorageFault=false,wvEntryStorage={local:Object.create(null),session:Object.create(null)};
+function wvStorageRead(area,key){
+ var saved=wvEntryStorage[area];
+ if(Object.prototype.hasOwnProperty.call(saved,key))return saved[key];
+ try{return window[area+'Storage'].getItem(key)}catch(ignore){wvEntryStorageFault=true;return null}
+}
+function wvStorageSave(area,key,value){
+ var saved=wvEntryStorage[area];
+ try{window[area+'Storage'].setItem(key,value);delete saved[key];return true}catch(ignore){
+  wvEntryStorageFault=true;
+  if(String(value).length<=8192&&(Object.prototype.hasOwnProperty.call(saved,key)||Object.keys(saved).length<32))saved[key]=String(value);
+  return false
+ }
+}
+function wvStorageDrop(area,key){
+ var saved=wvEntryStorage[area];
+ try{window[area+'Storage'].removeItem(key);delete saved[key]}catch(ignore){
+  wvEntryStorageFault=true;saved[key]=null
+ }
+}
+function wvEntryReport(message){
+ var note=document.getElementById('wvEntryDiagnostic');
+ if(note){note.textContent=message||'';note.hidden=!message}
+}
+// A script or DOM error must not leave the activation screen silent, even
+// if the main script has not handled it yet.
+window.addEventListener('error',function(e){
+ var view=document.getElementById('activation'),boot=document.getElementById('entryChecking');
+ if(!e||!(e.error||e.message)||!view||view.classList.contains('hidden')&&(!boot||boot.classList.contains('hidden')))return;
+ if(boot)boot.classList.add('hidden');
+ document.body.classList.remove('wv-entry-checking');document.body.classList.add('entry-mode');
+ view.classList.remove('hidden');wvEntryReport('Falha de compatibilidade na tela. Tente verificar novamente.')
+});
 // Only explicit MSX launches consume the registration owned by the JSON plugin.
 var wvMsxHost=(function(){
  try{var v=new URLSearchParams(location.search).getAll('from');return v.length===1&&v[0]==='msx'}
@@ -2173,7 +2208,7 @@ else if(wvMsxHost)window.wvBootTimer=setTimeout(function(){
 <script>
 (function(){'use strict';if(document.body.classList.contains('wv-cinema-closed'))return;var $=function(id){return document.getElementById(id)},token='',items=[],rev='',active=false,busy=false,playing=false,current='home',group='',query='',limit=60,heroIndex=0,heroTimer=null,chosen=null,favs={};var cinemaOnly=true,msxCinema=true;
 var deviceTokenKey=wvMsxHost?'wv_native_token':'wv_device_token';
-try{token=localStorage.getItem(deviceTokenKey)||'';favs={}}catch(e){}
+token=wvStorageRead('local',deviceTokenKey)||'';favs={};
 /* APK recovery only. The Android identifier is never an authentication token
    or a replacement for the V3 pairing number used by the existing portal. */
 var androidMacKey='wv_android_mac_v1',androidNativeMac=(function(){
@@ -2305,7 +2340,17 @@ function finishEntryCheck(){clearTimeout(window.wvBootTimer);document.body.class
 function show(id,on){if(id==='activation')finishEntryCheck();if(id==='activation'||id==='play'||id==='detail'||id==='settingsModal')wvMobileQueueBackUpdate();$(id).classList.toggle('hidden',!on);if(id==='play'){document.body.classList.toggle('wvRemotePlaying',on);var full=on&&!$(id).classList.contains('wvLiveDocked');document.body.classList.toggle('wvUnifiedWatching',full&&document.body.classList.contains('wvUnifiedLive'));if(wvIsMobile())document.body.classList.toggle('wvMobileWatch',full)}if(id==='activation'){document.body.classList.toggle('entry-mode',on);if(on&&msxCinema&&!wvIsMobile()&&!$(id).contains(document.activeElement))$('check').focus()}if(id==='playBlocked'){$('play').classList.toggle('mediaBlocked',on);if(cinemaOnly){$('premiumTransport').style.display=on?'none':'';$('playBlocked').querySelector('strong').textContent='Não foi possível abrir este conteúdo';$('playBlocked').querySelector('p').textContent='Não foi possível preparar a transmissão segura. Tente novamente ou consulte o diagnóstico técnico.'}}}
 function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e}
 function btn(txt,fn,cls){var b=el('button',cls,txt);b.onclick=fn;return b}
-function post(path,data,signal){var options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)};if(signal)options.signal=signal;return fetch('/api/device/'+path,options).then(function(r){return r.json().then(function(j){if(!r.ok){var e=new Error(j.error);e.code=r.status;throw e}return j})})}
+function post(path,data,signal){
+ var options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)};
+ if(/^(register|status|catalog\/summary|provider\/connect|playlists(?:\/select)?)$/.test(path)){
+  options.cache='no-store';options.headers['Cache-Control']='no-cache'
+ }
+ if(signal)options.signal=signal;
+ return fetch('/api/device/'+path,options).then(function(r){
+  return r.json().catch(function(){var error=new Error('Resposta inválida');error.code=r.status;error.invalidJson=true;throw error})
+   .then(function(j){if(!r.ok){var error=new Error(j&&j.error||'Falha na consulta');error.code=r.status;throw error}return j})
+ })
+}
 function wvCatalogLabel(value){return String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()}
 function wvLinearCategory(value){
  var group=wvCatalogLabel(value);
@@ -2326,8 +2371,8 @@ function classify(i){
 function isSport(i){return i.kind==='live'&&/futebol|esport|sport|premiere|jogos|nba|espn|soccer/i.test(i.group+' '+i.name)}
 function itemKey(i){return i.direct?'xtream|'+i.version+'|'+i.kind+'|'+i.category+'|'+i.id:i.seq&&i.version?'v3|'+i.version+'|'+i.seq:i.group+'|'+i.name}
 var profileDevice='',profileId='principal',profiles=[],avatarColors=['#7442ba','#286f9b','#ad4279','#258678','#aa6a28','#5a58b6'],avatarIcons=['✦','●','◆','▲','♥','★'];
-function localRead(key,fallback){try{var value=localStorage.getItem(key);return value===null?fallback:JSON.parse(value)}catch(e){return fallback}}
-function localWrite(key,value){try{localStorage.setItem(key,JSON.stringify(value));return true}catch(e){return false}}
+function localRead(key,fallback){try{var value=wvStorageRead('local',key);return value===null?fallback:JSON.parse(value)}catch(e){return fallback}}
+function localWrite(key,value){try{return wvStorageSave('local',key,JSON.stringify(value))}catch(e){return false}}
 function profileKey(base){return profileDevice?base+':'+profileDevice+':'+profileId:base}
 function profileRegistryKey(){return 'wv_profiles_v1:'+profileDevice}
 function defaultProfile(){return {id:'principal',name:'Principal',avatar:0}}
@@ -6499,7 +6544,7 @@ function bootBind(d){
   bootNotice('');
   var saved=localRead(bootKey(bootDevice),{})||{};
   bootApply(saved,true);
-  try{localStorage.setItem('wv_boot_device:'+deviceTokenKey,bootDevice)}catch(ignore){}
+  wvStorageSave('local','wv_boot_device:'+deviceTokenKey,bootDevice);
  }
 }
 function bootVodBuffer(local){
@@ -6525,7 +6570,7 @@ function bootLogout(d){
  var stamp=bootTime(d.force_logout_at);
  if(!stamp||!bootDevice)return false;
  var key=bootKey(bootDevice),record=localRead(key,{})||{};
- try{bootHandled=Math.max(bootHandled,bootTime(sessionStorage.getItem(key+':handled')))}catch(ignore){}
+ bootHandled=Math.max(bootHandled,bootTime(wvStorageRead('session',key+':handled')));
  if(stamp<=bootHandled||!bootNewExit(stamp,record))return false;
  // With a detached list the session has already ended, including after a
  // reload where the browser rejected both storage writes.
@@ -6558,7 +6603,7 @@ function bootLogout(d){
   record.last_force_logout_handled_at=stamp;record.session_started_at=0;record.exit_message=true;
   if(!localWrite(key,record)){
    // A reload with no durable receipt must not repeat the same logout.
-   try{sessionStorage.setItem(key+':handled',String(stamp))}catch(ignore){
+   if(!wvStorageSave('session',key+':handled',String(stamp))){
     // Even if all storage is read-only, leave the current view locked.
     credential='';$('check').disabled=false;
     $('check').onclick=function(){location.replace(location.href)};
@@ -6587,8 +6632,8 @@ function bootRequest(force){
  function done(){clearTimeout(timeout);if(bootFlight===task)bootFlight=null}
  Promise.resolve().then(function(){
   var identity=bootAndroidIdentity(),platform=bootPlatform(identity);
-  var url='/api/device/bootstrap?mac='+encodeURIComponent(mac)+'&platform='+platform+'&version='+encodeURIComponent(identity&&identity.version||APP_VERSION);
-  var options={headers:{Authorization:'Bearer '+auth},cache:'no-store',redirect:'error'};
+  var url='/api/device/bootstrap?mac='+encodeURIComponent(mac)+'&platform='+platform+'&version='+encodeURIComponent(identity&&identity.version||APP_VERSION)+'&_ts='+Date.now();
+  var options={headers:{Authorization:'Bearer '+auth,'Cache-Control':'no-cache'},cache:'no-store',redirect:'error'};
   if(controller)options.signal=controller.signal;
   return fetch(url,options)
  }).then(function(r){if(!r.ok)throw Error('bootstrap');return r.json()}).then(function(d){return force?d:tvIdleStatus(d)}).then(function(d){
@@ -6644,15 +6689,31 @@ function initialM3uSummary(summaryToken,signal,entering){
 function showEntryCatalog(){
  if(cinemaExitCommitted)return;
  if(v3||items.length)startMsxHomePreload();
- entryAwaiting=false;show('activation',false);if(!playing){show('catalog',true);if(!WvHomePreload.active())maybeExpiryNotice()}}var pendingSync=false;function sync(full){if(cinemaExitCommitted)return;if(androidNeedsChoice&&!token){androidRecoveryCold();return}if(busy){if(full)pendingSync=true;return}if(!token&&wvMsxHost){returnToMsxHost();return}
- busy=true;
+ entryAwaiting=false;show('activation',false);wvEntryReport('');if(!playing){show('catalog',true);if(!WvHomePreload.active())maybeExpiryNotice()}}var pendingSync=false,entryRevisionRetried=false;
+function wvEntryProblem(error,stage){
+ if(error&&error.timeout)return 'Tempo limite ao '+(stage==='catalog'?'carregar a lista.':'verificar o dispositivo.');
+ if(error&&error.invalidJson&&error.code===200)return 'Resposta inválida do servidor (HTTP 200).';
+ if(error&&error.code)return 'HTTP '+error.code+' ao '+(stage==='catalog'?'carregar a lista.':'verificar o dispositivo.');
+ if(error instanceof ReferenceError||error instanceof TypeError&&stage==='home')return 'Falha de compatibilidade ao abrir a tela inicial.';
+ return stage==='catalog'?'Não foi possível carregar a lista. Tente novamente.':'Não foi possível verificar o dispositivo. Confira a conexão.'
+}
+function sync(full){if(cinemaExitCommitted)return;if(androidNeedsChoice&&!token){androidRecoveryCold();return}if(busy){if(full)pendingSync=true;return}if(!token&&wvMsxHost){
+ if(wvEntryStorageFault){setEntryContextMissing(true);show('activation',true);wvEntryReport('O armazenamento do MSX está bloqueado. Reabra o WhoVision pelo MSX.');return}
+ returnToMsxHost();return
+ }
+ busy=true;if(full)entryRevisionRetried=false;
+ var entryStage='status',confirmedLink=false,opening=entryAwaiting||!active;
  var ac=typeof AbortController==='function'?new AbortController():null,signal=ac&&ac.signal;cinemaSyncAbort=ac;
  var registration=token?Promise.resolve():boundedCheck('register',{},8000,signal).then(function(d){
   if(cinemaExitCommitted)return;
   if(!d||typeof d.token!=='string'||!d.token)throw Error('Registro inválido');
-  token=d.token;bootBind(d);bootRequest(false);try{localStorage.setItem(deviceTokenKey,token)}catch(e){}
+  token=d.token;bootBind(d);bootRequest(false);wvStorageSave('local',deviceTokenKey,token);
  });
- registration.then(function(){if(cinemaExitCommitted)return;var data={token:token,catalog:false,supports_v3:true,supports_xtream:true,home_warmup:msxCinema,parental_filter:msxCinema,playlist_expiry:true};return licenseCheck(data,signal).catch(function(e){if(cinemaExitCommitted||!active||full||e.invalidDevice||e.code&&[502,503,504].indexOf(e.code)<0)throw e;return licenseCheck(data,signal)})}).then(function(d){return full?d:tvIdleStatus(d)}).then(function(d){if(cinemaExitCommitted||signal&&signal.aborted||!d)return;
+ registration.then(function(){if(cinemaExitCommitted)return;var data={token:token,catalog:false,supports_v3:true,supports_xtream:true,home_warmup:msxCinema,parental_filter:msxCinema,playlist_expiry:true,entry_diagnostics:true};return licenseCheck(data,signal).catch(function(e){if(cinemaExitCommitted||!active||full||e.invalidDevice||e.code&&[502,503,504].indexOf(e.code)<0)throw e;return licenseCheck(data,signal)})}).then(function(d){return full?d:tvIdleStatus(d)}).then(function(d){
+ if(cinemaExitCommitted||signal&&signal.aborted)return;
+ if(!d||['active','pending','blocked','expired'].indexOf(d.status)<0||!(d.mac||d.code)){
+  var invalid=Error('Resposta de ativação inválida');invalid.code=200;invalid.invalidJson=true;throw invalid
+ }
  bootBind(d);
  if(bootLogout(d))return;
  bootRequest(false);
@@ -6660,18 +6721,49 @@ function showEntryCatalog(){
  if(refreshHasPlayback()){licenseInfo=d;refreshExpiry(d);if(refreshDeferred)refreshDeferred.pendingRevision=d.revision;return}
  if(refreshDeferred){refreshDeferred=null;full=true}
 }else if(refreshDeferred&&!refreshSession(refreshDeferred))refreshDeferred=null;
-if(was&&d.revision!==rev){stop();chosen=null;lastMedia={};show('detail',false);}$('code').textContent=d.mac||d.code;$('pairing').textContent=d.pairing_pin||'—';updateEntryTitle(d);$('device').textContent='TV '+(d.mac||d.code);refreshExpiry(d);if(!active){if(was){bootEpoch++;bootCloseNative()}WvHomePreload.abort(true);premiumEntryLogin(false);stop();lastMedia={};show('detail',false);show('activation',true);show('catalog',false);chosen=null;$('state').textContent=({pending:'Aguardando configuração de lista.',expired:'A configuração do dispositivo precisa ser atualizada.',blocked:'Dispositivo bloqueado.'}[d.status]||'Aguardando');items=[];v3=null;rev='';return}licenseInfo=d;initProfiles(d.code);applyScreen();
+if(was&&d.revision!==rev){stop();chosen=null;lastMedia={};show('detail',false);}
+ $('code').textContent=d.mac||d.code;
+ confirmedLink=d.status==='active'&&!d.playlist_detached;
+ $('pairing').textContent=d.pairing_pin||(confirmedLink?'Vinculado':'—');
+ wvEntryReport('');
+ if(confirmedLink&&!$('activation').classList.contains('hidden')){
+  $('state').textContent='Vínculo confirmado. Preparando a lista…';
+  if(wvEntryStorageFault)wvEntryReport('Armazenamento indisponível; sessão temporária neste aparelho.')
+ }
+ updateEntryTitle(d);$('device').textContent='TV '+(d.mac||d.code);refreshExpiry(d);if(!active){if(was){bootEpoch++;bootCloseNative()}WvHomePreload.abort(true);premiumEntryLogin(false);stop();lastMedia={};show('detail',false);show('activation',true);show('catalog',false);chosen=null;$('state').textContent=({pending:'Aguardando configuração de lista.',expired:'A configuração do dispositivo precisa ser atualizada.',blocked:'Dispositivo bloqueado.'}[d.status]||'Aguardando');items=[];v3=null;rev='';return}licenseInfo=d;entryStage='home';initProfiles(d.code);applyScreen();
+ if(d.catalog_state==='loading'&&!d.playlist_detached&&!v3&&!items.length){
+  entryAwaiting=true;show('catalog',false);show('activation',true);
+  $('state').textContent='Vínculo confirmado. A lista está sendo preparada.';
+  wvEntryReport('Importação em andamento. A verificação continua automaticamente.');return
+ }
 if(d.playlist_detached){WvHomePreload.abort(true);v3=null;items=[];rev='';entryAwaiting=true;showDetachedEntry(d);return}
-clearDetachedEntry();if(d.provider_login&&!d.catalog_v3){premiumEntryLogin(true);show('activation',true);show('catalog',false);wvEntryNoCatalog('Dispositivo configurado. Conecte sua lista de reprodução.');return}premiumEntryLogin(false);if(!d.catalog_v3&&!d.provider_login&&d.revision===rev&&!items.length){items=[];v3=null;rev=d.revision;show('catalog',false);show('activation',true);wvEntryNoCatalog('Dispositivo configurado. Nenhuma lista de reprodução vinculada.');return}if(!msxCinema)showEntryCatalog();if(d.catalog_v3){if(d.revision===rev&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.menuIsOpen()){showEntryCatalog();return}if(d.catalog_mode==='xtream'){if(full||!v3||d.revision!==rev){v3={version:d.revision,direct:true};items=[];rev=d.revision;resetPage();group='';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}}else showEntryCatalog();return}if(full||!v3||d.revision!==rev){var previousCatalog=v3,summaryToken=token;return initialM3uSummary(summaryToken,signal,!previousCatalog&&entryAwaiting).then(function(summary){if(cinemaExitCommitted||!active||signal&&signal.aborted)return;if(!summary||summary.version!==d.revision)throw Error('Catálogo alterado; atualize novamente.');v3=summary;items=[];rev=summary.version;resetPage();group='';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}},function(e){if(cinemaOnly&&was&&active&&!permissionChanged&&d.status==='active'&&previousCatalog&&v3===previousCatalog&&!v3.direct&&v3.version===d.revision&&rev===d.revision&&token===summaryToken&&e&&!e.invalidDevice&&(e.timeout||[502,503,504].indexOf(e.code)>=0)){return}throw e})}showEntryCatalog();return}if(v3){v3=null;rev=''}if(full||!was||permissionChanged||d.revision!==rev)return licenseCheck({token:token,catalog:true,supports_v3:true,supports_xtream:true},signal).then(function(j){if(cinemaExitCommitted||!active||signal&&signal.aborted)return;if(j.catalog_v3||j.revision!==d.revision){throw Error('Catálogo alterado; atualize novamente.')}if(j.status!=='active'){active=false;WvHomePreload.abort(true);stop();show('catalog',false);show('activation',true);return}if(msxCinema&&!(j.items||[]).length){
+clearDetachedEntry();if(d.provider_login&&!d.catalog_v3){premiumEntryLogin(true);show('activation',true);show('catalog',false);wvEntryNoCatalog('Dispositivo configurado. Conecte sua lista de reprodução.');return}premiumEntryLogin(false);if(!d.catalog_v3&&!d.provider_login&&d.revision===rev&&!items.length){items=[];v3=null;rev=d.revision;show('catalog',false);show('activation',true);wvEntryNoCatalog('Dispositivo configurado. Nenhuma lista de reprodução vinculada.');wvEntryReport(d.catalog_state==='failed'?'Importação da lista falhou. Confira a lista no portal.':'Nenhuma lista ativa disponível no momento.');return}entryStage='catalog';if(!msxCinema)showEntryCatalog();if(d.catalog_v3){if(d.revision===rev&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.menuIsOpen()){showEntryCatalog();return}if(d.catalog_mode==='xtream'){if(full||!v3||d.revision!==rev){v3={version:d.revision,direct:true};items=[];rev=d.revision;resetPage();group='';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}}else showEntryCatalog();return}if(full||!v3||d.revision!==rev){var previousCatalog=v3,summaryToken=token;return initialM3uSummary(summaryToken,signal,!previousCatalog&&entryAwaiting).then(function(summary){if(cinemaExitCommitted||!active||signal&&signal.aborted)return;if(!summary||summary.version!==d.revision){var stale=Error('Catálogo alterado');stale.code=409;throw stale}
+ entryStage='home';v3=summary;items=[];rev=summary.version;resetPage();group='';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}},function(e){if(cinemaOnly&&was&&active&&!permissionChanged&&d.status==='active'&&previousCatalog&&v3===previousCatalog&&!v3.direct&&v3.version===d.revision&&rev===d.revision&&token===summaryToken&&e&&!e.invalidDevice&&(e.timeout||[502,503,504].indexOf(e.code)>=0)){return}throw e})}showEntryCatalog();return}if(v3){v3=null;rev=''}if(full||!was||permissionChanged||d.revision!==rev)return licenseCheck({token:token,catalog:true,supports_v3:true,supports_xtream:true},signal).then(function(j){if(cinemaExitCommitted||!active||signal&&signal.aborted)return;if(j.catalog_v3||j.revision!==d.revision){var stale=Error('Catálogo alterado');stale.code=409;throw stale}if(j.status!=='active'){active=false;WvHomePreload.abort(true);stop();show('catalog',false);show('activation',true);return}if(msxCinema&&!(j.items||[]).length){
  rev=d.revision;items=[];entryAwaiting=true;show('catalog',false);show('activation',true);
- wvEntryNoCatalog('Dispositivo configurado. Nenhuma lista de reprodução vinculada.');return
+ wvEntryNoCatalog('Dispositivo configurado. Nenhuma lista de reprodução vinculada.');wvEntryReport(d.catalog_state==='failed'?'Importação da lista falhou. Confira a lista no portal.':'Nenhuma lista ativa disponível no momento.');return
 }
-items=(j.items||[]).map(function(i){i.kind=classify(i);return i});rev=j.revision||'';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}}) ;showEntryCatalog()}).catch(function(e){WvHomePreload.abort(true);if(cinemaExitCommitted||signal&&signal.aborted)return;refreshExpiry(null);licenseInfo={};updateEntryTitle(null);premiumEntryLogin(false);if(e.invalidDevice){
+entryStage='home';items=(j.items||[]).map(function(i){i.kind=classify(i);return i});rev=j.revision||'';showEntryCatalog();if(!playing){if(returnHomeOnEntry&&current!=='home')go('home');else render()}}) ;showEntryCatalog()}).catch(function(e){WvHomePreload.abort(true);if(cinemaExitCommitted||signal&&signal.aborted)return;refreshExpiry(null);licenseInfo={};updateEntryTitle(null);premiumEntryLogin(false);if(e.invalidDevice){
  if(wvMsxHost){returnToMsxHost();return}
- token='';try{localStorage.removeItem(deviceTokenKey)}catch(ignore){}
+ token='';wvStorageDrop('local',deviceTokenKey);
  if(androidNativeMac)androidNeedsChoice=true;
  $('code').textContent='—';
-}active=false;v3=null;stop();chosen=null;items=[];rev='';lastMedia={};show('detail',false);show('catalog',false);show('activation',true);$('pairing').textContent='';$('state').textContent=e.invalidDevice?(wvMsxHost?'Registro nativo não encontrado. Volte ao Media Station X.':'Registro não encontrado. Verifique novamente para cadastrar o aparelho.'):e.timeout?'A verificação demorou demais. Reconecte ou tente novamente.':'Não foi possível verificar o dispositivo ou carregar a lista. Reconecte ou tente novamente.';if(androidNeedsChoice)androidRecoveryCold()}).then(function(){busy=false;if(cinemaSyncAbort===ac)cinemaSyncAbort=null;if(pendingSync){pendingSync=false;sync(true)}})}
+}active=false;v3=null;stop();chosen=null;items=[];rev='';lastMedia={};show('detail',false);show('catalog',false);show('activation',true);
+ if(e.invalidDevice)$('pairing').textContent='';
+ $('state').textContent=confirmedLink?'Vínculo confirmado. A lista ainda não abriu.':e.invalidDevice?(wvMsxHost?'Registro nativo não encontrado. Volte ao Media Station X.':'Registro não encontrado. Verifique novamente para cadastrar o aparelho.'):e.timeout?'A verificação demorou demais. Reconecte ou tente novamente.':'Não foi possível verificar o dispositivo ou carregar a lista. Reconecte ou tente novamente.';
+ wvEntryReport(wvEntryProblem(e,entryStage));
+ if(opening&&confirmedLink&&e.code===409&&!entryRevisionRetried){entryRevisionRetried=true;setTimeout(function(){if(!cinemaExitCommitted&&!busy)sync(false)},0)}
+ if(androidNeedsChoice)androidRecoveryCold()}).then(done,function(){
+ // Recover the controls even if optional cleanup itself failed in the TV engine.
+ try{
+  if(!cinemaExitCommitted){
+   WvHomePreload.abort(true);active=false;entryAwaiting=true;
+   show('catalog',false);show('activation',true);
+   wvEntryReport('Falha de compatibilidade na verificação. Tente novamente.')
+  }
+ }finally{done()}
+ });
+ function done(){busy=false;if(cinemaSyncAbort===ac)cinemaSyncAbort=null;if(pendingSync){pendingSync=false;sync(true)}}
+}
 
 
 var transportFit=0;
@@ -8167,11 +8259,11 @@ document.addEventListener('keydown',function(e){
 
 TV_HOME_PRELOAD = r'''
 <style>
-.wvHomePreload{position:fixed;inset:0;z-index:10020;display:grid;place-items:center;
+.wvHomePreload{position:fixed;top:0;right:0;bottom:0;left:0;z-index:10020;display:flex;align-items:center;justify-content:center;display:grid;justify-items:center;
   padding:20px;background:#0b0811 radial-gradient(ellipse at 50% 32%,#231239 0%,#0b0811 66%);color:#fff;font:16px/1.4 Arial,sans-serif;
   text-align:center;pointer-events:auto;opacity:1}
 .wvHomePreload[hidden]{display:none!important}
-.wvHomePreloadCard{width:min(360px,90vw);padding:clamp(16px,3vw,32px)}
+.wvHomePreloadCard{width:90%;max-width:360px;width:min(360px,90vw);padding:16px;padding:clamp(16px,3vw,32px)}
 .wvHomePreloadBrand{display:block;font-size:clamp(32px,6vw,62px);font-weight:900;font-style:italic;
   line-height:1.15;letter-spacing:-.055em;margin:0 0 22px}
 .wvHomePreloadBrand span{color:#c396ff}
@@ -8185,13 +8277,13 @@ TV_HOME_PRELOAD = r'''
 @keyframes wvBootProgress{from{transform:scaleX(.18);opacity:.75}to{transform:scaleX(.48);opacity:1}}
 body.perf-lite .wvHomePreloadFill,body.wv-light-motion .wvHomePreloadFill{animation:none;transition:none}
 @media(prefers-reduced-motion:reduce){.wvHomePreloadFill{animation:none;transition:none}}
-.wvEntryProfiles{position:fixed;inset:0;z-index:10021;display:grid;place-items:center;
+.wvEntryProfiles{position:fixed;top:0;right:0;bottom:0;left:0;z-index:10021;display:flex;align-items:center;justify-content:center;display:grid;justify-items:center;
  background:#0b0811 radial-gradient(ellipse at 50% 30%,#25143a 0%,#0b0811 65%);padding:20px;text-align:center}
-.wvEntryProfileBody{width:min(94vw,950px)}
+.wvEntryProfileBody{width:94vw;max-width:950px;width:min(94vw,950px)}
 .wvEntryProfileBody h1{margin:0 0 clamp(16px,4vh,42px);font-size:clamp(24px,5vw,52px)}
 .wvEntryProfileChoices{display:flex;flex-wrap:wrap;gap:clamp(8px,1.8vw,22px);justify-content:center}
 .wvEntryProfileChoice{display:flex;flex-direction:column;align-items:center;gap:9px;
- width:clamp(86px,14vw,155px);padding:8px 8px 10px;background:#20172d;border:1px solid #553a73;border-radius:14px;color:#fff}
+ width:120px;width:clamp(86px,14vw,155px);padding:8px 8px 10px;background:#20172d;border:1px solid #553a73;border-radius:14px;color:#fff}
 .wvEntryProfileChoice .profileAvatar{width:100%;max-height:24vh;font-size:clamp(24px,6vh,54px)}
 .wvEntryProfileChoice strong{overflow-wrap:anywhere;font-size:clamp(13px,1.6vw,18px)}
 body .wvEntryProfileChoice:focus{outline:4px solid #fff!important;outline-offset:2px!important;color:#fff!important;background:#382057!important}
@@ -8302,7 +8394,7 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
  function stage(next){
   var job=run;if(!job||next<=job.stage)return;job.stage=next;
   job.label.textContent=next===1?'Carregando catálogo':'Preparando capas';
-  job.fill.style.transform='scaleX('+(next===1?.45:.78)+')'
+  job.fill.style.transform='scaleX('+(next===1 ? 0.45 : 0.78)+')'
  }
  function schedule(job){
   if(run!==job||job.frame)return;
@@ -8719,8 +8811,18 @@ class Handler(BaseHTTPRequestHandler):
                 body=body.replace('</body>',banner+'</body>',1)
         if isinstance(body,(dict,list)): body=json.dumps(body,ensure_ascii=False)
         if isinstance(body,str): body=body.encode()
-        self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer')
-        for k,v in (headers or {}).items():self.send_header(k,v)
+        self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)))
+        entry_path=urlsplit(self.path).path
+        private_entry=entry_path in ('/api/device/register','/api/device/status','/api/device/bootstrap',
+            '/api/device/catalog/summary','/api/device/provider/connect','/api/device/provider/status',
+            '/api/device/playlists','/api/device/playlists/select')
+        if private_entry:
+            self.send_header('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate')
+            self.send_header('Pragma','no-cache');self.send_header('Expires','0')
+        else:self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer')
+        for k,v in (headers or {}).items():
+            if not private_entry or k.lower() not in ('cache-control','pragma','expires'):self.send_header(k,v)
         try:self.end_headers();self.wfile.write(body)
         except (BrokenPipeError,ConnectionResetError,TimeoutError):self.close_connection=True
     def origin(self):
@@ -9072,7 +9174,8 @@ class Handler(BaseHTTPRequestHandler):
     def device_bootstrap(self):
         # A known MAC is an identifier only, not proof of ownership.
         params=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
-        if set(params)-{'mac','platform','version'} or any(len(v)!=1 for v in params.values()):
+        if (set(params)-{'mac','platform','version','_ts'} or any(len(v)!=1 for v in params.values())
+            or '_ts' in params and not re.fullmatch(r'[0-9]{1,16}',params['_ts'][0])):
             return self.send(400,{'error':'Consulta inválida'})
         code=device_code(params.get('mac',[''])[0])
         platform=params.get('platform',[None])[0]
@@ -10432,8 +10535,17 @@ class Handler(BaseHTTPRequestHandler):
                             for kind in ('movie','series'):
                                 HOME_CACHE.request((owner,revision,mode+':family' if parental_filter else mode,kind),
                                                    lambda kind=kind:home_background(catalog,owner,revision,mode,kind,parental_filter=parental_filter))
-                    elif allowed and r['playlist']=='[]' and not CATALOG_V3.playlist_rows(r['code']) and not CATALOG_V3.primary_removed(r['code']):
-                        result['provider_login']=True
+                    else:
+                        if allowed and r['playlist']=='[]' and not CATALOG_V3.playlist_rows(r['code']) and not CATALOG_V3.primary_removed(r['code']):
+                            result['provider_login']=True
+                        if d.get('entry_diagnostics') is True and legacy_playlist=='[]':
+                            with CATALOG_V3.store.connect() as media_db:
+                                jobs=media_db.execute("SELECT state FROM import_jobs WHERE owner=? "
+                                  "OR owner IN (SELECT id FROM device_playlists WHERE device=?) "
+                                  "ORDER BY CASE WHEN state IN ('queued','running') THEN 0 ELSE 1 END, "
+                                  "updated DESC,rowid DESC LIMIT 1",(r['code'],r['code'])).fetchone()
+                            if jobs and jobs['state'] in ('queued','running','failed'):
+                                result['catalog_state']='failed' if jobs['state']=='failed' else 'loading'
                 if status=='active' and d.get('catalog'):
                     if result.get('catalog_v3'):
                         if result.get('catalog_mode')=='xtream' and not d.get('supports_xtream'):return self.send(409,{'error':'Atualize o player para o modo Xtream'})
