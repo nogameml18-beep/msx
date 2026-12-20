@@ -9,12 +9,15 @@ from urllib.parse import unquote, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+import customer_whatsapp
+
 
 class AdminMultiplatformUiTests(unittest.TestCase):
     def test_dashboard_filters_device_actions_config_and_notice(self):
         source = ast.parse(Path(__file__).with_name('server.py').read_text())
         html = next(ast.literal_eval(node.value) for node in source.body if
                     isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "ASSETS['admin.html']")
+        html = customer_whatsapp.admin_page(html)
         expires = int(time.time()) + 60000
         devices = [
             dict(code='123456789A', mac='02:12:34:56:78:9A', name='Lúcia Costa',
@@ -22,7 +25,11 @@ class AdminMultiplatformUiTests(unittest.TestCase):
                  app_version='2.3.1', player_config=dict(mode='balanced', https_required=True, engine='ExoPlayer'),
                  last_seen_at=int(time.time())-120, count=10, has_catalog=True, category='monthly'),
             dict(code='ABCDEF1234', mac='02:AB:CD:EF:12:34', name='Roberto',
-                 reseller_name='Sul', expires=expires, platform='msx_lg', blocked=True)]
+                 reseller_name='Sul', expires=expires, platform='msx_lg', blocked=True),
+            dict(code='0000000001',mac='02:00:00:00:00:01',name='Cinco dias',
+                 expires=expires+4*86400,platform='msx_samsung'),
+            dict(code='0000000002',mac='02:00:00:00:00:02',name='Mensal suspenso',
+                 expires=expires,platform='msx_generic',blocked=False,financial_blocked=True)]
         summary = dict(active_devices=7, expiring_devices=3, distribution=dict(msx=4, android=3),
                        credits=12, capabilities=dict(renew=True, reset_pin=False, app_notice=True))
         role='admin'
@@ -63,6 +70,28 @@ class AdminMultiplatformUiTests(unittest.TestCase):
             expect(page.locator('.dashboardGrid')).to_contain_text('Vencendo em 3 dias')
             self.assertEqual(page.locator('.dashboardGrid .stat strong').all_text_contents(),
                              ['7','3','4','3','12'])
+            page.set_viewport_size({'width':360,'height':800})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            expect(page.locator('.recentRow')).to_contain_text('Lúcia Costa')
+            page.locator('[data-shortcut="A vencer"]').click()
+            expect(page.locator('.clientRow')).to_have_count(1)
+            expect(page.locator('[data-filter="A vencer"]')).to_contain_text('Vencendo em 3 dias 1')
+            expect(page.locator('.clientRow')).to_contain_text('Lúcia Costa')
+            page.locator('#bottomNav [data-page=home]').click()
+            page.locator('[data-shortcut=android]').click()
+            expect(page.locator('#platformFilter')).to_have_value('android')
+            expect(page.locator('.clientRow')).to_have_count(1)
+            page.locator('#doSearch').click()
+            expect(page.locator('.clientRow')).to_have_count(4)
+            expect(page.locator('.clientRow').filter(has_text='Mensal suspenso')).to_contain_text('Bloqueio financeiro')
+            page.locator('#bottomNav [data-page=home]').click()
+            page.locator('#homeQuery').fill('lucia')
+            page.locator('#findClient button').click()
+            expect(page.locator('.clientRow')).to_have_count(1)
+            page.locator('.clientIdentity').click()
+            page.locator('[data-action=backClients]').click()
+            expect(page.locator('#search')).to_have_value('lucia')
+            page.set_viewport_size({'width':1280,'height':720})
             page.locator('#nav [data-page=clients]').click()
             page.locator('#search').fill('AB-CD-EF-12-34')
             expect(page.locator('.clientRows .clientRow')).to_have_count(1)
