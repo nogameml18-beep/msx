@@ -3858,7 +3858,8 @@ function drawHomeRail(rail,state){
  var track=rail._wvPivot||rail,old=state.nodes,next=Object.create(null),cursor=track.firstElementChild;
  for(var n=0;n<state.shown;n++){
   var record=state.entries[n],key=itemKey(record),node=old[key];
-  var signature=[record.name,record.logo,record.snapshot_logo].join('|');
+  var art=homeArtSize(record.thumb||record.logo,'poster')||homeArtSize(record.snapshot_logo||record.poster,'poster');
+  var signature=[record.name,art].join('|');
   if(!node||node._wvShelfSignature!==signature){
    node=tile(record,state.rank?n+1:0,{eager:state.priority&&n<8,onPosterError:state.onPosterError});
    node._wvShelfSignature=signature;node._wvShelfModel=record
@@ -7611,9 +7612,9 @@ function msxFamilyItem(i){
 function homePaintableRows(items){
  // Do not serialize the first paint behind detached image probes. The actual
  // tile handles decode errors and fills its vacancy from the remaining rows.
- var rows=homeUnique(msxCinema?items.filter(msxFamilyItem):items),withArt=[],withoutArt=[];
- rows.forEach(function(i){(homePosterOptions(i).length?withArt:withoutArt).push(i)});
- return withArt.concat(withoutArt).slice(0,16)
+ // The server already sorts actual provider artwork first. Reordering
+ // again by transient image grants would make a warm Home differ from SWR.
+ return homeUnique(msxCinema?items.filter(msxFamilyItem):items).slice(0,16)
 }
 function directHome(c,valid){vodHome(c,valid,!!(v3&&v3.direct))}
 function vodHome(c,valid,direct,legacy){
@@ -7701,11 +7702,11 @@ function vodHome(c,valid,direct,legacy){
  function artworkKey(i){var option=homePosterOptions(i)[0];return itemKey(i)+'|'+(option?option.url:'')}
  function visibleArt(kind){return candidates[kind].filter(function(i){return !failed[artworkKey(i)]})}
  function posterFailed(item){
-  if(!valid()||WvHomePreload.active()||$('content').querySelector('.wvHomeLaunchFocus'))return;
+  if(!valid()||$('content').querySelector('.wvHomeLaunchFocus[data-item-key]'))return;
   failed[artworkKey(item)]=true;
   if(queuedFailures)return;queuedFailures=true;
   homeWhenQuiet().then(function(ok){
-   queuedFailures=false;if(!ok||!valid()||WvHomePreload.active()||$('content').querySelector('.wvHomeLaunchFocus'))return;
+   queuedFailures=false;if(!ok||!valid()||$('content').querySelector('.wvHomeLaunchFocus[data-item-key]'))return;
    ['movie','series'].forEach(function(kind){var rows=visibleArt(kind);if(rows.length){apply(kind,rows);if(!legacy)homeSnapshotWrite(kind,rows)}})
   })
  }

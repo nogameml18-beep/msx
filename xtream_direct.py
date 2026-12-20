@@ -559,7 +559,15 @@ class XtreamDirect:
         if kind not in ('movie','series'):raise ValueError('Tipo inválido')
         from home_curator import number, popularity, rank, valid_art
         from artwork_thumbs import static_url, provider_url
+        from movie_details import public_tmdb_art
         credentials=tuple(source.get('auth',{}).values())
+        def admitted_direct(url):
+            if not valid_art(url):return False
+            if not provider_artwork:return True
+            # Validate TMDB's resized form without discarding legitimate
+            # public source sizes such as w500 in the active listing.
+            fixed=public_tmdb_art(url)
+            return provider_url(fixed or url,credentials,tmdb=bool(fixed)) is not None
         def relay_art(value):
             if provider_artwork:return provider_url(value,credentials) is not None
             return isinstance(value,str) and value.startswith('http://') and static_url(value,credentials) is not None
@@ -575,7 +583,7 @@ class XtreamDirect:
                 category=str(row.get('category_id',''))
                 if category not in categories or (expected is not None and expected!=category):continue
                 images=[row.get(field) for field in ('stream_icon','cover','cover_big','movie_image','poster','logo','tvg-logo')]
-                logo=next((url for url in images if valid_art(url) and (not provider_artwork or provider_url(url,credentials,tmdb=True))),None)
+                logo=next((url for url in images if admitted_direct(url)),None)
                 if logo is None:logo=next((url for url in images if relay_art(url)),None)
                 if not logo and not provider_artwork:continue
                 try:ident=identifier(row.get(id_field))
