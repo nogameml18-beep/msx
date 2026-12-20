@@ -88,12 +88,13 @@ class LgFireStickParityTests(unittest.TestCase):
 
     def test_hardware_key_mapping_and_transport_do_not_require_newer_apis(self):
         html=server.ASSETS['msx-tv.html']
-        begin=html.index('function normalizedRemoteKey(');end=html.index('var liveExtendedCache=',begin)
+        begin=html.index('// Shared numeric and named keys');end=html.index('var liveExtendedCache=',begin)
         js=html[begin:end]+'''
           const assert=require('node:assert/strict');
           let calls=[],playing=true,active=true,liveUnifiedView=null;
+          const window={};function wakeCinema(){}
           const video={paused:false,pause(){this.paused=true;calls.push('pause')},play(){this.paused=false;calls.push('play');return Promise.resolve()}};
-          const $=id=>id==='video'?video:{click(){calls.push('back')}};
+          const $=id=>id==='video'?video:{classList:{contains(){return true}},click(){calls.push('back')}};
           const key=code=>normalizedRemoteKey({key:'Unidentified',keyCode:code});
           assert.deepEqual([8,13,27,37,38,39,40,461].map(key),['Backspace','Enter','Escape','ArrowLeft','ArrowUp','ArrowRight','ArrowDown','BrowserBack']);
           wvRemoteTransport({},key(19));wvRemoteTransport({},key(415));wvRemoteTransport({},key(179));

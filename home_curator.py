@@ -54,14 +54,16 @@ def number(value):
         return 0
 
 
-def rank(rows, kind, tmdb, now=None, limit=72):
+def rank(rows, kind, tmdb, now=None, limit=72, *, relay_art=None):
     if kind not in _CURATED:return []
     if now is None:now=time.time()
     local={title_key(alias):max(38,57-i)
            for i,entry in enumerate(_CURATED[kind]) for alias in entry.split('|')}
     best={}
     for position,item in enumerate(rows):
-        if not isinstance(item,dict) or item.get('kind')!=kind or not valid_art(item.get('logo')):continue
+        if not isinstance(item,dict) or item.get('kind')!=kind:continue
+        https=valid_art(item.get('logo'))
+        if not https and not (relay_art and relay_art(item.get('logo'))):continue
         name=title_key(item.get('name'))
         if not name:continue
         match=_YEAR.search(str(item.get('year') or '')) or _TRAILING_YEAR.search(str(item.get('name') or ''))
@@ -73,7 +75,9 @@ def rank(rows, kind, tmdb, now=None, limit=72):
         category=str(item.get('category_name') or item.get('category') or '').lower()
         curated_category=5 if re.search(r'lan[cç]amento|populares|em alta|top\b',category) else 0
         score=tmdb_rank+local.get(name,0)+rating*2.5+recency+curated_category
-        order=(score,-position)
+        # Keep existing HTTPS titles in exactly the same order. Authorized
+        # HTTP artwork is eligible only after that preferred set.
+        order=(https,score,-position)
         # The same base title within a rail is one result, not a list of encodes.
         if name not in best or order>best[name][0]:
             best[name]=(order,item)

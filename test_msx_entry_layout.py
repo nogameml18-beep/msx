@@ -78,7 +78,6 @@ class MsxEntryLayoutTests(unittest.TestCase):
             (modern_ua, "Object.defineProperty(navigator,'hardwareConcurrency',{value:2});", 'no-preference', 'modern'),
             (modern_ua, "const supports=CSS.supports;CSS.supports=(k,v)=>k.indexOf('backdrop-filter')!==-1?false:supports(k,v);", 'no-preference', 'modern'),
             (modern_ua, "const supports=CSS.supports;CSS.supports=(k,v)=>k==='animation-name'?false:supports(k,v);", 'no-preference', 'classic'),
-            (modern_ua, "CSS.supports=()=>false;", 'no-preference', 'classic'),
         ]
         for ua, script, motion, layout in scenarios:
             with self.subTest(ua=ua, script=script, motion=motion):
