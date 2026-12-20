@@ -57,6 +57,20 @@ def matches_title(title,terms):
     normalized=' '.join(search_terms(title))
     return all(term in normalized for term in terms)
 
+def category_identifier(kind, value):
+    return identifier(str(value).strip() if kind=='live' else value)
+
+
+def live_row_matches(row, category):
+    """Use explicit provider memberships even when the endpoint ignores its filter."""
+    if not isinstance(row,dict):
+        return False
+    if str(row.get('category_id','')).strip()==category:
+        return True
+    aliases=row.get('category_ids')
+    return isinstance(aliases,list) and any(str(value).strip()==category for value in aliases)
+
+
 def vod_row_category(raw,names,adult_ids):
     if not isinstance(raw,dict):return None
     primary=str(raw.get('category_id',''))
@@ -196,7 +210,7 @@ class XtreamDirect:
                 for row in parsed:
                     if not isinstance(row,dict) or 'category_id' not in row:
                         raise ValueError('Categorias Xtream inválidas')
-                    identifier(row['category_id'])
+                    category_identifier(kind,row['category_id'])
                 total+=len(raw)
                 if total>self.cache_bytes:raise ValueError('Categorias excedem o limite de cache')
                 staged.append(((owner,revision,fingerprint,action,()),raw))
@@ -286,7 +300,7 @@ class XtreamDirect:
         if kind not in KINDS:raise ValueError('Tipo inválido')
         result=self._cached(owner,revision,source,KINDS[kind][0])
         if not isinstance(result,list):raise ValueError('Categorias Xtream indisponíveis')
-        rows=[{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
+        rows=[{'id':category_identifier(kind,r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
         # Endpoints remain authoritative; a linear category accidentally returned
         # by a VOD endpoint is excluded, never reclassified into another section.
         if kind!='live':
@@ -328,7 +342,11 @@ class XtreamDirect:
             result=sorted((r for r in result if (added_timestamp(r.get('added'),now) or 0)>=now-30*86400),key=lambda r:(-int(r['added']),str(r.get(KINDS[kind][2],''))))
         for row in result:
             # Do not trust a provider that ignores the requested category filter.
-            if str(row.get('category_id',''))!=category:continue
+            if kind=='live':
+                if not live_row_matches(row,category):continue
+                # A malformed separator must not make its entire category fail.
+                if not SAFE_ID.fullmatch(str(row.get('stream_id',''))):continue
+            elif str(row.get('category_id',''))!=category:continue
             ident=identifier(row[KINDS[kind][2]])
             name=str(row.get('name') or 'Sem título')
             if terms and not matches_title(' '.join((name,allowed[category],str(row.get('genre') or ''),str(row.get('cast') or ''),str(row.get('director') or ''),str(row.get('plot') or ''))),terms):continue
@@ -593,7 +611,9 @@ class XtreamDirect:
         adult_ids=frozenset(k for k,v in names.items() if adult_category(v)) if kind!='live' else frozenset()
         for row in result:
             if not isinstance(row,dict) or str(row.get(KINDS[kind][2],''))!=ident:continue
-            if (str(row.get('category_id','')) if kind=='live' else vod_row_category(row,names,adult_ids))!=category:continue
+            if kind=='live':
+                if not live_row_matches(row,category):continue
+            elif vod_row_category(row,names,adult_ids)!=category:continue
             ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
             if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
             logo=str(row.get('stream_icon') or row.get('cover') or '')
