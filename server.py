@@ -3773,7 +3773,7 @@ function homeHeroDetails(h,i,scope){
 }
 function homeHeroCandidate(h,i,scope){
  if(!scope())return Promise.resolve(null);
- return homeHeroArtwork(i.backdrop,h).then(function(image){
+ return homeHeroArtwork(i.backdrop_thumb||i.backdrop,h).then(function(image){
   if(!scope())return null;
   if(image){if(i.snapshot_backdrop===i.backdrop)image._wvPublicBackdrop=i.snapshot_backdrop;return {image:image}};
   return homeHeroDetails(h,i,scope).then(function(info){
@@ -5175,7 +5175,7 @@ function mountMsxVod(c,kind){
   if(total)status.textContent='';
   else if(selected==='all'&&partialAll)status.textContent='Lista geral indisponível. Escolha uma categoria.';
   else status.textContent=selected==='search'?'Nenhum título encontrado.':selected==='favorite'?'Nenhum título em Favoritos ainda.':selected==='continue'?'Nenhum título em Continuar ainda.':'Nenhum título nesta categoria.';
-  renderWindow(!positioned);showMemory(rowAt(last));setBackdrop(rowAt(last)&&rowAt(last).backdrop);
+  renderWindow(!positioned);showMemory(rowAt(last));setBackdrop(rowAt(last)&&(rowAt(last).backdrop_thumb||rowAt(last).backdrop));
   if(pendingFocus&&total){pendingFocus=false;requested=-1;focusCard(last)}focusCategoryResult()
  }
  function pageParams(offset){
@@ -5411,7 +5411,7 @@ function mountMsxVod(c,kind){
   var seq=paintGeneration,cached=detailCache.get(key);
   if(cached){detailCache.delete(key);detailCache.set(key,cached)}
   showMemory(i,cached);
-  if(cached){setBackdrop(cached.backdrop||i.backdrop);return}
+  if(cached){setBackdrop(cached.backdrop_thumb||i.backdrop_thumb||cached.backdrop||i.backdrop);return}
   focusTimer=setTimeout(function(){
    if(!valid()||seq!==paintGeneration)return;
    if(homeRemoteBusy()){
@@ -5421,13 +5421,13 @@ function mountMsxVod(c,kind){
   },Math.max(0,275-(performance.now()-tvArrowAt)));
   function requestDetails(){
    if(!valid()||seq!==paintGeneration)return;
-   setBackdrop(i.backdrop);
+   setBackdrop(i.backdrop_thumb||i.backdrop);
    if(!i.direct||!i.id)return;
    var controller=typeof AbortController==='function'?new AbortController():null;detailController=controller;
    boundedCheck('xtream/details',{token:auth,version:version,kind:kind,category:i.category,id:i.id},8000,controller&&controller.signal).then(function(info){
     if(!valid()||seq!==paintGeneration||!info)return;detailController=null;detailCache.set(key,info);
     while(detailCache.size>40)detailCache.delete(detailCache.keys().next().value);
-    return homeWhenQuiet().then(function(ok){if(ok&&valid()&&seq===paintGeneration){showMemory(i,info);setBackdrop(info.backdrop||i.backdrop)}})
+    return homeWhenQuiet().then(function(ok){if(ok&&valid()&&seq===paintGeneration){showMemory(i,info);setBackdrop(info.backdrop_thumb||i.backdrop_thumb||info.backdrop||i.backdrop)}})
    }).catch(function(){if(detailController===controller)detailController=null})
   }
  }
@@ -14488,8 +14488,11 @@ class Handler(BaseHTTPRequestHandler):
                         for direct_field in ('logo','backdrop'):
                             value=item.get(direct_field)
                             if not isinstance(value,str):continue
-                            public=static_artwork_url(value,secrets,tmdb=True)
-                            if not public or public.scheme!='https':item.pop(direct_field,None)
+                            fixed=movie_meta.public_tmdb_art(value,direct_field=='backdrop')
+                            public=static_artwork_url(fixed or value,secrets,tmdb=True)
+                            if public and public.scheme=='https':
+                                if fixed:item[direct_field]=fixed
+                            else:item.pop(direct_field,None)
                 if path=='/api/device/catalog/home':
                     kind=d.get('kind')
                     if kind not in ('movie','series'):return self.send(400,{'error':'Tipo inválido'})
