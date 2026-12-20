@@ -32,24 +32,31 @@ class TvPerformanceModeTests(unittest.TestCase):
                 rail = page.locator('.homeRankings .rankRail').first
                 track = rail.locator('.wvPivotTrack')
                 expect(rail.locator('.tile').first).to_be_focused()
-                expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0.08s')
+                expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0.145s')
                 page.wait_for_function("""()=> {
                     const title=document.querySelector('.homeRankings h2');
                     const bar=document.querySelector('.top').getBoundingClientRect();
                     return Math.abs(title.getBoundingClientRect().top-bar.bottom-14)<2;
                 }""")
+                # Start just before the safe edge; crossing it animates the rail.
+                edge=rail.evaluate('''r=>{
+                    const w=r.clientWidth, cards=[...r.querySelectorAll('.tile')];
+                    const clip=r.getBoundingClientRect();
+                    return cards.filter(c=>c.getBoundingClientRect().right<=clip.left+w-7).length-2;
+                }''')
+                rail.locator('.tile').nth(edge-1).focus()
                 page.keyboard.down('ArrowRight')
-                expect(rail.locator('.tile').nth(1)).to_be_focused()
-                expect(track).to_have_css('transition-duration', '0.08s')
+                expect(rail.locator('.tile').nth(edge)).to_be_focused()
+                expect(track).to_have_css('transition-duration', '0.145s')
                 page.wait_for_timeout(120)
                 page.keyboard.down('ArrowRight')   # Chromium sets event.repeat
-                expect(rail.locator('.tile').nth(2)).to_be_focused()
+                expect(rail.locator('.tile').nth(edge+1)).to_be_focused()
                 expect(track).to_have_css('transition-duration', '0s')
                 page.keyboard.down('ArrowRight')   # too soon
                 page.keyboard.up('ArrowRight')
-                expect(track).to_have_css('transition-duration', '0.08s')
+                expect(track).to_have_css('transition-duration', '0.145s')
                 page.wait_for_timeout(150)
-                expect(rail.locator('.tile').nth(2)).to_be_focused()
+                expect(rail.locator('.tile').nth(edge+1)).to_be_focused()
                 page.keyboard.press('ArrowUp')
                 expect(hero).to_have_css('visibility', 'visible')
                 self.assertEqual(page.locator('.wvHomeView').evaluate('n=>new DOMMatrix(n.style.transform).m42'), 0)
@@ -137,14 +144,14 @@ class VodPerformanceModeTests(unittest.TestCase):
                 card(0).focus()
                 page.keyboard.down('ArrowDown')
                 expect(card(6)).to_be_focused()
-                expect(track).to_have_css('transition-duration', '0.08s')
+                expect(track).to_have_css('transition-duration', '0.145s')
                 page.wait_for_timeout(125)
                 page.keyboard.down('ArrowDown')
                 expect(card(12)).to_be_focused()
                 expect(track).to_have_css('transition-duration', '0s')
                 page.keyboard.down('ArrowDown')
                 page.keyboard.up('ArrowDown')
-                expect(track).to_have_css('transition-duration', '0.08s')
+                expect(track).to_have_css('transition-duration', '0.145s')
                 page.wait_for_timeout(150)
                 expect(card(12)).to_be_focused()
                 self.assertFalse(errors, errors)

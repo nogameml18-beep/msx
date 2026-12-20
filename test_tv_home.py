@@ -109,7 +109,7 @@ class HomeTvTests(unittest.TestCase):
                     self.assertLess(hero.bounding_box()['height'],height*.60)
                     self.assertLessEqual(hero.bounding_box()['y'],page.locator('.top').bounding_box()['y']+2)
                     self.assertEqual(page.locator('body').evaluate('e=>getComputedStyle(e).backgroundColor'),
-                                     'rgb(0, 0, 0)')
+                                     'rgb(7, 9, 19)')
                     rank=page.locator('.homeRankings .rankRail')
                     expect(rank).to_have_count(2)
                     expect(rank.first.locator('.tile')).to_have_count(10)

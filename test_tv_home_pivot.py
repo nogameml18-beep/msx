@@ -175,8 +175,8 @@ class CinemaPivotTests(unittest.TestCase):
                     page.keyboard.press('ArrowRight')
                     cursor=self.focus(page,films.nth(i))
                     sampled.append((cursor['x'],self.shift(film_track)))
-                self.assertAlmostEqual(sampled[1][0],first_x,delta=3)
-                self.assertLess(sampled[1][1],sampled[0][1]-12)
+                self.assertGreater(sampled[1][0],first_x+12)
+                self.assertEqual(sampled[1][1],sampled[0][1])
                 self.assertTrue(any(abs(a[0]-b[0])<=3 and abs(a[1]-b[1])>12
                                     for a,b in zip(sampled,sampled[1:])),sampled)
                 self.assertEqual(self.shift(series_track),series_before)

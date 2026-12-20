@@ -424,6 +424,9 @@ class LiveTvControlsTests(unittest.TestCase):
                     expect(films.nth(1)).to_be_focused()
                     expect(page.locator('.tv-focused')).to_have_count(1)
                     expect(films.nth(1).locator('.poster')).to_have_css('outline-width','4px')
+                    for index in range(2, 9):
+                        page.keyboard.press('ArrowRight')
+                        expect(films.nth(index)).to_be_focused()
                     page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
                         document.querySelector('.wvPivotTrack')).transform).m41<0""")
                     page.keyboard.press('ArrowUp')

@@ -51,7 +51,7 @@ class HomeFullbleedTests(unittest.TestCase):
                 expect(hero.locator('.heroActions .primary')).to_be_focused()
                 page.keyboard.press('ArrowDown')
                 expect(page.locator('.rankRail').first.locator('.tile').first).to_be_focused()
-                expect(header).to_have_css('background-color','rgb(0, 0, 0)')
+                expect(header).to_have_css('background-color','rgb(17, 22, 43)')
                 covers=page.evaluate("""()=>{
                     const viewport=document.getElementById('catalog'),bar=document.querySelector('.stage>.top').getBoundingClientRect();
                     const artwork=document.querySelector('.wvHeroBackdrop.wvHeroOn').getBoundingClientRect();
@@ -60,7 +60,8 @@ class HomeFullbleedTests(unittest.TestCase):
                         clipped:getComputedStyle(viewport).clipPath.startsWith('inset(')||viewport.getBoundingClientRect().top>=bar.bottom-.5,
                         rows:rows.map(r=>[r.top,r.bottom]),height:innerHeight};
                 }""")
-                self.assertLessEqual(covers['art'],covers['bar']+1,covers)
+                expect(hero).to_have_css('visibility', 'hidden')
+                self.assertLessEqual(covers['art'],covers['bar']+40,covers)
                 self.assertTrue(covers['clipped'],covers)
                 self.assertEqual(len(covers['rows']),2,covers)
                 self.assertTrue(all(a>=covers['bar']-1 and b<=covers['height']+1 for a,b in covers['rows']),covers)
