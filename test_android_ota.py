@@ -2,7 +2,8 @@ import json
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
-from urllib.request import build_opener, ProxyHandler
+from urllib.error import URLError
+from urllib.request import build_opener, ProxyHandler, Request
 from unittest.mock import patch
 import server
 
@@ -49,6 +50,28 @@ class AndroidOtaTests(unittest.TestCase):
         self.assertIsNone(ota.normalize_manifest(dict(MANIFEST,sha256="missing")))
         self.assertIsNone(ota.normalize_manifest(dict(MANIFEST,apkUrl="https://example.com/update.apk")))
         self.assertIsNotNone(ota.normalize_manifest(MANIFEST))
+
+    def test_real_release_asset_redirect_path_and_historical_names_are_allowed(self):
+        import android_ota as ota
+
+        req = Request(ota.DEFAULT_MANIFEST)
+        redirect = ota.ReleaseRedirect()
+        for host, prefix in (
+                ('release-assets.githubusercontent.com', 'github-production-release-asset'),
+                ('objects.githubusercontent.com', 'github-production-release-asset-2e65be')):
+            target = f'https://{host}/{prefix}/1485209197/cf75f95a-2928-4d86-8431-388a27444222?sig=fixture'
+            with self.subTest(host=host, prefix=prefix):
+                next_req = redirect.redirect_request(req, None, 302, 'Found', {}, target)
+                self.assertEqual(next_req.full_url, target)
+        for denied in (
+                'https://release-assets.githubusercontent.com/github-production-release-assets/1485209197/cf75f95a-2928-4d86-8431-388a27444222',
+                'https://release-assets.githubusercontent.com/github-production-release-asset/7/cf75f95a-2928-4d86-8431-388a27444222',
+                'https://release-assets.githubusercontent.com/github-production-release-asset-other/path',
+                'https://outside.example/github-production-release-asset/123/asset-id',
+                'http://release-assets.githubusercontent.com/github-production-release-asset/123/asset-id',
+                'https://release-assets.githubusercontent.com:444/github-production-release-asset/123/asset-id'):
+            with self.subTest(denied=denied), self.assertRaises(URLError):
+                redirect.redirect_request(req, None, 302, 'Found', {}, denied)
 
     def test_api_compares_the_query_without_removing_legacy_representation(self):
         import android_ota as ota

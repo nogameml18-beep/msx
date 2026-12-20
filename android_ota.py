@@ -13,6 +13,9 @@ DEFAULT_MANIFEST = ORIGIN + '/latest/download/latest-android.json'
 ASSET = 'WhoVision-AndroidTV-stable.apk'
 TAG = r'android-v[A-Za-z0-9._-]{1,80}-b[1-9][0-9]{0,9}'
 DOWNLOAD_PATH = '/nogameml18-beep/msx/releases/download/'
+# <repository ID>/<object UUID> on either the current or historical bucket.
+RELEASE_CDN_PATH = re.compile(r'/github-production-release-asset(?:-[0-9a-f]+)?/1485209197/'
+                             r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
 MAX_BYTES = 16 * 1024
 TIMEOUT = 2.4
 MAX_CODE = 2_100_000_000
@@ -49,7 +52,7 @@ class ReleaseRedirect(HTTPRedirectHandler):
         p = https_url(newurl)
         if not (manifest_url_allowed(newurl) or
                 (p and p.hostname in ('release-assets.githubusercontent.com', 'objects.githubusercontent.com')
-                 and p.port in (None, 443) and p.path.startswith('/github-production-release-asset-'))):
+                 and p.port in (None, 443) and RELEASE_CDN_PATH.fullmatch(p.path))):
             raise URLError('Destino de manifesto não autorizado')
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
