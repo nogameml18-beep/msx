@@ -53,13 +53,15 @@ class MsxNativeVodUiTests(unittest.TestCase):
                 content_type='application/javascript',body="""
                 window.nativeActions=[];
                 window.TVXPluginTools={onReady:function(f){f()}};
-                window.TVXInteractionPlugin={setupHandler:function(h){window.hostHandler=h},init:function(){},
+                window.TVXInteractionPlugin={setupHandler:function(h){window.hostHandler=h},init:function(){
+                  hostHandler.ready();
+                  hostHandler.handleRequest('launch',{},function(page){window.entryPage=page})
+                },
                   executeAction:function(action,data){nativeActions.push({action:action,data:data})}};
                 """))
-            host=context.new_page()
-            host.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.device['token'])+')')
-            host.goto(self.origin+'/msx/plugin.html')
-            host.evaluate("new Promise(done=>hostHandler.handleRequest('launch',{},done))")
+            entry=page.request.get(self.origin+'/msx/start.json').json()['parameter']
+            self.assertEqual(entry,'content:request:interaction:launch@'+self.origin+'/msx/plugin.html?v='+server.TV_BUILD)
+            host.goto(entry.split('@')[1])
             host.wait_for_function("nativeActions.some(x=>x.action.indexOf('link:')===0)")
             url=host.evaluate("nativeActions.find(x=>x.action.indexOf('link:')===0).action.slice(5)")
         else:
@@ -81,8 +83,23 @@ class MsxNativeVodUiTests(unittest.TestCase):
             route.fulfill(status=200,json=dict(url='' if preferred else web, prefer_native_player=preferred,
                 native_video_url=native,container_extension='mkv' if preferred else 'mp4'))
         endpoint='xtream' if xtream else 'catalog'
-        page.route(re.compile(r'/api/device/'+endpoint+r'/play(?:\?|$)'),play)
-        page.goto(url)
+        if separated:
+            # Rebuild the interaction document after a real full-page navigation.
+            server.CATALOG_V3.store.import_stream(self.code,io.BytesIO(
+                b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Example film\nhttps://example.invalid/movie/1.mkv\n'))
+            page.on('request',lambda req: authorizations.append(req.post_data_json) if '/catalog/play' in req.url else None)
+        else:page.route(re.compile(r'/api/device/'+endpoint+r'/play(?:\?|$)'),play)
+        outer=page
+        if separated:
+            self.assertFalse(host.evaluate("entryPage.restore"))
+            self.assertEqual(parse_qs(urlsplit(url).query),{'from':['msx'],'mac':[self.device['mac']],'v':[server.TV_BUILD]})
+            page.goto(url)
+            self.assertTrue(page.evaluate('window===top && !window.TVXInteractionPlugin'))
+        else:
+            # Direct dispatch is only eligible in an embedded, ready window.
+            outer.goto(self.origin+'/health')
+            outer.set_content('<iframe width="1250" height="680" src="'+url+'"></iframe>')
+            page=host=outer.frames[1]
         page.locator('#wvEntryProfiles').get_by_text('Outro',exact=True).click()
         expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Outro')
         category='series' if series else 'movie'
@@ -92,15 +109,22 @@ class MsxNativeVodUiTests(unittest.TestCase):
         expect(page.locator('#detailTitle')).to_have_text(title)
         if preferred:page.locator('#detailPlay').click()
         else:
-            with page.expect_response('**/api/device/tv-media/stop'):
+            with outer.expect_response('**/api/device/tv-media/stop'):
                 page.locator('#detailPlay').click()
+        if separated:
+            page.wait_for_url(self.origin+'/msx/plugin.html?v='+server.TV_BUILD)
         host.wait_for_function("window.nativeActions.some(x=>x.action.indexOf('video:')===0)")
         actions=host.evaluate("nativeActions.filter(x=>x.action.indexOf('video:')===0)")
         self.assertEqual(len(actions),1)
-        self.assertEqual(actions[0]['action'],'video:'+native)
+        if separated:
+            self.assertRegex(actions[0]['action'],r'^video:https://.*/api/device/tv-media/native/.+\.mkv$')
+            back=actions[0]['data']['properties']['trigger:back']
+            self.assertTrue(back.startswith('link:'))
+            page.goto(back[5:])
+        else:self.assertEqual(actions[0]['action'],'video:'+native)
         data=actions[0]['data']
         self.assertEqual(data['playerLabel'],title)
-        self.assertEqual(set(data['properties']),{'resume:key'})
+        self.assertEqual(set(data['properties']),{'resume:key','trigger:back','trigger:stop','trigger:end'} if separated else {'resume:key'})
         from urllib.parse import unquote
         key=data['properties']['resume:key']
         self.assertTrue(key.startswith('wvhtml-vod:'))
@@ -126,7 +150,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
         expect(page.locator('#detailPlay')).to_be_focused()
         expect(page.locator('#play')).to_be_hidden()
         expected_query={'from':['msx']}
-        if separated:expected_query.update(mac=[self.device['mac']],v=[server.TV_BUILD])
+        if separated:expected_query['v']=[server.TV_BUILD]
         self.assertEqual(parse_qs(urlsplit(page.url).query),expected_query)
         self.assertFalse(errors)
 
@@ -136,7 +160,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
     def test_media_src_unsupported_switches_to_native_automatically_and_restores_details(self):
         self.check_launch(False)
 
-    def test_existing_interaction_plugin_bridges_its_own_linked_tv_window_once(self):
+    def test_same_tab_returns_to_rebuilt_plugin_and_dispatches_once(self):
         self.check_launch(True,separated=True)
 
     def test_legacy_inline_playlist_authorizes_canonical_ordinal_not_raw_url(self):

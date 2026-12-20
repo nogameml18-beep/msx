@@ -1030,16 +1030,18 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#detailPlay').click()
                     page.wait_for_function("document.querySelector('#video').readyState>=2 && document.querySelector('#video').currentTime>0",timeout=20000)
                     api('/api/device/playlists/select',{'token':device_token,'playlist':playlists['Direct']})
-                    page.locator('#refresh').click()
-                    expect(page.locator('#play')).to_be_hidden()
+                    # Fullscreen correctly covers the toolbar. Wait for the real
+                    # status poll to see the new revision and end playback.
+                    expect(page.locator('#play')).to_be_hidden(timeout=22000)
                     expect(page.locator('.vodGrid .tile').first).to_be_visible()
                     self.assertTrue(transfers,'No video was transferred by HTTP')
                     page.set_viewport_size({'width':375,'height':800})
                     expect(page.locator('#mobileNav')).to_be_visible()
                     self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=window.innerWidth+1'))
                     api('/api/admin/update',{'action':'block','code':mac})
-                    page.locator('#refresh').click()
-                    expect(page.locator('#activation')).to_be_visible()
+                    # The portrait navigation also hides the TV refresh
+                    # shortcut; the poll must report the block unaided.
+                    expect(page.locator('#activation')).to_be_visible(timeout=22000)
                     expect(page.locator('#state')).to_contain_text('bloqueado')
                     self.assertEqual(errors,[])
                     print('HTTP media requests:',len(transfers),'bytes sent:',sum(n for _,n in transfers))
