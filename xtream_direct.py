@@ -579,7 +579,7 @@ class XtreamDirect:
         return [dict(item,token=self._token(owner,revision,kind,item['id'],records[(item['category'],item['id'])][1]))
                 for item in ranked]
 
-    def resolve_item(self,owner,revision,source,kind,category,ident,*,artwork=False):
+    def resolve_item(self,owner,revision,source,kind,category,ident,*,artwork=False,media_meta=False):
         """Refresh a favorite from the current authorized category, never trust client URLs."""
         ident=identifier(ident);category=identifier(category)
         if kind not in KINDS:raise ValueError('Tipo inválido')
@@ -597,6 +597,8 @@ class XtreamDirect:
             logo=str(row.get('stream_icon') or row.get('cover') or '')
             item={'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
                   'logo':logo,'token':self._token(owner,revision,kind,ident,ext)}
+            if media_meta and kind in ('movie','series'):
+                item['_native_hints']=self.native_hints(row, names[category], ext)
             if artwork and kind in ('movie','series'):
                 from home_snapshot import public_art
                 if public_art(logo):
@@ -899,6 +901,45 @@ class XtreamDirect:
                     'name':str(row.get('title') or 'Episódio'),'kind':'episode',
                     'token':self._token(owner,revision,'episode',episode,ext,parent=ident)})
         return items
+
+    @staticmethod
+    def native_hints(row, group='', ext=''):
+        info=row.get('info')
+        if not isinstance(info,dict):info={}
+        video=info.get('video') or row.get('video')
+        if not isinstance(video,dict):video={}
+        audio=info.get('audio') or row.get('audio')
+        if not isinstance(audio,dict):audio={}
+        labels=(row.get('title') or row.get('name'),group,info.get('resolution') or row.get('resolution'),
+                video.get('codec_name') or row.get('video_codec'),audio.get('codec_name') or row.get('audio_codec'))
+        return dict(labels=labels,width=video.get('width') or info.get('width') or row.get('width'),
+                    height=video.get('height') or info.get('height') or row.get('height'),extension=ext)
+
+    def native_hints_for_play(self,owner,revision,source,token,category):
+        kind,ident,ext,parent=self._verify(owner,revision,token,with_parent=True)
+        if kind not in ('movie','episode'):return None
+        hints={'labels':(), 'extension':ext}
+        # The signed token is sufficient for opening the item. Provider hints
+        # are optional and failures fetching them must not block the media.
+        try:
+            if category is not None and (kind=='movie' or parent):
+                item=self.resolve_item(owner,revision,source,'movie' if kind=='movie' else 'series',
+                                       category,ident if kind=='movie' else parent,media_meta=True)
+                hints.update(item.get('_native_hints',{}));hints['extension']=ext
+            if kind=='episode' and parent:
+                data=self._cached(owner,revision,source,'get_series_info',series_id=parent)
+                episodes=data.get('episodes',{}) if isinstance(data,dict) else {}
+                if isinstance(episodes,dict):
+                    for rows in episodes.values():
+                        if not isinstance(rows,list):continue
+                        for row in rows:
+                            if isinstance(row,dict) and str(row.get('id',''))==ident:
+                                episode=self.native_hints(row,ext=ext)
+                                episode['labels']=episode['labels']+hints['labels']
+                                return episode
+        except (ValueError,OSError):
+            pass
+        return hints
 
     def view_ticket_for_play(self,owner,revision,source,token,category):
         kind,ident,_,parent=self._verify(owner,revision,token,with_parent=True)
