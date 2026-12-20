@@ -17,38 +17,34 @@ body.wv-mobile-portrait .wvParityCategories{display:inline-block;min-height:44px
 </style>"""
 MODAL=r"""
  function closeParityCategories(){
-  var modal=$('wvParityCategoryDialog');if(!modal)return;
-  window.removeEventListener('keydown',modal._wvKey,true);modal.remove();if(valid())focus(parityChooser)
+  return wvCategoryPickerClose('wvParityCategoryDialog',true)
  }
  function openParityCategories(){
-  if(!valid()||$('wvParityCategoryDialog'))return;
-  var modal=el('section','wvParityCategoryDialog'),box=el('article'),menu=el('div','wvParityCategoryRows');
-  modal.id='wvParityCategoryDialog';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-label','Categorias do catálogo');
-  var back=btn('Fechar categorias',closeParityCategories),initial=back,choices=[back];
-  box.appendChild(el('h2','','Categorias'));box.appendChild(back);box.appendChild(menu);
+  if(!valid())return;
+  var list=[],fixed=[];
   buttons.forEach(function(source){
-   var key=source.dataset.vodCategory;if(key!=='all'&&key.indexOf('group:')!==0)return;
-   var n=source._wvCount.textContent;
-   var b=btn(source._wvName.textContent+(n?' · '+n:''),function(){closeParityCategories();source.click()});
-   b.setAttribute('aria-pressed',String(key===selected));if(key===selected)initial=b;choices.push(b);menu.appendChild(b)
+   var key=source.dataset.vodCategory;if(key==='search')return;
+   var entry={id:key,label:source._wvName.textContent,count:source._wvCount._wvCatalogNumber,source:source};
+   if(key==='all'||key==='continue'||key==='favorite'||key==='recent')fixed.push(entry);
+   else if(key.indexOf('group:')===0)list.push(entry)
   });
-  modal._wvKey=function(e){
-   var key=normalizedRemoteKey(e),n=choices.indexOf(document.activeElement);
-   if(key==='Escape'||key==='BrowserBack'||key==='Backspace'){e.preventDefault();e.stopImmediatePropagation();closeParityCategories();return}
-   if(key==='Tab'||key==='ArrowUp'||key==='ArrowDown'){e.preventDefault();e.stopImmediatePropagation();choices[(Math.max(0,n)+(key==='ArrowUp'||key==='Tab'&&e.shiftKey?choices.length-1:1))%choices.length].focus()}
-  };
-  modal.appendChild(box);document.body.appendChild(modal);window.addEventListener('keydown',modal._wvKey,true);initial.focus()
+  wvCategoryPicker({id:'wvParityCategoryDialog',title:'Categorias do catálogo',closeLabel:'Fechar categorias',host:document.body,
+   shortcuts:fixed,groups:list,selected:selected,opener:parityChooser,valid:valid,focus:focus,
+   select:function(data){focus(data.source);enterCategory(data.source)}});
  }
 """
+
 
 def apply(html):
     patches = (
       ('</head>',CSS+'</head>'),
       (' copy.appendChild(title);copy.appendChild(facts);copy.appendChild(synopsis);',""" var parityCount=el('p','wvParityCatalogTotal'),parityChooser=btn('Categorias',openParityCategories,'wvParityCategories');
- parityChooser.setAttribute('aria-haspopup','dialog');
+ parityChooser.setAttribute('aria-haspopup','dialog');parityChooser.id='wvVodCategoryChooser';
  copy.appendChild(title);copy.appendChild(parityCount);copy.appendChild(facts);copy.appendChild(synopsis);tools.appendChild(parityChooser);"""),
       ('  measureSoon()\n }\n function updateCategoryIndex',"""  var marked=byCategory[selected]||byCategory.all;
-  parityCount.textContent=catalogTotal==null?'':Number(catalogTotal).toLocaleString('pt-BR')+' títulos no catálogo';
+  parityCount.textContent=(kind==='series'?'Séries':'Filmes')+(catalogTotal==null?'':' · '+wvCategoryCountText(catalogTotal)+(catalogTotal===1?' título':' títulos'));
+  parityCount.classList.toggle('wvTaxSync',catalogTotal==null&&countsState==='syncing');
+  if(catalogTotal==null&&countsState==='syncing')parityCount.textContent+=' · Sincronizando categorias…';
   parityChooser.textContent=marked?marked._wvName.textContent+(marked._wvCount.textContent?' · '+marked._wvCount.textContent:''):'Categorias';
   measureSoon()
  }
@@ -75,7 +71,7 @@ def apply(html):
  },'wvParityCategories');portraitCats.setAttribute('aria-haspopup','dialog');header.appendChild(portraitCats);
  var msg=el('p','caption vodCount','Carregando categorias…');"""),
       ("heading.textContent=(vodOrder==='recent'?'Recém-adicionados · ':'')+cat.name;msg.textContent=",
-       "heading.textContent=(vodOrder==='recent'?'Recém-adicionados · ':'')+cat.name;portraitCats.textContent=cat.name+' · '+cats.length.toLocaleString('pt-BR')+' categorias';msg.textContent="),
+       "heading.textContent=(vodOrder==='recent'?'Recém-adicionados · ':'')+cat.name;portraitCats.textContent=wvCategoryCaption(cat.name);msg.textContent="),
       ("var checkpoint=cinemaOnly&&i.kind==='movie'?readResume()",
        """var oldSeriesFacts=$('wvParitySeriesFacts');if(oldSeriesFacts)oldSeriesFacts.remove();
  if(i.kind==='series'){

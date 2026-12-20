@@ -1,5 +1,5 @@
 from parental_categories import adult_category
-from catalog_store import channel_group
+from catalog_store import channel_group, playlist_revision_hash
 """On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
 
 Provider credentials remain server-side. The caller must authorize the selected
@@ -29,6 +29,11 @@ CACHE_BYTES = 24*1024*1024
 CACHE_TTL = 120
 MAX_CACHE_FLIGHTS = 6
 MAX_REFRESH_FLIGHTS = 2
+MAX_COUNT_FLIGHTS = 2
+MAX_COUNT_CATEGORIES = 128
+MAX_COUNT_ROWS = 80_000
+MAX_COUNT_TIME = 24
+COUNT_FAILURE_COOLDOWN = 30
 CACHE_WAIT_SECONDS = 20
 MAX_CACHE_WAITERS = 24
 MAX_WAITERS_PER_FLIGHT = 12
@@ -94,6 +99,10 @@ class XtreamDirect:
         self.vod_indexes=OrderedDict()
         self.vod_epoch=0
         self.vod_build_slots=threading.BoundedSemaphore(2)
+        self.count_snapshots=OrderedDict()
+        self.count_failures=OrderedDict()
+        self.count_flights={}
+        self.count_slots=threading.BoundedSemaphore(MAX_COUNT_FLIGHTS)
         self.cache_bytes=cache_bytes
         self.ttl=ttl
         self.used=0
@@ -155,6 +164,9 @@ class XtreamDirect:
 
     def _invalidate_locked(self,owner):
         self.vod_epoch+=1
+        for lookup in (self.count_snapshots,self.count_failures,self.count_flights):
+            for key in list(lookup):
+                if key[0]==owner:lookup.pop(key)
         for key in list(self.vod_indexes):
             if key[0]==owner:self.vod_indexes.pop(key)
         for key in list(self.cache):
@@ -295,6 +307,107 @@ class XtreamDirect:
             for row in rows:row['adult']=adult_category(row['name'])
         return rows
 
+    def catalog_counts(self, owner, revision, source, kind, *, parental_filter=False, category_rows=None):
+        """Publish a complete source-count snapshot, never a growing partial sum.
+
+        A category-only provider is queried sequentially by a bounded worker.
+        HTTP requests render ordinary catalog pages while this snapshot builds.
+        """
+        if kind not in KINDS:raise ValueError('Tipo inválido')
+        rows=(category_rows if category_rows is not None else
+              self.categories(owner,revision,source,kind))
+        names={r['id']:r['name'] for r in rows}
+        key=(owner,revision,kind)
+        now=time.monotonic()
+        with self.lock:
+            saved=self.count_snapshots.get(key)
+            if saved is not None:
+                self.count_snapshots.move_to_end(key)
+                names,counts=saved
+                state='ready'
+            else:
+                counts=None
+                failed=self.count_failures.get(key,-COUNT_FAILURE_COOLDOWN)
+                state='unavailable' if now-failed<COUNT_FAILURE_COOLDOWN else 'syncing'
+                if not names:
+                    counts={}
+                    state='ready'
+                elif state=='syncing' and key not in self.count_flights and self.count_slots.acquire(blocking=False):
+                    event=threading.Event()
+                    self.count_flights[key]=event
+                    worker=threading.Thread(target=self._count_catalog_worker,
+                        args=(key,source,names,event),name='xtream-catalog-count',daemon=True)
+                    try:worker.start()
+                    except RuntimeError:
+                        self.count_flights.pop(key,None)
+                        self.count_slots.release()
+                        state='unavailable'
+        adults={ident for ident,label in names.items() if parental_filter and adult_category(label)}
+        return {'version':revision,'playlist_revision_hash':playlist_revision_hash(owner,revision),
+                'counts_ready':counts is not None,'counts_state':state,
+                'catalog_total':sum(value for ident,value in counts.items() if ident not in adults) if counts is not None else None,
+                'categories':[dict(id=ident,name=name,count=counts.get(ident) if counts is not None else None,
+                                   **({'adult':ident in adults} if parental_filter else {}))
+                              for ident,name in names.items()]}
+
+    def _count_catalog_worker(self,key,source,names,event):
+        owner,revision,kind=key
+        action,id_field=KINDS[kind][1:]
+        adults=frozenset(ident for ident,name in names.items() if adult_category(name))
+        deadline=time.monotonic()+MAX_COUNT_TIME
+        result=None
+        def check():
+            with self.lock:
+                if self.count_flights.get(key) is not event:raise RuntimeError()
+            if time.monotonic()>deadline:raise ValueError('Tempo de contagem excedido')
+        def count(rows, category=None):
+            if not isinstance(rows,list) or len(rows)>MAX_COUNT_ROWS:raise ValueError('Contagem indisponível')
+            groups={}
+            for raw in rows:
+                group=vod_row_category(raw,names,adults)
+                if group is None or category is not None and group!=category:continue
+                ident=str(raw.get(id_field,''))
+                if not SAFE_ID.fullmatch(ident):continue
+                if kind=='movie' and not SAFE_EXT.fullmatch(str(raw.get('container_extension') or 'mp4')):continue
+                groups.setdefault(group,set()).add(ident)
+            return {ident:len(ids) for ident,ids in groups.items()}
+        try:
+            check()
+            try:bulk=count(self._cached(owner,revision,source,action))
+            except (OSError,ValueError):bulk={}
+            check()
+            if set(bulk)==set(names):
+                result=bulk
+            else:
+                if len(names)>MAX_COUNT_CATEGORIES:raise ValueError('Limite de categorias excedido')
+                verified={}; total=0
+                for ident in names:
+                    check()
+                    rows=self._cached(owner,revision,source,action,category_id=ident)
+                    allowed=count(rows,ident)
+                    total+=len(rows)
+                    if total>MAX_COUNT_ROWS:raise ValueError('Limite de entradas excedido')
+                    if rows and ident not in allowed:raise ValueError('Resposta de categoria não verificável')
+                    verified[ident]=allowed.get(ident,0)
+                check()
+                result=verified
+        except (OSError,ValueError,RuntimeError):
+            pass
+        finally:
+            with self.lock:
+                if self.count_flights.get(key) is event:
+                    self.count_flights.pop(key)
+                    if result is not None:
+                        self.count_snapshots[key]=(names,result)
+                        self.count_snapshots.move_to_end(key)
+                        while len(self.count_snapshots)>128:self.count_snapshots.popitem(last=False)
+                    else:
+                        self.count_failures[key]=time.monotonic()
+                        self.count_failures.move_to_end(key)
+                        while len(self.count_failures)>128:self.count_failures.popitem(last=False)
+            self.count_slots.release()
+            event.set()
+
     def _token(self,owner,revision,kind,ident,extension='',parent=None):
         data=json.dumps([owner,revision,kind,ident,extension,int(time.time())+600,parent],separators=(',',':')).encode()
         sig=hmac.digest(self.secret,data,'sha256')
@@ -352,7 +465,7 @@ class XtreamDirect:
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
     def vod_browse(self,owner,revision,source,kind,category=None,*,order='az',query='',offset=0,
-                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,release_year=None):
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,release_year=None,catalog_counts=False):
         """Return one sorted window of permitted VOD; never sign the whole catalogue."""
         from home_curator import number
         if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):
@@ -506,11 +619,27 @@ class XtreamDirect:
         else:
             recent_count=sum((r['added_at'] or 0)>=threshold for r in recent_source)
             if compiled:compiled['recent']=(recent_key,recent_count)
-        return {'version':revision,'categories':counts,'catalog_total':catalog_total,
+        result={'version':revision,'categories':counts,'catalog_total':catalog_total,
                 'partial_all':all_rows is None and category is None and not query and not recent_only,
                 'recent_total':recent_count,
                 'total':len(filtered),'next':offset+limit if offset+limit<len(filtered) else None,
                 'items':[{**{k:v for k,v in row.items() if k!='_search'},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
+        if catalog_counts:
+            # The ordinary browse index is authoritative when every group was
+            # present in the bulk source. Otherwise use the atomic worker.
+            if compiled is not None and all(groups.values()):
+                key=(owner,revision,kind)
+                with self.lock:
+                    indexed=self.vod_indexes.get(key)
+                    if indexed and indexed[1] is names:
+                        self.count_snapshots.setdefault(key,(names,{k:len(v) for k,v in groups.items()}))
+                        self.count_snapshots.move_to_end(key)
+                        while len(self.count_snapshots)>128:self.count_snapshots.popitem(last=False)
+            snapshot=self.catalog_counts(owner,revision,source,kind,parental_filter=parental_filter,
+                category_rows=[{'id':ident,'name':label} for ident,label in names.items()])
+            result.update(snapshot)
+            if compiled is None:result['recent_total']=None
+        return result
 
     def home_candidates(self,owner,revision,source,kind,*,tokenize=True,parental_filter=False):
         """Bounded candidate scan of authorized VOD only; no details fan-out."""

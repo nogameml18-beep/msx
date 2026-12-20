@@ -1,0 +1,33 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const script=fs.readFileSync('catalog_taxonomy_ui.py','utf8').split('SCRIPT=r"""')[1].split('"""')[0];
+const ctx=vm.createContext({});
+vm.runInContext(script,ctx);
+const input={version:'list-a',playlist_revision_hash:'hash-a',catalog_total:null,counts_ready:false,
+    categories:[{id:'| HBO + / &',count:null},{id:'CANAIS | 4K UHD',count:null}]};
+assert.equal(ctx.wvCatalogCountSnapshot(input,null),null);
+assert.equal(ctx.wvCategoryCaption(input.categories[0].id),'HBO + / &');
+assert.equal(ctx.wvCategoryCaption(input.categories[1].id),'CANAIS | 4K UHD');
+assert.equal(input.categories[0].id,'| HBO + / &');
+assert.equal(ctx.wvLiveNonProgramLabel({name:'Aviso: não é um canal'}),true);
+assert.equal(ctx.wvLiveNonProgramLabel({name:'HBO & Friends'}),false);
+assert.equal(ctx.wvLiveNonProgramLabel({name:'| Filmes e Séries sempre atualizados!'}),true);
+assert.equal(ctx.wvCategoryCaption(' ||HBO'), 'HBO');
+assert.equal(ctx.wvCategoryBand({label:'🔒 | Adulto'}),2);
+assert.equal(ctx.wvCategoryBand({label:'Coletânea | Família'}),1);
+assert.equal(ctx.wvCategoryBand({label:'CANAIS | 4K UHD'}),0);
+const ready={...input,catalog_total:24,counts_ready:true,recent_total:0,
+    categories:[{id:'| HBO + / &',count:4},{id:'CANAIS | 4K UHD',count:20}]};
+assert.equal(ctx.wvCatalogCountSnapshot({...ready,categories:input.categories},null),null);
+const snapshot=ctx.wvCatalogCountSnapshot(ready,null);
+assert.equal(snapshot.total,24);
+assert.equal(snapshot.counts['| HBO + / &'],4);
+assert.equal(snapshot.recent,0);
+assert.equal(ctx.wvCatalogCountSnapshot({...ready,catalog_total:57},snapshot),snapshot);
+assert.equal(ctx.wvCatalogCountSnapshot(input,snapshot),snapshot);
+assert.equal(ctx.wvCatalogCountSnapshot({...input,playlist_revision_hash:'hash-b'},snapshot),null);
+assert.equal(ctx.wvCategoryCountText(null),'');
+assert.equal(ctx.wvCategoryCountText(0),'0');
+assert.equal(ctx.wvCategoryCountText('0'),'');
+console.log('Catalog taxonomy UI contracts passed');

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from urllib.parse import urlsplit
 from parental_categories import adult_category
+from catalog_taxonomy import decorative_label, nonplayable_separator
 
 MAX_ITEMS = 2_000_000
 MAX_BYTES = 1_000_000_000
@@ -21,6 +22,11 @@ PAGE_MAX = 100
 KIND_EPOCH = 1
 ATTR = re.compile(r'([\w-]+)="([^"]*)"')
 HLS = re.compile(r'^#EXT-X-(?:TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE|ENDLIST)')
+def playlist_revision_hash(owner, revision):
+    if not revision:return None
+    identity=json.dumps(('whovision/catalog/v1', owner, revision),ensure_ascii=False,separators=(',',':'))
+    return hashlib.sha256(identity.encode()).hexdigest()
+
 def normalize(s):
     return ''.join(c for c in unicodedata.normalize('NFKD',s.casefold()) if not unicodedata.combining(c))
 
@@ -79,8 +85,8 @@ class CatalogIntegrityError(ValueError):
         super().__init__(f'Catálogo incompleto: {received} entradas, {accepted} válidas, {rejected} rejeitadas. A versão anterior foi preservada.')
 
 def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS):
-    """Count every EXTINF record; never silently discard an invalid record."""
-    total=0; count=0; received=0; rejected=0; first=True; info=None
+    """Count every EXTINF; omit only recognized decoration without a stream."""
+    total=0; count=0; received=0; rejected=0; ignored=0; first=True; info=None
     while True:
         raw=stream.readline(MAX_LINE+1)
         if not raw: break
@@ -93,7 +99,9 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS):
             continue
         if HLS.match(line): raise ValueError('Envie o catálogo, não um manifesto HLS individual')
         if line.startswith('#EXTINF:'):
-            if info is not None:rejected+=1
+            if info is not None:
+                if nonplayable_separator(info[0],info[1]):ignored+=1
+                else:rejected+=1
             received+=1
             if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
             parts=re.split(r',(?=(?:[^"]*"[^"]*")*[^"]*$)',line,maxsplit=1)
@@ -102,6 +110,7 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS):
             group=attrs.get('group-title') or 'Sem categoria'
             info=(name,group,attrs.get('tvg-logo',''),attrs.get('tvg-id',''))
         elif line and not line.startswith('#'):
+            if not line.startswith(('http://','https://')) and decorative_label(line):continue  # Standalone separators are not media URLs.
             if info is None:
                 received+=1;rejected+=1
                 if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
@@ -111,14 +120,18 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS):
                 valid=u.scheme in ('http','https') and bool(u.hostname) and not u.username and not u.password and not any(c.isspace() or ord(c)<32 for c in line)
                 _=u.port
             except ValueError: valid=False
-            if valid:
+            if nonplayable_separator(info[0],info[1],line):ignored+=1
+            elif valid:
                 count+=1
                 name,group,logo,tvg=info
                 yield (count,classify(group,name,line),group,name,normalize(name),logo,tvg,line)
             else:rejected+=1
             info=None
-    if info is not None:rejected+=1
-    if rejected or received!=count:raise CatalogIntegrityError(received,count,rejected)
+    if info is not None:
+        if nonplayable_separator(info[0],info[1]):ignored+=1
+        else:rejected+=1
+    expected=received-ignored
+    if rejected or expected!=count:raise CatalogIntegrityError(expected,count,rejected)
     if first or not count:raise ValueError('Catálogo vazio ou inválido')
 
 class CatalogStore:
@@ -322,13 +335,14 @@ class CatalogStore:
             self._reindex_if_needed(db,owner)
             db.execute('BEGIN')
             a=self._active(db,owner)
-            if not a:return {'version':None,'count':0,'groups':[]}
+            if not a:return {'version':None,'count':0,'groups':[],'playlist_revision_hash':None,'counts_ready':False,'counts_state':'unavailable'}
             groups=[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['category'])
                 count=sum(row['count'] for row in groups if not row['adult'])
             else:count=a['count']
-            return {'version':a['id'],'count':count,'groups':groups}
+            return {'version':a['id'],'count':count,'groups':groups,
+                    'playlist_revision_hash':playlist_revision_hash(owner,a['id']),'counts_ready':True,'counts_state':'ready'}
     def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
@@ -409,7 +423,8 @@ class CatalogStore:
             if parental_filter:
                 for row in rows:row['adult']=adult_category(row['category'])
             catalog_total=sum(g['count'] for g in groups if not g.get('adult'))
-            return {'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
+            return {'version':version,'categories':groups,'catalog_total':catalog_total,
+                    'playlist_revision_hash':playlist_revision_hash(owner,version),'counts_ready':True,'counts_state':'ready','recent_total':min(catalog_total,96),
                     'total':total,'items':rows,'next':offset+window if window and offset+window<total else None}
 
     def movie_metadata(self,owner,revision,seq,*,parental_filter=False):
