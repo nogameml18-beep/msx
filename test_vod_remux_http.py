@@ -84,6 +84,60 @@ class RemuxHttpTests(unittest.TestCase):
         self.assertEqual(self.post('vod/remux/stop',{'token':self.token,'attempt':attempt})[0],200)
         self.assertEqual(self.exchange('GET',asset)[0],404)
 
+    def test_ffmpeg_waits_on_actual_loopback_then_serves_ready_playlist(self):
+        source,calls=self.sample()
+        args={'token':self.token,'native_video_url':source}
+        self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        service=self.http.wv_remux
+        self.addCleanup(service.close)
+        service.input_wait_seconds=.15
+        service.startup_input_wait_seconds=2
+        identity=[]
+
+        # Capture the source identity without granting any extra HTTP access.
+        real_source_key=service.source_key
+        def capture(row,upstream):
+            identity.append((row,upstream))
+            return real_source_key(row,upstream)
+        with patch.object(service,'source_key',side_effect=capture):
+            self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        row,upstream=identity[0]
+        seen=len(calls)
+        grace=threading.Event()
+        is_owned=service._startup_input_owned
+        def in_grace(key,owner):
+            owned=is_owned(key,owner)
+            if owned:grace.set()
+            return owned
+        # A registered stale internal reader still has an open peer. The real
+        # FFmpeg child must take the startup grace instead of touching origin.
+        peer,old=socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(old.close)
+        with patch.object(service,'_startup_input_owned',side_effect=in_grace):
+            with service.internal_input(row,upstream,old) as holder:
+                self.assertIsNotNone(holder)
+                status,opened=self.post('vod/remux/start',{**args,'attempt':'1'*32})
+                self.assertEqual(status,200,opened)
+                self.assertTrue(grace.wait(3),'real FFmpeg never entered relay wait')
+                self.assertEqual(len(calls),seen,'origin contacted while old reader retained')
+                status,report=self.post('vod/remux/status',
+                    {'token':self.token,'session':opened['session']})
+                self.assertEqual((status,report['state']),(200,'starting'))
+            playlist=urlsplit(opened['url']).path
+            status,body,_=self.exchange('GET',playlist)
+            self.assertEqual(status,200,body)
+            asset=next(line for line in body.decode().splitlines()
+                       if line.endswith('.m4s') and not line.startswith('#'))
+            status,data,headers=self.exchange('GET',playlist.rsplit('/',1)[0]+'/'+asset,
+                extra={'Range':'bytes=0-15'})
+            self.assertEqual((status,len(data)),(206,16))
+            self.assertTrue(headers['Content-Range'].startswith('bytes 0-15/'))
+            self.assertGreater(len(calls),seen)
+            self.assertTrue(any(method=='GET' and byte_range for method,_,byte_range in calls[seen:]))
+            self.assertEqual(self.post('vod/remux/stop',{'token':self.token,
+                'session':opened['session']})[0],200)
+
     def test_compat_requires_prior_authorized_play_and_uses_catalog_first(self):
         from dataclasses import replace
         source,_=self.sample()

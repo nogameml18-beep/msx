@@ -1,8 +1,10 @@
 """Run actual Android MSX styled page, HTTPS relay and FFmpeg together."""
 import json
 import os
+import ssl
 import subprocess
 import unittest
+from http.server import BaseHTTPRequestHandler
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -57,6 +59,47 @@ class ActualMsxRemux(unittest.TestCase):
             expect(page.locator('#play')).to_be_hidden()
             self.assertEqual(page.url,initial)
             self.assertFalse(any('/native-handoff' in u for u in requests))
+            browser.close()
+
+    def test_cinema_iframe_reports_web_remux_without_parent_bridge(self):
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        # Different HTTPS origins on the local IP space. Do not disable
+        # Chromium's local-network protections or the application's headers.
+        class Parent(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body=('<!doctype html><iframe id="cinema" src="'+
+                      origin+server.MSX_CINEMA_ENTRY+'"></iframe>').encode()
+                self.send_response(200)
+                self.send_header('Content-Type','text/html; charset=utf-8')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self,*args):
+                pass
+
+        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(self.folder/'cert.pem',self.folder/'key.pem')
+        host=self.start_http(Parent,tls)
+        parent=f'https://127.0.0.1:{host.server_port}/'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None,
+                                       args=['--no-proxy-server'])
+            page=browser.new_page(ignore_https_errors=True,
+                user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM) AppleWebKit/537.36 Chrome/100.0 MSX')
+            with page.expect_response('**/api/device/msx/diagnostic',timeout=10000) as trace:
+                page.goto(parent)
+            self.assertEqual(trace.value.status,200)
+            report=trace.value.request.post_data_json
+            self.assertEqual((report['event'],report['handoff_mode'],report['msx_bridge_status']),
+                             ('open','web_remux','not_required'))
+            self.assertIs(report['window_is_top'],False)
+            frame=page.frame_locator('#cinema')
+            self.assertTrue(frame.locator('body').evaluate("""
+                () => { try { window.parent.document; return false; }
+                        catch (e) { return e.name==='SecurityError'; } }
+            """))
             browser.close()
 
     def test_actual_legacy_firetv_uses_720p_h264_ts_after_probe(self):
