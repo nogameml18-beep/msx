@@ -10,6 +10,7 @@ import ssl
 import threading
 import time
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit, parse_qs
 from catalog_jobs import validate_url
 
@@ -354,10 +355,27 @@ def rewrite_manifest(data,base,register):
     return result
 
 class OriginFailure(ValueError):
-    def __init__(self,code,status=None):
+    def __init__(self,code,status=None,retry_after=0):
         self.code=code
         self.status=status
+        self.retry_after=retry_after
         super().__init__(code)
+
+def retry_after_seconds(headers, now=None):
+    values=[v.strip() for k,v in headers if k.lower()=='retry-after']
+    delays=[]
+    now=time.time() if now is None else now
+    for value in values:
+        if re.fullmatch(r'[0-9]+',value,re.ASCII):
+            digits=value.lstrip('0') or '0'
+            delays.append(int(digits) if len(digits)<=18 else 10**18)
+        elif len(value)<=80:
+            try:
+                date=parsedate_to_datetime(value)
+                if date.tzinfo is not None:delays.append(max(0,date.timestamp()-now))
+            except (TypeError,ValueError,OverflowError,OSError):pass
+    return max(delays,default=0)
+
 
 @contextlib.contextmanager
 def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=False,on_socket=None,off_socket=None,native=False,method='GET'):
@@ -415,6 +433,8 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
                 opened=None;current=target
                 continue
             raw=response.getheaders()
+            if response.status==429:
+                raise OriginFailure('UPSTREAM_STATUS',429,retry_after_seconds(raw))
             for name in ('content-length','content-range','content-encoding','transfer-encoding'):
                 if sum(k.lower()==name for k,v in raw)>1:
                     raise ValueError('Cabeçalhos ambíguos')

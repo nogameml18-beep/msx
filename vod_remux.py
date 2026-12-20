@@ -42,7 +42,7 @@ _DIAGNOSTICS = frozenset({
     'first_segment_empty','ffmpeg_failed','audio_unsupported','container_unsupported','output_limit',
     'dolby_vision_requires_decoder','service_unavailable','attempt_cancelled',
     'init_segment_invalid','first_segment_invalid','ffmpeg_killed','ffmpeg_oom',
-    'compat_disabled','compat_busy','compat_unsupported',
+    'compat_disabled','compat_busy','compat_unsupported','upstream_rate_limited',
 })
 
 
@@ -56,6 +56,7 @@ def _stderr_class(stderr):
     rules = (
         ('out_of_memory', (b'cannot allocate memory', b'out of memory', b'memory allocation failed')),
         ('input_timeout', (b'connection timed out', b'operation timed out')),
+        ('input_rate_limited', (b'http error 429', b'server returned 429')),
         ('input_http_rejected', (b'http error', b'server returned')),
         ('input_truncated', (b'partial file', b'end of file')),
         ('audio_unsupported', (b'decoder (codec', b'error while opening encoder',
@@ -88,6 +89,13 @@ def log_outcome(stage, state, reason=None, *, metrics=None):
     row={'stage':stage,'state':state}
     if reason:row['diagnostic']=diagnostic(reason)
     if metrics:row.update(metrics)
+    row.setdefault('layer','1_native_4k')
+    row.setdefault('upstream_status',429 if row.get('stderr_summary')=='input_rate_limited' else None)
+    for field in ('retry_after_ms','wait_ms','elapsed_ms','exit_code'):row.setdefault(field,None)
+    row.setdefault('stderr_category',row.get('stderr_summary'))
+    row.setdefault('segments_ready',row.get('segments'))
+    row.setdefault('bytes_out',row.get('bytes'))
+    row.setdefault('fallback_reason',row.get('diagnostic'))
     print('msx_vod remux '+json.dumps(row,separators=(',',':')),flush=True)
 
 
@@ -451,6 +459,7 @@ class RemuxEngine:
         except (ValueError, TypeError, AttributeError, OverflowError):
             reason = 'probe_failed'
         finally:
+            if info is None and stats.get('stderr_summary')=='input_rate_limited':reason='upstream_rate_limited'
             with self._lock:
                 if self._closed.is_set():
                     info, reason = None, 'closed'
@@ -624,6 +633,7 @@ class RemuxEngine:
     @staticmethod
     def _process_failure(s: _Session) -> str:
         label = _stderr_class(s.stderr)
+        if label=='input_rate_limited':return 'upstream_rate_limited'
         if label=='out_of_memory':return 'ffmpeg_oom'
         if s.process.returncode==-signal.SIGKILL:return 'ffmpeg_killed'
         return label if label in ('audio_unsupported','container_unsupported') else 'ffmpeg_failed'
@@ -717,8 +727,9 @@ class RemuxEngine:
                 return kind+'_invalid'
         return None
 
-    def _fail(self, sid, s, reason):
+    def _fail(self, sid, s, reason, *, details=None):
         metrics = self._session_stats(s)
+        if details:metrics.update(details)
         self._drop(sid)
         label=_stderr_class(s.stderr)
         rc=s.process.returncode
@@ -742,7 +753,9 @@ class RemuxEngine:
             why=self._initial_package(s)
             if not why:
                 s.ready=True
-                log_outcome('start','ready',metrics=self._session_stats(s))
+                metrics=self._session_stats(s)
+                if s.compat_device is not None:metrics['layer']='3_server_h264_compat'
+                log_outcome('start','ready',metrics=metrics)
             elif rc==0 or self._startup_expired(s):
                 if rc is None and why=='manifest_missing':why='remux_startup_timeout'
                 self._fail(sid,s,why)
@@ -801,6 +814,15 @@ class RemuxEngine:
             return None
         s = self._sessions.get(session_id)
         return s if s is not None and s.owner == owner else None
+
+    def abort_provider_limit(self,session_id,*,owner,retry_after_ms):
+        # Retain the typed failure tombstone so successive polls classify
+        # this as an upstream limit even after releasing the encoder slot.
+        with self._lock:
+            job=self._owned(session_id,owner)
+            if job:
+                self._fail(session_id,job,'upstream_rate_limited',details={
+                    'upstream_status':429,'retry_after_ms':retry_after_ms})
 
     def input_starting(self, session_id: str, *, owner=None) -> bool:
         # Passive: used under the input condition and must not clean up jobs
