@@ -1,9 +1,14 @@
 """Real browser coverage of a playlist with reserved category punctuation."""
+import contextlib
+import json
+from urllib.parse import parse_qs, urlsplit
+import test_tv_live_controls as controls
+from tv_browser_test_setup import select_startup_profile
 import io
 import re
 import unittest
 
-from playwright.sync_api import expect
+from playwright.sync_api import expect, sync_playwright
 
 import server
 import test_tv_mobile_catalog_polish as fixture
@@ -91,6 +96,29 @@ https://example.invalid/live/source/5.m3u8
                 page.close()
 
 
+    def test_raw_vod_labels_round_trip_in_json(self):
+        owner = self.device['code']
+        store = server.CATALOG_V3.store
+        with store.connect() as db:
+            db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
+        name = '| Cinema / Ação + Sci-Fi & Drama | 4K'
+        playlist = f"""#EXTM3U
+#EXTINF:-1 group-title="{name}",Filme local
+https://example.invalid/movie/user/pass/1.mp4
+#EXTINF:-1 group-title="{name}",Episódio S01E01
+https://example.invalid/series/user/pass/2.mp4
+"""
+        version = store.import_stream(owner,io.BytesIO(playlist.encode()))['version']
+        page = self.phone((390,844))
+        page.goto(self.origin+'/tv')
+        for kind in ('movie','series'):
+            response = page.request.post(self.origin+'/api/device/catalog/vod-browse',data={
+                'token':self.device['token'],'version':version,'kind':kind,'category':name})
+            self.assertEqual(response.status,200)
+            result = response.json()
+            self.assertEqual(result['total'],1)
+            self.assertEqual(result['items'][0]['category'],name)
+
     def test_category_that_became_empty_goes_back_to_all(self):
         owner=self.device['code']
         store=server.CATALOG_V3.store
@@ -121,3 +149,67 @@ https://example.invalid/live/source/8.m3u8
         expect(trigger).to_have_text('Todos 1')
         expect(page.locator('.liveChannels .channelButton')).to_have_count(1)
         expect(page.get_by_text('Não foi possível carregar os canais.')).to_have_count(0)
+
+
+class LiveXtreamPipeTests(unittest.TestCase):
+    setUp = controls.LiveTvControlsTests.setUp
+    start_http = controls.LiveTvControlsTests.start_http
+    post = controls.LiveTvControlsTests.post
+    exchange = controls.LiveTvControlsTests.exchange
+    launch = controls.LiveTvControlsTests.launch
+    decoded = controls.LiveTvControlsTests.decoded
+
+    def test_duplicate_labels_and_aliases_use_ids_and_decode_real_channel(self):
+        provider = self.jobs.direct.opener
+        labels = {'7':'| HBO', '8':'| Filmes Legendados', '9':'CANAIS | 4K UHD', '10':'HBO'}
+        calls = []
+
+        @contextlib.contextmanager
+        def source(url):
+            params = parse_qs(urlsplit(url).query)
+            action = params.get('action',[''])[0]
+            if action == 'get_live_categories':
+                rows = [dict(category_id=' '+key+' ', category_name=name) for key,name in labels.items()]
+            elif action == 'get_live_streams':
+                calls.append(params['category_id'][0])
+                # Some providers ignore category_id and return the entire collection.
+                rows = [dict(category_id=7, name='Separador', stream_id='-'),
+                        dict(category_id=7, name='⚠ Filmes & Séries sempre atualizados', stream_id=100),
+                        dict(category_ids=[7,10], name='Cinema Um HD', stream_id=101),
+                        dict(category_id=' 8 ', name='Cinema Dois', stream_id=102),
+                        dict(category_ids=['9'], name='Evento 4K', stream_id=103),
+                        dict(category_id=10, name='Outro HBO', stream_id=104),
+                        dict(category_id=99, name='Fora da categoria', stream_id=105)]
+            else:
+                with provider(url) as stream:
+                    yield stream
+                return
+            yield io.BytesIO(json.dumps(rows).encode())
+
+        self.jobs.direct.opener = source
+        controls.LiveTvControlsTests.configure_live(self)
+        with sync_playwright() as pw:
+            browser = self.launch(pw)
+            page = browser.new_page(ignore_https_errors=True,user_agent='SMART-TV Tizen MSX',
+                                    viewport={'width':1280,'height':720})
+            select_startup_profile(page)
+            page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
+            page.goto(self.tv_origin+'/tv?from=msx')
+            page.locator('#topNav [data-nav=live]').click()
+            self.decoded(page,'#play.wvLiveDocked #video')
+            expect(page.locator('.wvPreviewIdentity h2')).to_have_text('Cinema Um')
+            for key,count,title in [('7',2,'Cinema Um'),('8',1,'Cinema Dois'),
+                                    ('9',1,'Evento'),('10',2,'Outro HBO')]:
+                category = page.locator('.liveCategories [data-category="cat:'+key+'"]')
+                expect(category.locator('small')).to_have_text(str(count))
+                expect(category.locator('.wvCategoryLabel')).to_have_text(labels[key].lstrip('| '))
+                category.focus()
+                page.keyboard.press('Enter')
+                channels = page.locator('.liveChannels .channelButton')
+                expect(channels).to_have_count(count)
+                expect(channels.filter(has_text=title)).to_have_count(1)
+            self.assertEqual(set(calls),set(labels))
+            paths = [path for path,_ in self.fixture_requests]
+            self.assertIn('/live/user/fake/101.ts',paths)
+            self.assertNotIn('/live/user/fake/100.ts',paths)
+            browser.close()
