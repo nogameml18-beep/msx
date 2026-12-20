@@ -53,3 +53,11 @@ test('signing, compilation, and non-Maven errors are not retried', t => {
     assert.equal(calls.length, 1);
   }
 });
+
+test('the CI Gradle source is the Google-managed Central mirror, not a fallback', () => {
+  const config = readFileSync(join(__dirname, '../android/build.gradle'), 'utf8');
+  const workflow = readFileSync(join(__dirname, '../../.github/workflows/build-android-tv.yml'), 'utf8');
+  const selection = /if \(System\.getenv\("WV_CI_USE_GOOGLE_CENTRAL_MIRROR"\) == "true"\) \{\s*maven \{ url = uri\("https:\/\/maven-central\.storage-download\.googleapis\.com\/maven2\/"\) \}\s*\} else \{\s*mavenCentral\(\)/g;
+  assert.equal([...config.matchAll(selection)].length, 2);
+  assert.match(workflow, /env:\s+WV_CI_USE_GOOGLE_CENTRAL_MIRROR: 'true'/);
+});

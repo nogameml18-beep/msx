@@ -27,6 +27,8 @@ jobs:
     if: github.ref == 'refs/heads/android-tv-apk-v1' || (github.event_name == 'pull_request' && github.base_ref == 'android-tv-apk-v1')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      WV_CI_USE_GOOGLE_CENTRAL_MIRROR: 'true'
     defaults:
       run:
         working-directory: android-tv
