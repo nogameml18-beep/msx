@@ -9,6 +9,7 @@
         android:allowBackup="false"
         android:banner="@drawable/wv_tv_banner"
         android:hardwareAccelerated="true"
+        android:networkSecurityConfig="@xml/media_network_security"
         android:usesCleartextTraffic="false"
         tools:replace="android:usesCleartextTraffic"
         android:icon="@drawable/wv_icon"

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 7+ uses this policy in place of usesCleartextTraffic. Provider
+     hosts are user-selected, including HTTP redirects. Keep our API HTTPS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">whovision.online</domain>
+        <domain includeSubdomains="true">whovision.com.br</domain>
+    </domain-config>
+</network-security-config>
