@@ -9,6 +9,20 @@ from test_tv_webos_legacy_js import InlineScripts
 
 
 class MsxSeriesCinemaTests(unittest.TestCase):
+    def test_series_titles_only_remove_confirmed_import_indexes(self):
+        title = msx_series_cinema.catalog_series_title
+        self.assertEqual(title('1 CONTRA TODOS S01E01', 'CONTRA TODOS'), 'CONTRA TODOS')
+        self.assertEqual(title('#1 | Contra Todos S01E01'), 'Contra Todos')
+        self.assertEqual(title('1 Contra Todos S01E01'), '1 Contra Todos')
+        self.assertEqual(title('1 - 1 Contra Todos S01E01'), '1 Contra Todos')
+        self.assertEqual(title('1 - Contra Todos S01E01', 'Contra Todos'), 'Contra Todos')
+        self.assertEqual(title('24 Horas S02E01', '24 Horas'), '24 Horas')
+        self.assertEqual(title('24 - Legacy S01E01'), '24 - Legacy')
+        self.assertEqual(title('9-1-1 S01E01'), '9-1-1')
+        self.assertEqual(title('001. Contra Todos S01E01'), 'Contra Todos')
+        self.assertEqual(title('3% S01E01'), '3%')
+        self.assertEqual(title('1 Contra Todos S01E01', 'Contra Todas'), '1 Contra Todos')
+
     def test_back_handlers_compose_without_consuming_tv_parity(self):
         # Run the actual generated handler, not a literal substring of its
         # first statements. Both parities must own Back only in their scope.
@@ -183,10 +197,10 @@ https://example.invalid/series/u/p/35.mp4
         section=panel.locator('.wvM3uSeriesSection')
         expect(section.get_by_role('button',name='Temporada 1',exact=True)).to_be_visible()
         expect(section.get_by_role('button',name='Temporada 3',exact=True)).to_have_count(0)
-        expect(section.get_by_role('button',name='Episódio 3 · Amelia S01E03',exact=True)).to_be_visible()
-        expect(section.get_by_role('button',name='Episódio 7 · Amelia 2 S01E07',exact=True)).to_have_count(0)
+        expect(section.get_by_role('button',name='E03',exact=True)).to_be_visible()
+        expect(section.get_by_role('button',name='E07',exact=True)).to_have_count(0)
         section.get_by_role('button',name='Temporada 2',exact=True).click()
-        expect(section.get_by_role('button',name='Episódio 4 · Amelia T02E04',exact=True)).to_be_visible()
+        expect(section.get_by_role('button',name='E04',exact=True)).to_be_visible()
         page.keyboard.press("Escape")
         expect(panel.get_by_role('button',name='Ver temporadas')).to_have_attribute('data-series-focus','true')
         self.assertEqual(errors,[])
@@ -216,7 +230,7 @@ https://example.invalid/series/u/p/35.mp4
                     expect(panel.locator("#detailTitle")).not_to_contain_text("(2024)")
                     season=panel.get_by_role("button",name="Ver temporadas")
                     season.click()
-                    expect(panel.get_by_role("button",name="Episódio 1 · Piloto")).to_be_visible()
+                    expect(panel.get_by_role("button",name="E01 · Piloto")).to_be_visible()
                     page.keyboard.press("Escape")
                     expect(season).to_have_attribute("data-series-focus","true")
                     rail=panel.locator('.wvSeriesRelated[data-rail="category"]')

@@ -31,3 +31,29 @@ recent={a:{...a,completed:true,updated:21}};
 assert.equal(ctx.wvSeriesBest(s),b);
 resume={two:{seq:99,kind:'series',name:'Amélia 2 S01E03',position:30,duration:200,category:'Drama',version:'v'}};
 assert.equal(ctx.wvSeriesBest({item:{seq:12,name:'Amélia S01E03',category:'Drama',version:'v'}}),null);
+
+assert.equal(parse('#1 | Contra Todos S01E01 - A Justiça é Cega').title, 'Contra Todos');
+assert.equal(parse('1 Contra Todos S01E01 - A Justiça é Cega').title, '1 Contra Todos');
+assert.equal(parse('24 Horas S01E01').title, '24 Horas');
+assert.equal(parse('3% S01E01').title, '3%');
+const label = ctx.wvSeriesEpisodeLabel;
+for (const [name, expected] of [
+  ['1 Contra Todos - S01E01 - A Justiça é Cega', 'E01 · A Justiça é Cega'],
+  ['1 Contra Todos - S01E01 - S01E01 - A Justiça é Cega', 'E01 · A Justiça é Cega'],
+  ['Episódio 1 · E01 · A Justiça é Cega', 'E01 · A Justiça é Cega'],
+  ['S01E01', 'E01'],
+  ['Episódio', 'E01'],
+  ['1 Contra Todos S01E01 - [4K]', 'E01'],
+]) {
+  const raw={name, episode:'1', season:'1', direct:true, seriesName:'1 Contra Todos'};
+  assert.equal(label(raw, 12), expected);
+  assert.equal(raw.name,name,'must not modify stream/history payload');
+}
+assert.equal(label({name:'24 horas para viver', episode:'12', season:'2', direct:true}, 1),
+  'E12 · 24 horas para viver');
+assert.equal(parse('1 - 1 Contra Todos S01E01').title, '1 Contra Todos');
+assert.equal(parse('001. Contra Todos S01E01').title, 'Contra Todos');
+assert.equal(parse('24 - Legacy S01E01').title, '24 - Legacy');
+assert.equal(parse('9-1-1 S01E01').title, '9-1-1');
+assert.equal(parse('#02 | Contra Todos S01E02').key, parse('#01 | Contra Todos S01E01').key);
+assert.equal(parse('002. Contra Todos S01E02').title, parse('001. Contra Todos S01E01').title);
