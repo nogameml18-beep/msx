@@ -879,7 +879,10 @@ class BrowserTests(unittest.TestCase):
                         playlists[name]=job['playlist']
                     device_token=page.evaluate("localStorage.getItem('wv_device_token')")
                     api('/api/device/playlists/select',{'token':device_token,'playlist':playlists['Direct']})
-                    page.locator('#check').click()
+                    # The automatic poll can open Home before an activation
+                    # button is clickable. Boot again after the out-of-band
+                    # test selection so playback uses the selected revision.
+                    page.reload()
                     expect(page.locator('#activation')).to_be_hidden()
                     expect(page.locator('#topNav')).to_be_visible()
                     expect(page.locator('.side')).to_be_hidden()
