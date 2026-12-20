@@ -144,7 +144,7 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False):
         """Write batches to staging. Switch active version only after success."""
         ver=uuid.uuid4().hex
         scope_name=scope or 'private:'+owner
@@ -167,6 +167,9 @@ class CatalogStore:
                     saved=db.execute('SELECT count(*) FROM catalog_items WHERE version=?',(key,)).fetchone()[0]
                     grouped=db.execute('SELECT COALESCE(sum(count),0) FROM catalog_groups WHERE version=?',(key,)).fetchone()[0]
                     if saved!=count or grouped!=count:raise CatalogIntegrityError(count,min(saved,grouped),abs(count-min(saved,grouped)))
+                    if stage_only:
+                        db.execute("UPDATE catalog_versions SET count=? WHERE storage_id=?",(count,key))
+                        return {'version':ver,'count':count}
                     # Only a successful explicit replacement retires the previous active version.
                     db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(owner,))
                     db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))

@@ -146,7 +146,7 @@ class MultiplatformTests(unittest.TestCase):
                 db.execute('INSERT INTO annual_access(group_id,enabled) VALUES (?,1)',(group,))
             db.executemany("INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'annual')",
                            ((owned['code'],1),(foreign['code'],2)))
-            db.execute('UPDATE devices SET expires=?',(now+86400,))
+            db.execute('UPDATE devices SET expires=?,playlist=?',(now+86400,json.dumps([{'name':'Fixture','url':'https://example.invalid/1.ts'}])))
             credits.adjust(db,{'group_id':1,'delta':1,'request_id':'fixture-wallet-0001','reason':'Saldo de teste'},'admin',now)
         _,_,session=self.request('POST','/api/admin/login',{'email':'seller@example.test','password':password})
         cookie=session.split(';')[0]

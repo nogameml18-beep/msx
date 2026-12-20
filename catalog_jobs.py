@@ -194,6 +194,38 @@ class CatalogJobs:
             ORDER BY priority,created,id
             LIMIT 1""",(device,device,device,device)).fetchone()
         return None if row and row['id']=='!tv-detached' else row['id'] if row else device
+    @staticmethod
+    def has_saved_playlist(db,device):
+        return bool(db.execute("""WITH owners(id) AS (
+            SELECT ? UNION ALL SELECT id FROM media.device_playlists WHERE device=?)
+            SELECT 1 FROM owners o WHERE EXISTS(SELECT 1 FROM media.direct_playlists WHERE owner=o.id)
+            OR EXISTS(SELECT 1 FROM media.catalog_active a JOIN media.catalog_versions v
+                ON v.storage_id=a.version WHERE a.owner=o.id AND v.count>0 AND v.state='ready') LIMIT 1""",
+            (device,device)).fetchone())
+
+    def publish_activation(self,db,device,staged,url):
+        """Called only with the license DB transaction and attached catalog."""
+        if db.execute("SELECT 1 FROM media.import_jobs WHERE owner=? AND state IN ('queued','running')",
+                      (device,)).fetchone():
+            raise ValueError('Já existe uma importação em andamento para este dispositivo.')
+        revision=staged['version']
+        row=db.execute("""SELECT storage_id FROM media.catalog_versions
+            WHERE owner=? AND id=? AND state='loading' AND count>0""",(device,revision)).fetchone()
+        if not row:raise ValueError('Lista não disponível para ativação.')
+        source=self.vault.seal(url,'m3u:'+device+':'+revision)
+        db.execute("""UPDATE media.catalog_versions SET state='retired'
+            WHERE storage_id=(SELECT version FROM media.catalog_active WHERE owner=?)""",(device,))
+        db.execute("UPDATE media.catalog_versions SET state='ready' WHERE storage_id=?",(row[0],))
+        db.execute("""INSERT INTO media.catalog_active(owner,version) VALUES (?,?)
+            ON CONFLICT(owner) DO UPDATE SET version=excluded.version""",(device,row[0]))
+        db.execute('DELETE FROM media.direct_playlists WHERE owner=?',(device,))
+        db.execute('DELETE FROM media.direct_views WHERE owner=?',(device,))
+        db.execute('DELETE FROM media.removed_primary WHERE device=?',(device,))
+        db.execute("""INSERT INTO media.m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner)
+            DO UPDATE SET revision=excluded.revision,source=excluded.source""",(device,revision,source))
+        db.execute("""INSERT INTO media.device_playlist_choice VALUES (?,?)
+            ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist""",(device,device))
+
     def detach_playlist(self,device):
         with self.store.connect() as db:
             db.execute('INSERT INTO device_playlist_choice VALUES (?,?) ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist',(device,'!tv-detached'))
