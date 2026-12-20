@@ -1,6 +1,8 @@
 """The secure browser-facing remux package, using real FFmpeg and test video."""
 import shutil
 import subprocess
+import sys
+import time
 import unittest
 from urllib.parse import urlsplit
 import test_tv_native_vod_relay as fixture
@@ -39,7 +41,13 @@ class RemuxHttpTests(unittest.TestCase):
         status,probe=self.post('vod/remux/probe',args)
         self.assertEqual(status,200,probe)
         self.assertEqual((probe['video_codec'],probe['audio_codec'],probe['needs_remux']),('h264','ac3',True))
-        status,ready=self.post('vod/remux/start',{**args,'offset':1})
+        cancelled='a'*32
+        self.assertEqual(self.post('vod/remux/stop',{'token':self.token,'attempt':cancelled})[0],200)
+        status,failed=self.post('vod/remux/start',{**args,'attempt':cancelled})
+        self.assertEqual((status,failed.get('diagnostic')),(409,'attempt_cancelled'))
+        attempt='b'*32
+        self.assertEqual(self.post('vod/remux/stop',{'token':'Q'*43,'attempt':attempt})[0],200)
+        status,ready=self.post('vod/remux/start',{**args,'offset':1,'attempt':attempt})
         self.assertEqual(status,200,ready)
         self.assertEqual(ready['offset'],1)
         sid=ready['session'];playlist=urlsplit(ready['url']).path
@@ -48,7 +56,16 @@ class RemuxHttpTests(unittest.TestCase):
             'Sec-Fetch-Site':'cross-site'})[0],403)
         status,body,_=self.exchange('GET',playlist)
         self.assertEqual(status,200,body)
+        result={'token':self.token,'session':sid}
+        self.assertEqual(self.post('vod/remux/status',result),(200,{'state':'ready'}))
+        self.assertEqual(self.post('vod/remux/status',{**result,'token':'Q'*43}),(200,{'state':'missing'}))
         self.assertIn(b'init.mp4',body)
+        status,chunk,headers=self.exchange('GET',playlist,extra={'Range':'bytes=0-6'})
+        self.assertEqual((status,chunk,headers['Content-Type']),(206,b'#EXTM3U','application/vnd.apple.mpegurl'))
+        init=playlist.rsplit('/',1)[0]+'/init.mp4'
+        status,chunk,headers=self.exchange('HEAD',init,extra={'Range':'bytes=0-11'})
+        self.assertEqual((status,chunk,headers['Content-Type']),(206,b'','video/mp4'))
+        self.assertEqual(headers['Content-Length'],'12')
         self.assertNotIn(source.encode(),body)
         first=next(x for x in body.decode().splitlines() if x.endswith('.m4s') and not x.startswith('#'))
         asset=playlist.rsplit('/',1)[0]+'/'+first
@@ -57,5 +74,35 @@ class RemuxHttpTests(unittest.TestCase):
         self.assertEqual(self.exchange('HEAD',asset)[:2],(200,b''))
         self.assertEqual(self.post('vod/remux/stop',{'token':'Q'*43,'session':sid})[0],200)
         self.assertEqual(self.exchange('GET',asset)[0],200)
-        self.assertEqual(self.post('vod/remux/stop',{'token':self.token,'session':sid})[0],200)
+        self.assertEqual(self.post('vod/remux/stop',{'token':self.token,'attempt':attempt})[0],200)
         self.assertEqual(self.exchange('GET',asset)[0],404)
+
+    def test_startup_timeout_stops_ffmpeg_but_leaves_original_range_available(self):
+        source,_=self.sample()
+        args={'token':self.token,'native_video_url':source}
+        self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        service=self.http.wv_remux
+        self.addCleanup(service.close)
+        service.engine.startup_timeout=.25
+        tool=self.folder/'fake_ffmpeg'
+        tool.write_text(f'#!{sys.executable}\nimport time; time.sleep(20)\n')
+        tool.chmod(0o700)
+        service.engine.ffmpeg=str(tool)
+        status,opened=self.post('vod/remux/start',{**args,'attempt':'c'*32})
+        self.assertEqual(status,200,opened)
+        session=opened['session']
+        original_record=service.engine._sessions[session]
+        started=time.monotonic()
+        while time.monotonic()-started<2:
+            status,report=self.post('vod/remux/status',{'token':self.token,'session':session})
+            self.assertEqual(status,200)
+            if report['state']=='failed':break
+            time.sleep(.03)
+        self.assertEqual(report,{'state':'failed','diagnostic':'remux_startup_timeout'})
+        self.assertIsNotNone(original_record.process.poll())
+        self.assertFalse(original_record.path.exists())
+        status,body,headers=self.exchange('GET',urlsplit(opened['url']).path)
+        self.assertEqual((status,body,headers['X-WV-Remux-Diagnostic']),(502,b'','remux_startup_timeout'))
+        status,body,headers=self.exchange('GET',urlsplit(source).path,extra={'Range':'bytes=0-11'})
+        self.assertEqual((status,len(body)),(206,12))
+        self.assertIn('bytes 0-11/',headers['Content-Range'])

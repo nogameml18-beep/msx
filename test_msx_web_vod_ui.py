@@ -25,6 +25,68 @@ class MsxWebVodUiTests(unittest.TestCase):
     def test_unsupported_hevc_stays_in_details_without_native_handoff(self):
         self.exercise(False)
 
+    def test_remux_manifest_failure_uses_original_and_reports_native_media_error(self):
+        server.CATALOG_V3.store.import_stream(self.code, io.BytesIO(
+            b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Filme HDR 4K\n'
+            b'https://example.invalid/movie/1.mp4\n'))
+        self.https()
+        native=self.origin+'/api/device/tv-media/native/'+'A'*43+'/'+'b'*32+'.mp4'
+        sid='R'*28
+        output=subprocess.check_output(['ffmpeg','-hide_banner','-loglevel','error','-threads','1',
+            '-f','lavfi','-i','testsrc2=s=160x90:r=15','-t','5','-c:v','libx264','-threads','1',
+            '-movflags','frag_keyframe+empty_moov','-f','mp4','-'])
+        page=self.browser.new_page(ignore_https_errors=True,user_agent='Mozilla/5.0 Android 9 AFTMM MSX Chrome/138.0',
+                                  viewport={'width':1280,'height':720})
+        self.addCleanup(page.close)
+        page.set_default_timeout(10000)
+        page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.device['token'])+");")
+        page.route('**/api/device/catalog/play',lambda r:r.fulfill(json={
+            'prefer_native_player':True,'native_video_url':native,'container_extension':'mp4'}))
+        page.route('**/api/device/vod/remux/probe',lambda r:r.fulfill(json={
+            'video_codec':'h264','video_codec_string':'avc1.640028','remux_video_codec_string':'avc1.640028',
+            'needs_remux':True,'audio_codec':'','duration':1200}))
+        page.route('**/api/device/vod/remux/start',lambda r:r.fulfill(json={
+            'url':self.origin+'/api/device/vod/remux/'+sid+'/index.m3u8','session':sid,'offset':0,'duration':1200}))
+        page.route('**/api/device/vod/remux/status',lambda r:r.fulfill(json={
+            'state':'failed','diagnostic':'first_segment_empty'}))
+        stopped=[]
+        def stop(r):
+            stopped.append(r.request.post_data_json['session'])
+            r.fulfill(json={'ok':True})
+        page.route('**/api/device/vod/remux/stop',stop)
+        page.route(native,lambda r:r.fulfill(status=206,content_type='video/mp4',body=output,
+            headers={'Content-Range':f'bytes 0-{len(output)-1}/{len(output)}','Accept-Ranges':'bytes','Cache-Control':'no-store'}))
+        initial=self.origin+'/tv?from=msx'
+        page.goto(initial)
+        page.locator('#wvEntryProfiles button').first.click()
+        page.locator('#topNav [data-nav=movie]').click()
+        page.locator('#content .wvVodCard, #content .tile').get_by_text('Filme HDR 4K',exact=True).first.click()
+        page.locator('#detailPlay').click()
+        page.wait_for_function("document.getElementById('video').currentTime>.2")
+        self.assertEqual(stopped,[sid])
+        page.locator('#video').evaluate("""v=>{
+          Object.defineProperty(v,'error',{configurable:true,value:{code:3,
+             message:'PIPELINE_ERROR_DECODE https://origin.invalid/private?token=do-not-copy'}});
+          v.dispatchEvent(new Event('error'));
+        }""")
+        expect(page.locator('#playBlocked')).to_contain_text('media.error.code 3')
+        expect(page.locator('#playRetry')).to_be_enabled()
+        expect(page.get_by_role('button',name='Original')).to_be_enabled()
+        page.get_by_role('button',name='Diagnóstico').click()
+        report=page.get_by_role('textbox',name='Relatório técnico sem credenciais').input_value()
+        for expected in ('Rota VOD: Original','first_segment_empty','media.error.code 3','PIPELINE_ERROR_DECODE'):
+            self.assertIn(expected,report)
+        self.assertNotIn('origin.invalid',report)
+        self.assertNotIn('do-not-copy',report)
+        page.get_by_role('button',name='Fechar',exact=True).click()
+        page.locator('#video').evaluate("v=>{delete v.error}")
+        page.get_by_role('button',name='Original').click()
+        expect(page.locator('#playBlocked')).to_be_hidden()
+        page.wait_for_function("document.getElementById('video').currentTime>.2")
+        page.keyboard.press('Escape')
+        expect(page.locator('#play')).to_be_hidden()
+        self.assertEqual(page.url,initial)
+
     def exercise(self, playable):
         server.CATALOG_V3.store.import_stream(self.code, io.BytesIO(
             b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Filme HDR 4K\n'
@@ -77,6 +139,7 @@ class MsxWebVodUiTests(unittest.TestCase):
                 r.fulfill(path=file,content_type='application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp4')
         page.route('**/api/device/vod/remux/start',start)
         page.route('**/api/device/vod/remux/stop',stop)
+        page.route('**/api/device/vod/remux/status',lambda r:r.fulfill(json={'state':'ready'}))
         for session in sessions:
             page.route('**/api/device/vod/remux/'+session+'/*',serve)
         initial=self.origin+'/tv?from=msx'
@@ -94,8 +157,9 @@ class MsxWebVodUiTests(unittest.TestCase):
             self.assertFalse(page.evaluate("!!window.location.pathname.match(/msx\\/plugin/)"))
             # The fMP4 window cannot seek to minute four. Restart at the
             # absolute position and release the previous job.
-            with page.expect_response('**/api/device/vod/remux/stop'):
-                page.locator('#mediaSeek').evaluate("s=>{s.value='240';s.dispatchEvent(new Event('change',{bubbles:true}));}")
+            with page.expect_response('**/api/device/vod/remux/start'):
+                with page.expect_response('**/api/device/vod/remux/stop'):
+                    page.locator('#mediaSeek').evaluate("s=>{s.value='240';s.dispatchEvent(new Event('change',{bubbles:true}));}")
             self.assertEqual(starts[1]['offset'],240)
             self.assertEqual(stops[0]['session'],sessions[0])
             expect(page.locator('#mediaElapsed')).to_have_text(re.compile(r'^4:0[0-6]$'))

@@ -7,14 +7,16 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from urllib.parse import urlsplit
 
 from tv_media_relay import NATIVE_PREFIX, native_range
-from vod_remux import RemuxEngine, RemuxError
+from vod_remux import RemuxEngine, RemuxError, diagnostic, log_outcome
 
 PREFIX='/api/device/vod/remux/'
 TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
 SESSION=re.compile(r'[A-Za-z0-9_-]{20,64}')
+ATTEMPT=re.compile(r'[0-9a-f]{32}')
 NATIVE_RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:mkv|mp4|m4v|webm|avi|mov|mpg|mpeg|ts)')
 FILES={'index.m3u8':'application/vnd.apple.mpegurl','init.mp4':'video/mp4'}
 SEGMENT=re.compile(r'seg-\d{6}\.m4s')
@@ -32,7 +34,8 @@ class RemuxHttp:
         self.loopback='http://'+self.loopback_host
         self.engine=engine_factory(self.loopback,request_secret=self.loopback_power)
         self.lock=threading.Lock()
-        self.sessions={}  # opaque output capability -> (device token digest, input ticket, resource)
+        self.sessions={}  # sid -> (device token digest, input ticket, resource, optional client attempt)
+        self.cancelled=OrderedDict()
         self.input_http=None
 
     def close(self):
@@ -59,7 +62,10 @@ class RemuxHttp:
                 'video_codec_string':info.video_codec_string,
                 'remux_video_codec_string':info.remux_video_codec_string,
                 'audio_codec_string':info.audio_codec_string,
-                'codec_strings':[c for c in (info.video_codec_string,info.audio_codec_string) if c]}
+                'codec_strings':[c for c in (info.video_codec_string,info.audio_codec_string) if c],
+                'dolby_vision_profile':info.dolby_vision_profile,
+                'dolby_vision_compatibility_id':info.dolby_vision_compatibility_id,
+                'dolby_vision_requires_decoder':info.dolby_vision_requires_decoder}
 
     @staticmethod
     @contextlib.contextmanager
@@ -76,6 +82,18 @@ class RemuxHttp:
             for ident in expired:
                 self.sessions.pop(ident,None);self.engine.stop(ident,owner=owner)
 
+    def _remember_cancel(self,owner,attempt):
+        key=owner,attempt
+        self.cancelled[key]=time.monotonic()+30
+        self.cancelled.move_to_end(key)
+        while len(self.cancelled)>512:
+            self.cancelled.popitem(last=False)
+
+    def _is_cancelled(self,owner,attempt):
+        while self.cancelled and next(iter(self.cancelled.values()))<=time.monotonic():
+            self.cancelled.popitem(last=False)
+        return (owner,attempt) in self.cancelled
+
     def post(self,h,path,data,tickets):
         try:origin=h.origin()
         except (PermissionError,ValueError):return h.send(403,{'error':'Origem não autorizada'})
@@ -85,17 +103,36 @@ class RemuxHttp:
             return h.send(403,{'error':'Sessão de vídeo inválida'})
         owner=digest(token)
         action=path.removeprefix(PREFIX)
-        if action=='stop':
+        if action in ('stop','status'):
             sid=data.get('session')
-            if set(data)!={'token','session'} or not isinstance(sid,str) or not SESSION.fullmatch(sid):
+            attempt=data.get('attempt')
+            by_session=(set(data)=={'token','session'} and isinstance(sid,str) and SESSION.fullmatch(sid))
+            by_attempt=(action=='stop' and set(data)=={'token','attempt'} and isinstance(attempt,str) and ATTEMPT.fullmatch(attempt))
+            if not (by_session or by_attempt):
                 return h.send(400,{'error':'Sessão de vídeo inválida'})
             with self.lock:
-                record=self.sessions.get(sid)
-                if record and secrets.compare_digest(record[0],owner):
-                    self.sessions.pop(sid,None);self.engine.stop(sid,owner=owner)
+                if by_attempt:
+                    self._remember_cancel(owner,attempt)
+                    stopped=[key for key,entry in self.sessions.items() if entry[0]==owner and entry[3]==attempt]
+                    for key in stopped:
+                        self.sessions.pop(key,None)
+                        self.engine.stop(key,owner=owner)
+                else:
+                    record=self.sessions.get(sid)
+                    if action=='status':
+                        state,reason=self.engine.result(sid,owner=owner)
+                        if state=='missing' and record and record[0]==owner:self.sessions.pop(sid,None)
+                        return h.send(200,{'state':state,**({'diagnostic':diagnostic(reason)} if reason else {})})
+                    if record and secrets.compare_digest(record[0],owner):
+                        self.sessions.pop(sid,None)
+                        if record[3]:self._remember_cancel(owner,record[3])
+                        self.engine.stop(sid,owner=owner)
             return h.send(200,{'ok':True})
         if action not in ('probe','start'):return h.send(404,{'error':'Não encontrado'})
-        fields={'token','native_video_url'}|({'offset'} if action=='start' else set())
+        fields={'token','native_video_url'}|({'offset','attempt'} if action=='start' else set())
+        attempt=data.get('attempt')
+        if 'attempt' in data and (not isinstance(attempt,str) or not ATTEMPT.fullmatch(attempt)):
+            return h.send(400,{'error':'Tentativa de vídeo inválida'})
         raw=data.get('native_video_url')
         if set(data)-fields or not isinstance(raw,str) or len(raw)>400 or not raw.startswith(origin+NATIVE_PREFIX):
             return h.send(400,{'error':'Referência de vídeo inválida'})
@@ -120,23 +157,29 @@ class RemuxHttp:
             if offset and (not info.duration or offset>=info.duration):
                 return h.send(400,{'error':'Posição inválida'})
             with self.lock:
+                if attempt and self._is_cancelled(owner,attempt):raise RemuxError('attempt_cancelled')
                 for stale,entry in tuple(self.sessions.items()):
-                    if self.engine.status(stale,owner=entry[0]) in ('missing','failed'):
+                    state,_=self.engine.result(stale,owner=entry[0])
+                    # Keep owned failure diagnostics until the engine's short
+                    # tombstone TTL. A new seek replaces only running sessions.
+                    if state=='missing':
                         self.sessions.pop(stale,None)
-                    elif entry[0]==owner:
-                        # One active process per device; a new seek replaces it.
+                    elif state!='failed' and entry[0]==owner:
                         self.sessions.pop(stale,None);self.engine.stop(stale,owner=owner)
                 sid=self.engine.start(address,info,offset=offset,owner=owner)
-                self.sessions[sid]=(owner,*ref)
+                self.sessions[sid]=(owner,*ref,attempt)
             return h.send(200,{'url':origin+PREFIX+sid+'/index.m3u8','session':sid,
                                'offset':offset,'duration':info.duration})
         except PermissionError:return h.send(403,{'error':'Sessão de vídeo inválida'})
         except RemuxError as e:
-            code=e.code if isinstance(getattr(e,'code',None),str) else 'REMUX_FAILED'
+            code=diagnostic(e.code)
+            if action=='start':log_outcome('start','failed',code)
             capacity=code in ('busy','probe_busy','storage')
-            return h.send(429 if capacity else 502,{'error':'Não foi possível preparar este formato','diagnostic':code})
+            status=409 if code=='attempt_cancelled' else 429 if capacity else 502
+            return h.send(status,{'error':'Não foi possível preparar este formato','diagnostic':code})
         except (OSError,RuntimeError,ValueError):
-            return h.send(503,{'error':'Preparação de vídeo temporariamente indisponível'})
+            log_outcome(action,'failed','service_unavailable')
+            return h.send(503,{'error':'Preparação de vídeo temporariamente indisponível','diagnostic':'service_unavailable'})
 
     def serve(self,h,path,tickets):
         try:origin=h.origin()
@@ -150,23 +193,25 @@ class RemuxHttp:
         if not kind:return h.send(404,b'','text/plain')
         with self.lock:entry=self.sessions.get(sid)
         if not entry:return h.send(404,b'','text/plain')
-        owner,ticket,resource=entry
+        owner,ticket,resource,_=entry
         try:
             with self.grant(h,tickets,(ticket,resource),owner):pass
         except PermissionError:
             self.stop_for_ticket(ticket,owner)
             return h.send(403,b'','text/plain')
         except (RuntimeError,ValueError):return h.send(503,b'','text/plain')
-        # Keep the startup slot bounded; the encoder does not need a browser
-        # to retry a 404 while waiting for the first keyframe to close.
-        until=time.monotonic()+(12 if name=='index.m3u8' else 0)
+        # Modern clients poll the owned status before giving the URL to the
+        # player. Old clients may fetch immediately, within the same FFmpeg bound.
+        until=time.monotonic()+(self.engine.startup_timeout+.2 if name=='index.m3u8' else 0)
         handle=self.engine.open(sid,name,owner=owner)
-        while handle is None and time.monotonic()<until and self.engine.status(sid,owner=owner) in ('starting','running'):
+        while handle is None and time.monotonic()<until and self.engine.result(sid,owner=owner)[0]=='starting':
             time.sleep(.08);handle=self.engine.open(sid,name,owner=owner)
         if handle is None:
-            status=self.engine.status(sid,owner=owner)
-            return h.send(502 if status=='failed' else 503 if status in ('starting','running') and name=='index.m3u8' else 404,
-                          b'','text/plain',{'Retry-After':'1'} if name=='index.m3u8' else None)
+            state,reason=self.engine.result(sid,owner=owner)
+            if state=='failed':
+                return h.send(502,b'','text/plain',{'X-WV-Remux-Diagnostic':diagnostic(reason)})
+            headers={'Retry-After':'1'} if state=='starting' else None
+            return h.send(503 if headers else 404,b'','text/plain',headers)
         with handle:
             try:
                 with self.grant(h,tickets,(ticket,resource),owner):pass
