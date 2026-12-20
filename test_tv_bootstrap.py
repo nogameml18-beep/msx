@@ -181,8 +181,10 @@ class TvBootstrapTests(unittest.TestCase):
         # Expose local functions only on this isolated test page. Use HTTPS
         # and intercept requests so no media URL leaves the fixture.
         page,_=self.open_page('Android TV')
-        html=server.ASSETS['msx-tv.html'].replace('tvInit();sync(true);',"""
-            tvInit();
+        startup="wvOptionalRuntime('focus',tvInit);sync(true);"
+        self.assertIn(startup,server.ASSETS['msx-tv.html'])
+        html=server.ASSETS['msx-tv.html'].replace(startup,"""
+            wvOptionalRuntime('focus',tvInit);
             window.fixture={
               configure:bootApply,
               native:nativeTvPlayback,
