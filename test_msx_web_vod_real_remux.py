@@ -111,6 +111,7 @@ class ActualMsxRemux(unittest.TestCase):
             status=page.request.post(origin+'/api/device/vod/remux/status',data={'token':self.token,'session':media['session']}).json()
             self.assertEqual(status['package'],'validated')
             self.assertGreaterEqual(status['progress']['segments'],1)
+            self.assertGreater(status['progress']['input_bytes'],0)
             with page.expect_response('**/api/device/vod/remux/stop'):
                 page.keyboard.press('Escape')
             expect(page.locator('#play')).to_be_hidden()

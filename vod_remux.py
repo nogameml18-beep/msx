@@ -43,6 +43,7 @@ _DIAGNOSTICS = frozenset({
     'dolby_vision_requires_decoder','service_unavailable','attempt_cancelled',
     'init_segment_invalid','first_segment_invalid','ffmpeg_killed','ffmpeg_oom',
     'compat_disabled','compat_busy','compat_unsupported','upstream_rate_limited',
+    'compat_start_cooldown','compat_input_busy',
 })
 
 
@@ -168,6 +169,8 @@ class _Session:
     output_bytes: int = 0
     output_segments: int = 0
     last_progress: float = 0
+    recovery_scope: str | None = None
+    input_bytes: int = 0
 
 
 def _codec_data(raw: str) -> bytes:
@@ -304,6 +307,7 @@ class RemuxEngine:
         self._initial_burst: bool | None = None
         self._sessions: dict[str,_Session] = {}
         self._failures = OrderedDict()
+        self._compat_recovery = OrderedDict()
         self._closed = threading.Event()
         self._worker: threading.Thread | None = None
         self._env = {'PATH':os.defpath,'LANG':'C','LC_ALL':'C','no_proxy':'*'}
@@ -316,12 +320,14 @@ class RemuxEngine:
             raise RemuxError('invalid_input')
         return input_url
 
-    def _input(self, url: str, *, demuxer='', startup=False) -> list[str]:
+    def _input(self, url: str, *, demuxer='', startup=False, startup_job=None) -> list[str]:
         args = ['-max_alloc',str(96*_MIB),'-protocol_whitelist','http,tcp',
                 '-format_whitelist',_DEMUXERS,'-max_streams','40',
                 '-max_redirects','0','-rw_timeout','11000000' if startup else '5000000']
         if self.request_secret:
-            args += ['-headers',f'X-WV-Remux-Input: {self.request_secret}\r\n']
+            headers=f'X-WV-Remux-Input: {self.request_secret}\r\n'
+            if startup_job is not None:headers+=f'X-WV-Remux-Job: {startup_job}\r\n'
+            args += ['-headers',headers]
         return args + (['-f',demuxer] if demuxer in ('matroska','mov') else []) + ['-i',url]
 
     def _bounded_probe_output(self, args: list[str], stats: dict, *, timeout=None, collect_info=False) -> bytes:
@@ -494,7 +500,16 @@ class RemuxEngine:
                     pass
         return self._initial_burst
 
-    def start(self, input_url: str, info: MediaInfo, *, offset=0, owner=None, compat=False, device=None, legacy=False) -> str:
+    def check_compat_recovery(self, scope):
+        """Refuse a new encoder start during bounded local recovery."""
+        if scope is None:return
+        with self._lock:
+            remaining=self._compat_recovery.get(scope,0)-time.monotonic()
+            if remaining>0:
+                raise RemuxError('compat_start_cooldown',metrics={'retry_after_ms':math.ceil(remaining*1000)})
+            self._compat_recovery.pop(scope,None)
+
+    def start(self, input_url: str, info: MediaInfo, *, offset=0, owner=None, compat=False, device=None, legacy=False, recovery_scope=None) -> str:
         url = self._validate(input_url)
         if not isinstance(info,MediaInfo) or info.video_codec not in ('h264','hevc'):
             raise RemuxError('unsupported_video')
@@ -513,6 +528,7 @@ class RemuxEngine:
             if self._closed.is_set():
                 raise RemuxError('closed')
             self._expire()
+            if compat:self.check_compat_recovery(recovery_scope)
             jobs=[s for s in self._sessions.values() if s.compat_device is not None]
             if compat and (len(jobs)>=self.compat_jobs or any(s.compat_device==device or s.owner==owner for s in jobs)):
                 log_outcome('compat_slot','refused','compat_busy',metrics={'layer':'3_server_h264_compat'})
@@ -536,7 +552,7 @@ class RemuxEngine:
                 args += ['-ss',f'{offset:.3f}']
             if compat:
                 args += ['-filter_threads','1']
-            args += [*self._input(url,demuxer=info.demuxer_hint,startup=True),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
+            args += [*self._input(url,demuxer=info.demuxer_hint,startup=True,startup_job=session_id if compat else None),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
                      '-map_metadata','-1','-map_chapters','-1']
             if compat:
                 args += _compat_output(info,min(720,self.compat_height) if legacy else self.compat_height,self.compat_threads,legacy=legacy)
@@ -580,7 +596,8 @@ class RemuxEngine:
                     bytes=0,segments=0,stderr_summary='none')) from None
             now = time.monotonic()
             self._sessions[session_id] = _Session(process,directory,owner,now,now,info,
-                                                compat_device=device if compat else None,legacy_transport=legacy,last_progress=now)
+                                                compat_device=device if compat else None,legacy_transport=legacy,last_progress=now,
+                                                recovery_scope=recovery_scope if compat else None)
             if compat:
                 log_outcome('compat_slot','opened',metrics={'layer':'3_server_h264_compat'})
             if self._worker is None:
@@ -654,7 +671,7 @@ class RemuxEngine:
         except OSError:
             pass
         return _metrics(s.info, elapsed_ms=round((time.monotonic()-s.opened)*1000),
-                        bytes=size, segments=nseg, exit_code=s.process.poll(),
+                        bytes=size, segments=nseg, input_bytes=s.input_bytes, exit_code=s.process.poll(),
                         stderr_summary=_stderr_class(s.stderr))
 
     @staticmethod
@@ -732,6 +749,14 @@ class RemuxEngine:
         if details:metrics.update(details)
         self._drop(sid)
         label=_stderr_class(s.stderr)
+        if (s.recovery_scope is not None and not s.ready and reason!='upstream_rate_limited'
+                and label!='input_rate_limited'):
+            # Persist independently of the job tombstone: a client STOP is
+            # acknowledgement/cleanup, not permission to reopen the encoder.
+            self._compat_recovery[s.recovery_scope]=time.monotonic()+5
+            self._compat_recovery.move_to_end(s.recovery_scope)
+            while len(self._compat_recovery)>128:self._compat_recovery.popitem(last=False)
+            metrics['retry_after_ms']=5000
         rc=s.process.returncode
         # SIGKILL can be an OOM, a supervisor stop, or our own timeout cleanup.
         # Never infer OOM from the signal, or label our own cleanup as a crash.
@@ -786,7 +811,17 @@ class RemuxEngine:
             s=self._owned(sid,owner)
             if not s or s.compat_device is None:return {}
             self._record_progress(s,time.monotonic())
-            return {'bytes':s.output_bytes,'segments':s.output_segments}
+            return {'bytes':s.output_bytes,'segments':s.output_segments,'input_bytes':s.input_bytes}
+
+    def confirm_input(self, sid, owner, count):
+        # Signal only bytes the authenticated relay actually wrote to this
+        # compatibility child. Inspection and an unrelated request cannot
+        # extend this clock. _startup_expired retains the 45s hard ceiling.
+        with self._lock:
+            s=self._owned(sid,owner)
+            if s and s.compat_device is not None and not s.ready and count>0:
+                s.input_bytes+=count
+                s.last_progress=time.monotonic()
 
     def _watch(self) -> None:
         while not self._closed.wait(.2):
