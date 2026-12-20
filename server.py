@@ -5691,6 +5691,19 @@ function liveWatchdog(v,valid,threshold,fault,ready){
   v.removeEventListener('ended',ended);document.removeEventListener('visibilitychange',visibility);
  }
 }
+function wvLiveCategoryEntry(row){
+ var id=String(row.id),raw=String(row.name==null?id:row.name);
+ var label=raw.replace(/^\s*(?:\|\s*)+/,'').trim();
+ return {id:id,rawName:raw,name:label||raw,key:'cat:'+id}
+}
+function wvLiveInitialChannel(rows,lastKey){
+ var real=rows.filter(function(row){
+  var label=String(row.name||'').replace(/^[|\s]+/,'').trim();
+  return !/^filmes?\s+e\s+s[eé]ries?\s+sempre\s+atualizad[oa]s?\b/i.test(label)&&
+    !/^(?:aviso\b|comunicado\b|leia antes\b|atenção\b|banner\b|anúncio\b|propaganda\b|informativo\b|teste(?:\s+do\s+provedor)?$)/i.test(label)
+ });
+ return real.find(function(row){return row.key===lastKey})||real[0]||null
+}
 function liveUnifiedGrid(c){
  var scope=[profileDevice,profileId,rev].join('|'),deviceToken=token,version=v3.version,direct=!!v3.direct;
  if(liveUnifiedMemory.scope!==scope){
@@ -5805,11 +5818,17 @@ function liveUnifiedGrid(c){
  function updateCounts(){
   Object.keys(catButtons).forEach(function(key){
    var b=catButtons[key];
-   if(key==='all')b._wvCount.textContent=Object.keys(data).length===cats.length?String(totalUnified):'…';
+   if(key==='all')b._wvCount.textContent=Object.keys(data).length===cats.length?String(totalUnified):'';
    else if(key==='recent')b._wvCount.textContent=String(groups(session.recent).length);
    else if(key==='fav')b._wvCount.textContent=String(groups(liveFavs()).length);
    else if(key==='search')b._wvCount.textContent=mode==='search'?String(groups(listFor()).length):'0';
    else if(data[key])b._wvCount.textContent=String(groups(data[key]).length)
+  });
+  var picker=shell.querySelector('.wvLiveCategorySheet'),counts=picker&&picker._wvCategoryCounts;
+  if(counts)Object.keys(counts).forEach(function(key){
+   var source=catButtons[key],target=counts[key];
+   if(source&&target){var value=source._wvCount.textContent;
+    if(target.textContent!==value)target.textContent=value}
   })
  }
  function catButton(key,name){var b=btn('',function(){if(key==='search'){showSearch();return}if(wvBackEnabled())mobileFilter=key!=='all';if(mode===key){var channel=focusedChannel();if(channel)liveGridFocus(channel,channels);return}setMode(key,name)},'categoryButton');
@@ -5832,7 +5851,7 @@ function liveUnifiedGrid(c){
    var args={token:token,version:version,kind:'live',category:cat.id,after:cursor||0,limit:100};
    return boundedCheck(direct?'xtream/page':'catalog/page',args,12000).then(function(d){
     if(!valid()||d.version!==version)return rows;
-    d.items.forEach(function(r){rows.push(Object.assign({},r,{version:version,direct:direct,group:cat.name}))});
+    d.items.forEach(function(r){rows.push(Object.assign({},r,{version:version,direct:direct,group:cat.rawName}))});
     return d.next!==null&&d.next!==undefined&&d.next!==cursor?next(d.next,rows):rows
    })
   }
@@ -5857,10 +5876,16 @@ function liveUnifiedGrid(c){
   show('detail',false);mode=key;displayLimit=80;
   catTitle.textContent=name;
   Object.keys(catButtons).forEach(function(k){catButtons[k].classList.toggle('selected',key===k);catButtons[k].setAttribute('aria-pressed',String(key===k))});
-  var cat=cats.find(function(x){return x.key===key});display(false);
+  var cat=cats.find(function(x){return x.key===key});
+  if(cat&&Array.isArray(data[key])&&!data[key].length){mobileFilter=false;setMode('all','Todos');return}
+  display(false);
   if(cat&&!data[key]){
    status.textContent='Carregando canais…';
-   load(cat).then(function(){if(valid()&&mode===key)display(false)}).catch(function(){if(valid()&&mode===key)status.textContent='Não foi possível carregar os canais.'})
+   load(cat).then(function(rows){
+    if(!valid()||mode!==key)return;
+    if(!rows.length){mobileFilter=false;setMode('all','Todos');return}
+    display(false)
+   }).catch(function(){if(valid()&&mode===key)status.textContent='Não foi possível carregar os canais.'})
   }else if(key==='recent'||key==='fav'){
    var pending=cats.filter(function(cat){return !data[cat.key]&&listFor().some(function(item){return String(categoryOf(item))===String(cat.id)})});
    function warmPersonal(){
@@ -5875,8 +5900,14 @@ function liveUnifiedGrid(c){
   var prior=document.activeElement,inChannels=channels.contains(prior),priorKey=inChannels&&prior.dataset.liveKey,currentKey=selected&&selected.key,
    priorIndex=inChannels?Array.prototype.indexOf.call(channels.children,prior):-1;
   activeRow=null;
-  currentGroups=groups(listFor());categoryTrigger.textContent=catTitle.textContent+' '+currentGroups.length;catTotal.textContent=' · '+currentGroups.length+' canais';status.hidden=!!currentGroups.length;
-  if(!currentGroups.length)status.textContent=(mode==='search'&&!term)?'Digite o nome de um canal.':'Nenhum canal encontrado.';
+  var pending=mode==='all'&&Object.keys(data).length<cats.length||
+    cats.some(function(cat){return cat.key===mode&&!Array.isArray(data[cat.key])});
+  currentGroups=groups(listFor());
+  categoryTrigger.textContent=catTitle.textContent+(pending?'':' '+currentGroups.length);
+  catTotal.textContent=pending?'':' · '+currentGroups.length+' canais';
+  status.hidden=!!currentGroups.length;
+  if(!currentGroups.length)status.textContent=pending?'Carregando canais…':
+    (mode==='search'&&!term)?'Digite o nome de um canal.':'Nenhum canal encontrado.';
   var pool=Object.create(null),keep=[],focus=null;
   Array.prototype.forEach.call(channels.querySelectorAll('.channelButton'),function(b){pool[b.dataset.liveKey]=b});
   currentGroups.slice(0,displayLimit).forEach(function(g,index){
@@ -5909,7 +5940,8 @@ function liveUnifiedGrid(c){
   if(zap.length)rememberLiveChannels(zap,{category:categoryOf(zap[0]),name:catTitle.textContent,cursor:0,stack:[],next:null});
   updateCounts();scheduleRows();
   if(!selected&&currentGroups.length){
-   var first=currentGroups.find(function(g){return g.key===session.lastChannel})||currentGroups[0];
+   var first=wvLiveInitialChannel(currentGroups,session.lastChannel);
+   if(!first)return;
    var button=Array.prototype.find.call(channels.querySelectorAll('.channelButton'),function(b){return b.dataset.liveKey===first.key});
    openConfirmed(first,button,false);
    if(button&&!menuOpen&&(!shell.contains(document.activeElement)||document.activeElement===catButtons.recent&&currentGroups.length>1&&first.key!==currentGroups[0].key))liveGridFocus(button,channels)
@@ -6274,12 +6306,13 @@ function liveUnifiedGrid(c){
   var sheet=el('div','wvUnifiedDialog wvLiveCategorySheet');sheet.setAttribute('role','dialog');sheet.setAttribute('aria-modal','true');
   sheet.setAttribute('aria-label','Categorias de canais');sheet._wvPrevious=opener;
   var close=btn('Fechar',closeDialog);sheet.appendChild(el('h2','','Categorias de canais'));sheet.appendChild(close);
-  var rows=el('div','wvLiveCategoryRows');sheet.appendChild(rows);
+  var rows=el('div','wvLiveCategoryRows'),counts=sheet._wvCategoryCounts=Object.create(null);sheet.appendChild(rows);
   ['all','fav','recent'].concat(cats.map(function(cat){return cat.key})).forEach(function(key){
    var original=catButtons[key],cat=cats.find(function(entry){return entry.key===key});if(!original)return;
    var name=key==='all'?'Todos':key==='fav'?'Favoritos':key==='recent'?'Recentes':cat.name;
    var b=btn(name,function(){closeDialog();if(wvBackEnabled())mobileFilter=key!=='all';setMode(key,name)});
-   b.setAttribute('aria-pressed',String(key===mode));b.appendChild(el('small','',original._wvCount.textContent||'…'));rows.appendChild(b)
+   b.setAttribute('aria-pressed',String(key===mode));counts[key]=el('small','',original._wvCount.textContent);
+   b.appendChild(counts[key]);rows.appendChild(b)
   });
   shell.appendChild(sheet);liveGridFocus(rows.querySelector('[aria-pressed=true]')||close,rows)
  }
@@ -6395,9 +6428,11 @@ function liveUnifiedGrid(c){
  var source=direct?homeLiveCategories(version):Promise.resolve((v3.groups||[]).filter(function(g){return g.kind==='live'}).map(function(g){return {id:g.category,name:g.category}}));
  source.then(function(items){
   if(!valid())return;
-  cats=items.map(function(row,n){return {id:row.id,name:row.name,key:'cat-'+n}});
+  cats=items.map(wvLiveCategoryEntry);
   cats.forEach(function(cat){catButton(cat.key,cat.name)});
-  if(cats.length){var initial=cats.find(function(cat){return cat.id===session.lastCategory})||cats[0];setMode(initial.key,initial.name);setTimeout(populateAll,25)}else setMode('all','Todos');
+  var initial=cats.find(function(cat){return cat.id===String(session.lastCategory)});
+  if(initial)setMode(initial.key,initial.name);else setMode('all','Todos');
+  if(cats.length)setTimeout(populateAll,25);
   if(!menuOpen&&!shell.contains(document.activeElement))liveGridFocus(catButtons.recent,categories)
  }).catch(function(){if(valid())status.textContent='Não foi possível listar os canais.'})
 }
