@@ -4,7 +4,12 @@ buildscript {
 
     repositories {
         google()
-        mavenCentral()
+        // Fixed CI source; never fail over to a different host after HTTP 429.
+        if (System.getenv("WV_CI_USE_GOOGLE_CENTRAL_MIRROR") == "true") {
+            maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        } else {
+            mavenCentral()
+        }
     }
     dependencies {
         classpath 'com.android.tools.build:gradle:8.13.0'
@@ -19,7 +24,12 @@ apply from: "variables.gradle"
 allprojects {
     repositories {
         google()
-        mavenCentral()
+        // Fixed CI source; never fail over to a different host after HTTP 429.
+        if (System.getenv("WV_CI_USE_GOOGLE_CENTRAL_MIRROR") == "true") {
+            maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        } else {
+            mavenCentral()
+        }
     }
 }
 

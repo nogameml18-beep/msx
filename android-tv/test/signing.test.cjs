@@ -23,7 +23,7 @@ function run(t, override) {
   const gradle = path.join(dir, 'gradlew');
   fs.writeFileSync(gradle, `#!/usr/bin/env bash
 set -euo pipefail
-[[ "$*" == '--no-daemon :app:assembleRelease' ]]
+[[ "$*" == '--no-daemon --console=plain :app:assembleRelease' ]]
 [[ ! -v ANDROID_KEYSTORE_BASE64 ]]
 [[ $(cat "$ANDROID_KEYSTORE_PATH") == 'fixture-key' ]]
 [[ $(stat -c '%a' "$ANDROID_KEYSTORE_PATH") == '600' ]]
