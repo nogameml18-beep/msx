@@ -12,6 +12,23 @@ import java.util.Set;
 
 @CapacitorPlugin(name = "Playback")
 public class PlaybackPlugin extends Plugin {
+    private AppUpdater updater;
+
+    @Override
+    protected void handleOnPause() {
+        if (updater != null) updater.pause();
+    }
+
+    @Override
+    protected void handleOnResume() {
+        if (updater != null) updater.resume();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (updater != null) updater.destroy();
+    }
+
     @Override
     public void load() {
         // Install before Capacitor navigates. Older WebViews keep the web player.
@@ -30,9 +47,16 @@ public class PlaybackPlugin extends Plugin {
                     || uri.getHost() == null || uri.getUserInfo() != null) return;
                 getActivity().startActivity(new Intent(getActivity(), PlayerActivity.class).setData(uri));
             });
+        String version = "{versionCode:" + BuildConfig.VERSION_CODE
+            + ",versionName:" + org.json.JSONObject.quote(BuildConfig.VERSION_NAME)
+            + ",selfUpdateEnabled:" + BuildConfig.ENABLE_SELF_UPDATE + "}";
         WebViewCompat.addDocumentStartJavaScript(web,
             "if (window === top && location.pathname === '/tv') {"
-            + "window.WhoVisionNative = {playVideo(url) {"
+            + "window.WhoVisionNative = {getAppVersion(){return " + version + ";},playVideo(url) {"
             + "window.wvFullscreen.postMessage(url); return true; }}; }", origins);
+        if (BuildConfig.ENABLE_SELF_UPDATE) {
+            updater = new AppUpdater(getActivity(), web);
+            updater.install(origins);
+        }
     }
 }
