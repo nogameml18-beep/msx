@@ -99,20 +99,30 @@ def actor_title(value):
 
 def actor_matcher(person,films):
     target=actor_name(person)
-    years={}
+    aliases={}
+    posters=films if isinstance(films,dict) else {}
     for key,year in films or ():
-        years.setdefault(key,set()).add(year)
+        aliases.setdefault(key,{})[year]=posters.get((key,year),'')
+    def credit_matches(row):
+        year=known_year(row)
+        for name in (row.get('name'),row.get('original_title')):
+            possible=aliases.get(actor_title(name),{})
+            if year and year in possible:
+                yield possible[year]
+            elif len(possible)==1 and (not year or '' in possible):
+                yield next(iter(possible.values()))
     def match(row):
         fields=row.get('cast') or row.get('actors')
         if isinstance(fields,(list,str)) and target and any(
             target==actor_name(name) for name in string_list(fields,limit=80)
         ):return True
-        year=known_year(row)
-        for name in (row.get('name'),row.get('original_title')):
-            possible=years.get(actor_title(name),set())
-            if possible and ((year in possible or possible=={''}) if year else len(possible)==1):
-                return True
-        return False
+        return any(True for _ in credit_matches(row))
+    def poster(row):
+        # Only use a poster when the same title/year match supports it.
+        # Conflicting localized/original aliases must not choose a random image.
+        matches={url for url in credit_matches(row) if url}
+        return next(iter(matches)) if len(matches)==1 else ''
+    match.poster=poster
     return match
 
 
@@ -252,21 +262,28 @@ class Metadata:
         return self._query(('movie',query,year),fetch)
 
     def actor(self,ident):
-        """Return title/year aliases, an empty set for verified empty credits,
+        """Return title/year aliases mapped to public posters, an empty map for verified empty credits,
         or None when public metadata is not available."""
         if type(ident) is not int or not 1<=ident<=10**12:return None
         def fetch(deadline):
             data=self._request('person/'+str(ident)+'/movie_credits',{},deadline)
             if (not data or type(data.get('id')) is not int or data['id']!=ident
                 or not isinstance(data.get('cast'),list) or len(data['cast'])>1000):return None
-            matches=set()
+            matches={}
+            ambiguous=set()
             for row in rows(data['cast'],1000):
                 yr=genuine_date(row.get('release_date'))[:4]
                 if row.get('adult') is True:continue
                 for name in (row.get('title'),row.get('original_title')):
                     key=actor_title(name)
-                    if key:matches.add((key,yr))
-            return frozenset(matches)
+                    if not key:continue
+                    alias=(key,yr)
+                    poster=image(row.get('poster_path'),'w185')
+                    previous=matches.get(alias,'')
+                    if previous and poster and poster!=previous:ambiguous.add(alias)
+                    matches[alias]=poster or previous
+            for alias in ambiguous:matches[alias]=''
+            return matches
         return self._query(('actor',ident),fetch)
 
     def actor_by_name(self,name):

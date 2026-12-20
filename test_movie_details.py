@@ -170,7 +170,7 @@ class ActorFilmographyTests(unittest.TestCase):
                 'release_date':'2023-02-15'},{'title':'Adulto','adult':True}]}
         with patch.object(service,'_request',side_effect=request) as upstream:
             films=service.actor(341)
-            self.assertEqual(films,{('coracao perdido','2023'),('lost heart','2023')})
+            self.assertEqual(set(films),{('coracao perdido','2023'),('lost heart','2023')})
             self.assertEqual(service.actor(341),films)
             upstream.assert_called_once()
         match=md.actor_matcher('Átora',films)
@@ -189,9 +189,9 @@ class ActorFilmographyTests(unittest.TestCase):
                 return {'results':[{'id':341,'name':'Átora'},{'id':342,'name':'Átora B'}]}
             return {'id':341,'cast':[]}
         with patch.object(service,'_request',side_effect=request) as upstream:
-            self.assertEqual(service.actor_by_name('Atora'),set())
+            self.assertEqual(service.actor_by_name('Atora'),{})
             clock[0]=240
-            self.assertEqual(service.actor_by_name('Átora'),set())
+            self.assertEqual(service.actor_by_name('Átora'),{})
             self.assertEqual([x.args[0] for x in upstream.call_args_list],
                              ['search/person','person/341/movie_credits'])
         ambiguous=md.Metadata()
@@ -223,8 +223,9 @@ class ActorFilmographyHttpTests(unittest.TestCase):
         titles.extend([('Coração Perdido (2023) [4K] [DUB]','Romance'),
                        ('Long Lost Heart [LEG] HD','Romance'),('Coração Perdido (1985)','Romance'),
                        ('Filme adulto (2023)','XXX')])
+        covers={titles[691][0]:'http://posters.example.com/art/catalog.png'}
         server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(
-            ('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="{category}",{title}\n'
+            ('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="{category}" tvg-logo="{covers.get(title,"")}",{title}\n'
                 f'https://example.invalid/movie/cred/{i}.mp4\n'
                 for i,(title,category) in enumerate(titles))).encode()))
         version=server.CATALOG_V3.store.summary(device['code'])['version']
@@ -232,7 +233,7 @@ class ActorFilmographyHttpTests(unittest.TestCase):
         def request(endpoint,params,deadline):
             self.assertEqual(endpoint,'person/341/movie_credits')
             return {'id':341,'cast':[{'title':'Coração Perdido','original_title':'Long Lost Heart',
-                    'release_date':'2023-01-03'},{'title':'Filme adulto','release_date':'2023-01-03'},
+                    'release_date':'2023-01-03','poster_path':'/lost-heart.jpg'},{'title':'Filme adulto','release_date':'2023-01-03'},
                     {'title':'Filme inexistente','release_date':'2023-01-03'}]}
         service=md.Metadata()
         with patch.object(server,'MOVIE_METADATA',service),patch.object(service,'movie',return_value={
@@ -244,6 +245,11 @@ class ActorFilmographyHttpTests(unittest.TestCase):
                 self.assertEqual(found['actor_search_state'],'complete')
                 self.assertEqual({x['name'] for x in found['actor_results']},
                     {'Coração Perdido (2023) [4K] [DUB]','Long Lost Heart [LEG] HD'})
+                art={x['name']:x for x in found['actor_results']}
+                self.assertRegex(art['Coração Perdido (2023) [4K] [DUB]']['thumb'],r'^/api/device/artwork-thumb/')
+                self.assertEqual(art['Long Lost Heart [LEG] HD'].get('tmdb_poster'),
+                                 'https://image.tmdb.org/t/p/w185/lost-heart.jpg')
+                self.assertNotIn('http://posters.example.com',str(found))
                 self.assertNotIn('cred/',str(found))
                 self.assertEqual(self.post('/api/device/movie/details',{**payload,'actor':999})[0],404)
             with patch.object(service,'actor',return_value=None):

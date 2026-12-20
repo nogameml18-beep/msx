@@ -53,3 +53,38 @@ for(const [key,index] of [['ArrowDown',1],['ArrowRight',2],['ArrowDown',3],['Arr
 }
 assert.equal(c.wvMovieActorKey(actor,{repeat:false},'Enter'),true);
 assert.equal(opened,1);
+
+// The artwork loader tries the catalog grant first, then the TMDB alternative,
+// and returns clean initials only when every source fails.
+c.homePosterOptions=row=>row.thumb?[{url:row.thumb}]:[];
+c.homeArtSize=value=>value||'';
+const makeNode=(tag,cls,text)=>({
+ tag,cls,text,children:[],setAttribute(){},
+ removeAttribute(k){delete this[k];},
+ appendChild(child){this.children.push(child);child.parentNode=this;},
+ removeChild(child){this.children.splice(this.children.indexOf(child),1);child.parentNode=null;}
+});
+c.el=makeNode;
+c.setTimeout=()=>123;c.clearTimeout=()=>{};
+c.wvMovieUi={initials:vm.runInNewContext(component.slice(0,component.indexOf('function filmTitle'))+'return initials;})(this)')};
+const panel={};c.wvMovieActorPanel=panel;c.wvMovieActorCancelImages(panel);
+const boxes=Array.from({length:5},()=>makeNode('span','wvActorPoster'));
+const row={thumb:'/api/device/artwork-thumb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+ tmdb_poster:'https://image.tmdb.org/t/p/w185/actor-result.jpg'};
+boxes.forEach(box=>c.wvMovieActorPoster(panel,box,row,'Vitória (2025) [DUB]'));
+c.wvMovieActorPump(panel);
+assert.equal(panel._wvActorLoading.length,3);
+assert.equal(boxes[0].children[1].src,row.thumb);
+assert.equal(boxes[3].children[1].src,undefined);
+assert.equal(boxes[0].children[0].hidden,true);
+boxes[0].children[1].onerror();
+assert.equal(boxes[0].children[1].src,row.tmdb_poster);
+boxes[0].children[1].onload();
+assert.equal(boxes[3].children[1].src,row.thumb);
+boxes[1].children[1].onerror();
+boxes[1].children[1].onerror();
+assert.equal(boxes[1].children[0].hidden,false);
+assert.equal(boxes[1].children[0].text,'VI');
+assert.equal(boxes[1].children.length,1);
+c.wvMovieActorCancelImages(panel);
+assert.equal(boxes[3].children[1].src,undefined);
