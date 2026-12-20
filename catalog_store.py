@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from urllib.parse import urlsplit
 from parental_categories import adult_category
+from catalog_taxonomy import clean_categories
 
 MAX_ITEMS = 2_000_000
 MAX_BYTES = 1_000_000_000
@@ -383,8 +384,15 @@ class CatalogStore:
                 (storage,kind))]
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['name'])
+            groups=clean_categories(groups)
+            visible_categories={group['id'] for group in groups}
             args=[storage,kind]
             clauses=['i.version=?','i.kind=?']
+            if visible_categories:
+                clauses.append('i.category IN ('+','.join('?' for _ in visible_categories)+')')
+                args.extend(sorted(visible_categories))
+            else:
+                clauses.append('0')
             restricted=parental_filter and (category in (None,'') or not adult_category_open or bool(query) or recent_only)
             if restricted:clauses.append('NOT wv_adult_category(i.category)')
             if category not in (None,''):

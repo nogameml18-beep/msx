@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, parse_qs, unquote, quote
 from http.cookies import CookieError, SimpleCookie
 from catalog_jobs import CatalogJobs, validate_url
 from parental_categories import adult_category
+from catalog_taxonomy import clean_categories
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
@@ -5011,7 +5012,7 @@ function mountMsxVod(c,kind){
   });
   buttons=Array.prototype.slice.call(shortcuts.children).concat(Array.prototype.slice.call(categories.children));
   buttons.forEach(function(b,n){buttonIndexes.set(b,n)});
-  var personal={continue:personalRows('continue').length,favorite:personalRows('favorite').length,recent:recentTotal,all:catalogTotal};
+   var personal={continue:personalRows('continue').length,favorite:personalRows('favorite').length,recent:recentTotal,all:catalogTotal};
   catalogCategories.forEach(function(g){personal['group:'+String(g.id)]=g.count});
   buttons.forEach(function(b){
    var key=b.dataset.vodCategory,n=personal[key],on=key===selected;
@@ -5022,7 +5023,8 @@ function mountMsxVod(c,kind){
  }
  function updateCategoryIndex(groups){
   if(!Array.isArray(groups))return;
-  catalogCategories=groups;categoryIndex=new Map(groups.map(function(g){return [String(g.id),g]}))
+  catalogCategories=groups.filter(function(g){return g&&g.id!=null&&String(g.name||'').trim()&&Number.isFinite(Number(g.count))&&Number(g.count)>0});
+  categoryIndex=new Map(catalogCategories.map(function(g){return [String(g.id),g]}))
  }
  function normalize(row){
   var id=String(row.category==null?'':row.category),cat=categoryIndex.get(id);
@@ -5169,7 +5171,9 @@ function mountMsxVod(c,kind){
   b.dataset.vodIndex=String(n);b.dataset.itemKey=itemKey(i);
   b.setAttribute('aria-label',i.name||'Sem título');
   if(src){poster.alt='';poster.loading='eager';poster.referrerPolicy='no-referrer';poster.width=185;poster.height=278;poster._wvPosterSrc=src;
+   var posterRetry=0;
    poster.onerror=function(){
+    if(posterRetry++===0){setTimeout(function(){if(poster.isConnected)poster.src=src},180);return}
     if(posterCandidates.length){src=posterCandidates.shift();poster.src=src;return}
     var label=el('span','wvVodPoster wvVodPosterFallback',kind==='movie'?'Filme':'Série');
     if(poster.parentNode)poster.parentNode.replaceChild(label,poster)
@@ -14486,6 +14490,10 @@ class Handler(BaseHTTPRequestHandler):
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
                 if path.endswith('/summary'):
                     result=store.summary(owner,parental_filter=parental_filter);version=result['version']
+                    cleaned=clean_categories([dict(g,id=g['category'],name=g['category']) for g in result['groups']],keep_unknown=True)
+                    positions={row['id']:index for index,row in enumerate(cleaned)}
+                    result['groups']=[g for g in result['groups'] if g['category'] in positions]
+                    result['groups'].sort(key=lambda g:(g['kind'],positions[g['category']]))
                 elif path.endswith('/page'):
                     result=store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),after=d.get('after',0),limit=d.get('limit',60),version=d.get('version'),parental_filter=parental_filter)
                     version=result['version']

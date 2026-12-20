@@ -1,5 +1,6 @@
 from parental_categories import adult_category
 from catalog_store import channel_group
+from catalog_taxonomy import clean_categories
 """On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
 
 Provider credentials remain server-side. The caller must authorize the selected
@@ -305,6 +306,7 @@ class XtreamDirect:
         # by a VOD endpoint is excluded, never reclassified into another section.
         if kind!='live':
             rows=[row for row in rows if not channel_group(row['name'])]
+        rows=clean_categories(rows,keep_unknown=True)
         if parental_filter:
             for row in rows:row['adult']=adult_category(row['name'])
         return rows
@@ -487,6 +489,11 @@ class XtreamDirect:
             source_rows=groups.get(category,[]) if category is not None else visible
             counts=[dict(id=k,name=v,count=len(groups[k])) for k,v in names.items()]
             catalog_total=len(visible)
+        counts=clean_categories(counts,keep_unknown=True)
+        valid_ids={row['id'] for row in counts}
+        if all_rows is not None:
+            visible=[row for row in visible if row['category'] in valid_ids]
+            source_rows=[row for row in source_rows if row['category'] in valid_ids]
         if parental_filter:
             for count in counts:count['adult']=count['id'] in adult
         # Neither text search nor Recém adicionados can inherit an explicit
