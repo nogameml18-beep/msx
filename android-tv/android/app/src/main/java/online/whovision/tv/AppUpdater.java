@@ -46,7 +46,9 @@ final class AppUpdater {
                 (view, message, origin, main, reply) -> {
                     if (!BuildConfig.ENABLE_SELF_UPDATE || !main || destroyed || busy
                             || message.getType() != WebMessageCompat.TYPE_STRING
-                            || view.getUrl() == null || !"/tv".equals(Uri.parse(view.getUrl()).getPath())) return;
+                            || view.getUrl() == null) return;
+                    Uri page = Uri.parse(view.getUrl());
+                    if (!"/tv".equals(page.getPath()) || "msx".equals(page.getQueryParameter("from"))) return;
                     String url = message.getData();
                     busy = true;
                     worker.execute(() -> download(url));

@@ -45,3 +45,32 @@ permissões e a depuração, e defina a estratégia de assinatura de produção.
 
 Homologação física: instalar em Android TV e em TV Box, conferir a abertura
 em paisagem, setas/OK/Voltar, login/ativação, reprodução e retorno ao launcher.
+
+## Atualização no APK
+
+O APK 1.1.0 (código 2) é a primeira base com verificação de versão. Instale a
+base uma vez. Para as próximas versões, incremente versionCode e versionName em
+android/app/build.gradle. Assine todos os APKs de distribuição com a mesma chave
+privada, mantida fora do repositório. Os APKs debug de runners diferentes podem
+ter chaves diferentes e não servem como canal estável de distribuição.
+
+1. Hospede o APK assinado em uma URL HTTPS direta, pública, sem redirecionamento
+   e com Content-Length para progresso intermediário. Limite de 256 MiB.
+2. Configure na Railway ANDROID_LATEST_VERSION_CODE e ANDROID_LATEST_VERSION_NAME
+   conforme o APK, ANDROID_LATEST_APK_URL, ANDROID_LATEST_CHANGELOG e
+   ANDROID_UPDATE_MANDATORY=false. Confira GET /api/android/version. Remova a
+   URL para suspender o anúncio. Só ative obrigatoriedade após homologar.
+3. Teste a abertura e Configurações → Atualização do aplicativo em celular e TV.
+   Confira o retorno da permissão, cancelamento, instalação e persistência do
+   MAC e das listas. Android 8+ pode pedir autorização por aplicativo.
+4. Para o pacote da loja use ./gradlew :app:bundleRelease -PENABLE_SELF_UPDATE=false
+   na pasta android. Desativa a ponte de instalação e remove a permissão no release.
+
+O WebView precisa de WEB_MESSAGE_LISTENER e DOCUMENT_START_SCRIPT. A interface
+é injetada somente no documento principal de /tv do domínio WhoVision. O arquivo
+de teste usa Playwright e Chromium, intercepta as requisições e simula a ponte.
+Salve o HTML da rota /tv em tv.html e execute na pasta android-tv:
+
+    python test/test_update_ui.py tv.html
+
+CHROMIUM pode indicar o executável. O teste não instala um APK nem usa contas reais.

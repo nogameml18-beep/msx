@@ -1,6 +1,11 @@
 apply plugin: 'com.android.application'
 
+def selfUpdate = providers.gradleProperty("ENABLE_SELF_UPDATE").orElse("true").get().toBoolean()
+
 android {
+    if (!selfUpdate) {
+        sourceSets.release.manifest.srcFile 'src/play/AndroidManifest.xml'
+    }
     buildFeatures { buildConfig = true }
     namespace = "online.whovision.tv"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -11,7 +16,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 2
         versionName "1.1.0"
-        buildConfigField "boolean", "ENABLE_SELF_UPDATE", providers.gradleProperty("ENABLE_SELF_UPDATE").orElse("true").get().toBoolean().toString()
+        buildConfigField "boolean", "ENABLE_SELF_UPDATE", selfUpdate.toString()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
