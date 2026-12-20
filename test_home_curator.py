@@ -16,3 +16,11 @@ class HomeCuratorTests(unittest.TestCase):
         self.assertEqual({r['id'] for r in result},{2,3,4,5})
         self.assertEqual(rows[1]['name'],'Duna [4K] [LEG]')
         self.assertEqual(title_key('Duna 2 [HD]'),'duna 2')
+
+
+class CatalogueWithoutArtworkTests(unittest.TestCase):
+    def test_modern_catalog_keeps_real_titles_even_without_provider_art(self):
+        known={'kind':'movie','name':'Título A','logo':'https://cdn.example.net/poster.jpg'}
+        unknown={'kind':'movie','name':'Título B','logo':''}
+        self.assertEqual(rank([unknown,known],'movie',{}),[known])
+        self.assertEqual(rank([unknown,known],'movie',{},include_without_art=True),[known,unknown])

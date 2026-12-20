@@ -133,7 +133,7 @@ class MovieDetailsUITests(unittest.TestCase):
         page=self.open(390,844,touch=True)
         self.show(page,{'title':'<img onerror=throw 1>','backdrop':'javascript:throw 1'})
         expect(page.get_by_role('heading',name='<img onerror=throw 1>')).to_be_visible()
-        expect(page.get_by_text('Sem sinopse para este título.', exact=True)).to_be_visible()
+        expect(page.locator('#detailSynopsis')).to_be_hidden()
         expect(page.locator('.wvmdBackdrop img')).to_have_count(0)
         expect(page.get_by_role('heading',name='Elenco')).to_have_count(0)
         expect(page.get_by_role('button',name='⚙ Configurações')).to_have_count(0)

@@ -85,6 +85,34 @@ def identifier(value):
     if not SAFE_ID.fullmatch(s):raise ValueError('Identificador inválido na resposta do provedor')
     return s
 
+def _with_provider_artwork(item,raw,source):
+    """Expose dynamic aliases only to an authenticated JPEG grant caller."""
+    private=tuple(s for s in source.get('auth',{}).values() if isinstance(s,str) and s)
+    logo=[raw.get(key) for key in ('stream_icon','poster','cover','cover_big','movie_image','logo')]
+    backdrop=raw.get('backdrop_path') or raw.get('backdrop') or raw.get('backdrops') or []
+    item['logo']=''
+    for field,candidates in (('logo',logo),('backdrop',backdrop)):
+        if isinstance(candidates,str):candidates=[candidates]
+        if not isinstance(candidates,list):continue
+        for val in candidates[:6]:
+            if not isinstance(val,str) or len(val)>2048 or not re.match(r'^https?://',val,re.I):continue
+            try:
+                url=urlsplit(val)
+                port=url.port
+                if (not url.hostname or url.username or url.password or url.fragment or port==0
+                    or any(ch.isspace() or ord(ch)<32 for ch in val) or '\\' in val):continue
+                item.setdefault('_relay_'+field,val)
+                path=unquote(url.path)
+                # Safe existing HTTPS direct fallback only. Signed/custom-port
+                # originals and URLs containing provider credentials stay opaque.
+                if not item.get(field) and url.scheme=='https' and not url.query and not port and not any(
+                        secret in path.split('/') or len(secret)>=6 and secret.lower() in path.lower()
+                        for secret in private):
+                    item[field]=val
+            except ValueError:continue
+    return item
+
+
 class XtreamDirect:
     def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL,account_opener=None):
         self.opener=opener
@@ -310,7 +338,7 @@ class XtreamDirect:
             return (kind,identifier(ident),ext,parent) if with_parent else (kind,identifier(ident),ext)
         except Exception:raise ValueError('Item inválido, expirado ou não autorizado') from None
 
-    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False):
+    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False,relay_art=False):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         category=identifier(category)
         allowed={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
@@ -347,12 +375,13 @@ class XtreamDirect:
                                   str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or ''))
                     if year:item['year']=year[1]
                 if parental_filter:item['adult']=adult_category(allowed[category])
+                if relay_art:_with_provider_artwork(item,row,source)
                 selected.append(item)
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
     def vod_browse(self,owner,revision,source,kind,category=None,*,order='az',query='',offset=0,
-                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,release_year=None):
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,release_year=None,relay_art=False):
         """Return one sorted window of permitted VOD; never sign the whole catalogue."""
         from home_curator import number
         if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):
@@ -404,31 +433,44 @@ class XtreamDirect:
             if kind=='movie' and not SAFE_EXT.fullmatch(str(raw.get('container_extension') or 'mp4')):return None
             name=str(raw.get('name') or 'Sem título')[:240]
             row=dict(id=ident,kind=kind,category=group,category_name=names[group],name=name,
-                     _search=' '.join(search_terms(name)),added_at=added_timestamp(raw.get('added') or raw.get('last_modified'),now),
-                     rating=min(10,number(raw.get('rating')) or number(raw.get('rating_5based'))*2))
+                     _search=' '.join(search_terms(name)),added_at=added_timestamp(raw.get('added') or raw.get('last_modified'),now))
+            rating=number(raw.get('rating')) or number(raw.get('rating_5based'))*2
+            if 0<rating<=10:row['rating']=rating
             year=re.match(r'^((?:18|19|20|21)[0-9]{2})',str(raw.get('year') or raw.get('releaseDate') or raw.get('releasedate') or ''))
             if year:row['year']=year[1]
             if not year:
                 selected=re.search(r'[(\[]((?:19|20)[0-9]{2})[)\]]',name)
                 if selected:row['year']=selected[1]
-            for field,cap in (('genre',100),('duration',32),('plot',300)):
-                value=raw.get(field)
-                if isinstance(value,str) and value.strip():row[field]=value.strip()[:cap]
+            for field,aliases,cap in (('genre',('genre','genres'),100),
+                    ('duration',('duration','runtime','duration_minutes'),32),
+                    ('plot',('plot','description','overview','synopsis'),300)):
+                for alias in aliases:
+                    value=raw.get(alias)
+                    if type(value) in (int,float):value=str(value)
+                    if isinstance(value,str) and value.strip() and value.strip().lower() not in ('-','n/a','null','undefined'):
+                        row[field]=value.strip()[:cap]
+                        break
             seasons=str(raw.get('seasons_count') or raw.get('season_count') or raw.get('seasons') or '')
             if kind=='series' and seasons.isdecimal() and len(seasons)<=4:row['seasons']=int(seasons)
-            for field,candidates in (('logo',[raw.get('stream_icon') or raw.get('cover')]),
-                                     ('backdrop',raw.get('backdrop_path') or raw.get('backdrop') or [])):
+            for field,candidates in (('logo',[raw.get(key) for key in
+                                    ('stream_icon','poster','cover','cover_big','movie_image','logo')]),
+                                     ('backdrop',raw.get('backdrop_path') or raw.get('backdrop') or raw.get('backdrops') or [])):
                 if isinstance(candidates,str):candidates=[candidates]
                 if not isinstance(candidates,list):continue
-                for val in candidates[:4]:
-                    if not isinstance(val,str) or len(val)>1024 or not re.match(r'^https?://',val,re.I):continue
-                    try:u=urlsplit(val)
-                    except ValueError:continue
+                for val in candidates[:6]:
+                    if not isinstance(val,str) or len(val)>2048 or not re.match(r'^https?://',val,re.I):continue
                     try:
-                        if not u.hostname or u.username or u.password or u.query or u.fragment or (field=='backdrop' and u.scheme!='https'):continue
-                        if any(str(secret) in unquote(u.path).split('/') for secret in source.get('auth',{}).values() if secret):continue
+                        u=urlsplit(val)
+                        if not u.hostname or u.username or u.password or u.fragment:continue
+                        # Keep dynamic/signed URL choices internal. The authenticated
+                        # HTTP response never copies these fields into a card.
+                        row.setdefault('_relay_'+field,val)
+                        if field in row or u.query or u.port is not None or (field=='backdrop' and u.scheme!='https'):continue
+                        if any(secret and (secret in unquote(u.path).split('/') or
+                               len(secret)>=6 and secret.lower() in unquote(u.path).lower())
+                               for secret in source.get('auth',{}).values()):continue
+                        row[field]=val
                     except ValueError:continue
-                    row[field]=val;break
             return row
 
         # Bound simultaneous normalization of large upstream JSON responses.
@@ -489,7 +531,7 @@ class XtreamDirect:
         alpha=lambda row:(row['_search'],row['category'],row['id'])
         keys={'az':alpha,'za':alpha,'recent':lambda r:(-(r['added_at'] or 0),*alpha(r)),
               'year':lambda r:(-int(r.get('year') or 0),*alpha(r)),
-              'rating':lambda r:(-float(r['rating']),*alpha(r))}
+              'rating':lambda r:(-float(r.get('rating',0)),*alpha(r))}
         if filtered is None:
             filtered=[r for r in source_rows if (not recent_only or (r['added_at'] or 0)>=threshold)
                       and (not release_year or r.get('year')==release_year) and all(term in r['_search'] for term in terms)]
@@ -510,15 +552,16 @@ class XtreamDirect:
                 'partial_all':all_rows is None and category is None and not query and not recent_only,
                 'recent_total':recent_count,
                 'total':len(filtered),'next':offset+limit if offset+limit<len(filtered) else None,
-                'items':[{**{k:v for k,v in row.items() if k!='_search'},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
+                'items':[{**{k:v for k,v in row.items() if k!='_search' and (relay_art or not k.startswith('_relay_'))},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
 
-    def home_candidates(self,owner,revision,source,kind,*,tokenize=True,parental_filter=False):
+    def home_candidates(self,owner,revision,source,kind,*,tokenize=True,parental_filter=False,provider_artwork=False):
         """Bounded candidate scan of authorized VOD only; no details fan-out."""
         if kind not in ('movie','series'):raise ValueError('Tipo inválido')
         from home_curator import number, popularity, rank, valid_art
-        from artwork_thumbs import static_url
+        from artwork_thumbs import static_url, provider_url
         credentials=tuple(source.get('auth',{}).values())
         def relay_art(value):
+            if provider_artwork:return provider_url(value,credentials) is not None
             return isinstance(value,str) and value.startswith('http://') and static_url(value,credentials) is not None
         categories={c['id']:c['name'] for c in self.categories(owner,revision,source,kind) if not parental_filter or not adult_category(c['name'])}
         if not categories:return []
@@ -531,18 +574,19 @@ class XtreamDirect:
                 if not isinstance(row,dict):continue
                 category=str(row.get('category_id',''))
                 if category not in categories or (expected is not None and expected!=category):continue
-                images=[row.get(field) for field in ('stream_icon','cover','cover_big','movie_image')]
-                logo=next((url for url in images if valid_art(url)),None)
+                images=[row.get(field) for field in ('stream_icon','cover','cover_big','movie_image','poster','logo','tvg-logo')]
+                logo=next((url for url in images if valid_art(url) and (not provider_artwork or provider_url(url,credentials,tmdb=True))),None)
                 if logo is None:logo=next((url for url in images if relay_art(url)),None)
-                if logo is None:continue
+                if not logo and not provider_artwork:continue
                 try:ident=identifier(row.get(id_field))
                 except ValueError:continue
                 ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
                 if (kind=='movie' and not SAFE_EXT.fullmatch(ext)) or (category,ident) in records:continue
-                name=str(row.get('name') or 'Sem título')[:240]
+                name=str(row.get('name') or '').strip()[:240]
+                if not name:continue
                 date=str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or '')
                 item={'name':name,'id':ident,'category':category,
-                      'category_name':categories[category],'kind':kind,'logo':logo,
+                      'category_name':categories[category],'kind':kind,'logo':logo or '',
                       'year':date[:10],'rating':number(row.get('rating')) or number(row.get('rating_5based'))*2,
                       'added_at':added_timestamp(row.get('added'),now)}
                 # Lightweight metadata already present in the VOD listing.
@@ -561,7 +605,7 @@ class XtreamDirect:
                 try:collect(self._cached(owner,revision,source,action,category_id=category),category)
                 except (ValueError,OSError):continue
                 if len(records)>=100:break
-        ranked=rank((item for item,_ in records.values()),kind,popularity(kind),now,relay_art=relay_art)
+        ranked=rank((item for item,_ in records.values()),kind,popularity(kind),now,relay_art=relay_art,include_without_art=provider_artwork)
         if not tokenize:
             # Signed or source-scoped artwork stays in memory only. Provider
             # host paths may contain credentials even with no query string.
@@ -581,7 +625,7 @@ class XtreamDirect:
         return [dict(item,token=self._token(owner,revision,kind,item['id'],records[(item['category'],item['id'])][1]))
                 for item in ranked]
 
-    def resolve_item(self,owner,revision,source,kind,category,ident,*,artwork=False,media_meta=False):
+    def resolve_item(self,owner,revision,source,kind,category,ident,*,artwork=False,media_meta=False,provider_metadata=False,relay_art=False):
         """Refresh a favorite from the current authorized category, never trust client URLs."""
         ident=identifier(ident);category=identifier(category)
         if kind not in KINDS:raise ValueError('Tipo inválido')
@@ -601,6 +645,9 @@ class XtreamDirect:
                   'logo':logo,'token':self._token(owner,revision,kind,ident,ext)}
             if media_meta and kind in ('movie','series'):
                 item['_native_hints']=self.native_hints(row, names[category], ext)
+            if provider_metadata:
+                # Internal caller only; normalize/redact before JSON output.
+                item['_provider_metadata']=row
             if artwork and kind in ('movie','series'):
                 from home_snapshot import public_art
                 if public_art(logo):
@@ -611,10 +658,11 @@ class XtreamDirect:
                     if (parsed.hostname.rstrip('.').lower()!=provider.rstrip('.').lower()
                         and not any(part in path.split('/') or len(part)>=6 and part in path for part in auth)):
                         item['snapshot_logo']=logo
+            if relay_art:_with_provider_artwork(item,row,source)
             return item
         raise ValueError('Conteúdo não está mais disponível nesta lista')
 
-    def search(self,owner,revision,source,query,cursor=None,limit=60,*,parental_filter=False):
+    def search(self,owner,revision,source,query,cursor=None,limit=60,*,parental_filter=False,relay_art=False):
         """Search every category progressively, at most one category per request.
         Cursor encodes position only; all categories are checked against current credentials.
         """
@@ -630,7 +678,7 @@ class XtreamDirect:
             if parental_filter:cats=[cat for cat in cats if not adult_category(cat['name'])]
             if ci>=len(cats):ki+=1;ci=0;offset=0;continue
             cat=cats[ci]
-            page=self.page(owner,revision,source,kind,cat['id'],offset=offset,limit=limit,query=query,parental_filter=parental_filter)
+            page=self.page(owner,revision,source,kind,cat['id'],offset=offset,limit=limit,query=query,parental_filter=parental_filter,relay_art=relay_art)
             for item in page['items']:item['category_name']=cat['name']
             nxt={'kind':ki,'category':ci,'offset':page['next']} if page['next'] is not None else {'kind':ki,'category':ci+1,'offset':0}
             return {'version':revision,'items':page['items'],'next':nxt,'scanned':cat['name']}
@@ -660,7 +708,9 @@ class XtreamDirect:
         related=[]
         for raw in source_rows:
             if vod_row_category(raw,names,adults)!=category:continue
-            if str(raw.get('stream_id'))==ident:item=complete(raw,category)
+            if str(raw.get('stream_id'))==ident:
+                item=complete(raw,category)
+                if item:item['_provider_metadata']=raw
             if len(related)<300:
                 candidate=complete(raw,category)
                 if candidate:related.append(candidate)
@@ -718,7 +768,7 @@ class XtreamDirect:
             return [],False
         return result if done.wait(timeout) else ([],False)
 
-    def details(self,owner,revision,source,kind,category,ident):
+    def details(self,owner,revision,source,kind,category,ident,*,provider_metadata=False):
         item=self.resolve_item(owner,revision,source,kind,category,ident)
         if kind not in ('movie','series'):return {}
         action='get_vod_info' if kind=='movie' else 'get_series_info'
@@ -735,6 +785,7 @@ class XtreamDirect:
                                       for value,items in episodes.items())
             elif isinstance(data.get('seasons'),list):
                 result['seasons']=len(data['seasons'])
+        if provider_metadata:return dict(info,**result)
         for key,aliases in {'plot':('plot','description'),'genre':('genre',),'cast':('cast','actors'),'director':('director',),'year':('releasedate','releaseDate','year'),'duration':('duration',),'rating':('rating',)}.items():
             for alias in aliases:
                 value=info.get(alias)

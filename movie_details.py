@@ -1,8 +1,10 @@
 """Normalized, bounded metadata for an already authorized movie."""
+import hashlib
 import json
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 import unicodedata
@@ -16,13 +18,14 @@ from home_curator import _FixedHostRedirects, title_key
 _YEAR=re.compile(r'(?:18|19|20|21)\d{2}')
 _TITLE_YEAR=re.compile(r'[\[(]((?:18|19|20|21)\d{2})[\])]')
 _IMAGE=re.compile(r'/[a-zA-Z0-9_-]{1,100}\.jpg')
+_EMPTY=frozenset(('-', '--', '—', 'n/a', 'null', 'none', 'undefined', 'sem título', 'sem sinopse', 'sem sinopse para este título.', 'sinopse não disponível.'))
 _SENSITIVE=re.compile(r'://|\b(?:token|password|username|api[_-]?key)\s*=',re.I)
 
 
 def text(value,limit=240,private=()):
     if not isinstance(value,str):return ''
     value=' '.join(value.split())
-    if (_SENSITIVE.search(value) or
+    if (value.casefold() in _EMPTY or _SENSITIVE.search(value) or
         any(isinstance(secret,str) and secret and
             (re.search(r'(?<!\w)'+re.escape(secret)+r'(?!\w)',value,re.I)
              or len(secret)>=6 and secret.lower() in value.lower()) for secret in private)):
@@ -169,21 +172,64 @@ def series_title(value):
 
 def normalize(item,info=None,tmdb=None,*,private=()):
     provider=info if isinstance(info,dict) else {}
+    ingested=item.get('_provider_metadata')
+    ingested=ingested if isinstance(ingested,dict) else {}
     movie=tmdb if isinstance(tmdb,dict) else {}
-    p=lambda *names:next((provider[n] for n in names if provider.get(n) not in (None,'',[])),None)
     clean=lambda value,limit=240:text(value,limit,private)
-    trusted_title=clean(item.get('name')) or 'Sem título'
+
+    def source(*names,validate=lambda v:v):
+        # An invalid value in an earlier alias must not mask a valid later one.
+        for record in (provider,ingested,item):
+            for key in names:
+                value=validate(record.get(key))
+                if value or value==0:return value
+        return None
+
+    def names(*keys):
+        return source(*keys,validate=lambda v:string_list(v,private))
+
+    def fields(*keys,limit=240):
+        return source(*keys,validate=lambda v:clean(v,limit))
+
+    def allowed_art(value):
+        if not isinstance(value,str) or len(value)>2048:return ''
+        return value if value.startswith(('http://','https://')) else ''
+
+    def arts(value):
+        return [url for entry in (value[:4] if isinstance(value,list) else [value])
+                if (url:=allowed_art(entry))]
+
+    def year_of(value):
+        return known_year({'year':value})
+
     credits=movie.get('credits') if isinstance(movie.get('credits'),dict) else {}
     crew=rows(credits.get('crew'),120)
-    cast=[dict(name=name,character=clean(person.get('character'),120),photo=image(person.get('profile_path'),'w185'),
-               **({'id': ident,'tmdb_person_id': ident} if (ident:=number(person.get('id'),1,10**12,True)) else {}))
-          for person in rows(credits.get('cast'),24) if (name:=clean(person.get('name'),100))]
-    if not cast:
-        local_cast=p('cast','actors') or item.get('cast') or item.get('actors')
-        for person in rows(local_cast,24):
+    public_cast=[dict(name=name,character=clean(person.get('character'),120),photo=image(person.get('profile_path'),'w185'),
+                      **({'id': ident,'tmdb_person_id': ident}
+                         if (ident:=number(person.get('id'),1,10**12,True)) else {}))
+                 for person in rows(credits.get('cast'),24) if (name:=clean(person.get('name'),100))]
+
+    def cast_of(raw):
+        if isinstance(raw,str):raw=string_list(raw,private,24)
+        if not isinstance(raw,list):return []
+        cast=[]
+        for person in raw[:24]:
+            if not isinstance(person,dict):person={'name':person}
             name=clean(person.get('name'),100)
-            if name:cast.append(dict(name=name,character=clean(person.get('character'),120),photo=''))
-        if not cast:cast=[dict(name=name,character='',photo='') for name in string_list(local_cast,private,24)]
+            if name:
+                cast.append(dict(name=name,character=clean(person.get('character'),120),
+                                 photo=allowed_art(person.get('photo') or person.get('profile_url'))))
+        return cast
+
+    cast=source('cast','actors',validate=cast_of)
+    if cast:
+        for local in cast:
+            matching=[person for person in public_cast if actor_name(person['name'])==actor_name(local['name'])]
+            if len(matching)!=1:continue
+            match=matching[0]
+            for key in ('character','photo','id','tmdb_person_id'):
+                if not local.get(key) and match.get(key):local[key]=match[key]
+    else:cast=public_cast
     cert=''
     releases=movie.get('release_dates') if isinstance(movie.get('release_dates'),dict) else {}
     for region in rows(releases.get('results'),200):
@@ -191,27 +237,33 @@ def normalize(item,info=None,tmdb=None,*,private=()):
             cert=next((value for row in rows(region.get('release_dates'),32)
                       if (value:=clean(row.get('certification'),20))),'')
             break
-    released=genuine_date(movie.get('release_date')) or genuine_date(p('release_date','releasedate','releaseDate'))
-    yr=released[:4] or known_year({'year':p('year','releasedate','releaseDate') or item.get('year'),'name':trusted_title})
-    rt=duration(movie.get('runtime')) or duration(p('duration_minutes','runtime','duration'))
+
+    title=fields('name','title') or clean(movie.get('title'))
+    provider_release=source('release_date','releasedate','releaseDate',validate=genuine_date)
+    provider_year=source('year','release_date','releasedate','releaseDate',validate=year_of) or known_year({'name':title})
+    public_release=genuine_date(movie.get('release_date'))
+    released=provider_release or (public_release if not provider_year or public_release[:4]==provider_year else '')
+    yr=provider_year or released[:4]
+    rt=source('duration_minutes','runtime','duration',validate=duration)
     if not rt:
-        secs=number(p('duration_secs'),60,36000,True)
-        rt=round(secs/60) if secs else None
-    rating=number(movie.get('vote_average'),0.1,10)
-    if rating is None:rating=number(p('rating','vote_average'),0.1,10)
-    return dict(title=clean(movie.get('title')) or clean(p('name','title')) or trusted_title,
-        original_title=clean(movie.get('original_title')) or clean(p('original_title','o_name')),
-        release_date=released,year=yr,genres=string_list(movie.get('genres') or p('genre','genres'),private),
-        runtime_minutes=rt,certification=cert or clean(p('certification','mpaa'),20),
-        rating=rating,vote_count=number(movie.get('vote_count') or p('vote_count'),0,10**9,True),
-        countries=string_list(movie.get('production_countries') or p('country','countries'),private),
-        studios=string_list(movie.get('production_companies') or p('production_company','studios'),private),
-        tagline=clean(movie.get('tagline') or p('tagline'),500),
-        overview=clean(movie.get('overview'),4000) or clean(p('plot','description','overview'),4000),
-        directors=string_list([r for r in crew if r.get('job')=='Director'],private) or string_list(p('director'),private),
-        writers=string_list([r for r in crew if r.get('job') in ('Writer','Screenplay','Story')],private) or string_list(p('writer','writers'),private),
+        secs=source('duration_secs',validate=lambda v:number(v,60,36000,True))
+        rt=round(secs/60) if secs else duration(movie.get('runtime'))
+    rating=source('rating','vote_average',validate=lambda v:number(v,0.1,10))
+    votes=source('vote_count',validate=lambda v:number(v,0,10**9,True))
+    return dict(title=title,original_title=fields('original_title','o_name') or clean(movie.get('original_title')),
+        release_date=released,year=yr,genres=names('genre','genres') or string_list(movie.get('genres'),private),
+        runtime_minutes=rt,certification=fields('certification','mpaa','rated',limit=20) or cert or clean(movie.get('certification'),20),
+        rating=rating if rating is not None else number(movie.get('vote_average'),0.1,10),
+        vote_count=votes if votes is not None else number(movie.get('vote_count'),0,10**9,True),
+        countries=names('country','countries','production_countries') or string_list(movie.get('production_countries'),private),
+        studios=names('production_company','studios','production_companies') or string_list(movie.get('production_companies'),private),
+        tagline=fields('tagline',limit=500) or clean(movie.get('tagline'),500),
+        overview=fields('plot','description','overview','synopsis',limit=4000) or clean(movie.get('overview'),4000),
+        directors=names('director','directors') or string_list([r for r in crew if r.get('job')=='Director'],private),
+        writers=names('writer','writers') or string_list([r for r in crew if r.get('job') in ('Writer','Screenplay','Story')],private),
         cast=cast,backdrop=image(movie.get('backdrop_path'),'w780'),category=clean(item.get('category')),
-        backdrop_source=provider.get('backdrop_path') or provider.get('backdrop') or provider.get('backdrops'))
+        backdrop_source=source('backdrop_path','backdrop','backdrops',validate=lambda v:arts(v) if isinstance(v,list) else allowed_art(v)))
+
 
 
 class Metadata:
@@ -309,6 +361,48 @@ class Metadata:
             if detail and detail.get('id')==ident and detail.get('adult') is not True:return detail
             return candidate
         return self._query(('series',query,year),fetch)
+
+    def poster(self,title,year,*,series=False,cache_path=None):
+        """Lookup only a public poster, with bounded DNS/API work and disk cache.
+
+        The caller resolves the current authorized catalogue item; this cache
+        stores no raw titles, URLs from any provider, or device identifiers.
+        """
+        query=lookup_title(title)
+        if not query:return None
+        kind='series-poster' if series else 'poster'
+        cache_key=hashlib.sha256(json.dumps((kind,query,year),ensure_ascii=False).encode()).hexdigest()
+        def disk(poster=None):
+            if cache_path is None:return None
+            try:
+                with sqlite3.connect(cache_path,timeout=.12) as db:
+                    db.execute('CREATE TABLE IF NOT EXISTS tmdb_posters (key TEXT PRIMARY KEY, poster TEXT, expires INTEGER)')
+                    if poster:
+                        now=int(time.time())
+                        db.execute('INSERT OR REPLACE INTO tmdb_posters VALUES(?,?,?)',(cache_key,poster,now+86400))
+                        db.execute('DELETE FROM tmdb_posters WHERE expires<=? OR rowid IN ('
+                                   'SELECT rowid FROM tmdb_posters ORDER BY rowid DESC LIMIT -1 OFFSET 8192)',(now,))
+                        return poster
+                    entry=db.execute('SELECT poster FROM tmdb_posters WHERE key=? AND expires>?',(cache_key,int(time.time()))).fetchone()
+                    return public_tmdb_art(entry[0]) or None if entry else None
+            except (OSError,sqlite3.Error):return None
+        def fetch(deadline):
+            cached=disk()
+            if cached:return cached
+            if series:
+                doc=self._request('search/tv',{'query':query,'include_adult':'false',
+                                  **({'first_air_date_year':year} if year else {})},deadline)
+                unique={r['id']:r for r in rows(doc.get('results'),40) if number(r.get('id'),1,10**12,True)
+                        and r.get('adult') is not True
+                        and query in (lookup_title(r.get('name')),lookup_title(r.get('original_name')))
+                        and (not year or genuine_date(r.get('first_air_date'))[:4]==year)} if doc else {}
+                candidate=next(iter(unique.values())) if len(unique)==1 else None
+            else:
+                _,candidate=self._exact_movie(query,year,deadline)
+            poster=image(candidate.get('poster_path'),'w185') if candidate else ''
+            if poster:disk(poster)
+            return poster or None
+        return self._query(('fallback-'+kind,query,year),fetch)
 
     def related_posters(self,related,*,series=False):
         """At most one public artwork batch, two workers, no N+1 detail calls."""

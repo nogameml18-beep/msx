@@ -586,7 +586,7 @@ class CatalogJobs:
                     self._apply_published_playlist(db,job)
                 if migration:self.verify_migration(job['owner'],migration)
                 with self.opener(source) as stream:
-                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=publish_local)
+                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=publish_local,source_url=source)
                 self.direct.invalidate(job['owner'])
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))

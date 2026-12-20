@@ -70,7 +70,9 @@ class MovieDetailBrowserTests(unittest.TestCase):
         def enrich(route):
             params=route.request.post_data_json
             self.detail_calls.append(params)
-            if params.get('actor') or params.get('actor_name'):
+            if params.get('artwork_only'):
+                route.fulfill(json={})
+            elif params.get('actor') or params.get('actor_name'):
                 route.fulfill(json={'actor_search_state':actor_state,
                                     'actor_results':actor_rows if str(params.get('actor'))=='7' and actor_state=='complete' else []})
             elif params.get('id')=='4':
