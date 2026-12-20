@@ -35,6 +35,8 @@ MAX_WAITERS_PER_FLIGHT = 12
 SAFE_ID = re.compile(r'^[0-9]{1,18}$')
 SAFE_EXT = re.compile(r'^[a-zA-Z0-9]{1,8}$')
 
+_ACTOR_SCAN_SLOTS = threading.BoundedSemaphore(2)
+
 def source_from_m3u(url):
     """Recognize only standard Xtream URL; return None for ordinary M3U."""
     p=urlsplit(url)
@@ -652,6 +654,7 @@ class XtreamDirect:
                         name=str(row.get('name') or 'Sem título')[:240],
                         logo=row.get('stream_icon') or row.get('poster') or row.get('cover') or row.get('logo') or '',
                         year=row.get('year') or row.get('releaseDate') or row.get('releasedate') or '',
+                        cast=row.get('cast') or row.get('actors') or '',original_title=row.get('original_title') or '',
                         token=self._token(owner,revision,'movie',stream_id,ext))
         item=None
         related=[]
@@ -666,6 +669,54 @@ class XtreamDirect:
         except (OSError,ValueError):doc=None
         info=doc.get('info') if isinstance(doc,dict) else None
         return item,info if isinstance(info,dict) else {},related
+
+    def movie_actor_candidates(self,owner,revision,source,match,*,timeout=1.25,limit=72):
+        """Read a bulk provider window without holding the TV on a cold upstream.
+        The existing provider cache keeps successful cold lookups for the retry.
+        """
+        if not _ACTOR_SCAN_SLOTS.acquire(blocking=False):return [],False
+        done=threading.Event()
+        result=([],False)
+        def work():
+            nonlocal result
+            try:
+                names={c['id']:c['name'] for c in self.categories(owner,revision,source,'movie')}
+                adults=frozenset(key for key,value in names.items() if adult_category(value))
+                bulk=self._cached(owner,revision,source,'get_vod_streams')
+                if not isinstance(bulk,list) or len(bulk)>80000 or (not bulk and names):return
+                found=[]; until=time.monotonic()+.8
+                for raw in bulk:
+                    if time.monotonic()>=until:
+                        result=(found,False)
+                        return
+                    group=vod_row_category(raw,names,adults)
+                    if group is None or group in adults:continue
+                    name=str(raw.get('name') or '')[:240]
+                    row={'name':name,'original_title':raw.get('original_title'),'cast':raw.get('cast') or raw.get('actors'),
+                         'year':raw.get('year') or raw.get('releaseDate') or raw.get('releasedate') or ''}
+                    if not match(row):continue
+                    try:ident=identifier(raw.get('stream_id'))
+                    except ValueError:continue
+                    ext=str(raw.get('container_extension') or 'mp4')
+                    if not SAFE_EXT.fullmatch(ext):continue
+                    row.update(id=ident,kind='movie',direct=True,category=group,category_name=names[group],
+                               logo=raw.get('stream_icon') or raw.get('poster') or raw.get('cover') or raw.get('logo') or '',
+                               token=self._token(owner,revision,'movie',ident,ext))
+                    found.append(row)
+                    if len(found)>=limit:
+                        result=(found,False)
+                        return
+                result=(found,True)
+            except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+                pass
+            finally:
+                _ACTOR_SCAN_SLOTS.release()
+                done.set()
+        try:threading.Thread(target=work,daemon=True).start()
+        except RuntimeError:
+            _ACTOR_SCAN_SLOTS.release()
+            return [],False
+        return result if done.wait(timeout) else ([],False)
 
     def details(self,owner,revision,source,kind,category,ident):
         item=self.resolve_item(owner,revision,source,kind,category,ident)

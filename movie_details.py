@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from datetime import date
 from urllib.parse import urlencode
@@ -64,8 +65,55 @@ def genuine_date(raw):
 
 def known_year(item):
     value=str(item.get('year') or '')
-    match=_YEAR.match(value) or _TITLE_YEAR.search(item.get('name',''))
+    name=item.get('name')
+    match=_YEAR.match(value) or _TITLE_YEAR.search(name if isinstance(name,str) else '')
     return (match[1] if match.re is _TITLE_YEAR else match[0]) if match else ''
+
+
+_QUALITY=r'(?:4k|uhd|2160p|fhd|full[ -]?hd|1080p|hd|720p|sd|480p|dub(?:lado)?|leg(?:endado)?|h[.]?26[45]|hevc|hdr(?:10\+?)?|dolby vision|lancamento)'
+_TAG_GROUP=re.compile(r'[\[(]\s*'+_QUALITY+r'(?:\s*[\/|,+]\s*'+_QUALITY+r')*\s*[\])]')
+_TRAILING_DECORATION=re.compile(r'(?:\s*[-|:·]\s*|\s+)'+_QUALITY+r'$')
+_YEAR_DECORATION=re.compile(r'\s*[\[(](?:18|19|20|21)\d{2}[\])]$')
+
+
+def folded(value):
+    if not isinstance(value,str):return ''
+    return ''.join(ch for ch in unicodedata.normalize('NFKD',value[:300].casefold())
+                   if not unicodedata.combining(ch))
+
+
+def actor_name(value):
+    return ' '.join(re.findall(r'[^\W_]+',folded(value)))
+
+
+def actor_title(value):
+    value=_TAG_GROUP.sub(' ',folded(value)).strip()
+    # When tags follow the release year, remove them before peeling
+    # the year; never remove a bare year which may belong to the title.
+    previous=None
+    while previous!=value:
+        previous=value
+        value=_YEAR_DECORATION.sub('',_TRAILING_DECORATION.sub('',value)).strip(' -|:·')
+    return ' '.join(re.findall(r'[^\W_]+',value))
+
+
+def actor_matcher(person,films):
+    target=actor_name(person)
+    years={}
+    for key,year in films or ():
+        years.setdefault(key,set()).add(year)
+    def match(row):
+        fields=row.get('cast') or row.get('actors')
+        if isinstance(fields,(list,str)) and target and any(
+            target==actor_name(name) for name in string_list(fields,limit=80)
+        ):return True
+        year=known_year(row)
+        for name in (row.get('name'),row.get('original_title')):
+            possible=years.get(actor_title(name),set())
+            if possible and ((year in possible or possible=={''}) if year else len(possible)==1):
+                return True
+        return False
+    return match
 
 
 def image(value,size):
@@ -93,13 +141,14 @@ def normalize(item,info=None,tmdb=None,*,private=()):
     credits=movie.get('credits') if isinstance(movie.get('credits'),dict) else {}
     crew=rows(credits.get('crew'),120)
     cast=[dict(name=name,character=clean(person.get('character'),120),photo=image(person.get('profile_path'),'w185'),
-               id=number(person.get('id'),1,10**12,True))
+               **({'id': ident,'tmdb_person_id': ident} if (ident:=number(person.get('id'),1,10**12,True)) else {}))
           for person in rows(credits.get('cast'),24) if (name:=clean(person.get('name'),100))]
     if not cast:
-        for person in rows(p('cast','actors'),24):
+        local_cast=p('cast','actors') or item.get('cast') or item.get('actors')
+        for person in rows(local_cast,24):
             name=clean(person.get('name'),100)
             if name:cast.append(dict(name=name,character=clean(person.get('character'),120),photo=''))
-        if not cast:cast=[dict(name=name,character='',photo='') for name in string_list(p('cast','actors'),private,24)]
+        if not cast:cast=[dict(name=name,character='',photo='') for name in string_list(local_cast,private,24)]
     cert=''
     releases=movie.get('release_dates') if isinstance(movie.get('release_dates'),dict) else {}
     for region in rows(releases.get('results'),200):
@@ -179,7 +228,7 @@ class Metadata:
             with self.lock:
                 self.pending.discard(key)
                 self.slots.release()
-                self.cache[key]=(self.clock()+(21600 if result else 120),result)
+                self.cache[key]=(self.clock()+(21600 if result is not None else 120),result)
                 while len(self.cache)>self.capacity:self.cache.popitem(last=False)
         return result
 
@@ -203,15 +252,32 @@ class Metadata:
         return self._query(('movie',query,year),fetch)
 
     def actor(self,ident):
-        if type(ident) is not int or not 1<=ident<=10**12:return []
+        """Return title/year aliases, an empty set for verified empty credits,
+        or None when public metadata is not available."""
+        if type(ident) is not int or not 1<=ident<=10**12:return None
         def fetch(deadline):
             data=self._request('person/'+str(ident)+'/movie_credits',{},deadline)
+            if (not data or type(data.get('id')) is not int or data['id']!=ident
+                or not isinstance(data.get('cast'),list) or len(data['cast'])>1000):return None
             matches=set()
-            for row in rows(data.get('cast'),500) if data else ():
+            for row in rows(data['cast'],1000):
                 yr=genuine_date(row.get('release_date'))[:4]
-                if not yr or row.get('adult') is True:continue
+                if row.get('adult') is True:continue
                 for name in (row.get('title'),row.get('original_title')):
-                    key=title_key(name)
+                    key=actor_title(name)
                     if key:matches.add((key,yr))
-            return matches
-        return self._query(('actor',ident),fetch) or []
+            return frozenset(matches)
+        return self._query(('actor',ident),fetch)
+
+    def actor_by_name(self,name):
+        key=actor_name(name)
+        if not key:return None
+        def find(deadline):
+            data=self._request('search/person',{'query':name,'include_adult':'false'},deadline)
+            if not data or not isinstance(data.get('results'),list) or data.get('total_pages',1)!=1:return None
+            ids={ident for row in rows(data['results'],40)
+                 if row.get('adult') is not True and actor_name(row.get('name'))==key
+                 and (ident:=number(row.get('id'),1,10**12,True))}
+            return next(iter(ids)) if len(ids)==1 else None
+        ident=self._query(('actor-name',key),find)
+        return self.actor(ident) if ident else None
