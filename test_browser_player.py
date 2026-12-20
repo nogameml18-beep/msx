@@ -149,8 +149,12 @@ class BrowserTests(unittest.TestCase):
             jobs.direct.playback=playback
             page.route('**/movie.webm',lambda route:route.fulfill(path=clip,content_type='video/webm'))
             page.locator('.homeSection .tile').first.click()
-            expect(page.locator('#detailFacts .detailFact')).to_have_count(1)
-            expect(page.locator('#detailFacts')).not_to_contain_text(re.compile('undefined|null|NaN'))
+            # Initial catalog metadata contains the genre; the VoD API adds
+            # duration asynchronously. Assert the stable enriched rendering.
+            facts=page.locator('#detailFacts')
+            expect(facts).to_contain_text('45 min')
+            expect(facts.locator('.detailFact dt')).to_have_text(['Duração','Gêneros'])
+            expect(facts).not_to_contain_text(re.compile('undefined|null|NaN'))
             expect(page.get_by_role('heading',name='Sobre o filme')).to_be_visible()
             page.locator('#detailPlay').click()
             page.wait_for_function("document.querySelector('#video').currentTime>0.1",timeout=6000)

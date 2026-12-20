@@ -62,7 +62,7 @@ class AndroidInstallApprovalTests(unittest.TestCase):
         return self.panel(admin,'approve',request_id=request_id,identified=True,reconnect=reconnect,**other)
 
     def paid(self,cookie,expect=200):
-        status,data,_=self.post('/api/admin/update',{'action':'activate','category':'annual','days':365,
+        status,data,_=self.post('/api/admin/update',{'action':'activate','category':'monthly','days':30,
             'name':'Instalação confirmada','code':MAC,'m3u_url':'https://example.invalid/catalog'},cookie)
         self.assertEqual(status,expect,data)
 
@@ -124,7 +124,10 @@ class AndroidInstallApprovalTests(unittest.TestCase):
         self.panel(admin,'approve',409,request_id=ident,reconnect=False)
         self.panel(admin,'approve',409,request_id=ident,identified=True,remote_confirmed=True,reconnect=False)
         self.exchange(ADMIN,{'action':'approve','native_mac':MAC,'request_id':ident,'remote_confirmed':True},401)
-        self.panel(admin,'approve',request_id=ident,remote_confirmed=True,reconnect=False)
+        approved=self.panel(admin,'approve',request_id=ident,remote_confirmed=True,reconnect=False)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT platform FROM devices WHERE code=?',
+                                        (approved['code'],)).fetchone()['platform'],'android_mobile')
         self.paid(admin)
         self.assertIn('token',self.entry('poll',key))
         self.assertNotIn('token',self.entry('poll',same_mac))

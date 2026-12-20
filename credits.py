@@ -251,8 +251,9 @@ def operation(db, data, actor, now, reseller_group=None):
         if type(qty) is not int or not 1<=qty<=MAX_BALANCE:raise ValueError("Quantidade inválida")
         if reseller_group is not None and parent_of(db,group)!=reseller_group:
             raise PermissionError("Somente sub-revendas diretas")
-        if kind=="transfer" and reseller_group is not None and (not annual_enabled(db,reseller_group) or not annual_enabled(db,group)):
-            raise PermissionError("Plano anual precisa estar liberado para ambas as revendas")
+        if kind=="transfer" and reseller_group is not None and not all(
+            monthly_enabled(db,owner) or annual_enabled(db,owner) for owner in (reseller_group,group)):
+            raise PermissionError("O plano precisa estar liberado para ambas as revendas")
     else:raise ValueError("Operação inválida")
     fingerprint=json.dumps([kind,group,qty,reason,code,actor],ensure_ascii=False,separators=(",",":"))
     previous=db.execute("SELECT fingerprint,result FROM annual_credit_operations WHERE request_id=?",(request,)).fetchone()

@@ -41,15 +41,13 @@ class AndroidApprovalE2E(unittest.TestCase):
     def approve(self,panel,app,not_selected,request_id,reconnect=False):
         if reconnect:
             panel.goto(self.origin+'/admin')
-            panel.get_by_role('button',name='Abrir menu').click(timeout=8000)
-            panel.locator('#nav [data-page=clients]').click()
-            panel.locator('.clientIdentity').filter(has_text='Aparelho de teste').click()
-            panel.get_by_role('button',name='Aprovar / Reconectar aparelho',exact=True).click()
+            panel.locator('#nav [data-nav=clients]').click()
+            client=panel.locator('.client').filter(has_text='Aparelho de teste')
+            client.locator('[data-client-action=options]').click()
+            panel.get_by_role('button',name='Gerenciar vínculo Android',exact=True).click()
         else:
-            # Opening from the free trial page does not itself grant a trial.
-            panel.goto(self.origin+'/admin/trial')
-            panel.locator('#deviceMac').fill(MAC)
-            panel.get_by_role('button',name='Aprovar aparelho Android').click()
+            # Opening the secure binding disclosure does not grant a license.
+            self.open_installation_disclosure(panel)
         dialog=panel.get_by_role('dialog',name='Aprovar / Reconectar aparelho')
         pick=dialog.get_by_role('combobox',name='Pedido da instalação')
         expect(pick.locator('option[value="'+request_id+'"]')).to_have_count(1)
@@ -75,6 +73,12 @@ class AndroidApprovalE2E(unittest.TestCase):
         dialog.get_by_role('button',name='Fechar').click()
         return pending.json()['code']
 
+    def open_installation_disclosure(self,panel):
+        panel.goto(self.origin+'/admin/monthly')
+        panel.locator('#activationCode').fill(MAC)
+        panel.locator('#installationHelp summary').click()
+        panel.get_by_role('button',name='Gerenciar vínculo Android',exact=True).click()
+
     def test_same_phone_remote_approval_survives_background_for_eleven_minutes(self):
         self.https()
         app, request_id=self.start_android()
@@ -96,9 +100,7 @@ class AndroidApprovalE2E(unittest.TestCase):
         log=panel.request.post(self.origin+'/api/admin/login',
                        data={'email':'admin@example.invalid','password':server.PASSWORD})
         self.assertEqual(log.status,200,log.text())
-        panel.goto(self.origin+'/admin/trial')
-        panel.locator('#deviceMac').fill(MAC)
-        panel.get_by_role('button',name='Aprovar aparelho Android').click()
+        self.open_installation_disclosure(panel)
         dialog=panel.get_by_role('dialog',name='Aprovar / Reconectar aparelho')
         combo=dialog.get_by_role('combobox',name='Pedido da instalação')
         option=combo.locator('option[value="'+request_id+'"]')
@@ -116,7 +118,7 @@ class AndroidApprovalE2E(unittest.TestCase):
         self.assertIs(confirmation.value.request.post_data_json['remote_confirmed'],True)
         self.assertNotIn('token',confirmation.value.json())
         activate=panel.request.post(self.origin+'/api/admin/update',data={
-            'action':'activate','code':MAC,'days':365,'category':'annual',
+            'action':'activate','code':MAC,'days':30,'category':'monthly',
             'name':'Android em segundo plano','m3u_url':'https://example.invalid/catalog'})
         self.assertEqual(activate.status,200,activate.text())
         self.assertIsNone(app.evaluate("localStorage.getItem('wv_device_token')"))
@@ -140,7 +142,7 @@ class AndroidApprovalE2E(unittest.TestCase):
         code=self.approve(panel,app,other,id1)
         expect(app.locator('#catalog')).to_be_hidden()
         active=panel.request.post(self.origin+'/api/admin/update',data={
-            'action':'activate','code':MAC,'days':365,'category':'annual',
+            'action':'activate','code':MAC,'days':30,'category':'monthly',
             'name':'Aparelho de teste','m3u_url':'https://example.invalid/catalog'})
         self.assertEqual(active.status,200,active.text())
         self.home(app)

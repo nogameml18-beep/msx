@@ -1,0 +1,450 @@
+"""Monthly admin shell. Existing authenticated APIs keep ownership and billing rules."""
+from android_approval_page import apply as android_approval
+from credits_page import DEVICE_IDENTIFIER_ATTRS, DEVICE_IDENTIFIER_JS
+from mac_admin_password_page import SCRIPT as MAC_PASSWORD_SCRIPT
+
+STYLE = """
+:root{color-scheme:dark;--bg:#101016;--panel:#191923;--line:#333345;--muted:#aca9bb;--violet:#c9a8ff;--ink:#faf7ff;--strong:#743ec3;--green:#81e2ac;--amber:#ffe09b;--red:#ffb7c6;font:16px/1.5 system-ui,Arial,sans-serif}
+*,*::before,*::after{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}[hidden]{display:none!important}button,input,select,textarea{font:inherit;color:inherit}button,a{touch-action:manipulation}input,select,textarea{min-width:0;width:100%;padding:9px 11px;background:#101017;border:1px solid #4b4a5e;border-radius:9px;min-height:44px}label{display:block;font-size:.89rem;color:#e0dbea;font-weight:600}label>input,label>select,label>textarea{margin-top:4px}
+a{color:var(--violet)}button{min-height:44px;background:#222234;color:var(--ink);padding:8px 13px;border:1px solid #46445a;border-radius:9px;cursor:pointer;font-weight:650}button:disabled{opacity:.65;cursor:default}button.primary{background:#6d36b9;border-color:#995ed8;color:white}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:2px solid #e3c6ff;outline-offset:2px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(1.5rem,4vw,2.2rem);line-height:1.15}h2{font-size:1.15rem}h3{font-size:1.05rem}.subtle,small{color:var(--muted)}small{font-size:.82rem}
+.brand{font-size:1.3rem;line-height:1.3;font-weight:900;letter-spacing:-.035em}.brand b{color:var(--violet)}
+#login{min-height:100vh;display:grid;place-items:center;padding:18px}.login-card{width:min(100%,430px)}
+#app{display:grid;grid-template: "nav head" auto "nav main" 1fr / 207px minmax(0,1fr);min-height:100vh}.appHead{grid-area:head;border-bottom:1px solid var(--line);padding:14px clamp(16px,3.4vw,48px);display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0}.identity{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mobileBrand{display:none}
+#nav{grid-area:nav;position:sticky;top:0;height:100vh;align-self:start;display:flex;flex-direction:column;gap:9px;border-right:1px solid var(--line);padding:20px 13px;background:#15151f}.navBrand{padding:4px 10px 21px}
+#nav button{display:flex;gap:10px;text-align:left;align-items:center;justify-content:flex-start;background:transparent;border-color:transparent;color:var(--muted)}#nav button[aria-current="page"]{color:#fff;background:#362650;border-color:#67498a}#nav button.activate{background:#703eb8;color:#fff;border-color:#9363c9}#nav button.activate[aria-current="page"]{background:#6732aa;border-color:#d3aaff}.navIcon{font-size:1.15em;font-weight:800;line-height:1}
+main{grid-area:main;width:min(1150px,100%);padding:24px clamp(16px,3.4vw,48px) 55px;margin:0 auto;min-width:0}.stack{display:grid;gap:15px}.pageHead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.pageHead p{color:var(--muted);margin-top:5px}.card{background:var(--panel);padding:clamp(14px,2.6vw,24px);border:1px solid var(--line);border-radius:15px}.balance{background:radial-gradient(ellipse at top right,#3f2564 0%,#211935 56%,#1b1a27 100%);border-color:#55406e}.balance strong{display:block;font-size:2rem;margin:3px 0;line-height:1.2}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.metric{min-width:0;min-height:94px;text-align:left;display:flex;flex-direction:column;justify-content:center;gap:4px;overflow-wrap:anywhere;padding:11px}.metric strong{font-size:1.45rem}.metric[data-filter="active"] strong{color:var(--green)}.metric[data-filter="soon"] strong{color:var(--amber)}.metric[data-filter="expired"] strong{color:var(--red)}
+.inline,.tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.recent{display:grid;gap:4px;margin-top:10px}.recent button{display:flex;justify-content:space-between;align-items:center;text-align:left;gap:8px;background:transparent;border-color:transparent;padding-inline:6px;min-width:0}.recent button+button{border-top-color:var(--line)}.recent span{overflow-wrap:anywhere}.recent .badge{flex-shrink:0}
+.form{display:grid;gap:13px;max-width:620px}.form .primary{width:100%}.form details{border:1px solid var(--line);border-radius:9px;padding:8px 12px}.form details>label{margin-top:8px}summary{cursor:pointer;min-height:32px;display:list-item;padding:4px 0}.filterbar{display:flex;gap:6px;overflow-x:auto;padding:4px 3px 6px}.filterbar button{flex:0 0 auto;font-size:.86rem;padding-inline:11px;border-radius:100px}.filterbar button[aria-pressed="true"],.switch button[aria-pressed="true"]{background:#513376;border-color:#a274d2;color:white}
+.clients{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}.client{min-width:0}.client h2{overflow-wrap:anywhere}.clientHead{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}.badge{display:inline-block;border-radius:999px;background:#282338;border:1px solid #504660;padding:2px 7px;font-size:.75rem;color:#eee3ff;white-space:nowrap}.badge[data-status="active"]{color:var(--green)}.badge[data-status="expired"],.badge[data-status="blocked"]{color:var(--red)}.badge[data-status="soon"]{color:var(--amber)}.clientIdentity{margin:7px 0}.clientActions{display:grid;grid-template-columns:1.3fr 1fr 1fr 44px;gap:6px;margin-top:11px}.clientActions button{padding-inline:5px;font-size:.83rem}.mono{font-family:ui-monospace,Consolas,monospace;font-size:.8rem}.copyMac{min-height:36px;padding:4px 7px;font-family:inherit;font-size:.77rem}.pager{display:flex;align-items:center;justify-content:center;gap:8px;margin:12px 0}.empty{border:1px dashed var(--line);padding:16px;border-radius:12px;color:var(--muted)}
+.switch{display:flex;gap:7px}.rows{display:grid;gap:8px}.entry{border-bottom:1px solid var(--line);padding:8px 2px;overflow-wrap:anywhere}.entry strong{display:block}.historyFilters{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+dialog{border-radius:14px;border:1px solid #655378;color:var(--ink);background:var(--panel);width:min(92vw,460px);max-height:85vh;padding:18px;overflow:auto}dialog::backdrop{background:rgba(4,3,9,.76)}dialog h2{margin:0 0 7px}dialog .actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:13px}dialog .form{margin:0}#toast{position:fixed;bottom:16px;right:16px;max-width:min(92vw,460px);padding:11px 15px;z-index:20;border-radius:9px;border:1px solid #7f5da9;background:#372650;color:white;box-shadow:0 8px 24px #08040e99}#toast:empty{display:none}[data-error]{color:var(--red)}
+@media(max-width:900px){.clients{grid-template-columns:minmax(0,1fr)}}@media(max-width:700px){#app{display:grid;grid-template:"head" auto "main" 1fr / minmax(0,1fr)}.appHead{padding:9px 16px}.mobileBrand{display:block}.identity{font-size:.83rem}.navBrand{display:none}#nav{position:fixed;z-index:10;inset:auto 0 0;height:auto;flex-direction:row;justify-content:space-around;padding:5px 6px calc(5px + env(safe-area-inset-bottom,0px));border:0;border-top:1px solid var(--line);gap:4px}#nav button{flex:1;justify-content:center;flex-direction:column;gap:3px;text-align:center;font-size:.76rem;padding:6px 3px;min-height:48px}.navIcon{font-size:1.22em}main{padding-bottom:calc(83px + env(safe-area-inset-bottom,0px))}#toast{bottom:calc(73px + env(safe-area-inset-bottom,0px));right:8px} .appHead small.identity{display:none}}
+"""
+
+BODY = """
+<section id="login"><form id="loginForm" class="card stack login-card">
+<div class="brand">Who<b>Vision</b></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
+<label>E-mail<input id="email" type="email" autocomplete="username" required></label>
+<label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
+<button class="primary">Entrar</button><p id="loginMsg" role="status" data-error></p>
+</form></section>
+<div id="app" hidden>
+<nav id="nav" aria-label="Navegação do painel">
+<div class="brand navBrand">Who<b>Vision</b></div>
+<button type="button" data-nav="home"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10l9-7 9 7v10H4V10m5 10v-7h6v7"/></svg></span>Início</button>
+<button type="button" data-nav="clients"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M6 16c0-3 6-3 6 0m2-6h4m-4 4h4"/></svg></span>Clientes</button>
+<button type="button" data-nav="activate" class="activate"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg></span>Ativar</button>
+<button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
+</nav>
+<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><small class="identity" id="accountEmail"></small><button type="button" id="logout">Sair</button></header>
+<main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
+</div>
+<dialog id="operation" aria-labelledby="operationTitle"></dialog>
+<dialog id="waDialog" aria-labelledby="waDialogTitle"><h2 id="waDialogTitle">WhatsApp do cliente</h2><p>Nenhuma mensagem é enviada automaticamente.</p><form id="waQuickForm" class="form">
+<label>Número com DDD<input id="waQuickNumber" type="tel" autocomplete="tel" maxlength="22" required></label><p id="waFeedback" role="status"></p><div class="actions"><button id="waCancel" type="button">Cancelar</button><button id="waSubmit" type="submit" class="primary">Salvar e abrir WhatsApp</button></div>
+<a id="waManualLink" hidden target="_blank" rel="noopener noreferrer">Abrir WhatsApp</a></form></dialog>
+"""
+
+SCRIPT = r"""
+'use strict';
+const $=id=>document.getElementById(id);
+const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
+const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
+const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados']];
+const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações']];
+const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido'};
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num=x=>Number(x||0).toLocaleString('pt-BR');
+const date=x=>Number(x)>0?new Date(Number(x)*1000).toLocaleDateString('pt-BR'):'Sem validade';
+const time=x=>Number(x)>0?new Date(Number(x)*1000).toLocaleString('pt-BR'):'';
+const mark=x=>String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+const mac=d=>d.native_mac||d.mac||d.code;
+const platform=d=>platforms[d.platform]||(/^android/.test(d.platform||'')?(d.platform==='android_tv'?'Android TV':'Android'):'MSX');
+const dateNow=()=>Math.floor(Date.now()/1000);
+const seen=d=>Math.max(Number(d.last_seen_at||0),Number(d.seen||0));
+let page='home',account=null,devices=[],groups=[],wallet=null,network=[],summary=null;
+let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
+let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map();
+const params=new URLSearchParams(location.search);
+const routeView=location.pathname==='/admin/monthly'?'activate':
+ ['/admin/resellers','/admin/credits'].includes(location.pathname)||params.get('view')==='groups'?'resellers':'';
+if(routeView)page=routeView;
+if(params.has('code')&&page==='activate')activationDraft={code:params.get('code')};
+function status(d){return d.blocked||d.financial_blocked?'blocked':!d.expires?'pending':d.expires<=dateNow()?'expired':'active'}
+function soon(d){return status(d)==='active'&&d.expires<=dateNow()+259200}
+function group(d){return d.group_name||groups.find(g=>Number(g.id)===Number(d.group_id))?.name||'WhoVision'}
+function busyButton(b,fn){if(b.disabled)return;b.disabled=true;return Promise.resolve().then(fn).finally(()=>{b.disabled=false})}
+function tell(message){clearTimeout(toastTimer);$('toast').textContent=message;toastTimer=setTimeout(()=>$('toast').textContent='',4600)}
+function requestId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}
+async function api(path,data){
+ const options={cache:'no-store',credentials:'same-origin'};
+ if(data!==undefined)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ const response=await wvMacPasswordFetch('/api/admin/'+path,options);
+ const result=await response.json();
+ if(!response.ok){const e=new Error(result.error||'Não foi possível concluir.');e.status=response.status;throw e}
+ return result
+}
+function normalizeUrl(input){
+ const raw=input.value.trim();
+ try{
+  const u=new URL(raw);
+  if(/^https?:[/][/]/i.test(raw)&&u.hostname&&!u.username&&!u.password&&!u.hash&&!/[\s\\]/.test(raw))return raw
+ }catch(_){}
+ input.setCustomValidity('Use uma URL M3U válida, começando com http:// ou https://.');
+ input.reportValidity();return ''
+}
+function field(id,title,type='text',attrs=''){return '<label>'+esc(title)+'<input id="'+id+'" type="'+type+'" '+attrs+'></label>'}
+function heading(t,sub='',action=''){return '<div class="pageHead"><div><h1>'+esc(t)+'</h1>'+(sub?'<p>'+esc(sub)+'</p>':'')+'</div>'+action+'</div>'}
+const empty=t=>'<p class="empty">'+esc(t)+'</p>';
+const btn=(label,attrs='',primary=false)=>'<button type="button" '+(primary?'class="primary" ':'')+attrs+'>'+esc(label)+'</button>';
+const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(String(value)===String(selected)?' selected':'')+'>'+esc(label)+'</option>';
+const el=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e};
+function readDraft(){
+ if(page!=='activate'||!$('activationCode'))return;
+ activationDraft={code:$('activationCode').value,name:$('customer').value};
+ // Playlist URLs and passwords are never retained off the form.
+}
+async function refresh(){
+ const [ds,gs,stats]=await Promise.all([api('devices'),api('client-groups'),api('dashboard/summary').catch(()=>null)]);
+ devices=ds.filter(d=>!d.archived);groups=gs;summary=stats;
+}
+async function load(){
+ account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';
+ $('login').hidden=true;$('app').hidden=false;draw();
+}
+function show(next,{focus=true}={}){
+ if(page!==next)readDraft();page=next;draw();
+ if(focus){const h=$('page').querySelector('h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}window.scrollTo(0,0)}
+}
+function draw(){
+ const epoch=++version;
+ document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
+ if(page==='home')drawHome();
+ if(page==='clients')drawClients();
+ if(page==='activate')drawActivation();
+ if(page==='resellers')drawResellers(epoch)
+}
+function openClients(value='all',search='',owner=''){
+ filter=value;query=search;groupFilter=owner;clientPage=1;show('clients')
+}
+function drawHome(){
+ const raw=summary?.credits;
+ const balance=account.role==='admin'?'Ilimitado':Number.isFinite(raw)?num(raw):'—';
+ const metrics=[['active','Ativos',devices.filter(d=>status(d)==='active').length],['soon','Vencendo em 3 dias',devices.filter(soon).length],['expired','Vencidos',devices.filter(d=>status(d)==='expired').length]];
+ const recent=devices.filter(d=>seen(d)>0).slice().sort((a,b)=>seen(b)-seen(a)).slice(0,6);
+ $('page').innerHTML='<div class="stack">'+heading('Início','Acompanhe clientes, acessos e validade.',btn('+ Ativar mensal','id="quickActivate"',true))+
+  '<section class="card balance"><h2>Saldo de créditos</h2><strong>'+esc(balance)+'</strong><small>Carteira da conta. Plano mensal acompanha limites e faturamento.</small></section>'+
+  '<div class="metrics">'+metrics.map(([f,n,v])=>'<button class="metric" type="button" data-filter="'+f+'"><span>'+n+'</span><strong>'+num(v)+'</strong></button>').join('')+'</div>'+
+  '<section class="card"><h2>Últimos acessos</h2><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section></div>';
+ $('quickActivate').onclick=()=>{activationDraft=null;show('activate')};
+}
+function visibleClients(){
+ const q=mark(query).trim(),compact=/^[a-f0-9:\s-]+$/i.test(q)?q.replace(/[:\s-]/g,''):'';
+ return devices.filter(d=>
+  (filter==='all'||filter==='soon'&&soon(d)||status(d)===filter)&&
+  (!groupFilter||(groupFilter==='owner'?d.group_id==null:String(d.group_id)===groupFilter))&&
+  (!q||[d.name,mac(d),d.mac,d.code,group(d)].map(mark).some(m=>m.includes(q))||
+   compact&&[d.mac,d.native_mac].filter(Boolean).some(m=>mark(m).replace(/[:-]/g,'').includes(compact))))
+}
+function drawClients(){
+ $('page').innerHTML='<div class="stack">'+heading('Clientes','Encontre um aparelho pelo nome, MAC ou revenda.')+
+  '<label>Buscar cliente<input id="search" type="search" placeholder="Nome, MAC ou revenda" autocomplete="off" value="'+esc(query)+'"></label>'+
+  '<div class="filterbar" aria-label="Situação">'+choice.map(([v,t])=>btn(t,'data-filter="'+v+'" aria-pressed="'+(v===filter)+'"')).join('')+'</div>'+
+  (account.role==='admin'?'<label>Revenda<select id="groupFilter">'+opt('','Todas as revendas',groupFilter)+opt('owner','WhoVision',groupFilter)+groups.map(g=>opt(g.id,g.name,groupFilter)).join('')+'</select></label>':'')+
+  '<div id="rows"></div></div>';
+ $('search').oninput=()=>{query=$('search').value;clientPage=1;if(!searchFrame)searchFrame=requestAnimationFrame(()=>{searchFrame=0;drawRows()})};
+ if($('groupFilter'))$('groupFilter').onchange=()=>{groupFilter=$('groupFilter').value;clientPage=1;drawRows()};
+ drawRows()
+}
+function clientCard(d){
+ const state=status(d),v=soon(d)?'soon':state;
+ return '<article class="card client" data-client="'+esc(d.code)+'"><div class="clientHead"><h2>'+esc(d.name||'Sem nome')+'</h2><span class="badge" data-status="'+v+'">'+labels[v]+'</span></div>'+
+  '<div class="inline clientIdentity"><span class="badge">'+esc(platform(d))+'</span><small>'+esc(group(d))+'</small></div>'+
+  '<div class="inline"><span class="mono">'+esc(mac(d))+'</span><button type="button" class="copyMac" data-client-action="copy-mac" aria-label="Copiar MAC">Copiar</button></div>'+
+  '<small>Validade: '+esc(date(d.expires))+'</small><div class="clientActions">'+btn('Renovar (+30d)','data-client-action="renew"')+
+  btn('M3U','data-client-action="m3u"')+btn('WhatsApp','data-client-action="whatsapp"')+btn('⋮','data-client-action="options" aria-label="Opções do cliente"')+'</div></article>';
+}
+function drawRows(){
+ if(!$('rows'))return;
+ const rows=visibleClients(),count=Math.max(1,Math.ceil(rows.length/48));clientPage=Math.min(clientPage,count);
+ $('rows').innerHTML='<p class="subtle">'+num(rows.length)+' '+(rows.length===1?'cliente':'clientes')+'</p><div class="clients">'+
+  (rows.slice((clientPage-1)*48,clientPage*48).map(clientCard).join('')||empty('Nenhum cliente encontrado.'))+'</div>'+
+  (count>1?'<div class="pager">'+btn('Anterior','data-client-page="-1" '+(clientPage===1?'disabled':''))+'<small>'+clientPage+' / '+count+'</small>'+btn('Próxima','data-client-page="1" '+(clientPage===count?'disabled':''))+'</div>':'');
+}
+function openActivation(d){
+ activationDraft=d?{code:mac(d),name:d.name||'',phone:d.customer_whatsapp||''}:null;
+ page='activate';show('activate')
+}
+function drawActivation(){
+ const d=activationDraft||{};
+ const attrs='required '+DEVICE_PATTERN+' placeholder="Ex.: 06:D5:D4:BB:50:70" value="'+esc(d.code||'')+'"';
+ $('page').innerHTML='<div class="stack">'+heading('Ativação mensal','Libere ou renove o acesso por 30 dias.')+
+  '<form id="activateForm" class="card form" autocomplete="off">'+field('activationCode','MAC do aparelho','text',attrs)+
+  field('m3uUrl','Lista M3U (URL)','url','required maxlength="4000" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://servidor…/"')+
+  field('customer','Nome do cliente (opcional)','text','maxlength="100" value="'+esc(d.name||'')+'"')+
+  '<details><summary>Mais opções</summary>'+field('activationWhatsApp','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.phone||'')+'"')+
+  field('newMacPassword','Senha do MAC (opcional)','password','minlength="8" maxlength="128" autocomplete="new-password"')+'</details>'+
+  '<p id="activationStatus" role="status"></p><button class="primary" id="activate">Ativar mensal (30 dias)</button></form>'+
+  '<p><a href="/admin/trial">Liberar teste grátis</a></p>'+
+  '<details class="card" id="installationHelp"><summary>Vínculo seguro do aparelho</summary><p class="subtle">Para instalações Android novas ou recuperadas, confirme o pedido do aparelho antes de liberar acesso. Nenhuma lista é exposta apenas pelo MAC.</p>'+
+  btn('Gerenciar vínculo Android','data-wv-android-approval="activation"')+
+  (account.role==='reseller'?btn('Vincular TV com código','id="claim"'):'')+'</details></div>';
+ const code=$('activationCode'),url=$('m3uUrl');
+ url.oninput=()=>url.setCustomValidity('');
+ code.oninput=()=>code.setCustomValidity('');
+ $('activateForm').onsubmit=e=>{
+  e.preventDefault();const id=normalizeCode(code.value);
+  if(!id){code.setCustomValidity('Informe um MAC válido ou o código da TV.');code.reportValidity();return}
+  const m3u=normalizeUrl(url);if(!m3u)return;
+  code.value=id;
+  const p={action:'activate',code:id,m3u_url:m3u};
+  if($('customer').value.trim())p.name=$('customer').value.trim();
+  if($('activationWhatsApp').value.trim())p.customer_whatsapp=$('activationWhatsApp').value.trim();
+  if($('newMacPassword').value)p.new_mac_password=$('newMacPassword').value;
+  const key=JSON.stringify(p),at=$('activateForm');
+  if(at.requestKey!==key){at.requestKey=key;at.requestId=requestId()}
+  p.request_id=at.requestId;
+  $('activationStatus').textContent='Validando e ativando…';
+  busyButton($('activate'),async()=>{
+   try{
+    const result=await api('monthly',p);at.requestKey=null;activationDraft=null;
+    const msg='Ativação registrada. Validade: '+date(result.expires)+'.';
+    try{await refresh()}catch(_){}
+    if(page==='activate'&&at.isConnected){at.reset();$('activationStatus').textContent=msg}
+    tell(msg);
+   }catch(err){
+    if(!at.isConnected)return;
+    $('activationStatus').textContent=err.message;
+    if(/instalação autorizada|aprova|vínculo.*Android/i.test(err.message))$('installationHelp').open=true;
+   }
+  })
+ };
+ if($('claim'))$('claim').onclick=claim;
+}
+function modal(title,html,submitLabel,fn){
+ const dialog=$('operation');
+ if(!dialog.open)dialog.returnFocus=document.activeElement;
+ dialog.innerHTML='<form class="form" id="operationForm"><h2 id="operationTitle">'+esc(title)+'</h2>'+html+
+  '<p id="operationStatus" role="status" data-error></p><div class="actions">'+btn('Cancelar','id="operationCancel"')+
+  (submitLabel?'<button class="primary" id="operationSubmit">'+esc(submitLabel)+'</button>':'')+'</div></form>';
+ dialog.onclose=()=>{for(const f of dialog.querySelectorAll('input,textarea'))f.value='';if(dialog.returnFocus?.isConnected)dialog.returnFocus.focus()};
+ dialog.oncancel=e=>{if($('operationSubmit')?.disabled)e.preventDefault()};
+ $('operationCancel').onclick=()=>dialog.close();
+ $('operationForm').onsubmit=e=>{e.preventDefault();if(!fn)return;const submit=$('operationSubmit'),cancel=$('operationCancel');
+  busyButton(submit,async()=>{cancel.disabled=true;try{await fn();if(dialog.open)dialog.close()}catch(err){$('operationStatus').textContent=err.message}finally{cancel.disabled=false}})
+ };
+ if(!dialog.open)dialog.showModal();dialog.querySelector('input,select,button')?.focus();
+ return dialog
+}
+function claim(){
+ modal('Vincular TV pelo código',field('claimMac','MAC ou código da TV','text','required '+DEVICE_PATTERN)+
+  field('claimPin','Código de vínculo (8 dígitos)','text','required inputmode="numeric" pattern="[0-9]{8}"')+
+  field('claimName','Nome do cliente','text','required maxlength="100"'),'Vincular TV',async()=>{
+   const code=normalizeCode($('claimMac').value);if(!code)throw Error('Informe um MAC válido.');
+   await api('clients',{action:'claim',code,pin:$('claimPin').value,name:$('claimName').value});
+   await refresh();tell('TV vinculada. Agora você pode ativar o plano mensal.');openActivation(devices.find(x=>normalizeCode(mac(x))===code))
+ });
+}
+async function clipboard(text){
+ if(navigator.clipboard?.writeText)try{await navigator.clipboard.writeText(text);tell('Copiado.');return}catch(_){}
+ modal('Copiar', '<label>Conteúdo<textarea id="manualCopy" readonly>'+esc(text)+'</textarea></label>','');
+ $('manualCopy').select()
+}
+function actionPath(d,action){return 'devices/'+encodeURIComponent(d.code)+'/actions'}
+function renew(d){
+ if(!d.expires){openActivation(d);return}
+ const askList=!d.has_catalog;
+ modal('Renovar (+30 dias)', '<p>'+esc(d.name||mac(d))+' será renovado por 30 dias no plano mensal.</p>'+
+  (askList?field('renewList','Lista M3U (URL)','url','required maxlength="4000" autocomplete="off"'):''),
+  'Confirmar renovação',async()=>{
+   let url='';
+   if(askList){url=normalizeUrl($('renewList'));if(!url)throw Error('Informe uma URL M3U válida.')}
+   const prev=renewals.get(d.code),id=prev?.url===url?prev.id:requestId();renewals.set(d.code,{url,id});
+   const payload={action:'renew',plan:'monthly',request_id:id};
+   if(url)payload.m3u_url=url;
+   const result=await api(actionPath(d,'renew'),payload);renewals.delete(d.code);
+   try{await refresh();if(page==='clients')drawRows()}catch(_){}
+   tell('Renovação registrada'+(result.expires?'. Validade: '+date(result.expires):'.'));
+  });
+ if($('renewList'))$('renewList').oninput=()=>$('renewList').setCustomValidity('');
+}
+function updateM3u(d){
+ modal('Lista M3U', '<p class="subtle">A lista em uso continua disponível até a nova origem ser validada.</p>'+
+  field('newListUrl','Nova URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"'),
+  'Salvar lista',async()=>{
+   const url=normalizeUrl($('newListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
+   const rows=await api('playlists',{action:'list',code:d.code}),active=rows.find(r=>r.selected);
+   if(active?.id)await api('playlists',{action:'refresh',code:d.code,playlist:active.id,url,apply_on_device:true});
+   else await api('catalog/import',{code:d.code,url,apply_on_device:true});
+   tell('Lista enviada para validação.');
+  });
+ $('newListUrl').oninput=()=>$('newListUrl').setCustomValidity('');
+}
+function setPassword(d){
+ modal('Senha do MAC','<p class="subtle">Protege alterações no painel sem mudar o acesso ao aplicativo.</p>'+
+  field('clientMacPassword','Nova senha','password','required minlength="8" maxlength="128" autocomplete="new-password"')+
+  (d.mac_password_protected?btn('Remover senha','id="removeMacPassword"'):''),
+  'Salvar senha',async()=>{
+   await api('clients',{action:'mac_password',code:d.code,new_mac_password:$('clientMacPassword').value});await refresh();drawRows();tell('Senha salva.');
+  });
+ if($('removeMacPassword'))$('removeMacPassword').onclick=()=>modal('Remover senha do MAC','<p>Este MAC deixará de exigir senha nas alterações protegidas.</p>','Remover senha',async()=>{
+  await api('clients',{action:'mac_password',code:d.code,remove_mac_password:true});await refresh();drawRows();tell('Senha removida.');
+ });
+}
+function options(d){
+ modal(d.name||'Opções do cliente','<div class="stack">'+btn('Editar nome e WhatsApp','id="editClient"')+
+  btn('Senha do MAC','id="clientMac"')+
+  btn(d.blocked?'Desbloquear':'Bloquear','id="blockClient"')+
+  (d.native_mac?btn('Gerenciar vínculo Android','data-wv-android-approval="client" data-wv-mac="'+esc(d.native_mac)+'"'):'')+'</div>','');
+ $('editClient').onclick=()=>modal('Editar nome e WhatsApp',
+  field('editName','Nome do cliente','text','required maxlength="100" value="'+esc(d.name||'')+'"')+
+  field('editWhatsApp','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.customer_whatsapp||'')+'"'),
+  'Salvar cliente',async()=>{
+   await api('clients',{action:'edit',code:d.code,name:$('editName').value,customer_whatsapp:$('editWhatsApp').value,
+    group_id:d.group_id??null,category:d.category||'unclassified',contact:d.contact||'',notes:d.notes||''});
+   await refresh();drawRows();tell('Cliente atualizado.');
+  });
+ $('clientMac').onclick=()=>setPassword(d);
+ $('blockClient').onclick=()=>modal(d.blocked?'Desbloquear aparelho':'Bloquear aparelho',
+  '<p>'+(d.blocked?'O acesso poderá voltar se a licença estiver válida.':'O aparelho deixa de acessar o catálogo.')+'</p>',
+  d.blocked?'Desbloquear':'Bloquear',async()=>{
+   await api('clients',{action:d.blocked?'unblock':'block',code:d.code});await refresh();drawRows();tell('Situação atualizada.');
+  });
+}
+function whatsapp(d){
+ const draft=d.whatsapp_draft;if(!draft){tell('Não foi possível preparar a mensagem.');return}
+ modal('WhatsApp do cliente','<p>'+esc(draft.message)+'</p><div class="actions">'+
+  btn(draft.url?'Abrir rascunho':'Informar WhatsApp','id="openWhatsApp"')+btn('Copiar mensagem','id="copyWhatsApp"')+'</div>','');
+ $('copyWhatsApp').onclick=()=>clipboard(draft.message);
+ $('openWhatsApp').onclick=()=>{
+  if(draft.url&&/^https:\/\/wa\.me\/[0-9]+\?/.test(draft.url)){window.open(draft.url,'_blank','noopener,noreferrer');return}
+  $('operation').close();const dlg=$('waDialog');$('waQuickForm').reset();$('waFeedback').textContent='';$('waManualLink').hidden=true;
+  $('waCancel').onclick=()=>dlg.close();
+  $('waQuickForm').onsubmit=e=>{
+   e.preventDefault();const popup=window.open('about:blank','_blank');
+   if(popup)popup.opener=null;
+   busyButton($('waSubmit'),async()=>{try{
+    const result=await api('clients',{action:'whatsapp',code:d.code,customer_whatsapp:$('waQuickNumber').value});
+    Object.assign(d,result);const href=result.whatsapp_draft?.url;
+    if(!href||!/^https:\/\/wa\.me\/[0-9]+\?/.test(href))throw Error('Rascunho indisponível.');
+    if(popup&&!popup.closed){popup.location.replace(href);dlg.close()}
+    else{$('waManualLink').href=href;$('waManualLink').hidden=false}
+    $('waFeedback').textContent='Contato salvo.';
+   }catch(err){if(popup&&!popup.closed)popup.close();$('waFeedback').textContent=err.message}})
+  };
+  dlg.showModal();$('waQuickNumber').focus();
+ };
+}
+function drawResellers(epoch){
+ const sw='<div class="switch" aria-label="Financeiro">'+btn('Revendedores','data-finance="network" aria-pressed="'+(resellerView==='network')+'"')+
+  btn('Extrato','data-finance="history" aria-pressed="'+(resellerView==='history')+'"')+'</div>';
+ $('page').innerHTML='<div class="stack">'+heading('Revendas', 'Gerencie sua rede e acompanhe o extrato.')+sw+'<section id="funds" class="stack" aria-live="polite"><p>Carregando…</p></section></div>';
+ if(resellerView==='history')loadHistory(epoch);else loadNetwork(epoch)
+}
+async function loadNetwork(epoch){
+ try{
+  const data=await api('credits');if(epoch!==version||!$('funds'))return;
+  network=Array.isArray(data.network)?data.network:[];
+  wallet=data.wallets?.find(w=>Number(w.group_id)===Number(account.group_id))||null;
+  const writable=account.role==='admin'||account.monthly_enabled||data.monthly_enabled;
+  $('funds').innerHTML='<section class="card stack"><div class="pageHead"><div><h2>Revendedores</h2><p class="subtle">'+num(network.length)+' na rede</p></div>'+
+   (writable?btn('+ Nova revenda','id="newReseller"',true):'')+'</div><div class="rows">'+(network.map(w=>{
+    const direct=account.role==='admin'||Number(w.parent_id)===Number(account.group_id);
+    return '<article class="entry"><strong>'+esc(w.name)+'</strong><small>'+esc(w.enabled?'Conta ativa':'Conta suspensa')+' · '+num(w.balance)+' créditos</small>'+
+      (direct?'<div class="actions inline">'+btn('+ Créditos','data-move="transfer" data-wallet="'+esc(w.group_id)+'"')+
+       btn('− Créditos','data-move="collect" data-wallet="'+esc(w.group_id)+'"')+
+       '<a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Abrir revenda</a>'+
+       (account.role==='admin'&&w.enabled?btn('Entrar','data-delegate="'+esc(w.group_id)+'"'):'')+'</div>':'')+'</article>';
+   }).join('')||empty('Nenhuma revenda disponível.'))+'</div></section><p><a href="/admin/finance">Faturamento mensal</a> · <a href="/admin/reseller-requests">Pedidos de cadastro</a></p>';
+  if($('newReseller'))$('newReseller').onclick=newReseller
+ }catch(err){if(epoch===version&&$('funds'))$('funds').textContent=err.message}
+}
+function newReseller(){
+ modal('Nova revenda',field('newName','Nome','text','required maxlength="100"')+
+  field('newEmail','E-mail','email','required maxlength="254"')+
+  field('newPassword','Senha de acesso','password','required minlength="12" maxlength="128" autocomplete="new-password"'),
+  'Criar revenda',async()=>{
+   await api('subresellers',{name:$('newName').value,email:$('newEmail').value,password:$('newPassword').value,annual:false,monthly:true});
+   tell('Revenda criada com saldo inicial zero.');draw()
+  });
+}
+function moveCredits(w,action){
+ let id=null,key='';
+ modal(action==='transfer'?'Adicionar créditos':'Recolher créditos','<p>'+esc(w.name)+' · Saldo: '+num(w.balance)+'</p>'+
+  field('creditQty','Quantidade','number','required min="1" max="1000000000" step="1"')+
+  field('creditReason','Motivo','text','required minlength="3" maxlength="250"'), 'Confirmar',async()=>{
+   const quantity=Number($('creditQty').value),reason=$('creditReason').value.trim(),signature=JSON.stringify([quantity,reason]);
+   if(signature!==key){key=signature;id=requestId()}
+   await api('credits',{action,group_id:w.group_id,quantity,reason,request_id:id});
+   tell('Movimentação registrada.');draw()
+  });
+}
+async function loadHistory(epoch){
+ const qp=new URLSearchParams({type:operationFilter,period,page:String(historyPage)});
+ if(historyFilter&&account.role==='admin')qp.set('reseller_id',historyFilter);
+ try{
+  const data=await api('credits/history?'+qp);if(epoch!==version||!$('funds'))return;
+  historyPage=data.page||1;
+  const choices=(xs,selected)=>xs.map(([v,l])=>opt(v,l,selected)).join('');
+  const filterSelects='<div class="historyFilters">'+
+   (account.role==='admin'?'<label>Revenda<select id="historyOwner">'+opt('','Todas as revendas',historyFilter)+(data.wallets||[]).map(w=>opt(w.id,w.name,historyFilter)).join('')+'</select></label>':'')+
+   '<label>Operação<select id="historyKind">'+choices(operationTypes,operationFilter)+'</select></label>'+
+   '<label>Período<select id="historyPeriod">'+choices([['7d','7 dias'],['30d','30 dias'],['all','Todo o período']],period)+'</select></label></div>';
+  const entries=(data.rows||[]).map(r=>'<article class="entry"><strong>'+esc(historyName[r.type]||'Movimentação')+
+   (r.amount?' · '+esc((r.amount>0?'+':'')+r.amount)+' créditos':'')+'</strong><small>'+esc([r.reseller_name||'WhoVision',r.customer_name,time(r.created_at)].filter(Boolean).join(' · '))+'</small>'+
+   (r.note?'<div>'+esc(r.note)+'</div>':'')+(r.balance_after!=null?'<small>Saldo após: '+num(r.balance_after)+'</small>':'')+'</article>').join('');
+  $('funds').innerHTML='<section class="card stack"><h2>Extrato</h2>'+filterSelects+'<div class="rows">'+(entries||empty('Nenhuma movimentação nesse período.'))+
+   '</div><p class="subtle">'+num(data.count)+' registros</p><div class="pager">'+btn('Anterior','data-history-page="-1" '+(historyPage<=1?'disabled':''))+
+   '<small>'+historyPage+' / '+data.pages+'</small>'+btn('Próxima','data-history-page="1" '+(historyPage>=data.pages?'disabled':''))+
+   '</div><a href="/admin/credits/history">Abrir extrato completo e opções de exportação</a></section>';
+  for(const [id,fn] of [['historyOwner',v=>historyFilter=v],['historyKind',v=>operationFilter=v],['historyPeriod',v=>period=v]])if($(id))$(id).onchange=()=>{fn($(id).value);historyPage=1;draw()}
+ }catch(err){if(epoch===version&&$('funds'))$('funds').textContent=err.message}
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b||b.disabled)return;
+ if(b.dataset.nav){show(b.dataset.nav);return}
+ if(b.dataset.filter){if(page==='home'){openClients(b.dataset.filter);return}
+  filter=b.dataset.filter;clientPage=1;document.querySelectorAll('.filterbar [data-filter]').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));drawRows();return}
+ if(b.dataset.clientPage){clientPage+=Number(b.dataset.clientPage);drawRows();return}
+ if(b.dataset.recent){const d=devices.find(x=>x.code===b.dataset.recent);if(!d)return;
+  if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
+ if(b.dataset.clientAction){
+  const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
+  const handlers={'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d)};
+  handlers[b.dataset.clientAction]?.();return
+ }
+ if(b.dataset.finance){resellerView=b.dataset.finance;draw();return}
+ if(b.dataset.historyPage){historyPage+=Number(b.dataset.historyPage);draw();return}
+ if(b.dataset.delegate){
+  const w=network.find(x=>String(x.group_id)===b.dataset.delegate);
+  if(w&&confirm('Você vai atuar com as permissões de '+w.name+'. Continuar?'))busyButton(b,async()=>{
+   try{await api('delegation/start',{group_id:w.group_id});location.replace('/admin/resellers')}catch(err){tell(err.message)}
+  });
+  return
+ }
+ if(b.dataset.move){const w=network.find(x=>String(x.group_id)===b.dataset.wallet);if(w)moveCredits(w,b.dataset.move)}
+});
+$('logout').onclick=()=>busyButton($('logout'),async()=>{try{await api('logout',{});location.replace('/admin')}catch(e){tell(e.message)}});
+$('loginForm').onsubmit=e=>{
+ e.preventDefault();busyButton(e.submitter||$('loginForm').querySelector('button'),async()=>{
+  try{await api('login',{email:$('email').value.trim(),password:$('password').value});$('loginMsg').textContent='';await load()}
+  catch(err){$('loginMsg').textContent=err.message}
+  finally{$('password').value=''}
+ })
+};
+load().catch(()=>{});
+"""
+
+
+def render():
+    # The explicit Android proof remains available as a secondary workflow,
+    # not a primary action. Password proof goes through the existing adapter.
+    import json
+    attrs = json.dumps(DEVICE_IDENTIFIER_ATTRS.strip(), ensure_ascii=False).replace("</", "<\\/")
+    script = DEVICE_IDENTIFIER_JS + '\nconst DEVICE_PATTERN='+attrs+';\n'+SCRIPT
+    html = ('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+            '<title>WhoVision | Painel</title><style>'+STYLE+'</style></head><body>'+BODY+
+            '<script>'+MAC_PASSWORD_SCRIPT+'</script><script>'+script+'</script></body></html>')
+    return android_approval(html,'v2')

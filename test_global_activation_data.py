@@ -30,8 +30,8 @@ class ActivationDataTests(unittest.TestCase):
         for style in (device['mac'].lower().replace(':','-'),
                       device['mac'].lower().replace(':',' '),
                       device['mac'].lower().replace(':','')):
-            status, body, _ = self.post('/api/admin/update', dict(code=style, action='activate', days=365,
-                category='annual', name='Normalization',
+            status, body, _ = self.post('/api/admin/update', dict(code=style, action='activate', days=30,
+                category='monthly', name='Normalization',
                 m3u_url='https://example.invalid/catalog'), cookie)
             self.assertEqual(status, 200, body)
             current = self.status(device)

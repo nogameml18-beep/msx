@@ -143,7 +143,7 @@ class MultiplatformTests(unittest.TestCase):
                 salt=f'{group:032x}'
                 db.execute("INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?)",
                            (group,email,salt,server.reseller_hash(password,salt)))
-                db.execute('INSERT INTO annual_access(group_id,enabled) VALUES (?,1)',(group,))
+                db.execute('INSERT INTO monthly_access(group_id,enabled) VALUES (?,1)',(group,))
             db.executemany("INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'annual')",
                            ((owned['code'],1),(foreign['code'],2)))
             db.execute('UPDATE devices SET expires=?,playlist=?',(now+86400,json.dumps([{'name':'Fixture','url':'https://example.invalid/1.ts'}])))
@@ -154,14 +154,14 @@ class MultiplatformTests(unittest.TestCase):
         self.assertEqual((summary['total_devices'],summary['groups'],summary['credits']),(1,1,1))
         self.assertEqual(self.request('GET','/api/admin/app-notice',cookie=cookie)[0],403)
         action=lambda device:f'/api/admin/devices/{device["mac"]}/actions'
-        data={'action':'renew','plan':'annual','reason':'Renovação confirmada','request_id':'renew-request-0001'}
+        data={'action':'renew','plan':'monthly','reason':'Renovação confirmada','request_id':'renew-request-0001'}
         self.assertEqual(self.request('POST',action(foreign),data,cookie=cookie)[0],403)
         status,first,_=self.request('POST',action(owned),data,cookie=cookie)
-        self.assertEqual((status,first['credits'],first['expires'],first['replayed']),(200,0,now+366*86400,False))
+        self.assertEqual((status,first['credits'],first['expires'],first['replayed']),(200,1,now+31*86400,False))
         status,replay,_=self.request('POST',action(owned),data,cookie=cookie)
-        self.assertEqual((status,replay['credits'],replay['expires'],replay['replayed']),(200,0,first['expires'],True))
+        self.assertEqual((status,replay['credits'],replay['expires'],replay['replayed']),(200,1,first['expires'],True))
         data['request_id']='renew-request-0002'
-        self.assertEqual(self.request('POST',action(owned),data,cookie=cookie)[0],400)
+        self.assertEqual(self.request('POST',action(owned),dict(data,plan='annual'),cookie=cookie)[0],400)
         rows=self.request('GET','/api/admin/devices',cookie=cookie)[1]
         self.assertEqual([r['code'] for r in rows],[owned['code']])
 

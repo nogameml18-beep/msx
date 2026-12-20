@@ -47,6 +47,46 @@ class AndroidInstallApprovalUiTests(unittest.TestCase):
         self.assertFalse(any(x.endswith('/api/device/register') for x in used))
         self.assertNotIn('token',result.value.json())
 
+    def test_known_apk_waits_past_mac_deadline_without_registering_virtual_device(self):
+        self.https()
+        for ua,platform in [
+            ('Mozilla/5.0 (Linux; Android 9; Pixel 3; wv) Chrome/138.0 Mobile','android_mobile'),
+            ('Mozilla/5.0 (Linux; Android 9; AFTMM; wv) Chrome/138.0','android_tv'),
+        ]:
+            with self.subTest(platform=platform):
+                context=self.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':844},
+                    has_touch=True,user_agent=ua)
+                self.addCleanup(context.close)
+                page=context.new_page()
+                page.clock.install()
+                page.add_init_script("""
+                    window.androidBridge={postMessage:function(){}};
+                    window.WhoVisionNative={getDeviceMac:function(){return window.testMac||'02:00:00:00:00:00'}};
+                """)
+                seen=[]
+                page.on('request',lambda request:seen.append(request.url))
+                page.goto(self.origin+'/tv')
+                expect(page.locator('#entryChecking')).to_contain_text('Identificando aparelho')
+                page.clock.run_for(8500)
+                expect(page.locator('#entryChecking')).to_contain_text('MAC fixo indisponível')
+                self.assertFalse(any('/api/device/register' in x for x in seen))
+                self.assertFalse(any('/api/device/status' in x for x in seen))
+                with page.expect_response('**/api/android/device/approval',timeout=5500) as response:
+                    page.evaluate("""
+                        window.testMac='06-d5-d4-bb-50-70';
+                        window.dispatchEvent(new Event('focus'));
+                    """)
+                self.assertEqual(response.value.status,200)
+                request=response.value.request.post_data_json
+                self.assertEqual(request['native_mac'],'06:D5:D4:BB:50:70')
+                self.assertEqual(request['platform'],platform)
+                self.assertEqual(response.value.json()['state'],'pending')
+                self.assertNotIn('token',response.value.json())
+                expect(page.locator('#wvAndroidEntryMac')).to_have_text('MAC: 06:D5:D4:BB:50:70')
+                expect(page.locator('#catalog')).to_be_hidden()
+                self.assertFalse(any('/api/device/register' in x for x in seen))
+                context.close()
+
     def test_cookie_resume_rate_limit_does_not_suppress_a_pending_request(self):
         self.https()
         page,url=self.page(390,844)
@@ -215,7 +255,7 @@ class AndroidInstallApprovalUiTests(unittest.TestCase):
             self.assertEqual(step(selected)['state'], 'awaiting_license')
             self.assertIsNone(selected.evaluate("localStorage.getItem('wv_device_token')"))
             status, result, _ = self.post('/api/admin/update',
-                dict(action='activate', category='annual', days=365, name='Approved Android',
+                dict(action='activate', category='monthly', days=30, name='Approved Android',
                      m3u_url='https://example.invalid/catalog', code=MAC), admin)
             self.assertEqual(status, 200, result)
             approved = step(selected)

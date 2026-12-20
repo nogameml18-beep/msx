@@ -156,7 +156,7 @@ class AndroidCloudUiTests(unittest.TestCase):
         expect(page.locator('#catalog')).to_be_hidden()
         page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,get:function(){return true}})")
         self.assertEqual(self.post('/api/admin/update',dict(action='activate',code=d['code'],
-            name='Device',days=365,category='annual',m3u_url='https://example.invalid/catalog'),admin)[0],200)
+            name='Device',days=30,category='monthly',m3u_url='https://example.invalid/catalog'),admin)[0],200)
         page.clock.run_for(5200)
         expect(page.locator('#catalog')).to_be_hidden()
         page.evaluate("delete document.hidden")
@@ -252,31 +252,26 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.assertEqual(status.post_data_json['native_mac'],MAC)
         page.close()
 
-    def test_android_cold_boot_does_not_register_until_explicit_login(self):
+    def test_android_cold_boot_never_registers_shadow_mac_even_on_form_submit(self):
         self.https()
         page,url=self.page(390,844)
-        registers=[]
-        page.on('request',lambda request:registers.append(request) if '/api/device/register' in request.url else None)
-        page.route('**/api/device/provider/connect',lambda route:route.fulfill(status=403,json={'error':'not approved'}))
+        forbidden=[]
+        page.on('request',lambda req:forbidden.append(req.url)
+                if '/api/device/register' in req.url or '/api/device/provider/connect' in req.url else None)
         with page.expect_response('**/api/android/device/session') as resume:
             page.goto(url)
         self.assertEqual(resume.value.status,401)
-        self.assertEqual(registers,[])
+        self.assertEqual(forbidden,[])
         form=page.locator('#wvAndroidEntryForm')
         form.get_by_label('Provedor',exact=True).fill('http://example.invalid:8080')
         form.get_by_label('Usuário',exact=True).fill('alice')
         form.get_by_label('Senha',exact=True).fill('fixture')
-        with page.expect_response(lambda response:'/api/device/register' in response.url) as registration:
-            with page.expect_response('**/api/device/provider/connect') as attempt:
-                form.get_by_role('button',name='Entrar',exact=True).click()
-        self.assertEqual(len(registers),1)
-        self.assertEqual(registration.value.request.post_data_json,{'native_mac':MAC})
-        result=registration.value.json()
-        self.assertEqual(result['mac'],MAC)
-        self.assertNotIn('pairing_pin',result)
-        self.assertEqual(attempt.value.request.post_data_json,dict(token=result['token'],
-            provider='http://example.invalid:8080',username='alice',password='fixture'))
-        expect(form.get_by_role('status')).to_contain_text('Confira')
+        form.get_by_role('button',name='Entrar',exact=True).click()
+        expect(form.get_by_role('status')).to_contain_text('Este aparelho ainda não foi vinculado')
+        expect(form.get_by_label('Senha',exact=True)).to_have_value('')
+        expect(page.locator('#catalog')).to_be_hidden()
+        self.assertEqual(forbidden,[])
+        self.assertIsNone(page.evaluate("localStorage.getItem('wv_device_token')"))
         expect(page.locator('#activation > *')).to_have_count(1)
         expect(page.locator('#pairing, #check')).to_have_count(0)
         expect(form.locator('button')).to_have_count(2)

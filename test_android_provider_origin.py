@@ -28,7 +28,7 @@ class AndroidProviderOriginTests(unittest.TestCase):
         if group is not None:
             status, data, _ = self.post('/api/admin/clients', {
                 'action': 'edit', 'code': device['code'], 'name': 'Fixture',
-                'group_id': group, 'category': 'annual'}, admin)
+                'group_id': group, 'category': 'monthly'}, admin)
             self.assertEqual(status, 200, data)
         if active:
             with server.connect() as db:

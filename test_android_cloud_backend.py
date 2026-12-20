@@ -50,8 +50,8 @@ class AndroidCloudBackendTests(unittest.TestCase):
         return cookie.split(';')[0]
 
     def activate(self,d,cookie):
-        status,body,_=self.post('/api/admin/update',dict(code=d['code'],action='activate',days=365,
-                              category='annual',name='Android Authenticated',
+        status,body,_=self.post('/api/admin/update',dict(code=d['code'],action='activate',days=30,
+                              category='monthly',name='Android Authenticated',
                               m3u_url='https://example.invalid/catalog'),cookie)
         self.assertEqual(status,200,body)
 
