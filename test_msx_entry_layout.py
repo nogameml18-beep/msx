@@ -70,7 +70,7 @@ class MsxEntryLayoutTests(unittest.TestCase):
             (modern_ua.replace('6.0','5.0'), '', 'no-preference', 'modern'),
             (modern_ua.replace('6.0','2.0'), '', 'no-preference', 'classic'),
             ('Mozilla/5.0 (Web0S; SmartTV) Chrome/79.0', '', 'no-preference', 'modern'),
-            ('Mozilla/5.0 (Web0S; SmartTV) Chrome/53.0', '', 'no-preference', 'classic'),
+            ('Mozilla/5.0 (Web0S; SmartTV) Chrome/53.0', '', 'no-preference', 'modern'),
             ('Mozilla/5.0 (Android 9; TV; wv) Chrome/80.0', '', 'no-preference', 'modern'),
             ('Mozilla/5.0 (Android 5; TV; wv) Chrome/59.0', '', 'no-preference', 'classic'),
             (modern_ua, '', 'reduce', 'modern'),

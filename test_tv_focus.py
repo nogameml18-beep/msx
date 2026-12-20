@@ -76,7 +76,14 @@ class TvFocusTests(unittest.TestCase):
                 self.assert_cursor(page,tiles.nth(1))
                 tiles.last.focus()
                 # An asynchronous replacement must restore the equivalent card.
-                tiles.last.evaluate('(e)=>e.replaceWith(e.cloneNode(true))')
+                # A new card from SWR has no transient cursor attributes.
+                # Copying them makes the assertion race the repair frame.
+                tiles.last.evaluate('''e=>{
+                  const card=e.cloneNode(true);
+                  card.removeAttribute('data-tv-focus');
+                  card.classList.remove('tv-focused','tv-poster-focused');
+                  e.replaceWith(card);
+                }''')
                 self.assert_cursor(page,tiles.last)
                 press('ArrowUp')
                 self.assert_cursor(page,hero)
