@@ -1,4 +1,5 @@
 """Movie detail, related catalog and playback through the real TV pages."""
+import base64
 import json
 import os
 import re
@@ -16,7 +17,7 @@ RELATED = {'id':'4', 'category':'1', 'kind':'movie', 'name':'O Viajante',
            'direct':True, 'logo':ART, 'year':'2025'}
 MAIN = {'title':'Aurora', 'original_title':'Aurora Borealis', 'release_date':'2025-09-05',
         'year':'2025', 'genres':['Aventura','Drama'], 'runtime_minutes':102,
-        'certification':'12', 'rating':8.4, 'vote_count':87, 'countries':['Brasil'],
+        'certification':'12', 'rating':8.4, 'vote_count':87, 'countries':['United Kingdom','United States'],
         'studios':['Estúdio Norte'], 'tagline':'O céu guarda um segredo.',
         'overview':'Uma viagem sob o céu do norte.',
         'directors':['Lúcia Norte'], 'writers':['João Neves'],
@@ -41,8 +42,11 @@ class MovieDetailBrowserTests(unittest.TestCase):
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.device["token"])+");")
         self.detail_calls=[]
         self.detail_held=[]
-        self.related=dict(RELATED,version=self.revision)
-        self.main=dict(MAIN,related_category=[self.related],related_year=[self.related])
+        self.related=dict(RELATED,version=self.revision,thumb='/api/device/artwork-thumb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+        self.missing=dict(RELATED, id='18', name='Vitória (2025) [DUB]', logo='')
+        picture=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX9sAAAAASUVORK5CYII=')
+        page.route('**/api/device/artwork-thumb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',lambda r:r.fulfill(content_type='image/png',body=picture))
+        self.main=dict(MAIN,related_category=[self.related,self.missing],related_year=[self.related])
         def enrich(route):
             params=route.request.post_data_json
             self.detail_calls.append(params)
@@ -92,7 +96,17 @@ class MovieDetailBrowserTests(unittest.TestCase):
             session=page.context.new_cdp_session(page)
             session.send('Emulation.setCPUThrottlingRate',{'rate':6})
             page.set_default_timeout(15000)
+        bar=page.locator('.stage > .top')
+        expect(bar).to_be_visible()
         detail=self.open_detail(page,False)
+        expect(bar).to_be_hidden()
+        expect(page.locator('#catalog #content')).to_have_css('visibility','hidden')
+        expect(detail).to_have_css('background-color','rgb(7, 9, 19)')
+        rect=detail.bounding_box()
+        self.assertEqual((rect['x'],rect['y']),(0,0))
+        actions=detail.locator('.wvmdActions')
+        expect(actions).to_have_css('flex-wrap','nowrap')
+        expect(detail.locator('.wvmdPortrait img').first).to_have_css('object-position','50% 20%')
         expect(detail.get_by_role('heading',name='Elenco',exact=True)).to_be_visible()
         expect(detail.get_by_role('heading',name=re.compile(r'^Mais em.+Lançamentos',re.I))).to_be_visible()
         expect(detail.get_by_role('heading',name=re.compile(r'^Lançados em.+2025',re.I))).to_be_visible()
@@ -101,6 +115,11 @@ class MovieDetailBrowserTests(unittest.TestCase):
         expect(detail).to_contain_text('Aurora Borealis')
         expect(detail).to_contain_text('Estúdio Norte')
         expect(detail).to_contain_text('Lúcia Norte')
+        expect(detail).to_contain_text('Reino Unido, Estados Unidos')
+        expect(detail.locator('.wvmdRelated .wvmdLoaded')).to_have_count(2)
+        expect(detail.locator('.wvmdRelated .wvmdPoster').nth(1)).to_have_text('VI')
+        self.assertTrue(detail.locator('.wvmdBelow .wvmdSection').evaluate_all(
+            '(sections)=>sections.every((s,i)=>!i||sections[i-1].getBoundingClientRect().bottom<=s.getBoundingClientRect().top)'))
         self.assertEqual(self.detail_calls[0]['version'],self.revision)
         focus_owner=detail.locator('#wvMovieDetails')
         expect(focus_owner).to_have_attribute('aria-activedescendant','detailPlay')
@@ -109,6 +128,12 @@ class MovieDetailBrowserTests(unittest.TestCase):
         self.assertTrue(initial['painted'],initial)
         self.assertEqual(initial['id'],'detailPlay')
         self.assertEqual(focus_owner.evaluate('el=>el.scrollTop'),0)
+        page.keyboard.press('ArrowUp')
+        expect(focus_owner).to_have_attribute('aria-activedescendant','detailClose')
+        page.keyboard.press('Enter')
+        expect(bar).to_be_visible()
+        expect(detail).to_be_hidden()
+        self.open_detail(page,False)
         self.assertEqual(focus_owner.evaluate('el=>getComputedStyle(el).backdropFilter'),'none')
         page.keyboard.press('ArrowRight')
         expect(focus_owner).not_to_have_attribute('aria-activedescendant',initial['id'])
@@ -163,6 +188,8 @@ class MovieDetailBrowserTests(unittest.TestCase):
         # A delayed metadata source does not block opening/closing or playback.
         expect(detail.locator('#detailPlay')).to_be_enabled()
         expect(detail.locator('#detailClose')).to_be_visible()
+        expect(detail.locator('#detailSynopsis')).not_to_contain_text('Sem sinopse para este título.')
+        expect(detail.locator('#detailTitle')).not_to_contain_text('(2025)')
         self.assertTrue(detail.evaluate('node=>node.scrollWidth<=node.clientWidth+1'))
         with page.expect_response('**/api/device/movie/details') as response:
             page.wait_for_function('window.detailFixturePending===true')

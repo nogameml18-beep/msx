@@ -21,16 +21,18 @@ MAX_PIXELS=6_000_000
 MAX_RESULT=360*1024
 TICKET_AGE=900
 CACHE_AGE=86400
-FORMATS={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP'}
+FORMATS={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP','image/avif':'AVIF'}
 
 
-def static_url(value,credentials=()):
+def static_url(value,credentials=(),*,tmdb=False):
     if not isinstance(value,str) or len(value)>1000:return None
     try:
         u=urlsplit(value)
         if u.scheme not in ('http','https') or not u.hostname or u.username or u.password:return None
         if not public_art(u._replace(scheme='https').geturl()):return None
-        if u.hostname=='image.tmdb.org':return None  # Known CDN resizing is already client-side.
+        if u.hostname=='image.tmdb.org' and not (tmdb and u.scheme=='https' and
+                re.fullmatch(r'/t/p/w(?:185|780)/[A-Za-z0-9_-]{1,100}\.(?:jpe?g|png|webp|avif)',u.path,re.I)):
+            return None  # Ordinary callers still use client-side CDN resizing.
         # Prevent forwarding known provider credentials even without query strings.
         parts=u.path.split('/')
         for secret in credentials:
@@ -57,7 +59,7 @@ def download(u):
         return socket.create_connection((pinned,port),timeout=3,source_address=source_address)
     connection._create_connection=connect
     try:
-        connection.request('GET',u.path,headers={'Accept':'image/jpeg,image/png,image/webp',
+        connection.request('GET',u.path,headers={'Accept':'image/jpeg,image/png,image/webp,image/avif',
             'Accept-Encoding':'identity','Connection':'close','User-Agent':'WhoVision-Artwork/1.0'})
         with connection.getresponse() as response:
             kind=response.headers.get_content_type()
@@ -97,8 +99,8 @@ class ArtworkThumbs:
         self.pending=set()
         self.capacity,self.bytes_limit,self.fetch,self.clock=capacity,bytes_limit,fetch,clock
 
-    def issue(self,url,scope,*,credentials=(),backdrop=False):
-        target=static_url(url,credentials)
+    def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False):
+        target=static_url(url,credentials,tmdb=tmdb)
         if target is None:return ''
         key=(target.geturl(),(960,540) if backdrop else (185,278),scope)
         with self.lock:
@@ -136,7 +138,7 @@ class ArtworkThumbs:
         try:
             acquired=self.slots.acquire(timeout=0.8)
             if not acquired:return None
-            target=static_url(url)
+            target=static_url(url,tmdb=True)
             raw=self.fetch(target) if target else None
             if not raw or len(raw[0])>MAX_INPUT or raw[1] not in FORMATS:return None
             result=resize(*raw,size)

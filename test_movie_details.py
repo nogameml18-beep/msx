@@ -1,4 +1,5 @@
 """Public-data normalization and authenticated movie details regressions."""
+import http.client
 import unittest
 from unittest.mock import patch
 
@@ -72,7 +73,7 @@ class MovieDetailsHttpTests(unittest.TestCase):
         m3u=b'''#EXTM3U
 #EXTINF:-1 group-title="Action",First (2020)
 https://example.invalid/movie/secret/1.mp4
-#EXTINF:-1 group-title="Action",Second (2020)
+#EXTINF:-1 group-title="Action" tvg-logo="http://posters.example.com/art/second.png",Second (2020)
 https://example.invalid/movie/secret/2.mp4
 #EXTINF:-1 group-title="XXX",Secret Adult (2020)
 https://example.invalid/movie/secret/3.mp4
@@ -98,6 +99,21 @@ https://example.invalid/live/secret/5.ts
             self.assertEqual([row['name'] for row in result['related_category']],['Second (2020)'])
             child=result['related_category'][0]
             self.assertEqual(child['version'],current)
+            self.assertRegex(child['thumb'], r'^/api/device/artwork-thumb/[A-Za-z0-9_-]{32}$')
+            self.assertNotIn('posters.example.com',str(child))
+            from test_artwork_thumbs import artwork
+            def get_thumb():
+                with self.subTest(thumb=child['thumb']):
+                    conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+                    try:
+                        conn.request('GET',child['thumb'])
+                        response=conn.getresponse()
+                        return response.status,response.getheader('Content-Type'),response.read()
+                    finally:conn.close()
+            with patch.object(server.ARTWORK_THUMBS,'fetch',return_value=(artwork(),'image/png')):
+                status,mime,data=get_thumb()
+                self.assertEqual((status,mime),(200,'image/jpeg'))
+                self.assertTrue(data.startswith(b'\xff\xd8\xff'))
             self.assertEqual(self.post('/api/device/catalog/play',{
                 'token':device['token'],'version':current,'seq':child['seq']})[0],200)
             self.assertEqual(self.post('/api/device/movie/details',{**payload,'actor':882})[0],404)

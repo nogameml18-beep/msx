@@ -5,12 +5,13 @@ HTML = '<section id="wvMovieDetails" class="wvmd" hidden></section>'
 STYLE = r'''
 .wvmd[hidden]{display:none!important}
 .wvmd{position:fixed;z-index:105;top:0;right:0;bottom:0;left:0;outline:none;
-  color:#fff;background:#0b0a10;text-align:left;overflow:hidden;overscroll-behavior:contain;
+  color:#fff;background:#070913;text-align:left;overflow:hidden;overscroll-behavior:contain;
   font:normal 16px/1.45 system-ui,Arial,sans-serif;--wvmd-inset:5vw;--wvmd-panel:#17141e}
 .wvmd *,.wvmd *:before,.wvmd *:after{box-sizing:border-box}
 .wvmd button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation;border:0}
 .wvmd p,.wvmd h1,.wvmd h2,.wvmd dd,.wvmd dt{margin:0}
-.wvmd .wvmdTrack,.wvmd .wvmdRail{transform:translate3d(0,0,0);transition:transform 130ms cubic-bezier(.2,.7,.3,1)}
+.wvmd .wvmdTrack,.wvmd .wvmdRail{transform:translate3d(0,0,0)}
+.wvmd .wvmdRail{transition:transform 130ms cubic-bezier(.2,.7,.3,1)}
 .wvmd .wvmdTrack{position:relative}
 .wvmd button.wvmdFocused,.wvmd button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 .wvmd button.wvmdBack{position:absolute;z-index:5;left:5vw;top:4vh;display:flex;align-items:center;
@@ -39,9 +40,10 @@ STYLE = r'''
 .wvmd h1{font-size:68px;line-height:1.04;letter-spacing:-.028em;
   font-weight:800;overflow-wrap:break-word;max-width:100%}
 .wvmd .wvmdTagline{margin-top:.35em;color:#eee7f4;font-style:italic;font-size:19px}
+.wvmd .wvmdSynopsis[hidden]{display:none!important}
 .wvmd .wvmdSynopsis{margin-top:.65em;color:#f5f1f8;font-size:20px;max-width:68ch}
 .wvmd .wvmdCredits{margin-top:.65em;color:#e1d8eb;font-size:16px}
-.wvmd .wvmdActions{display:flex;flex-wrap:wrap;align-items:center;margin:18px 0 0}
+.wvmd .wvmdActions{display:flex;flex-wrap:nowrap;align-items:center;margin:18px 0 0}
 .wvmd .wvmdAction{display:inline-flex;align-items:center;justify-content:center;min-height:46px;
   margin:5px 12px 5px 0;padding:.6em 1.15em;border:1px solid #665972;border-radius:8px;
   background:#2a2333;font-size:19px;font-weight:700;white-space:nowrap;box-shadow:none}
@@ -65,6 +67,7 @@ STYLE = r'''
 .wvmd .wvmdPortrait{width:80px;height:80px;border-radius:50%;font-size:26px;font-weight:800}
 .wvmd .wvmdPoster{width:100%;height:240px;border-radius:8px;font-size:32px;font-weight:800}
 .wvmd .wvmdPortrait img,.wvmd .wvmdPoster img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;visibility:hidden}
+.wvmd .wvmdPortrait img{object-position:50% 20%}
 .wvmd .wvmdPortrait img.wvmdLoaded,.wvmd .wvmdPoster img.wvmdLoaded{visibility:visible}
 .wvmd .wvmdTone0{background:#3c2951}.wvmd .wvmdTone1{background:#47263e}.wvmd .wvmdTone2{background:#273e55}
 .wvmd .wvmdTone3{background:#2d4247}.wvmd .wvmdTone4{background:#55402e}.wvmd .wvmdTone5{background:#4d3043}
@@ -96,7 +99,10 @@ body.perf-lite .wvmd .wvmdTrack,body.perf-lite .wvmd .wvmdRail{transition:none!i
 @media(max-height:600px) and (orientation:landscape){
   .wvmd .wvmdHero{padding-top:74px;padding-bottom:26px}
   .wvmd .wvmdActions{margin-top:9px}.wvmd .wvmdBack{top:16px;width:44px;height:44px}
-  .wvmd .wvmdEditorial{width:72%}.wvmd h1{font-size:50px}
+  .wvmd .wvmdEditorial{width:88%}.wvmd h1{font-size:50px}.wvmd h2{font-size:24px}
+  .wvmd .wvmdAction,.wvmd .wvmdSynopsis,.wvmd .wvmdTagline{font-size:16px}
+  .wvmd .wvmdActor{width:94px}.wvmd .wvmdRelated{width:120px}.wvmd .wvmdPoster{height:180px}
+  .wvmd .wvmdAbout{padding:16px 20px}.wvmd .wvmdFact{padding-top:4px;padding-bottom:5px}
 }
 .wvmd.wvmdTouch{overflow-y:auto;-webkit-overflow-scrolling:touch}
 .wvmd.wvmdTouch .wvmdTrack,.wvmd.wvmdTouch .wvmdRail{transform:none!important;transition:none!important}
@@ -106,6 +112,9 @@ body.perf-lite .wvmd .wvmdTrack,body.perf-lite .wvmd .wvmdRail{transition:none!i
   .wvmd.wvmdTouch .wvmdHero{min-height:auto;align-items:flex-end;padding:37vh 16px 28px}
   .wvmd.wvmdTouch .wvmdEditorial{width:100%}
   .wvmd.wvmdTouch h1{font-size:36px}.wvmd.wvmdTouch h2{font-size:20px}
+  .wvmd.wvmdTouch .wvmdMetadata,.wvmd.wvmdTouch .wvmdSynopsis,.wvmd.wvmdTouch .wvmdTagline{font-size:16px}
+  .wvmd.wvmdTouch .wvmdActions{flex-wrap:wrap}
+  .wvmd.wvmdTouch .wvmdAction{font-size:16px}
   .wvmd.wvmdTouch .wvmdBackdrop img{object-position:63% top}
   .wvmd.wvmdTouch .wvmdBackdrop:after{background:linear-gradient(0deg,#0b0a10 1%,#0b0a10 22%,rgba(11,10,16,.90) 53%,transparent 98%)}
   .wvmd.wvmdTouch button.wvmdBack{position:fixed;left:14px;top:14px;top:calc(14px + env(safe-area-inset-top,0px));width:44px;height:44px}
@@ -173,8 +182,37 @@ function date(value) {
     +m[3]+' de '+months[+m[2]-1]+' de '+m[1] : '';
 }
 function initials(value) {
-  var p=text(value).split(/\s+/);
+  var clean=text(value).replace(/\([^)]*\)|\[[^\]]*\]/g,' '),
+      p=clean.match(/[0-9a-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u3041-\u3096\u30a1-\u30fa\u3400-\u9fff\uac00-\ud7af]+/ig)||[];
+  if(!p.length)return '';
   return (p[0].slice(0,p.length>1?1:2)+(p.length>1?p[p.length-1].charAt(0):'')).toUpperCase().slice(0,2);
+}
+function filmTitle(title,year) {
+  return year?title.replace(new RegExp('\\s*\\('+year+'\\)\\s*$'),'')||title:title;
+}
+var countriesPt={
+  'united states':'Estados Unidos','united states of america':'Estados Unidos','usa':'Estados Unidos',
+  'united kingdom':'Reino Unido','uk':'Reino Unido','england':'Inglaterra','scotland':'Escócia',
+  'wales':'País de Gales','northern ireland':'Irlanda do Norte','france':'França','germany':'Alemanha',
+  'spain':'Espanha','italy':'Itália','japan':'Japão','south korea':'Coreia do Sul',
+  'republic of korea':'Coreia do Sul','canada':'Canadá','brazil':'Brasil','mexico':'México',
+  'australia':'Austrália','ireland':'Irlanda','india':'Índia','china':'China','hong kong':'Hong Kong',
+  'argentina':'Argentina','portugal':'Portugal','sweden':'Suécia','denmark':'Dinamarca',
+  'norway':'Noruega','finland':'Finlândia','poland':'Polônia','belgium':'Bélgica',
+  'netherlands':'Países Baixos','switzerland':'Suíça','austria':'Áustria','greece':'Grécia',
+  'new zealand':'Nova Zelândia','south africa':'África do Sul','czech republic':'República Tcheca',
+  'czechia':'Tchéquia','russia':'Rússia','russian federation':'Rússia','turkey':'Turquia',
+  'taiwan':'Taiwan','thailand':'Tailândia','philippines':'Filipinas','indonesia':'Indonésia',
+  'vietnam':'Vietnã','united arab emirates':'Emirados Árabes Unidos','egypt':'Egito',
+  'romania':'Romênia','colombia':'Colômbia','peru':'Peru','ukraine':'Ucrânia','israel':'Israel'
+};
+function localCountries(value) {
+  var out=[];
+  each(Array.isArray(value)?value:text(value).split(/\s*[,;]\s*/),function(entry){
+    var name=text(entry), key=name.toLowerCase();
+    if(name)out.push(own.call(countriesPt,key)?countriesPt[key]:name);
+  });
+  return out.join(', ');
 }
 function tone(value) {
   var n=0;
@@ -197,6 +235,7 @@ function create(root, cb) {
   cb=cb||{};
   var item=null,details={},opt={},rows=[],active=null,track=null,statusNode=null,playButton=null,favButton=null,laterButton=null,progress=null,fill=null;
   var visible=false,touch=false,measureFrame=0,paintFrame=0,loaded=false,limitY=0,lastArrow=0,lastKey='';
+  var images=[],imageJobs=[];
   root.setAttribute('role','application');
   root.setAttribute('aria-label','Detalhes do filme');
   root.tabIndex=-1;
@@ -209,16 +248,48 @@ function create(root, cb) {
     return typeof custom==='boolean'?custom:!!(document.body.classList.contains('wv-mobile-portrait') ||
       global.matchMedia&&global.matchMedia('(max-width:900px) and (orientation:portrait) and (pointer:coarse)').matches);
   }
-  function image(p, url, kind) {
-    if(!text(url))return;
-    var mapped=typeof cb.image==='function'?callback('image',[url,kind]):url;
-    var src=safe(mapped);
-    if(!src)return;
+  function cancelImages() {
+    images=[];
+    each(imageJobs,function(job){clearTimeout(job.timer);job.img.onload=job.img.onerror=null;});
+    imageJobs=[];
+  }
+  function pumpImages(preferred) {
+    while(visible&&images.length&&imageJobs.length<3){
+      var index=0;
+      if(preferred)for(var n=0;n<images.length;n++)if(images[n].row===preferred){index=n;break;}
+      startImage(images.splice(index,1)[0]);
+    }
+  }
+  function startImage(job) {
+    var img=job.img;
+    imageJobs.push(job);
+    function finish(ok){
+      var pos=imageJobs.indexOf(job);
+      if(pos<0)return;
+      if(!ok&&job.at+1<job.src.length){
+        clearTimeout(job.timer);job.timer=setTimeout(function(){finish(false);},4000);
+        img.src=job.src[++job.at];return;
+      }
+      imageJobs.splice(pos,1);clearTimeout(job.timer);img.onload=img.onerror=null;
+      if(ok)img.classList.add('wvmdLoaded');
+      else if(img.parentNode)img.parentNode.removeChild(img);
+      pumpImages(active&&active.row);
+    }
+    img.onload=function(){finish(true);};img.onerror=function(){finish(false);};
+    job.timer=setTimeout(function(){finish(false);},4000);
+    img.src=job.src[0];
+  }
+  function image(p, url, kind, row) {
+    var prepared=Array.isArray(url),urls=prepared?url:[url], result=[];
+    each(urls,function(value){
+      if(!text(value))return;
+      var mapped=!prepared&&typeof cb.image==='function'?callback('image',[value,kind]):value,src=safe(mapped);
+      if(src&&result.indexOf(src)<0)result.push(src);
+    });
+    if(!result.length)return;
     var img=node('img');img.alt='';img.setAttribute('decoding','async');
-    img.setAttribute('loading',kind==='backdrop'?'eager':'lazy');img.setAttribute('referrerpolicy','no-referrer');
-    img.onload=function(){img.classList.add('wvmdLoaded');};
-    img.onerror=function(){if(img.parentNode)img.parentNode.removeChild(img);};
-    add(p,img);img.src=src;
+    img.setAttribute('loading','eager');img.setAttribute('referrerpolicy','no-referrer');
+    add(p,img);images.push({img:img,src:result,at:0,row:row||null,timer:0});
   }
   function row(key, anchor, rail, viewport) {
     var r={key:key,anchor:anchor,rail:rail||null,viewport:viewport||null,items:[],y:0,w:0,max:0,last:0};
@@ -267,7 +338,9 @@ function create(root, cb) {
       var card=button(rail,r,'','wvmdCard '+(actor?'wvmdActor':'wvmdRelated'),function(){callback(actor?'actor':'related',[entry]);});
       var visual=add(card,node('span',(actor?'wvmdPortrait':'wvmdPoster')+tone(title),initials(title)));
       visual.setAttribute('aria-hidden','true');
-      image(visual,actor?entry.photo:entry.poster||entry.logo||entry.cover,actor?'portrait':'poster');
+      var posters=actor?entry.photo:callback('posters',[entry])||
+          [entry.thumb,entry.poster,entry.cover,entry.logo,entry.stream_icon,entry.backdrop];
+      image(visual,posters,actor?'portrait':'poster',r);
       add(card,node('strong','wvmdCardName',title));
       if(actor&&text(entry.character))add(card,node('span','wvmdCardDetail',text(entry.character)));
     });
@@ -283,10 +356,11 @@ function create(root, cb) {
     return n>0&&isFinite(n)?String(n).replace(/\B(?=(\d{3})+(?!\d))/g,'.'):'';
   }
   function draw(focusKey, keepTouch) {
-    var scroll=keepTouch&&touch?root.scrollTop:0, prior=statusNode?statusNode.textContent:'';
-    empty(root);rows=[];active=null;loaded=false;limitY=0;
+    var scroll=keepTouch&&touch?root.scrollTop:0, prior=statusNode?statusNode.textContent:'',
+        position=keepTouch&&!touch&&track?track.style.transform:'translate3d(0,0,0)';
+    cancelImages();empty(root);rows=[];active=null;loaded=false;limitY=0;
     track=add(root,node('div','wvmdTrack'));
-    track.style.transform='translate3d(0,0,0)';
+    track.style.transform=position;
     var bRow=row('back',null);
     var back=button(root,bRow,'','wvmdBack',function(){callback('back');},'detailClose');
     back.setAttribute('aria-label','Voltar');
@@ -299,20 +373,21 @@ function create(root, cb) {
     if(!/^(18|19|20|21)\d\d$/.test(year))year='';
     var run=knownRuntime(details,item), cert=certificate(details.certification,false), rate=rating(details.rating);
     var title=text(details.title)||text(item.name||item.title)||'Filme', category=text(details.category_name)||text(item.category_name||item.group)||text(details.category);
-    var overview=text(details.overview)||text(item.synopsis||item.plot)||'Sem sinopse para este título.';
+    title=filmTitle(title,year);
+    var overview=text(details.overview)||text(item.synopsis||item.plot);
+    if(!overview&&opt.synopsisState!=='loading'&&opt.synopsisState!=='failed')overview='Sem sinopse para este título.';
     meta(m,'FILME','wvmdKind');meta(m,year);meta(m,genres);meta(m,run);
     meta(m,cert,'wvmdCertificate');meta(m,rate&&'★ '+rate,'wvmdRating');
     var h=add(editorial,node('h1','',title));h.id='detailTitle';
     if(text(details.tagline))add(editorial,node('p','wvmdTagline',text(details.tagline)));
-    var syn=add(editorial,node('p','wvmdSynopsis',overview));syn.id='detailSynopsis';
+    var syn=add(editorial,node('p','wvmdSynopsis',overview));syn.id='detailSynopsis';syn.hidden=!overview;
     var credits=[],dir=words(details.directors),writers=words(details.writers);
     if(dir)credits.push('Direção: '+dir);if(writers)credits.push('Roteiro: '+writers);
     if(credits.length)add(editorial,node('p','wvmdCredits',credits.join(' • ')));
     var actions=add(editorial,node('div','wvmdActions')), aRow=row('play',hero);
     playButton=button(actions,aRow,'','wvmdAction wvmdPlay',function(){callback('play',[item]);},'detailPlay');
     favButton=button(actions,aRow,'','wvmdAction',function(){callback('favorite',[item,!opt.favorite]);},'detailFav');
-    var auxiliary=opt.canLater?add(editorial,node('div','wvmdAux')):null;
-    laterButton=auxiliary?button(auxiliary,aRow,'','wvmdAction',function(){callback('later',[item,!opt.later]);},'detailLater'):null;
+    laterButton=opt.canLater?button(actions,aRow,'','wvmdAction',function(){callback('later',[item,!opt.later]);},'detailLater'):null;
     progress=add(editorial,node('div','wvmdProgress'));progress.setAttribute('role','progressbar');
     progress.setAttribute('aria-label','Progresso do filme');
     progress.setAttribute('aria-valuemin','0');progress.setAttribute('aria-valuemax','100');
@@ -326,7 +401,7 @@ function create(root, cb) {
     addRail(below,'related-category',category&&'Mais em '+category,details.related_category,false);
     addRail(below,'related-year',year&&'Lançados em '+year,details.related_year,false);
     var original=text(details.original_title), d=date(details.release_date)||year, c=certificate(details.certification,true);
-    var countries=words(details.countries),studios=words(details.studios),v=votingText(rate,details.vote_count);
+    var countries=localCountries(details.countries),studios=words(details.studios),v=votingText(rate,details.vote_count);
     if(original||d||run||genres||v||c||countries||studios||category){
       var about=add(below,node('section','wvmdSection wvmdAbout'));
       add(about,node('h2','','Sobre o filme'));
@@ -343,7 +418,7 @@ function create(root, cb) {
       'Metadados complementares: TMDB. O WhoVision não é endossado nem certificado pelo TMDB.'));
     if(touch)root.scrollTop=scroll;
     focusControl(focusKey||'detailPlay');
-    scheduleMeasure();
+    scheduleMeasure();pumpImages(active&&active.row);
   }
   function votingText(rate,votes) {
     var v=voteString(votes);
@@ -355,16 +430,18 @@ function create(root, cb) {
       measureFrame=0;if(!visible||!track||touch)return;
       var rootHeight=root.clientHeight;
       limitY=Math.max(0,track.offsetHeight-rootHeight);
-      var reserve=Math.min(Math.round(rootHeight*.21),140);
+      var reserve=Math.min(Math.round(rootHeight*.17),105);
       each(rows,function(r){
         // Measure untransformed positions; offsetTop is relative to the
         // positioned document track for anchors and each individual rail for cards.
         var y=0,n=r.anchor;
         while(n&&n!==track){y+=n.offsetTop;n=n.offsetParent;}
-        r.y=Math.max(0,Math.min(limitY,y-reserve));
+        var room=r.anchor?rootHeight-r.anchor.offsetHeight-16:rootHeight;
+        r.y=Math.max(0,Math.min(limitY,y-Math.min(reserve,Math.max(16,room))));
         if(r.rail){
-          r.w=r.viewport.clientWidth;r.max=Math.max(0,r.rail.scrollWidth-r.w+8);
+          r.w=r.viewport.clientWidth;
           each(r.items,function(o){o.x=o.button.offsetLeft;o.right=o.x+o.button.offsetWidth;});
+          r.max=Math.max(0,r.items.length?r.items[r.items.length-1].right-r.w+20:0);
         }
       });
       loaded=true;paint();
@@ -374,6 +451,7 @@ function create(root, cb) {
     if(!visible||!loaded||touch||!active)return;
     var r=active.row;
     if(r.key!=='back')track.style.transform='translate3d(0,'+(-r.y)+'px,0)';
+    pumpImages(r);
     if(r.rail){
       // Retain the current window when the focused card already fits.
       var left=r.last;
@@ -456,7 +534,7 @@ function create(root, cb) {
   function hide() {
     if(measureFrame)cancelFrame(measureFrame);
     if(paintFrame)cancelFrame(paintFrame);
-    measureFrame=0;paintFrame=0;lastArrow=0;lastKey='';visible=false;loaded=false;root.hidden=true;
+    measureFrame=0;paintFrame=0;lastArrow=0;lastKey='';visible=false;loaded=false;root.hidden=true;cancelImages();
     root.removeAttribute('aria-activedescendant');empty(root);active=null;rows=[];track=null;statusNode=null;
     playButton=null;favButton=null;laterButton=null;progress=null;fill=null;
     item=null;details={};opt={};

@@ -41,7 +41,12 @@ class MobileCatalogPolishTests(unittest.TestCase):
                     container=page.locator('#detail > #wvMovieDetails:visible, #detail > .detailCinema:visible')
                     expect(container).to_have_count(1)
                     rect=container.bounding_box()
-                    self.assertLessEqual(rect['y']+rect['height'],bar_top)
+                    if tab == 'movie':
+                        expect(nav).to_be_hidden()
+                        self.assertEqual(rect['y'],0)
+                        self.assertEqual(rect['height'],size[1])
+                    else:
+                        self.assertLessEqual(rect['y']+rect['height'],bar_top)
                     self.assertGreaterEqual(page.locator('#detailPlay').bounding_box()['height'], 48)
                     page.locator('#detailClose').tap()
                     expect(page.locator('#detail')).to_be_hidden()

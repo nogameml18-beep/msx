@@ -2,14 +2,19 @@
 from movie_details_ui import HTML, SCRIPT, STYLE
 
 ACTOR_CSS = r"""
-#detail.wv-movie-mode{padding:0;display:block;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#0a0b14}
+#detail.wv-movie-mode{position:fixed;z-index:9100;padding:0;display:block;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#070913}
+body.wvMovieDetailOpen .stage>.top,body.wvMovieDetailOpen #mobileNav{display:none!important}
+body.wvMovieDetailOpen #catalog #content,body.wvMovieDetailOpen .side{visibility:hidden!important}
+body.wvMovieDetailOpen{overflow:hidden}
 #detail.wv-movie-mode.hidden,#detail.wv-movie-mode>.detailCinema,#wvMovieActorSearch[hidden]{display:none!important}
 #detail.wv-movie-mode #wvMovieDetails{position:absolute}
 body.wvMovieDetailOpen #wvMobileBack{display:none!important}
 body.wv-mobile-portrait #wvMovieDetails .wvmdAction{min-height:48px}
 
 @media(max-width:900px) and (orientation:portrait){
- body.wv-mobile-portrait #detail.wv-movie-mode:not(.hidden){bottom:var(--wv-phone-bottom,72px);padding:0}
+ body.wv-mobile-portrait #detail.wv-movie-mode:not(.hidden){top:0;bottom:0;padding:0}
+ body.wv-mobile-portrait.wvMovieDetailOpen:not(.entry-mode):not(.wvMobileWatch) .stage>.top,
+ body.wv-mobile-portrait.wvMovieDetailOpen:not(.entry-mode):not(.wvMobileWatch) #mobileNav{display:none!important}
 }
 
 #wvMovieActorSearch{position:absolute;top:0;right:0;bottom:0;left:0;overflow:auto;padding:22px 5vw 7vh;background:#101025;color:#fff}
@@ -53,9 +58,17 @@ function wvMovieResolveCard(i){
 function wvMoviePoster(url,kind){
  return homeArtSize(url,kind==='backdrop'?'backdrop':'poster')
 }
+function wvMoviePosters(row){
+ var urls=homePosterOptions(row).map(function(value){return value.url});
+ [row.cover,row.stream_icon,row.backdrop].forEach(function(value){
+  var source=wvMoviePoster(value,'poster');if(source&&urls.indexOf(source)<0)urls.push(source)
+ });
+ return urls
+}
 function wvMovieLocal(i){
- var remembered=i._wvBrowseDetails||{},year=homeYear(remembered.year||i.year||i.releaseDate||i.releasedate),
-     local={title:homeTitle(i.name),overview:remembered.plot||i.plot||i.synopsis||'',year:year,
+ var title=homeTitle(i.name),suffix=/\(((?:18|19|20|21)\d{2})\)\s*$/.exec(title),
+     remembered=i._wvBrowseDetails||{},year=homeYear(remembered.year||i.year||i.releaseDate||i.releasedate)||(suffix?suffix[1]:''),
+     local={title:title,overview:remembered.plot||i.plot||i.synopsis||'',year:year,
        genres:remembered.genre||i.genre,duration:homeDuration(remembered.duration||i.duration),rating:remembered.rating||i.rating,
        category_name:i.group||i.category_name,category:i.category,backdrop:remembered.backdrop||i.snapshot_backdrop||i.backdrop};
  var source=remembered.cast||i.cast;
@@ -70,7 +83,7 @@ function wvMovieResume(i){
 function wvMovieViewOpts(f,focus){
  var resume=wvMovieResume(f.item);
  return {progress:resume,favorite:favorite(f.item),canLater:laterAllowed(f.item),
-      later:laterHas(f.item),focusTarget:focus,mobile:wvIsMobile(),
+      later:laterHas(f.item),focusTarget:focus,mobile:wvIsMobile(),synopsisState:f.synopsisState,
       performance:document.body.classList.contains('perf-lite')}
 }
 function wvMovieShiftIds(){
@@ -87,7 +100,7 @@ function wvMovieUnshiftIds(){
 function wvMovieEnsureUi(){
  if(wvMovieUi)return wvMovieUi;
  wvMovieUi=window.WvMovieDetails.create($('wvMovieDetails'),{
-  image:wvMoviePoster,
+  image:wvMoviePoster,posters:wvMoviePosters,
   back:wvMovieBack,
   play:function(i){
    var f=wvMovieFrame(),r=wvMovieResume(i);
@@ -158,12 +171,13 @@ function wvMovieOpen(i,nested){
  clearTimeout(focusDelay);playSerial++;
  // Bound history without losing the original catalog entry point.
  if(wvMovieDeck.length>=24)wvMovieDeck.splice(1,1);
- var f={item:i,scope:wvMovieScope(),details:wvMovieLocal(i),focus:'detailPlay'};
+ var r=wvMovieLookup(i),f={item:i,scope:wvMovieScope(),details:wvMovieLocal(i),focus:'detailPlay',
+  synopsisState:r?'loading':'ready'};
  wvMovieDeck.push(f);
  wvMoviePresent(f);
- var r=wvMovieLookup(i);
  if(r)boundedCheck('movie/details',r,6500).then(function(info){
   if(!info||f.scope!==wvMovieScope()||wvMovieDeck.indexOf(f)<0)return;
+  f.synopsisState='ready';
   Object.keys(info).forEach(function(k){
    var v=info[k];if(v!==undefined&&v!==null&&v!==''&&(!Array.isArray(v)||v.length))f.details[k]=v
   });
@@ -171,7 +185,9 @@ function wvMovieOpen(i,nested){
    if(ok&&f.scope===wvMovieScope()&&wvMovieFrame()===f&&wvMovieScreen()&&!playing)
     wvMovieUi.patch(f.details,wvMovieViewOpts(f))
   })
- }).catch(function(){});
+ }).catch(function(){
+  f.synopsisState='failed'
+ });
  return true
 }
 function wvMovieBack(){

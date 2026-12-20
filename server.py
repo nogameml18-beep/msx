@@ -10937,6 +10937,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def movie_detail_resource(self,d):
         from catalog_store import classify
+        from artwork_thumbs import static_url
         if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
         catalog=CATALOG_V3
         token=d.get('token')
@@ -10947,7 +10948,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400,{'error':'Referência de filme inválida'})
         hashed=digest(token)
         def device(legacy=False):
-            fields='d.playlist,' if legacy else ''
+            fields=("d.playlist,COALESCE((SELECT legacy_playlist_revision FROM android_device_cloud WHERE device=d.code),0)"
+                    " AS legacy_counter,") if legacy else ''
             with connect() as db:
                 current=db.execute("""SELECT """+fields+"""d.code,d.expires,d.blocked,d.force_logout_at,
                     COALESCE(m.archived,0) AS archived FROM devices d LEFT JOIN client_meta m ON m.code=d.code
@@ -11032,15 +11034,24 @@ class Handler(BaseHTTPRequestHandler):
         pending_backdrop=result.pop('backdrop_source')
         result['category_name']=movie_meta.text(name_group,160,private)
         result['category']=item['category'] if item.get('direct') else result['category_name']
-        scope=(code,owner,revision)
+        scope=(code,owner,'legacy:'+str(current['legacy_counter'])+':'+str(current['force_logout_at']) if legacy else revision)
         def artwork(raw,backdrop=False):
+            if not isinstance(raw,str):return '', ''
             fixed=movie_meta.public_tmdb_art(raw,backdrop)
-            if fixed:return fixed
-            if legacy:return ''
-            return ARTWORK_THUMBS.issue(raw,scope,credentials=private,backdrop=backdrop)
+            # Send HTTP artwork exclusively through a revision-scoped JPEG
+            # grant, never as a raw URL to a secure /tv page.
+            https=raw.lower().startswith('https:')
+            if fixed and not static_url(fixed,private,tmdb=True):return '', ''
+            if fixed and https:return fixed,''
+            if fixed:return '',ARTWORK_THUMBS.issue(fixed,scope,credentials=private,backdrop=backdrop,tmdb=True)
+            public=static_url(raw,private)
+            if public is None:return '', ''
+            thumb=ARTWORK_THUMBS.issue(raw,scope,credentials=private,backdrop=backdrop)
+            return (public.geturl() if https else ''),thumb
         if not result['backdrop']:
             for raw_art in (pending_backdrop[:4] if isinstance(pending_backdrop,list) else [pending_backdrop]):
-                result['backdrop']=artwork(raw_art,True)
+                picture,thumb=artwork(raw_art,True)
+                result['backdrop']=thumb or picture
                 if result['backdrop']:break
         if actor_requested:
             if not any(person.get('id')==actor for person in result['cast']):
@@ -11057,12 +11068,11 @@ class Handler(BaseHTTPRequestHandler):
                 key=movie_meta.title_key(name)
                 year=movie_meta.known_year(row)
                 if not key or key in shown or not when(row,key,year):continue
-                candidates_cover=row.get('logo')
+                cover,thumb=artwork(row.get('_relay_logo') or row.get('poster') or row.get('cover') or row.get('logo') or row.get('stream_icon'))
                 row={k:row[k] for k in ('id','seq','category','direct','token','legacy_index','_wvLegacyIndex','_wvLegacyVersion') if k in row}
-                cover=artwork(candidates_cover)
                 label=movie_meta.text(group,160,private)
                 row.update(name=name,kind='movie',version=revision,year=year,logo=cover,
-                           category_name=label,group=label)
+                           thumb=thumb,category_name=label,group=label)
                 if not row.get('direct'):row['category']=label
                 shown.add(key)
                 found.append(row)
@@ -11290,11 +11300,18 @@ class Handler(BaseHTTPRequestHandler):
         _,_,(device,owner,revision)=grant
         def permitted():
             with connect() as db:
-                row=db.execute('SELECT expires,blocked FROM devices WHERE code=?',(device,)).fetchone()
-                if not row or row['blocked'] or row['expires']<=time.time() or credits.device_financial_blocked(db,device,int(time.time())):return False
+                row=db.execute('''SELECT d.expires,d.blocked,d.force_logout_at,
+                    COALESCE(m.archived,0) AS archived,COALESCE(a.legacy_playlist_revision,0) AS legacy_counter
+                    FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+                    LEFT JOIN android_device_cloud a ON a.device=d.code WHERE d.code=?''',(device,)).fetchone()
+                if not row or row['blocked'] or row['archived'] or row['expires']<=time.time() or credits.device_financial_blocked(db,device,int(time.time())):return False
             if CATALOG_V3.selected_owner(device)!=owner:return False
             with CATALOG_V3.store.connect() as db:
                 catalog=CATALOG_V3._active(db,owner)
+                if revision.startswith('legacy:'):
+                    return (device==owner and not catalog and not db.execute(
+                        'SELECT 1 FROM removed_primary WHERE device=?',(device,)).fetchone()
+                        and revision=='legacy:'+str(row['legacy_counter'])+':'+str(row['force_logout_at']))
                 return bool(catalog and catalog['id']==revision)
         if not permitted() or not self.rate(('artwork-thumb',device),150,60):
             return self.send(404,b'','text/plain')

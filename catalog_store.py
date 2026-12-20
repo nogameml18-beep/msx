@@ -419,7 +419,7 @@ class CatalogStore:
             active=self._active(db,owner)
             if not active or active['id']!=revision:return None,[]
             sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,"
-                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo "
+                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,i.private_logo AS _relay_logo "
                  "FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE i.version=? AND i.kind='movie'")
             storage=active['storage_id']
             item=db.execute(sql+' AND i.seq=?',(storage,seq)).fetchone()
