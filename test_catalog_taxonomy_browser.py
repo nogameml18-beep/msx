@@ -38,6 +38,14 @@ https://example.invalid/live/source/4.m3u8
             with self.subTest(viewport=(width,height)):
                 page=self.phone((width,height))
                 requested=[]
+                pending=[]
+                def wait_for_second_category(route):
+                    body=route.request.post_data_json or {}
+                    if body.get('kind')=='live' and body.get('category')==secondary:
+                        pending.append(route)
+                    else:
+                        route.continue_()
+                page.route('**/api/device/catalog/page',wait_for_second_category)
                 def record(request):
                     if request.url.endswith('/api/device/catalog/page') and request.method=='POST':
                         data=request.post_data_json or {}
@@ -52,10 +60,17 @@ https://example.invalid/live/source/4.m3u8
                 preview=page.locator('.wvPreviewIdentity h2')
                 expect(preview).to_have_text('Canal Horizonte')
                 trigger=page.locator('.wvLivePhoneFilters button').first
-                expect(trigger).to_have_text('Todos 3')
+                expect(trigger).to_have_text('Todos')
                 trigger.tap()
                 modal=page.get_by_role('dialog',name='Categorias de canais')
+                hbo_before=modal.get_by_role('button',name='HBO / + &',exact=True)
+                expect(hbo_before).to_be_visible()
+                hbo_identity=hbo_before.element_handle()
+                self.assertEqual(len(pending),1)
+                pending.pop().continue_()
+                expect(trigger).to_have_text('Todos 3')
                 hbo=modal.get_by_role('button',name='HBO / + & 2',exact=True)
+                self.assertTrue(hbo.evaluate('(button, original)=>button===original',hbo_identity))
                 event=modal.get_by_role('button',name='ÁREA | 4K UHD 1',exact=True)
                 expect(hbo.locator('.wvTaxCount')).to_have_text('2')
                 expect(event.locator('.wvTaxCount')).to_have_text('1')

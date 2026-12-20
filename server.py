@@ -5849,7 +5849,8 @@ function liveUnifiedGrid(c){
   var n=wvCategoryCount(value),name=catTitle.textContent;
   categoryTrigger.textContent=name+(n===null?'':' '+wvCategoryCountText(n));
   catTotal.textContent=n===null?(liveCountState==='syncing'?' · Sincronizando categorias…':''):
-     ' · '+wvCategoryCountText(n)+(n===1?' canal':' canais')
+     ' · '+wvCategoryCountText(n)+(n===1?' canal':' canais');
+  wvRefreshCategoryPicker('wvLiveCategoryPicker')
  }
  function catButton(key,name){var b=btn('',function(){if(key==='search'){showSearch();return}if(wvBackEnabled())mobileFilter=key!=='all';if(mode===key){var channel=focusedChannel();if(channel)liveGridFocus(channel,channels);return}setMode(key,name)},'categoryButton');
   b.dataset.category=key;var label=el('span','wvCategoryLabel'),icon={recent:'◷',fav:'★',search:'⌕'}[key];if(icon){var glyph=el('span','wvCategoryIcon',icon);glyph.setAttribute('aria-hidden','true');label.appendChild(glyph)}label.appendChild(el('span','',name));b.appendChild(label);b._wvCount=el('small','','');b.appendChild(b._wvCount);
@@ -6330,7 +6331,7 @@ function liveUnifiedGrid(c){
    {id:'recent',label:'Recentes',count:countFor('recent')}];
   wvCategoryPicker({id:'wvLiveCategoryPicker',title:'Categorias de canais',host:document.body,
    shortcuts:fixed,groups:cats.map(function(cat){return {id:cat.key,label:cat.name,count:countFor(cat.key)}}),
-   selected:mode,opener:opener,valid:valid,focus:liveGridFocus,select:function(row){
+   selected:mode,opener:opener,valid:valid,focus:liveGridFocus,readCount:function(row){return countFor(row.id)},select:function(row){
     if(wvBackEnabled())mobileFilter=row.id!=='all';setMode(row.id,row.label);if(opener&&opener.isConnected)liveGridFocus(opener)
    }});
  }

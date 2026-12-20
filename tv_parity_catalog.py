@@ -30,6 +30,7 @@ MODAL=r"""
   });
   wvCategoryPicker({id:'wvParityCategoryDialog',title:'Categorias do catálogo',closeLabel:'Fechar categorias',host:document.body,
    shortcuts:fixed,groups:list,selected:selected,opener:parityChooser,valid:valid,focus:focus,
+   readCount:function(data){return data.source._wvCount._wvCatalogNumber},
    select:function(data){focus(data.source);enterCategory(data.source)}});
  }
 """
@@ -46,7 +47,7 @@ def apply(html):
   parityCount.classList.toggle('wvTaxSync',catalogTotal==null&&countsState==='syncing');
   if(catalogTotal==null&&countsState==='syncing')parityCount.textContent+=' · Sincronizando categorias…';
   parityChooser.textContent=marked?marked._wvName.textContent+(marked._wvCount.textContent?' · '+marked._wvCount.textContent:''):'Categorias';
-  measureSoon()
+  wvRefreshCategoryPicker('wvParityCategoryDialog');measureSoon()
  }
  function updateCategoryIndex"""),
       (' function openSearch(opener){\n  if(!valid()',MODAL+'\n function openSearch(opener){\n  if(!valid()'),
