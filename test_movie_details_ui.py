@@ -200,8 +200,10 @@ class MovieDetailsUITests(unittest.TestCase):
                 data=self.data()
                 for index,row in enumerate(data['related_category']):
                     row['poster']=f'https://images.example.net/cover-{index}.jpg'
+                data['related_category'][0]['name']='Lenda de Vitória 4K HDR [DUB]'
                 self.show(page,data)
                 row=page.locator('.wvmdMore .wvmdRailViewport')
+                self.assertIn('LV',row.locator('.wvmdPoster').first.inner_text())
                 first=row.locator('img').first
                 distant=row.locator('img').nth(15)
                 expect(first).to_have_class('wvmdLoaded')
