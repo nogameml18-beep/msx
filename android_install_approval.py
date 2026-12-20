@@ -1,8 +1,8 @@
 """State for explicit Android installation approval, not authentication by MAC.
 
 An incoming request is untrusted until an authorized operator selects its
-opaque ID, checks a short identification signal on the physical screen and
-confirms that exact request. The database never stores the browser's key or a
+opaque ID and confirms it explicitly, with an optional live identification
+signal on the physical screen. The database never stores the browser's key or a
 raw device bearer.
 """
 import base64
@@ -34,8 +34,11 @@ def migrate(db):
         device TEXT REFERENCES devices(code) ON DELETE CASCADE,
         approval_nonce TEXT,
         token_gate TEXT,
-        approved_logout INTEGER
+        approved_logout INTEGER,
+        platform TEXT
     )""")
+    if "platform" not in {row[1] for row in db.execute("PRAGMA table_info(android_install_approvals)")}:
+        db.execute("ALTER TABLE android_install_approvals ADD COLUMN platform TEXT")
     db.execute("""CREATE INDEX IF NOT EXISTS wv_android_install_mac
         ON android_install_approvals(native_mac,state,last_seen_at)""")
     db.execute("""CREATE INDEX IF NOT EXISTS wv_android_install_gc
@@ -70,7 +73,7 @@ def bearer(key, nonce):
 def pending(row, now_ms, actor=None):
     deadline=row['identify_until']
     visible=deadline>now_ms and (actor is None or actor==row['identify_actor'])
-    return {
+    value = {
         'request_id':row['request_id'],
         'created_at':row['created_at'],
         'last_seen_at':row['last_seen_at'],
@@ -78,6 +81,10 @@ def pending(row, now_ms, actor=None):
         'identify_for_ms':deadline-now_ms if visible else 0,
         'identified':bool(visible and row['identify_confirmed']),
     }
+    if actor is not None:
+        value.update(platform=row['platform'], request_code=row['request_id'][-8:].upper(),
+                     online=row['last_seen_at']>now_ms//1000-ACTIVE_WINDOW)
+    return value
 
 
 def revoke_device(db, device, now):

@@ -11,12 +11,12 @@ function scenario(options={}) {
   Date:{now:()=>time}, Uint8Array, location:{protocol:options.http?'http:':'https:'}, document:{hidden:false},
   AbortController, browser:null, window:{btoa:s=>Buffer.from(s,'latin1').toString('base64'),
    crypto:options.noCrypto?undefined:{getRandomValues(array){array.fill(23);return array}}},
-  androidNativeMac:options.msx?'':'06:D5:D4:BB:50:70', token:'', active:false, cinemaExitCommitted:false, bootRemoteExit:false,
+  androidNativeMac:options.msx?'':'06:D5:D4:BB:50:70', token:'', active:false, androidPendingToken:'', cinemaExitCommitted:false, bootRemoteExit:false,
   wvMac:str=>str, wvStorageRead:(_,key)=>local[key]||'',
   wvStorageSave:(_,key,val)=>{if(!options.storageDenied)local[key]=val;secretWrites.push(key);return !options.storageDenied},
   wvStorageDrop:(_,key)=>delete local[key],
   $:id=>id==='wvAndroidEntryForm'?form:id==='wvAndroidEntry'?{classList:{toggle:(_,value)=>highlighted=value}}:fields[id],
-  wvSaveDeviceToken:()=>{}, bootBind:()=>{}, androidEntryFeedback:()=>{}, sync:()=>appOpened++,
+  bootAndroidIdentity:()=>({platform:'android_mobile'}), wvSaveDeviceToken:()=>{}, bootBind:()=>{}, androidEntryFeedback:()=>{}, sync:()=>appOpened++,
   setTimeout:(fn,t)=>{const id=++next;scheduled.set(id,{fn,at:time+t});return id},
   clearTimeout:id=>scheduled.delete(id),
   fetch:(url,init)=>{requests.push({url,body:JSON.parse(init.body),options:init});
@@ -39,7 +39,7 @@ const settled=()=>new Promise(resolve=>setImmediate(resolve));
  assert.equal(s.requests.length,1);
  assert.equal(s.requests[0].url,'/api/android/device/approval');
  const base=s.requests[0].body;
- assert.deepEqual(base,{action:'request',native_mac:'06:D5:D4:BB:50:70',
+ assert.deepEqual(base,{action:'request',native_mac:'06:D5:D4:BB:50:70',platform:'android_mobile',
   installation_key:Buffer.alloc(32,23).toString('base64url')});
  assert.equal(s.requests[0].options.cache,'no-store');
  s.respond({state:'pending',identify_until:107000,identify_for_ms:7000});await settled();
@@ -49,11 +49,22 @@ const settled=()=>new Promise(resolve=>setImmediate(resolve));
  assert.equal(s.highlighted,false);assert.equal(s.requests.length,1);
  s.context.document.hidden=false;s.approval.tick();await settled();
  assert.deepEqual(s.requests[1].body,{...base,action:'poll'});
- s.form._wvEditing=true;
+ s.form._wvEditingUntil=200000;
  s.respond({state:'approved',token:'A'.repeat(43),code:'123ABC456D',mac:base.native_mac});await settled();assert.equal(s.opened,0);
- s.form._wvEditing=false;s.approval.tick();await settled();
+ s.form._wvEditingUntil=0;s.advance(4600);s.approval.tick();await settled();
  s.respond({state:'approved',token:'B'.repeat(43),code:'123ABC456D',mac:base.native_mac});await settled();assert.equal(s.opened,1);
  s.advance(10000);s.approval.tick();await settled();assert.equal(s.requests.length,3);
+
+ const provisional=scenario();
+ provisional.context.token='existing-pending-token';
+ provisional.approval.tick();await settled();
+ assert.equal(provisional.requests.length,0,'an unchecked/active token must not join approval');
+ provisional.context.androidPendingToken=provisional.context.token;
+ provisional.form._wvEditingUntil=200000;
+ provisional.approval.tick();await settled();
+ assert.equal(provisional.requests.length,1,'a verified pending token and an edited form still send the request');
+ provisional.respond({state:'pending',request_id:'id'});
+ await settled();
 
  const denied=scenario();
  denied.local.wv_android_installation_logout_v1=base.native_mac;

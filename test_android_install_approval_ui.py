@@ -24,6 +24,62 @@ class AndroidInstallApprovalUiTests(unittest.TestCase):
     add_dns = ui.AndroidCloudUiTests.add_dns
     home = ui.AndroidCloudUiTests.home
 
+    def test_late_native_bridge_never_registers_an_unrelated_virtual_mac(self):
+        self.https()
+        context=self.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':844},
+            has_touch=True,user_agent='Mozilla/5.0 (Linux; Android 9; Pixel; wv) Chrome/138.0 Mobile')
+        self.addCleanup(context.close)
+        page=context.new_page()
+        page.add_init_script("""
+            window.androidBridge={postMessage:function(){}};
+            window.WhoVisionNative={getDeviceMac:function(){return null},getPlatform:function(){return 'android_mobile'}};
+            setTimeout(function(){window.WhoVisionNative.getDeviceMac=function(){return '06:D5:D4:BB:50:70'}},650);
+        """)
+        used=[]
+        page.on('request',lambda request:used.append(request.url))
+        with page.expect_response('**/api/android/device/approval',timeout=5500) as result:
+            page.goto(self.origin+'/tv')
+        self.assertEqual(result.value.status,200)
+        mac='06:D5:D4:BB:50:70'
+        self.assertEqual(result.value.request.post_data_json['native_mac'],mac)
+        self.assertEqual(result.value.json()['state'],'pending')
+        expect(page.locator('#wvAndroidEntryMac')).to_have_text('MAC: '+mac)
+        self.assertFalse(any(x.endswith('/api/device/register') for x in used))
+        self.assertNotIn('token',result.value.json())
+
+    def test_cookie_resume_rate_limit_does_not_suppress_a_pending_request(self):
+        self.https()
+        page,url=self.page(390,844)
+        self.addCleanup(page.close)
+        calls=[]
+        page.route('**/api/android/device/session',lambda r:(
+            calls.append(r.request.post_data_json['action']),
+            r.fulfill(status=429,json={'error':'rate limit'},headers={'Retry-After':'60'})))
+        with page.expect_response('**/api/android/device/approval',timeout=5500) as result:
+            page.goto(url)
+        self.assertEqual(result.value.status,200)
+        self.assertEqual(result.value.json()['state'],'pending')
+        self.assertEqual(calls,['resume'])
+        expect(page.locator('#catalog')).to_be_hidden()
+        expect(page.locator('#wvAndroidEntryMac')).to_have_text('MAC: '+MAC)
+        self.assertIsNone(page.evaluate("localStorage.getItem('wv_device_token')"))
+
+    def test_confirmed_pending_device_bearer_does_not_block_installation_request(self):
+        self.https()
+        page,url=self.page(390,844)
+        self.addCleanup(page.close)
+        registered=page.request.post(self.origin+'/api/device/register',data={'native_mac':MAC})
+        self.assertEqual(registered.status,200,registered.text())
+        provisional=registered.json()['token']
+        page.add_init_script('localStorage.setItem("wv_device_token",'+json.dumps(provisional)+')')
+        with page.expect_response('**/api/android/device/approval',timeout=8500) as result:
+            page.goto(url)
+        self.assertEqual(result.value.status,200)
+        self.assertEqual(result.value.json()['state'],'pending')
+        self.assertNotIn('token',result.value.json())
+        expect(page.locator('#catalog')).to_be_hidden()
+        self.assertEqual(page.evaluate("localStorage.getItem('wv_device_token')"),provisional)
+
     def test_identify_and_approved_session_with_same_secret_without_ui_controls(self):
         self.https()
         d = self.new_device(self.admin(), authorize=False)
@@ -72,7 +128,7 @@ class AndroidInstallApprovalUiTests(unittest.TestCase):
         with page.expect_response('**/api/android/device/approval'):
             page.clock.run_for(5500)
         self.home(page)
-        self.assertEqual(seen[1:], [{'action': 'poll', 'native_mac': MAC, 'installation_key': secret}]*3)
+        self.assertEqual(seen[1:], [{'action': 'poll', 'native_mac': MAC, 'installation_key': secret, 'platform': 'android_mobile'}]*3)
         page.clock.run_for(6000)
         self.assertEqual(len(seen), 4)
         page.close()
@@ -85,12 +141,16 @@ class AndroidInstallApprovalUiTests(unittest.TestCase):
 
         def pending(route):
             seen.append(route.request.post_data_json)
-            route.fulfill(json={'state': 'approved', 'code': 'AABBCCDDEE',
-                                'token': 'A'*43, 'mac': 'B2:10:20:30:40:50'})
+            if len(seen)==1:
+                route.fulfill(json={'state':'pending','request_id':'0'*32})
+            else:
+                route.fulfill(json={'state':'approved','code':'AABBCCDDEE',
+                                    'token':'A'*43,'mac':'B2:10:20:30:40:50'})
 
         page.route('**/api/android/device/approval', pending)
         with page.expect_response('**/api/android/device/approval'):
             page.goto(url)
+        expect(page.locator('#wvAndroidEntryStatus')).to_contain_text('Pedido #00000000 enviado')
         expect(page.locator('#wvAndroidEntry')).to_be_visible()
         expect(page.locator('#catalog')).to_be_hidden()
         self.assertIsNone(page.evaluate("localStorage.getItem('wv_device_token')"))
@@ -98,8 +158,11 @@ class AndroidInstallApprovalUiTests(unittest.TestCase):
         # OS keyboard; Playwright's virtual clock freezes its native fill steps.
         page.locator('#connect-provider').evaluate("input=>{input.value='http://example.invalid';input.dispatchEvent(new Event('input',{bubbles:true}))}")
         expect(page.locator('#connect-provider')).to_have_value('http://example.invalid')
-        page.clock.run_for(15000)
-        self.assertEqual(len(seen), 1)
+        with page.expect_response('**/api/android/device/approval'):
+            page.clock.run_for(5500)
+        self.assertGreater(len(seen), 1)
+        self.assertEqual({r['installation_key'] for r in seen},{seen[0]['installation_key']})
+        self.assertIsNone(page.evaluate("localStorage.getItem('wv_device_token')"))
         expect(page.locator('#connect-provider')).to_have_value('http://example.invalid')
         page.close()
 

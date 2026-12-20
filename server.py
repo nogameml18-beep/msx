@@ -2518,25 +2518,39 @@ function wvDisplayMac(value){
 token=wvReadDeviceToken();favs={};
 /* APK recovery only. The Android identifier is never an authentication token
    and must not grant access to an existing device on its own. */
-var androidMacKey='wv_android_mac_v1',androidNativeMac=(function(){
+var androidMacKey='wv_android_mac_v1',androidNativeMac=wvReadAndroidNativeMac();
+function wvReadAndroidNativeMac(){
  if(wvMsxHost)return '';
  try{
   var bridge=window.WhoVisionNative,raw=bridge&&typeof bridge.getDeviceMac==='function'&&bridge.getDeviceMac();
   var mac=typeof raw==='string'?wvMac(raw):'';
   return mac&&(parseInt(mac.slice(0,2),16)&3)===2?mac:''
  }catch(ignore){return ''}
-})();
-if(androidNativeMac){
+}
+function wvMayBeAndroidApp(){
+ if(wvMsxHost||location.protocol!=='https:')return false;
+ try{
+  var bridge=window.WhoVisionNative;
+  return !!(bridge&&typeof bridge.getDeviceMac==='function'||
+   window.androidBridge&&typeof window.androidBridge.postMessage==='function'||
+   window.Capacitor&&typeof window.Capacitor.getPlatform==='function'&&window.Capacitor.getPlatform()==='android')
+ }catch(ignore){return false}
+}
+function wvRememberNativeMac(mac){
  var previousAndroidMac=wvStorageRead('local',androidMacKey)||wvStorageRead('session',androidMacKey);
- // The first upgrade preserves the valid old V3 session; a session copied
- // from a different Android device must not silently follow that backup.
- if(previousAndroidMac&&previousAndroidMac!==androidNativeMac){
+ // Keep valid sessions with an unchanged real MAC; don't carry over an
+ // installation key or a logout marker from a different backed-up device.
+ if(previousAndroidMac&&previousAndroidMac!==mac){
   token='';wvDropDeviceToken();
-  wvStorageDrop('local','wv_boot_device:'+deviceTokenKey)
+  wvStorageDrop('local','wv_boot_device:'+deviceTokenKey);
+  wvStorageDrop('local','wv_android_installation_key_v1');
+  wvStorageDrop('local','wv_android_installation_logout_v1')
  }
- wvStorageSave('local',androidMacKey,androidNativeMac);wvStorageSave('session',androidMacKey,androidNativeMac);
- wvStorageDrop('local',deviceTokenKey+':mac');wvStorageDrop('session',deviceTokenKey+':mac');
-}else if(token)wvDisplayMac(wvStorageRead('session',deviceTokenKey+':mac')||wvStorageRead('local',deviceTokenKey+':mac')||wvMacCookie());
+ wvStorageSave('local',androidMacKey,mac);wvStorageSave('session',androidMacKey,mac);
+ wvStorageDrop('local',deviceTokenKey+':mac');wvStorageDrop('session',deviceTokenKey+':mac')
+}
+if(androidNativeMac)wvRememberNativeMac(androidNativeMac);
+else if(token)wvDisplayMac(wvStorageRead('session',deviceTokenKey+':mac')||wvStorageRead('local',deviceTokenKey+':mac')||wvMacCookie());
 else if(wvMsxHost){
  // Native launch may preserve a non-secret MAC while storage is restricted.
  // Without the registration bearer, never request a session by this value.
@@ -2551,11 +2565,33 @@ var androidNeedsChoice=!!androidNativeMac&&!token,androidRecoveryBusy=false;
 // on their existing flow; recovery is opt-in and requires proof of possession.
 var androidMinimal=!!androidNativeMac,androidRecoverLink=androidMinimal&&/(?:[?&])recover=1(?:&|$)/.test(location.search),androidRecoveryOffered=false;
 var androidEntryOpened=false,androidEntryFlight=false,androidSessionRemembered='',androidCloudPending=null,androidCloudReady=false;
+var androidResumeNext=0,androidBridgeWaiting=false,androidBridgeProbe=null,androidPendingToken='';
+function wvStartAndroidWhenReady(ready){
+ if(androidNativeMac||!wvMayBeAndroidApp()){ready();return}
+ androidBridgeWaiting=true;WvHomePreload.connecting('Identificando aparelho…');
+ var deadline=Date.now()+7500,timer=0;
+ androidBridgeProbe=function(){
+  clearTimeout(timer);
+  var mac=wvReadAndroidNativeMac();
+  if(!mac&&Date.now()<deadline){timer=setTimeout(androidBridgeProbe,240);return}
+  androidBridgeProbe=null;androidBridgeWaiting=false;
+  WvHomePreload.abort(true);
+  if(mac){
+   androidNativeMac=mac;wvRememberNativeMac(mac);androidMinimal=true;
+   androidNeedsChoice=!token;androidRecoverLink=/(?:[?&])recover=1(?:&|$)/.test(location.search)
+  }
+  ready()
+ };
+ androidBridgeProbe()
+}
 function androidPersistedSession(payload){
  if(location.protocol!=='https:')return Promise.resolve(null);
  return fetch('/api/android/device/session',{method:'POST',credentials:'same-origin',cache:'no-store',
   redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}).then(function(response){
-   return response.ok?response.json():response.status===401||response.status===404?null:{unavailable:true}
+   if(response.ok)return response.json();
+   if(response.status===401||response.status===404)return null;
+   var retry=parseInt(response.headers.get('Retry-After')||'0',10);
+   return {unavailable:true,retryFor:retry>0?Math.min(600,retry)*1000:0}
  }).catch(function(){return {unavailable:true}})
 }
 /* BEGIN ANDROID INSTALLATION APPROVAL */
@@ -2565,8 +2601,8 @@ function createAndroidInstallApproval(){
  var keyPattern=/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
  function permitted(){
   var form=$('wvAndroidEntryForm');
-  return !!(androidNativeMac&&location.protocol==='https:'&&!token&&!active&&!cinemaExitCommitted&&
-   !bootRemoteExit&&!document.hidden&&form&&!form._wvSubmitting&&!form._wvEditing&&!$('wvAndroidRecoveryCode')&&
+  return !!(androidNativeMac&&location.protocol==='https:'&&(!token||androidPendingToken===token)&&!active&&!cinemaExitCommitted&&
+   !bootRemoteExit&&!document.hidden&&form&&!form._wvSubmitting&&!$('wvAndroidRecoveryCode')&&
    !paused&&wvStorageRead('local',pausedKey)!==androidNativeMac)
  }
  function installationKey(){
@@ -2583,11 +2619,12 @@ function createAndroidInstallApproval(){
    wvStorageSave('local',storage,key);return key
   }catch(ignore){return ''}
  }
+ function editing(){var form=$('wvAndroidEntryForm');return !!(form&&form._wvEditingUntil>Date.now())}
  function tickClock(){return typeof performance!=='undefined'&&performance.now?performance.now():Date.now()}
  function identify(stamp,remaining){
   var entry=$('wvAndroidEntry');
   if(!entry)return;
-  if(!permitted()||typeof stamp!=='number'||!isFinite(stamp)||
+  if(!permitted()||editing()||typeof stamp!=='number'||!isFinite(stamp)||
      !isFinite(remaining)||remaining<=0)stamp=0;
   if(stamp===identUntil)return;
   identUntil=stamp;clearTimeout(identTimer);
@@ -2603,20 +2640,31 @@ function createAndroidInstallApproval(){
   var secret=installationKey();if(!secret)return;
   waiting=true;
   var sentAt=tickClock();
-  var settled=false,controller=typeof AbortController==='function'?new AbortController():null;
+  var settled=false,httpStatus=0,controller=typeof AbortController==='function'?new AbortController():null;
   var timer=setTimeout(function(){if(controller)controller.abort();finish(null)},4500);
   function finish(d){
    if(settled)return;
    settled=true;clearTimeout(timer);waiting=false;
    if(!permitted()){identify(0);return}
-   if(!d){retry();return}
+   if(!d){
+    if(!editing())androidEntryFeedback(httpStatus===403?'Pedido recusado pela conexão (HTTP 403). Tentando novamente…':
+     'Sem resposta para o pedido de aprovação. Tentando novamente…');
+    retry();return
+   }
+   if(d.state==='approved'&&editing()){
+    action='poll';next=Date.now()+4500;identify(0);return
+   }
    if(d.state==='approved'&&typeof d.token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(d.token)&&
      /^[A-F0-9]{10}$/.test(d.code||'')&&wvMac(d.mac)===androidNativeMac){
-    identify(0);token=d.token;androidNeedsChoice=false;androidSessionRemembered='';
+    identify(0);androidPendingToken='';token=d.token;androidNeedsChoice=false;androidSessionRemembered='';
     wvSaveDeviceToken(token);bootBind(d);androidEntryFeedback('Lista encontrada! Carregando...');sync(true);return
    }
    if(d.state==='pending'||d.state==='observed'||d.state==='identified'||d.state==='awaiting_license'){
     action='poll';failures=0;next=Date.now()+4500;identify(d.identify_until,d.identify_for_ms-Math.max(0,tickClock()-sentAt));
+    if(!editing()){
+     var label=typeof d.request_id==='string'&&/^[a-f0-9]{32}$/.test(d.request_id)?' #'+d.request_id.slice(-8).toUpperCase():'';
+     androidEntryFeedback(d.state==='awaiting_license'?'Aguardando ativação no painel.':'Pedido'+label+' enviado. Aguardando aprovação.')
+    }
    }else if(d.state==='expired'&&d.reason==='request_expired'){
     key='';wvStorageDrop('local',storage);action='request';identify(0);retry()
    }else if(d.state==='revoked'||d.state==='cancelled'){
@@ -2630,10 +2678,14 @@ function createAndroidInstallApproval(){
   }
   var options={method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
    headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({action:action,native_mac:androidNativeMac,installation_key:secret})};
+   body:''};
+  var data={action:action,native_mac:androidNativeMac,installation_key:secret},identity=bootAndroidIdentity();
+  if(identity&&identity.platform)data.platform=identity.platform;
+  options.body=JSON.stringify(data);
   if(controller)options.signal=controller.signal;
   Promise.resolve().then(function(){return fetch('/api/android/device/approval',options)}).then(function(r){
-   if(r.status===404)return {state:'missing'};
+   httpStatus=r.status;
+   if(r.status===404||r.status===401&&action==='poll')return {state:'missing'};
    if(r.status===429){
     var retryAfter=parseInt(r.headers.get('Retry-After'),10);
     if(retryAfter>0)next=Date.now()+1000*Math.min(600,retryAfter);
@@ -2653,7 +2705,9 @@ var androidInstallApproval=createAndroidInstallApproval();
 /* END ANDROID INSTALLATION APPROVAL */
 function androidEntryStart(){
  if(!androidNativeMac||token){sync(true);return}
- if(androidEntryFlight||document.hidden||$('wvAndroidRecoveryCode'))return;androidEntryFlight=true;
+ if(androidEntryFlight||document.hidden||$('wvAndroidRecoveryCode'))return;
+ if(Date.now()<androidResumeNext){androidInstallApproval.tick();return}
+ androidEntryFlight=true;
  var settled=false,timer=setTimeout(function(){finish({unavailable:true})},4500);
  function finish(d){
   if(settled||cinemaExitCommitted)return;
@@ -2664,9 +2718,13 @@ function androidEntryStart(){
    token=d.token;androidNeedsChoice=false;androidSessionRemembered=token;
    wvSaveDeviceToken(token);bootBind(d);sync(true);return
   }
-  if(d&&d.unavailable){show('activation',true);if(!$('wvAndroidEntryForm')._wvSubmitting)androidEntryFeedback('Sem conexão. Tentando novamente…');return}
+  // Cookie restoration is optional: a pending installation has its own
+  // endpoint and rate budget. A 429/403/timeout here must never suppress it.
+  androidResumeNext=d&&d.unavailable?Date.now()+Math.max(60000,d.retryFor||0):Infinity;
   if(token||androidOfferRecovery())return;
-  show('activation',true);if(!$('wvAndroidEntryForm')._wvSubmitting)androidEntryFeedback('');androidInstallApproval.tick()
+  show('activation',true);
+  if(!$('wvAndroidEntryForm')._wvSubmitting)androidEntryFeedback('');
+  androidInstallApproval.tick()
  }
  androidPersistedSession({action:'resume',native_mac:androidNativeMac}).then(finish)
 }
@@ -3901,9 +3959,11 @@ function androidProviderEntryForm(){
   form.appendChild(wrapper)
  });
  submit.type='submit';form.appendChild(submit);form.appendChild(status);
- form.addEventListener('input',function(){
-  form._wvEditing=!!(inputs.provider.value||inputs.username.value||inputs.password.value);
-  if(form._wvEditing)androidInstallApproval.clearHighlight()
+ form.addEventListener('input',function(event){
+  // Autofill/filled fields must not make registration silently stop.
+  if(event.isTrusted&&form.contains(document.activeElement)){
+   form._wvEditingUntil=Date.now()+8000;androidInstallApproval.clearHighlight()
+  }
  });
  form.onsubmit=function(e){
   e.preventDefault();if(sending)return;
@@ -7507,7 +7567,7 @@ function wvEntryProblem(error,stage){
  if(error instanceof ReferenceError||error instanceof TypeError&&stage==='home')return 'Falha de compatibilidade ao abrir a tela inicial.';
  return stage==='catalog'?'Não foi possível carregar a lista. Tente novamente.':'Não foi possível verificar o dispositivo. Confira a conexão.'
 }
-function sync(full,cause){if(cinemaExitCommitted||androidMinimal&&$('wvAndroidRecoveryCode'))return;if(androidNeedsChoice&&!token){androidEntryStart();return}if(busy){if(full)pendingSync=true;return}if(!token&&wvMsxHost){
+function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidMinimal&&$('wvAndroidRecoveryCode'))return;if(androidNeedsChoice&&!token){androidEntryStart();return}if(busy){if(full)pendingSync=true;return}if(!token&&wvMsxHost){
  if(wvEntryStorageFault){setEntryContextMissing(true);show('activation',true);wvEntryReport('O armazenamento do MSX está bloqueado. Reabra o WhoVision pelo MSX.');return}
  if(wvMsxHtmlOnly){
   token=wvReadDeviceToken();
@@ -7536,7 +7596,7 @@ function sync(full,cause){if(cinemaExitCommitted||androidMinimal&&$('wvAndroidRe
  bootBind(d);
  if(bootLogout(d))return;
  bootRequest(false);
- setEntryContextMissing(false);var was=active,returnHomeOnEntry=msxCinema&&(!was||entryAwaiting),permissionChanged=!!licenseInfo.provider_login!==!!d.provider_login;active=d.status==='active';if(active&&!was)cinemaBufferStart=setTimeout(liveBufferProbe,900);entryAwaiting=msxCinema&&(!active||!was||entryAwaiting||!d.catalog_v3&&!items.length);if(d.status==='active'&&d.playlist_id&&(refreshDeferred&&refreshSession(refreshDeferred)&&refreshDeferred.owner===d.playlist_id||refreshJob&&refreshSession(refreshJob)&&refreshJob.owner===d.playlist_id)){
+ setEntryContextMissing(false);var was=active,returnHomeOnEntry=msxCinema&&(!was||entryAwaiting),permissionChanged=!!licenseInfo.provider_login!==!!d.provider_login;active=d.status==='active';androidPendingToken=androidNativeMac&&d.status==='pending'&&!d.playlist_detached?token:'';if(active&&!was)cinemaBufferStart=setTimeout(liveBufferProbe,900);entryAwaiting=msxCinema&&(!active||!was||entryAwaiting||!d.catalog_v3&&!items.length);if(d.status==='active'&&d.playlist_id&&(refreshDeferred&&refreshSession(refreshDeferred)&&refreshDeferred.owner===d.playlist_id||refreshJob&&refreshSession(refreshJob)&&refreshJob.owner===d.playlist_id)){
  if(refreshHasPlayback()){licenseInfo=d;refreshExpiry(d);if(refreshDeferred)refreshDeferred.pendingRevision=d.revision;return}
  if(refreshDeferred){refreshDeferred=null;full=true}
 }else if(refreshDeferred&&!refreshSession(refreshDeferred))refreshDeferred=null;
@@ -7552,7 +7612,7 @@ if(was&&d.revision!==rev){stop();chosen=null;lastMedia={};show('detail',false);}
   if(d.catalog_v3)androidEntryFeedback('Lista encontrada! Carregando...');
   if(wvEntryStorageFault)wvEntryReport('Armazenamento indisponível; sessão temporária neste aparelho.')
  }
- updateEntryTitle(d);$('device').textContent='TV '+(androidNativeMac||d.mac||d.code);refreshExpiry(d);if(!active){wvCatalogBootStarted=0;wvLinkedClear();if(was){bootEpoch++;bootCloseNative()}WvHomePreload.abort(true);premiumEntryLogin(false);stop();lastMedia={};show('detail',false);show('activation',true);show('catalog',false);chosen=null;$('state').textContent=({pending:d.pairing_state==='awaiting_activation'?'Vínculo recebido. Aguardando ativação no painel.':'Aguardando configuração de lista.',expired:'A configuração do dispositivo precisa ser atualizada.',blocked:'Dispositivo bloqueado.'}[d.status]||'Aguardando');if(androidMinimal){androidEntryFeedback(d.status==='pending'?'':$('state').textContent);if(d.status==='pending')androidOfferRecovery()}items=[];v3=null;rev='';return}licenseInfo=d;entryStage='home';initProfiles(d.code);applyScreen();
+ updateEntryTitle(d);$('device').textContent='TV '+(androidNativeMac||d.mac||d.code);refreshExpiry(d);if(!active){wvCatalogBootStarted=0;wvLinkedClear();if(was){bootEpoch++;bootCloseNative()}WvHomePreload.abort(true);premiumEntryLogin(false);stop();lastMedia={};show('detail',false);show('activation',true);show('catalog',false);chosen=null;if(androidPendingToken)androidInstallApproval.tick();$('state').textContent=({pending:d.pairing_state==='awaiting_activation'?'Vínculo recebido. Aguardando ativação no painel.':'Aguardando configuração de lista.',expired:'A configuração do dispositivo precisa ser atualizada.',blocked:'Dispositivo bloqueado.'}[d.status]||'Aguardando');if(androidMinimal){androidEntryFeedback(d.status==='pending'?'':$('state').textContent);if(d.status==='pending')androidOfferRecovery()}items=[];v3=null;rev='';return}licenseInfo=d;entryStage='home';initProfiles(d.code);applyScreen();
  if(d.catalog_state==='loading'&&!d.playlist_detached&&!v3&&!items.length){
   entryAwaiting=true;
   wvLinkedWaiting('A lista está sendo preparada.','A verificação continua automaticamente.');return
@@ -9511,7 +9571,7 @@ document.addEventListener('keydown',function(e){
  var r=a.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,best=null,score=Infinity,clipRects=new Map();
  targets.forEach(function(b){if(b===a)return;var z=b.getBoundingClientRect(),clip=b.closest('.rail,.continueRail,#topNav');if((key==='ArrowUp'||key==='ArrowDown')&&clip){var cr=clipRects.get(clip);if(!cr){cr=clip.getBoundingClientRect();clipRects.set(clip,cr)}if(z.right<=cr.left||z.left>=cr.right)return}var dx=z.left+z.width/2-x,dy=z.top+z.height/2-y,forward=key==='ArrowRight'?dx:key==='ArrowLeft'?-dx:key==='ArrowDown'?dy:-dy,side=key==='ArrowRight'||key==='ArrowLeft'?dy:dx;if(forward>5&&forward+Math.abs(side)*2<score){score=forward+Math.abs(side)*2;best=b}});
  if(best){e.preventDefault();remoteFocus(best)}else if(root!==document){e.preventDefault()}
-});$('settingsShortcut').onclick=function(){homeOpenShortcut('provider','settingsShortcut')};$('profileShortcut').onclick=function(){homeOpenShortcut('profiles','profileShortcut')};initPremiumEntry();androidEntryInit();wvMobileRefreshMode();if(wvPhoneQuery){if(wvPhoneQuery.addEventListener)wvPhoneQuery.addEventListener('change',wvMobileRefreshMode);else if(wvPhoneQuery.addListener)wvPhoneQuery.addListener(wvMobileRefreshMode)}wvOptionalRuntime('clock',refreshTopClock);nav();wvRequestHostMediaKeys();wvOptionalRuntime('focus',tvInit);window.WvTvLegacy.mainStarted();if(androidNativeMac)androidEntryStart();else sync(true);
+});$('settingsShortcut').onclick=function(){homeOpenShortcut('provider','settingsShortcut')};$('profileShortcut').onclick=function(){homeOpenShortcut('profiles','profileShortcut')};wvStartAndroidWhenReady(function(){initPremiumEntry();androidEntryInit();wvMobileRefreshMode();if(wvPhoneQuery){if(wvPhoneQuery.addEventListener)wvPhoneQuery.addEventListener('change',wvMobileRefreshMode);else if(wvPhoneQuery.addListener)wvPhoneQuery.addListener(wvMobileRefreshMode)}wvOptionalRuntime('clock',refreshTopClock);nav();wvRequestHostMediaKeys();wvOptionalRuntime('focus',tvInit);window.WvTvLegacy.mainStarted();if(androidNativeMac)androidEntryStart();else sync(true)});
  document.addEventListener('visibilitychange',wvEntryResume);
  window.addEventListener('online',wvEntryResume);window.addEventListener('focus',wvEntryResume);
  cinemaStatusPoll=setInterval(function(){
@@ -9524,6 +9584,9 @@ document.addEventListener('keydown',function(e){
  function wvEntryResume(event){
   if(document.hidden){androidInstallApproval.clearHighlight();return}
   if(cinemaExitCommitted||bootRemoteExit)return;
+  if(androidBridgeProbe){androidBridgeProbe();return}
+  if(androidNativeMac&&!token)androidEntryStart();
+  else if(androidPendingToken&&androidPendingToken===token)androidInstallApproval.tick();
   bootRequest(true);
   if(entryAwaiting)wvEntrySchedule(0);
   else if(event&&event.type==='online'&&!busy)sync(false,'online')
@@ -12132,8 +12195,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Origin')!=origin or self.headers.get('Sec-Fetch-Site') not in (None,'same-origin'):
             return self.send(403,{'error':'Origem não autorizada'})
         action=data.get('action')
-        if action not in ('request','poll') or set(data)-{'action','native_mac','installation_key'}:
+        if action not in ('request','poll') or set(data)-{'action','native_mac','installation_key','platform'}:
             raise ValueError('Dados de aprovação inválidos')
+        platform=data.get('platform')
+        if platform not in (None,'android_mobile','android_tv'):
+            raise ValueError('Plataforma Android inválida')
+        if platform is None and re.search(r'Android TV|Google TV|\bAFT[A-Z0-9]+\b',self.headers.get('User-Agent',''),re.I):
+            platform='android_tv'
         key=android_install.parse_key(data.get('installation_key'))
         missing={'error':'Instalação Android não autorizada'}
         if key is None:return self.send(401,missing)
@@ -12172,8 +12240,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(429,{'error':'Aguarde uma solicitação já aberta expirar'},headers={'Retry-After':'60'})
                 ident=secrets.token_hex(16)
                 if rearm:c.execute('DELETE FROM android_install_approvals WHERE request_id=?',(row['request_id'],))
-                c.execute("""INSERT INTO android_install_approvals(request_id,native_mac,installation_hash,state,created_at,last_seen_at,expires_at)
-                         VALUES (?,?,?,'pending',?,?,?)""",(ident,mac,finger,now,now,now+android_install.REQUEST_TTL))
+                c.execute("""INSERT INTO android_install_approvals(request_id,native_mac,installation_hash,state,created_at,last_seen_at,expires_at,platform)
+                         VALUES (?,?,?,'pending',?,?,?,?)""",(ident,mac,finger,now,now,now+android_install.REQUEST_TTL,platform))
                 result={'state':'pending','request_id':ident,**default}
             elif row['state']=='pending':
                 if row['expires_at']<=now:
@@ -12182,10 +12250,10 @@ class Handler(BaseHTTPRequestHandler):
                     # On signal, only an authenticated poll made with the
                     # original installation key acknowledges delivery.
                     identifying=(action=='poll' and row['identify_until']>now_ms and not row['identify_confirmed'])
-                    if identifying or now-row['last_seen_at']>=10:
-                        c.execute("""UPDATE android_install_approvals SET last_seen_at=?,
+                    if identifying or now-row['last_seen_at']>=10 or (platform and not row['platform']):
+                        c.execute("""UPDATE android_install_approvals SET last_seen_at=?,platform=COALESCE(platform,?),
                                     identify_confirmed=CASE WHEN ? THEN 1 ELSE identify_confirmed END WHERE request_id=?""",
-                                  (now,identifying,row['request_id']))
+                                  (now,platform,identifying,row['request_id']))
                     result={'state':'pending',**android_install.pending(row,now_ms)}
                     if identifying:result['identified']=True
             elif row['state']!='approved':
@@ -12226,7 +12294,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError('Ação de aprovação inválida')
         common={'action','native_mac'}
         allowed=common if action=='list' else common|{'request_id','mac_password','mac_passwords'}
-        if action=='approve':allowed|={'identified','reconnect'}
+        if action=='approve':allowed|={'identified','remote_confirmed','reconnect'}
         if set(data)-allowed:raise ValueError('Dados de aprovação inválidos')
         mac=android_cloud.normalize_native_mac(data.get('native_mac'))
         ident=data.get('request_id')
@@ -12258,13 +12326,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(403,{'error':'Cliente não autorizado'})
             if action=='list':
                 rows=c.execute("""SELECT * FROM android_install_approvals WHERE native_mac=? AND state='pending'
-                              AND expires_at>? AND last_seen_at>? ORDER BY created_at,request_id LIMIT 30""",
-                               (mac,now,now-android_install.ACTIVE_WINDOW)).fetchall()
+                              AND expires_at>? ORDER BY created_at,request_id LIMIT 30""",
+                               (mac,now)).fetchall()
                 return self.send(200,{'requests':[android_install.pending(row,now_ms,actor) for row in rows],
                                       'existing':bool(code)})
             row=c.execute('SELECT * FROM android_install_approvals WHERE native_mac=? AND request_id=?',(mac,ident)).fetchone()
-            if (not row or row['state']!='pending' or row['expires_at']<=now
-                or row['last_seen_at']<=now-android_install.ACTIVE_WINDOW):
+            if not row or row['state']!='pending' or row['expires_at']<=now:
                 return self.send(409,stale)
             if code:self.require_mac_password(c,identity,code,data)
             if action=='cancel':
@@ -12273,6 +12340,8 @@ class Handler(BaseHTTPRequestHandler):
                     (now,ident))
                 result={'state':'cancelled','request_id':ident}
             elif action=='identify':
+                if row['last_seen_at']<=now-android_install.ACTIVE_WINDOW:
+                    return self.send(409,{'error':'O aparelho está em segundo plano. Abra o WhoVision nele para identificar, ou confirme a solicitação à distância.'})
                 # Two simultaneous signals for a public MAC would let an
                 # operator mistake the legitimate screen's glow for another
                 # request's acknowledgement. Keep one signal window per MAC.
@@ -12286,8 +12355,10 @@ class Handler(BaseHTTPRequestHandler):
                          identify_device=?,identify_confirmed=0 WHERE request_id=?""",(until,actor,code,ident))
                 result={'request_id':ident,'identify_until':until,'identified':False}
             else:
-                if (data.get('identified') is not True or not row['identify_confirmed']
-                    or row['identify_until']<=now_ms or row['identify_actor']!=actor or row['identify_device']!=code):
+                remote=data.get('remote_confirmed') is True
+                visual=(data.get('identified') is True and row['identify_confirmed']
+                        and row['identify_until']>now_ms and row['identify_actor']==actor and row['identify_device']==code)
+                if (remote and data.get('identified') is True) or not (remote or visual):
                     return self.send(409,stale)
                 if bool(code)!=(data.get('reconnect') is True):
                     return self.send(409,{'error':'Confirme explicitamente a reconexão do aparelho existente.'})

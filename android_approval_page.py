@@ -26,6 +26,17 @@ function canApprove(row,selected,confirmed,now){
  return !!(row&&selected&&row.request_id===selected&&confirmed&&row.identified===true&&
      Number.isFinite(row.identify_until)&&row.identify_until>now);
 }
+function canApproveRemotely(row,selected,confirmed){
+ return !!(row&&selected&&row.request_id===selected&&confirmed);
+}
+function formatRequest(item){
+ const labels={android_mobile:'Android Mobile',android_tv:'Android TV'};
+ const platform=Object.prototype.hasOwnProperty.call(labels,item.platform)?labels[item.platform]:'Android';
+ const date=new Date(Number(item.created_at)*1000);
+ const time=Number.isFinite(date.getTime())?date.toLocaleString('pt-BR'):'Horário indisponível';
+ const code=/^[A-F0-9]{8}$/.test(item.request_code||'')?item.request_code:String(item.request_id||'').slice(-8).toUpperCase();
+ return platform+' · '+time+' · #'+code;
+}
 function make(tag,value){
  const el=document.createElement(tag);if(value)el.textContent=value;return el;
 }
@@ -48,15 +59,17 @@ function open(trigger){
  const inputLabel=make('label','MAC mostrado no aparelho');
  const input=make('input');input.id='wvApprovalMac';input.spellcheck=false;input.maxLength=64;input.autocomplete='off';
  inputLabel.htmlFor=input.id;
- const intro=make('p','Abra o WhoVision no aparelho. Escolha um pedido e toque em Identificar. Só aprove se a logomarca brilhar no aparelho que você tem à sua frente.');
+ const intro=make('p','Compare o MAC e selecione o pedido do cliente pelo horário, plataforma e código. Use Identificar se puder ver a tela, ou confirme o pedido à distância.');
  const lookup=button('Buscar pedidos'),identify=button('Identificar aparelho'),approve=button('Aprovar aparelho');
  const close=button('Fechar'),selectLabel=make('label','Pedido da instalação');
  const select=make('select');select.id='wvApprovalRequest';selectLabel.htmlFor=select.id;
  const confirm=make('input');confirm.type='checkbox';confirm.id='wvApprovalSeen';
  const confirmLabel=make('label');confirmLabel.append(confirm,document.createTextNode(' Vi a logomarca brilhar neste aparelho.'));
+ const remote=make('input');remote.type='checkbox';remote.id='wvApprovalRemote';
+ const remoteLabel=make('label');remoteLabel.append(remote,document.createTextNode(' Confirmei com o cliente o código deste pedido, sem precisar ver o brilho.'));
  const notice=make('p');notice.className='wvApprovalFeedback';notice.setAttribute('role','status');
  const actions=make('div');actions.className='wvApprovalActions';actions.append(lookup,identify,approve,close);
- dialog.append(title,inputLabel,input,intro,selectLabel,select,confirmLabel,notice,actions);
+ dialog.append(title,inputLabel,input,intro,selectLabel,select,confirmLabel,make('br'),remoteLabel,notice,actions);
  document.body.append(dialog);
  if(typeof dialog.showModal!=='function'){
   dialog.remove();window.alert('Abra o painel em um navegador atualizado para aprovar aparelhos.');return;
@@ -72,22 +85,25 @@ function open(trigger){
   select.disabled=busy||!rows.length;
   input.disabled=busy;
   lookup.disabled=busy||!canonicalMac(input.value);
-  identify.disabled=busy||!r||input.value!==currentMac;
+  identify.disabled=busy||!r||r.online===false||input.value!==currentMac;
   confirm.disabled=busy||!fresh||!r.identified;
-  if(confirm.disabled)confirm.checked=false;
-  approve.disabled=busy||input.value!==currentMac||!fresh||!canApprove(r,select.value,confirm.checked,Date.now());
+  remote.disabled=busy||!r||input.value!==currentMac;
+  if(!busy&&confirm.disabled)confirm.checked=false;
+  if(!busy&&remote.disabled)remote.checked=false;
+  const confirmed=(fresh&&canApprove(r,select.value,confirm.checked,Date.now()))||
+    canApproveRemotely(r,select.value,remote.checked);
+  approve.disabled=busy||input.value!==currentMac||!confirmed;
  }
  function installRows(data){
   const picked=select.value;
   rows=Array.isArray(data.requests)?data.requests.filter(x=>x&&typeof x.request_id==='string'):[];existing=data.existing===true;
   select.replaceChildren();
   const hint=make('option','Selecione o pedido');hint.value='';select.append(hint);
-  for(const [i,item] of rows.entries()){
-   const date=new Date(Number(item.created_at)*1000);
-   const name=Number.isFinite(date.getTime())?date.toLocaleString('pt-BR'):'Horário indisponível';
-   const option=make('option','Pedido '+(i+1)+' · '+name);option.value=item.request_id;select.append(option);
+  for(const item of rows){
+   const option=make('option',formatRequest(item));option.value=item.request_id;select.append(option);
   }
   select.value=rows.some(x=>x.request_id===picked)?picked:'';
+  if(!select.value)remote.checked=false;
   if(identifiedId&&!rows.some(x=>x.request_id===identifiedId)){identifiedId='';confirm.checked=false}
  }
  function arm(){
@@ -121,20 +137,23 @@ function open(trigger){
  lookup.onclick=()=>mutate(async()=>{
   const mac=canonicalMac(input.value);
   if(!mac)return;
-  input.value=mac;currentMac=mac;rows=[];identifiedId='';confirm.checked=false;
+  input.value=mac;currentMac=mac;rows=[];identifiedId='';confirm.checked=false;remote.checked=false;
   notice.textContent='Buscando pedidos…';sync();
   const data=await api({action:'list',native_mac:mac});
   if(closed||input.value!==mac)return;
   installRows(data);
   notice.textContent=rows.length?'Selecione o pedido do aparelho.':'Nenhum pedido pendente. Mantenha o WhoVision aberto no aparelho e busque novamente.';
  });
- input.oninput=()=>{currentMac='';rows=[];identifiedId='';confirm.checked=false;select.replaceChildren();notice.textContent='';sync();arm()};
- select.onchange=()=>{identifiedId='';confirm.checked=false;notice.textContent='Use Identificar antes de aprovar.';sync();arm()};
- confirm.onchange=sync;
+ input.oninput=()=>{currentMac='';rows=[];identifiedId='';confirm.checked=false;remote.checked=false;select.replaceChildren();notice.textContent='';sync();arm()};
+ select.onchange=()=>{identifiedId='';confirm.checked=false;remote.checked=false;
+  notice.textContent=(row()&&row().online===false?'Aparelho em segundo plano. ':'')+
+    (existing?'Reconectar encerra a sessão da instalação anterior.':'');sync();arm()};
+ confirm.onchange=()=>{if(confirm.checked)remote.checked=false;sync()};
+ remote.onchange=()=>{if(remote.checked)confirm.checked=false;sync()};
  identify.onclick=()=>mutate(async()=>{
   const id=select.value,mac=currentMac;
   if(!id||input.value!==mac)return;
-  confirm.checked=false;identifiedId='';notice.textContent='Sinalizando o aparelho…';
+  confirm.checked=false;remote.checked=false;identifiedId='';notice.textContent='Sinalizando o aparelho…';
   const data=await api({action:'identify',native_mac:mac,request_id:id});
   if(closed||input.value!==mac||select.value!==id)return;
   const r=row();
@@ -143,9 +162,11 @@ function open(trigger){
  });
  approve.onclick=()=>{
   const id=select.value,mac=currentMac,confirmed=confirm.checked,isReconnect=existing;
-  if(!canApprove(row(),id,confirmed,Date.now())||identifiedId!==id||mac!==input.value)return;
+  const remoteConfirmed=canApproveRemotely(row(),id,remote.checked);
+  if(mac!==input.value||(!remoteConfirmed&&(identifiedId!==id||!canApprove(row(),id,confirmed,Date.now()))))return;
   mutate(async()=>{
-   const data=await api({action:'approve',native_mac:mac,request_id:id,identified:true,reconnect:isReconnect});
+   const confirmation=remoteConfirmed?{remote_confirmed:true}:{identified:true};
+   const data=await api({action:'approve',native_mac:mac,request_id:id,...confirmation,reconnect:isReconnect});
    if(closed)return;
    if(target)target.value=mac; // Don't dispatch input: the typed M3U must survive.
    if(trigger.dataset.wvAndroidApproval==='annual'&&typeof data.code==='string'&&/^[A-F0-9]{10}$/.test(data.code)){
@@ -165,7 +186,7 @@ function open(trigger){
  sync();dialog.showModal();(input.readOnly?lookup:input).focus();
  if(input.value)lookup.click();
 }
-window.WvAndroidApprovalPanel={canonicalMac,canApprove};
+window.WvAndroidApprovalPanel={canonicalMac,canApprove,canApproveRemotely,formatRequest};
 document.addEventListener('click',event=>{
  const trigger=event.target.closest&&event.target.closest('[data-wv-android-approval]');
  if(trigger){event.preventDefault();open(trigger)}
