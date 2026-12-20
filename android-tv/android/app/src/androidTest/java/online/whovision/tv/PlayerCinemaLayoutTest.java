@@ -172,6 +172,35 @@ public final class PlayerCinemaLayoutTest {
         }
     }
 
+    @Test public void enhancedLiveGuideKeepsSixControlsInOneSafeRow() {
+        try (ActivityScenario<PlayerActivity> scenario = launch()) {
+            scenario.onActivity(activity -> {
+                activity.getIntent().putExtra("liveActions", true)
+                    .putExtra("epgNow", "Jornal").putExtra("epgNext", "Esportes");
+                PlayerControls controls = mount(activity, true);
+                try {
+                    for (int[] size : new int[][]{{1920, 1080}, {1280, 720}, {2340, 1080}}) {
+                        measure(controls, size[0], size[1]);
+                        int x = SAFE_EDGE, y = bounds(controls, R.id.wv_live_channels).centerY();
+                        for (int id : new int[]{R.id.wv_live_channels, R.id.wv_live_favorite,
+                                R.id.wv_live_schedule, R.id.wv_player_fit, R.id.wv_live_reload,
+                                R.id.wv_live_diagnostics}) {
+                            View item = view(controls, id);
+                            assertTrue(item.isShown());
+                            assertTrue(item.isFocusable());
+                            Rect rect = bounds(controls, id);
+                            assertTrue(rect.left >= x && rect.right <= size[0] - SAFE_EDGE);
+                            assertEquals(y, rect.centerY());
+                            x = rect.right;
+                        }
+                    }
+                } finally {
+                    controls.detach();
+                }
+            });
+        }
+    }
+
     @Test public void lockingLeavesNoFixedUnlockAndTapRevealsOnlyTheChip() {
         try (ActivityScenario<PlayerActivity> scenario = launch()) {
             PlayerControls[] created = new PlayerControls[1];

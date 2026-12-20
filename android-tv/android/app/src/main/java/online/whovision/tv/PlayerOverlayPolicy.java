@@ -45,7 +45,10 @@ final class PlayerOverlayPolicy {
     static final class Geometry {
         final int playDp, sideDp, headerDp, bottomDp, verticalDp, horizontalDp;
         int center(int safeHeightDp, boolean live) {
-            int half = playDp / 2, floor = live ? 63 + verticalDp : bottomDp;
+            return center(safeHeightDp, live, false);
+        }
+        int center(int safeHeightDp, boolean live, boolean guide) {
+            int half = playDp / 2, floor = live ? (guide ? 115 : 63) + verticalDp : bottomDp;
             int minimum = headerDp + half;
             int maximum = safeHeightDp - floor - half;
             if (maximum < minimum) return safeHeightDp / 2;

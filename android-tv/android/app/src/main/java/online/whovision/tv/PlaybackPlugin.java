@@ -1,6 +1,10 @@
 package online.whovision.tv;
 
 import android.content.Intent;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ResultReceiver;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.webkit.JavaScriptReplyProxy;
 import org.json.JSONObject;
@@ -47,6 +51,21 @@ public class PlaybackPlugin extends Plugin {
                         .putExtra("position", Math.max(0L, json.optLong("startPositionMs")))
                         .putExtra("title", json.optString("title"))
                         .putExtra("subtitle", json.optString("subtitle"));
+                    JSONObject guide = json.optJSONObject("liveInfo");
+                    if (intent.getBooleanExtra("live", false) && guide != null) {
+                        intent.putExtra("epgNow", LiveOverlayPolicy.label(guide.optString("now")))
+                            .putExtra("epgNext", LiveOverlayPolicy.label(guide.optString("next")))
+                            .putExtra("epgStart", guide.optLong("startsAtMs"))
+                            .putExtra("epgEnd", guide.optLong("endsAtMs"))
+                            .putExtra("liveFavorite", guide.optBoolean("favorite"))
+                            .putExtra("liveActions", true)
+                            .putExtra("liveReceiver", new ResultReceiver(new Handler(Looper.getMainLooper())) {
+                                @Override protected void onReceiveResult(int code, Bundle data) {
+                                    if (code == PlayerActivity.LIVE_FAVORITE && pending == reply)
+                                        reply.postMessage("{\"liveAction\":\"favorite\"}");
+                                }
+                            });
+                    }
                     JSONObject headers = json.optJSONObject("headers");
                     if (headers != null) for (String key : new String[]{"User-Agent", "Referer"}) {
                         String value = headers.optString(key);
@@ -120,9 +139,15 @@ public class PlaybackPlugin extends Plugin {
             + "if (new URLSearchParams(location.search).get('from') !== 'msx') {"
             + (canMessage ? """
                 window.wvMedia3.onmessage = event => {
-                    if (typeof window.__wvOnNativePlayerClosed === 'function')
-                        window.__wvOnNativePlayerClosed(JSON.parse(event.data));
+                    const data = JSON.parse(event.data);
+                    if (data.liveAction === 'favorite') {
+                        if (typeof window.__wvOnNativeLiveAction === 'function')
+                            window.__wvOnNativeLiveAction(data.liveAction);
+                    } else if (typeof window.__wvOnNativePlayerClosed === 'function') {
+                        window.__wvOnNativePlayerClosed(data);
+                    }
                 };
+                api.hasNativeLiveInfo = () => true;
                 api.hasNativePlayer = () => true;
                 api.openNativePlayer = payload => {
                     if (typeof payload !== 'string' || payload.length > 32768) return false;
