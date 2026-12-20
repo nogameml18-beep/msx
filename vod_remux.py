@@ -48,16 +48,50 @@ def diagnostic(value):
     return value if isinstance(value,str) and value in _DIAGNOSTICS else 'service_unavailable'
 
 
-def log_outcome(stage, state, reason=None):
+def _stderr_class(stderr):
+    # Only our fixed labels may enter logs; never include a string from the child.
+    raw = bytes(stderr).lower()
+    rules = (
+        ('input_timeout', (b'connection timed out', b'operation timed out')),
+        ('input_http_rejected', (b'http error', b'server returned')),
+        ('input_truncated', (b'partial file', b'end of file')),
+        ('audio_unsupported', (b'decoder (codec', b'error while opening encoder',
+                               b'could not open encoder', b'unsupported channel layout')),
+        ('container_unsupported', (b'could not find tag for codec', b'codec not currently supported in container',
+                                    b'could not write header', b'input format is not allowed', b'moov atom not found')),
+        ('invalid_media', (b'invalid data found',)),
+    )
+    return next((label for label, markers in rules if any(m in raw for m in markers)),
+                'unclassified' if raw else 'none')
+
+
+def _metrics(info=None, **stats):
+    def known(value, choices):
+        return value if value in choices else ('unknown' if value else None)
+    containers = _DEMUXERS.split(',')
+    return {
+        'vcodec': known(info.video_codec, ('h264','hevc','av1','vp8','vp9','mpeg2video','mpeg4')) if info else None,
+        'acodec': known(info.audio_codec, ('aac','ac3','eac3','dts','truehd','mp3','opus','flac','vorbis','pcm_s16le')) if info else None,
+        'pix_fmt': known(info.pixel_format, ('yuv420p','yuv420p10le','yuv420p12le','yuv422p','yuv422p10le',
+                                             'yuv444p','yuv444p10le','yuvj420p','nv12','p010le')) if info else None,
+        'container': ','.join(t for t in containers if t in info.container.split(',')) or 'unknown' if info else None,
+        'widthxheight': f'{info.width}x{info.height}' if info and info.width > 0 and info.height > 0 else None,
+        **stats,
+    }
+
+
+def log_outcome(stage, state, reason=None, *, metrics=None):
     # Do not send argv, signed URLs, native capabilities, probe JSON or raw stderr.
     row={'stage':stage,'state':state}
     if reason:row['diagnostic']=diagnostic(reason)
+    if metrics:row.update(metrics)
     print('msx_vod remux '+json.dumps(row,separators=(',',':')),flush=True)
 
 
 class RemuxError(Exception):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, metrics=None):
         self.code = code
+        self.metrics = metrics
         super().__init__(code)
 
 
@@ -100,12 +134,20 @@ class MediaInfo:
 
 
 @dataclass
+class _ProbeFlight:
+    done: threading.Event = field(default_factory=threading.Event)
+    info: MediaInfo | None = None
+    failure: str = 'probe_failed'
+
+
+@dataclass
 class _Session:
     process: subprocess.Popen
     path: Path
     owner: object
     opened: float
     touched: float
+    info: MediaInfo
     ready: bool = False
     stderr: bytearray = field(default_factory=bytearray)
 
@@ -215,6 +257,8 @@ class RemuxEngine:
         self._lock = threading.RLock()
         self._probing = threading.BoundedSemaphore(2)
         self._cache = OrderedDict()
+        self._probe_flights: dict[bytes,_ProbeFlight] = {}
+        self._initial_burst: bool | None = None
         self._sessions: dict[str,_Session] = {}
         self._failures = OrderedDict()
         self._closed = threading.Event()
@@ -237,32 +281,42 @@ class RemuxEngine:
             args += ['-headers',f'X-WV-Remux-Input: {self.request_secret}\r\n']
         return args + ['-i',url]
 
-    def _bounded_probe_output(self, args: list[str]) -> bytes:
-        cap, result = 2*_MIB, bytearray()
+    def _bounded_probe_output(self, args: list[str], stats: dict) -> bytes:
+        cap, result, errors = 2*_MIB, bytearray(), bytearray()
         deadline = time.monotonic() + self.probe_timeout
         process = subprocess.Popen(args, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,env=self._env)
+                                   stderr=subprocess.PIPE,stdin=subprocess.DEVNULL,env=self._env)
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
-                while True:
+                selector.register(process.stderr, selectors.EVENT_READ)
+                while selector.get_map():
                     left = deadline-time.monotonic()
-                    if left <= 0 or not selector.select(left):
+                    if left <= 0:
                         raise RemuxError('probe_timeout')
-                    chunk = os.read(process.stdout.fileno(),min(65536,cap-len(result)+1))
-                    if not chunk:
-                        break
-                    result.extend(chunk)
-                    if len(result) > cap:
-                        raise RemuxError('probe_failed')
-            if not result or process.wait(timeout=max(0,deadline-time.monotonic())):
+                    for pipe,_ in selector.select(left):
+                        chunk = os.read(pipe.fd,65536)
+                        if not chunk:
+                            selector.unregister(pipe.fileobj)
+                        elif pipe.fileobj is process.stderr:
+                            errors.extend(chunk)
+                            del errors[:-8192]
+                        else:
+                            result.extend(chunk)
+                            if len(result) > cap:
+                                raise RemuxError('probe_failed')
+            rc = process.wait(timeout=max(0,deadline-time.monotonic()))
+            if not result or rc:
                 raise RemuxError('probe_failed')
             return bytes(result)
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait()
+            stats.update(exit_code=process.returncode, stderr_summary=_stderr_class(errors),
+                         bytes=len(result), segments=0)
             process.stdout.close()
+            process.stderr.close()
 
     def probe(self, input_url: str, *, cache_key: str | None = None) -> MediaInfo:
         url = self._validate(input_url)
@@ -275,45 +329,76 @@ class RemuxEngine:
                 self._cache.move_to_end(key)
                 log_outcome('probe','cached')
                 return record[1]
-        if not self._probing.acquire(blocking=False):
-            log_outcome('probe','failed','probe_busy')
-            raise RemuxError('probe_busy')
+            flight = self._probe_flights.get(key)
+            leader = flight is None
+            if leader:
+                if not self._probing.acquire(blocking=False):
+                    log_outcome('probe','failed','probe_busy')
+                    raise RemuxError('probe_busy')
+                flight = self._probe_flights[key] = _ProbeFlight()
+        if not leader:
+            if not flight.done.wait(self.probe_timeout+0.5):
+                raise RemuxError('probe_timeout')
+            if flight.info is None:
+                raise RemuxError(flight.failure)
+            log_outcome('probe','shared')
+            return flight.info
+        stats = {'exit_code':None,'stderr_summary':'none','bytes':0,'segments':0}
+        info, reason, began = None, 'probe_failed', time.monotonic()
         try:
             output = self._bounded_probe_output([
-                self.ffprobe,'-hide_banner','-loglevel','error','-probesize','2097152',
-                '-analyzeduration','1500000',*self._input(url),'-show_data','-show_entries',
+                self.ffprobe,'-hide_banner','-loglevel','error','-probesize','1048576',
+                '-analyzeduration','1000000',*self._input(url),'-show_data','-show_entries',
                 'format=format_name,duration:stream=codec_name,codec_type,codec_tag_string,'
                 'profile,level,pix_fmt,extradata,channels,duration,width,height,color_transfer,'
                 'color_primaries:stream_disposition=attached_pic:stream_side_data=side_data_type,'
                 'dv_profile,dv_bl_signal_compatibility_id,bl_present_flag',
-                '-of','json'])
+                '-of','json'], stats)
             info = _media_info(json.loads(output))
         except FileNotFoundError:
-            log_outcome('probe','failed','probe_unavailable')
-            raise RemuxError('probe_unavailable') from None
+            reason = 'probe_unavailable'
         except OSError:
-            log_outcome('probe','failed','probe_start_failed')
-            raise RemuxError('probe_start_failed') from None
+            reason = 'probe_start_failed'
         except subprocess.TimeoutExpired:
-            log_outcome('probe','failed','probe_timeout')
-            raise RemuxError('probe_timeout') from None
+            reason = 'probe_timeout'
         except RemuxError as error:
-            log_outcome('probe','failed',error.code)
-            raise
-        except (ValueError, TypeError, AttributeError):
-            log_outcome('probe','failed','probe_failed')
-            raise RemuxError('probe_failed') from None
+            reason = error.code
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            reason = 'probe_failed'
         finally:
-            self._probing.release()
-        with self._lock:
-            if self._closed.is_set():
-                raise RemuxError('closed')
-            self._cache[key] = (time.monotonic(),info)
-            self._cache.move_to_end(key)
-            while len(self._cache) > self.probe_cache_size:
-                self._cache.popitem(last=False)
-        log_outcome('probe','ready','dolby_vision_requires_decoder' if info.dolby_vision_requires_decoder else None)
+            with self._lock:
+                if self._closed.is_set():
+                    info, reason = None, 'closed'
+                if info is not None:
+                    self._cache[key] = (time.monotonic(),info)
+                    self._cache.move_to_end(key)
+                    while len(self._cache) > self.probe_cache_size:
+                        self._cache.popitem(last=False)
+                flight.info, flight.failure = info, reason
+                del self._probe_flights[key]
+                self._probing.release()
+                flight.done.set()
+        stats['elapsed_ms'] = round((time.monotonic()-began)*1000)
+        if info is None:
+            log_outcome('probe','failed',reason,metrics=_metrics(**stats))
+            raise RemuxError(reason)
+        log_outcome('probe','ready','dolby_vision_requires_decoder' if info.dolby_vision_requires_decoder else None,
+                    metrics=_metrics(info,**stats))
         return info
+
+    def _can_burst(self) -> bool:
+        # FFmpeg 5 does not provide this option. Inspect only the known
+        # executable (not test/custom wrappers) and fall back to normal pacing.
+        if self._initial_burst is None:
+            self._initial_burst = False
+            if self.ffmpeg == 'ffmpeg':
+                try:
+                    help_text = subprocess.check_output([self.ffmpeg,'-hide_banner','-h','full'],
+                        stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=self._env,timeout=0.75)
+                    self._initial_burst = b'-readrate_initial_burst ' in help_text
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        return self._initial_burst
 
     def start(self, input_url: str, info: MediaInfo, *, offset=0, owner=None) -> str:
         url = self._validate(input_url)
@@ -335,7 +420,10 @@ class RemuxEngine:
             session_id = secrets.token_urlsafe(24)
             directory = Path(tempfile.mkdtemp(prefix='session-',dir=self._temp.name))
             args = [self.ffmpeg,'-hide_banner','-loglevel','error','-nostdin',
-                    '-fflags','+genpts','-threads','1','-readrate','1.0']
+                    '-fflags','+genpts','-threads','1','-readrate','1.0',
+                    '-probesize','1048576','-analyzeduration','1000000']
+            if self._can_burst():
+                args += ['-readrate_initial_burst','4']
             if offset:
                 args += ['-ss',f'{offset:.3f}']
             args += [*self._input(url),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
@@ -347,28 +435,35 @@ class RemuxEngine:
             elif info.audio_codec:
                 args += ['-c:a','aac','-ac','2','-b:a','192k','-threads:a','1']
             args += ['-max_muxing_queue_size','256','-muxing_queue_data_threshold',str(16*_MIB),
-                     '-max_interleave_delta','2000000','-f','hls','-hls_time','3','-hls_list_size','12',
+                     '-max_interleave_delta','2000000','-f','hls','-hls_time','2','-hls_list_size','12',
                      '-hls_delete_threshold','2','-hls_segment_type','fmp4',
                      '-hls_flags','delete_segments+independent_segments+temp_file',
                      '-hls_fmp4_init_filename','init.mp4','-hls_segment_filename','seg-%06d.m4s','index.m3u8']
+            began = time.monotonic()
+            process = None
             try:
                 process = subprocess.Popen(args, cwd=directory,stdin=subprocess.DEVNULL,
                                            stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,env=self._env)
                 os.set_blocking(process.stderr.fileno(),False)
             except FileNotFoundError:
                 shutil.rmtree(directory, ignore_errors=True)
-                raise RemuxError('ffmpeg_unavailable') from None
+                raise RemuxError('ffmpeg_unavailable',metrics=_metrics(
+                    info,exit_code=None,elapsed_ms=round((time.monotonic()-began)*1000),
+                    bytes=0,segments=0,stderr_summary='none')) from None
             except OSError:
                 # A failure after spawn (e.g. setting nonblocking stderr) must not
                 # leave a process behind without a tracked session.
-                if 'process' in locals():
+                if process is not None:
                     process.kill()
                     process.wait()
                     process.stderr.close()
                 shutil.rmtree(directory, ignore_errors=True)
-                raise RemuxError('start_failed') from None
+                raise RemuxError('start_failed',metrics=_metrics(
+                    info,exit_code=process.returncode if process is not None else None,
+                    elapsed_ms=round((time.monotonic()-began)*1000),
+                    bytes=0,segments=0,stderr_summary='none')) from None
             now = time.monotonic()
-            self._sessions[session_id] = _Session(process,directory,owner,now,now)
+            self._sessions[session_id] = _Session(process,directory,owner,now,now,info)
             if self._worker is None:
                 self._worker = threading.Thread(target=self._watch,daemon=True,name='wv-vod-remux-reaper')
                 self._worker.start()
@@ -388,6 +483,7 @@ class RemuxEngine:
     def _drop(self, sid: str) -> None:
         s = self._sessions.pop(sid)
         self._terminate(s)
+        self._stderr(s)
         s.process.stderr.close()
         shutil.rmtree(s.path, ignore_errors=True)
 
@@ -413,14 +509,27 @@ class RemuxEngine:
 
     @staticmethod
     def _process_failure(s: _Session) -> str:
-        err=s.stderr.lower()
-        if any(marker in err for marker in (b'decoder (codec', b'error while opening encoder',
-                                            b'could not open encoder', b'unsupported channel layout')):
-            return 'audio_unsupported'
-        if any(marker in err for marker in (b'could not find tag for codec',b'codec not currently supported in container',
-                                            b'could not write header',b'input format is not allowed')):
-            return 'container_unsupported'
-        return 'ffmpeg_failed'
+        label = _stderr_class(s.stderr)
+        return label if label in ('audio_unsupported','container_unsupported') else 'ffmpeg_failed'
+
+    @staticmethod
+    def _session_stats(s: _Session) -> dict:
+        size, nseg = 0, 0
+        try:
+            for asset in s.path.iterdir():
+                try:
+                    meta = asset.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISREG(meta.st_mode):
+                    size += meta.st_size
+                    if _ASSET.fullmatch(asset.name) and asset.name.endswith('.m4s') and meta.st_size:
+                        nseg += 1
+        except OSError:
+            pass
+        return _metrics(s.info, elapsed_ms=round((time.monotonic()-s.opened)*1000),
+                        bytes=size, segments=nseg, exit_code=s.process.poll(),
+                        stderr_summary=_stderr_class(s.stderr))
 
     def _initial_package(self, s: _Session) -> str | None:
         try:
@@ -446,10 +555,12 @@ class RemuxEngine:
         return None
 
     def _fail(self, sid, s, reason):
+        metrics = self._session_stats(s)
         self._drop(sid)
+        metrics.update(exit_code=s.process.returncode,stderr_summary=_stderr_class(s.stderr))
         self._failures[sid]=(s.owner,reason,time.monotonic()+60)
         while len(self._failures)>128:self._failures.popitem(last=False)
-        log_outcome('start' if not s.ready else 'segment','failed',reason)
+        log_outcome('start' if not s.ready else 'segment','failed',reason,metrics=metrics)
 
     def _refresh(self, sid, s):
         self._stderr(s)
@@ -461,7 +572,7 @@ class RemuxEngine:
             why=self._initial_package(s)
             if not why:
                 s.ready=True
-                log_outcome('start','ready')
+                log_outcome('start','ready',metrics=self._session_stats(s))
             elif rc==0 or time.monotonic()-s.opened>=self.startup_timeout:
                 if rc is None and why=='manifest_missing':why='remux_startup_timeout'
                 self._fail(sid,s,why)
