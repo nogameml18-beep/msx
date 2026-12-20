@@ -161,6 +161,12 @@ def rows(value,limit):
     return [r for r in value[:limit] if isinstance(r,dict)] if isinstance(value,list) else []
 
 
+def series_title(value):
+    """Remove an episode suffix without merging different series/sequels."""
+    return re.split(r'(?i)[\s.\-_]+(?:[st]\d{1,3}\s*[ex]\d{1,3}|\d{1,3}x\d{1,3})(?:\b|[._\-])',
+                    str(value or ''),maxsplit=1)[0].strip()
+
+
 def normalize(item,info=None,tmdb=None,*,private=()):
     provider=info if isinstance(info,dict) else {}
     movie=tmdb if isinstance(tmdb,dict) else {}
@@ -299,12 +305,12 @@ class Metadata:
                     exact[ident]=row
             if len(exact)!=1:return None
             ident,candidate=next(iter(exact.items()))
-            detail=self._request('tv/'+str(ident),{'append_to_response':'credits'},deadline)
+            detail=self._request('tv/'+str(ident),{'append_to_response':'credits,content_ratings'},deadline)
             if detail and detail.get('id')==ident and detail.get('adult') is not True:return detail
             return candidate
         return self._query(('series',query,year),fetch)
 
-    def related_posters(self,related):
+    def related_posters(self,related,*,series=False):
         """At most one public artwork batch, two workers, no N+1 detail calls."""
         if not related or not any(os.environ.get(key) for key in ('TMDB_API_KEY','TMDB_READ_ACCESS_TOKEN','TMDB_ACCESS_TOKEN')):
             return {}
@@ -325,9 +331,17 @@ class Metadata:
                         query,year=work.pop(0)
                     if not query:continue
                     def fetch(_deadline):
-                        _,candidate=self._exact_movie(query,year,expires)
+                        if series:
+                            doc=self._request('search/tv',{'query':query,'include_adult':'false',
+                                              **({'first_air_date_year':year} if year else {})},expires)
+                            matches=[row for row in rows(doc.get('results'),40) if row.get('adult') is not True
+                                     and query in (lookup_title(row.get('name')),lookup_title(row.get('original_name')))
+                                     and (not year or genuine_date(row.get('first_air_date'))[:4]==year)] if doc else []
+                            candidate=matches[0] if len(matches)==1 else None
+                        else:
+                            _,candidate=self._exact_movie(query,year,expires)
                         return image(candidate.get('poster_path'),'w185') if candidate else None
-                    poster=self._query(('poster',query,year),fetch)
+                    poster=self._query(('series-poster' if series else 'poster',query,year),fetch)
                     if poster:
                         with lock:result[(query,year)]=poster
             finally:
