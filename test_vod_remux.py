@@ -87,6 +87,11 @@ sys.exit(1)
                     time.sleep(.02)
             self.assertEqual(engine.result(sid,owner='one'),('failed','container_unsupported'))
             self.assertIn('"diagnostic":"container_unsupported"',log.getvalue())
+            report = json.loads(log.getvalue().split(' remux ',1)[1])
+            self.assertEqual((report['vcodec'],report['acodec'],report['container']),('hevc','aac','matroska'))
+            self.assertEqual((report['exit_code'],report['bytes'],report['segments']),(1,0,0))
+            self.assertEqual(report['stderr_summary'],'container_unsupported')
+            self.assertGreaterEqual(report['elapsed_ms'],0)
             self.assertNotIn('private.test',log.getvalue())
             self.assertNotIn('token123',log.getvalue())
             self.assertNotIn(sid,log.getvalue())
@@ -106,6 +111,44 @@ sys.exit(1)
         with self.assertRaises(RemuxError) as error:
             engine.start(engine.origin+MOVIE,dv)
         self.assertEqual(error.exception.code,'dolby_vision_requires_decoder')
+
+    def test_concurrent_probe_success_and_failure_share_one_process(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as work:
+            tool = Path(work)/'fake_ffprobe'
+            count = Path(work)/'invocations'
+            engine = RemuxEngine('http://127.0.0.1:55321',ffprobe=str(tool),
+                                 probe_timeout=1,probe_cache_size=0)
+            self.addCleanup(engine.close)
+            for fail in (False, True):
+                with self.subTest(fail=fail):
+                    count.unlink(missing_ok=True)
+                    body = ('import sys; sys.stderr.write("HTTP error 503 https://secret.test/private"); sys.exit(1)'
+                            if fail else "print(" + repr(json.dumps({"streams":[{"codec_type":"video","codec_name":"hevc"}]})) + ")")
+                    tool.write_text(f'#!{sys.executable}\nimport time\n'
+                                    f'with open({str(count)!r}, "a") as out: out.write("1")\n'
+                                    'time.sleep(.3)\n'+body+'\n')
+                    tool.chmod(0o700)
+                    barrier = threading.Barrier(6)
+
+                    def caller(i):
+                        barrier.wait(timeout=2)
+                        try:
+                            url = engine.origin+MOVIE.replace('A'*43, str(i)*43)
+                            return engine.probe(url,cache_key='same movie').video_codec
+                        except RemuxError as error:
+                            return error.code
+
+                    capture = io.StringIO()
+                    with contextlib.redirect_stdout(capture), ThreadPoolExecutor(max_workers=6) as pool:
+                        self.assertEqual(list(pool.map(caller,range(6))), ['probe_failed' if fail else 'hevc']*6)
+                    self.assertEqual(count.read_text(), '1')
+                    rows = [json.loads(line.split(' remux ',1)[1]) for line in capture.getvalue().splitlines()]
+                    terminal = [row for row in rows if row['state'] != 'shared']
+                    self.assertEqual(len(terminal), 1)
+                    self.assertEqual(terminal[0]['exit_code'], 1 if fail else 0)
+                    self.assertEqual(terminal[0]['stderr_summary'], 'input_http_rejected' if fail else 'none')
+                    self.assertNotIn('secret.test', capture.getvalue())
 
     def test_probe_deadline_and_output_limit(self):
         with tempfile.TemporaryDirectory() as work:

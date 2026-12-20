@@ -18,7 +18,8 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
  const ctx={window:{MediaSource:{isTypeSupported:mse}},navigator:{platform:'Linux',userAgent:'SMART-TV Tizen'},
   location:{protocol:'https:',host:'who.example'},wvMsxHost:true,token:'A'.repeat(43),playSerial:1,chosen:item,playing:false,
   resumeReady:false,retryPosition:0,show(){},wvNativeVodFor:()=>grant,
-  Date,setTimeout:(fn,ms)=>setTimeout(fn,timeoutNow&&ms===13000?4:ms),clearTimeout,
+  itemKey:i=>String(i.name),profileDevice:'tv',profileId:'default',rev:2,
+  Date,setTimeout:(fn,ms)=>setTimeout(fn,timeoutNow&&ms===16000?4:ms),clearTimeout,
   $:x=>x==='video'?v:{classList:{contains:()=>false},focus(){},querySelector:()=>({})},details(){},
   detailPlaybackStatus:m=>messages.push(m),beginFullLoading(){},mediaLoadingState(){},clearPlaybackRetry(){},
   detachMedia:(video)=>ctx.wvWebVodDetach(video),saveResume(){},wakeCinema(){},play:(arg)=>starts.push(arg),
@@ -119,6 +120,23 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
  assert.equal(r.ctx.wvWebVodNativeMessage({code:4,message:'https://provider.invalid/secret'}),'MEDIA_ERR_SRC_NOT_SUPPORTED');
 
 
+ r=runtime({pending:true,mse:()=>true});
+ r.ctx.wvWebVodLaunch(item,false);
+ assert.equal(r.ctx.wvWebVodHasOpening(Object.assign({},item)),true);
+ assert.equal(r.ctx.wvWebVodHasOpening({kind:'movie',name:'Outra obra'}),false);
+ r.ctx.wvWebVodLaunch(Object.assign({},item),false);
+ await delay();
+ assert.equal(r.requests.filter(x=>x[0].endsWith('/probe')).length,1);
+ assert.equal(r.requests.filter(x=>x[0].endsWith('/start')).length,1);
+ r.release(r.result);await delay();
+ assert.equal(r.starts.length,1);
+
+ const m={mediaErrorCode:3,mediaErrorMessage:'PIPELINE_ERROR_DECODE',width:3824,height:1584,bufferAhead:0};
+ assert.match(r.ctx.wvWebVodUhdDecode(m),/4K.*descodificador.*1080p/i);
+ assert.equal(r.ctx.wvWebVodUhdDecode({...m,width:1920,height:1080}),'');
+ assert.equal(r.ctx.wvWebVodUhdDecode({...m,bufferAhead:4}),'');
+ assert.equal(r.ctx.wvWebVodUhdDecode({...m,firstFrameMs:10}),'');
+ assert.equal(r.ctx.wvWebVodUhdDecode({...m,mediaErrorCode:2}),'');
  r=runtime();
  assert.equal(r.ctx.wvWebVodEligible(),true);
  r.ctx.window.WhoVisionNative={playVideo(){}};

@@ -1,9 +1,14 @@
 """The secure browser-facing remux package, using real FFmpeg and test video."""
 import shutil
+import socket
 import subprocess
 import sys
 import time
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import urlsplit
 import test_tv_native_vod_relay as fixture
 from test_tv_https_relay import TV_ORIGIN
@@ -25,7 +30,9 @@ class RemuxHttpTests(unittest.TestCase):
             'testsrc2=size=96x64:rate=8','-f','lavfi','-i','sine=sample_rate=48000',
             '-t','4','-threads','1','-c:v','libx264','-g','8','-pix_fmt','yuv420p','-c:a','ac3',str(output)],check=True)
         origin,_,calls=self.native_fixture(output.read_bytes())
-        rev,rows=self.m3u_items(origin,[('movie/fixture/sample.mkv','Fixture 4K','Filmes')])
+        rev,rows=self.m3u_items(origin,[('movie/fixture/sample.mkv','Fixture 4K','Filmes'),
+                                          ('movie/fixture/other.mkv','Other 4K','Filmes')])
+        self.alt_source=self.play('catalog',rev,seq=rows['Fixture 4K']['seq'])['native_video_url']
         result=self.play('catalog',rev,seq=rows['Fixture 4K']['seq'])
         return result['native_video_url'],calls
 
@@ -106,3 +113,88 @@ class RemuxHttpTests(unittest.TestCase):
         status,body,headers=self.exchange('GET',urlsplit(source).path,extra={'Range':'bytes=0-11'})
         self.assertEqual((status,len(body)),(206,12))
         self.assertIn('bytes 0-11/',headers['Content-Range'])
+
+
+    def test_parallel_starts_share_session_and_original_waits_without_connecting(self):
+        source,calls=self.sample()
+        self.assertNotEqual(source,self.alt_source)
+        args={'token':self.token,'native_video_url':source}
+        self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        service=self.http.wv_remux
+        self.addCleanup(service.close)
+        tool=self.folder/'slow_ffmpeg'
+        tool.write_text(f'#!{sys.executable}\nimport time; time.sleep(20)\n')
+        tool.chmod(0o700)
+        service.engine.ffmpeg=str(tool)
+        inside=threading.Barrier(3)
+        finish=threading.Event()
+        real_probe=service.engine.probe
+        def probe(*argv,**kwargs):
+            inside.wait(timeout=3)
+            if not finish.wait(5):raise AssertionError("test wait timed out")
+            return real_probe(*argv,**kwargs)
+        with patch.object(service.engine,'probe',side_effect=probe), ThreadPoolExecutor(max_workers=2) as pool:
+            request1=pool.submit(self.post,'vod/remux/start',{**args,'attempt':'d'*32})
+            request2=pool.submit(self.post,'vod/remux/start',
+                                 {**args,'attempt':'e'*32,'native_video_url':self.alt_source})
+            inside.wait(timeout=3)
+            try:
+                seen=len(calls)
+                self.assertEqual(self.exchange('HEAD',urlsplit(source).path)[0],503)
+                self.assertEqual(self.exchange('GET',urlsplit(self.alt_source).path,
+                                               extra={'Range':'bytes=0-11'})[0],503)
+                self.assertEqual(len(calls),seen)
+            finally:finish.set()
+            status,first=request1.result(timeout=5)
+            self.assertEqual(status,200,first)
+            self.assertEqual(request2.result(timeout=5),(200,first))
+        sid=first['session']
+        self.assertEqual(set(service.engine._sessions),{sid})
+        self.assertEqual(self.exchange('GET',urlsplit(self.alt_source).path,
+                                       extra={'Range':'bytes=0-11'})[0],503)
+        self.assertEqual(self.post('vod/remux/stop',{'token':self.token,'attempt':'d'*32})[0],200)
+        self.assertEqual(self.post('vod/remux/status',{'token':self.token,'session':sid})[1]['state'],'starting')
+        status,seek=self.post('vod/remux/start',{**args,'offset':1,'attempt':'f'*32})
+        self.assertEqual(status,200,seek)
+        self.assertNotEqual(seek['session'],sid)
+        self.assertEqual(set(service.engine._sessions),{seek['session']})
+        self.assertEqual(self.post('vod/remux/stop',{'token':self.token,'session':seek['session']})[0],200)
+        self.assertEqual(self.exchange('GET',urlsplit(self.alt_source).path,
+                                       extra={'Range':'bytes=0-11'})[0],206)
+
+
+    def test_loopback_releases_abandoned_probe_before_second_upstream(self):
+        source,_=self.sample()
+        args={'token':self.token,'native_video_url':source}
+        self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        service=self.http.wv_remux
+        self.addCleanup(service.close)
+        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision')
+        upstream='http://fixture.invalid/video.mkv'
+        ready=threading.Event()
+
+        def matched_pair():
+            with socket.create_server(('127.0.0.1',0)) as listener:
+                peer=socket.create_connection(listener.getsockname(),timeout=2)
+                self.addCleanup(peer.close)
+                connection,_=listener.accept()
+                connection.settimeout(2)
+                self.addCleanup(connection.close)
+                return peer,connection
+
+        child_first,relay_first=matched_pair()
+        _,relay_second=matched_pair()
+        _,provider=matched_pair()  # no response bytes until reader is cancelled
+        def read_probe():
+            with service.internal_input(row,upstream,relay_first) as entry:
+                self.assertIsNotNone(entry)
+                entry.track(provider)
+                ready.set()
+                self.assertEqual(provider.recv(1),b'')  # interrupted blocked upstream read
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old=pool.submit(read_probe)
+            self.assertTrue(ready.wait(2))
+            child_first.close()
+            with service.internal_input(row,upstream,relay_second) as entry:
+                self.assertIsNotNone(entry)
+                old.result(timeout=1)

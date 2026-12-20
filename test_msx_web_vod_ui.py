@@ -49,37 +49,49 @@ class MsxWebVodUiTests(unittest.TestCase):
             'url':self.origin+'/api/device/vod/remux/'+sid+'/index.m3u8','session':sid,'offset':0,'duration':1200}))
         page.route('**/api/device/vod/remux/status',lambda r:r.fulfill(json={
             'state':'failed','diagnostic':'first_segment_empty'}))
-        stopped=[]
+        stopped=[]; stopping=[]; originals=[]
         def stop(r):
             stopped.append(r.request.post_data_json['session'])
-            r.fulfill(json={'ok':True})
+            if len(stopped)==1:stopping.append(r)
+            else:r.fulfill(json={'ok':True})
         page.route('**/api/device/vod/remux/stop',stop)
-        page.route(native,lambda r:r.fulfill(status=206,content_type='video/mp4',body=output,
-            headers={'Content-Range':f'bytes 0-{len(output)-1}/{len(output)}','Accept-Ranges':'bytes','Cache-Control':'no-store'}))
+        def original(r):
+            originals.append(r.request.url)
+            r.fulfill(status=206,content_type='video/mp4',body=output,
+                headers={'Content-Range':f'bytes 0-{len(output)-1}/{len(output)}','Accept-Ranges':'bytes','Cache-Control':'no-store'})
+        page.route(native,original)
         initial=self.origin+'/tv?from=msx'
         page.goto(initial)
         page.locator('#wvEntryProfiles button').first.click()
         page.locator('#topNav [data-nav=movie]').click()
         page.locator('#content .wvVodCard, #content .tile').get_by_text('Filme HDR 4K',exact=True).first.click()
-        page.locator('#detailPlay').click()
+        with page.expect_request('**/api/device/vod/remux/stop'):
+            page.locator('#detailPlay').click()
+        page.wait_for_timeout(120)
+        self.assertEqual(originals,[],'não disputa conexão com FFmpeg ainda em encerramento')
+        stopping.pop(0).fulfill(json={'ok':True})
         page.wait_for_function("document.getElementById('video').currentTime>.2")
         self.assertEqual(stopped,[sid])
         page.locator('#video').evaluate("""v=>{
+          for (const [name,value] of [['videoWidth',3824],['videoHeight',1584],['buffered',{length:0}]])
+            Object.defineProperty(v,name,{configurable:true,value});
+          delete v._wvMetric.firstFrameMs;
           Object.defineProperty(v,'error',{configurable:true,value:{code:3,
              message:'PIPELINE_ERROR_DECODE https://origin.invalid/private?token=do-not-copy'}});
           v.dispatchEvent(new Event('error'));
         }""")
         expect(page.locator('#playBlocked')).to_contain_text('media.error.code 3')
+        expect(page.locator('#playBlocked')).to_contain_text('Full HD (1080p)')
         expect(page.locator('#playRetry')).to_be_enabled()
         expect(page.get_by_role('button',name='Original')).to_be_enabled()
         page.get_by_role('button',name='Diagnóstico').click()
         report=page.get_by_role('textbox',name='Relatório técnico sem credenciais').input_value()
-        for expected in ('Rota VOD: Original','first_segment_empty','media.error.code 3','PIPELINE_ERROR_DECODE'):
+        for expected in ('Rota VOD: Original','first_segment_empty','media.error.code 3','PIPELINE_ERROR_DECODE','WV-4K-DECODER'):
             self.assertIn(expected,report)
         self.assertNotIn('origin.invalid',report)
         self.assertNotIn('do-not-copy',report)
         page.get_by_role('button',name='Fechar',exact=True).click()
-        page.locator('#video').evaluate("v=>{delete v.error}")
+        page.locator('#video').evaluate("v=>{for(const key of ['error','videoWidth','videoHeight','buffered'])delete v[key]}")
         page.get_by_role('button',name='Original').click()
         expect(page.locator('#playBlocked')).to_be_hidden()
         page.wait_for_function("document.getElementById('video').currentTime>.2")
@@ -112,15 +124,20 @@ class MsxWebVodUiTests(unittest.TestCase):
             page.add_init_script("""HTMLMediaElement.prototype.canPlayType=function(){return '';};
                 if(window.MediaSource)MediaSource.isTypeSupported=function(){return false;};
             """)
-        stops=[]; starts=[]; requests=[]
-        page.on('request',lambda request:requests.append(request.url))
+        stops=[]; starts=[]; requests=[]; watches=[]; probes=[]
+        def record(request):
+            requests.append(request.url)
+            if request.url.endswith('/msx/diagnostic') and request.post_data_json.get('event')=='watch':
+                watches.append(request.url)
+        page.on('request',record)
         page.route('**/api/device/catalog/play',lambda r:r.fulfill(json={
             'prefer_native_player':True,'native_video_url':native,'container_extension':'mkv'}))
-        page.route('**/api/device/vod/remux/probe',lambda r:r.fulfill(json={
-            'video_codec':'h264' if playable else 'hevc','audio_codec':'',
-            'video_codec_string':'avc1.640028' if playable else 'hvc1.2.4.L153.B0',
-            'remux_video_codec_string':'avc1.640028' if playable else 'hvc1.2.4.L153.B0',
-            'needs_remux':True,'duration':1200}))
+        def probe(r):
+            probes.append(r)
+            if not playable:
+                r.fulfill(json={'video_codec':'hevc','audio_codec':'','video_codec_string':'hvc1.2.4.L153.B0',
+                    'remux_video_codec_string':'hvc1.2.4.L153.B0','needs_remux':True,'duration':1200})
+        page.route('**/api/device/vod/remux/probe',probe)
         def start(r):
             start_args=r.request.post_data_json
             starts.append(start_args)
@@ -148,8 +165,22 @@ class MsxWebVodUiTests(unittest.TestCase):
         page.locator('#topNav [data-nav=movie]').click()
         page.locator('#content .wvVodCard, #content .tile').get_by_text('Filme HDR 4K',exact=True).first.click()
         expect(page.locator('#detail')).to_be_visible()
-        page.locator('#detailPlay').click()
         if playable:
+            with page.expect_request('**/api/device/vod/remux/probe'):
+                page.locator('#detailPlay').click()
+            page.locator('#detailPlay').click()
+            page.wait_for_timeout(120)
+            self.assertEqual(len(watches),1)
+            self.assertEqual(len(probes),1)
+            self.assertEqual(len([url for url in requests if url.endswith('/catalog/play')]),1)
+            self.assertNotIn(native,requests)
+            probes[0].fulfill(json={'video_codec':'h264','audio_codec':'','video_codec_string':'avc1.640028',
+                'remux_video_codec_string':'avc1.640028','needs_remux':True,'duration':1200})
+            # A seek may probe again after releasing the previous job.
+            page.unroute('**/api/device/vod/remux/probe',probe)
+            page.route('**/api/device/vod/remux/probe',lambda r:r.fulfill(json={
+                'video_codec':'h264','audio_codec':'','video_codec_string':'avc1.640028',
+                'remux_video_codec_string':'avc1.640028','needs_remux':True,'duration':1200}))
             expect(page.locator('#play')).to_be_visible()
             page.wait_for_function("document.getElementById('video').currentTime>.2",timeout=14000)
             self.assertEqual(starts[0]['native_video_url'],native)
@@ -168,6 +199,7 @@ class MsxWebVodUiTests(unittest.TestCase):
             self.assertEqual(stops[1]['session'],sessions[1])
             expect(page.locator('#play')).to_be_hidden()
         else:
+            page.locator('#detailPlay').click()
             expect(page.locator('#detail')).to_contain_text('HEVC')
             self.assertFalse(starts)
         self.assertEqual(page.url,initial)
