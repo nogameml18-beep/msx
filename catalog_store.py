@@ -9,6 +9,7 @@ import time
 import uuid
 import unicodedata
 from contextlib import contextmanager
+from functools import lru_cache
 from urllib.parse import urlsplit
 from parental_categories import adult_category
 
@@ -17,18 +18,60 @@ MAX_BYTES = 1_000_000_000
 MAX_LINE = 65_536
 BATCH = 4000
 PAGE_MAX = 100
+KIND_EPOCH = 1
 ATTR = re.compile(r'([\w-]+)="([^"]*)"')
 HLS = re.compile(r'^#EXT-X-(?:TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE|ENDLIST)')
 def normalize(s):
     return ''.join(c for c in unicodedata.normalize('NFKD',s.casefold()) if not unicodedata.combining(c))
 
+# Use ASCII boundaries after normalizing; Unicode punctuation separates provider labels.
+_CHANNEL_GROUP = re.compile(
+    r'(?<![a-z0-9])(?:canal|canais|24[ ._-]*h(?:oras?)?|ao[ ._-]+vivo|abert[oa]s?|'
+    r'esportes?|sports?|noticias?|news|variedades)(?![a-z0-9])')
+_TV_GROUP = re.compile(r'(?:^|[|:/;•·])\s*(?:(?:br|pt)[ ._\-]+)?tv(?![a-z0-9])')
+_EPISODE = re.compile(r'(?<![a-z0-9])[st]\d{1,2}[ ._-]*e\d{1,3}(?![a-z0-9])', re.I)
+_VIDEO_FILE = re.compile(r'\.(?:mp4|mkv|avi)$', re.I)
+_CHANNEL_NAME = re.compile(
+    r'(?:(?:br|pt)[ ._:\-]+)?(?:amc|film[ +&]+arts|megapix|telecine(?:[ ._\-]+(?:action|cult|fun|pipoca|premium|touch))?|'
+    r'hbo(?:[ ._\-]+(?:[2-9]|family|plus|pop|signature|xtreme|mundi))?)'
+    r'(?:[ ._\-]+(?:sd|hd|fhd|uhd|4k|1080p|720p|60fps|ao[ ._\-]+vivo))*')
+
+
+@lru_cache(maxsize=2048)
+def channel_group(group):
+    label=normalize(group)
+    return bool(_CHANNEL_GROUP.search(label) or _TV_GROUP.search(label))
+
+
 def classify(group, name, url):
-    g=normalize(group); p=urlsplit(url).path.lower()
-    if '/series/' in p or re.search(r'\b(?:series|seriados|temporadas)\b',g) or re.search(r'\bs\d{1,2}e\d{1,3}\b',name,re.I):
+    """Only structural playback evidence may promote an M3U entry to VOD."""
+    try:
+        parsed=urlsplit(url)
+        if parsed.scheme not in ('http','https') or not parsed.hostname or parsed.username or parsed.password:
+            return 'live'
+        _=parsed.port
+        path=parsed.path.lower()
+    except ValueError:
+        # A previously persisted malformed row must never reindex as movie
+        # or abort the rest of the catalog's classification.
+        return 'live'
+    if channel_group(group) or '/live/' in path:
+        return 'live'
+    # Even an apparently VOD URL is not evidence for a branded linear channel.
+    if _CHANNEL_NAME.fullmatch(re.sub(r'[\[\]()|]+',' ',normalize(name)).strip()):
+        return 'live'
+    if '/series/' in path:
         return 'series'
-    if '/movie/' in p or re.search(r'\b(?:filmes|movies|cinema|vod)\b',g):
+    if '/movie/' in path:
+        return 'movie'
+    if path.endswith('.ts'):
+        return 'live'
+    if _EPISODE.search(path) or _EPISODE.search(name):
+        return 'series'
+    if _VIDEO_FILE.search(path):
         return 'movie'
     return 'live'
+
 
 class CatalogIntegrityError(ValueError):
     def __init__(self,received,accepted,rejected):
@@ -95,7 +138,7 @@ class CatalogStore:
                 CREATE TABLE IF NOT EXISTS catalog_versions (
                     storage_id INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, created INTEGER NOT NULL,
                     scope_id INTEGER NOT NULL REFERENCES metadata_scopes(id),
-                    count INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL
+                    count INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, kind_epoch INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS catalog_active (
                     owner TEXT PRIMARY KEY, version INTEGER NOT NULL REFERENCES catalog_versions(storage_id)
@@ -131,6 +174,52 @@ class CatalogStore:
                     PRIMARY KEY(version,kind,category)
                 ) WITHOUT ROWID;
             """)
+        if 'kind_epoch' not in cols:
+            # The bootstrap schema handles new databases. Serialize upgrades of
+            # an existing database in case two container starts overlap.
+            with self.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                if 'kind_epoch' not in {r['name'] for r in db.execute('PRAGMA table_info(catalog_versions)')}:
+                    db.execute('ALTER TABLE catalog_versions ADD COLUMN kind_epoch INTEGER NOT NULL DEFAULT 0')
+
+    def _reindex_if_needed(self, db, owner):
+        """Repair existing M3U classifications before serving any indexed result.
+
+        Scope to the requesting owner's active version. One atomic update keeps
+        group totals and membership indexes in sync without reimporting URLs,
+        changing the revision or invalidating playback/history identifiers.
+        """
+        sql="""SELECT v.storage_id FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version
+            WHERE a.owner=? AND v.kind_epoch<?"""
+        params=(owner,KIND_EPOCH)
+        if db.execute(sql,params).fetchone() is None:
+            return
+        db.create_function('wv_m3u_kind',3,classify,deterministic=True)
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute(sql,params).fetchone()
+            if row is None:
+                return
+            key=row['storage_id']
+            # A fresh temporary table only holds differences, not a copy of
+            # the catalog. Reindexing does not load a full catalog into Python or log playback URLs.
+            db.execute('CREATE TEMP TABLE wv_kind_changes(seq INTEGER PRIMARY KEY,kind TEXT NOT NULL)')
+            db.execute("""INSERT INTO wv_kind_changes
+                SELECT seq,new_kind FROM (SELECT i.seq,i.kind,
+                    wv_m3u_kind(i.category,m.name,COALESCE(p.prefix,'')||i.url) AS new_kind
+                  FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
+                  LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version
+                  WHERE i.version=?) WHERE new_kind<>kind""",(key,))
+            changed=db.execute('SELECT changes()').fetchone()[0]
+            if changed:
+                db.execute("""UPDATE catalog_items SET kind=(SELECT kind FROM wv_kind_changes WHERE seq=catalog_items.seq)
+                    WHERE version=? AND seq IN (SELECT seq FROM wv_kind_changes)""",(key,))
+                db.execute('DELETE FROM catalog_groups WHERE version=?',(key,))
+                db.execute("""INSERT INTO catalog_groups(version,kind,category,count)
+                    SELECT version,kind,category,COUNT(*) FROM catalog_items WHERE version=? GROUP BY kind,category""",(key,))
+            db.execute('DROP TABLE wv_kind_changes')
+            db.execute('UPDATE catalog_versions SET kind_epoch=? WHERE storage_id=?',(KIND_EPOCH,key))
+
     @contextmanager
     def connect(self):
         db=sqlite3.connect(self.path,timeout=30)
@@ -151,7 +240,7 @@ class CatalogStore:
         with self.connect() as db:
             db.execute('INSERT OR IGNORE INTO metadata_scopes(name) VALUES (?)',(scope_name,))
             scope_id=db.execute('SELECT id FROM metadata_scopes WHERE name=?',(scope_name,)).fetchone()[0]
-            key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state) VALUES (?,?,?,?,0,'loading')",(ver,owner,int(time.time()),scope_id)).lastrowid
+            key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state,kind_epoch) VALUES (?,?,?,?,0,'loading',?)",(ver,owner,int(time.time()),scope_id,KIND_EPOCH)).lastrowid
         count=0; batch=[]
         try:
             with self.connect() as db:
@@ -230,6 +319,7 @@ class CatalogStore:
         return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
     def summary(self,owner,*,parental_filter=False):
         with self.connect() as db:
+            self._reindex_if_needed(db,owner)
             db.execute('BEGIN')
             a=self._active(db,owner)
             if not a:return {'version':None,'count':0,'groups':[]}
@@ -239,12 +329,13 @@ class CatalogStore:
                 count=sum(row['count'] for row in groups if not row['adult'])
             else:count=a['count']
             return {'version':a['id'],'count':count,'groups':groups}
-    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False):
+    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
         limit=max(1,min(PAGE_MAX,int(limit))); after=max(0,int(after))
         with self.connect() as db:
+            self._reindex_if_needed(db,owner)
             db.execute('BEGIN')
             a=self._active(db,owner)
             if not a:return {'version':None,'items':[],'next':None}
@@ -254,6 +345,8 @@ class CatalogStore:
             if kind:
                 if kind not in ('live','movie','series'):raise ValueError('Tipo inválido')
                 where.append('i.kind=?');args.append(kind)
+            if has_art:
+                where.append("(CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END) LIKE 'https://%'")
             if category is not None:where.append('i.category=?');args.append(category)
             if parental_filter and not category:where.append('NOT wv_adult_category(i.category)')
             if query:
@@ -279,6 +372,7 @@ class CatalogStore:
             return matched[1] if matched else None
         with self.connect() as db:
             db.create_function('wv_vod_year',1,year,deterministic=True)
+            self._reindex_if_needed(db,owner)
             db.execute('BEGIN')
             current=self._active(db,owner)
             if not current or current['id']!=version:raise ValueError('Lista alterada; atualize o catálogo')

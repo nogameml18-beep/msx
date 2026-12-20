@@ -1,4 +1,5 @@
 from parental_categories import adult_category
+from catalog_store import channel_group
 """On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
 
 Provider credentials remain server-side. The caller must authorize the selected
@@ -284,6 +285,10 @@ class XtreamDirect:
         result=self._cached(owner,revision,source,KINDS[kind][0])
         if not isinstance(result,list):raise ValueError('Categorias Xtream indisponíveis')
         rows=[{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
+        # Endpoints remain authoritative; a linear category accidentally returned
+        # by a VOD endpoint is excluded, never reclassified into another section.
+        if kind!='live':
+            rows=[row for row in rows if not channel_group(row['name'])]
         if parental_filter:
             for row in rows:row['adult']=adult_category(row['name'])
         return rows
@@ -520,8 +525,8 @@ class XtreamDirect:
                 if not isinstance(row,dict):continue
                 category=str(row.get('category_id',''))
                 if category not in categories or (expected is not None and expected!=category):continue
-                logo=row.get('stream_icon') or row.get('cover')
-                if not valid_art(logo):continue
+                logo=next((row.get(field) for field in ('stream_icon','cover','cover_big','movie_image') if valid_art(row.get(field))),None)
+                if logo is None:continue
                 try:ident=identifier(row.get(id_field))
                 except ValueError:continue
                 ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
