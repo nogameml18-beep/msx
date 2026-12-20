@@ -40,3 +40,16 @@ for(const [input,rank] of [['Livre','L'],['10','10'],[12,'12'],['14+','14'],['16
 }
 for(const input of ['',undefined,null,'PG-13','NR'])assert.equal(classInd(input),null);
 vm.runInNewContext(component,{window:{}});
+
+// The TV result panel moves the virtual cursor, never the DOM focus.
+c.wvMovieActorPanel={classList:{contains:value=>value==='wvActorVirtual'}};
+let opened=0;
+const actor={actorIndex:0,actorNodes:[{click(){}},{click(){opened++;}},{click(){opened++;}},{click(){opened++;}}],
+  actorRects:[null,{x:1,y:4},{x:2,y:4},{x:1,y:12}]};
+c.wvMovieActorSelect=(panel,index)=>{panel.actorIndex=index;};
+for(const [key,index] of [['ArrowDown',1],['ArrowRight',2],['ArrowDown',3],['ArrowUp',1],['ArrowUp',0],['ArrowDown',1]]){
+ assert.equal(c.wvMovieActorKey(actor,{},key),true);
+ assert.equal(actor.actorIndex,index);
+}
+assert.equal(c.wvMovieActorKey(actor,{repeat:false},'Enter'),true);
+assert.equal(opened,1);

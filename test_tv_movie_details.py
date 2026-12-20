@@ -21,7 +21,7 @@ MAIN = {'title':'Aurora', 'original_title':'Aurora Borealis', 'release_date':'20
         'studios':['Estúdio Norte'], 'tagline':'O céu guarda um segredo.',
         'overview':'Uma viagem sob o céu do norte.',
         'directors':['Lúcia Norte'], 'writers':['João Neves'],
-        'cast':[{'id':7,'name':'Ana Luz','character':'Capitã Sol','photo':ART},
+        'cast':[{'id':7,'tmdb_person_id':7,'name':'Ana Luz','character':'Capitã Sol','photo':ART},
                 {'id':8,'name':'Davi Serra','character':'O guia','photo':''}],
         'backdrop':ART,'category':'1','category_name':'Lançamentos',
         'related_category':[RELATED], 'related_year':[RELATED]}
@@ -32,7 +32,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
     open_page=fixture.HomeTvProfileCacheTests.open_page
     phone=phone_fixture.MobilePortraitTests.phone
 
-    def film_page(self, mobile=False, *, hold=False, size=None, ua=None, android_tv=False, rich=False):
+    def film_page(self, mobile=False, *, hold=False, size=None, ua=None, android_tv=False, rich=False, actor_state='complete'):
         page=self.phone((390,844)) if mobile else (
             self.open_page(user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LVY48F) Chrome/59.0 Safari/537.36 MSX')
             if os.environ.get('WV_DETAIL_THROTTLE')=='1' else self.page)
@@ -60,8 +60,9 @@ class MovieDetailBrowserTests(unittest.TestCase):
         def enrich(route):
             params=route.request.post_data_json
             self.detail_calls.append(params)
-            if params.get('actor'):
-                route.fulfill(json={'actor_results':[self.related] if str(params['actor'])=='7' else []})
+            if params.get('actor') or params.get('actor_name'):
+                route.fulfill(json={'actor_search_state':actor_state,
+                                    'actor_results':[self.related] if str(params.get('actor'))=='7' and actor_state=='complete' else []})
             elif params.get('id')=='4':
                 route.fulfill(json=dict(MAIN,title='O Viajante',cast=[],related_category=[],related_year=[]))
             elif hold:
@@ -246,6 +247,62 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 expect(page.locator('.stage > .top')).to_be_visible()
                 self.assertFalse(errors)
                 page.close()
+
+    def test_actor_overlay_has_opaque_surface_and_virtual_remote(self):
+        ua='Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX'
+        for android_tv in (False,True):
+            with self.subTest(android_tv=android_tv):
+                page=self.film_page(size=(1280,720),ua='Mozilla/5.0 Android TV Chrome/120.0' if android_tv else ua,
+                                    android_tv=android_tv)
+                if not android_tv:
+                    cpu=page.context.new_cdp_session(page)
+                    cpu.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                detail=self.open_detail(page,False)
+                root=detail.locator('#wvMovieDetails')
+                actor=detail.get_by_role('button',name=re.compile('Ana Luz'))
+                expect(actor).to_be_visible()
+                page.keyboard.press('ArrowDown')
+                expect(root).to_have_attribute('aria-activedescendant',actor.get_attribute('id'))
+                page.keyboard.press('Enter')
+                overlay=detail.locator('#wvMovieActorSearch')
+                expect(overlay).to_have_css('background-color','rgb(8, 10, 18)')
+                expect(overlay).to_have_css('opacity','1')
+                expect(root).to_be_hidden()
+                expect(overlay).to_be_focused()
+                expect(overlay).to_have_attribute('aria-activedescendant','wvActorBack')
+                self.assertEqual(overlay.bounding_box(),{'x':0,'y':0,'width':1280,'height':720})
+                match=overlay.get_by_role('button',name='O Viajante',exact=True)
+                expect(match.locator('img')).to_be_visible()
+                page.wait_for_function("document.querySelector('#wvActorResult0 img').naturalWidth > 0")
+                expect(match.locator('img')).to_have_attribute('src',re.compile('/api/device/artwork-thumb/'))
+                self.assertEqual(self.detail_calls[-1]['actor_name'],'Ana Luz')
+                page.keyboard.press('ArrowDown')
+                expect(overlay).to_have_attribute('aria-activedescendant',match.get_attribute('id'))
+                expect(overlay).to_be_focused()
+                page.keyboard.press('Enter')
+                expect(detail.locator('#detailTitle')).to_have_text('O Viajante')
+                self.code(page,461)
+                overlay=detail.locator('#wvMovieActorSearch')
+                expect(overlay).to_have_attribute('aria-activedescendant',match.get_attribute('id'))
+                self.code(page,166)
+                expect(actor).to_be_visible()
+                expect(root).to_have_attribute('aria-activedescendant',actor.get_attribute('id'))
+                page.close()
+
+    def test_actor_overlay_mobile_unavailable_does_not_claim_no_matches(self):
+        page=self.film_page(mobile=True,actor_state='unavailable')
+        detail=self.open_detail(page,True)
+        actor=detail.get_by_role('button',name=re.compile('Ana Luz'))
+        actor.tap()
+        overlay=detail.locator('#wvMovieActorSearch')
+        expect(overlay).to_be_visible()
+        expect(overlay).to_have_css('background-color','rgb(8, 10, 18)')
+        expect(overlay.get_by_role('status')).to_contain_text(re.compile('não foi possível confirmar',re.I))
+        expect(overlay.get_by_role('button',name='Tentar novamente')).to_be_visible()
+        self.assertNotIn('Nenhum outro título',overlay.inner_text())
+        overlay.get_by_role('button',name=re.compile('Voltar')).tap()
+        expect(actor).to_be_visible()
+        page.close()
 
     def test_mobile_details_first_paint_when_enrichment_is_pending_and_category_route(self):
         page=self.film_page(mobile=True,hold=True)

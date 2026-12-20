@@ -11199,9 +11199,11 @@ class Handler(BaseHTTPRequestHandler):
         current,status=device()
         if not current:return self.send(status,{'error':messages[status]})
         code=current['code']
-        actor_requested='actor' in d
+        actor_requested='actor' in d or 'actor_name' in d
         actor=d.get('actor')
-        if actor_requested and (type(actor) is not int or not 1<=actor<=10**12):
+        actor_name=movie_meta.text(d.get('actor_name'),100)
+        if ('actor' in d and (type(actor) is not int or not 1<=actor<=10**12) or
+            'actor_name' in d and not movie_meta.actor_name(actor_name)):
             return self.send(400,{'error':'Referência de elenco inválida'})
         if not self.rate(('movie-actor' if actor_requested else 'movie-details',code),12 if actor_requested else 32,60):
             return self.send(429,{'error':'Aguarde para consultar mais detalhes'})
@@ -11234,7 +11236,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not all(isinstance(v,str) for v in (name,group,url)) or classify(group,name,url)!='movie':return None
                 return {'legacy_index':index,'_wvLegacyIndex':index,'_wvLegacyVersion':revision,
                         'id':index,'kind':'movie','name':movie_meta.text(name),
-                        'category':group,'group':group,'category_name':group,'logo':record.get('logo','')}
+                        'category':group,'group':group,'category_name':group,'logo':record.get('logo',''),
+                        'year':record.get('year'),'cast':record.get('cast') or record.get('actors'),
+                        'original_title':record.get('original_title')}
             item=legacy_row(raw[ix],ix)
             if not item:return self.send(404,{'error':'Filme não encontrado'})
             for index,record in enumerate(raw[:3000]):
@@ -11288,20 +11292,60 @@ class Handler(BaseHTTPRequestHandler):
                 picture,thumb=artwork(raw_art,True)
                 result['backdrop']=thumb or picture
                 if result['backdrop']:break
-        if actor_requested:
-            if not any(person.get('id')==actor for person in result['cast']):
-                return self.send(404,{'error':'Pessoa não encontrada no elenco deste filme'})
-            actor_films=MOVIE_METADATA.actor(actor)
-        else:actor_films=()
         selected_title=movie_meta.title_key(item['name'])
-        def collect(when,limit):
-            found=[];shown={selected_title}
-            for row in candidates:
+        selected_actor_title=movie_meta.actor_title(item['name'])
+        selected_actor_year=movie_meta.known_year(item) or result['year']
+        match=None
+        actor_candidates=[]
+        actor_complete=False
+        if actor_requested:
+            normalized_actor=movie_meta.actor_name(actor_name)
+            people=[person for person in result['cast']
+                    if (actor is None or person.get('tmdb_person_id')==actor)
+                    and (not normalized_actor or movie_meta.actor_name(person.get('name'))==normalized_actor)]
+            if len(people)!=1:return self.send(404,{'error':'Pessoa não encontrada no elenco deste filme'})
+            person=people[0]
+            cast_id=person.get('tmdb_person_id')
+            actor_films=(MOVIE_METADATA.actor(cast_id) if cast_id is not None
+                         else MOVIE_METADATA.actor_by_name(person['name']))
+            match=movie_meta.actor_matcher(person['name'],actor_films)
+            actor_candidates=[row for row in candidates if match(row)]
+            scanned=False
+            if legacy:
+                # The legacy scope has no index. Avoid a long blocking pass
+                # on large imports and don't call unscanned results complete.
+                scanned=len(raw)<=3000
+                if not scanned and actor_films:
+                    deadline=time.monotonic()+.65
+                    for index in range(3000,len(raw)):
+                        if time.monotonic()>=deadline or len(actor_candidates)>=72:break
+                        row=legacy_row(raw[index],index)
+                        if row and not adult_category(row['category']) and match(row):actor_candidates.append(row)
+                    else:scanned=True
+            elif published['mode']=='xtream':
+                extra,scanned=catalog.direct.movie_actor_candidates(owner,revision,source,match)
+                actor_candidates.extend(extra)
+            elif actor_films:
+                extra,scanned=catalog.store.movie_actor_candidates(owner,revision,match)
+                actor_candidates.extend(extra)
+            elif actor_films is not None:
+                # Indexed M3U retains titles, not local cast fields.
+                scanned=True
+            actor_complete=actor_films is not None and scanned
+        def collect(when,limit,*,source_rows=None):
+            is_actor=source_rows is not None
+            found=[];shown=set() if is_actor else {selected_title}
+            for row in source_rows if is_actor else candidates:
                 group=row.get('category_name') or row.get('category') or ''
                 if parental and adult_category(group):continue
                 name=movie_meta.text(row.get('name'),240,private)
-                key=movie_meta.title_key(name)
                 year=movie_meta.known_year(row)
+                if is_actor:
+                    title=movie_meta.actor_title(name)
+                    if title==selected_actor_title and (not year or not selected_actor_year or year==selected_actor_year):continue
+                    if row.get('id')==item.get('id') and row.get('category')==item.get('category'):continue
+                    key=(title,year) if title else None
+                else:key=movie_meta.title_key(name)
                 if not key or key in shown or not when(row,key,year):continue
                 cover,thumb=artwork(row.get('_relay_logo') or row.get('poster') or row.get('cover') or row.get('logo') or row.get('stream_icon'))
                 row={k:row[k] for k in ('id','seq','category','direct','token','legacy_index','_wvLegacyIndex','_wvLegacyVersion') if k in row}
@@ -11316,7 +11360,10 @@ class Handler(BaseHTTPRequestHandler):
         result['related_category']=collect(lambda row,key,year:bool(name_group) and row.get('category')==item.get('category'),15)
         result['related_year']=collect(lambda row,key,year:bool(year) and result['year']==year,15)
         if actor_requested:
-            result['actor_results']=collect(lambda row,key,year:(key,year) in actor_films,24)
+            found=collect(lambda row,key,year:True,24,source_rows=actor_candidates)
+            result['actor_results']=found
+            result['actor_search_state']='complete' if actor_complete else 'partial' if found else 'unavailable'
+
         checked,status=device(legacy)
         if not checked:return self.send(status,{'error':messages[status]})
         next_catalog=active_catalog()

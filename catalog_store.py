@@ -432,6 +432,33 @@ class CatalogStore:
                     known.setdefault(row['seq'],dict(row))
             return dict(item),list(known.values())
 
+    def movie_actor_candidates(self,owner,revision,match,*,timeout=.75,limit=72):
+        """Check the active catalogue, not the short related-title window."""
+        found=[]
+        with self.connect() as db:
+            db.execute('BEGIN')
+            active=self._active(db,owner)
+            if not active or active['id']!=revision:return found,False
+            until=time.monotonic()+timeout
+            db.set_progress_handler(lambda: int(time.monotonic()>=until),2000)
+            sql="""SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,
+                    CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,i.private_logo AS _relay_logo
+                   FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
+                   WHERE i.version=? AND i.kind='movie' AND NOT wv_adult_category(i.category)
+                   ORDER BY i.seq"""
+            try:
+                for raw in db.execute(sql,(active['storage_id'],)):
+                    row=dict(raw)
+                    if match(row):
+                        found.append(row)
+                        if len(found)>=limit:return found,False
+                return found,True
+            except sqlite3.OperationalError as exc:
+                if 'interrupt' not in str(exc).lower():raise
+                return found,False
+            finally:
+                db.set_progress_handler(None,0)
+
     def playback_item(self,owner,version,seq):
         with self.connect() as db:
             row=db.execute("SELECT COALESCE(p.prefix,'')||i.url AS url,i.kind,i.category,m.name FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version JOIN shared_metadata m ON m.id=i.meta_id LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)",(owner,version,int(seq))).fetchone()

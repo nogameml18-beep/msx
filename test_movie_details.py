@@ -158,3 +158,138 @@ https://example.invalid/live/secret/5.ts
             self.assertTrue(related['token'])
             self.assertNotIn('secretPass',str(result))
             self.assertEqual(provider.call_count,3)
+
+
+class ActorFilmographyTests(unittest.TestCase):
+    def test_tmdb_cast_id_and_actor_credits_are_cached_without_mixing_titles(self):
+        service=md.Metadata()
+        self.assertEqual(md.normalize({'name':'First'},tmdb={'credits':{
+            'cast':[{'id':341,'name':'Átora'}]}})['cast'][0]['tmdb_person_id'],341)
+        def request(endpoint,params,deadline):
+            return {'id':341,'cast':[{'title':'Coração Perdido','original_title':'Lost Heart',
+                'release_date':'2023-02-15'},{'title':'Adulto','adult':True}]}
+        with patch.object(service,'_request',side_effect=request) as upstream:
+            films=service.actor(341)
+            self.assertEqual(films,{('coracao perdido','2023'),('lost heart','2023')})
+            self.assertEqual(service.actor(341),films)
+            upstream.assert_called_once()
+        match=md.actor_matcher('Átora',films)
+        self.assertTrue(match({'name':'Coração Perdido (2023) [4K] [DUB]'}))
+        self.assertTrue(match({'name':'Lost Heart [LEG] FHD'}))
+        self.assertFalse(match({'name':'Lost Heart (1985)'}))
+        self.assertFalse(match({'name':'Adulto (2023)'}))
+        self.assertFalse(match({'name':'Other','cast':'Distinta Átora'}))
+        self.assertTrue(match({'name':'Metadata only','cast':['Atora','Outra']}))
+
+    def test_name_fallback_resolves_exact_unique_actor_and_preserves_zero_vs_unavailable(self):
+        clock=[0]
+        service=md.Metadata(clock=lambda:clock[0])
+        def request(endpoint,params,deadline):
+            if endpoint=='search/person':
+                return {'results':[{'id':341,'name':'Átora'},{'id':342,'name':'Átora B'}]}
+            return {'id':341,'cast':[]}
+        with patch.object(service,'_request',side_effect=request) as upstream:
+            self.assertEqual(service.actor_by_name('Atora'),set())
+            clock[0]=240
+            self.assertEqual(service.actor_by_name('Átora'),set())
+            self.assertEqual([x.args[0] for x in upstream.call_args_list],
+                             ['search/person','person/341/movie_credits'])
+        ambiguous=md.Metadata()
+        with patch.object(ambiguous,'_request',return_value={'results':[
+            {'id':1,'name':'Pessoa'},{'id':2,'name':'Pessoa'}]}) as upstream:
+            self.assertIsNone(ambiguous.actor_by_name('Pessoa'))
+            self.assertIsNone(ambiguous.actor_by_name('Pessoa'))
+            upstream.assert_called_once()
+        with patch.object(md.Metadata,'_request',return_value=None):
+            self.assertIsNone(md.Metadata().actor(2))
+
+    def test_actor_title_keeps_numbers_that_belong_to_the_title(self):
+        self.assertEqual(md.actor_title('Blade Runner 2049 FHD'),'blade runner 2049')
+        self.assertEqual(md.actor_title('1917 [4K]'),'1917')
+        self.assertEqual(md.actor_title('Duna: Parte Dois (2024) 4K [DUB]'),'duna parte dois')
+
+
+class ActorFilmographyHttpTests(unittest.TestCase):
+    setUp=fixture.ApiTests.setUp
+    tearDown=fixture.ApiTests.tearDown
+    post=fixture.ApiTests.post
+
+    def test_actor_intersects_beyond_related_window_and_reports_typed_fallback(self):
+        import io
+        _,device,_=self.post('/api/device/register',{})
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=4000000000 WHERE code=?',(device['code'],))
+        titles=[('Selected (2020)','Ação')]+[(f'Filler {index}','Drama') for index in range(690)]
+        titles.extend([('Coração Perdido (2023) [4K] [DUB]','Romance'),
+                       ('Long Lost Heart [LEG] HD','Romance'),('Coração Perdido (1985)','Romance'),
+                       ('Filme adulto (2023)','XXX')])
+        server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(
+            ('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="{category}",{title}\n'
+                f'https://example.invalid/movie/cred/{i}.mp4\n'
+                for i,(title,category) in enumerate(titles))).encode()))
+        version=server.CATALOG_V3.store.summary(device['code'])['version']
+        payload={'token':device['token'],'version':version,'seq':1,'actor':341,'actor_name':'Átora'}
+        def request(endpoint,params,deadline):
+            self.assertEqual(endpoint,'person/341/movie_credits')
+            return {'id':341,'cast':[{'title':'Coração Perdido','original_title':'Long Lost Heart',
+                    'release_date':'2023-01-03'},{'title':'Filme adulto','release_date':'2023-01-03'},
+                    {'title':'Filme inexistente','release_date':'2023-01-03'}]}
+        service=md.Metadata()
+        with patch.object(server,'MOVIE_METADATA',service),patch.object(service,'movie',return_value={
+                'credits':{'cast':[{'id':341,'name':'Átora'}]}}):
+            with patch.object(service,'_request',side_effect=request):
+                code,found,_=self.post('/api/device/movie/details',payload)
+                self.assertEqual(code,200,found)
+                self.assertEqual(found['cast'][0]['tmdb_person_id'],341)
+                self.assertEqual(found['actor_search_state'],'complete')
+                self.assertEqual({x['name'] for x in found['actor_results']},
+                    {'Coração Perdido (2023) [4K] [DUB]','Long Lost Heart [LEG] HD'})
+                self.assertNotIn('cred/',str(found))
+                self.assertEqual(self.post('/api/device/movie/details',{**payload,'actor':999})[0],404)
+            with patch.object(service,'actor',return_value=None):
+                code,missing,_=self.post('/api/device/movie/details',payload)
+                self.assertEqual(code,200,missing)
+                self.assertEqual((missing['actor_search_state'],missing['actor_results']),('unavailable',[]))
+            with patch.object(service,'actor',return_value=set()):
+                code,empty,_=self.post('/api/device/movie/details',payload)
+                self.assertEqual(code,200,empty)
+                self.assertEqual((empty['actor_search_state'],empty['actor_results']),('complete',[]))
+
+    def test_xtream_local_cast_survives_tmdb_outage_across_authorized_categories(self):
+        import json
+        _,device,_=self.post('/api/device/register',{})
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=4000000000 WHERE code=?',(device['code'],))
+        service=server.CATALOG_V3
+        owner=device['code']
+        revision='xtream-actor-fixture'
+        config={'base':'https://example.invalid','auth':{'username':'privateFixture','password':'secretFixture'},'output':'m3u8'}
+        with service.store.connect() as db:
+            db.execute("INSERT INTO direct_playlists VALUES(?,?,?)",(owner,revision,
+                service.vault.seal(json.dumps(config),'direct:'+owner+':'+revision)))
+        categories=[{'category_id':'1','category_name':'Action'}, {'category_id':'2','category_name':'Drama'},
+                    {'category_id':'3','category_name':'XXX'}]
+        streams=[{'stream_id':'1','category_id':'1','name':'Selected (2020)'},
+                 {'stream_id':'2','category_id':'2','name':'Visible (2021)','cast':'Átora, Other'},
+                 {'stream_id':'3','category_id':'3','name':'Forbidden (2021)','cast':'Átora'},
+                 {'stream_id':'4','category_id':'2','name':'Similar (2021)','cast':'Distinta Átora'}]
+        def upstream(_owner,_revision,_source,action,**params):
+            if action=='get_vod_categories':return categories
+            if action=='get_vod_streams':return [r for r in streams if
+                not params.get('category_id') or r['category_id']==params['category_id']]
+            if action=='get_vod_info':return {'info':{'cast':'Átora'}}
+            raise AssertionError(action)
+        with patch.object(service.direct,'_cached',side_effect=upstream), \
+                patch.object(md.Metadata,'movie',return_value=None), \
+                patch.object(md.Metadata,'actor_by_name',return_value=None) as tmdb:
+            url='/api/device/movie/details'
+            payload={'token':device['token'],'version':revision,
+                     'id':'1','category':'1','actor_name':'Atora'}
+            code,result,_=self.post(url,payload)
+            self.assertEqual(code,200,result)
+            self.assertEqual(result['actor_search_state'],'partial')
+            self.assertEqual([x['name'] for x in result['actor_results']],['Visible (2021)'])
+            self.assertEqual(result['actor_results'][0]['category'],'2')
+            self.assertNotIn('privateFixture',str(result))
+            self.assertEqual(self.post(url,{**payload,'actor_name':'Stranger'})[0],404)
+            tmdb.assert_called_once_with('Átora')
