@@ -7701,11 +7701,11 @@ function vodHome(c,valid,direct,legacy){
  function artworkKey(i){var option=homePosterOptions(i)[0];return itemKey(i)+'|'+(option?option.url:'')}
  function visibleArt(kind){return candidates[kind].filter(function(i){return !failed[artworkKey(i)]})}
  function posterFailed(item){
-  if(!valid())return;
+  if(!valid()||WvHomePreload.active()||$('content').querySelector('.wvHomeLaunchFocus'))return;
   failed[artworkKey(item)]=true;
   if(queuedFailures)return;queuedFailures=true;
   homeWhenQuiet().then(function(ok){
-   queuedFailures=false;if(!ok||!valid())return;
+   queuedFailures=false;if(!ok||!valid()||WvHomePreload.active()||$('content').querySelector('.wvHomeLaunchFocus'))return;
    ['movie','series'].forEach(function(kind){var rows=visibleArt(kind);if(rows.length){apply(kind,rows);if(!legacy)homeSnapshotWrite(kind,rows)}})
   })
  }
@@ -10868,14 +10868,20 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
   var preferred=root.querySelector('.heroActions .primary,.heroActions button'),
       choices=[preferred,home,root.querySelector('.continueTile'),root.querySelector('.rail .tile'),
       document.querySelector('#mobileNav [data-nav=home]')];
+  function focusLaunch(n){
+   n.classList.add('wvHomeLaunchFocus');
+   if(n===root){try{n.focus({preventScroll:true})}catch(e){n.focus()}}else focus(n);
+   if(document.activeElement!==n){n.classList.remove('wvHomeLaunchFocus');return false}
+   n.addEventListener('blur',function discard(){this.removeEventListener('blur',discard);this.classList.remove('wvHomeLaunchFocus')});
+   return true
+  }
   for(var i=0;i<choices.length;i++){
    var n=choices[i],box=n&&n.getBoundingClientRect();if(box&&!n.disabled&&box.width>0&&box.height>0&&
-      box.top>=0&&box.bottom<=innerHeight+1&&box.left>=0&&box.right<=innerWidth+1){
-    n.classList.add('wvHomeLaunchFocus');
-    n.addEventListener('blur',function discard(){this.removeEventListener('blur',discard);this.classList.remove('wvHomeLaunchFocus')});
-    focus(n);return
-   }
+      box.top>=0&&box.bottom<=innerHeight+1&&box.left>=0&&box.right<=innerWidth+1&&focusLaunch(n))return
   }
+  // Artwork may still be decoding when the fixed entry budget expires.
+  // Give the D-pad a real focus anchor without scrolling a clipped card into view.
+  root.tabIndex=-1;focusLaunch(root)
  }
  function block(event){
   var e=event.key||'',code=event.keyCode,enter=/^(Enter|OK|Select|Accept|Return)$/.test(e)||code===13;
@@ -14480,8 +14486,12 @@ class Handler(BaseHTTPRequestHandler):
                         # Never reflect its proxy-only candidates in JSON.
                         logo=item.pop('_relay_logo',None) or item.get('logo')
                         backdrop=item.pop('_relay_backdrop',None) or item.get('backdrop')
+                        def direct_svg(value):
+                            checked=provider_artwork_url(value,secrets)
+                            return bool(checked and checked.scheme=='https' and checked.port is None and
+                                        not checked.query and checked.path.lower().endswith('.svg'))
                         for field,raw in (('thumb',logo),('backdrop_thumb',backdrop)):
-                            if not isinstance(raw,str):continue
+                            if not isinstance(raw,str) or direct_svg(raw):continue
                             thumb=ARTWORK_THUMBS.issue(raw,scope,credentials=secrets,
                                 backdrop=field=='backdrop_thumb')
                             if thumb:item[field]=thumb
@@ -14492,7 +14502,7 @@ class Handler(BaseHTTPRequestHandler):
                             public=static_artwork_url(fixed or value,secrets,tmdb=True)
                             if public and public.scheme=='https':
                                 if fixed:item[direct_field]=fixed
-                            else:item.pop(direct_field,None)
+                            elif not direct_svg(value):item.pop(direct_field,None)
                 if path=='/api/device/catalog/home':
                     kind=d.get('kind')
                     if kind not in ('movie','series'):return self.send(400,{'error':'Tipo inválido'})

@@ -75,8 +75,19 @@ class VodVirtualCatalogTests(unittest.TestCase):
 
         jobs = CatalogJobs(folder/'catalog.db',opener=provider)
         stack.callback(jobs.close)
+        def jpeg_artwork(target):
+            # The browser also receives authorized proxy paths in this suite.
+            # Use real JPEG data for those URLs, independently of fixture URL suffixes.
+            if not target.geturl().startswith(ORIGIN):
+                return None
+            from PIL import Image
+            buf=io.BytesIO()
+            Image.new('RGB',(340,510) if target.path.endswith('/poster.svg') else (1280,720),
+                      '#8261b3').save(buf,'JPEG')
+            return buf.getvalue(),'image/jpeg'
         stack.enter_context(patch.multiple(server,DB=folder/'db.sqlite3',CATALOG_V3=jobs,
-                                           PUBLIC='',RAILWAY=False,SESSIONS={},ATTEMPTS={}))
+                                           PUBLIC='',RAILWAY=False,SESSIONS={},ATTEMPTS={},
+                                           ARTWORK_THUMBS=server.ArtworkThumbs(fetch=jpeg_artwork)))
         server.init()
         http = stack.enter_context(ThreadingHTTPServer(('127.0.0.1',0),server.Handler))
         threading.Thread(target=http.serve_forever,daemon=True).start()
