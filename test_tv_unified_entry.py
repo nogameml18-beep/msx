@@ -168,7 +168,10 @@ class UnifiedTvLiveBridgeTests(unittest.TestCase):
     def test_media3_live_returns_to_channel(self):
         self.exercise_live_bridge(True)
 
-    def exercise_live_bridge(self, media3):
+    def test_live_info_bridge_returns_to_guide(self):
+        self.exercise_live_bridge(True, live_info=True)
+
+    def exercise_live_bridge(self, media3, live_info=False):
         import test_tv_live_controls as live
         from playwright.sync_api import sync_playwright
         for helper in ('start_http','exchange','post'):
@@ -188,11 +191,15 @@ class UnifiedTvLiveBridgeTests(unittest.TestCase):
                   }}
                 })""")
             page.goto(self.tv_origin+'/tv')
+            if live_info:
+                page.evaluate('WhoVisionNative.hasNativeLiveInfo=()=>true')
             page.locator('#topNav [data-nav=live]').click()
             live.LiveTvControlsTests.decoded(self,page,'#play.wvLiveDocked #video')
             self.assertEqual(page.evaluate('nativeOpened'),[])
             row=page.locator('.channelButton.selected')
             expect(row).to_be_visible()
+            if live_info:
+                expect(page.locator('.wvGradeNowTitle')).to_contain_text('Programa atual')
             row.focus()
             page.keyboard.press('Enter')
             page.wait_for_function('nativeOpened.length===1')
@@ -200,6 +207,20 @@ class UnifiedTvLiveBridgeTests(unittest.TestCase):
                 payload = page.evaluate('nativeOpened[0]')
                 self.assertEqual((payload['type'],payload['startPositionMs']),('live',0))
                 url,title = payload['url'],payload['title']
+                if live_info:
+                    self.assertEqual(payload['liveInfo']['now'], 'Programa atual')
+                    self.assertEqual(payload['liveInfo']['next'], 'Próximo programa')
+                    with page.expect_response(lambda r: r.url.endswith('/api/device/live/favorites') and r.request.post_data_json.get('action') == 'set') as saved:
+                        page.evaluate("window.__wvOnNativeLiveAction('favorite')")
+                    self.assertTrue(saved.value.ok)
+                    self.assertTrue(saved.value.json()['favorite'])
+                    page.evaluate("window.__wvOnNativePlayerClosed({reason:'schedule'})")
+                    expect(page.locator('#wvEpgFull')).to_be_visible()
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#play.wvLiveDocked')).to_be_visible()
+                    self.assertTrue(url.startswith(self.tv_origin+'/api/device/tv-media/'),url)
+                    browser.close()
+                    return
                 page.evaluate('window.__wvOnNativePlayerClosed({positionMs:0,durationMs:0,ended:false})')
                 expect(page.locator('.channelButton:focus')).to_contain_text('Canal 01')
             else:
