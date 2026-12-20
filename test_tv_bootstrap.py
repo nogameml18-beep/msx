@@ -182,7 +182,7 @@ class TvBootstrapTests(unittest.TestCase):
         # and intercept requests so no media URL leaves the fixture.
         page,_=self.open_page('Android TV')
         startup=("wvOptionalRuntime('focus',tvInit);window.WvTvLegacy.mainStarted();"
-                 "if(androidNativeMac)androidEntryStart();else sync(true);")
+                 "if(androidNativeMac)androidEntryStart();else sync(true)")
         self.assertIn(startup,server.ASSETS['msx-tv.html'])
         html=server.ASSETS['msx-tv.html'].replace(startup,"""
             wvOptionalRuntime('focus',tvInit);window.WvTvLegacy.mainStarted();

@@ -1,5 +1,6 @@
 """Exercise a real HTTPS approval, same-MAC isolation and clean installation."""
 import re
+import time
 import unittest
 from urllib.parse import quote
 
@@ -73,6 +74,58 @@ class AndroidApprovalE2E(unittest.TestCase):
         self.assertNotIn('token',pending.json())
         dialog.get_by_role('button',name='Fechar').click()
         return pending.json()['code']
+
+    def test_same_phone_remote_approval_survives_background_for_eleven_minutes(self):
+        self.https()
+        app, request_id=self.start_android()
+        short='#'+request_id[-8:].upper()
+        expect(app.locator('#wvAndroidEntryStatus')).to_contain_text(short)
+        app.evaluate("""() => {
+          Object.defineProperty(document,'hidden',{configurable:true,get:()=>window.backgrounded});
+          window.backgrounded=true;
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        now=int(time.time())
+        with server.connect() as c:
+            c.execute("""UPDATE android_install_approvals SET created_at=?,last_seen_at=?,expires_at=?
+                WHERE request_id=?""",(now-660,now-660,now+240,request_id))
+
+        # A second tab in the same browser context simulates switching from
+        # the APK to the panel on one phone; the APK cannot acknowledge a flash.
+        panel=app.context.new_page()
+        log=panel.request.post(self.origin+'/api/admin/login',
+                       data={'email':'admin@example.invalid','password':server.PASSWORD})
+        self.assertEqual(log.status,200,log.text())
+        panel.goto(self.origin+'/admin/trial')
+        panel.locator('#deviceMac').fill(MAC)
+        panel.get_by_role('button',name='Aprovar aparelho Android').click()
+        dialog=panel.get_by_role('dialog',name='Aprovar / Reconectar aparelho')
+        combo=dialog.get_by_role('combobox',name='Pedido da instalação')
+        option=combo.locator('option[value="'+request_id+'"]')
+        expect(option).to_contain_text('Android Mobile')
+        expect(option).to_contain_text(short)
+        combo.select_option(request_id)
+        expect(dialog.get_by_role('button',name='Identificar aparelho')).to_be_disabled()
+        approve=dialog.get_by_role('button',name='Aprovar aparelho',exact=True)
+        expect(approve).to_be_disabled()
+        dialog.get_by_role('checkbox',name=re.compile('Confirmei com o cliente')).check()
+        with panel.expect_response(lambda r:r.url.endswith(ADMIN) and
+                                   r.request.post_data_json.get('action')=='approve') as confirmation:
+            approve.click()
+        self.assertEqual(confirmation.value.status,200,confirmation.value.text())
+        self.assertIs(confirmation.value.request.post_data_json['remote_confirmed'],True)
+        self.assertNotIn('token',confirmation.value.json())
+        activate=panel.request.post(self.origin+'/api/admin/update',data={
+            'action':'activate','code':MAC,'days':365,'category':'annual',
+            'name':'Android em segundo plano','m3u_url':'https://example.invalid/catalog'})
+        self.assertEqual(activate.status,200,activate.text())
+        self.assertIsNone(app.evaluate("localStorage.getItem('wv_device_token')"))
+        panel.close()
+        app.evaluate("""() => {window.backgrounded=false;
+            document.dispatchEvent(new Event('visibilitychange'))}""")
+        self.home(app)
+        self.assertRegex(app.evaluate("localStorage.getItem('wv_device_token')"),r'^[A-Za-z0-9_-]{43}$')
+        app.close()
 
     def test_new_and_clean_storage_require_exact_human_approval(self):
         self.https()

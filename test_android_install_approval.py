@@ -105,6 +105,32 @@ class AndroidInstallApprovalTests(unittest.TestCase):
             self.assertNotIn(granted['token'],sql)
             self.assertNotIn('pairing_pin',granted)
 
+    def test_remote_approval_keeps_background_request_and_exact_installation(self):
+        admin=self.admin()
+        key=secrets.token_urlsafe(32)
+        same_mac=secrets.token_urlsafe(32)
+        ident=self.entry('request',key,platform='android_mobile')['request_id']
+        other=self.entry('request',same_mac,platform='android_tv')['request_id']
+        with server.connect() as db:
+            now=int(time.time())
+            db.execute('UPDATE android_install_approvals SET last_seen_at=?,created_at=?,expires_at=? WHERE request_id=?',
+                (now-660,now-660,now-660+server.android_install.REQUEST_TTL,ident))
+        rows={row['request_id']:row for row in self.panel(admin,'list')['requests']}
+        self.assertEqual(rows[ident]['platform'],'android_mobile')
+        self.assertEqual(rows[other]['platform'],'android_tv')
+        self.assertEqual(rows[ident]['request_code'],ident[-8:].upper())
+        self.assertFalse(rows[ident]['online'])
+        self.panel(admin,'identify',409,request_id=ident)
+        self.panel(admin,'approve',409,request_id=ident,reconnect=False)
+        self.panel(admin,'approve',409,request_id=ident,identified=True,remote_confirmed=True,reconnect=False)
+        self.exchange(ADMIN,{'action':'approve','native_mac':MAC,'request_id':ident,'remote_confirmed':True},401)
+        self.panel(admin,'approve',request_id=ident,remote_confirmed=True,reconnect=False)
+        self.paid(admin)
+        self.assertIn('token',self.entry('poll',key))
+        self.assertNotIn('token',self.entry('poll',same_mac))
+        self.entry('poll',secrets.token_urlsafe(32),401)
+        self.assertEqual(self.entry('request',same_mac)['state'],'cancelled')
+
     def test_existing_requires_reconnect_and_revokes_only_on_confirmation(self):
         admin=self.admin()
         d=self.register()
@@ -165,13 +191,16 @@ class AndroidInstallApprovalTests(unittest.TestCase):
         request=self.open_request(key)
         self.panel(other_session,'list',403)
         self.panel(other_session,'identify',403,request_id=request,mac_password=secret)
+        self.panel(other_session,'approve',403,request_id=request,remote_confirmed=True,reconnect=True,mac_password=secret)
+        self.panel(admin,'approve',403,request_id=request,remote_confirmed=True,reconnect=True)
+        self.panel(admin,'approve',403,request_id=request,remote_confirmed=True,reconnect=True,mac_password='Wrong fixture passphrase')
         self.panel(admin,'identify',403,request_id=request)
         self.identify(admin,request,key,mac_password=secret)
         self.panel(admin,'approve',403,request_id=request,identified=True,reconnect=True,mac_password='Wrong fixture passphrase')
         another_admin_session=self.admin()
         self.panel(another_admin_session,'approve',409,request_id=request,identified=True,reconnect=True,mac_password=secret)
         self.assertEqual(self.bootstrap(previous,MAC)[0],200)
-        self.approve(admin,request,reconnect=True,mac_password=secret)
+        self.panel(admin,'approve',request_id=request,remote_confirmed=True,reconnect=True,mac_password=secret)
         result=self.entry('poll',key)
         self.assertEqual(result['state'],'approved')
         self.assertEqual(result['code'],previous['code'])
