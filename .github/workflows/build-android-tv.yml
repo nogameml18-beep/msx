@@ -18,10 +18,12 @@ permissions:
 
 concurrency:
   group: whovision-android-tv-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   apk:
+    outputs:
+      stable: ${{ steps.stable.outputs.built }}
     if: github.ref == 'refs/heads/android-tv-apk-v1' || (github.event_name == 'pull_request' && github.base_ref == 'android-tv-apk-v1')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -109,7 +111,10 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: bash ../scripts/build-stable-apk.sh
+        run: |
+          export WV_SIGNER_SHA_OUT="$RUNNER_TEMP/whovision-release-certificate.sha256"
+          rm -f -- "$WV_SIGNER_SHA_OUT" app/build/outputs/apk/release/app-release.apk
+          bash ../scripts/build-stable-apk.sh
       - name: Verify signed APK and launcher
         run: |
           mkdir -p out
@@ -128,16 +133,30 @@ jobs:
         run: |
           candidate=android/app/build/outputs/apk/release/app-release.apk
           if [[ ! -f "$candidate" ]]; then exit 0; fi
+          # The PR-only disposable test APK is deleted. Require signing proof
+          # produced in the protected build step even if a stray APK exists.
+          if [[ ! -s "$RUNNER_TEMP/whovision-release-certificate.sha256" ]]; then exit 1; fi
+          cert_sha=$(cat "$RUNNER_TEMP/whovision-release-certificate.sha256")
+          [[ "$cert_sha" =~ ^[0-9a-f]{64}$ ]]
           mkdir -p out-stable
           apk=out-stable/WhoVision-AndroidTV.apk
           cp "$candidate" "$apk"
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/apksigner" verify --verbose --print-certs "$apk" > out-stable/apk-signing.txt
+          signing=$("$tools/apksigner" verify --verbose --print-certs "$apk")
+          grep -Fqx "Signer #1 certificate SHA-256 digest: $cert_sha" <<< "$signing"
+          [[ $(grep -cE '^Signer #[0-9]+ certificate SHA-256 digest:' <<< "$signing") == 1 ]]
+          echo "Signer certificate SHA-256: $cert_sha" > out-stable/apk-signing.txt
           "$tools/aapt" dump badging "$apk" > out-stable/apk-badging.txt
           grep -F "package: name='online.whovision.tv'" out-stable/apk-badging.txt
           "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > out-stable/apk-manifest.txt
           grep -F 'android.intent.category.LEANBACK_LAUNCHER' out-stable/apk-manifest.txt
           (cd out-stable && sha256sum WhoVision-AndroidTV.apk > WhoVision-AndroidTV.apk.sha256)
+          # Assert Gradle and the compiled manifest agree on the release version.
+          version_code=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' android/app/build.gradle)
+          version_name=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]+"([^"]+)"[[:space:]]*$/\1/p' android/app/build.gradle)
+          [[ "$version_code" =~ ^[1-9][0-9]{0,8}$ && "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -F "versionCode='$version_code' versionName='$version_name'" out-stable/apk-badging.txt
+          printf '%s\n%s\n' "$version_code" "$version_name" > out-stable/ota-version.txt
           echo "built=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -152,3 +171,25 @@ jobs:
           path: android-tv/out-stable/
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    needs: apk
+    if: needs.apk.outputs.stable == 'true' && github.ref == 'refs/heads/android-tv-apk-v1' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Publish verified stable OTA release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          bundle=$(mktemp -d "$RUNNER_TEMP/whovision-release.XXXXXX")
+          trap 'rm -rf -- "$bundle"' EXIT
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name WhoVision-AndroidTV-stable --dir "$bundle"
+          bash android-tv/scripts/publish-stable-apk.sh "$bundle"
