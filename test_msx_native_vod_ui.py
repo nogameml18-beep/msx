@@ -4,7 +4,7 @@ import json
 import re
 import time
 import unittest
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect
 
@@ -114,7 +114,9 @@ class MsxNativeVodUiTests(unittest.TestCase):
         expect(page.locator('#detail')).to_be_visible()
         expect(page.locator('#detailPlay')).to_be_focused()
         expect(page.locator('#play')).to_be_hidden()
-        self.assertEqual(urlsplit(page.url).query,'from=msx')
+        expected_query={'from':['msx']}
+        if separated:expected_query['mac']=[self.device['mac']]
+        self.assertEqual(parse_qs(urlsplit(page.url).query),expected_query)
         self.assertFalse(errors)
 
     def test_preferred_mkv_uses_native_without_a_web_url_or_principal_profile(self):

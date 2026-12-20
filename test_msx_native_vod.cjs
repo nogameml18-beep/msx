@@ -23,7 +23,7 @@ const context=vm.createContext({location,localStorage,token:'auth-token',tvLaunc
  nativeLaunchKey:'launch-key',nativeWindows:()=>false,setTimeout:()=>0,
  window:{addEventListener:(type,fn)=>{events[type]=fn}},
  TVXInteractionPlugin:{executeAction:(action,data)=>{calls.push([action,data.playerLabel])}}});
-vm.runInContext(validate+plugin,context);
+vm.runInContext(validate+block(html[1],'function nativeStoredToken()','function storeNativeToken(')+plugin,context);
 for(const url of ['/api/device/tv-media/native/', 'http://fixture.invalid'+path,
  origin+'.other.invalid'+path, 'https://fixture.invalid@other.invalid'+path, origin+path+'?x=y',
  origin+path+'#t=1', origin+path.replace('.mkv','.html'), origin+path.replace('/native/','/')]){
@@ -41,8 +41,9 @@ signal({at:Date.now()-5000});
 signal({url:'https://untrusted.invalid'+path});
 signal({}, {url:'https://untrusted.invalid/tv?from=msx'});
 signal({}, {storageArea:{}});
+signal({}, {url:origin+'/tv?from=msx&mac=invalid#wv-msx-launch='+launch});
 assert.equal(calls.length,0);
-const accepted=signal();
+const accepted=signal({}, {url:origin+'/tv?from=msx&mac=02%3A00%3A00%3A00%3A00%3A01#wv-msx-launch='+launch});
 assert.deepEqual(calls,[['video:'+origin+path,'Um filme 4K']]);
 assert.equal(stash.has(intent),false);
 assert.equal(stash.get(ack),'current-launch:play-id-123');

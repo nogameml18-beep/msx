@@ -32,7 +32,7 @@ class ProfileEntryTests(unittest.TestCase):
                     if width != 1280:
                         page.add_init_script("localStorage.setItem('wv_performance_mode_v1','1')")
                     held = []
-                    page.route('**/api/device/status', lambda r: held.append(r) if not held else r.continue_())
+                    page.route('**/api/device/status?*', lambda r: held.append(r) if not held else r.continue_())
                     page.goto(self.origin + path, wait_until='domcontentloaded')
                     expect(page.locator('#entryChecking')).to_be_visible()
                     expect(page.locator('#entryChecking')).to_contain_text('Preparando sua experiência')

@@ -246,7 +246,7 @@ class HomeTvControlsTests(unittest.TestCase):
         self.remote(page.locator('#cinemaExitCancel'))
         expect(home).to_be_focused()
 
-        with page.expect_response(lambda r: r.url.endswith('/api/device/status')) as status:
+        with page.expect_response(lambda r: r.url.split('?',1)[0].endswith('/api/device/status')) as status:
             self.remote(page.locator('#refresh'))
         self.assertEqual(status.value.status, 200)
         self.assert_home()

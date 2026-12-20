@@ -52,7 +52,7 @@ class AndroidMacRecoveryUiTests(unittest.TestCase):
                 expect(page.get_by_role('status').filter(has_text='Verifique o código.')).to_be_visible()
                 self.assertIsNone(page.evaluate('localStorage.getItem("wv_device_token")'))
                 code.fill('ABCD-EFGH-JKLM-NPQR')
-                with page.expect_response('**/api/device/status') as status:
+                with page.expect_response('**/api/device/status?*') as status:
                     page.get_by_role('button',name='Confirmar recuperação').click()
                 self.assertEqual(status.value.request.post_data_json['token'],self.device['token'])
                 self.home(page)

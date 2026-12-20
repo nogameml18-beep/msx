@@ -32,7 +32,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
             def allow(route):
                 response=route.fetch()
                 route.fulfill(response=response,json=dict(response.json(),provider_login=True))
-            page.route('**/api/device/status',allow)
+            page.route('**/api/device/status?*',allow)
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
         page.goto(self.origin+'/tv')
@@ -66,7 +66,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
     def test_manual_verify_and_automatic_poll_show_linked_catalog(self):
         page,device,errors=self.open_pending(960,540,virtual_clock=True)
         check=page.get_by_role('button',name='Verificar lista')
-        with page.expect_response('**/api/device/status') as active:
+        with page.expect_response('**/api/device/status?*') as active:
             page.keyboard.press('Enter')
         self.assertEqual(active.value.json()['status'],'active')
         expect(check).to_be_focused()
@@ -76,7 +76,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
         jobs=server.CATALOG_V3
         jobs.enqueue(device['code'],'http://example.invalid/get.php?username=test&password=fake&type=m3u_plus')
         self.assertTrue(jobs.process_one())
-        with page.expect_response('**/api/device/status',timeout=10000) as polled:
+        with page.expect_response('**/api/device/status?*',timeout=10000) as polled:
             page.clock.run_for(15050)
         self.assertTrue(polled.value.json()['catalog_v3'])
         expect(page.locator('#activation')).to_be_hidden()
@@ -122,7 +122,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
                 expect(fields[2]).to_have_value('')
                 page.keyboard.press('ArrowDown')
                 expect(page.locator('#check')).to_be_focused()
-                with page.expect_response('**/api/device/status'):
+                with page.expect_response('**/api/device/status?*'):
                     page.keyboard.press('Enter')
                 self.assertEqual(len(seen),1)
                 self.assertEqual(errors,[])
