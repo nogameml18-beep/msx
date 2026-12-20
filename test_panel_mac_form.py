@@ -24,16 +24,16 @@ class PanelMacFormTests(unittest.TestCase):
             cookie, value = admin.split(';',1)[0].split('=',1)
             context.add_cookies([{'name':cookie, 'value':value, 'url':base}])
             for url, field, submit, endpoint in (
-                ('/admin','activationCode','#activateForm button[type=submit], #activateForm button.primary','/api/admin/update'),
-                ('/admin/monthly','deviceMac','#activate','/api/admin/monthly'),
+                ('/admin','activationCode','#activate','/api/admin/monthly'),
+                ('/admin/monthly','activationCode','#activate','/api/admin/monthly'),
                 ('/admin/trial','deviceMac','#activate','/api/admin/trial'),
             ):
                 with self.subTest(url=url):
                     page=context.new_page()
                     page.on('dialog',lambda d:d.accept())
                     page.goto(base+url)
-                    if field=='activationCode':
-                        page.get_by_role('button',name='+ Ativar',exact=True).click()
+                    if url=='/admin':
+                        page.get_by_role('button',name='Ativar',exact=True).click()
                     ident=page.locator('#'+field)
                     expect(ident).to_be_visible()
                     for variant in VARIANTS+(device['code'].lower(),):

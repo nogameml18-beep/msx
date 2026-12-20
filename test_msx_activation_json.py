@@ -65,7 +65,7 @@ class MsxActivationJsonTests(unittest.TestCase):
                 'action':'claim', 'code':mac, 'pin':pin, 'name':'Legacy fixture','contact':'123'}, seller_cookie.split(';')[0])
             self.assertEqual(status, 200, body)
             status, body, _ = self.post('/api/admin/update', {
-                'action':'activate','code':mac,'days':365,'m3u_url':'https://example.invalid/list'}, admin)
+                'action':'activate','code':mac,'days':30,'m3u_url':'https://example.invalid/list'}, admin)
             self.assertEqual(status, 200, body)
 
             status_pattern = re.compile(r'/api/device/status(?:\?|$)')

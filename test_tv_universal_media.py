@@ -27,7 +27,7 @@ class TvUniversalArtworkTests(unittest.TestCase):
             'email': 'admin@example.invalid', 'password': server.PASSWORD})
         cookie = cookie.split(';')[0]
         self.assertEqual(self.post('/api/admin/update', {
-            'action': 'activate', 'code': device['code'], 'name': 'Teste', 'days': 7},
+            'action': 'activate', 'code': device['code'], 'name': 'Teste', 'days': 30},
             cookie)[0], 200)
         playlist = b'''#EXTM3U
 #EXTINF:-1 group-title="Filmes" tvg-logo="http://covers.example.org/images/movie.png",Example movie

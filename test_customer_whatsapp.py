@@ -109,7 +109,7 @@ class CustomerWhatsAppApiTests(unittest.TestCase):
         import server
         admin=self.login('admin@example.invalid',server.PASSWORD)
         d=self.post('/api/device/register',{})[1]
-        active={'action':'activate','code':d['code'],'name':'Ativação Fixture','category':'annual','days':365,'customer_whatsapp':'(71) 99999-9999'}
+        active={'action':'activate','code':d['code'],'name':'Ativação Fixture','category':'monthly','days':30,'customer_whatsapp':'(71) 99999-9999'}
         self.assertEqual(self.post('/api/admin/update',active,admin)[0],400)
         self.assertEqual(self.get('/api/admin/devices',admin)[1][0]['customer_whatsapp'],'')
         response=self.post('/api/admin/update',dict(active,m3u_url='https://example.invalid/catalog'),admin)
@@ -129,7 +129,10 @@ class CustomerWhatsAppApiTests(unittest.TestCase):
         from playwright.sync_api import expect,sync_playwright
         d=self.post('/api/device/register',{})[1]
         admin=self.login('admin@example.invalid',server.PASSWORD)
-        self.assertEqual(self.post('/api/admin/update',dict(action='activate',code=d['code'],name='João & Ana',days=3,m3u_url='https://example.invalid/catalog'),admin)[0],200)
+        self.assertEqual(self.post('/api/admin/update',dict(action='activate',code=d['code'],name='João & Ana',days=30,m3u_url='https://example.invalid/catalog'),admin)[0],200)
+        # Seed a client three days before the end of the paid month.
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=? WHERE code=?', (int(__import__('time').time())+3*86400,d['code']))
         origin=f'http://127.0.0.1:{self.http.server_port}'
         with sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None)
@@ -141,14 +144,15 @@ class CustomerWhatsAppApiTests(unittest.TestCase):
             errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
             page.set_default_timeout(5000)
             page.goto(origin+'/admin')
-            page.locator('#bottomNav [data-page=clients]').click()
-            row=page.locator('.clientRow').filter(has_text='João & Ana')
-            row.get_by_role('button',name='Copiar mensagem').click()
-            self.assertIn('vence em 3 dias',page.evaluate('navigator.clipboard.readText()'))
+            page.locator('#nav [data-nav=clients]').click()
+            row=page.locator('.client').filter(has_text='João & Ana')
             row.get_by_role('button',name='WhatsApp',exact=True).click()
+            page.get_by_role('button',name='Copiar mensagem').click()
+            self.assertIn('vence em 3 dias',page.evaluate('navigator.clipboard.readText()'))
+            page.get_by_role('button',name='Informar WhatsApp').click()
             modal=page.get_by_role('dialog',name='WhatsApp do cliente')
             expect(modal).to_be_visible()
-            modal.get_by_label('WhatsApp do cliente').fill('(71) 99999-9999')
+            modal.get_by_label('Número com DDD').fill('(71) 99999-9999')
             with context.expect_page() as popup_result:
                 modal.get_by_role('button',name='Salvar e abrir WhatsApp').click()
             popup=popup_result.value
@@ -157,7 +161,8 @@ class CustomerWhatsAppApiTests(unittest.TestCase):
             self.assertIn('Olá João & Ana',parse_qs(urlsplit(popup.url).query)['text'][0])
             expect(modal).not_to_be_visible()
             popup.close()
-            row.locator('.clientIdentity').click()
-            expect(page.get_by_label('WhatsApp do cliente (opcional)',exact=True)).to_have_value('5571999999999')
+            row.get_by_role('button',name='Opções do cliente').click()
+            page.get_by_role('button',name='Editar nome e WhatsApp').click()
+            expect(page.get_by_label('WhatsApp (opcional)',exact=True)).to_have_value('5571999999999')
             self.assertEqual(errors,[])
             browser.close()

@@ -34,17 +34,17 @@ class AndroidMacPortalApiTests(unittest.TestCase):
             db.execute('UPDATE devices SET expires=0 WHERE code=?',(device['code'],))
         return device
 
-    def test_known_android_mac_accepts_annual_monthly_trial(self):
-        for plan in ('annual','monthly','trial'):
+    def test_known_android_mac_accepts_monthly_old_alias_and_trial(self):
+        for plan in ('monthly_alias','monthly','trial'):
             with self.subTest(plan=plan):
                 device=self.authorized_alias()
                 admin=self.admin()
-                path={'annual':'update','monthly':'monthly','trial':'trial'}[plan]
-                data=dict(code={'annual':MAC.lower().replace(':','-'),
+                path={'monthly_alias':'update','monthly':'monthly','trial':'trial'}[plan]
+                data=dict(code={'monthly_alias':MAC.lower().replace(':','-'),
                     'monthly':'  '+MAC.replace(':','')+' ', 'trial':MAC.lower().replace(':',' ')}[plan],
                     name='Android '+plan,request_id='android-mac-'+plan)
                 if plan!='trial':data.update(action='activate',m3u_url=SOURCE)
-                if plan=='annual':data.update(days=365,category='annual')
+                if plan=='monthly_alias':data.update(days=30,category='monthly')
                 status,body,_=self.post('/api/admin/'+path,data,admin)
                 self.assertEqual(status,200,body)
                 status,found,_=self.get('/api/device/bootstrap?mac='+quote(MAC),
@@ -83,7 +83,7 @@ class AndroidMacPortalApiTests(unittest.TestCase):
 
     def test_valid_but_unbound_mac_gets_clear_first_link_guidance(self):
         status,body,_=self.post('/api/admin/update',dict(action='activate',code=MAC,
-            name='Dispositivo ainda não vinculado',days=365,category='annual',m3u_url=SOURCE),self.admin())
+            name='Dispositivo ainda não vinculado',days=30,category='monthly',m3u_url=SOURCE),self.admin())
         self.assertEqual(status,404)
         self.assertIn('instalação autorizada',body['error'])
         with server.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],0)
@@ -126,7 +126,7 @@ class AndroidMacPortalUiTests(unittest.TestCase):
             expect(page.locator('#settingsModal')).to_be_hidden()
             expect(page.get_by_text(d['mac'],exact=False)).to_have_count(0)
             status,body,_=self.post('/api/admin/update',dict(action='activate',code=MAC,
-                name='Android',days=365,category='annual',m3u_url=SOURCE),self.admin())
+                name='Android',days=30,category='monthly',m3u_url=SOURCE),self.admin())
             self.assertEqual(status,200,body)
             self.home(page)
             expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Infantil')

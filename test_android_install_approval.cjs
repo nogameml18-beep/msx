@@ -16,7 +16,7 @@ function scenario(options={}) {
   wvStorageSave:(_,key,val)=>{if(!options.storageDenied)local[key]=val;secretWrites.push(key);return !options.storageDenied},
   wvStorageDrop:(_,key)=>delete local[key],
   $:id=>id==='wvAndroidEntryForm'?form:id==='wvAndroidEntry'?{classList:{toggle:(_,value)=>highlighted=value}}:fields[id],
-  bootAndroidIdentity:()=>({platform:'android_mobile'}), wvSaveDeviceToken:()=>{}, bootBind:()=>{}, androidEntryFeedback:()=>{}, sync:()=>appOpened++,
+  bootAndroidIdentity:()=>({platform:'android_mobile'}), bootPlatform:identity=>identity.platform, wvSaveDeviceToken:()=>{}, bootBind:()=>{}, androidEntryFeedback:()=>{}, sync:()=>appOpened++,
   setTimeout:(fn,t)=>{const id=++next;scheduled.set(id,{fn,at:time+t});return id},
   clearTimeout:id=>scheduled.delete(id),
   fetch:(url,init)=>{requests.push({url,body:JSON.parse(init.body),options:init});
