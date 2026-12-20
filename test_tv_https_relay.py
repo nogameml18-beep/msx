@@ -864,7 +864,13 @@ class TvHttpsRelayTests(unittest.TestCase):
             select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             errors=[]
+            manifests=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
+            def record_manifest(response):
+                path=urlsplit(response.url).path
+                if response.ok and path.startswith('/api/device/tv-media/') and path.endswith('.m3u8'):
+                    manifests.append(response.url)
+            page.on('response', record_manifest)
             page.goto(origin+'/tv?from=msx')
             page.locator('#topNav [data-nav=live]').click()
             channels=page.locator('.channelButton')
@@ -967,9 +973,20 @@ class TvHttpsRelayTests(unittest.TestCase):
             check_video('#play:not(.wvLiveDocked) #video')
             open_quality()
             expect(dialog.get_by_role('button',name='Automático',exact=True)).to_have_attribute('aria-current','true')
-            initial,initial_url=page.locator('#video').evaluate('v=>[v._wvTvRelay.ticket,v.currentSrc]')
+            initial=page.locator('#video').evaluate('v=>v._wvTvRelay.ticket')
+            # Browser-managed HLS can use a blob: media element URL. Check
+            # revocation against the actual HTTPS relay manifest in both engines.
+            matching=[url for url in manifests if urlsplit(url).path.startswith(f'/api/device/tv-media/{initial}/')]
+            self.assertTrue(matching,'O manifesto inicial do relay deve ter sido solicitado')
+            initial_url=matching[0]
             choose('90p','Automático')
-            page.wait_for_function("document.querySelector('#video').videoHeight===90",timeout=12000)
+            # Auto may already be decoding 90p. Wait for the actual replacement
+            # relay before asserting that playback preserved the selected variant.
+            page.wait_for_function("""oldTicket=>{
+                const video=document.querySelector('#video');
+                return video.videoHeight===90 &&
+                    !!video._wvTvRelay?.ticket && video._wvTvRelay.ticket!==oldTicket;
+            }""",arg=initial,timeout=12000)
             check_video('#play:not(.wvLiveDocked) #video')
             expect(playback).to_be_visible()
             active=page.locator('#video').evaluate('v=>v._wvTvRelay.ticket')

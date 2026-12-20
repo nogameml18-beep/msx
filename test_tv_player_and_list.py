@@ -41,10 +41,15 @@ class TvPlayerAndList(unittest.TestCase):
 
     @staticmethod
     def settings(page):
-        expect(page.locator('#settingsShortcut')).to_be_visible()
-        expect(page.locator('#wvHomePreload')).to_have_count(0)
-        page.locator('#settingsShortcut').focus()
-        page.keyboard.press('Enter')
+        shortcut = page.locator('#settingsShortcut')
+        expect(shortcut).to_be_visible()
+        # The remaining startup handoff may briefly own the keyboard even
+        # after its loading overlay is removed, particularly after reload.
+        page.wait_for_function("""()=>window.WvHomePreload && !WvHomePreload.active() &&
+            document.getElementById('entryChecking').classList.contains('hidden')""")
+        shortcut.focus()
+        expect(shortcut).to_be_focused()
+        shortcut.press('Enter')
         expect(page.locator('.settingsScreen')).to_be_visible()
 
     def test_detach_keeps_license_blocks_old_catalog_and_requires_selection(self):
