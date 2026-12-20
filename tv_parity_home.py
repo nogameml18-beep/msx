@@ -9,7 +9,7 @@ STYLE = """
 .wvParityProfiles .profileGrid .profileChoice{min-width:0}
 .wvParityProfiles .wvProfileManage{padding:9px 14px;border:1px solid #af79ef;background:#2d1747;color:white;border-radius:8px;margin:8px 0}
 .wvParityProfiles .wvProfileManage:focus{outline:3px solid #fff;outline-offset:2px}
-.wvParityProfiles .wvProfileTelemetry{color:#c9afec;font-size:13px;margin:8px 0}
+.wvParityProfiles .wvProfileTelemetry{display:block;color:#c9afec;font-size:13px;margin:8px 0}
 .wvProfileStartTools{display:flex;justify-content:center;align-items:center;margin-top:14px}
 .wvProfileStartTools button{min-height:44px;margin:0 5px;padding:8px 13px;border:1px solid #9e6bd3;
  color:#fff;background:#2d1747;border-radius:8px}
@@ -39,7 +39,7 @@ if(wvParityProfileScope())window.WvParityProfileLaunch=function(action){
 function wvParityProfileActions(shell,grid){
  if(!wvParityProfileScope())return;
  shell.classList.add('wvParityProfiles');grid.id='wvParityProfileGrid';
- shell.appendChild(el('p','caption wvProfileTelemetry',
+ shell.appendChild(el('small','caption wvProfileTelemetry',
     (WvHomePreload.active()?'Carregando catálogo · ':'')+
     profiles.length+(profiles.length===1?' perfil disponível':' perfis disponíveis')));
  var manage=btn('Gerenciar perfis',function(){
