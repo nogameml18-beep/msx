@@ -173,3 +173,15 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
  assert.equal(r.ctx.wvWebVodEligible(),false);
  console.log('MSX web VOD: codec paths, offset/restart, cleanup and device scope');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+// Progress clocks reject repeats (retries of one fragment cannot extend the wait).
+const progressRuntime=runtime();
+const clock={started:0,last:0,bytes:0,segments:0,limit:45,idle:12};
+assert.equal(progressRuntime.ctx.wvWebVodWait(clock,10),2);
+progressRuntime.ctx.wvWebVodProgress(clock,100,1,10);
+assert.equal(progressRuntime.ctx.wvWebVodWait(clock,11),11);
+progressRuntime.ctx.wvWebVodProgress(clock,100,1,17);
+assert.equal(clock.last,10);
+assert.equal(progressRuntime.ctx.wvWebVodWait(clock,22),0);
+progressRuntime.ctx.wvWebVodProgress(clock,200,2,44);
+assert.equal(progressRuntime.ctx.wvWebVodWait(clock,44),1);

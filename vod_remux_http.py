@@ -22,7 +22,7 @@ SESSION=re.compile(r'[A-Za-z0-9_-]{20,64}')
 ATTEMPT=re.compile(r'[0-9a-f]{32}')
 NATIVE_RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:mkv|mp4|m4v|webm|avi|mov|mpg|mpeg|ts)')
 FILES={'index.m3u8':'application/vnd.apple.mpegurl','init.mp4':'video/mp4'}
-SEGMENT=re.compile(r'seg-\d{6}\.m4s')
+SEGMENT=re.compile(r'seg-\d{6}\.(?:m4s|ts)')
 CONFIG_LOCK=threading.RLock()
 
 
@@ -46,6 +46,7 @@ class Session:
     source: str
     offset: float
     compat: bool = False
+    info: object = None
 
 
 class InternalInput:
@@ -74,34 +75,46 @@ class InternalInput:
                 return
         except BlockingIOError:return
         except (OSError,ValueError):pass
+        self.cancel()
+
+    def cancel(self,*,client=False):
         with self.lock:
             self.closed=True
-            for sock in self.sockets:
+            for sock in (*self.sockets,*((self.client,) if client else ())):
                 try:sock.shutdown(socket.SHUT_RDWR)
                 except OSError:pass
 
 
 class RelayAccess:
     def __init__(self):
-        self.lock=threading.Lock()
+        self.lock=threading.RLock()
+        self.condition=threading.Condition(self.lock)
         self.original=Counter()
+        self.readers={}
 
     @contextlib.contextmanager
-    def allow(self,server,row,upstream):
+    def allow(self,server,row,upstream,client):
         source=RemuxHttp.source_key(row,upstream)
-        with self.lock:
+        entry=None
+        with self.condition:
             service=getattr(server,'wv_remux',None)
-            allowed=service is None or not service.preparing_source(source)
-            if allowed:
+            if service is None or (not service.preparing_source(source) and
+                    service._wait_for_input_locked(source,include_original=False) and
+                    not service.preparing_source(source)):
+                entry=InternalInput(client)
+                self.readers.setdefault(source,set()).add(entry)
                 self.original[source]+=1
                 row.vod_playback_attempted=True
         try:
-            # A stop/timeout can leave an upstream read inside the loopback
-            # handler. Release it before reconnecting via Original.
-            yield allowed and (service is None or service.wait_for_input(source))
+            yield entry
         finally:
-            if allowed:
-                with self.lock:RemuxHttp._release(self.original,source)
+            if entry is not None:
+                with self.condition:
+                    readers=self.readers[source]
+                    readers.discard(entry)
+                    if not readers:del self.readers[source]
+                    RemuxHttp._release(self.original,source)
+                    self.condition.notify_all()
 
 
 class RemuxHttp:
@@ -115,11 +128,12 @@ class RemuxHttp:
         self.sessions={}
         self.preparing=Counter()
         self.original=access.original
+        self.original_readers=access.readers
         self.starts={}
         self.cancelled=OrderedDict()
         self.input_http=None
         self.inputs={}
-        self.input_condition=threading.Condition()
+        self.input_condition=access.condition
 
     def close(self):
         self.engine.close()
@@ -131,30 +145,25 @@ class RemuxHttp:
         return (h.client_address[0]=='127.0.0.1' and hosts==[self.loopback_host] and len(headers)==1
                 and headers[0].isascii() and secrets.compare_digest(headers[0],self.loopback_power))
 
-    def _wait_for_input_locked(self,source):
-        deadline=time.monotonic()+.75
-        while source in self.inputs:
-            self.inputs[source].disconnect_if_gone()
+    def _wait_for_input_locked(self,source,*,include_original=True):
+        # Child reconnects and HTTP Range seek handoffs can outlast 750 ms.
+        # Do not admit two origin connections or consume an unbounded slot.
+        deadline=time.monotonic()+4
+        while source in self.inputs or include_original and self.original[source]:
+            entry=self.inputs.get(source)
+            if entry:entry.disconnect_if_gone()
             remaining=deadline-time.monotonic()
             if remaining<=0:return False
             self.input_condition.wait(min(.025,remaining))
         return True
 
-    def wait_for_input(self,source):
-        with self.input_condition:return self._wait_for_input_locked(source)
-
     @contextlib.contextmanager
     def internal_input(self,row,upstream,client):
-        # A demuxer can seek with a new GET while the previous relay handler
-        # is still blocked reading upstream. Retire a disconnected peer and
-        # do not give the provider overlapping connections for the same input.
         source=self.source_key(row,upstream)
         entry=None
         with self.input_condition:
             if self._wait_for_input_locked(source):
-                with self.lock:
-                    if not self.original[source]:
-                        entry=self.inputs[source]=InternalInput(client)
+                entry=self.inputs[source]=InternalInput(client)
         try:yield entry
         finally:
             if entry is not None:
@@ -182,6 +191,12 @@ class RemuxHttp:
                 'dolby_vision_compatibility_id':info.dolby_vision_compatibility_id,
                 'dolby_vision_requires_decoder':info.dolby_vision_requires_decoder}
 
+    def probe_response(self,h,row,info):
+        if info.width>1920 or info.height>1080:
+            row.vod_uhd_probed=True
+            log_outcome('probe','resolved',metrics={'layer':'1_native_4k'})
+        return h.send(200,self.answer_probe(info))
+
     @staticmethod
     @contextlib.contextmanager
     def grant(h,tickets,input_ref,owner):
@@ -206,7 +221,7 @@ class RemuxHttp:
         # Called under the shared lock; at most a bounded set of jobs is
         # scanned and no HTTP response is written while holding this lock.
         return self.preparing[source] or any(
-            entry.source==source and self.engine.result(sid,owner=entry.owner)[0]=='starting'
+            entry.source==source and self.engine.result(sid,owner=entry.owner)[0] in ('starting','ready')
             for sid,entry in self.sessions.items())
 
     @contextlib.contextmanager
@@ -214,8 +229,11 @@ class RemuxHttp:
         with self.lock:
             if action in ('start','compat') and attempt and self._is_cancelled(owner,attempt):
                 raise RemuxError('attempt_cancelled')
-            if self.original[source]:
-                raise RemuxError('busy')
+            # An already-open progressive Range may survive video.load().
+            # Supersede its sockets, then let loopback wait for actual release.
+            # Never replace an upstream connection by opening another in parallel.
+            for reader in tuple(self.original_readers.get(source,())):
+                reader.cancel(client=True)
             if action in ('start','compat'):
                 start=self.starts.get(owner)
                 if not start or (start.source,start.offset)!=(source,offset):
@@ -289,7 +307,9 @@ class RemuxHttp:
                             if alias:self._remember_cancel(owner,alias)
                         self.engine.stop(sid,owner=owner)
             if action=='status':
-                return h.send(200,{'state':state,**({'diagnostic':diagnostic(reason)} if reason else {})})
+                progress=self.engine.progress(sid,owner=owner) if record and record.compat else {}
+                return h.send(200,{'state':state,**({'progress':progress} if progress else {}),
+                                  **({'diagnostic':diagnostic(reason)} if reason else {})})
             return h.send(200,{'ok':True})
         if action not in ('probe','start','compat'):return h.send(404,{'error':'Não encontrado'})
         fields={'token','native_video_url'}|({'offset','attempt'} if action in ('start','compat') else set())
@@ -321,8 +341,18 @@ class RemuxHttp:
                     prepared=any(e.owner==owner and e.source==source for e in self.sessions.values())
                 if not prepared:return h.send(409,{'error':'Reprodução original não tentada'})
             address=self.loopback+NATIVE_PREFIX+'/'.join(ref)
+            if action=='probe':
+                # Reuse a completed inspection without interrupting a
+                # legitimate Original read or contacting the provider.
+                cached=self.engine.cached_probe(source)
+                if cached is not None:return self.probe_response(h,row,cached)
+            legacy=action=='compat' and bool(re.search(r'\bAFTM\b',h.headers.get('User-Agent',''),re.I))
             with self.prepare(source,owner,offset,attempt,action) as start:
-                info=self.engine.probe(address,cache_key=source)
+                with self.lock:
+                    info=next((e.info for sid,e in self.sessions.items()
+                               if e.owner==owner and e.source==source and e.info is not None
+                               and self.engine.result(sid,owner=owner)[0] in ('starting','ready')),None)
+                if info is None:info=self.engine.probe(address,cache_key=source)
                 with self.grant(h,tickets,ref,owner):
                     pass
                 if action=='compat':
@@ -334,6 +364,10 @@ class RemuxHttp:
                     alternative=h.vod_compat_alternative(row,token)
                     log_outcome('catalog_match','matched' if alternative else 'no_match',metrics={'layer':'2_catalog_fhd_fallback'})
                     if alternative:return h.send(200,alternative)
+                    # A mere capability hint is not a decode failure. Use CPU
+                    # before playback only for explicitly identified AFTM.
+                    if data.get('preflight') is True and not legacy:
+                        raise RemuxError('compat_unsupported')
                 if action in ('start','compat') and (not offset or info.duration and offset<info.duration):
                     with self.lock:
                         if self.starts.get(owner) is not start or attempt and self._is_cancelled(owner,attempt):
@@ -353,18 +387,14 @@ class RemuxHttp:
                                     self.sessions.pop(stale,None)
                                     self.engine.stop(stale,owner=owner)
                         if sid is None:
-                            sid=(self.engine.start(address,info,offset=offset,owner=owner,compat=True,device=row.device)
+                            sid=(self.engine.start(address,info,offset=offset,owner=owner,compat=True,device=row.device,**({'legacy':True} if legacy else {}))
                                  if action=='compat' else self.engine.start(address,info,offset=offset,owner=owner))
-                            self.sessions[sid]=Session(owner,*ref,{attempt},source,offset,action=='compat')
+                            self.sessions[sid]=Session(owner,*ref,{attempt},source,offset,action=='compat',info)
                 else:sid=None
-            if action=='probe':
-                if info.width>1920 or info.height>1080:
-                    row.vod_uhd_probed=True
-                    log_outcome('probe','resolved',metrics={'layer':'1_native_4k'})
-                return h.send(200,self.answer_probe(info))
+            if action=='probe':return self.probe_response(h,row,info)
             if sid is None:return h.send(400,{'error':'Posição inválida'})
             return h.send(200,{'url':origin+PREFIX+sid+'/index.m3u8','session':sid,
-                               'offset':offset,'duration':info.duration})
+                               'offset':offset,'duration':info.duration,**({'transport':'mpegts'} if legacy else {})})
         except PermissionError:return h.send(403,{'error':'Sessão de vídeo inválida'})
         except RemuxError as e:
             code=diagnostic(e.code)
@@ -384,7 +414,7 @@ class RemuxHttp:
         if len(ref)!=2 or urlsplit(h.path).query or not SESSION.fullmatch(ref[0]):
             return h.send(404,b'','text/plain')
         sid,name=ref
-        kind=FILES.get(name) or ('video/iso.segment' if SEGMENT.fullmatch(name) else None)
+        kind=FILES.get(name) or (('video/mp2t' if name.endswith('.ts') else 'video/iso.segment') if SEGMENT.fullmatch(name) else None)
         if not kind:return h.send(404,b'','text/plain')
         with self.lock:entry=self.sessions.get(sid)
         if not entry:return h.send(404,b'','text/plain')
@@ -459,7 +489,7 @@ def relay_access(server):
 
 
 def original_access(h,row,upstream):
-    return relay_access(h.server).allow(h.server,row,upstream)
+    return relay_access(h.server).allow(h.server,row,upstream,h.connection)
 
 
 def for_handler(h,create=False,server_class=None):

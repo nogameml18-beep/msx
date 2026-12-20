@@ -21,6 +21,26 @@ SECRET = 's3cReT-url-safe-header' * 2
 
 
 class RemuxPolicyTests(unittest.TestCase):
+    def test_compat_startup_expires_on_no_progress_and_has_a_hard_cap(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        engine=RemuxEngine('http://127.0.0.1:55321',startup_timeout=10)
+        self.addCleanup(engine.close)
+        with tempfile.TemporaryDirectory() as path:
+            row=SimpleNamespace(opened=100,last_progress=100,compat_device='device',
+                                output_bytes=0,output_segments=0,path=Path(path))
+            step=Path(path)/'seg-000000.ts.tmp'
+            step.write_bytes(b'first bytes')
+            with patch('vod_remux.time.monotonic',return_value=109):
+                self.assertFalse(engine._startup_expired(row))
+            with patch('vod_remux.time.monotonic',return_value=116):
+                self.assertFalse(engine._startup_expired(row))
+            with patch('vod_remux.time.monotonic',return_value=119):
+                self.assertTrue(engine._startup_expired(row))
+            step.write_bytes(b'new bytes that exceed the previous high water mark')
+            with patch('vod_remux.time.monotonic',return_value=145):
+                self.assertTrue(engine._startup_expired(row))
+
     def test_url_must_be_an_exact_ticket_on_owned_loopback_origin(self):
         engine = RemuxEngine('http://127.0.0.1:55321')
         self.addCleanup(engine.close)
@@ -352,6 +372,58 @@ class RemuxIntegrationTests(unittest.TestCase):
         self.assertEqual(self.engine.result(again,owner='device-b')[0],'missing')
         self.assertFalse(record.path.exists())
         self.assertIsNotNone(record.process.poll())
+
+    def wait_manifest(self,sid):
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            data=self.engine.read(sid,'index.m3u8',owner='device-a')
+            if data:return data
+            state,reason=self.engine.result(sid,owner='device-a')
+            self.assertNotEqual(state,'failed',reason)
+            time.sleep(.05)
+        self.fail('first segment not ready')
+
+    def test_container_failure_recovers_via_bounded_ffmpeg_stream_copy(self):
+        tool=Path(self.files.name)/'recover_probe'
+        probe=shutil.which('ffprobe')
+        tool.write_text(f"""#!{sys.executable}
+import os,sys
+if any(value.startswith('http://') for value in sys.argv[1:]):
+    sys.stderr.write('moov atom not found /private-reference')
+    sys.exit(1)
+os.execv({probe!r},[{probe!r}]+sys.argv[1:])
+""")
+        tool.chmod(0o700)
+        self.engine.ffprobe=str(tool)
+        logs=io.StringIO()
+        with contextlib.redirect_stdout(logs):
+            info=self.engine.probe(self.url)
+        self.assertTrue(info.recovered_input)
+        self.assertEqual((info.video_codec,info.audio_codec,info.demuxer_hint),('h264','ac3','matroska'))
+        self.assertGreater(info.duration,5)
+        self.assertNotIn('private-reference',logs.getvalue())
+        self.assertIn('container_unsupported',logs.getvalue())
+        sid=self.engine.start(self.url,info,owner='device-a')
+        self.assertIn(b'init.mp4', self.wait_manifest(sid))
+
+    def test_aftm_receives_decodable_ts_baseline_and_status_progress(self):
+        if self.hdr is None:self.skipTest('synthetic x265 HDR fixture unavailable')
+        url=self.url.replace('.mkv','.mp4')
+        info=self.engine.probe(url)
+        sid=self.engine.start(url,info,owner='device-a',compat=True,device='A',legacy=True)
+        manifest=self.wait_manifest(sid)
+        self.assertNotIn(b'init.mp4',manifest)
+        segment=re.search(rb'^seg-[0-9]{6}\.ts$',manifest,re.M)[0].decode()
+        data=self.engine.read(sid,segment,owner='device-a')
+        self.assertEqual(data[0],0x47)
+        self.assertEqual(self.engine.progress(sid,owner='wrong'),{})
+        self.assertGreaterEqual(self.engine.progress(sid,owner='device-a')['segments'],1)
+        streams=json.loads(subprocess.run(['ffprobe','-v','error','-show_streams','-of','json','-i','-'],
+            input=data,capture_output=True,check=True,timeout=8).stdout)['streams']
+        v,a=streams[:2]
+        self.assertEqual((v['codec_name'],v['pix_fmt'],v['level'],a['codec_name']),('h264','yuv420p',31,'aac'))
+        self.assertIn('Baseline',v['profile'])
+        self.assertLessEqual(v['height'],720)
 
     def test_idle_reaping_stops_process_and_removes_session(self):
         # The detached viewer cannot hold a worker or temp files forever.

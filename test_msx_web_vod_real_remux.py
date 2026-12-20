@@ -59,4 +59,61 @@ class ActualMsxRemux(unittest.TestCase):
             self.assertFalse(any('/native-handoff' in u for u in requests))
             browser.close()
 
+    def test_actual_legacy_firetv_uses_720p_h264_ts_after_probe(self):
+        title='Teste HDR 4K'
+        path=self.folder/'synthetic.mkv'
+        try:
+            subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-f','lavfi','-i',
+                'color=c=blue:s=3824x1584:r=2,format=yuv420p10le','-f','lavfi','-i',
+                'sine=frequency=440:sample_rate=48000','-t','7','-c:v','libx265','-preset','ultrafast',
+                '-threads','1','-x265-params','frame-threads=1:pools=1:keyint=2:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc',
+                '-color_trc','smpte2084','-color_primaries','bt2020','-colorspace','bt2020nc',
+                '-c:a','eac3',str(path)],check=True,timeout=20,capture_output=True)
+        except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
+            self.skipTest('synthetic x265 HDR fixture unavailable')
+        upstream,_,_=self.native_fixture(path.read_bytes())
+        self.m3u_items(upstream,[('movie/test/synthetic.mkv',title,'Filmes')])
+        origin=f'https://127.0.0.1:{self.http.server_port}'
+        self.stack.enter_context(patch.object(server,'PUBLIC',origin))
+        self.addCleanup(lambda: getattr(self.http,'wv_remux',None) and self.http.wv_remux.close())
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
+            page=browser.new_page(ignore_https_errors=True,
+                user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM) AppleWebKit/537.36 Chrome/100.0 MSX')
+            page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+");"+"""
+              const can=HTMLMediaElement.prototype.canPlayType;
+              HTMLMediaElement.prototype.canPlayType=function(mime){
+                if(/hvc1|hev1|mpegurl/i.test(mime))return '';
+                return can.call(this,mime);
+              };
+              const mse=MediaSource.isTypeSupported;
+              MediaSource.isTypeSupported=function(mime){return !/hvc1|hev1/i.test(mime)&&mse.call(this,mime)};
+            """)
+            page.set_default_timeout(15000)
+            page.goto(origin+'/tv?from=msx')
+            page.locator('#wvEntryProfiles button').first.click()
+            page.locator('#topNav [data-nav=movie]').click()
+            page.locator('#content .wvVodCard, #content .tile').get_by_text(title,exact=True).first.click()
+            with page.expect_response('**/api/device/vod/remux/compat',timeout=20000) as opening:
+                page.locator('#detailPlay').click()
+            self.assertEqual(opening.value.status,200,opening.value.text())
+            media=opening.value.json()
+            self.assertEqual(media['transport'],'mpegts')
+            page.wait_for_function("document.getElementById('video').currentTime>.2",timeout=22000)
+            manifest=page.request.get(media['url']).text()
+            segment=next(line for line in manifest.splitlines() if line.endswith('.ts'))
+            data=page.request.get(media['url'].rsplit('/',1)[0]+'/'+segment,headers={'Range':'bytes=0-187'})
+            self.assertEqual((data.status,data.headers['content-type'],data.body()[0]),(206,'video/mp2t',0x47))
+            width,height=page.locator('#video').evaluate('v=>[v.videoWidth,v.videoHeight]')
+            self.assertEqual(width,1280)
+            self.assertLessEqual(height,720)
+            self.assertAlmostEqual(width/height,3824/1584,places=2)
+            status=page.request.post(origin+'/api/device/vod/remux/status',data={'token':self.token,'session':media['session']}).json()
+            self.assertGreaterEqual(status['progress']['segments'],1)
+            with page.expect_response('**/api/device/vod/remux/stop'):
+                page.keyboard.press('Escape')
+            expect(page.locator('#play')).to_be_hidden()
+            browser.close()
+
+
 if __name__=='__main__':unittest.main()

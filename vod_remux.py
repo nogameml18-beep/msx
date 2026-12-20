@@ -20,19 +20,19 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
 
 _TICKET = re.compile(r'/api/device/tv-media/native/[A-Za-z0-9_-]{43}/[a-f0-9]{32}\.(?:mkv|mp4|m4v|webm|avi|mov|mpg|mpeg|ts)\Z')
-_ASSET = re.compile(r'(?:index\.m3u8|init\.mp4|seg-[0-9]{6}\.m4s)\Z')
+_ASSET = re.compile(r'(?:index\.m3u8|init\.mp4|seg-[0-9]{6}\.(?:m4s|ts))\Z')
 _SECRET = re.compile(r'[A-Za-z0-9_-]{20,128}\Z')
 _DEMUXERS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,mpeg,avi,flv'
 _MIB = 1024 * 1024
 _MANIFEST_MAX = 64*1024
-_FIRST_FRAGMENT = re.compile(rb'^seg-[0-9]{6}\.m4s$',re.M)
+_FIRST_FRAGMENT = re.compile(rb'^seg-[0-9]{6}\.(?:m4s|ts)$',re.M)
 _DIAGNOSTICS = frozenset({
     'busy','probe_busy','storage','probe_timeout','probe_failed','probe_unavailable','probe_start_failed',
     'invalid_input','unrecognized_video','unsupported_video','invalid_offset','closed','ffmpeg_unavailable',
@@ -115,6 +115,8 @@ class MediaInfo:
     dolby_vision_profile: int | None = None
     dolby_vision_compatibility_id: int | None = None
     dolby_vision_requires_decoder: bool = False
+    recovered_input: bool = False
+    demuxer_hint: str = ''
 
     @property
     def is_hdr(self) -> bool:
@@ -151,6 +153,10 @@ class _Session:
     ready: bool = False
     stderr: bytearray = field(default_factory=bytearray)
     compat_device: object = None
+    legacy_transport: bool = False
+    output_bytes: int = 0
+    output_segments: int = 0
+    last_progress: float = 0
 
 
 def _codec_data(raw: str) -> bytes:
@@ -226,14 +232,15 @@ def _env_int(key, default, low, high):
         return default
 
 
-def _compat_output(info, height, threads):
-    resize = (r'scale=w=min(1920\,iw):h=min('+str(height)+r'\,ih)'
+def _compat_output(info, height, threads, *, legacy=False):
+    max_width=1280 if legacy else 1920
+    resize = (r'scale=w=min('+str(max_width)+r'\,iw):h=min('+str(height)+r'\,ih)'
               ':force_original_aspect_ratio=decrease:force_divisible_by=2')
     if info.is_hdr:
         resize += (',zscale=transfer=linear:npl=100,format=gbrpf32le,'
                    'tonemap=tonemap=hable:desat=2,zscale=primaries=bt709:transfer=bt709:matrix=bt709')
     return ['-vf',resize+',fps=fps=30,format=yuv420p','-c:v','libx264','-preset','ultrafast','-tune','zerolatency',
-            '-profile:v','high','-level:v','4.0','-pix_fmt','yuv420p','-threads:v',str(threads),
+            '-profile:v','baseline' if legacy else 'high','-level:v','3.1' if legacy else '4.0','-pix_fmt','yuv420p','-threads:v',str(threads),
             '-crf','23','-maxrate','3500k','-bufsize','7000k','-force_key_frames','expr:gte(t,n_forced*2)',
             '-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709',
             '-c:a','aac','-ac','2','-b:a','128k','-threads:a','1']
@@ -298,17 +305,17 @@ class RemuxEngine:
             raise RemuxError('invalid_input')
         return input_url
 
-    def _input(self, url: str) -> list[str]:
+    def _input(self, url: str, *, demuxer='') -> list[str]:
         args = ['-max_alloc',str(96*_MIB),'-protocol_whitelist','http,tcp',
                 '-format_whitelist',_DEMUXERS,'-max_streams','40',
                 '-max_redirects','0','-rw_timeout','5000000']
         if self.request_secret:
             args += ['-headers',f'X-WV-Remux-Input: {self.request_secret}\r\n']
-        return args + ['-i',url]
+        return args + (['-f',demuxer] if demuxer in ('matroska','mov') else []) + ['-i',url]
 
-    def _bounded_probe_output(self, args: list[str], stats: dict) -> bytes:
+    def _bounded_probe_output(self, args: list[str], stats: dict, *, timeout=None, collect_info=False) -> bytes:
         cap, result, errors = 2*_MIB, bytearray(), bytearray()
-        deadline = time.monotonic() + self.probe_timeout
+        deadline = time.monotonic() + (self.probe_timeout if timeout is None else timeout)
         process = subprocess.Popen(args, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE,stdin=subprocess.DEVNULL,env=self._env)
         try:
@@ -340,8 +347,52 @@ class RemuxEngine:
                 process.wait()
             stats.update(exit_code=process.returncode, stderr_summary=_stderr_class(errors),
                          bytes=len(result), segments=0)
+            if collect_info:
+                # Read only fixed format markers. Raw stderr stays in process.
+                m=re.search(rb'Duration: (\d{2}):(\d{2}):(\d{2}\.\d+)',errors)
+                if m:stats['input_duration']=int(m[1])*3600+int(m[2])*60+float(m[3])
+                stats['input_dovi']=bool(re.search(rb'dovi|dolby vision|dvhe|dvh1',errors,re.I))
             process.stdout.close()
             process.stderr.close()
+
+    @staticmethod
+    def _show_media():
+        return ['-show_data','-show_entries',
+            'format=format_name,duration:stream=codec_name,codec_type,codec_tag_string,'
+            'profile,level,pix_fmt,extradata,channels,duration,width,height,color_transfer,'
+            'color_primaries:stream_disposition=attached_pic:stream_side_data=side_data_type,'
+            'dv_profile,dv_bl_signal_compatibility_id,bl_present_flag','-of','json']
+
+    def _recover_container(self,url):
+        # One extra bounded, stream-copy attempt. The format hint is derived
+        # only from our own progressive resource, never an arbitrary user flag.
+        hint='matroska' if url.endswith(('.mkv','.webm')) else ''
+        stats={}
+        clip=self._bounded_probe_output([self.ffmpeg,'-hide_banner','-nostdin','-loglevel','info',
+            '-probesize','8388608','-analyzeduration','4500000',*self._input(url,demuxer=hint),
+            '-map','0:V:0','-map','0:a:0?','-c','copy','-frames:v','1',
+            '-f','matroska','pipe:1'],stats,timeout=4,collect_info=True)
+        with tempfile.NamedTemporaryFile(dir=self._temp.name,suffix='.mkv') as sample:
+            sample.write(clip)
+            sample.flush()
+            desc=self._bounded_probe_output([self.ffprobe,'-hide_banner','-loglevel','error',
+                '-protocol_whitelist','file','-f','matroska','-i',sample.name,*self._show_media()],{},timeout=1)
+        info=_media_info(json.loads(desc))
+        # The duration of the artificial fragment is NOT the title duration.
+        # A reported Dolby Vision stream without confirmed base is still blocked.
+        return replace(info,duration=_duration(stats.get('input_duration')),container='matroska' if hint else '',
+                       dolby_vision_requires_decoder=info.dolby_vision_requires_decoder or
+                       bool(stats.get('input_dovi') and info.dolby_vision_compatibility_id not in (1,2,4,6)),
+                       recovered_input=True,demuxer_hint=hint)
+
+    def cached_probe(self,cache_key):
+        with self._lock:
+            key=hashlib.sha256(cache_key.encode()).digest()
+            record=self._cache.get(key)
+            if record and time.monotonic()-record[0]<self.probe_cache_ttl:
+                self._cache.move_to_end(key)
+                return record[1]
+        return None
 
     def probe(self, input_url: str, *, cache_key: str | None = None) -> MediaInfo:
         url = self._validate(input_url)
@@ -362,7 +413,7 @@ class RemuxEngine:
                     raise RemuxError('probe_busy')
                 flight = self._probe_flights[key] = _ProbeFlight()
         if not leader:
-            if not flight.done.wait(self.probe_timeout+0.5):
+            if not flight.done.wait(self.probe_timeout+5.5):
                 raise RemuxError('probe_timeout')
             if flight.info is None:
                 raise RemuxError(flight.failure)
@@ -371,15 +422,21 @@ class RemuxEngine:
         stats = {'exit_code':None,'stderr_summary':'none','bytes':0,'segments':0}
         info, reason, began = None, 'probe_failed', time.monotonic()
         try:
-            output = self._bounded_probe_output([
-                self.ffprobe,'-hide_banner','-loglevel','error','-probesize','1048576',
-                '-analyzeduration','1000000',*self._input(url),'-show_data','-show_entries',
-                'format=format_name,duration:stream=codec_name,codec_type,codec_tag_string,'
-                'profile,level,pix_fmt,extradata,channels,duration,width,height,color_transfer,'
-                'color_primaries:stream_disposition=attached_pic:stream_side_data=side_data_type,'
-                'dv_profile,dv_bl_signal_compatibility_id,bl_present_flag',
-                '-of','json'], stats)
-            info = _media_info(json.loads(output))
+            try:
+                output = self._bounded_probe_output([
+                    self.ffprobe,'-hide_banner','-loglevel','error','-probesize','1048576',
+                    '-analyzeduration','1000000',*self._input(url),*self._show_media()], stats)
+                info = _media_info(json.loads(output))
+            except RemuxError as error:
+                if error.code not in ('probe_failed','unrecognized_video') or stats.get('stderr_summary') not in (
+                        'container_unsupported','invalid_media'):
+                    raise
+                log_outcome('probe','recovering','container_unsupported',metrics=_metrics(**stats))
+                try:
+                    info=self._recover_container(url)
+                    stats.update(exit_code=0,stderr_summary='none',recovered_input=True)
+                except (OSError,ValueError,RemuxError,subprocess.SubprocessError):
+                    raise RemuxError('container_unsupported') from None
         except FileNotFoundError:
             reason = 'probe_unavailable'
         except OSError:
@@ -425,7 +482,7 @@ class RemuxEngine:
                     pass
         return self._initial_burst
 
-    def start(self, input_url: str, info: MediaInfo, *, offset=0, owner=None, compat=False, device=None) -> str:
+    def start(self, input_url: str, info: MediaInfo, *, offset=0, owner=None, compat=False, device=None, legacy=False) -> str:
         url = self._validate(input_url)
         if not isinstance(info,MediaInfo) or info.video_codec not in ('h264','hevc'):
             raise RemuxError('unsupported_video')
@@ -454,19 +511,21 @@ class RemuxEngine:
                 raise RemuxError('storage')
             session_id = secrets.token_urlsafe(24)
             directory = Path(tempfile.mkdtemp(prefix='session-',dir=self._temp.name))
+            legacy=bool(compat and legacy)
             args = [self.ffmpeg,'-hide_banner','-loglevel','error','-nostdin',
                     '-fflags','+genpts','-threads','1','-readrate','1.0',
-                    '-probesize','1048576','-analyzeduration','1000000']
+                    '-probesize','8388608' if info.recovered_input else '1048576',
+                    '-analyzeduration','4500000' if info.recovered_input else '1000000']
             if not compat and self._can_burst():
                 args += ['-readrate_initial_burst','4']
             if offset:
                 args += ['-ss',f'{offset:.3f}']
             if compat:
                 args += ['-filter_threads','1']
-            args += [*self._input(url),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
+            args += [*self._input(url,demuxer=info.demuxer_hint),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
                      '-map_metadata','-1','-map_chapters','-1']
             if compat:
-                args += _compat_output(info,self.compat_height,self.compat_threads)
+                args += _compat_output(info,min(720,self.compat_height) if legacy else self.compat_height,self.compat_threads,legacy=legacy)
             else:
                 args += ['-c:v','copy']
             if not compat and info.video_codec == 'hevc':
@@ -477,9 +536,11 @@ class RemuxEngine:
                 args += ['-c:a','aac','-ac','2','-b:a','192k','-threads:a','1']
             args += ['-max_muxing_queue_size','256','-muxing_queue_data_threshold',str(16*_MIB),
                      '-max_interleave_delta','2000000','-f','hls','-hls_time','2','-hls_list_size','12',
-                     '-hls_delete_threshold','2','-hls_segment_type','fmp4',
+                     '-hls_delete_threshold','2','-hls_segment_type','mpegts' if legacy else 'fmp4',
                      '-hls_flags','delete_segments+independent_segments+temp_file',
-                     '-hls_fmp4_init_filename','init.mp4','-hls_segment_filename','seg-%06d.m4s','index.m3u8']
+                     '-hls_segment_filename','seg-%06d.ts' if legacy else 'seg-%06d.m4s']
+            if not legacy:args += ['-hls_fmp4_init_filename','init.mp4']
+            args.append('index.m3u8')
             began = time.monotonic()
             process = None
             try:
@@ -505,7 +566,7 @@ class RemuxEngine:
                     bytes=0,segments=0,stderr_summary='none')) from None
             now = time.monotonic()
             self._sessions[session_id] = _Session(process,directory,owner,now,now,info,
-                                                compat_device=device if compat else None)
+                                                compat_device=device if compat else None,legacy_transport=legacy,last_progress=now)
             if compat:
                 log_outcome('compat_slot','opened',metrics={'layer':'3_server_h264_compat'})
             if self._worker is None:
@@ -537,7 +598,8 @@ class RemuxEngine:
     def _expire(self) -> None:
         now = time.monotonic()
         for sid, s in list(self._sessions.items()):
-            if now-s.touched >= (min(25,self.idle_timeout) if s.compat_device is not None else self.idle_timeout) or now-s.opened >= self.max_runtime:
+            lease=max(s.touched,s.last_progress) if s.compat_device is not None and not s.ready else s.touched
+            if now-lease >= (min(25,self.idle_timeout) if s.compat_device is not None else self.idle_timeout) or now-s.opened >= self.max_runtime:
                 self._drop(sid)
         for sid, entry in list(self._failures.items()):
             if now >= entry[2]:
@@ -570,7 +632,7 @@ class RemuxEngine:
                     continue
                 if stat.S_ISREG(meta.st_mode):
                     size += meta.st_size
-                    if _ASSET.fullmatch(asset.name) and asset.name.endswith('.m4s') and meta.st_size:
+                    if _ASSET.fullmatch(asset.name) and asset.name.endswith(('.m4s','.ts')) and meta.st_size:
                         nseg += 1
         except OSError:
             pass
@@ -586,12 +648,14 @@ class RemuxEngine:
             return 'manifest_missing'
         if not data:return 'manifest_empty'
         if len(data)>_MANIFEST_MAX:return 'manifest_too_large'
-        if not data.startswith(b'#EXTM3U') or b'#EXT-X-MAP:URI="init.mp4"' not in data:
+        if not data.startswith(b'#EXTM3U') or not s.legacy_transport and b'#EXT-X-MAP:URI="init.mp4"' not in data:
             return 'manifest_invalid'
         first=_FIRST_FRAGMENT.search(data)
         if not first or b'#EXTINF:' not in data:
             return 'first_segment_missing'
-        for name,kind in (('init.mp4','init_segment'),(first[0].decode('ascii'),'first_segment')):
+        names=[(first[0].decode('ascii'),'first_segment')]
+        if not s.legacy_transport:names.insert(0,('init.mp4','init_segment'))
+        for name,kind in names:
             try:
                 meta=(s.path/name).lstat()
             except OSError:
@@ -620,9 +684,37 @@ class RemuxEngine:
             if not why:
                 s.ready=True
                 log_outcome('start','ready',metrics=self._session_stats(s))
-            elif rc==0 or time.monotonic()-s.opened>=self.startup_timeout:
+            elif rc==0 or self._startup_expired(s):
                 if rc is None and why=='manifest_missing':why='remux_startup_timeout'
                 self._fail(sid,s,why)
+
+    def _startup_expired(self,s):
+        now=time.monotonic()
+        if s.compat_device is None:return now-s.opened>=self.startup_timeout
+        self._record_progress(s,now)
+        return now-s.last_progress>=self.startup_timeout or now-s.opened>=45
+
+    def _record_progress(self,s,now):
+        size,segments=0,0
+        try:assets=list(s.path.iterdir())
+        except OSError:return
+        for asset in assets:
+            if _ASSET.fullmatch(asset.name) or asset.name.endswith(('.m4s.tmp','.ts.tmp')):
+                try:n=asset.stat().st_size
+                except OSError:continue
+                size+=n
+                if n and asset.name.endswith(('.m4s','.ts')):segments+=1
+        if size>s.output_bytes or segments>s.output_segments:
+            s.output_bytes=max(size,s.output_bytes)
+            s.output_segments=max(segments,s.output_segments)
+            s.last_progress=now
+
+    def progress(self,sid,*,owner=None):
+        with self._lock:
+            s=self._owned(sid,owner)
+            if not s or s.compat_device is None:return {}
+            self._record_progress(s,time.monotonic())
+            return {'bytes':s.output_bytes,'segments':s.output_segments}
 
     def _watch(self) -> None:
         while not self._closed.wait(.2):
