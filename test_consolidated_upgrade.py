@@ -31,6 +31,8 @@ with server.connect() as db:
         db.execute('INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES (?,?,?,?)',(group,'reseller'+str(group)+'@example.invalid',salt,server.reseller_hash('fixture-password',salt)))
         db.execute('INSERT INTO reseller_profiles(group_id,phone,created_at) VALUES (?,?,?)',(group,'',now))
     db.execute('INSERT INTO reseller_parents VALUES (2,1)')
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='annual_access' AND type='table'").fetchone():
+        db.executemany('INSERT INTO annual_access(group_id,enabled) VALUES (?,1)',[(1,),(2,)])
     db.execute('INSERT INTO reseller_provider VALUES (?,?)',(2,'fixturechild'))
     db.execute('INSERT INTO reseller_dns(group_id,url,label,position,enabled) VALUES (?,?,?,?,?)',(2,'https://example.invalid','Original DNS',0,1))
     credits.operation(db,{'action':'transfer','group_id':1,'quantity':12,'reason':'Fixture credits','request_id':'upgrade-transfer-0001'},'admin',now)
@@ -48,7 +50,14 @@ jobs.store.import_stream(second,io.BytesIO(content),scope='https://example.inval
 jobs.select_playlist(owner,second)
 pending=jobs.add_playlist(owner,'Fixture pending','https://example.invalid/pending')
 with server.connect() as db:
-    expected={table:[list(r) for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')] for table in ('devices','reseller_accounts','reseller_parents','reseller_credit_ledger','annual_credit_operations','reseller_provider','reseller_dns','provider_login_allowed','admin_identity')}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='billing_device_usage' AND type='table'").fetchone():
+        db.execute("INSERT OR IGNORE INTO billing_device_usage(code,registered_at) SELECT code,? FROM devices",(now,))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='app_notices' AND type='table'").fetchone():
+        db.execute("UPDATE devices SET platform='android_tv',app_version='1.2.3',ui_mode='performance',last_seen_at=?,force_logout_at=? WHERE code='AABBCCDDEE'",(now,now-1))
+        db.execute("INSERT INTO app_notices VALUES (1,'Aviso de homologação','android',1,'1.3.0',?)",(now,))
+    tables=['devices','reseller_accounts','reseller_parents','reseller_credit_ledger','annual_credit_operations','reseller_provider','reseller_dns','provider_login_allowed','admin_identity']
+    tables += [table for table in ('annual_access','billing_device_usage','app_notices') if db.execute('SELECT 1 FROM sqlite_master WHERE name=? AND type=?',(table,'table')).fetchone()]
+    expected={table:[dict(r) for r in db.execute('SELECT * FROM '+table+' ORDER BY rowid')] for table in tables}
 (root/'expected.json').write_text(json.dumps({'rows':expected,'selected':second,'summary':jobs.store.summary(second),'pending':pending}))
 jobs.close()
 """
@@ -60,7 +69,14 @@ jobs.close()
                 server.init()  # migrations must be safe across successive container starts
                 with server.connect() as db:
                     for table,rows in expected["rows"].items():
-                        self.assertEqual([list(r) for r in db.execute("SELECT * FROM "+table+" ORDER BY rowid")],rows,table)
+                        # Additive schema migrations may introduce new fields; all former values must survive.
+                        actual=[dict(r) for r in db.execute("SELECT * FROM "+table+" ORDER BY rowid")]
+                        self.assertEqual(len(actual),len(rows),table)
+                        for after,before in zip(actual,rows):
+                            self.assertEqual({key:after[key] for key in before},before,table)
+                    if "app_notices" not in expected["rows"]:
+                        self.assertEqual([tuple(row) for row in db.execute("SELECT DISTINCT platform,ui_mode FROM devices")],[("msx_generic","auto")])
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM app_notices").fetchone()[0],0)
                     self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
                     categories={r["code"]:r["category"] for r in db.execute("SELECT code,category FROM client_meta")}
                     self.assertEqual(categories,{"AABBCCDDEE":"annual","AABBCCDDEF":"unclassified","AABBCCDD00":"annual"})

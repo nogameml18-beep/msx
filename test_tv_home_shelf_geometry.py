@@ -1,0 +1,71 @@
+"""Home viewport geometry with normal and two-shelf remote modes."""
+import json
+import unittest
+
+from playwright.sync_api import expect
+
+import test_tv_home_profile_cache as fixture
+
+
+class TvHomeShelfGeometryTests(unittest.TestCase):
+    setUp=fixture.HomeTvProfileCacheTests.setUp
+    open_page=fixture.HomeTvProfileCacheTests.open_page
+    home=fixture.HomeTvProfileCacheTests.home
+
+    def test_normal_and_shelf_camera_across_tv_sizes(self):
+        for width,height in ((960,540),(1280,720),(1920,1080)):
+            with self.subTest(viewport=(width,height)):
+                page=self.open_page()
+                page.set_viewport_size({'width':width,'height':height})
+                page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.device['token'])+');')
+                page.goto(self.origin+'/tv?from=msx')
+                self.home(page)
+                expect(page.locator('.wvHeroBackdrop.wvHeroOn')).to_have_count(1)
+                def measure():
+                    return page.evaluate("""()=>{
+                      const root=document.querySelector('.wvHomeView'), h=document.querySelector('.stage>.top');
+                      const rect=n=>{if(!n)return null;const b=n.getBoundingClientRect();return [b.top,b.bottom]};
+                      const shelves=[...root.querySelectorAll('.wvPivotShelf')];
+                      return {bar:rect(h)[1], actions:rect(root.querySelector('.heroActions'))[1],
+                              viewport:innerHeight, clip:getComputedStyle(document.getElementById('catalog')).clipPath,
+                              art:rect(root.querySelector('.wvHeroBackdrop.wvHeroOn')||root.querySelector('.wvHeroBackdrop')),
+                              shelves:shelves.map(n=>[...rect(n),...rect(n.querySelector('h2'))]),
+                              utility:rect(root.querySelector('.homeUtilities'))};
+                    }""")
+                page.wait_for_function("document.querySelectorAll('.wvPivotShelf').length >= 2")
+                normal=measure()
+                self.assertEqual(normal['clip'],'none')
+                gap=normal['shelves'][0][2]-normal['actions']
+                self.assertGreaterEqual(gap,16,normal)
+                self.assertLessEqual(gap,28,normal)
+                self.assertLessEqual(normal['shelves'][0][1],height+.6,normal)
+                self.assertLessEqual(normal['shelves'][1][3],height+.6,normal)
+                self.assertLessEqual(height-normal['shelves'][1][3],18,normal)
+                self.assertGreater(normal['art'][1],normal['shelves'][0][2],normal)
+                page.locator('#topNav [data-nav=home]').focus()
+                page.keyboard.press('ArrowDown')
+                expect(page.locator('.homeHero .heroActions .primary')).to_be_focused()
+                page.keyboard.press('ArrowDown')
+                expect(page.locator('.rankRail').first.locator('.tile').first).to_be_focused()
+                page.wait_for_function("""()=>document.body.classList.contains('wvHomeShelves')&&
+                   !document.querySelector('.wvHomeView').getAnimations().some(a=>a.playState==='running')""")
+                pair=measure()
+                self.assertEqual(pair['clip'],f"inset({int(pair['bar'])}px 0px 0px)",pair)
+                self.assertGreaterEqual(pair['shelves'][0][2]-pair['bar'],8,pair)
+                self.assertLessEqual(pair['shelves'][0][2]-pair['bar'],14,pair)
+                self.assertTrue(pair['art'] is None or pair['art'][1]<=pair['bar']+1,pair)
+                self.assertAlmostEqual(pair['shelves'][1][1],height,delta=2)
+                self.assertGreaterEqual(pair['shelves'][0][0],pair['bar']-1,pair)
+                for _ in range(6):
+                    if page.locator('.homeUtilities button:focus').count():
+                        break
+                    page.keyboard.press('ArrowDown')
+                    page.wait_for_timeout(50)
+                expect(page.locator('.homeUtilities button:focus')).to_have_count(1)
+                page.wait_for_function("""()=>!document.querySelector('.wvHomeView').getAnimations()
+                    .some(a=>a.playState==='running')""")
+                tail=measure()
+                self.assertGreaterEqual(tail['shelves'][-1][0],tail['bar']-1,tail)
+                self.assertLessEqual(tail['shelves'][-1][1],height-1,tail)
+                self.assertAlmostEqual(tail['shelves'][-1][1],tail['utility'][0],delta=1)
+                page.close()

@@ -1,3 +1,4 @@
+from parental_categories import adult_category
 """On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
 
 Provider credentials remain server-side. The caller must authorize the selected
@@ -16,7 +17,7 @@ import unicodedata
 from collections import OrderedDict
 from datetime import datetime, time as day_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from provider_registry import base_url, credentials
 
 KINDS = {'live':('get_live_categories','get_live_streams','stream_id'),
@@ -53,6 +54,23 @@ def matches_title(title,terms):
     normalized=' '.join(search_terms(title))
     return all(term in normalized for term in terms)
 
+def vod_row_category(raw,names,adult_ids):
+    if not isinstance(raw,dict):return None
+    primary=str(raw.get('category_id',''))
+    # Some Xtream lists supply category_ids in lieu of category_id.
+    # Missing or ambiguous labels must not bypass the family filter.
+    extra=raw.get('category_ids')
+    if isinstance(extra,list) and len(extra)>32:return None
+    aliases={str(value) for value in extra} if isinstance(extra,list) else set()
+    if primary in names:
+        if primary not in adult_ids and aliases.intersection(adult_ids):return None
+        return primary
+    if len(aliases)==1:
+        ident=next(iter(aliases))
+        if ident in names:return ident
+    return None
+
+
 def added_timestamp(value,now):
     # Xtream's added field is a Unix timestamp, not the release date or last_modified.
     if isinstance(value,bool) or not re.fullmatch(r'[0-9]{1,10}',str(value)):return None
@@ -65,10 +83,14 @@ def identifier(value):
     return s
 
 class XtreamDirect:
-    def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL):
+    def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL,account_opener=None):
         self.opener=opener
+        self.account_opener=account_opener or opener
         self.secret=secrets.token_bytes(32)
         self.cache=OrderedDict()
+        self.vod_indexes=OrderedDict()
+        self.vod_epoch=0
+        self.vod_build_slots=threading.BoundedSemaphore(2)
         self.cache_bytes=cache_bytes
         self.ttl=ttl
         self.used=0
@@ -95,18 +117,18 @@ class XtreamDirect:
                         hit_percent=round(100*m['hits']/requests,1) if requests else None,
                         fetch_mean_ms=round(1000*self.fetch_elapsed/completed,1) if completed else None)
 
-    def _request(self,source,action=None,**params):
+    def _request(self,source,action=None,*,max_bytes=MAX_RESPONSE,opener=None,**params):
         query=dict(source['auth'])
         if action:query['action']=action
         query.update(params)
         url=source['base']+'/player_api.php?'+urlencode(query)
         raw=bytearray()
-        with self.opener(url) as stream:
+        with (opener or self.opener)(url) as stream:
             while True:
                 data=stream.readline(65536)
                 if not data:break
                 raw.extend(data)
-                if len(raw)>MAX_RESPONSE:raise ValueError('Resposta do provedor muito grande; use categoria menor ou modo M3U')
+                if len(raw)>max_bytes:raise ValueError('Resposta do provedor muito grande; use categoria menor ou modo M3U')
         try:return bytes(raw),json.loads(raw)
         except (ValueError,UnicodeError):raise ValueError('Resposta Xtream inválida') from None
 
@@ -117,7 +139,21 @@ class XtreamDirect:
             raise ValueError('Credenciais Xtream não autorizadas')
         return True
 
+    def account_expiry(self,source):
+        _,result=self._request(source,max_bytes=128*1024,opener=self.account_opener)
+        info=result.get('user_info') if isinstance(result,dict) else None
+        if not isinstance(info,dict) or str(info.get('auth')) not in ('1','0'):
+            raise ValueError('Status Xtream inválido')
+        # Providers can return a useful past date with status Expired.
+        if str(info['auth'])!='1' and str(info.get('status','')).lower()!='expired':
+            return None
+        raw=str(info.get('exp_date','')).strip()
+        return int(raw) if re.fullmatch(r'[1-9][0-9]{0,10}',raw) and int(raw)<=253402300799 else None
+
     def _invalidate_locked(self,owner):
+        self.vod_epoch+=1
+        for key in list(self.vod_indexes):
+            if key[0]==owner:self.vod_indexes.pop(key)
         for key in list(self.cache):
             if key[0]==owner:
                 _,raw=self.cache.pop(key);self.used-=len(raw);self.metrics['invalidations']+=1
@@ -197,7 +233,7 @@ class XtreamDirect:
             item=self.cache.pop(key,None)
             if item:
                 stamp,value=item;self.used-=len(value)
-                if time.monotonic()-stamp<self.ttl:
+                if time.monotonic()-stamp<(720 if action in ('get_simple_data_table','get_short_epg') else self.ttl):
                     self.cache[key]=(stamp,value);self.used+=len(value)
                     raw=value;self.metrics['hits']+=1
             if raw is None:
@@ -243,11 +279,14 @@ class XtreamDirect:
                 if self.flights.get(key) is flight:del self.flights[key]
                 flight['event'].set()
 
-    def categories(self,owner,revision,source,kind):
+    def categories(self,owner,revision,source,kind,*,parental_filter=False):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         result=self._cached(owner,revision,source,KINDS[kind][0])
         if not isinstance(result,list):raise ValueError('Categorias Xtream indisponíveis')
-        return [{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
+        rows=[{'id':identifier(r['category_id']),'name':str(r.get('category_name') or 'Sem categoria')} for r in result]
+        if parental_filter:
+            for row in rows:row['adult']=adult_category(row['name'])
+        return rows
 
     def _token(self,owner,revision,kind,ident,extension='',parent=None):
         data=json.dumps([owner,revision,kind,ident,extension,int(time.time())+600,parent],separators=(',',':')).encode()
@@ -264,7 +303,7 @@ class XtreamDirect:
             return (kind,identifier(ident),ext,parent) if with_parent else (kind,identifier(ident),ext)
         except Exception:raise ValueError('Item inválido, expirado ou não autorizado') from None
 
-    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider'):
+    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False):
         if kind not in KINDS:raise ValueError('Tipo inválido')
         category=identifier(category)
         allowed={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
@@ -289,31 +328,278 @@ class XtreamDirect:
             if offset<=total<offset+limit:
                 ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
                 if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
-                selected.append({'id':ident,'kind':kind,'name':name,'category':category,
+                item={'id':ident,'kind':kind,'name':name,'category':category,
                     'logo':str(row.get('stream_icon') or row.get('cover') or ''),
                     'added_at':added_timestamp(row.get('added'),now),
-                    'token':self._token(owner,revision,kind,ident,ext)})
+                    'token':self._token(owner,revision,kind,ident,ext)}
+                if kind=='live':
+                    number=str(row.get('num') or row.get('channel_number') or '')
+                    if re.fullmatch(r'[0-9]{1,8}',number):item['number']=number
+                else:
+                    year=re.match(r'^((?:18|19|20|21)\d{2})(?:$|-\d{2}-\d{2}(?:$|T))',
+                                  str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or ''))
+                    if year:item['year']=year[1]
+                if parental_filter:item['adult']=adult_category(allowed[category])
+                selected.append(item)
             total+=1
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
-    def resolve_item(self,owner,revision,source,kind,category,ident):
+    def vod_browse(self,owner,revision,source,kind,category=None,*,order='az',query='',offset=0,
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False):
+        """Return one sorted window of permitted VOD; never sign the whole catalogue."""
+        from home_curator import number
+        if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):
+            raise ValueError('Tipo ou ordenação inválida')
+        category=identifier(category) if category not in ('',None) else None
+        limit=max(1,min(96,int(limit)));offset=max(0,min(1000000,int(offset)))
+        action,id_field=KINDS[kind][1:]
+        key=(owner,revision,kind)
+        now=int(time.time())
+
+        def read_index():
+            with self.lock:
+                cached=self.vod_indexes.get(key)
+                epoch=self.vod_epoch
+                if cached and time.monotonic()-cached[0]<min(self.ttl,90):
+                    self.vod_indexes.move_to_end(key)
+                    return cached[1:]
+            names={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
+            if category is not None and category not in names:raise ValueError('Categoria não autorizada')
+            try:bulk=self._cached(owner,revision,source,action)
+            except (OSError,ValueError):bulk=None
+            if not isinstance(bulk,list):
+                return names,None,{},None
+            groups={x:[] for x in names}; seen=set()
+            adult_ids=frozenset(k for k,v in names.items() if adult_category(v))
+            if len(bulk)>80000:raise ValueError('Catálogo excede o limite da visualização')
+            for raw in bulk:
+                group=vod_row_category(raw,names,adult_ids)
+                if group is None:continue
+                row=make_row(raw,names,group)
+                if not row or (group,row['id']) in seen:continue
+                seen.add((group,row['id']));groups[group].append(row)
+            # Some providers return [] to the unfiltered call but serve actual categories.
+            all_rows=[r for rows in groups.values() for r in rows]
+            if not all_rows and names:return names,None,{},None
+            with self.lock:
+                if epoch!=self.vod_epoch:raise ValueError('Lista atualizada; tente novamente')
+                compiled=dict(family=[r for r in all_rows if r['category'] not in adult_ids],
+                              adult=adult_ids,orders=OrderedDict())
+                self.vod_indexes[key]=(time.monotonic(),names,all_rows,groups,compiled)
+                self.vod_indexes.move_to_end(key)
+                while len(self.vod_indexes)>2:self.vod_indexes.popitem(last=False)
+            return names,all_rows,groups,compiled
+
+        def make_row(raw,names,group):
+            if group is None:return None
+            try:ident=identifier(raw.get(id_field))
+            except ValueError:return None
+            if kind=='movie' and not SAFE_EXT.fullmatch(str(raw.get('container_extension') or 'mp4')):return None
+            name=str(raw.get('name') or 'Sem título')[:240]
+            row=dict(id=ident,kind=kind,category=group,category_name=names[group],name=name,
+                     _search=' '.join(search_terms(name)),added_at=added_timestamp(raw.get('added') or raw.get('last_modified'),now),
+                     rating=min(10,number(raw.get('rating')) or number(raw.get('rating_5based'))*2))
+            year=re.match(r'^((?:18|19|20|21)[0-9]{2})',str(raw.get('year') or raw.get('releaseDate') or raw.get('releasedate') or ''))
+            if year:row['year']=year[1]
+            if not year:
+                selected=re.search(r'[(\[]((?:19|20)[0-9]{2})[)\]]',name)
+                if selected:row['year']=selected[1]
+            for field,cap in (('genre',100),('duration',32),('plot',300)):
+                value=raw.get(field)
+                if isinstance(value,str) and value.strip():row[field]=value.strip()[:cap]
+            seasons=str(raw.get('seasons_count') or raw.get('season_count') or raw.get('seasons') or '')
+            if kind=='series' and seasons.isdecimal() and len(seasons)<=4:row['seasons']=int(seasons)
+            for field,candidates in (('logo',[raw.get('stream_icon') or raw.get('cover')]),
+                                     ('backdrop',raw.get('backdrop_path') or raw.get('backdrop') or [])):
+                if isinstance(candidates,str):candidates=[candidates]
+                if not isinstance(candidates,list):continue
+                for val in candidates[:4]:
+                    if not isinstance(val,str) or len(val)>1024 or not re.match(r'^https?://',val,re.I):continue
+                    try:u=urlsplit(val)
+                    except ValueError:continue
+                    try:
+                        if not u.hostname or u.username or u.password or u.query or u.fragment or (field=='backdrop' and u.scheme!='https'):continue
+                        if any(str(secret) in unquote(u.path).split('/') for secret in source.get('auth',{}).values() if secret):continue
+                    except ValueError:continue
+                    row[field]=val;break
+            return row
+
+        # Bound simultaneous normalization of large upstream JSON responses.
+        if not self.vod_build_slots.acquire(timeout=1.0):
+            raise ValueError('Catálogo ocupado; tente novamente')
+        try:names,all_rows,groups,compiled=read_index()
+        finally:self.vod_build_slots.release()
+        if category is not None and category not in names:raise ValueError('Categoria não autorizada')
+        adult_ids=compiled['adult'] if compiled else frozenset(ident for ident,name in names.items() if adult_category(name))
+        adult=adult_ids if parental_filter else frozenset()
+        if all_rows is None:
+            # Category-only providers may return no bulk results and may also
+            # leave their first category empty. Try a bounded set of safe groups;
+            # do not pretend we've counted the whole provider.
+            eligible=[ident for ident in names if ident not in adult]
+            safe_explicit=category not in adult or adult_category_open and not (query or recent_only)
+            candidates=([category] if safe_explicit else []) if category is not None else eligible[:4]
+            category_counts={}
+            source_rows=[]
+            failures=0
+            for requested in candidates:
+                try:rows=self._cached(owner,revision,source,action,category_id=requested)
+                except (OSError,ValueError):
+                    failures+=1;continue
+                if not isinstance(rows,list):
+                    failures+=1;continue
+                allowed_rows=[r for raw in rows if vod_row_category(raw,names,adult_ids)==requested
+                              and (r:=make_row(raw,names,requested))]
+                category_counts[requested]=len(allowed_rows)
+                if len(source_rows)+len(allowed_rows)>80000:raise ValueError('Catálogo excede o limite da visualização')
+                source_rows.extend(allowed_rows)
+                if source_rows and category is None:break
+            if candidates and not source_rows and failures==len(candidates):raise ValueError('Conteúdos Xtream indisponíveis')
+            counts=[dict(id=k,name=v,count=category_counts.get(k)) for k,v in names.items()]
+            catalog_total=None if eligible else 0
+        else:
+            visible=compiled['family'] if parental_filter else all_rows
+            source_rows=groups.get(category,[]) if category is not None else visible
+            counts=[dict(id=k,name=v,count=len(groups[k])) for k,v in names.items()]
+            catalog_total=len(visible)
+        if parental_filter:
+            for count in counts:count['adult']=count['id'] in adult
+        # Neither text search nor Recém adicionados can inherit an explicit
+        # confirmation on the locked category, even when a category is sent.
+        if category in adult and (not adult_category_open or query or recent_only):
+            source_rows=[]
+        threshold=now-30*86400
+        terms=search_terms(str(query)[:180])
+        order_cache=compiled['orders'] if compiled and not query else None
+        order_key=(parental_filter,category,order,adult_category_open if category in adult else False,
+                   threshold//60 if recent_only else None)
+        filtered=None
+        if order_cache is not None:
+            with self.lock:
+                if order_key in order_cache:
+                    order_cache.move_to_end(order_key)
+                    filtered=order_cache[order_key]
+        alpha=lambda row:(row['_search'],row['category'],row['id'])
+        keys={'az':alpha,'za':alpha,'recent':lambda r:(-(r['added_at'] or 0),*alpha(r)),
+              'year':lambda r:(-int(r.get('year') or 0),*alpha(r)),
+              'rating':lambda r:(-float(r['rating']),*alpha(r))}
+        if filtered is None:
+            filtered=[r for r in source_rows if (not recent_only or (r['added_at'] or 0)>=threshold)
+                      and all(term in r['_search'] for term in terms)]
+            filtered.sort(key=keys[order],reverse=order=='za')
+            if order_cache is not None:
+                with self.lock:
+                    order_cache[order_key]=filtered
+                    order_cache.move_to_end(order_key)
+                    while len(order_cache)>12:order_cache.popitem(last=False)
+        recent_source=visible if compiled else [r for r in source_rows if r['category'] not in adult]
+        recent_key=(parental_filter,threshold//60)
+        cached_recent=compiled.get('recent') if compiled else None
+        if cached_recent and cached_recent[0]==recent_key:recent_count=cached_recent[1]
+        else:
+            recent_count=sum((r['added_at'] or 0)>=threshold for r in recent_source)
+            if compiled:compiled['recent']=(recent_key,recent_count)
+        return {'version':revision,'categories':counts,'catalog_total':catalog_total,
+                'partial_all':all_rows is None and category is None and not query and not recent_only,
+                'recent_total':recent_count,
+                'total':len(filtered),'next':offset+limit if offset+limit<len(filtered) else None,
+                'items':[{**{k:v for k,v in row.items() if k!='_search'},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
+
+    def home_candidates(self,owner,revision,source,kind,*,tokenize=True,parental_filter=False):
+        """Bounded candidate scan of authorized VOD only; no details fan-out."""
+        if kind not in ('movie','series'):raise ValueError('Tipo inválido')
+        from home_curator import number, popularity, rank, valid_art
+        categories={c['id']:c['name'] for c in self.categories(owner,revision,source,kind) if not parental_filter or not adult_category(c['name'])}
+        if not categories:return []
+        action, id_field=KINDS[kind][1:]
+        now=int(time.time())
+        records={}
+        def collect(rows, expected=None):
+            if not isinstance(rows,list):return
+            for row in rows[:35000]:
+                if not isinstance(row,dict):continue
+                category=str(row.get('category_id',''))
+                if category not in categories or (expected is not None and expected!=category):continue
+                logo=row.get('stream_icon') or row.get('cover')
+                if not valid_art(logo):continue
+                try:ident=identifier(row.get(id_field))
+                except ValueError:continue
+                ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
+                if (kind=='movie' and not SAFE_EXT.fullmatch(ext)) or (category,ident) in records:continue
+                name=str(row.get('name') or 'Sem título')[:240]
+                date=str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or '')
+                item={'name':name,'id':ident,'category':category,
+                      'category_name':categories[category],'kind':kind,'logo':logo,
+                      'year':date[:10],'rating':number(row.get('rating')) or number(row.get('rating_5based'))*2,
+                      'added_at':added_timestamp(row.get('added'),now)}
+                # Lightweight metadata already present in the VOD listing.
+                # Do not fetch details for every tile or return the provider's raw record.
+                for field,cap in (('genre',120),('duration',32),('plot',350)):
+                    value=row.get(field)
+                    if isinstance(value,str) and value.strip():item[field]=value.strip()[:cap]
+                records[(category,ident)]=(item,ext)
+        try:collect(self._cached(owner,revision,source,action))
+        except (ValueError,OSError):pass
+        # Some upstreams only serve filtered categories. Visit a bounded
+        # number and stop fetching once there is an adequate replacement pool.
+        if len(records)<24:
+            ordered=sorted(categories,key=lambda k:not bool(re.search(r'lan[cç]amento|popular|em alta|top\b',categories[k],re.I)))
+            for category in ordered[:10]:
+                try:collect(self._cached(owner,revision,source,action,category_id=category),category)
+                except (ValueError,OSError):continue
+                if len(records)>=100:break
+        ranked=rank((item for item,_ in records.values()),kind,popularity(kind),now)
+        if not tokenize:
+            # Signed or source-scoped artwork stays in memory only. Provider
+            # host paths may contain credentials even with no query string.
+            provider=urlsplit(source['base']).hostname
+            sensitive={str(value) for value in source['auth'].values() if value}
+            def public_logo(url):
+                parsed=urlsplit(url)
+                if provider and parsed.hostname and parsed.hostname.rstrip('.').lower()==provider.rstrip('.').lower():return False
+                normalized=unquote(parsed.path)
+                return not any(value in normalized.split('/') or (len(value)>=6 and value in normalized)
+                               for value in sensitive)
+            return [dict(item,_extension=records[(item['category'],item['id'])][1],
+                         _public_logo=public_logo(item['logo']),
+                         _private_fields=tuple(k for k,v in item.items() if isinstance(v,str) and
+                             any(v==secret or len(secret)>=6 and secret in v for secret in sensitive)))
+                    for item in ranked]
+        return [dict(item,token=self._token(owner,revision,kind,item['id'],records[(item['category'],item['id'])][1]))
+                for item in ranked]
+
+    def resolve_item(self,owner,revision,source,kind,category,ident,*,artwork=False):
         """Refresh a favorite from the current authorized category, never trust client URLs."""
         ident=identifier(ident);category=identifier(category)
         if kind not in KINDS:raise ValueError('Tipo inválido')
-        if category not in {c['id'] for c in self.categories(owner,revision,source,kind)}:
+        names={c['id']:c.get('name','') for c in self.categories(owner,revision,source,kind)}
+        if category not in names:
             raise ValueError('Categoria não autorizada')
         result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
         if not isinstance(result,list):raise ValueError('Conteúdos Xtream indisponíveis')
+        adult_ids=frozenset(k for k,v in names.items() if adult_category(v)) if kind!='live' else frozenset()
         for row in result:
-            if str(row.get('category_id',''))!=category or str(row.get(KINDS[kind][2],''))!=ident:continue
+            if not isinstance(row,dict) or str(row.get(KINDS[kind][2],''))!=ident:continue
+            if (str(row.get('category_id','')) if kind=='live' else vod_row_category(row,names,adult_ids))!=category:continue
             ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
             if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
-            return {'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
-                    'logo':str(row.get('stream_icon') or row.get('cover') or ''),
-                    'token':self._token(owner,revision,kind,ident,ext)}
+            logo=str(row.get('stream_icon') or row.get('cover') or '')
+            item={'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
+                  'logo':logo,'token':self._token(owner,revision,kind,ident,ext)}
+            if artwork and kind in ('movie','series'):
+                from home_snapshot import public_art
+                if public_art(logo):
+                    parsed=urlsplit(logo)
+                    provider=urlsplit(source['base']).hostname or ''
+                    path=unquote(parsed.path)
+                    auth=tuple(filter(None,source.get('auth',{}).values()))
+                    if (parsed.hostname.rstrip('.').lower()!=provider.rstrip('.').lower()
+                        and not any(part in path.split('/') or len(part)>=6 and part in path for part in auth)):
+                        item['snapshot_logo']=logo
+            return item
         raise ValueError('Conteúdo não está mais disponível nesta lista')
 
-    def search(self,owner,revision,source,query,cursor=None,limit=60):
+    def search(self,owner,revision,source,query,cursor=None,limit=60,*,parental_filter=False):
         """Search every category progressively, at most one category per request.
         Cursor encodes position only; all categories are checked against current credentials.
         """
@@ -326,9 +612,10 @@ class XtreamDirect:
         if not 0<=ki<len(kinds) or ci<0 or offset<0:raise ValueError('Posição inválida')
         while ki<len(kinds):
             kind=kinds[ki];cats=self.categories(owner,revision,source,kind)
+            if parental_filter:cats=[cat for cat in cats if not adult_category(cat['name'])]
             if ci>=len(cats):ki+=1;ci=0;offset=0;continue
             cat=cats[ci]
-            page=self.page(owner,revision,source,kind,cat['id'],offset=offset,limit=limit,query=query)
+            page=self.page(owner,revision,source,kind,cat['id'],offset=offset,limit=limit,query=query,parental_filter=parental_filter)
             for item in page['items']:item['category_name']=cat['name']
             nxt={'kind':ki,'category':ci,'offset':page['next']} if page['next'] is not None else {'kind':ki,'category':ci+1,'offset':0}
             return {'version':revision,'items':page['items'],'next':nxt,'scanned':cat['name']}
@@ -344,11 +631,46 @@ class XtreamDirect:
         info=data.get('info') or {}
         if not isinstance(info,dict):return {}
         result={}
+        if kind=='series':
+            episodes=data.get('episodes')
+            if isinstance(episodes,dict):
+                result['seasons']=sum(str(value).isdecimal() and isinstance(items,list) and bool(items)
+                                      for value,items in episodes.items())
+            elif isinstance(data.get('seasons'),list):
+                result['seasons']=len(data['seasons'])
         for key,aliases in {'plot':('plot','description'),'genre':('genre',),'cast':('cast','actors'),'director':('director',),'year':('releasedate','releaseDate','year'),'duration':('duration',),'rating':('rating',)}.items():
             for alias in aliases:
                 value=info.get(alias)
                 if isinstance(value,(str,int,float)) and str(value).strip():
                     result[key]=str(value)[:4000 if key=='plot' else 400];break
+        # Only explicit cinematic artwork, never stream_icon or poster/cover.
+        # Do not forward userinfo, signed query strings or non-HTTPS URLs.
+        auth_parts=set(filter(None,source.get('auth',{}).values()))
+        plot=result.get('plot','')
+        if (plot and '://' not in plot and not re.search(r'\b(?:token|password|username|api[_-]?key)\s*=',plot,re.I)
+                and not any(re.search(r'(?<!\w)'+re.escape(value)+r'(?!\w)',plot,re.I)
+                            or len(value)>=6 and value.lower() in plot.lower() for value in auth_parts)):
+            result['snapshot_plot']=plot[:350]
+        for key in ('backdrop_path','backdrop','backdrops'):
+            art=info.get(key)
+            for candidate in (art[:6] if isinstance(art,list) else [art]):
+                if not isinstance(candidate,str) or len(candidate)>2048 or not re.fullmatch(r'https://[^\s\\]+',candidate,re.I):
+                    continue
+                try:
+                    url=urlsplit(candidate)
+                    if (url.hostname and not url.username and not url.password and not url.query and not url.fragment
+                            and not auth_parts.intersection(unquote(url.path).split('/'))):
+                        result['backdrop']=candidate
+                        from home_snapshot import public_art
+                        provider=urlsplit(source['base']).hostname
+                        normalized=unquote(url.path)
+                        if (url.hostname.rstrip('.').lower()!=(provider or '').rstrip('.').lower()
+                                and not any(len(value)>=6 and value in normalized for value in auth_parts)
+                                and public_art(candidate)):
+                            result['snapshot_backdrop']=candidate
+                        return result
+                except ValueError:
+                    continue
         return result
 
     def epg(self,owner,revision,source,category,ident):
@@ -356,13 +678,6 @@ class XtreamDirect:
         data=self._cached(owner,revision,source,'get_short_epg',stream_id=item['id'],limit=8)
         listings=data.get('epg_listings') if isinstance(data,dict) else None
         if not isinstance(listings,list):raise ValueError('Guia de programação indisponível')
-        def decode(value):
-            raw=str(value or '')[:16000]
-            try:
-                decoded=base64.b64decode(raw,validate=True).decode('utf-8')
-                if decoded and all(c.isprintable() or c in '\\r\\n\\t' for c in decoded):return decoded[:4000]
-            except (ValueError,UnicodeError):pass
-            return raw[:4000]
         def stamp(value):
             try:
                 n=int(value)
@@ -372,7 +687,7 @@ class XtreamDirect:
         for entry in listings[:8]:
             if not isinstance(entry,dict):continue
             start=stamp(entry.get('start_timestamp'));end=stamp(entry.get('stop_timestamp'))
-            result.append({'title':decode(entry.get('title')),'description':decode(entry.get('description')),
+            result.append({'title':self._guide_text(entry.get('title')),'description':self._guide_text(entry.get('description')),
                 'start':start,'end':end,'start_label':str(entry.get('start') or '')[:40],
                 'end_label':str(entry.get('end') or '')[:40]})
         return result
@@ -433,14 +748,44 @@ class XtreamDirect:
     @staticmethod
     def _guide_text(value):
         raw=value[:16000] if isinstance(value,str) else ''
-        try:
-            decoded=base64.b64decode(raw,validate=True).decode('utf-8')
-            if decoded and all(c.isprintable() or c in '\r\n\t' for c in decoded):return decoded[:4000]
-        except (ValueError,UnicodeError):pass
-        return raw[:4000]
+        compact=re.sub(r'[\t\r\n ]+','',raw)
+        if len(compact)>=4 and re.fullmatch(r'[A-Za-z0-9+/_-]+={0,2}',compact):
+            try:
+                # Xtream implementations vary between standard/URL-safe,
+                # padded/unpadded and wrapped UTF-8. Require a canonical
+                # round trip and printable text before replacing a raw title.
+                canonical=compact.replace('-','+').replace('_','/').rstrip('=')
+                data=base64.b64decode(canonical+'='*(-len(canonical)%4),validate=True)
+                decoded=data.decode('utf-8-sig')
+                if (base64.b64encode(data).decode().rstrip('=')==canonical
+                        and decoded.strip() and all(c.isprintable() or c in '\r\n\t' for c in decoded)):
+                    return decoded.strip()[:4000]
+            except (ValueError,UnicodeError):pass
+        return ''.join(c for c in raw if c.isprintable() or c in '\r\n\t').strip()[:4000]
 
-    def day_epg(self,owner,revision,source,category,ident,*,timezone_name=None,offset_minutes=None,now=None):
-        """Return the viewer's calendar day without treating provider times as the server's local time."""
+    @staticmethod
+    def _guide_listings(data):
+        rows=[]
+        def scan(value,depth=0):
+            if depth>3 or len(rows)>=8192:return
+            if isinstance(value,list):
+                for child in value[:8192-len(rows)]:scan(child,depth+1)
+            elif isinstance(value,dict):
+                if any(k in value for k in ('start_timestamp','start','start_time','start_ts','begin','begin_timestamp')):
+                    rows.append(value)
+                    return
+                wrappers=('epg_listings','listings','programs','epg','data')
+                for key in wrappers:
+                    if key in value:
+                        scan(value[key],depth+1)
+                        return
+                for key,child in list(value.items())[:8192-len(rows)]:
+                    if re.fullmatch(r'(?:\d{1,13}|\d{4}-\d\d-\d\d)',str(key)):scan(child,depth+1)
+        scan(data)
+        return rows
+
+    def day_epg(self,owner,revision,source,category,ident,*,timezone_name=None,offset_minutes=None,now=None,day_count=1):
+        """Return viewer-local calendar days from one provider schedule lookup."""
         item=self.resolve_item(owner,revision,source,'live',category,ident)
         now=int(time.time() if now is None else now)
         zone=self._guide_zone(timezone_name)
@@ -448,8 +793,10 @@ class XtreamDirect:
             offset=int(offset_minutes) if re.fullmatch(r'[+-]?\d{1,4}',str(offset_minutes)) else 0
             zone=timezone(timedelta(minutes=offset if abs(offset)<=840 else 0))
         date=datetime.fromtimestamp(now,zone).date()
-        day_start=int(datetime.combine(date,day_time.min,tzinfo=zone).timestamp())
-        day_end=int(datetime.combine(date+timedelta(days=1),day_time.min,tzinfo=zone).timestamp())
+        count=max(1,min(day_count,7)) if type(day_count) is int else 1
+        midnight=[int(datetime.combine(date+timedelta(days=n),day_time.min,tzinfo=zone).timestamp())
+            for n in range(count+1)]
+        day_start,day_end=midnight[0],midnight[-1]
         provider_zone=None
         metadata_checked=False
 
@@ -480,15 +827,14 @@ class XtreamDirect:
         def parse(data):
             nonlocal provider_zone
             provider_zone=self._guide_provider_zone(data) or provider_zone
-            listings=data.get('epg_listings') if isinstance(data,dict) else data
-            if not isinstance(listings,list):return []
+            listings=self._guide_listings(data)
             result=[]
             for row in listings[:8192]:
                 if not isinstance(row,dict):continue
-                start=entry_stamp(row,('start_timestamp',),('start','start_time'))
-                end=entry_stamp(row,('stop_timestamp','end_timestamp'),('end','stop','end_time'))
+                start=entry_stamp(row,('start_timestamp','start_ts','begin_timestamp'),('start','start_time','begin'))
+                end=entry_stamp(row,('stop_timestamp','end_timestamp','stop_ts','end_ts'),('end','stop','end_time','stop_time'))
                 if start is None or end is None or end<=start or end<=day_start or start>=day_end:continue
-                result.append({'title':self._guide_text(row.get('title')),'description':self._guide_text(row.get('description')),
+                result.append({'title':self._guide_text(row.get('title') or row.get('name')),'description':self._guide_text(row.get('description') or row.get('desc')),
                     'start':start,'end':end,'start_label':datetime.fromtimestamp(start,zone).strftime('%H:%M'),
                     'end_label':datetime.fromtimestamp(end,zone).strftime('%H:%M')})
             return result
@@ -496,17 +842,35 @@ class XtreamDirect:
         def future(rows):return any(row['start']>now for row in rows)
         full=parse(query('get_simple_data_table',stream_id=item['id']))
         short=[]
-        if not future(full) or not any(row['start']<=now<row['end'] for row in full):
+        if (not future([row for row in full if row['start']<midnight[1]])
+            or not any(row['start']<=now<row['end'] for row in full)
+            or count>=2 and not any(row['end']>midnight[1] for row in full)):
             short=parse(query('get_short_epg',stream_id=item['id'],limit=8))
         unique={}
         for program in full+short:
             unique.setdefault((program['start'],program['end']),program)
         programs=sorted(unique.values(),key=lambda row:(row['start'],row['end']))
-        has_future=future(programs)
-        return {'status':'available' if future(full) else 'partial' if has_future else 'unavailable',
-            'source':'full' if full else 'short' if short else 'none',
-            'date':date.isoformat(),'day_start':day_start,'day_end':day_end,'now':now,
-            'future_available':has_future,'programs':programs}
+        def view_day(n):
+            start,end=midnight[n:n+2]
+            def on_day(rows):
+                return [row for row in rows if row['start']<end and row['end']>start]
+            rows,on_full,on_short=on_day(programs),on_day(full),on_day(short)
+            # Tomorrow can legitimately begin with a show that started today.
+            has_future=bool(rows) if n else future(rows)
+            full_future=bool(on_full) if n else future(on_full)
+            return {'status':'available' if full_future else 'partial' if has_future else 'unavailable',
+                'source':'full' if on_full else 'short' if on_short else 'none',
+                'date':(date+timedelta(days=n)).isoformat(),'day_start':start,'day_end':end,'now':now,
+                'future_available':has_future,'programs':rows}
+        result=view_day(0)
+        if count>=2:
+            result['days']=[]
+            for offset in range(count):
+                day=view_day(offset)
+                if offset==0 or day['programs']:
+                    result['days'].append(dict(day,offset=offset))
+        result['timezone']=str(zone)
+        return result
 
     def episodes(self,owner,revision,source,token):
         kind,ident,_=self._verify(owner,revision,token)
@@ -548,10 +912,10 @@ class XtreamDirect:
             return kind,identifier(cat),identifier(ident),nonce
         except Exception:raise ValueError('Comprovante de reprodução inválido') from None
 
-    def playback(self,owner,revision,source,token):
+    def playback(self,owner,revision,source,token,*,live_output=None):
         kind,ident,ext=self._verify(owner,revision,token)
         if kind=='series':raise ValueError('Selecione um episódio')
-        if kind=='live':ext='m3u8' if source['output']=='m3u8' else 'ts'
+        if kind=='live':ext=live_output if live_output in ('ts','m3u8') else 'm3u8' if source['output']=='m3u8' else 'ts'
         if kind not in ('live','movie','episode') or not SAFE_EXT.fullmatch(ext):
             raise ValueError('Formato inválido')
         path='series' if kind=='episode' else kind

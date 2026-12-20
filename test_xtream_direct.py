@@ -53,6 +53,95 @@ class DirectTests(unittest.TestCase):
             self.assertFalse(result['future_available'])
             self.assertEqual(result['programs'][0]['end'],now+100)
 
+    def test_two_day_epg_only_returns_real_days_without_refetching(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from unittest.mock import patch
+        zone=ZoneInfo('America/New_York')
+        # Midnight-to-midnight may be 23 hours; no assumed 86400-second day.
+        now=int(datetime(2026,3,7,21,0,tzinfo=zone).timestamp())
+        rows=[{'title':'Tm90w61jaWFz','description':'VGVzdGU=','start':'2026-03-07 20:30:00','end':'2026-03-07 21:15:00'},
+              {'title':'Tomorrow','start':'2026-03-08 06:00:00','end':'2026-03-08 06:30:00'},
+              {'title':'Not in requested range','start':'2026-03-09 08:00:00','end':'2026-03-09 09:00:00'}]
+        old=self.direct._cached
+        calls=[]
+        def fake(owner,revision,source,action,**params):
+            if action=='get_simple_data_table':
+                calls.append(action)
+                return {'server_info':{'timezone':'America/New_York'},'epg_listings':rows}
+            return old(owner,revision,source,action,**params)
+        with patch.object(self.direct,'_cached',side_effect=fake):
+            result=self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='America/New_York',now=now,day_count=2)
+            self.assertEqual(calls,['get_simple_data_table'])
+            self.assertEqual([d['offset'] for d in result['days']],[0,1])
+            self.assertEqual([d['date'] for d in result['days']],['2026-03-07','2026-03-08'])
+            self.assertEqual(result['days'][1]['day_end']-result['days'][1]['day_start'],23*3600)
+            self.assertEqual([p['title'] for p in result['days'][0]['programs']],['Notícias'])
+            self.assertEqual(result['days'][0]['programs'][0]['description'],'Teste')
+            self.assertEqual([p['title'] for p in result['days'][1]['programs']],['Tomorrow'])
+            rows.pop(1)
+            result=self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='America/New_York',now=now,day_count=2)
+            self.assertEqual([d['offset'] for d in result['days']],[0])
+
+    def test_resolved_artwork_marker_excludes_provider_credentials(self):
+        from unittest.mock import patch
+        images=[
+            'https://image.tmdb.org/t/p/w500/a.jpg',
+            'https://image.tmdb.org/t/p/w500/a.jpg?token=hidden',
+            'https://origin.example/covers/a.jpg',
+            'https://img.example/covers/alice/secret/a.jpg',
+            'https://img.example/covers/a.jpg',
+        ]
+        def response(*args,**kw):
+            return {'auth': [{'category_id':'1','category_name':'Movies'}]}.get(
+                args[3],[{'category_id':'1','name':str(n),'stream_id':n+1,'stream_icon':url}
+                         for n,url in enumerate(images)])
+        with patch.object(self.direct,'categories',return_value=[{'id':'1'}]),patch.object(self.direct,'_cached',side_effect=response):
+            marked=[self.direct.resolve_item('a','v1',self.a,'movie','1',str(n+1),artwork=True)
+                    .get('snapshot_logo') for n in range(len(images))]
+        self.assertEqual(marked,[images[0],None,None,None,images[4]])
+
+    def test_extended_epg_handles_provider_shapes_text_midnight_and_ttl(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        now=int(datetime(2026,12,18,23,45,tzinfo=timezone.utc).timestamp())
+        rows={
+            'timezone':'UTC',
+            'listings':{
+                '2026-12-18':{
+                    '0':{'title':'UHJvZ3JhbWHDp8Ojbw','description':'Descrição normal',
+                         'start_ts':(now-1800)*1000,'end_ts':(now+1800)*1000},
+                    '1':{'title':'Próximo','begin':'2026-12-18T23:50:00+00:00','stop_time':'2026-12-19T01:00:00+00:00'},
+                },
+                '2026-12-20':[{'name':'Domingo','start':'2026-12-20 08:00:00','end':'2026-12-20 09:00:00'}],
+                '2026-12-25':[{'name':'Fora do limite','start':'2026-12-25 08:00:00','end':'2026-12-25 09:00:00'}],
+            },
+        }
+        calls=[]
+        original=self.direct._request
+        def provider(source,action=None,**params):
+            if action=='get_simple_data_table':
+                calls.append((action,params['stream_id']))
+                return json.dumps(rows).encode(),rows
+            return original(source,action,**params)
+
+        with patch.object(self.direct,'_request',side_effect=provider):
+            with patch('xtream_direct.time.monotonic',return_value=1000):
+                first=self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='UTC',now=now,day_count=999)
+            with patch('xtream_direct.time.monotonic',return_value=1650):
+                again=self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='UTC',now=now,day_count=7)
+            self.assertEqual(first,again)
+            self.assertEqual(calls,[('get_simple_data_table','123')])
+            self.assertEqual([d['offset'] for d in first['days']],[0,1,2])
+            self.assertEqual(first['programs'][0]['title'],'Programação')
+            self.assertEqual(first['programs'][0]['description'],'Descrição normal')
+            self.assertEqual(first['days'][1]['programs'][0]['title'],'Programação')
+            self.assertEqual(first['days'][2]['programs'][0]['title'],'Domingo')
+            with patch('xtream_direct.time.monotonic',return_value=1721):
+                self.direct.day_epg('a','v1',self.a,'1','123',timezone_name='UTC',now=now,day_count=7)
+            self.assertEqual(calls,[('get_simple_data_table','123'),('get_simple_data_table','123')])
+
     def test_concurrent_cache_miss_shares_request_and_isolates_results(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading
