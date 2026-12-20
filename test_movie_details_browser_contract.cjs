@@ -29,3 +29,14 @@ assert.equal(c.wvMovieAllowed(direct),false);
 c.navigator.userAgent='SMART-TV; Tizen';
 assert.equal(c.wvMovieAllowed(direct),true);
 console.log('Contrato: identidade da lista, perfis, retomada e referências sem URL');
+
+// Exercise the component's actual certificate mapping and run the served script.
+const component=execFileSync('python',['-c','from movie_details_ui import SCRIPT; print(SCRIPT)'],{encoding:'utf8'});
+const end=component.indexOf('function date(value)');
+assert.ok(end>0);
+const classInd=vm.runInNewContext(component.slice(0,end)+'return classInd;})(this)');
+for(const [input,rank] of [['Livre','L'],['10','10'],[12,'12'],['14+','14'],['16 anos','16'],['18','18']]){
+ assert.equal(classInd(input).rank,rank);
+}
+for(const input of ['',undefined,null,'PG-13','NR'])assert.equal(classInd(input),null);
+vm.runInNewContext(component,{window:{}});
