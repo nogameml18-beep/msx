@@ -24,17 +24,126 @@ class RemuxHttpTests(unittest.TestCase):
     m3u_items=fixture.NativeVodTests.m3u_items
     play=fixture.NativeVodTests.play
 
-    def sample(self):
+    def sample(self,provider_limit=None):
         output=self.folder/'sample.mkv'
         subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-f','lavfi','-i',
             'testsrc2=size=96x64:rate=8','-f','lavfi','-i','sine=sample_rate=48000',
             '-t','4','-threads','1','-c:v','libx264','-g','8','-pix_fmt','yuv420p','-c:a','ac3',str(output)],check=True)
-        origin,_,calls=self.native_fixture(output.read_bytes())
+        origin,_,calls=self.native_fixture(output.read_bytes(),provider_limit)
         rev,rows=self.m3u_items(origin,[('movie/fixture/sample.mkv','Fixture 4K','Filmes'),
                                           ('movie/fixture/other.mkv','Other 4K','Filmes')])
         self.alt_source=self.play('catalog',rev,seq=rows['Fixture 4K']['seq'])['native_video_url']
         result=self.play('catalog',rev,seq=rows['Fixture 4K']['seq'])
         return result['native_video_url'],calls
+
+    def test_upstream_429_is_shared_across_progressive_probe_start_and_compat(self):
+        origin,_,calls=self.native_fixture()
+        rev,rows=self.m3u_items(origin,[('movie/account/provider-busy.mkv','4K Busy','Filmes'),
+                                      ('movie/account/alternative.mkv','Outra edição','Filmes')])
+        busy=self.play('catalog',rev,seq=rows['4K Busy']['seq'])['native_video_url']
+        other=self.play('catalog',rev,seq=rows['Outra edição']['seq'])['native_video_url']
+        status,body,headers=self.exchange('GET',urlsplit(busy).path,extra={'Range':'bytes=0-'})
+        self.assertEqual(status,429)
+        self.assertIn(b'upstream_rate_limited',body)
+        self.assertGreaterEqual(int(headers['Retry-After']),27)
+        self.addCleanup(lambda: getattr(self.http,'wv_remux',None) and self.http.wv_remux.close())
+        for action in ('provider-status','probe','start','compat'):
+            with self.subTest(action=action):
+                status,r=self.post('vod/remux/'+action,{'token':self.token,'native_video_url':other})
+                self.assertEqual((status,r['diagnostic'],r['upstream_status']),
+                                 (429,'upstream_rate_limited',429))
+                self.assertGreater(r['retry_after_ms'],25000)
+        self.assertEqual(self.post('vod/remux/provider-status',{'token':'Q'*43,'native_video_url':other})[0],403)
+        self.assertEqual(self.exchange('GET',urlsplit(other).path)[0],429)
+        self.assertEqual(len(calls),1)
+        self.assertFalse(self.http.wv_remux.sessions)
+
+    def test_probe_loopback_reports_provider_limit_without_retrying_origin(self):
+        origin,_,calls=self.native_fixture()
+        rev,rows=self.m3u_items(origin,[('movie/account/provider-busy.mkv','4K Busy','Filmes')])
+        url=self.play('catalog',rev,seq=rows['4K Busy']['seq'])['native_video_url']
+        self.addCleanup(lambda: getattr(self.http,'wv_remux',None) and self.http.wv_remux.close())
+        args={'token':self.token,'native_video_url':url}
+        self.assertEqual(self.post('vod/remux/provider-status',args),(200,{'state':'available'}))
+        self.assertEqual(calls,[])
+        status,data=self.post('vod/remux/probe',args)
+        self.assertEqual((status,data.get('diagnostic'),data.get('upstream_status')),
+                         (429,'upstream_rate_limited',429))
+        self.assertEqual(len(calls),1)
+
+    def test_native_hls_vod_reports_rate_limit_without_attempting_probe(self):
+        origin,_,calls=self.native_fixture()
+        rev,rows=self.m3u_items(origin,[('movie/account/provider-busy.m3u8','4K HDR Busy','Filmes')])
+        url=self.play('catalog',rev,seq=rows['4K HDR Busy']['seq'])['native_video_url']
+        self.addCleanup(lambda: getattr(self.http,'wv_remux',None) and self.http.wv_remux.close())
+        args={'token':self.token,'native_video_url':url}
+        self.assertEqual(self.exchange('GET',urlsplit(url).path)[0],429)
+        status,result=self.post('vod/remux/provider-status',args)
+        self.assertEqual((status,result['diagnostic']),(429,'upstream_rate_limited'))
+        self.assertEqual(self.post('vod/remux/probe',args)[0],400)
+        self.assertEqual(len(calls),1)
+
+    def test_ffmpeg_429_stops_job_and_does_not_allocate_compat_slot_again(self):
+        provider_limit=threading.Event()
+        url,calls=self.sample(provider_limit)
+        args={'token':self.token,'native_video_url':url}
+        self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        service=self.http.wv_remux
+        self.addCleanup(service.close)
+        provider_limit.set()
+        prior=len(calls)
+        status,job=self.post('vod/remux/start',args)
+        self.assertEqual(status,200,job)
+        started=time.monotonic()
+        while time.monotonic()-started<4:
+            status,result=self.post('vod/remux/status',{'token':self.token,'session':job['session']})
+            self.assertEqual(status,200,result)
+            if result.get('state')=='failed':break
+            time.sleep(.05)
+        self.assertEqual((result.get('diagnostic'),result.get('upstream_status')),
+                         ('upstream_rate_limited',429))
+        self.assertNotIn(job['session'],service.engine._sessions)
+        with patch.object(service.engine,'start',wraps=service.engine.start) as start:
+            self.assertEqual(self.post('vod/remux/compat',args)[0],429)
+            start.assert_not_called()
+        self.assertEqual(len(calls)-prior,1)
+
+    def test_retry_after_uses_http_date_and_never_shortens_long_delay(self):
+        from tv_media_relay import OriginFailure, retry_after_seconds
+        from vod_remux_http import ProviderLimited, RelayAccess
+        self.assertEqual(retry_after_seconds([
+            ('Retry-After','Thu, 01 Jan 1970 00:02:30 GMT'),
+            ('retry-after','33'),('Retry-After','source withheld')],now=100),50)
+        self.assertEqual(retry_after_seconds([('Retry-After','-42')],now=100),0)
+        gate=RelayAccess()
+        key='scope'
+        with patch('vod_remux_http.time.monotonic',return_value=100):
+            with self.assertRaises(ProviderLimited) as why:
+                with gate.provider(key,None):raise OriginFailure('UPSTREAM_STATUS',429,86400)
+            self.assertEqual(why.exception.ms,86400000)
+        with patch('vod_remux_http.time.monotonic',return_value=101):
+            with self.assertRaises(ProviderLimited):
+                with gate.provider(key,None):self.fail('provider reopened early')
+        with patch('vod_remux_http.time.monotonic',return_value=86500):
+            with gate.provider(key,None):pass
+
+    def test_origin_gate_has_one_live_reader_across_routes(self):
+        from vod_remux_http import RelayAccess
+        gate=RelayAccess()
+        first_entered,second_entered,release=threading.Event(),threading.Event(),threading.Event()
+        def run(entered,hold=False):
+            with gate.provider('same authorized scope',None):
+                entered.set()
+                if hold:self.assertTrue(release.wait(2))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first=pool.submit(run,first_entered,True)
+            self.assertTrue(first_entered.wait(1))
+            second=pool.submit(run,second_entered)
+            try:self.assertFalse(second_entered.wait(.12))
+            finally:release.set()
+            first.result(timeout=1)
+            second.result(timeout=1)
+        self.assertTrue(second_entered.is_set())
 
     def test_session_is_owned_and_ffmpeg_remux_playlists_are_served_with_range(self):
         source,calls=self.sample()
@@ -189,13 +298,72 @@ class RemuxHttpTests(unittest.TestCase):
                                        extra={'Range':'bytes=0-11'})[0],206)
 
 
+    def test_owned_start_waits_for_stale_reader_without_opening_second_upstream(self):
+        from vod_remux_http import RemuxHttp
+        service=RemuxHttp(55443)
+        self.addCleanup(service.close)
+        row=SimpleNamespace(device='fixture',owner='owner',revision='revision',tokenhash='ticket-owner')
+        upstream='http://fixture.invalid/studio.mp4'
+        source=service.source_key(row,upstream)
+        first_peer,first=socket.socketpair()
+        next_peer,next_conn=socket.socketpair()
+        for sock in (first_peer,first,next_peer,next_conn):self.addCleanup(sock.close)
+        acquired=threading.Event()
+        with service.prepare(source,row.tokenhash,0,None,'compat'):
+            with patch.object(service,'input_wait_seconds',.12,create=True),patch.object(
+                    service,'startup_input_wait_seconds',.5,create=True):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    def pending():
+                        with service.internal_input(row,upstream,next_conn) as entry:
+                            if entry is not None:acquired.set()
+                    with service.internal_input(row,upstream,first) as old:
+                        self.assertIsNotNone(old)
+                        waiter=pool.submit(pending)
+                        time.sleep(.23)
+                        self.assertIs(service.inputs[source],old)
+                        self.assertFalse(acquired.is_set())
+                    waiter.result(timeout=1)
+                    self.assertTrue(acquired.is_set())
+
+    def test_startup_grace_does_not_apply_to_another_owner(self):
+        from vod_remux_http import RemuxHttp
+        service=RemuxHttp(55443)
+        self.addCleanup(service.close)
+        row=SimpleNamespace(device='fixture',owner='owner',revision='revision',tokenhash='ticket-owner')
+        upstream='http://fixture.invalid/studio.mp4'
+        source=service.source_key(row,upstream)
+        peer,held=socket.socketpair()
+        standby,waiter=socket.socketpair()
+        for sock in (peer,held,standby,waiter):self.addCleanup(sock.close)
+        with patch.object(service,'input_wait_seconds',.05),patch.object(service,'startup_input_wait_seconds',2.0):
+            with service.prepare(source,'different-owner',0,None,'compat'),service.internal_input(row,upstream,held):
+                begin=time.monotonic()
+                with service.internal_input(row,upstream,waiter) as denied:
+                    self.assertIsNone(denied)
+                self.assertLess(time.monotonic()-begin,.8)
+
+    def test_abandoned_waiter_never_admits_origin_even_after_holder_leaves(self):
+        from vod_remux_http import RemuxHttp
+        service=RemuxHttp(55443)
+        self.addCleanup(service.close)
+        row=SimpleNamespace(device='fixture',owner='owner',revision='revision',tokenhash='ticket-owner')
+        upstream='http://fixture.invalid/studio.mp4'
+        peer,held=socket.socketpair()
+        departed,waiter=socket.socketpair()
+        for sock in (peer,held,departed,waiter):self.addCleanup(sock.close)
+        departed.close()
+        with service.internal_input(row,upstream,held):
+            with self.assertRaises(ConnectionAbortedError):
+                with service.internal_input(row,upstream,waiter):
+                    self.fail('disconnected FFmpeg request was admitted')
+
     def test_loopback_releases_abandoned_probe_before_second_upstream(self):
         source,_=self.sample()
         args={'token':self.token,'native_video_url':source}
         self.assertEqual(self.post('vod/remux/probe',args)[0],200)
         service=self.http.wv_remux
         self.addCleanup(service.close)
-        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision')
+        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision',tokenhash='owner')
         upstream='http://fixture.invalid/video.mkv'
         ready=threading.Event()
 
@@ -229,7 +397,7 @@ class RemuxHttpTests(unittest.TestCase):
     def test_preparation_cancels_stale_progressive_reader_and_waits_for_release(self):
         from vod_remux_http import RelayAccess, RemuxHttp
         import socket
-        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision')
+        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision',tokenhash='owner')
         upstream='http://fixture.invalid/title.mkv'
         access=RelayAccess()
         service=RemuxHttp(55443,access=access)

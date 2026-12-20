@@ -10,15 +10,15 @@ const base={video_codec:'hevc',video_codec_string:'hvc1.2.4.L153.B0',remux_video
  audio_codec:'eac3',needs_remux:true,duration:1500};
 const item={kind:'movie',name:'Teste',resumeAt:130};
 const delay=()=>new Promise(resolve=>setImmediate(resolve));
-function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ticket=native,status={state:'ready'},probeError=null,timeoutNow=false,busyFirst=false}={}){
+function runtime({bundle=source[1],meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ticket=native,status={state:'ready',package:'validated'},probeError=null,startError=null,providerError=null,ua='SMART-TV Tizen',timeoutNow=false,busyFirst=false}={}){
  const requests=[],messages=[],starts=[],stops=[],v={currentTime:0,duration:50,canPlayType:can,
   seekable:{length:0},classList:{add(){}}};
  const grant={url:ticket};
  let release; const result={url:origin+'/api/device/vod/remux/'+id+'/index.m3u8',duration:meta.duration,offset:130,session:id};
- const ctx={window:{MediaSource:{isTypeSupported:mse}},navigator:{platform:'Linux',userAgent:'SMART-TV Tizen'},
+ const ctx={window:{MediaSource:{isTypeSupported:mse}},navigator:{platform:'Linux',userAgent:ua},
   location:{protocol:'https:',host:'who.example'},wvMsxHost:true,token:'A'.repeat(43),playSerial:1,chosen:item,playing:false,
   resumeReady:false,retryPosition:0,show(){},wvNativeVodFor:()=>grant,wvNativeMediaUrl:(url)=>url.startsWith(origin)?url:'',
-  itemKey:i=>String(i.name),profileDevice:'tv',profileId:'default',rev:2,
+  legacyFireStick:ua=>/\bAFTM\b/i.test(ua),itemKey:i=>String(i.name),profileDevice:'tv',profileId:'default',rev:2,
   Date,setTimeout:(fn,ms)=>setTimeout(fn,timeoutNow&&ms===16000?4:ms===350?2:ms===4200?4:ms),clearTimeout,
   $:x=>x==='video'?v:{classList:{contains:()=>false},focus(){},querySelector:()=>({})},details(){},
   detailPlaybackStatus:m=>messages.push(m),beginFullLoading(){},mediaLoadingState(){},clearPlaybackRetry(){},
@@ -28,12 +28,14 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
   boundedCheck:(url,data)=>{requests.push([url,data]);
    if(url.endsWith('probe')&&busyFirst){busyFirst=false;return Promise.reject({code:429,diagnostic:'busy'})}
    if(url.endsWith('probe'))return probeError?Promise.reject(probeError):Promise.resolve(meta);
-   if(url.endsWith('status'))return Promise.resolve(status);
+   if(url.endsWith('provider-status'))return providerError?Promise.reject(providerError):Promise.resolve({state:'available'});
+   if(url.endsWith('/status'))return Promise.resolve(typeof status==='function'?status():status);
+   if(url.endsWith('/start')&&startError)return Promise.reject(startError);
    if(pending)return new Promise(resolve=>{release=resolve});
    return Promise.resolve(reply||result);
   }
  };
- vm.createContext(ctx);vm.runInContext(source[1],ctx);
+ vm.createContext(ctx);vm.runInContext(bundle,ctx);
  return {ctx,requests,starts,stops,messages,v,result,release:x=>release(x)};
 }
 (async()=>{
@@ -185,3 +187,104 @@ assert.equal(clock.last,10);
 assert.equal(progressRuntime.ctx.wvWebVodWait(clock,22),0);
 progressRuntime.ctx.wvWebVodProgress(clock,200,2,44);
 assert.equal(progressRuntime.ctx.wvWebVodWait(clock,44),1);
+
+
+(async()=>{
+ const cinema=execFileSync('python',['-c','import server;print(server.ASSETS["msx-cinema.html"])'],{maxBuffer:16*1024*1024}).toString();
+ const section=/\/\* BEGIN MSX WEB VOD \*\/([\s\S]*?)\/\* END MSX WEB VOD \*\//.exec(cinema)[1];
+ let confirmed=false,checks=0;
+ const r=runtime({bundle:section,meta:{...base,width:3824,height:1584},mse:()=>true,
+  status:()=>{checks++;return confirmed?{state:'ready',package:'validated'}:{state:'ready'}}});
+ r.ctx.wvWebVodLaunch(item,false,130,'compat');
+ await delay();
+ assert.equal(checks,1);
+ assert.equal(r.starts.length,0,'an unvalidated response must not open HLS.js');
+ confirmed=true;
+ await new Promise(resolve=>setTimeout(resolve,480));
+ assert.equal(r.starts.length,1);
+ assert.equal(r.starts[0]._wvWebVodRoute,'Compatível / H.264');
+ r.ctx.chosen=r.starts[0];r.ctx.playing=true;
+ r.v._wvWebVod=r.ctx.chosen._wvWebVod;
+ r.v._wvMetric={format:'HLS.js',failure:'DECODE',mediaErrorCode:3,mediaErrorMessage:'PIPELINE_ERROR_DECODE'};
+ assert.equal(r.ctx.wvWebVodOnFault(r.v,r.ctx.chosen),true);
+ assert.equal(r.ctx.wvWebVodOnFault(r.v,r.ctx.chosen),true);
+ await delay();
+ assert.equal(r.starts.length,1,'a fatal HLS.js decode must not reopen the same manifest');
+ assert.equal(r.stops.length,1,'the terminal error stops the compatibility job once');
+ assert.equal(r.requests.filter(x=>x[0].endsWith('/compat')).length,1);
+ assert.match(r.v._wvMetric.wvVod,/PIPELINE_ERROR_DECODE/);
+ const trace=/function wvMsxTrace\(event,status\)\{[\s\S]*?\n\}(?=\nif\(wvMsxHost)/.exec(cinema)[0];
+ let called=0, reports=[];
+ r.ctx.window.top=r.ctx.window;r.ctx.document={referrer:''};
+ r.ctx.wvMsxBridge=()=>{called++;throw Error('No parent window access')};
+ r.ctx.post=(_,d)=>{reports.push(d);return Promise.resolve()};
+ vm.runInContext(trace+"\nwvMsxTrace('watch');",r.ctx);
+ assert.equal(called,0);
+ assert.equal(reports[0].handoff_mode,'web_remux');
+ assert.equal(reports[0].msx_bridge_status,'not_required');
+ assert.equal(reports[0].window_is_top,true);
+ console.log('MSX Cinema: validated package, one terminal HLS fault and parent-free telemetry');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+
+(async()=>{
+ const rated={code:429,diagnostic:'upstream_rate_limited',upstream_status:429,retry_after_ms:100};
+ const can=type=>type.includes('mpegurl')||type.includes('hvc1.2.')?'probably':'';
+ const hevc={...base,width:3824,height:1584};
+ let r=runtime({meta:hevc,probeError:rated,can});
+ r.ctx.wvWebVodLaunch(item,false);
+ await delay();
+ assert.equal(r.requests.length,1);
+ assert.match(r.messages.at(-1),/provedor limitou.*429/i);
+ assert.equal(r.ctx.wvWebVodRetryLocked(item),true);
+ await new Promise(resolve=>setTimeout(resolve,520));
+ assert.equal(r.requests.filter(([url])=>url.endsWith('/probe')).length,2,'only one automatic retry');
+ assert.equal(r.requests.filter(([url])=>url.endsWith('/compat')||url.endsWith('/start')).length,0);
+ assert.match(r.ctx.lastMedia.wvVod,/HTTP 429/);
+ assert.doesNotMatch(r.ctx.lastMedia.wvVod,/WV-4K-DECODER|who\.example/);
+
+ r=runtime({meta:hevc,can,startError:rated});
+ r.ctx.wvWebVodLaunch(item,false);
+ await new Promise(resolve=>setTimeout(resolve,550));
+ assert.equal(r.requests.filter(([url])=>url.endsWith('/start')).length,2);
+ assert.equal(r.starts.length,1);
+ assert.ok(r.starts[0]._wvWebVodIssue.includes('HTTP 429'));
+
+ r=runtime({meta:hevc,can,startError:{...rated,retry_after_ms:12000}});
+ r.ctx.wvWebVodLaunch(item,false);await delay();
+ assert.equal(r.ctx.wvWebVodRetryLocked(item),true);
+ assert.equal(r.starts.length,1,'shows diagnostic without opening the original route');
+ assert.ok(r.starts[0]._wvWebVodIssue.includes('HTTP 429'));
+ assert.equal(r.requests.filter(([url])=>url.endsWith('/compat')).length,0);
+ assert.equal(r.ctx.wvWebVodOriginal(item,false,r.ctx.wvWebVodContext,0,true),false);
+
+ r=runtime({meta:hevc,can,providerError:{...rated,retry_after_ms:12000}});
+ r.ctx.wvWebVodLaunch(item,false);await delay();
+ r.ctx.chosen={...item,_wvWebVodRoute:'Original'};r.ctx.playing=true;
+ r.v._wvMetric={failure:'FORMAT',mediaErrorCode:4,mediaErrorMessage:'MEDIA_ERR_SRC_NOT_SUPPORTED'};
+ assert.equal(r.ctx.wvWebVodOnFault(r.v,r.ctx.chosen),true);
+ await delay();
+ assert.match(r.v._wvMetric.wvVod,/HTTP 429/);
+ assert.doesNotMatch(r.v._wvMetric.wvVod,/WV-4K-DECODER/);
+ assert.equal(r.requests.filter(([url])=>url.endsWith('/compat')).length,0);
+
+ const alternative={alternative_url:native.replace(/mkv$/,'mp4'),quality:'Full HD'};
+ r=runtime({meta:hevc,can,reply:alternative,ua:'Linux AFTM',startError:{diagnostic:'ffmpeg_failed'}});
+ r.ctx.wvWebVodLaunch(item,false);await delay();
+ assert.ok(r.requests.some(([url,data])=>url.endsWith('/compat')&&data.preflight));
+ assert.equal(r.starts[0]._wvWebVodRoute,'Versão do catálogo');
+ r=runtime({meta:hevc,can,reply:alternative,ua:'SMART-TV Tizen',startError:{diagnostic:'ffmpeg_failed'}});
+ r.ctx.wvWebVodLaunch(item,false);await delay();
+ assert.equal(r.requests.filter(([url])=>url.endsWith('/compat')).length,0,'FFmpeg failure alone is not a hardware test on a 4K TV');
+
+ r=runtime({meta:hevc,can,reply:alternative});
+ r.ctx.wvWebVodLaunch(item,false);await delay();
+ r.ctx.chosen={...item,_wvWebVodRoute:'Original'};r.ctx.playing=true;
+ r.v._wvMetric={failure:'FORMAT',mediaErrorCode:4,mediaErrorMessage:'MEDIA_ERR_SRC_NOT_SUPPORTED',bufferAhead:1.3};
+ assert.equal(r.ctx.wvWebVodOnFault(r.v,r.ctx.chosen),true);
+ await delay();
+ assert.match(r.v._wvMetric.wvVod,/WV-4K-DECODER/);
+ assert.equal(r.ctx.chosen._wvWebVodRoute,'Versão do catálogo');
+ assert.equal(r.ctx.wvWebVodUhdDecode({...r.v._wvMetric,firstFrameMs:0},hevc,item),'');
+ console.log('MSX upstream cooldown: bounded retry, code 4 and preserved 4K on capable TVs');
+})().catch(e=>{console.error(e);process.exitCode=1});

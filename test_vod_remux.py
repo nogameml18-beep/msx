@@ -88,6 +88,45 @@ time.sleep(20)
             self.assertTrue(engine.stop(sid,owner='one'))
             self.assertEqual(engine.result(sid,owner='one'),('missing',None))
 
+    def test_compat_hls_package_rejects_mismatched_or_truncated_transport(self):
+        from types import SimpleNamespace
+        engine=RemuxEngine('http://127.0.0.1:55321')
+        self.addCleanup(engine.close)
+        with tempfile.TemporaryDirectory() as work:
+            path=Path(work)
+            row=SimpleNamespace(path=path,legacy_transport=True,compat_device='device')
+            manifest=path/'index.m3u8'
+            segment=path/'seg-000000.ts'
+            prefix=b'#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n'
+            manifest.write_bytes(prefix+b'seg-000000.m4s\n')
+            (path/'seg-000000.m4s').write_bytes(b'not a TS segment')
+            self.assertEqual(engine._initial_package(row),'manifest_invalid')
+            manifest.write_bytes(prefix+b'seg-000000.ts\n')
+            segment.write_bytes(b'\x47'+bytes(187)+b'\x47')
+            self.assertEqual(engine._initial_package(row),'first_segment_invalid')
+            segment.write_bytes((b'\x47'+bytes(187))*4)
+            self.assertIsNone(engine._initial_package(row))
+
+    def test_compat_sigkill_is_reported_without_assuming_oom(self):
+        with tempfile.TemporaryDirectory() as work:
+            tool=Path(work)/'fake_ffmpeg'
+            tool.write_text(f'#!{sys.executable}\nimport os,signal;os.kill(os.getpid(),signal.SIGKILL)\n')
+            tool.chmod(0o700)
+            engine=RemuxEngine('http://127.0.0.1:55321',ffmpeg=str(tool))
+            self.addCleanup(engine.close)
+            log=io.StringIO()
+            with contextlib.redirect_stdout(log):
+                sid=engine.start(engine.origin+MOVIE,MediaInfo('hevc','aac','matroska',12,width=3840,height=2160),
+                                 owner='one',compat=True,device='fixture')
+                until=time.monotonic()+2
+                while time.monotonic()<until and engine.result(sid,owner='one')[0]!='failed':
+                    time.sleep(.02)
+            self.assertEqual(engine.result(sid,owner='one'),('failed','ffmpeg_killed'))
+            report=next(json.loads(line.split(' remux ',1)[1]) for line in log.getvalue().splitlines()
+                        if '"state":"failed"' in line)
+            self.assertEqual((report['exit_code'],report['stderr_summary'],report['layer']),
+                             (-9,'process_sigkill','3_server_h264_compat'))
+
     def test_process_failure_diagnostic_never_logs_raw_ffmpeg_input(self):
         with tempfile.TemporaryDirectory() as work:
             tool=Path(work)/'fake_ffmpeg'

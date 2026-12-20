@@ -13,7 +13,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from tv_media_relay import NATIVE_PREFIX, native_range
+from tv_media_relay import NATIVE_PREFIX, OriginFailure, native_range
 from vod_remux import RemuxEngine, RemuxError, diagnostic, log_outcome
 
 PREFIX='/api/device/vod/remux/'
@@ -47,6 +47,7 @@ class Session:
     offset: float
     compat: bool = False
     info: object = None
+    provider: str = ''
 
 
 class InternalInput:
@@ -85,12 +86,79 @@ class InternalInput:
                 except OSError:pass
 
 
+class ProviderLimited(Exception):
+    def __init__(self, remaining):
+        # Cap only the presentation value (IEEE safe integer), not the actual
+        # provider deadline. Long Retry-After must never be shortened here.
+        self.remaining=remaining
+        self.ms=min(math.ceil(remaining*1000),2**53-1)
+        super().__init__('upstream_rate_limited')
+
+
+def provider_reply(h,error,*,status=429,headers=None):
+    return h.send(status,{'error':'O provedor limitou novas conexões','diagnostic':'upstream_rate_limited',
+        'upstream_status':429,'retry_after_ms':error.ms,**({'state':'failed'} if status==200 else {})},
+        headers={'Retry-After':str(math.ceil(error.remaining)),'Cache-Control':'private, no-store',**(headers or {})})
+
+
 class RelayAccess:
     def __init__(self):
         self.lock=threading.RLock()
         self.condition=threading.Condition(self.lock)
         self.original=Counter()
         self.readers={}
+        self.providers=set()
+        self.cooldowns={}
+
+    @staticmethod
+    def provider_key(row,upstream):
+        url=urlsplit(upstream)
+        # Scope by authorized device/playlist owner + upstream authority,
+        # not by ticket, revision or title. Never log the key or the address.
+        return digest(repr((row.device,row.owner,url.hostname,url.port or (443 if url.scheme=='https' else 80))))
+
+    def provider_check(self,key):
+        with self.condition:
+            until,_,_=self.cooldowns.get(key,(0,0,0))
+            remaining=until-time.monotonic()
+            if remaining>0:raise ProviderLimited(remaining)
+
+    def _rate_limited(self,key,error):
+        now=time.monotonic()
+        _,hits,expires=self.cooldowns.get(key,(0,0,0))
+        hits=min(5,hits+1) if now<expires else 1
+        delay=max(error.retry_after,2**hits+secrets.randbelow(500)/1000)
+        self.cooldowns[key]=(now+delay,hits,now+delay+120)
+        return ProviderLimited(delay)
+
+    @contextlib.contextmanager
+    def provider(self,key,waiter):
+        started=time.monotonic()
+        with self.condition:
+            now=started
+            for stale, (_,_,expiry) in tuple(self.cooldowns.items()):
+                if now>=expiry:del self.cooldowns[stale]
+            self.provider_check(key)
+            while key in self.providers:
+                if waiter is not None and waiter.closed:
+                    raise ConnectionAbortedError('Remux input disconnected')
+                remaining=4-(time.monotonic()-started)
+                if remaining<=0:raise RuntimeError('Limite do transporte VOD atingido')
+                self.condition.wait(min(.05,remaining))
+                self.provider_check(key)
+            if len(self.providers | self.cooldowns.keys())>=1024 and key not in self.cooldowns:
+                raise RuntimeError('Limite do transporte VOD atingido')
+            self.providers.add(key)
+        try:
+            yield
+        except OriginFailure as error:
+            if error.status!=429:raise
+            with self.condition:
+                raise self._rate_limited(key,error) from None
+        finally:
+            with self.condition:
+                self.providers.discard(key)
+                self.condition.notify_all()
 
     @contextlib.contextmanager
     def allow(self,server,row,upstream,client):
@@ -118,15 +186,20 @@ class RelayAccess:
 
 
 class RemuxHttp:
+    input_wait_seconds=4
+    startup_input_wait_seconds=7
+
     def __init__(self,port,*,access=None,engine_factory=RemuxEngine):
         self.loopback_power=secrets.token_urlsafe(32)
         self.loopback_host='127.0.0.1:'+str(port)
         self.loopback='http://'+self.loopback_host
         self.engine=engine_factory(self.loopback,request_secret=self.loopback_power)
         access=access or RelayAccess()
+        self.access=access
         self.lock=access.lock
         self.sessions={}
         self.preparing=Counter()
+        self.input_preparing=Counter()
         self.original=access.original
         self.original_readers=access.readers
         self.starts={}
@@ -145,25 +218,44 @@ class RemuxHttp:
         return (h.client_address[0]=='127.0.0.1' and hosts==[self.loopback_host] and len(headers)==1
                 and headers[0].isascii() and secrets.compare_digest(headers[0],self.loopback_power))
 
-    def _wait_for_input_locked(self,source,*,include_original=True):
-        # Child reconnects and HTTP Range seek handoffs can outlast 750 ms.
-        # Do not admit two origin connections or consume an unbounded slot.
-        deadline=time.monotonic()+4
-        while source in self.inputs or include_original and self.original[source]:
+    def input_layer(self,ticket):
+        with self.lock:
+            return '3_server_h264_compat' if any(entry.compat and entry.ticket==ticket for entry in self.sessions.values()) else '1_native_4k'
+
+    def _startup_input_owned(self,source,owner):
+        # The queue is shared across all tickets for a source, but only an
+        # authenticated job for this device/source gets the startup grace.
+        return bool(owner and (self.input_preparing[source,owner] or any(
+            entry.source==source and entry.owner==owner and
+            self.engine.input_starting(sid,owner=owner)
+            for sid,entry in self.sessions.items())))
+
+    def _wait_for_input_locked(self,source,*,include_original=True,waiter=None,owner=None):
+        started=time.monotonic()
+        while True:
+            if waiter is not None:
+                waiter.disconnect_if_gone()
+                if waiter.closed:raise ConnectionAbortedError('Remux input disconnected')
+            if source not in self.inputs and not (include_original and self.original[source]):
+                return True
             entry=self.inputs.get(source)
             if entry:entry.disconnect_if_gone()
-            remaining=deadline-time.monotonic()
+            elapsed=time.monotonic()-started
+            limit=self.input_wait_seconds
+            if (waiter is not None and elapsed>=limit and self._startup_input_owned(source,owner)):
+                limit=self.startup_input_wait_seconds
+            remaining=limit-elapsed
             if remaining<=0:return False
             self.input_condition.wait(min(.025,remaining))
-        return True
 
     @contextlib.contextmanager
     def internal_input(self,row,upstream,client):
         source=self.source_key(row,upstream)
         entry=None
+        waiter=InternalInput(client)
         with self.input_condition:
-            if self._wait_for_input_locked(source):
-                entry=self.inputs[source]=InternalInput(client)
+            if self._wait_for_input_locked(source,waiter=waiter,owner=row.tokenhash):
+                entry=self.inputs[source]=waiter
         try:yield entry
         finally:
             if entry is not None:
@@ -199,10 +291,10 @@ class RemuxHttp:
 
     @staticmethod
     @contextlib.contextmanager
-    def grant(h,tickets,input_ref,owner):
+    def grant(h,tickets,input_ref,owner,*,allow_manifest=False):
         ticket,filename=input_ref
         with tickets.lease(ticket,filename,h.authorized_tv_media,native=True) as (row,upstream,is_manifest):
-            if row.root!=filename or is_manifest or not secrets.compare_digest(row.tokenhash,owner):
+            if row.root!=filename or is_manifest and not allow_manifest or not secrets.compare_digest(row.tokenhash,owner):
                 raise PermissionError('Sessão de vídeo inválida')
             yield row,upstream
 
@@ -242,11 +334,14 @@ class RemuxHttp:
                 else:start.users+=1
             else:start=None
             self.preparing[source]+=1
+            self.input_preparing[source,owner]+=1
         try:
             yield start
         finally:
             with self.lock:
                 self._release(self.preparing,source)
+                self._release(self.input_preparing,(source,owner))
+                self.input_condition.notify_all()
                 if start:
                     start.users-=1
                     if not start.users and self.starts.get(owner) is start:
@@ -300,6 +395,14 @@ class RemuxHttp:
                     record=self.sessions.get(sid)
                     if action=='status':
                         state,reason=self.engine.result(sid,owner=owner)
+                        if record and record.owner==owner and record.provider and state in ('starting','failed'):
+                            try:self.access.provider_check(record.provider)
+                            except ProviderLimited as error:
+                                if state=='starting':
+                                    self.engine.abort_provider_limit(sid,owner=owner,retry_after_ms=error.ms)
+                                limited=error
+                            else:limited=None
+                        else:limited=None
                         if state=='missing' and record and record.owner==owner:self.sessions.pop(sid,None)
                     elif record and secrets.compare_digest(record.owner,owner):
                         self.sessions.pop(sid,None)
@@ -307,11 +410,13 @@ class RemuxHttp:
                             if alias:self._remember_cancel(owner,alias)
                         self.engine.stop(sid,owner=owner)
             if action=='status':
+                if limited:return provider_reply(h,limited,status=200)
                 progress=self.engine.progress(sid,owner=owner) if record and record.compat else {}
                 return h.send(200,{'state':state,**({'progress':progress} if progress else {}),
+                                  **({'package':'validated'} if state=='ready' and record and record.compat else {}),
                                   **({'diagnostic':diagnostic(reason)} if reason else {})})
             return h.send(200,{'ok':True})
-        if action not in ('probe','start','compat'):return h.send(404,{'error':'Não encontrado'})
+        if action not in ('probe','start','compat','provider-status'):return h.send(404,{'error':'Não encontrado'})
         fields={'token','native_video_url'}|({'offset','attempt'} if action in ('start','compat') else set())
         if action=='compat':fields.add('preflight')
         if 'preflight' in data and data['preflight'] is not True:
@@ -323,18 +428,25 @@ class RemuxHttp:
         if set(data)-fields or not isinstance(raw,str) or len(raw)>400 or not raw.startswith(origin+NATIVE_PREFIX):
             return h.send(400,{'error':'Referência de vídeo inválida'})
         ref=raw[len(origin+NATIVE_PREFIX):].split('/')
-        if len(ref)!=2 or not TOKEN.fullmatch(ref[0]) or not NATIVE_RESOURCE.fullmatch(ref[1]):
+        if (len(ref)!=2 or not TOKEN.fullmatch(ref[0]) or
+                not (NATIVE_RESOURCE.fullmatch(ref[1]) or action=='provider-status' and re.fullmatch(r'[a-f0-9]{32}\.m3u8',ref[1]))):
             return h.send(400,{'error':'Referência de vídeo inválida'})
         offset=data.get('offset',0)
         if type(offset) not in (int,float) or not 0<=offset<=172800 or not math.isfinite(offset):
             return h.send(400,{'error':'Posição inválida'})
         if not h.rate(('vod-remux',owner),24,60) or not h.rate('vod-remux-global',180,60):
             return h.send(429,{'error':'Aguarde antes de tentar novamente'})
+        provider=None
+        catalog_match=None
+        began=time.monotonic()
         try:
-            with self.grant(h,tickets,ref,owner) as (row,upstream):
+            with self.grant(h,tickets,ref,owner,allow_manifest=action=='provider-status') as (row,upstream):
                 # Credentials never enter argv/manifest/diagnostic. The cached
                 # identity changes when a new authorized catalog is published.
                 source=self.source_key(row,upstream)
+                provider=self.access.provider_key(row,upstream)
+            self.access.provider_check(provider)
+            if action=='provider-status':return h.send(200,{'state':'available'},headers={'Cache-Control':'private, no-store'})
             if action=='compat' and not (row.vod_playback_attempted or data.get('preflight') is True and row.vod_uhd_probed):
                 # Also accept a prior owned HLS remux that the browser tried.
                 with self.lock:
@@ -353,6 +465,7 @@ class RemuxHttp:
                                if e.owner==owner and e.source==source and e.info is not None
                                and self.engine.result(sid,owner=owner)[0] in ('starting','ready')),None)
                 if info is None:info=self.engine.probe(address,cache_key=source)
+                self.access.provider_check(provider)
                 with self.grant(h,tickets,ref,owner):
                     pass
                 if action=='compat':
@@ -362,8 +475,10 @@ class RemuxHttp:
                         raise PermissionError('Mídia fora do modo 4K')
                     # Resolve from active authorized catalogue instead of a client URL.
                     alternative=h.vod_compat_alternative(row,token)
-                    log_outcome('catalog_match','matched' if alternative else 'no_match',metrics={'layer':'2_catalog_fhd_fallback'})
-                    if alternative:return h.send(200,alternative)
+                    log_outcome('catalog_match','matched' if alternative else 'no_match',metrics={'layer':'2_catalog_fhd_fallback',
+                        'fallback_reason':None if alternative else 'no_catalog_equivalent'})
+                    catalog_match='matched' if alternative else 'no_match'
+                    if alternative:return h.send(200,{**alternative,'catalog_match':catalog_match})
                     # A mere capability hint is not a decode failure. Use CPU
                     # before playback only for explicitly identified AFTM.
                     if data.get('preflight') is True and not legacy:
@@ -387,24 +502,41 @@ class RemuxHttp:
                                     self.sessions.pop(stale,None)
                                     self.engine.stop(stale,owner=owner)
                         if sid is None:
+                            self.access.provider_check(provider)
                             sid=(self.engine.start(address,info,offset=offset,owner=owner,compat=True,device=row.device,**({'legacy':True} if legacy else {}))
                                  if action=='compat' else self.engine.start(address,info,offset=offset,owner=owner))
-                            self.sessions[sid]=Session(owner,*ref,{attempt},source,offset,action=='compat',info)
+                            self.sessions[sid]=Session(owner,*ref,{attempt},source,offset,action=='compat',info,provider)
                 else:sid=None
             if action=='probe':return self.probe_response(h,row,info)
             if sid is None:return h.send(400,{'error':'Posição inválida'})
             return h.send(200,{'url':origin+PREFIX+sid+'/index.m3u8','session':sid,
-                               'offset':offset,'duration':info.duration,**({'transport':'mpegts'} if legacy else {})})
+                               'offset':offset,'duration':info.duration,**({'transport':'mpegts'} if legacy else {}),
+                               **({'catalog_match':catalog_match} if catalog_match else {})})
         except PermissionError:return h.send(403,{'error':'Sessão de vídeo inválida'})
+        except ProviderLimited as error:
+            return self.rate_limited(h,action,error,began)
         except RemuxError as e:
+            if provider:
+                try:self.access.provider_check(provider)
+                except ProviderLimited as error:return self.rate_limited(h,action,error,began)
             code=diagnostic(e.code)
             if action in ('start','compat'):log_outcome('start','failed',code,metrics=getattr(e,"metrics",None))
             capacity=code in ('busy','probe_busy','storage','compat_busy')
             status=409 if code=='attempt_cancelled' else 429 if capacity else 502
-            return h.send(status,{'error':'Não foi possível preparar este formato','diagnostic':code})
+            return h.send(status,{'error':'Não foi possível preparar este formato','diagnostic':code,
+                                  **({'catalog_match':catalog_match} if catalog_match else {})})
         except (OSError,RuntimeError,ValueError):
             log_outcome(action,'failed','service_unavailable')
             return h.send(503,{'error':'Preparação de vídeo temporariamente indisponível','diagnostic':'service_unavailable'})
+
+    @staticmethod
+    def rate_limited(h,action,error,began):
+        if action!='provider-status':
+            log_outcome(action,'deferred','upstream_rate_limited',metrics={
+                'layer':'3_server_h264_compat' if action=='compat' else '1_native_4k',
+                'upstream_status':429,'retry_after_ms':error.ms,'fallback_reason':'upstream_rate_limited',
+                'elapsed_ms':round((time.monotonic()-began)*1000)})
+        return provider_reply(h,error)
 
     def serve(self,h,path,tickets):
         try:origin=h.origin()
@@ -432,6 +564,9 @@ class RemuxHttp:
         while handle is None and time.monotonic()<until and self.engine.result(sid,owner=owner)[0]=='starting':
             time.sleep(.08);handle=self.engine.open(sid,name,owner=owner)
         if handle is None:
+            if entry.provider:
+                try:self.access.provider_check(entry.provider)
+                except ProviderLimited as error:return provider_reply(h,error)
             state,reason=self.engine.result(sid,owner=owner)
             if state=='failed':
                 return h.send(502,b'','text/plain',{'X-WV-Remux-Diagnostic':diagnostic(reason)})
@@ -518,6 +653,7 @@ def for_handler(h,create=False,server_class=None):
             try:
                 ext=RemuxHttp(listener.server_address[1],access=relay_access(server));ext.input_http=listener
                 listener.wv_remux=ext
+                listener.wv_remux_access=ext.access
                 threading.Thread(target=listener.serve_forever,daemon=True,name='wv-remux-input').start()
                 server.wv_remux=ext
             except BaseException:

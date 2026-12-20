@@ -14,6 +14,7 @@ import re
 import secrets
 import selectors
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -40,7 +41,8 @@ _DIAGNOSTICS = frozenset({
     'manifest_too_large','init_segment_missing','init_segment_empty','first_segment_missing',
     'first_segment_empty','ffmpeg_failed','audio_unsupported','container_unsupported','output_limit',
     'dolby_vision_requires_decoder','service_unavailable','attempt_cancelled',
-    'compat_disabled','compat_busy','compat_unsupported',
+    'init_segment_invalid','first_segment_invalid','ffmpeg_killed','ffmpeg_oom',
+    'compat_disabled','compat_busy','compat_unsupported','upstream_rate_limited',
 })
 
 
@@ -52,7 +54,9 @@ def _stderr_class(stderr):
     # Only our fixed labels may enter logs; never include a string from the child.
     raw = bytes(stderr).lower()
     rules = (
+        ('out_of_memory', (b'cannot allocate memory', b'out of memory', b'memory allocation failed')),
         ('input_timeout', (b'connection timed out', b'operation timed out')),
+        ('input_rate_limited', (b'http error 429', b'server returned 429')),
         ('input_http_rejected', (b'http error', b'server returned')),
         ('input_truncated', (b'partial file', b'end of file')),
         ('audio_unsupported', (b'decoder (codec', b'error while opening encoder',
@@ -85,6 +89,13 @@ def log_outcome(stage, state, reason=None, *, metrics=None):
     row={'stage':stage,'state':state}
     if reason:row['diagnostic']=diagnostic(reason)
     if metrics:row.update(metrics)
+    row.setdefault('layer','1_native_4k')
+    row.setdefault('upstream_status',429 if row.get('stderr_summary')=='input_rate_limited' else None)
+    for field in ('retry_after_ms','wait_ms','elapsed_ms','exit_code'):row.setdefault(field,None)
+    row.setdefault('stderr_category',row.get('stderr_summary'))
+    row.setdefault('segments_ready',row.get('segments'))
+    row.setdefault('bytes_out',row.get('bytes'))
+    row.setdefault('fallback_reason',row.get('diagnostic'))
     print('msx_vod remux '+json.dumps(row,separators=(',',':')),flush=True)
 
 
@@ -305,10 +316,10 @@ class RemuxEngine:
             raise RemuxError('invalid_input')
         return input_url
 
-    def _input(self, url: str, *, demuxer='') -> list[str]:
+    def _input(self, url: str, *, demuxer='', startup=False) -> list[str]:
         args = ['-max_alloc',str(96*_MIB),'-protocol_whitelist','http,tcp',
                 '-format_whitelist',_DEMUXERS,'-max_streams','40',
-                '-max_redirects','0','-rw_timeout','5000000']
+                '-max_redirects','0','-rw_timeout','11000000' if startup else '5000000']
         if self.request_secret:
             args += ['-headers',f'X-WV-Remux-Input: {self.request_secret}\r\n']
         return args + (['-f',demuxer] if demuxer in ('matroska','mov') else []) + ['-i',url]
@@ -448,6 +459,7 @@ class RemuxEngine:
         except (ValueError, TypeError, AttributeError, OverflowError):
             reason = 'probe_failed'
         finally:
+            if info is None and stats.get('stderr_summary')=='input_rate_limited':reason='upstream_rate_limited'
             with self._lock:
                 if self._closed.is_set():
                     info, reason = None, 'closed'
@@ -516,13 +528,15 @@ class RemuxEngine:
                     '-fflags','+genpts','-threads','1','-readrate','1.0',
                     '-probesize','8388608' if info.recovered_input else '1048576',
                     '-analyzeduration','4500000' if info.recovered_input else '1000000']
-            if not compat and self._can_burst():
-                args += ['-readrate_initial_burst','4']
+            if self._can_burst():
+                # Allow only the first short GOP to arrive unthrottled for
+                # compatibility output; keep subsequent input paced at 1x.
+                args += ['-readrate_initial_burst','2.5' if compat else '4']
             if offset:
                 args += ['-ss',f'{offset:.3f}']
             if compat:
                 args += ['-filter_threads','1']
-            args += [*self._input(url,demuxer=info.demuxer_hint),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
+            args += [*self._input(url,demuxer=info.demuxer_hint,startup=True),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
                      '-map_metadata','-1','-map_chapters','-1']
             if compat:
                 args += _compat_output(info,min(720,self.compat_height) if legacy else self.compat_height,self.compat_threads,legacy=legacy)
@@ -619,6 +633,9 @@ class RemuxEngine:
     @staticmethod
     def _process_failure(s: _Session) -> str:
         label = _stderr_class(s.stderr)
+        if label=='input_rate_limited':return 'upstream_rate_limited'
+        if label=='out_of_memory':return 'ffmpeg_oom'
+        if s.process.returncode==-signal.SIGKILL:return 'ffmpeg_killed'
         return label if label in ('audio_unsupported','container_unsupported') else 'ffmpeg_failed'
 
     @staticmethod
@@ -640,6 +657,35 @@ class RemuxEngine:
                         bytes=size, segments=nseg, exit_code=s.process.poll(),
                         stderr_summary=_stderr_class(s.stderr))
 
+    @staticmethod
+    def _compatible_asset(path, size, *, kind, legacy):
+        # Check container framing, not decode capability. Only read headers,
+        # even for large fMP4 boxes; the transport is generated by FFmpeg.
+        try:
+            with path.open('rb') as stream:
+                if legacy:
+                    packets=stream.read(188*3)
+                    return size%188==0 and len(packets)==188*3 and packets[::188]==b'\x47'*3
+                required=(b'ftyp',b'moov') if kind=='init_segment' else (b'moof',b'mdat')
+                seen=[]
+                offset=0
+                for _ in range(32):
+                    if offset+8>size:break
+                    stream.seek(offset)
+                    header=stream.read(8)
+                    span=int.from_bytes(header[:4],'big')
+                    width=8
+                    if span==1:
+                        span=int.from_bytes(stream.read(8),'big')
+                        width=16
+                    if span<width or offset+span>size:return False
+                    if span>width and header[4:8] in required:seen.append(header[4:8])
+                    offset+=span
+                    if tuple(seen)==required:return True
+        except OSError:
+            pass
+        return False
+
     def _initial_package(self, s: _Session) -> str | None:
         try:
             with (s.path/'index.m3u8').open('rb') as stream:
@@ -654,21 +700,45 @@ class RemuxEngine:
         if not first or b'#EXTINF:' not in data:
             return 'first_segment_missing'
         names=[(first[0].decode('ascii'),'first_segment')]
+        if s.compat_device is not None:
+            # Reject the first manifest entry rather than skipping an invalid
+            # reference to pick up a later segment which HLS.js will not start on.
+            lines=data.splitlines()
+            uris=[line for line in lines if line and not line.startswith(b'#')]
+            suffix=b'ts' if s.legacy_transport else b'm4s'
+            segment_line=lines.index(first[0])
+            if (lines[0]!=b'#EXTM3U' or not uris or uris[0]!=first[0] or
+                    not all(re.fullmatch(rb'seg-[0-9]{6}\.'+suffix,line) for line in uris) or
+                    not re.fullmatch(rb'#EXTINF:[0-9]+(?:\.[0-9]+)?,.*',lines[segment_line-1]) or
+                    not re.search(rb'^#EXT-X-TARGETDURATION:[1-9][0-9]*$',data,re.M)):
+                return 'manifest_invalid'
         if not s.legacy_transport:names.insert(0,('init.mp4','init_segment'))
         for name,kind in names:
+            path=s.path/name
             try:
-                meta=(s.path/name).lstat()
+                meta=path.lstat()
             except OSError:
                 return kind+'_missing'
             if not stat.S_ISREG(meta.st_mode):return kind+'_missing'
             if not meta.st_size:return kind+'_empty'
             if meta.st_size>self.max_asset_bytes:return 'output_limit'
+            if s.compat_device is not None and not self._compatible_asset(
+                    path,meta.st_size,kind=kind,legacy=s.legacy_transport):
+                return kind+'_invalid'
         return None
 
-    def _fail(self, sid, s, reason):
+    def _fail(self, sid, s, reason, *, details=None):
         metrics = self._session_stats(s)
+        if details:metrics.update(details)
         self._drop(sid)
-        metrics.update(exit_code=s.process.returncode,stderr_summary=_stderr_class(s.stderr))
+        label=_stderr_class(s.stderr)
+        rc=s.process.returncode
+        # SIGKILL can be an OOM, a supervisor stop, or our own timeout cleanup.
+        # Never infer OOM from the signal, or label our own cleanup as a crash.
+        if reason=='ffmpeg_killed' and label in ('none','unclassified'):label='process_sigkill'
+        metrics.update(exit_code=rc,stderr_summary=label)
+        if s.compat_device is not None:
+            metrics.update(layer='3_server_h264_compat',transport='mpegts' if s.legacy_transport else 'fmp4')
         self._failures[sid]=(s.owner,reason,time.monotonic()+60)
         while len(self._failures)>128:self._failures.popitem(last=False)
         log_outcome('start' if not s.ready else 'segment','failed',reason,metrics=metrics)
@@ -683,7 +753,9 @@ class RemuxEngine:
             why=self._initial_package(s)
             if not why:
                 s.ready=True
-                log_outcome('start','ready',metrics=self._session_stats(s))
+                metrics=self._session_stats(s)
+                if s.compat_device is not None:metrics['layer']='3_server_h264_compat'
+                log_outcome('start','ready',metrics=metrics)
             elif rc==0 or self._startup_expired(s):
                 if rc is None and why=='manifest_missing':why='remux_startup_timeout'
                 self._fail(sid,s,why)
@@ -742,6 +814,22 @@ class RemuxEngine:
             return None
         s = self._sessions.get(session_id)
         return s if s is not None and s.owner == owner else None
+
+    def abort_provider_limit(self,session_id,*,owner,retry_after_ms):
+        # Retain the typed failure tombstone so successive polls classify
+        # this as an upstream limit even after releasing the encoder slot.
+        with self._lock:
+            job=self._owned(session_id,owner)
+            if job:
+                self._fail(session_id,job,'upstream_rate_limited',details={
+                    'upstream_status':429,'retry_after_ms':retry_after_ms})
+
+    def input_starting(self, session_id: str, *, owner=None) -> bool:
+        # Passive: used under the input condition and must not clean up jobs
+        # synchronously or touch their expiry/first-segment deadline.
+        with self._lock:
+            job=self._owned(session_id,owner)
+            return bool(job and not job.ready and job.process.poll() is None)
 
     def result(self, session_id: str, *, owner=None) -> tuple[str,str | None]:
         if not isinstance(session_id,str):
