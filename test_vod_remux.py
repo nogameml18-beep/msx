@@ -322,6 +322,37 @@ class RemuxIntegrationTests(unittest.TestCase):
         self.assertGreater(len(after),1)
         self.assertEqual(hashes(old)[:len(after)],after)
 
+    def test_compat_transcodes_hdr_scopes_slots_and_cleans_up(self):
+        if self.hdr is None:
+            self.skipTest('synthetic x265 HDR fixture unavailable')
+        url = self.url.replace('.mkv','.mp4')
+        info = self.engine.probe(url)
+        session = self.engine.start(url,info,owner='device-a',compat=True,device='A')
+        record = self.engine._sessions[session]
+        with self.assertRaisesRegex(RemuxError,'compat_busy'):
+            self.engine.start(url,info,owner='device-b',compat=True,device='B')
+        self.assertIsNone(self.engine.open(session,'index.m3u8',owner='device-b'))
+        converted = self.wait_fragment(session)
+        video,audio=json.loads(subprocess.run(['ffprobe','-v','error','-show_streams',
+            '-of','json','-i','-'],input=converted,capture_output=True,check=True,timeout=8).stdout)['streams']
+        self.assertEqual((video['codec_name'],video['width'],video['height'],video['pix_fmt']),
+                         ('h264',1280,720,'yuv420p'))
+        self.assertEqual((video['color_transfer'],video['color_primaries']),('bt709','bt709'))
+        self.assertEqual((audio['codec_name'],audio['channels']),('aac',2))
+        self.assertTrue(self.engine.stop(session,owner='device-a'))
+        self.assertFalse(record.path.exists())
+        self.assertIsNotNone(record.process.poll())
+        # Status/manifest polling alone must not keep a compatibility slot alive.
+        self.engine.idle_timeout=.3
+        again = self.engine.start(url,info,owner='device-b',compat=True,device='B')
+        record = self.engine._sessions[again]
+        deadline=time.monotonic()+3
+        while self.engine.result(again,owner='device-b')[0]!='missing' and time.monotonic()<deadline:
+            time.sleep(.05)
+        self.assertEqual(self.engine.result(again,owner='device-b')[0],'missing')
+        self.assertFalse(record.path.exists())
+        self.assertIsNotNone(record.process.poll())
+
     def test_idle_reaping_stops_process_and_removes_session(self):
         # The detached viewer cannot hold a worker or temp files forever.
         self.engine.idle_timeout = .2

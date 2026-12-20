@@ -45,6 +45,7 @@ class Session:
     attempts: set
     source: str
     offset: float
+    compat: bool = False
 
 
 class InternalInput:
@@ -91,7 +92,9 @@ class RelayAccess:
         with self.lock:
             service=getattr(server,'wv_remux',None)
             allowed=service is None or not service.preparing_source(source)
-            if allowed:self.original[source]+=1
+            if allowed:
+                self.original[source]+=1
+                row.vod_playback_attempted=True
         try:
             # A stop/timeout can leave an upstream read inside the loopback
             # handler. Release it before reconnecting via Original.
@@ -170,6 +173,7 @@ class RemuxHttp:
     def answer_probe(info):
         return {'video_codec':info.video_codec,'audio_codec':info.audio_codec,
                 'container':info.container,'duration':info.duration,'needs_remux':info.needs_remux,
+                'width':info.width,'height':info.height,'pixel_format':info.pixel_format,
                 'video_codec_string':info.video_codec_string,
                 'remux_video_codec_string':info.remux_video_codec_string,
                 'audio_codec_string':info.audio_codec_string,
@@ -208,11 +212,11 @@ class RemuxHttp:
     @contextlib.contextmanager
     def prepare(self,source,owner,offset,attempt,action):
         with self.lock:
-            if action=='start' and attempt and self._is_cancelled(owner,attempt):
+            if action in ('start','compat') and attempt and self._is_cancelled(owner,attempt):
                 raise RemuxError('attempt_cancelled')
             if self.original[source]:
                 raise RemuxError('busy')
-            if action=='start':
+            if action in ('start','compat'):
                 start=self.starts.get(owner)
                 if not start or (start.source,start.offset)!=(source,offset):
                     start=Start(source,offset)
@@ -287,8 +291,11 @@ class RemuxHttp:
             if action=='status':
                 return h.send(200,{'state':state,**({'diagnostic':diagnostic(reason)} if reason else {})})
             return h.send(200,{'ok':True})
-        if action not in ('probe','start'):return h.send(404,{'error':'Não encontrado'})
-        fields={'token','native_video_url'}|({'offset','attempt'} if action=='start' else set())
+        if action not in ('probe','start','compat'):return h.send(404,{'error':'Não encontrado'})
+        fields={'token','native_video_url'}|({'offset','attempt'} if action in ('start','compat') else set())
+        if action=='compat':fields.add('preflight')
+        if 'preflight' in data and data['preflight'] is not True:
+            return h.send(400,{'error':'Tentativa de vídeo inválida'})
         attempt=data.get('attempt')
         if 'attempt' in data and (not isinstance(attempt,str) or not ATTEMPT.fullmatch(attempt)):
             return h.send(400,{'error':'Tentativa de vídeo inválida'})
@@ -308,12 +315,26 @@ class RemuxHttp:
                 # Credentials never enter argv/manifest/diagnostic. The cached
                 # identity changes when a new authorized catalog is published.
                 source=self.source_key(row,upstream)
+            if action=='compat' and not (row.vod_playback_attempted or data.get('preflight') is True and row.vod_uhd_probed):
+                # Also accept a prior owned HLS remux that the browser tried.
+                with self.lock:
+                    prepared=any(e.owner==owner and e.source==source for e in self.sessions.values())
+                if not prepared:return h.send(409,{'error':'Reprodução original não tentada'})
             address=self.loopback+NATIVE_PREFIX+'/'.join(ref)
             with self.prepare(source,owner,offset,attempt,action) as start:
                 info=self.engine.probe(address,cache_key=source)
                 with self.grant(h,tickets,ref,owner):
                     pass
-                if action=='start' and (not offset or info.duration and offset<info.duration):
+                if action=='compat':
+                    if not (info.width>1920 or info.height>1080 or
+                        info.video_codec=='hevc' and '10' in info.pixel_format and row.vod_item and
+                        re.search(r'\b(?:4k|uhd|2160p)\b',row.vod_item.get('name',''),re.I)):
+                        raise PermissionError('Mídia fora do modo 4K')
+                    # Resolve from active authorized catalogue instead of a client URL.
+                    alternative=h.vod_compat_alternative(row,token)
+                    log_outcome('catalog_match','matched' if alternative else 'no_match',metrics={'layer':'2_catalog_fhd_fallback'})
+                    if alternative:return h.send(200,alternative)
+                if action in ('start','compat') and (not offset or info.duration and offset<info.duration):
                     with self.lock:
                         if self.starts.get(owner) is not start or attempt and self._is_cancelled(owner,attempt):
                             raise RemuxError('attempt_cancelled')
@@ -325,25 +346,30 @@ class RemuxHttp:
                             if state=='missing':
                                 self.sessions.pop(stale,None)
                             elif state!='failed' and entry.owner==owner:
-                                if (entry.source,entry.offset)==(source,offset):
+                                if (entry.source,entry.offset,entry.compat)==(source,offset,action=='compat'):
                                     entry.attempts.add(attempt)
                                     sid=stale
                                 else:
                                     self.sessions.pop(stale,None)
                                     self.engine.stop(stale,owner=owner)
                         if sid is None:
-                            sid=self.engine.start(address,info,offset=offset,owner=owner)
-                            self.sessions[sid]=Session(owner,*ref,{attempt},source,offset)
+                            sid=(self.engine.start(address,info,offset=offset,owner=owner,compat=True,device=row.device)
+                                 if action=='compat' else self.engine.start(address,info,offset=offset,owner=owner))
+                            self.sessions[sid]=Session(owner,*ref,{attempt},source,offset,action=='compat')
                 else:sid=None
-            if action=='probe':return h.send(200,self.answer_probe(info))
+            if action=='probe':
+                if info.width>1920 or info.height>1080:
+                    row.vod_uhd_probed=True
+                    log_outcome('probe','resolved',metrics={'layer':'1_native_4k'})
+                return h.send(200,self.answer_probe(info))
             if sid is None:return h.send(400,{'error':'Posição inválida'})
             return h.send(200,{'url':origin+PREFIX+sid+'/index.m3u8','session':sid,
                                'offset':offset,'duration':info.duration})
         except PermissionError:return h.send(403,{'error':'Sessão de vídeo inválida'})
         except RemuxError as e:
             code=diagnostic(e.code)
-            if action=='start':log_outcome('start','failed',code,metrics=getattr(e,"metrics",None))
-            capacity=code in ('busy','probe_busy','storage')
+            if action in ('start','compat'):log_outcome('start','failed',code,metrics=getattr(e,"metrics",None))
+            capacity=code in ('busy','probe_busy','storage','compat_busy')
             status=409 if code=='attempt_cancelled' else 429 if capacity else 502
             return h.send(status,{'error':'Não foi possível preparar este formato','diagnostic':code})
         except (OSError,RuntimeError,ValueError):
@@ -383,7 +409,8 @@ class RemuxHttp:
             return h.send(503 if headers else 404,b'','text/plain',headers)
         with handle:
             try:
-                with self.grant(h,tickets,(ticket,resource),owner):pass
+                with self.grant(h,tickets,(ticket,resource),owner) as (row,_):
+                    if h.command=='GET' and name.startswith('seg-'):row.vod_playback_attempted=True
             except PermissionError:
                 self.stop_for_ticket(ticket,owner)
                 return h.send(403,b'','text/plain')

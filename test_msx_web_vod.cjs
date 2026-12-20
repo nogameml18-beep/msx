@@ -10,22 +10,23 @@ const base={video_codec:'hevc',video_codec_string:'hvc1.2.4.L153.B0',remux_video
  audio_codec:'eac3',needs_remux:true,duration:1500};
 const item={kind:'movie',name:'Teste',resumeAt:130};
 const delay=()=>new Promise(resolve=>setImmediate(resolve));
-function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ticket=native,status={state:'ready'},probeError=null,timeoutNow=false}={}){
+function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ticket=native,status={state:'ready'},probeError=null,timeoutNow=false,busyFirst=false}={}){
  const requests=[],messages=[],starts=[],stops=[],v={currentTime:0,duration:50,canPlayType:can,
   seekable:{length:0},classList:{add(){}}};
  const grant={url:ticket};
  let release; const result={url:origin+'/api/device/vod/remux/'+id+'/index.m3u8',duration:meta.duration,offset:130,session:id};
  const ctx={window:{MediaSource:{isTypeSupported:mse}},navigator:{platform:'Linux',userAgent:'SMART-TV Tizen'},
   location:{protocol:'https:',host:'who.example'},wvMsxHost:true,token:'A'.repeat(43),playSerial:1,chosen:item,playing:false,
-  resumeReady:false,retryPosition:0,show(){},wvNativeVodFor:()=>grant,
+  resumeReady:false,retryPosition:0,show(){},wvNativeVodFor:()=>grant,wvNativeMediaUrl:(url)=>url.startsWith(origin)?url:'',
   itemKey:i=>String(i.name),profileDevice:'tv',profileId:'default',rev:2,
-  Date,setTimeout:(fn,ms)=>setTimeout(fn,timeoutNow&&ms===16000?4:ms),clearTimeout,
+  Date,setTimeout:(fn,ms)=>setTimeout(fn,timeoutNow&&ms===16000?4:ms===350?2:ms===4200?4:ms),clearTimeout,
   $:x=>x==='video'?v:{classList:{contains:()=>false},focus(){},querySelector:()=>({})},details(){},
   detailPlaybackStatus:m=>messages.push(m),beginFullLoading(){},mediaLoadingState(){},clearPlaybackRetry(){},
   detachMedia:(video)=>ctx.wvWebVodDetach(video),saveResume(){},wakeCinema(){},play:(arg)=>starts.push(arg),
   startFullMedia:(...args)=>starts.push(args),
   fetch:(url,opts)=>{stops.push([url,JSON.parse(opts.body)]);return Promise.resolve({})},
   boundedCheck:(url,data)=>{requests.push([url,data]);
+   if(url.endsWith('probe')&&busyFirst){busyFirst=false;return Promise.reject({code:429,diagnostic:'busy'})}
    if(url.endsWith('probe'))return probeError?Promise.reject(probeError):Promise.resolve(meta);
    if(url.endsWith('status'))return Promise.resolve(status);
    if(pending)return new Promise(resolve=>{release=resolve});
@@ -134,9 +135,34 @@ function runtime({meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ti
  const m={mediaErrorCode:3,mediaErrorMessage:'PIPELINE_ERROR_DECODE',width:3824,height:1584,bufferAhead:0};
  assert.match(r.ctx.wvWebVodUhdDecode(m),/4K.*descodificador.*1080p/i);
  assert.equal(r.ctx.wvWebVodUhdDecode({...m,width:1920,height:1080}),'');
- assert.equal(r.ctx.wvWebVodUhdDecode({...m,bufferAhead:4}),'');
+ assert.match(r.ctx.wvWebVodUhdDecode({...m,bufferAhead:1.3}),/4K.*descodificador/);
  assert.equal(r.ctx.wvWebVodUhdDecode({...m,firstFrameMs:10}),'');
  assert.equal(r.ctx.wvWebVodUhdDecode({...m,mediaErrorCode:2}),'');
+ r=runtime({busyFirst:true,meta:{...base,audio_codec:'aac',needs_remux:false},ticket:native.replace(/mkv$/,'mp4'),
+  can:type=>type.includes('hvc1.2.')?'probably':''});
+ r.ctx.wvWebVodLaunch(item,false);
+ await new Promise(resolve=>setTimeout(resolve,25));
+ assert.equal(r.requests.filter(x=>x[0].endsWith('/probe')).length,2);
+ assert.equal(r.requests.filter(x=>x[0].endsWith('/start')).length,0);
+ assert.equal(r.starts[0]._wvWebVodRoute,'Direto');
+
+ r=runtime({meta:{...base,width:3824,height:1584},reply:{alternative_url:native.replace(/mkv$/,'mp4'),quality:'Full HD'}});
+ r.ctx.wvWebVodLaunch(item,false);
+ await delay();
+ assert.ok(r.requests.some(([url,data])=>url.endsWith('/compat')&&data.preflight===true));
+ assert.equal(r.starts[0]._wvWebVodRoute,'Versão do catálogo');
+
+ const alternate=native.replace(/mkv$/,'mp4');
+ r=runtime({reply:{alternative_url:alternate,quality:'Full HD'},meta:{...base,width:3824,height:1584},
+  can:type=>type.includes('mpegurl')||type.includes('hvc1.2.')?'probably':''});
+ r.ctx.wvWebVodLaunch(item,false);await delay();
+ r.ctx.chosen={...item,_wvWebVodRoute:'Original'};r.ctx.playing=true;
+ r.v._wvMetric={...m,bufferAhead:1.3,failure:'DECODE'};
+ assert.equal(r.ctx.wvWebVodOnFault(r.v,r.ctx.chosen),true);
+ await delay();
+ assert.equal(r.requests.filter(x=>x[0].endsWith('/compat')).length,1);
+ assert.equal(r.ctx.chosen._wvWebVodRoute,'Versão do catálogo');
+ assert.match(r.ctx.wvWebVodDiagnosticText(r.ctx.wvWebVodContext),/2_catalog_fhd_fallback[\s\S]*WV-4K-DECODER/);
  r=runtime();
  assert.equal(r.ctx.wvWebVodEligible(),true);
  r.ctx.window.WhoVisionNative={playVideo(){}};

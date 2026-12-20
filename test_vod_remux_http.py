@@ -84,6 +84,32 @@ class RemuxHttpTests(unittest.TestCase):
         self.assertEqual(self.post('vod/remux/stop',{'token':self.token,'attempt':attempt})[0],200)
         self.assertEqual(self.exchange('GET',asset)[0],404)
 
+    def test_compat_requires_prior_authorized_play_and_uses_catalog_first(self):
+        from dataclasses import replace
+        source,_=self.sample()
+        path=urlsplit(source).path
+        args={'token':self.token,'native_video_url':source}
+        self.addCleanup(lambda: getattr(self.http,'wv_remux',None) and self.http.wv_remux.close())
+        self.assertEqual(self.post('vod/remux/compat',args)[0],409)
+        self.assertEqual(self.post('vod/remux/compat',{**args,'token':'Q'*43})[0],403)
+        self.assertEqual(self.exchange('GET',path,extra={'Range':'bytes=0-31'})[0],206)
+        output=self.folder/'sample.mkv'
+        origin,_,_=self.native_fixture(output.read_bytes())
+        revision,rows=self.m3u_items(origin,[('movie/fixture/sample.mkv','Fixture 4K','Filmes'),
+                                             ('movie/fixture/fhd.mkv','Fixture Full HD','Filmes')])
+        source=self.play('catalog',revision,seq=rows['Fixture 4K']['seq'])['native_video_url']
+        self.assertEqual(self.exchange('GET',urlsplit(source).path,extra={'Range':'bytes=0-31'})[0],206)
+        engine=self.http.wv_remux.engine
+        probe=engine.probe
+        with patch.object(engine,'probe',side_effect=lambda *a,**kw:replace(probe(*a,**kw),width=3824,height=1584)), \
+             patch.object(engine,'start') as start:
+            status,result=self.post('vod/remux/compat',{**args,'native_video_url':source})
+            self.assertEqual(status,200,result)
+            self.assertEqual(result['quality'],'Full HD')
+            self.assertIn('/api/device/tv-media/native/',result['alternative_url'])
+            self.assertNotIn('/movie/fixture/',result['alternative_url'])
+            start.assert_not_called()
+
     def test_startup_timeout_stops_ffmpeg_but_leaves_original_range_available(self):
         source,_=self.sample()
         args={'token':self.token,'native_video_url':source}

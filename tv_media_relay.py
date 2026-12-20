@@ -132,6 +132,9 @@ class Session:
     root:str=''
     native:bool=False
     force_logout_at:int|None=None
+    vod_item:dict|None=field(default=None,repr=False)
+    vod_playback_attempted:bool=False
+    vod_uhd_probed:bool=False
 
 class MediaLimit(RuntimeError):
     def __init__(self,code):
@@ -193,7 +196,7 @@ class HlsSessions:
             raise PermissionError('Sessão inválida')
         return hashlib.sha256(ticket.encode()).hexdigest()
 
-    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls',native_ext=None,force_logout_at=None):
+    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls',native_ext=None,force_logout_at=None,vod_item=None):
         u,_=validate_url(url)
         if mode not in ('xtream','m3u','legacy'):
             raise ValueError('Fonte de mídia inválida')
@@ -210,7 +213,7 @@ class HlsSessions:
         ticket=secrets.token_urlsafe(32)
         native=native_ext is not None
         row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS,key=self.key(ticket),
-                    native=native,force_logout_at=force_logout_at)
+                    native=native,force_logout_at=force_logout_at,vod_item=vod_item)
         with self.lock:
             self._sweep()
             # A stale preview preparation can finish after fullscreen starts.
