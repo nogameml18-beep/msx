@@ -1,0 +1,19 @@
+<resources>
+    <item type="id" name="wv_player_chrome" />
+    <item type="id" name="wv_player_header" />
+    <item type="id" name="wv_player_center" />
+    <item type="id" name="wv_player_bottom" />
+    <item type="id" name="wv_player_title" />
+    <item type="id" name="wv_player_live" />
+    <item type="id" name="wv_player_back" />
+    <item type="id" name="wv_player_minus" />
+    <item type="id" name="wv_player_toggle" />
+    <item type="id" name="wv_player_plus" />
+    <item type="id" name="wv_player_seek" />
+    <item type="id" name="wv_player_elapsed" />
+    <item type="id" name="wv_player_duration" />
+    <item type="id" name="wv_player_lock" />
+    <item type="id" name="wv_player_tracks" />
+    <item type="id" name="wv_player_fit" />
+    <item type="id" name="wv_player_unlock" />
+</resources>
