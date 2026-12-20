@@ -1,6 +1,7 @@
 package online.whovision.tv;
 
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -40,6 +41,12 @@ public class PlayerActivity extends AppCompatActivity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
         live = getIntent().getBooleanExtra("live", false);
         position = state == null ? getIntent().getLongExtra("position", 0) : state.getLong("position");
         if (state != null) {
@@ -50,7 +57,7 @@ public class PlayerActivity extends AppCompatActivity {
         video = new PlayerView(this);
         video.setUseController(false);
         video.setFocusable(false);
-        video.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
+        video.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER);
         root.addView(video);
         controls = new PlayerControls(this, video, live, () -> {
             attempts = 0;

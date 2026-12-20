@@ -1,44 +1,84 @@
 package online.whovision.tv;
 
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
-import android.view.*;
-import android.widget.*;
+import android.view.ContextThemeWrapper;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
 import androidx.appcompat.app.AlertDialog;
-import androidx.media3.common.*;
+import androidx.appcompat.widget.TooltipCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 import java.util.ArrayList;
-import java.util.Locale;
 
 @UnstableApi
 final class PlayerControls extends FrameLayout {
+    private static final int PURPLE = 0xffa878ff;
+    private static final int PURPLE_RING = 0xffbd9aff;
     private final boolean live, tv;
-    private final LinearLayout panel, failure;
-    private final Button toggle, lock, audio, subtitles, fit, retry;
-    private final TextView time, status;
+    private final FrameLayout chrome;
+    private final LinearLayout header, transport, bottom, times, actionRow, failure;
+    private final View topScrim, bottomScrim;
+    private final ImageButton back, minus, toggle, plus, lock, tracksButton, fit;
+    private final TextView elapsed, duration, status, feedback;
+    private final Button retry, unlock;
     private final SeekBar seek;
+    private final ProgressBar buffering;
     private Player player;
-    private boolean locked, dragging;
-    private int scale;
-    private final Runnable hide = this::hidePanel;
-    private void hidePanel() {
-        panel.setVisibility(GONE);
-        lock.setVisibility(GONE);
-    }
+    private AlertDialog trackDialog;
+    private Insets safe = Insets.NONE;
+    private PlayerOverlayPolicy.Geometry geometry;
+    private boolean locked, dragging, visible, remoteInput, reconnecting;
+    private boolean hasAudio, hasText;
+    private int scale, swallowedKey, centerShift;
+    private final Runnable hide = () -> {
+        if (canAutoHide()) hideChrome(false);
+    };
+    private final Runnable hideUnlock = () -> unlockChipVisibility(false);
+    private final Runnable hideFeedback = () -> feedbackVisibility(false);
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (player == null || panel.getVisibility() != VISIBLE) return;
-            toggle.setText(player.getPlayWhenReady() ? "Pausar" : "Reproduzir");
-            if (!live && !dragging) {
-                long pos = player.getCurrentPosition(), total = player.getDuration();
-                seek.setEnabled(total > 0 && player.isCurrentMediaItemSeekable());
-                seek.setProgress(total > 0 ? (int)(1000 * pos / total) : 0);
-                time.setText(clock(pos) + " / " + clock(total));
-            }
+            if (player == null || !visible) return;
+            renderProgress();
             postDelayed(this, 500);
+        }
+    };
+    private final Player.Listener events = new Player.Listener() {
+        @Override public void onEvents(Player p, Player.Events changes) {
+            if (p != player) return;
+            if (changes.contains(Player.EVENT_IS_PLAYING_CHANGED) ||
+                    changes.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) ||
+                    changes.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+                refreshPlayback();
+                if (!locked && !p.getPlayWhenReady() && !failure.isShown()) showChrome(false);
+                else scheduleHide();
+            }
+            if (changes.contains(Player.EVENT_POSITION_DISCONTINUITY) || changes.contains(Player.EVENT_TIMELINE_CHANGED))
+                renderProgress();
         }
     };
 
@@ -46,271 +86,689 @@ final class PlayerControls extends FrameLayout {
         super(activity);
         this.live = live;
         tv = MainActivity.isTelevision(activity);
-        panel = column();
-        addView(panel, new LayoutParams(-1, -2, Gravity.BOTTOM));
+        remoteInput = tv;
+        setClipChildren(false);
+
+        chrome = new FrameLayout(activity);
+        chrome.setId(R.id.wv_player_chrome);
+        chrome.setClipChildren(false);
+        addView(chrome, new LayoutParams(-1, -1));
+        topScrim = scrim(0xb3000000, 0x00000000, Gravity.TOP);
+        bottomScrim = scrim(0x00000000, 0xd1000000, Gravity.BOTTOM);
+
+        header = row(Gravity.CENTER_VERTICAL);
+        header.setId(R.id.wv_player_header);
+        chrome.addView(header, new LayoutParams(-1, -2, Gravity.TOP));
+        back = icon(header, R.id.wv_player_back, R.drawable.wv_player_ic_back, "Voltar", activity::finish);
         String title = activity.getIntent().getStringExtra("title");
         String sub = activity.getIntent().getStringExtra("subtitle");
-        TextView heading = label((live ? "● AO VIVO    " : "") + (title == null ? "" : title)
-            + (TextUtils.isEmpty(sub) ? "" : "   ·   " + sub));
-        heading.setTextSize(17);
-        heading.setSingleLine();
-        heading.setEllipsize(TextUtils.TruncateAt.END);
-        panel.addView(heading, new LinearLayout.LayoutParams(-1,-2));
-        LinearLayout progress = new LinearLayout(activity);
-        progress.setGravity(Gravity.CENTER_VERTICAL);
-        panel.addView(progress);
-        progress.setVisibility(live ? GONE : VISIBLE);
-        time = label("");
+        TextView name = label((title == null ? "" : title) + (TextUtils.isEmpty(sub) ? "" : "  ·  " + sub));
+        name.setId(R.id.wv_player_title);
+        name.setTextSize(tv ? 23 : 17);
+        name.setTypeface(null, Typeface.BOLD);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        FrameLayout titleSpace = new FrameLayout(activity);
+        LinearLayout.LayoutParams spaceParams = new LinearLayout.LayoutParams(0, -1, 1);
+        spaceParams.setMarginStart(dp(12));
+        header.addView(titleSpace, spaceParams);
+        LinearLayout titleLine = row(Gravity.CENTER_VERTICAL);
+        titleSpace.addView(titleLine, new LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-2, -2, 1);
+        titleParams.setMarginEnd(dp(10));
+        titleLine.addView(name, titleParams);
+        TextView badge = label("AO VIVO");
+        badge.setId(R.id.wv_player_live);
+        badge.setTextSize(tv ? 12 : 10);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setPadding(dp(8), dp(4), dp(8), dp(4));
+        badge.setBackground(shape(0xd421182b, 12, false));
+        GradientDrawable liveDot = shape(0xffff3459, 8, false);
+        liveDot.setBounds(0, 0, dp(7), dp(7));
+        badge.setCompoundDrawablesRelative(liveDot, null, null, null);
+        badge.setCompoundDrawablePadding(dp(6));
+        badge.setVisibility(live ? VISIBLE : GONE);
+        titleLine.addView(badge);
+
+        transport = row(Gravity.CENTER);
+        transport.setId(R.id.wv_player_center);
+        chrome.addView(transport, new LayoutParams(-2, -2, Gravity.CENTER));
+        minus = live ? null : icon(transport, R.id.wv_player_minus, R.drawable.wv_player_ic_minus, "Voltar 10 segundos", () -> skip(-1, true));
+        toggle = icon(transport, R.id.wv_player_toggle, R.drawable.wv_player_ic_play, "Reproduzir", this::togglePlay);
+        plus = live ? null : icon(transport, R.id.wv_player_plus, R.drawable.wv_player_ic_plus, "Avançar 10 segundos", () -> skip(1, true));
+
+        bottom = column(Gravity.CENTER);
+        bottom.setId(R.id.wv_player_bottom);
+        chrome.addView(bottom, new LayoutParams(-1, -2, Gravity.BOTTOM));
         seek = new SeekBar(activity);
+        seek.setId(R.id.wv_player_seek);
+        seek.setContentDescription("Posição da reprodução");
         seek.setMax(1000);
-        seek.setFocusable(false);
-        progress.addView(seek, new LinearLayout.LayoutParams(0,dp(40),1));
-        progress.addView(time);
+        seek.setKeyProgressIncrement(15);
+        seek.setSplitTrack(false);
+        seek.setThumbTintList(ColorStateList.valueOf(PURPLE_RING));
+        seek.setProgressTintList(ColorStateList.valueOf(PURPLE));
+        seek.setSecondaryProgressTintList(ColorStateList.valueOf(0x85bfa4ee));
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(0x70ffffff));
+        seek.setVisibility(live ? GONE : VISIBLE);
+        seek.setOnFocusChangeListener((v, on) -> {
+            paintFocus(v);
+            scheduleHide();
+        });
+        bottom.addView(seek, new LinearLayout.LayoutParams(-1, dp(26)));
+        times = row(Gravity.CENTER_VERTICAL);
+        times.setVisibility(live ? GONE : VISIBLE);
+        times.setPadding(dp(6), 0, dp(6), 0);
+        bottom.addView(times, new LinearLayout.LayoutParams(-1, dp(17)));
+        elapsed = label("");
+        elapsed.setId(R.id.wv_player_elapsed);
+        elapsed.setTextSize(tv ? 14 : 12);
+        elapsed.setTypeface(Typeface.MONOSPACE);
+        times.addView(elapsed, new LinearLayout.LayoutParams(0, -2, 1));
+        duration = label("");
+        duration.setId(R.id.wv_player_duration);
+        duration.setTextSize(tv ? 14 : 12);
+        duration.setTypeface(Typeface.MONOSPACE);
+        times.addView(duration, new LinearLayout.LayoutParams(-2, -2));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) {
                 dragging = true;
                 removeCallbacks(hide);
             }
             @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
-                if (user && player != null) time.setText(clock(player.getDuration()*value/1000));
+                if (!user || !seekable()) return;
+                long target = PlayerOverlayPolicy.position(player.getDuration(), value);
+                elapsed.setText(PlayerOverlayPolicy.clock(target));
+                // Accessibility increments/keys have no touch-tracking lifecycle.
+                if (!dragging) {
+                    player.seekTo(target);
+                    scheduleHide();
+                }
             }
             @Override public void onStopTrackingTouch(SeekBar bar) {
-                if (player != null && player.getDuration() > 0)
-                    player.seekTo(player.getDuration()*bar.getProgress()/1000);
+                if (seekable()) player.seekTo(PlayerOverlayPolicy.position(player.getDuration(), bar.getProgress()));
                 dragging = false;
-                showPanel();
+                showChrome(false);
             }
         });
-        LinearLayout transport = row(panel);
-        if (!live && !tv) button(transport,"−10 s", () -> skip(-1));
-        toggle = button(transport,"Pausar",this::togglePlay);
-        if (!live && !tv) button(transport,"+10 s", () -> skip(1));
-        LinearLayout options = row(panel);
-        audio = button(options,"Áudio", () -> choose(C.TRACK_TYPE_AUDIO));
-        subtitles = button(options,"Legendas", () -> choose(C.TRACK_TYPE_TEXT));
-        tracks(Tracks.EMPTY);
-        int[] modes = {AspectRatioFrameLayout.RESIZE_MODE_FIT,
-            AspectRatioFrameLayout.RESIZE_MODE_FILL, AspectRatioFrameLayout.RESIZE_MODE_ZOOM};
-        String[] labels = {"Ajustar","Preencher","Zoom"};
-        fit = button(options,labels[0], () -> {
+        actionRow = row(Gravity.CENTER);
+        bottom.addView(actionRow);
+        lock = action(R.id.wv_player_lock, R.drawable.wv_player_ic_lock, "Travar", this::lockScreen);
+        tracksButton = action(R.id.wv_player_tracks, R.drawable.wv_player_ic_tracks, "Áudio / Legendas", this::chooseTracks);
+        showTracks(false);
+        int[] modes = {AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_FILL, AspectRatioFrameLayout.RESIZE_MODE_ZOOM};
+        String[] modesText = {"Ajustar", "Preencher", "Zoom"};
+        fit = action(R.id.wv_player_fit, R.drawable.wv_player_ic_fit, "Tela / Zoom", () -> {
             scale = (scale + 1) % modes.length;
             video.setResizeMode(modes[scale]);
-            updateFit(labels[scale]);
+            fitDescription(modesText[scale]);
+            flash(modesText[scale], Gravity.CENTER_HORIZONTAL, 1200);
         });
-        lock = button(null,"Travar", () -> {
-            locked = !locked;
-            showPanel();
-        });
-        LayoutParams corner = new LayoutParams(-2,-2, Gravity.END|Gravity.TOP);
-        corner.setMargins(dp(20),dp(16),dp(20),0);
-        addView(lock,corner);
+        fitDescription(modesText[0]);
+        back.setNextFocusDownId(toggle.getId());
+        toggle.setNextFocusUpId(back.getId());
+        toggle.setNextFocusDownId(live ? lock.getId() : seek.getId());
+        lock.setNextFocusUpId(live ? toggle.getId() : seek.getId());
+        seek.setNextFocusUpId(toggle.getId());
+        seek.setNextFocusDownId(lock.getId());
+
+        buffering = new ProgressBar(activity);
+        buffering.setIndeterminateTintList(ColorStateList.valueOf(PURPLE));
+        buffering.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(buffering, new LayoutParams(dp(30), dp(30), Gravity.CENTER));
+        buffering.setVisibility(GONE);
         status = label("Reconectando…");
-        status.setBackgroundColor(0xee191328);
-        addView(status,new LayoutParams(-2,-2,Gravity.CENTER));
-        failure = column();
-        failure.setBackgroundColor(0xff100d19);
-        failure.addView(label("Não foi possível reproduzir. Verifique a conexão e tente novamente."));
-        LinearLayout actions = row(failure);
-        retry = button(actions,"Tentar novamente",restart);
-        button(actions,"Voltar",activity::finish);
-        addView(failure,new LayoutParams(-1,-1));
-        failure.setVisibility(GONE);
+        pill(status);
+        addView(status, new LayoutParams(-2, -2, Gravity.CENTER));
         status.setVisibility(GONE);
-        GestureDetector gestures = new GestureDetector(activity,new GestureDetector.SimpleOnGestureListener(){
+        feedback = label("");
+        pill(feedback);
+        feedback.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(feedback, new LayoutParams(-2, -2, Gravity.CENTER));
+        feedback.setVisibility(GONE);
+
+        unlock = textButton(null, "Tela travada • Toque para destravar", this::unlockScreen);
+        unlock.setId(R.id.wv_player_unlock);
+        addView(unlock, new LayoutParams(-2, dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        unlock.setVisibility(GONE);
+
+        failure = column(Gravity.CENTER);
+        failure.setPadding(dp(20), dp(12), dp(20), dp(12));
+        failure.setBackgroundColor(0xff100d19);
+        TextView explanation = label("Não foi possível reproduzir. Verifique a conexão e tente novamente.");
+        explanation.setGravity(Gravity.CENTER);
+        failure.addView(explanation);
+        LinearLayout actions = row(Gravity.CENTER);
+        failure.addView(actions);
+        retry = textButton(actions, "Tentar novamente", restart);
+        textButton(actions, "Voltar", activity::finish);
+        addView(failure, new LayoutParams(-1, -1));
+        failure.setVisibility(GONE);
+        chrome.setVisibility(INVISIBLE);
+        place(dp(400));
+
+        GestureDetector gestures = new GestureDetector(activity, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (panel.isShown()) hide.run(); else showPanel();
+                if (locked) revealUnlock(false);
+                else if (visible && player != null && player.isPlaying() && !dragging) hideChrome(false);
+                else showChrome(false);
                 return true;
             }
             @Override public boolean onDoubleTap(MotionEvent e) {
-                if (locked || live) showPanel();
-                else if (e.getX() < getWidth()*.4) skip(-1);
-                else if (e.getX() > getWidth()*.6) skip(1);
+                if (locked) revealUnlock(false);
+                else {
+                    int direction = PlayerOverlayPolicy.doubleTapDirection(e.getX(), getWidth(), live, false, seekable());
+                    if (direction != 0) {
+                        skip(direction, false);
+                        flash(direction < 0 ? "-10s" : "+10s", direction < 0 ? Gravity.LEFT : Gravity.RIGHT, 850);
+                    } else if (live) showChrome(false);
+                }
                 return true;
             }
         });
-        setOnTouchListener((v,e) -> failure.isShown() || gestures.onTouchEvent(e));
+        setOnTouchListener((view, event) -> !failure.isShown() && gestures.onTouchEvent(event));
+        ViewCompat.setOnApplyWindowInsetsListener(this, (v, insets) -> {
+            safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.systemBars() |
+                WindowInsetsCompat.Type.mandatorySystemGestures());
+            place(getHeight() > 0 ? getHeight() : dp(400));
+            return insets;
+        });
     }
 
-    private int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN && remoteInput) {
+            remoteInput = false;
+            repaintFocused();
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        if (height > 0) {
+            // Use the measured size after the layout pass; reflow once only on size/insets changes.
+            post(() -> place(height));
+        }
+    }
+
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    private void place(int height) {
+        int safeHeightDp = Math.round((height - safe.top - safe.bottom) / getResources().getDisplayMetrics().density);
+        geometry = PlayerOverlayPolicy.geometry(safeHeightDp, tv);
+        int inset = dp(geometry.horizontalDp);
+        LayoutParams top = new LayoutParams(-1, dp(geometry.headerDp), Gravity.TOP);
+        top.setMargins(safe.left + inset, safe.top, safe.right + inset, 0);
+        header.setLayoutParams(top);
+        LayoutParams center = new LayoutParams(-2, -2, Gravity.CENTER);
+        // Stay centered on normal TV/phone viewports, but preserve a gap between
+        // rows on a shorter landscape viewport or when transient bars appear.
+        centerShift = dp(geometry.center(safeHeightDp, live) - safeHeightDp / 2);
+        center.setMargins(safe.left / 2, safe.top / 2 + Math.max(0, centerShift), safe.right / 2,
+            safe.bottom / 2 + Math.max(0, -centerShift));
+        transport.setLayoutParams(center);
+        LayoutParams floor = new LayoutParams(-1, -2, Gravity.BOTTOM);
+        floor.setMargins(safe.left + inset, 0, safe.right + inset, safe.bottom + dp(geometry.verticalDp));
+        bottom.setLayoutParams(floor);
+        topScrim.setLayoutParams(new LayoutParams(-1, safe.top + dp(geometry.headerDp + 38), Gravity.TOP));
+        bottomScrim.setLayoutParams(new LayoutParams(-1, safe.bottom + dp(geometry.bottomDp + 48), Gravity.BOTTOM));
+        LayoutParams chip = new LayoutParams(-2, dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        chip.setMargins(safe.left / 2, 0, safe.right / 2, safe.bottom + dp(12));
+        unlock.setLayoutParams(chip);
+        for (ImageButton b : new ImageButton[]{back, minus, toggle, plus, lock, tracksButton, fit}) {
+            if (b == null) continue;
+            int size = b == toggle ? geometry.playDp : b == back || b == minus || b == plus ? geometry.sideDp : 48;
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(size), dp(size));
+            int margin = b == minus || b == plus ? dp(16) : (b == toggle || b == back ? 0 : dp(6));
+            bp.setMargins(margin, 0, margin, 0);
+            b.setLayoutParams(bp);
+            int pad = dp((size - (b == toggle ? 29 : 24)) / 2);
+            b.setPadding(pad, pad, pad, pad);
+        }
+        boolean compact = geometry.playDp == 48;
+        seek.getLayoutParams().height = dp(compact ? 20 : 27);
+        times.getLayoutParams().height = dp(compact ? 15 : 17);
+        requestLayout();
+        alignBuffering();
+    }
+
+    private View scrim(int first, int last, int gravity) {
+        View gradient = new View(getContext());
+        gradient.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        gradient.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{first, last}));
+        chrome.addView(gradient, new LayoutParams(-1, 0, gravity));
+        return gradient;
+    }
 
     private TextView label(String value) {
-        TextView v = new TextView(getContext());
-        v.setTextColor(Color.WHITE);
-        v.setText(value);
-        v.setPadding(dp(8),dp(6),dp(8),dp(6));
-        return v;
+        TextView view = new TextView(getContext());
+        view.setTextColor(Color.WHITE);
+        view.setText(value);
+        view.setTextSize(15);
+        return view;
     }
 
-    private LinearLayout column() {
-        LinearLayout l = new LinearLayout(getContext());
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setGravity(Gravity.CENTER);
-        l.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0x7709090b,0xf5110b1f}));
-        l.setPadding(dp(20),dp(8),dp(20),dp(16));
-        return l;
+    private void pill(TextView view) {
+        view.setPadding(dp(14), dp(6), dp(14), dp(6));
+        view.setBackground(shape(0xe5231937, 20, false));
     }
 
-    private LinearLayout row(LinearLayout parent) {
-        LinearLayout r = new LinearLayout(getContext());
-        r.setGravity(Gravity.CENTER);
-        parent.addView(r);
-        return r;
+    private LinearLayout row(int gravity) {
+        LinearLayout layout = new LinearLayout(getContext());
+        layout.setGravity(gravity);
+        layout.setOrientation(LinearLayout.HORIZONTAL);
+        return layout;
     }
 
-    private void paint(Button b, boolean focused) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(24));
-        bg.setColor(focused ? 0xff6d28d9 : 0xee272035);
-        bg.setStroke(dp(2), focused ? 0xffd4baff : 0xff413451);
-        b.setBackground(bg);
+    private LinearLayout column(int gravity) {
+        LinearLayout layout = new LinearLayout(getContext());
+        layout.setGravity(gravity);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
     }
 
-    private Button button(LinearLayout parent, String text, Runnable action) {
-        Button b = new Button(getContext());
-        b.setText(text);
-        b.setTextColor(Color.WHITE);
-        b.setAllCaps(false);
-        b.setMinHeight(dp(44));
-        b.setPadding(dp(14),0,dp(14),0);
-        paint(b,false);
-        b.setOnFocusChangeListener((v,on) -> paint(b,on));
-        b.setOnClickListener(v -> {
-            scheduleHide();
-            action.run();
-        });
-        if (parent != null) {
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2,dp(44));
-            p.setMargins(dp(4),dp(3),dp(4),dp(3));
-            parent.addView(b,p);
+    private GradientDrawable shape(int color, int corner, boolean focus) {
+        GradientDrawable result = new GradientDrawable();
+        result.setColor(color);
+        result.setCornerRadius(dp(corner));
+        if (focus) result.setStroke(dp(2), PURPLE_RING);
+        return result;
+    }
+
+    private void paintFocus(View view) {
+        boolean highlighted = remoteInput && view.hasFocus();
+        if (view == seek) {
+            view.setBackground(highlighted ? shape(0x161f1045, 8, true) : null);
+        } else {
+            view.setBackground(shape(highlighted ? 0xc25a28ae : 0x75311649, 100, highlighted));
         }
-        return b;
     }
 
-    private static String clock(long ms) {
-        if (ms < 0) return "--:--";
-        long seconds = ms/1000;
-        return String.format(Locale.ROOT,"%02d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60);
+    private void repaintFocused() {
+        View focus = findFocus();
+        if (focus == seek || focus instanceof ImageButton || focus instanceof Button) paintFocus(focus);
     }
 
-    void attach(Player p) { player = p; }
+    private ImageButton icon(LinearLayout parent, int id, int res, String label, Runnable action) {
+        ImageButton button = new ImageButton(getContext());
+        button.setId(id);
+        button.setImageResource(res);
+        button.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        button.setContentDescription(label);
+        TooltipCompat.setTooltipText(button, label);
+        button.setFocusable(true);
+        button.setOnFocusChangeListener((v, on) -> {
+            paintFocus(v);
+            scheduleHide();
+        });
+        paintFocus(button);
+        button.setOnClickListener(v -> {
+            action.run();
+            scheduleHide();
+        });
+        parent.addView(button, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        return button;
+    }
+
+    private ImageButton action(int id, int res, String title, Runnable run) {
+        LinearLayout stack = column(Gravity.CENTER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMargins(dp(5), 0, dp(5), 0);
+        actionRow.addView(stack, lp);
+        ImageButton button = icon(stack, id, res, title, run);
+        TextView text = label(title);
+        text.setGravity(Gravity.CENTER);
+        text.setTextSize(11);
+        text.setSingleLine(true);
+        text.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        stack.addView(text, new LinearLayout.LayoutParams(-2, dp(15)));
+        return button;
+    }
+
+    private void showTracks(boolean shown) {
+        tracksButton.setVisibility(shown ? VISIBLE : GONE);
+        ((View) tracksButton.getParent()).setVisibility(shown ? VISIBLE : GONE);
+    }
+
+    private Button textButton(LinearLayout parent, String label, Runnable action) {
+        Button button = new Button(getContext());
+        button.setAllCaps(false);
+        button.setText(label);
+        button.setTextColor(Color.WHITE);
+        button.setPadding(dp(14), 0, dp(14), 0);
+        button.setOnFocusChangeListener((v, on) -> paintFocus(v));
+        paintFocus(button);
+        button.setOnClickListener(v -> action.run());
+        if (parent != null) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(48));
+            params.setMargins(dp(4), dp(6), dp(4), 0);
+            parent.addView(button, params);
+        }
+        return button;
+    }
+
+    private void fitDescription(String mode) {
+        fit.setContentDescription("Tela / Zoom: " + mode);
+        TooltipCompat.setTooltipText(fit, "Tela / Zoom: " + mode);
+    }
+
+    void attach(Player attached) {
+        if (player != null) player.removeListener(events);
+        player = attached;
+        player.addListener(events);
+        refreshPlayback();
+    }
+
     void detach() {
+        if (player != null) player.removeListener(events);
         player = null;
+        chrome.animate().cancel();
+        if (trackDialog != null) trackDialog.dismiss();
         removeCallbacks(tick);
         removeCallbacks(hide);
+        removeCallbacks(hideUnlock);
+        removeCallbacks(hideFeedback);
     }
+
     void ready() {
         failure.setVisibility(GONE);
+        reconnecting = false;
         status.setVisibility(GONE);
-        showPanel();
+        showChrome(tv);
+        refreshPlayback();
     }
-    void reconnecting() { status.setVisibility(VISIBLE); }
+
+    void reconnecting() {
+        reconnecting = true;
+        status.setVisibility(locked ? GONE : VISIBLE);
+        refreshPlayback();
+    }
+
     void error() {
         locked = false;
-        hide.run();
+        reconnecting = false;
+        hideChrome(true);
+        removeCallbacks(hideUnlock);
+        unlockChipVisibility(false);
+        feedbackVisibility(false);
+        buffering.setVisibility(GONE);
         status.setVisibility(GONE);
         failure.setVisibility(VISIBLE);
-        retry.requestFocus();
+        if (remoteInput) retry.requestFocus();
     }
-    private void updateFit(String name) { fit.setText(name); }
+
+    private void alignBuffering() {
+        boolean beside = visible && geometry != null && geometry.playDp == 48;
+        int dx = beside ? dp(geometry.sideDp + geometry.playDp / 2 + 54) : 0;
+        int dy = visible && geometry != null
+            ? centerShift + (beside ? 0 : dp(geometry.playDp / 2 + 12)) : 0;
+        buffering.setTranslationX((safe.left - safe.right) / 2f + dx);
+        buffering.setTranslationY((safe.top - safe.bottom) / 2f + dy);
+    }
+
+    private void refreshPlayback() {
+        if (player == null) return;
+        boolean pause = player.getPlayWhenReady();
+        toggle.setImageResource(pause ? R.drawable.wv_player_ic_pause : R.drawable.wv_player_ic_play);
+        toggle.setContentDescription(pause ? "Pausar" : "Reproduzir");
+        TooltipCompat.setTooltipText(toggle, pause ? "Pausar" : "Reproduzir");
+        buffering.setVisibility(!locked && !reconnecting && !failure.isShown() &&
+            pause && player.getPlaybackState() == Player.STATE_BUFFERING ? VISIBLE : GONE);
+        alignBuffering();
+        renderProgress();
+    }
+
+    private boolean seekable() {
+        return !live && player != null && player.isCurrentMediaItemSeekable() && player.getDuration() > 0;
+    }
+
+    private void renderProgress() {
+        if (live || player == null || dragging || !visible) return;
+        long pos = player.getCurrentPosition(), total = player.getDuration();
+        seek.setEnabled(seekable());
+        seek.setProgress(PlayerOverlayPolicy.percent(pos, total));
+        seek.setSecondaryProgress(PlayerOverlayPolicy.percent(player.getBufferedPosition(), total));
+        String elapsedText = PlayerOverlayPolicy.clock(pos), durationText = total > 0 ? PlayerOverlayPolicy.clock(total) : "";
+        if (!TextUtils.equals(elapsed.getText(), elapsedText)) elapsed.setText(elapsedText);
+        if (!TextUtils.equals(duration.getText(), durationText)) duration.setText(durationText);
+    }
+
+    private boolean canAutoHide() {
+        return visible && player != null &&
+            PlayerOverlayPolicy.canHide(player.isPlaying(), dragging, trackDialog != null, locked);
+    }
+
     private void scheduleHide() {
         removeCallbacks(hide);
-        postDelayed(hide,4000);
+        if (canAutoHide()) postDelayed(hide, PlayerOverlayPolicy.CHROME_TIMEOUT_MS);
     }
-    private void showPanel() {
-        if (player == null || failure.getVisibility() == VISIBLE) return;
-        panel.setVisibility(locked ? GONE : VISIBLE);
-        lock.setVisibility(tv ? GONE : VISIBLE);
-        lock.setText(locked ? "Destravar" : "Travar");
-        if (tv) toggle.requestFocus();
+
+    private void hideChrome(boolean instant) {
+        visible = false;
         removeCallbacks(tick);
-        post(tick);
+        removeCallbacks(hide);
+        chrome.animate().cancel();
+        if (instant) {
+            chrome.setAlpha(0);
+            chrome.setVisibility(INVISIBLE);
+        } else {
+            chrome.animate().alpha(0).setDuration(PlayerOverlayPolicy.CHROME_FADE_MS).withEndAction(() -> {
+                if (!visible) chrome.setVisibility(INVISIBLE);
+            }).start();
+        }
+        alignBuffering();
+    }
+
+    private void showChrome(boolean focus) {
+        if (locked || player == null || failure.isShown()) return;
+        boolean alreadyVisible = visible;
+        visible = true;
+        if (!alreadyVisible) {
+            if (chrome.getVisibility() != VISIBLE) chrome.setAlpha(0);
+            chrome.animate().cancel();
+            chrome.setVisibility(VISIBLE);
+            chrome.animate().alpha(1).setDuration(PlayerOverlayPolicy.CHROME_FADE_MS).start();
+        }
+        if (focus && remoteInput && (findFocus() == null || !alreadyVisible || unlock.hasFocus())) toggle.requestFocus();
+        alignBuffering();
+        renderProgress();
+        removeCallbacks(tick);
+        if (!live) postDelayed(tick, 500);
         scheduleHide();
     }
+
+    private void lockScreen() {
+        locked = true;
+        dragging = false;
+        hideChrome(true);
+        refreshPlayback();
+        status.setVisibility(GONE);
+        removeCallbacks(hideFeedback);
+        feedbackVisibility(false);
+        removeCallbacks(hideUnlock);
+        unlockChipVisibility(false);
+    }
+
+    private void unlockChipVisibility(boolean shown) { unlock.setVisibility(shown ? VISIBLE : GONE); }
+    private void feedbackVisibility(boolean shown) { feedback.setVisibility(shown ? VISIBLE : GONE); }
+
+    private void revealUnlock(boolean requestFocus) {
+        unlockChipVisibility(true);
+        if (requestFocus && remoteInput) unlock.requestFocus();
+        removeCallbacks(hideUnlock);
+        postDelayed(hideUnlock, PlayerOverlayPolicy.UNLOCK_TIMEOUT_MS);
+    }
+
+    private void unlockScreen() {
+        locked = false;
+        removeCallbacks(hideUnlock);
+        unlockChipVisibility(false);
+        refreshPlayback();
+        status.setVisibility(reconnecting ? VISIBLE : GONE);
+        showChrome(remoteInput);
+    }
+
+    private void flash(String text, int gravity, int delay) {
+        if (locked) return;
+        LayoutParams lp = new LayoutParams(-2, -2, Gravity.CENTER_VERTICAL | gravity);
+        int margin = getWidth() / 5;
+        lp.setMargins(safe.left + (gravity == Gravity.LEFT ? margin : 0), safe.top,
+            safe.right + (gravity == Gravity.RIGHT ? margin : 0), safe.bottom);
+        if (gravity == Gravity.CENTER_HORIZONTAL) {
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = safe.top + dp(geometry.headerDp + 4);
+        }
+        feedback.setLayoutParams(lp);
+        feedback.setText(text);
+        feedbackVisibility(true);
+        removeCallbacks(hideFeedback);
+        postDelayed(hideFeedback, delay);
+    }
+
     boolean dismiss() {
-        if (!panel.isShown() || !tv) return false;
-        hide.run();
+        if (locked) {
+            revealUnlock(remoteInput);
+            return true;
+        }
+        if (!visible || !tv) return false;
+        hideChrome(false);
         return true;
     }
-    private void skip(int direction) {
-        if (player == null || live || locked) return;
-        if (player.isCurrentMediaItemSeekable())
-            player.seekTo(PlaybackPolicy.seek(player.getCurrentPosition(),player.getDuration(),direction));
-        showPanel();
+
+    private void skip(int direction, boolean reveal) {
+        if (!seekable() || locked) return;
+        player.seekTo(PlaybackPolicy.seek(player.getCurrentPosition(), player.getDuration(), direction));
+        renderProgress();
+        if (reveal) showChrome(remoteInput);
+        else scheduleHide();
     }
+
     private void togglePlay() {
         if (player == null || locked) return;
         player.setPlayWhenReady(!player.getPlayWhenReady());
-        showPanel();
+        showChrome(remoteInput);
+        refreshPlayback();
     }
 
     boolean handle(KeyEvent e) {
-        if (player == null || failure.isShown()) return false;
         int code = e.getKeyCode();
-        if (e.getAction() != KeyEvent.ACTION_DOWN) return false;
-        if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-            togglePlay();
+        if (e.getAction() == KeyEvent.ACTION_UP && code == swallowedKey) {
+            swallowedKey = 0;
             return true;
         }
-        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
-                code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-            if (!panel.isShown()) {
-                showPanel();
-                return true;
-            }
+        if (e.getAction() != KeyEvent.ACTION_DOWN || player == null) return false;
+        boolean arrow = code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_RIGHT;
+        boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
+            code == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        if (arrow || ok || code == KeyEvent.KEYCODE_TAB) {
+            remoteInput = true;
+            repaintFocused();
         }
-        if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            if (!live && (!panel.isShown() || toggle.hasFocus())) {
-                skip(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
-                return true;
-            }
+        if (failure.isShown()) {
+            if ((arrow || ok) && !retry.hasFocus() && findFocus() == null) retry.requestFocus();
+            return false;
         }
-        if (code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_RIGHT && !panel.isShown()) {
-            showPanel();
+        if (locked) {
+            if (arrow || ok) {
+                if (!unlock.isShown()) {
+                    revealUnlock(true);
+                    swallowedKey = code;
+                    return true;
+                }
+                revealUnlock(true);
+            }
+            return false;
+        }
+        if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY ||
+                code == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+            if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) togglePlay();
+            else {
+                player.setPlayWhenReady(code == KeyEvent.KEYCODE_MEDIA_PLAY);
+                showChrome(remoteInput);
+            }
+            swallowedKey = code;
+            return true;
+        }
+        boolean side = code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+        if (side && (!visible || seek.hasFocus()) && seekable()) {
+            skip(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1, true);
+            swallowedKey = code;
+            return true;
+        }
+        if (!visible && (arrow || ok || code == KeyEvent.KEYCODE_TAB)) {
+            showChrome(true);
+            swallowedKey = code;
+            return true;
+        }
+        if (visible && (arrow || ok) && findFocus() == null) {
+            toggle.requestFocus();
+            swallowedKey = code;
             return true;
         }
         scheduleHide();
         return false;
     }
 
-    private ArrayList<TrackSelectionOverride> options(Tracks tracks,int type) {
-        ArrayList<TrackSelectionOverride> values = new ArrayList<>();
+    private ArrayList<TrackSelectionOverride> options(Tracks tracks, int type) {
+        ArrayList<TrackSelectionOverride> choices = new ArrayList<>();
         for (Tracks.Group group : tracks.getGroups()) {
             if (group.getType() != type) continue;
-            for (int i=0;i<group.length;i++) if (group.isTrackSupported(i))
-                values.add(new TrackSelectionOverride(group.getMediaTrackGroup(),i));
+            for (int i = 0; i < group.length; i++) if (group.isTrackSupported(i))
+                choices.add(new TrackSelectionOverride(group.getMediaTrackGroup(), i));
         }
-        return values;
+        return choices;
     }
 
     void tracks(Tracks tracks) {
-        audio.setVisibility(options(tracks,C.TRACK_TYPE_AUDIO).size()>1 ? VISIBLE : GONE);
-        subtitles.setVisibility(options(tracks,C.TRACK_TYPE_TEXT).isEmpty() ? GONE : VISIBLE);
+        hasAudio = options(tracks, C.TRACK_TYPE_AUDIO).size() > 1;
+        hasText = !options(tracks, C.TRACK_TYPE_TEXT).isEmpty();
+        boolean hadFocus = tracksButton.hasFocus();
+        showTracks(hasAudio || hasText);
+        if (hadFocus && tracksButton.getVisibility() == GONE && remoteInput) lock.requestFocus();
+    }
+
+    private AlertDialog.Builder panelBuilder() {
+        return new AlertDialog.Builder(new ContextThemeWrapper(getContext(), androidx.appcompat.R.style.ThemeOverlay_AppCompat_Dark));
+    }
+
+    private void showTrackPanel(AlertDialog dialog) {
+        removeCallbacks(hide);
+        trackDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (trackDialog != dialog) return;
+            trackDialog = null;
+            showChrome(false);
+        });
+        dialog.show();
+    }
+
+    private void chooseTracks() {
+        if (player == null || locked) return;
+        if (hasAudio && hasText) showTrackPanel(panelBuilder().setTitle("Áudio / Legendas")
+            .setItems(new String[]{"Áudio", "Legendas"}, (d, i) -> choose(i == 0 ? C.TRACK_TYPE_AUDIO : C.TRACK_TYPE_TEXT)).create());
+        else if (hasAudio || hasText) choose(hasAudio ? C.TRACK_TYPE_AUDIO : C.TRACK_TYPE_TEXT);
     }
 
     private void choose(int type) {
         if (player == null) return;
-        removeCallbacks(hide);
-        var choices = options(player.getCurrentTracks(),type);
+        var choices = options(player.getCurrentTracks(), type);
         boolean text = type == C.TRACK_TYPE_TEXT;
         ArrayList<String> labels = new ArrayList<>();
         labels.add(text ? "Desativadas" : "Automático");
         for (var choice : choices) {
             Format f = choice.mediaTrackGroup.getFormat(choice.trackIndices.get(0));
             String name = f.label != null ? f.label : f.language;
-            labels.add(labels.size()+" · "+(name == null ? "Faixa" : name));
+            labels.add(labels.size() + " · " + (name == null ? "Faixa" : name));
         }
-        AlertDialog dialog = new AlertDialog.Builder(getContext())
-            .setTitle(text ? "Legendas" : "Áudio")
-            .setItems(labels.toArray(new String[0]),(d,index) -> {
+        showTrackPanel(panelBuilder().setTitle(text ? "Legendas" : "Áudio")
+            .setItems(labels.toArray(new String[0]), (d, index) -> {
                 if (player == null) return;
                 var params = player.getTrackSelectionParameters().buildUpon()
-                    .clearOverridesOfType(type).setTrackTypeDisabled(type,text && index == 0);
-                if (index > 0) params.setOverrideForType(choices.get(index-1));
+                    .clearOverridesOfType(type).setTrackTypeDisabled(type, text && index == 0);
+                if (index > 0) params.setOverrideForType(choices.get(index - 1));
                 player.setTrackSelectionParameters(params.build());
-            }).create();
-        dialog.setOnDismissListener(d -> showPanel());
-        dialog.show();
+            }).create());
     }
 }
