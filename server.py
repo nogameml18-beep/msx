@@ -5712,6 +5712,19 @@ function liveWatchdog(v,valid,threshold,fault,ready){
   v.removeEventListener('ended',ended);document.removeEventListener('visibilitychange',visibility);
  }
 }
+function wvLiveCategoryEntry(row){
+ var id=String(row.id),raw=String(row.name==null?id:row.name);
+ var label=raw.replace(/^\s*(?:\|\s*)+/,'').trim();
+ return {id:id,rawName:raw,name:label||raw,key:'cat:'+id}
+}
+function wvLiveInitialChannel(rows,lastKey){
+ var real=rows.filter(function(row){
+  var label=String(row.name||'').replace(/^[|\s]+/,'').trim();
+  return !/^filmes?\s+e\s+s[eé]ries?\s+sempre\s+atualizad[oa]s?\b/i.test(label)&&
+    !/^(?:aviso\b|comunicado\b|leia antes\b|atenção\b|banner\b|anúncio\b|propaganda\b|informativo\b|teste(?:\s+do\s+provedor)?$)/i.test(label)
+ });
+ return real.find(function(row){return row.key===lastKey})||real[0]||null
+}
 function liveUnifiedGrid(c){
  var scope=[token,profileDevice,profileId,rev].join('|'),deviceToken=token,version=v3.version,direct=!!v3.direct;
  if(liveUnifiedMemory.scope!==scope){
@@ -5903,14 +5916,15 @@ function liveUnifiedGrid(c){
   catTitle.textContent=name;
   Object.keys(catButtons).forEach(function(k){catButtons[k].classList.toggle('selected',key===k);catButtons[k].setAttribute('aria-pressed',String(key===k))});
   var cat=cats.find(function(x){return x.key===key});
-  if(cat&&cat.restoring&&Array.isArray(data[key])&&!data[key].length){cat.restoring=false;setMode('all','Todos');return}
+  if(cat&&Array.isArray(data[key])&&!data[key].length){mobileFilter=false;setMode('all','Todos');return}
   display(false);
   if(cat&&!data[key]){
    status.textContent='Carregando canais…';
-   load(cat).then(function(rows){if(valid()&&mode===key){
-    if(!rows.length&&cat.restoring){cat.restoring=false;setMode('all','Todos');return}
-    cat.restoring=false;display(false)
-   }}).catch(function(){if(valid()&&mode===key)status.textContent='Não foi possível carregar os canais.'})
+   load(cat).then(function(rows){
+    if(!valid()||mode!==key)return;
+    if(!rows.length){mobileFilter=false;setMode('all','Todos');return}
+    display(false)
+   }).catch(function(){if(valid()&&mode===key)status.textContent='Não foi possível carregar os canais.'})
   }else if(key==='recent'||key==='fav'){
    var pending=cats.filter(function(cat){return !data[cat.key]&&listFor().some(function(item){return String(categoryOf(item))===String(cat.id)})});
    function warmPersonal(){
@@ -5962,8 +5976,7 @@ function liveUnifiedGrid(c){
   if(zap.length)rememberLiveChannels(zap,{category:categoryOf(zap[0]),name:catTitle.textContent,cursor:0,stack:[],next:null});
   updateCounts();scheduleRows();
   if(!selected&&currentGroups.length){
-   var viable=currentGroups.filter(function(g){return !wvLiveNonProgramLabel(g)});
-   var first=viable.find(function(g){return g.key===session.lastChannel})||viable[0];
+   var first=wvLiveInitialChannel(currentGroups,session.lastChannel);
    if(!first)return;
    var button=Array.prototype.find.call(channels.querySelectorAll('.channelButton'),function(b){return b.dataset.liveKey===first.key});
    openConfirmed(first,button,false);
@@ -6448,13 +6461,14 @@ function liveUnifiedGrid(c){
  source.then(function(items){
   if(!valid())return;
   cats=items.map(function(row){
-   var label=wvCategoryCaption(row.name),band=wvCategoryBand({name:label,adult:row.adult});
-   return {id:row.id,name:band===2?'🔒 '+label:label,rawName:row.name,key:'cat:'+String(row.id),count:row.count,band:band}
+   var cat=wvLiveCategoryEntry(row);cat.band=wvCategoryBand({name:cat.name,adult:row.adult});
+   if(cat.band===2)cat.name='🔒 '+cat.name;
+   return cat
   }).sort(function(a,b){return a.band-b.band});
   cats.forEach(function(cat){catButton(cat.key,cat.name)});
   freezeLiveLogicalCounts();
   var initial=cats.find(function(cat){return String(cat.id)===String(session.lastCategory)});
-  if(initial){initial.restoring=true;setMode(initial.key,initial.name)}else setMode('all','Todos');
+  if(initial)setMode(initial.key,initial.name);else setMode('all','Todos');
   if(cats.length)setTimeout(populateAll,25);
   if(!menuOpen&&!shell.contains(document.activeElement))liveGridFocus(catButtons.recent,categories)
  }).catch(function(){if(valid())status.textContent='Não foi possível listar os canais.'})
