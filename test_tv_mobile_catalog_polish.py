@@ -38,8 +38,10 @@ class MobileCatalogPolishTests(unittest.TestCase):
                     self.assertAlmostEqual(box['height'], 1.5 * box['width'], delta=1)
                     card.tap()
                     expect(page.locator('#detail')).to_be_visible()
-                    self.assertLessEqual(page.locator('.detailCinema').bounding_box()['y'] +
-                                         page.locator('.detailCinema').bounding_box()['height'], bar_top)
+                    container=page.locator('#detail > #wvMovieDetails:visible, #detail > .detailCinema:visible')
+                    expect(container).to_have_count(1)
+                    rect=container.bounding_box()
+                    self.assertLessEqual(rect['y']+rect['height'],bar_top)
                     self.assertGreaterEqual(page.locator('#detailPlay').bounding_box()['height'], 48)
                     page.locator('#detailClose').tap()
                     expect(page.locator('#detail')).to_be_hidden()

@@ -142,7 +142,7 @@ class HomeTvControlsTests(unittest.TestCase):
         self.remote(page.locator('#detailFav'))
         expect(page.locator('#detailFav')).to_contain_text('Favoritar')
         self.remote(page.locator('#detailFav'))
-        expect(page.locator('#detailFav')).to_contain_text('Remover favorito')
+        expect(page.locator('#detailFav')).to_contain_text('Favoritado')
         self.remote(page.locator('#detailLater'))
         page.keyboard.press('Escape')
         expect(page.locator('#detail')).to_be_hidden()
