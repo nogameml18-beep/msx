@@ -224,3 +224,37 @@ class RemuxHttpTests(unittest.TestCase):
             with service.internal_input(row,upstream,relay_second) as entry:
                 self.assertIsNotNone(entry)
                 old.result(timeout=1)
+
+
+    def test_preparation_cancels_stale_progressive_reader_and_waits_for_release(self):
+        from vod_remux_http import RelayAccess, RemuxHttp
+        import socket
+        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision')
+        upstream='http://fixture.invalid/title.mkv'
+        access=RelayAccess()
+        service=RemuxHttp(55443,access=access)
+        self.addCleanup(service.close)
+        server=SimpleNamespace(wv_remux=service)
+        browser,server_port=socket.socketpair()
+        provider,upstream_port=socket.socketpair()
+        child,internal_port=socket.socketpair()
+        for sock in (browser,server_port,provider,upstream_port,child,internal_port):
+            self.addCleanup(sock.close)
+            sock.settimeout(3)
+        ready=threading.Event()
+        def stale():
+            with access.allow(server,row,upstream,server_port) as lease:
+                self.assertIsNotNone(lease)
+                lease.track(upstream_port);ready.set()
+                self.assertEqual(provider.recv(1),b'')
+                time.sleep(.9)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            reader=pool.submit(stale)
+            self.assertTrue(ready.wait(2))
+            source=service.source_key(row,upstream)
+            with service.prepare(source,'owner',0,None,'probe'):
+                with service.internal_input(row,upstream,internal_port) as replacement:
+                    self.assertIsNotNone(replacement)
+                    self.assertEqual(browser.recv(1),b'')
+                    self.assertEqual(access.original[source],0)
+            reader.result(timeout=2)
