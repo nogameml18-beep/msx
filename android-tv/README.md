@@ -44,8 +44,9 @@ O workflow não publica em lojas nem faz deploy.
 
 **Somente para testes iniciais.** Por solicitação, o APK debug permite HTTP e
 conteúdo misto e habilita as ferramentas de depuração do WebView. Não distribua
-essa configuração como release público. Para distribuição final, desative essas
-permissões e a depuração, e defina a estratégia de assinatura de produção.
+essa configuração como release público. O Capacitor usa a flag de depuração do
+APK, sem forçar depuração do WebView no release assinado. Revise a política de
+conteúdo misto antes de publicar em lojas.
 
 Homologação física: instalar em Android TV e em TV Box, conferir a abertura
 em paisagem, setas/OK/Voltar, login/ativação, reprodução e retorno ao launcher.

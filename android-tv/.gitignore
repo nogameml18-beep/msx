@@ -7,5 +7,6 @@ node_modules/
 out/
 out-stable/
 *.p12
-*.jks
-*.keystore
+*.p12.b64
+*.jks.b64
+*.keystore.b64

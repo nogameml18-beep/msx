@@ -9,8 +9,7 @@
     "errorPath": "index.html"
   },
   "android": {
-    "allowMixedContent": true,
-    "webContentsDebuggingEnabled": true
+    "allowMixedContent": true
   },
   "plugins": {
     "SystemBars": {
