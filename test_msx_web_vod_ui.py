@@ -57,7 +57,7 @@ class MsxWebVodUiTests(unittest.TestCase):
             'state':'failed','diagnostic':'first_segment_empty'}))
         stopped=[]; stopping=[]; originals=[]
         def stop(r):
-            stopped.append(r.request.post_data_json['session'])
+            stopped.append(r.request.post_data_json.get('session','tentativa'))
             if len(stopped)==1:stopping.append(r)
             else:r.fulfill(json={'ok':True})
         page.route('**/api/device/vod/remux/stop',stop)
@@ -78,8 +78,13 @@ class MsxWebVodUiTests(unittest.TestCase):
         stopping.pop(0).fulfill(json={'ok':True})
         page.wait_for_function("document.getElementById('video').currentTime>.2")
         self.assertEqual(stopped,[sid])
+        compat_calls=[]
+        def compat_busy(route):
+            compat_calls.append(route.request.post_data_json)
+            route.fulfill(status=429,json={'diagnostic':'compat_busy','error':'Modo compatível ocupado'})
+        page.route('**/api/device/vod/remux/compat',compat_busy)
         page.locator('#video').evaluate("""v=>{
-          for (const [name,value] of [['videoWidth',3824],['videoHeight',1584],['buffered',{length:0}]])
+          for (const [name,value] of [['videoWidth',3824],['videoHeight',1584],['buffered',{length:1,start:()=>0,end:()=>v.currentTime+1.3}]])
             Object.defineProperty(v,name,{configurable:true,value});
           delete v._wvMetric.firstFrameMs;
           Object.defineProperty(v,'error',{configurable:true,value:{code:3,
@@ -88,6 +93,8 @@ class MsxWebVodUiTests(unittest.TestCase):
         }""")
         expect(page.locator('#playBlocked')).to_contain_text('media.error.code 3')
         expect(page.locator('#playBlocked')).to_contain_text('Full HD (1080p)')
+        expect(page.locator('#playBlocked')).to_contain_text('Modo compatível ocupado')
+        self.assertEqual(len(compat_calls),1)
         expect(page.locator('#playRetry')).to_be_enabled()
         expect(page.get_by_role('button',name='Original')).to_be_enabled()
         page.get_by_role('button',name='Diagnóstico').click()

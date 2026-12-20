@@ -1010,6 +1010,7 @@ class XtreamDirect:
                 item=self.resolve_item(owner,revision,source,'movie' if kind=='movie' else 'series',
                                        category,ident if kind=='movie' else parent,media_meta=True)
                 hints.update(item.get('_native_hints',{}));hints['extension']=ext
+                if kind=='movie':hints['vod_item']={'kind':'movie','id':ident,'category':str(category),'name':item['name'],'group':item.get('group','')}
             if kind=='episode' and parent:
                 data=self._cached(owner,revision,source,'get_series_info',series_id=parent)
                 episodes=data.get('episodes',{}) if isinstance(data,dict) else {}

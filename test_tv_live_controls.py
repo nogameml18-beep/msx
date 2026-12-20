@@ -143,6 +143,9 @@ class LiveTvControlsTests(unittest.TestCase):
                     self.remote(page,channels)
                     drawer = page.locator('#wvLiveChannelDrawer')
                     expect(drawer).to_be_visible()
+                    expect(drawer.locator('.wvLiveDrawerLogo').first).to_be_visible()
+                    expect(drawer.locator('.wvLiveDrawerProgram').first).to_contain_text('Programa atual')
+                    expect(drawer.get_by_role('button',name='Próxima categoria')).to_be_visible()
                     last = drawer.get_by_role('button', name=re.compile(r'^Canal 0*28(?:\D|$)',re.I))
                     # Reach the bottom with the remote and verify the focused row is not clipped.
                     first = drawer.get_by_role('button', name=re.compile(r'^Canal 0*1(?:\D|$)',re.I))
@@ -231,8 +234,20 @@ class LiveTvControlsTests(unittest.TestCase):
 
                     if not channels.is_visible():
                         page.keyboard.press('Enter')
-                    self.remote(page,self.button(page,'favorite'))
-                    expect(self.button(page,'favorite')).to_have_attribute('aria-pressed','true')
+                    favorite = self.button(page,'favorite')
+                    def set_favorite(on):
+                        with page.expect_response(lambda r: r.url.endswith('/api/device/live/favorites') and
+                                                  r.request.post_data_json.get('action') == 'set') as saved:
+                            self.remote(page,favorite)
+                        self.assertTrue(saved.value.ok)
+                        self.assertIs(saved.value.json()['favorite'],on)
+                        expect(favorite).to_have_attribute('aria-pressed',str(on).lower())
+                    if width==1920:
+                        # A fresh browser context has no local favorite. The
+                        # same device/profile must restore the 720p session's write.
+                        expect(favorite).to_have_attribute('aria-pressed','true')
+                        set_favorite(False)
+                    set_favorite(True)
 
                     # Open and cancel quality without modifying the active stream.
                     quality = self.button(page,'quality')
