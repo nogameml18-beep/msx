@@ -1,8 +1,8 @@
 """Private Android device metadata and cloud catalog revision counters.
 
-The MAC alias is never used to authorize or locate a session. It merely helps
-an already authorized WebView and an authenticated portal operator correlate a
-device. Canonical V3 codes and their possession checks remain authoritative.
+An exact alias bound by an authenticated panel operation may open an Android
+session through the fixed-MAC entry route, which also checks license status.
+All other device and bootstrap operations still require their V3 bearer.
 """
 from device_identity import normalize_mac
 
@@ -63,6 +63,8 @@ def migrate(db):
 
 
 def register_alias(db, code, alias):
+    # The caller must be a trusted panel write or a bearer-authenticated
+    # bootstrap. Keep this helper free of request or identity assumptions.
     # Only call with a current active device bearer and in a write transaction.
     if alias.startswith('02:') and db.execute('SELECT 1 FROM devices WHERE code=? AND code<>?',
             (alias.replace(':', '')[2:], code)).fetchone():

@@ -1,40 +1,16 @@
 # Nuvem do dispositivo Android
 
-A tela inicial simplificada exige a ponte `WhoVisionNative.getDeviceMac()`. O MSX
-(HTML ou JSON) e navegadores sem a ponte mantêm as respectivas telas anteriores.
+A tela inicial simplificada exige `WhoVisionNative.getDeviceMac()`. O MSX HTML/JSON e os navegadores sem a ponte preservam seus fluxos.
 
-- No painel, abra **Clientes** e busque pelo MAC Android depois de vincular o
-  aparelho. Na edição da lista use **Atualizar lista no aparelho**. A importação
-  ocorre primeiro: se falhar, o catálogo anterior continua disponível. A
-  seleção só é aplicada depois que a nova lista é publicada.
-- **Entrar** aceita o código de provedor existente ou o endereço/DNS exato de
-  um servidor Xtream autorizado para o aparelho. Não autoriza um dispositivo
-  pendente nem utiliza endereços de outros provedores como fallback.
-- Enquanto aguarda uma lista, o APK verifica o vínculo em primeiro plano de
-  cinco em cinco segundos. Na Home a checagem autenticada ocorre na abertura,
-  na retomada e aproximadamente a cada 90 segundos. Uma troca não interrompe
-  a reprodução em andamento: aplica-se ao voltar para o catálogo.
-- O MAC nativo é um identificador pesquisável, não uma credencial. O primeiro
-  vínculo por painel usa o fluxo V3 autenticado; não vincule uma lista privada
-  só com o identificador impresso. A tela V3 para vínculo/recuperação assistida
-  continua disponível em **Opções de vínculo** quando o provedor recusa o
-  acesso e na entrada Android `/tv?link=1`.
-- Se faltar `localStorage`, uma sessão Android autenticada pode ser retomada
-  por cookie privado HTTPS válido, desde que esse cookie tenha sido preservado.
-  **Limpar todos os dados do APK ou desinstalá-lo pode apagar a sessão, mesmo
-  quando o MAC permanece o mesmo.** Nesse caso use o código de recuperação
-  guardado em Configurações, ou refaça a verificação pelo fluxo V3. Não há
-  recuperação automática baseada somente no MAC. Bloqueio, expiração e
-  logout remoto impedem usar a prova anterior.
+- Ative no painel pelo MAC fixo e informe a M3U obrigatória no plano mensal. A ativação associa o MAC ao código interno do aparelho. Depois, o `/tv` pede uma sessão nova pelo MAC quando necessário e abre a Home/perfis assim que a licença estiver ativa e desbloqueada.
+- A tela inicial mantém a marca, o formulário manual opcional e o MAC no rodapé. Com sessão ativa e catálogo M3U, não é necessário preencher Provedor, Usuário ou Senha. O formulário continua disponível para os aparelhos autorizados a conectar uma lista Xtream.
+- MAC sem cadastro, licença pendente/vencida e aparelho bloqueado não recebem sessão. Não existe pedido de instalação, identificação visual ou aprovação manual.
+- Uma atualização da lista é publicada antes de substituir o catálogo em uso. Se a importação falhar, a lista anterior continua disponível. A troca não interrompe a reprodução atual; aplica-se ao voltar ao catálogo.
+- Um cookie privado HTTPS pode restaurar a sessão quando o armazenamento local não está disponível. Se os dados do app forem limpos, o MAC fixo pode pedir uma nova sessão ao servidor.
 
 ## Verificação em homologação
 
-1. Abra o APK em um Android com sessão autorizada; confirme o MAC na seção
-   Clientes do painel. Troque a M3U para uma lista de teste e aguarde o aviso.
-2. Abra a tela inicial em outro aparelho pendente. Use o vínculo V3 no painel:
-   a lista publicada deve abrir sem pressionar o botão de verificação.
-3. Limpe somente `localStorage` no WebView de teste e reabra o APK mantendo o
-   cookie privado. O catálogo autorizado deve voltar. Repita apagando também
-   o cookie; o app não deve abrir o catálogo só por conhecer o mesmo MAC.
-4. No ambiente de teste, autorize um provedor Xtream e faça login com DNS,
-   usuário e senha. Teste a troca de lista na Home e após sair de uma reprodução.
+1. Ative `06:D5:D4:BB:50:70` pelo painel com uma M3U de teste. Abra o app sem Provedor, Usuário ou Senha e confirme a Home/perfis.
+2. Limpe localStorage, sessionStorage e cookies do WebView; reabra e confirme que o mesmo MAC obtém uma nova sessão.
+3. Teste MAC sem cadastro, licença pendente, vencida e aparelho bloqueado. Nenhum deles deve abrir o catálogo.
+4. Autorize um provedor Xtream para um aparelho ativo e confirme que o formulário manual permanece funcional.

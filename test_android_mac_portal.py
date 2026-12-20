@@ -81,12 +81,13 @@ class AndroidMacPortalApiTests(unittest.TestCase):
         self.assertEqual(latest['code'],d['code'])
         self.assertNotEqual(latest['catalog_revision'],after['catalog_revision'])
 
-    def test_valid_but_unbound_mac_gets_clear_first_link_guidance(self):
+    def test_valid_unbound_android_mac_can_be_activated_directly_from_panel(self):
         status,body,_=self.post('/api/admin/update',dict(action='activate',code=MAC,
             name='Dispositivo ainda não vinculado',days=30,category='monthly',m3u_url=SOURCE),self.admin())
-        self.assertEqual(status,404)
-        self.assertIn('instalação autorizada',body['error'])
-        with server.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],0)
+        self.assertEqual(status,200,body)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT native_mac FROM android_device_cloud').fetchone()[0],MAC)
 
     def test_bootstrap_requires_same_device_bearer_and_no_mac_only_recovery(self):
         authorized=self.authorized_alias()

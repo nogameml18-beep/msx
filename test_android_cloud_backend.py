@@ -3,6 +3,7 @@ import contextlib
 import http.client
 import io
 import json
+import time
 import unittest
 from urllib.parse import urlencode
 
@@ -24,6 +25,30 @@ class AndroidCloudBackendTests(unittest.TestCase):
     setUp=fixtures.ApiTests.setUp
     tearDown=fixtures.ApiTests.tearDown
     post=fixtures.ApiTests.post
+    FIXED_MAC='06:D5:D4:BB:50:70'
+
+    def android_session(self,action,mac,token=None):
+        # The native session endpoint deliberately requires the served HTTPS origin.
+        origin='https://tv.whovision.online'
+        server.PUBLIC=origin
+        con=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+        payload={'action':action,'native_mac':mac}
+        if token is not None:payload['token']=token
+        try:
+            con.request('POST','/api/android/device/session',body=json.dumps(payload),headers={
+                'Content-Type':'application/json','Origin':origin})
+            res=con.getresponse();body=json.loads(res.read())
+            return res.status,body,res.getheader('Cache-Control')
+        finally:con.close()
+
+    def activate_fixed_mac(self,cookie):
+        server.CATALOG_V3.opener=sources
+        status,body,_=self.post('/api/admin/monthly',{
+            'action':'activate','plan':'monthly','days':30,'category':'monthly',
+            'code':self.FIXED_MAC,'request_id':'fixed-mac-activation-0001',
+            'name':'Android MAC fixo','m3u_url':'https://example.invalid/catalog'},cookie)
+        self.assertEqual(status,200,body)
+        return body
 
     def get(self,path,headers=None):
         con=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
@@ -167,3 +192,41 @@ class AndroidCloudBackendTests(unittest.TestCase):
         finally:
             server.CATALOG_V3=old
             restarted.close()
+
+    def test_panel_bound_fixed_mac_opens_directly_and_after_storage_clear(self):
+        cookie=self.admin()
+        self.activate_fixed_mac(cookie)
+        first_status,first,cache=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual(first_status,200,first)
+        self.assertEqual(first['mac'],self.FIXED_MAC)
+        self.assertEqual(len(first['token']),43)
+        self.assertIn('no-store',cache)
+        self.assertEqual(self.post('/api/device/status',{'token':first['token']})[1]['status'],'active')
+
+        # A clean app has no bearer or continuity cookie. Its fixed MAC can open
+        # a fresh session, and the new session replaces the previous bearer.
+        second_status,second,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual(second_status,200,second)
+        self.assertNotEqual(first['token'],second['token'])
+        self.assertEqual(self.post('/api/device/status',{'token':first['token']})[0],401)
+        self.assertEqual(self.post('/api/device/status',{'token':second['token']})[1]['status'],'active')
+        with server.connect() as db:
+            alias=db.execute('SELECT native_mac FROM android_device_cloud WHERE device=?',(second['code'],)).fetchone()
+            self.assertEqual(alias['native_mac'],self.FIXED_MAC)
+
+    def test_fixed_mac_entry_denies_unbound_pending_expired_and_blocked_devices(self):
+        self.assertEqual(self.android_session('open',self.FIXED_MAC)[0],404)
+        cookie=self.admin()
+        self.activate_fixed_mac(cookie)
+        with server.connect() as db:
+            code=db.execute('SELECT device FROM android_device_cloud WHERE native_mac=?',(self.FIXED_MAC,)).fetchone()[0]
+            db.execute('UPDATE devices SET expires=0 WHERE code=?',(code,))
+        status,pending,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual((status,pending['state']),(403,'pending'))
+        with server.connect() as db:db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())-1,code))
+        status,expired,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual((status,expired['state']),(403,'expired'))
+        with server.connect() as db:db.execute('UPDATE devices SET expires=?,blocked=1 WHERE code=?',(int(time.time())+86400,code))
+        status,blocked,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual((status,blocked['state']),(403,'blocked'))
+        self.assertEqual(self.post('/api/android/device/approval',{'action':'request'})[0],404)
