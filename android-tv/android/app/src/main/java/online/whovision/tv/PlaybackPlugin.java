@@ -23,6 +23,7 @@ import java.util.Set;
 public class PlaybackPlugin extends Plugin {
     private AppUpdater updater;
     private JavaScriptReplyProxy pending;
+    private long playbackLaunch;
 
     private void installPlayer(WebView web, Set<String> origins) {
         var launcher = getActivity().registerForActivityResult(
@@ -51,6 +52,24 @@ public class PlaybackPlugin extends Plugin {
                         .putExtra("position", Math.max(0L, json.optLong("startPositionMs")))
                         .putExtra("title", json.optString("title"))
                         .putExtra("subtitle", json.optString("subtitle"));
+                    final long launch = ++playbackLaunch;
+                    Object session = json.opt("checkpointSession");
+                    if (!intent.getBooleanExtra("live", false) && NativePlaybackCheckpoint.validSession(session)) {
+                        final String key = (String) session;
+                        intent.putExtra(PlayerActivity.CHECKPOINT_RECEIVER, new ResultReceiver(new Handler(Looper.getMainLooper())) {
+                            @Override protected void onReceiveResult(int code, Bundle data) {
+                                if (code != PlayerActivity.VOD_CHECKPOINT || data == null ||
+                                        pending != reply || playbackLaunch != launch) return;
+                                String report = NativePlaybackCheckpoint.message(key,
+                                    data.getLong("positionMs"), data.getLong("durationMs"));
+                                if (report == null) return;
+                                // Same origin-bound document channel already used by the final
+                                // playback result. No eval, WebView navigation or media metadata.
+                                try { reply.postMessage(report); }
+                                catch (RuntimeException departed) { /* The original document no longer exists. */ }
+                            }
+                        });
+                    }
                     JSONObject guide = json.optJSONObject("liveInfo");
                     if (intent.getBooleanExtra("live", false) && guide != null) {
                         intent.putExtra("epgNow", LiveOverlayPolicy.label(guide.optString("now")))
@@ -140,7 +159,10 @@ public class PlaybackPlugin extends Plugin {
             + (canMessage ? """
                 window.wvMedia3.onmessage = event => {
                     const data = JSON.parse(event.data);
-                    if (data.liveAction === 'favorite') {
+                    if (data.checkpoint) {
+                        if (typeof window.__wvOnNativePlayerCheckpoint === 'function')
+                            window.__wvOnNativePlayerCheckpoint(data.checkpoint);
+                    } else if (data.liveAction === 'favorite') {
                         if (typeof window.__wvOnNativeLiveAction === 'function')
                             window.__wvOnNativeLiveAction(data.liveAction);
                     } else if (typeof window.__wvOnNativePlayerClosed === 'function') {
