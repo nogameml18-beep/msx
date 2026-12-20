@@ -32,7 +32,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
     open_page=fixture.HomeTvProfileCacheTests.open_page
     phone=phone_fixture.MobilePortraitTests.phone
 
-    def film_page(self, mobile=False, *, hold=False, size=None, ua=None, android_tv=False, rich=False, actor_state='complete', actor_art_cases=False):
+    def film_page(self, mobile=False, *, hold=False, size=None, ua=None, android_tv=False, rich=False, actor_state='complete', actor_art_cases=False, msx_entry=None, missing_title='Vitória (2025) [DUB]'):
         page=self.phone((390,844)) if mobile else (
             self.open_page(user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LVY48F) Chrome/59.0 Safari/537.36 MSX')
             if os.environ.get('WV_DETAIL_THROTTLE')=='1' else self.page)
@@ -48,7 +48,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
         self.detail_calls=[]
         self.detail_held=[]
         self.related=dict(RELATED,version=self.revision,thumb='/api/device/artwork-thumb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
-        self.missing=dict(RELATED, id='18', name='Vitória (2025) [DUB]', logo='')
+        self.missing=dict(RELATED, id='18', name=missing_title, logo='')
         picture=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX9sAAAAASUVORK5CYII=')
         page.route('**/api/device/artwork-thumb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',lambda r:r.fulfill(content_type='image/png',body=picture))
         self.main=dict(MAIN,related_category=[self.related,self.missing],related_year=[self.related])
@@ -81,7 +81,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
             else:
                 route.fulfill(json=self.main)
         page.route('**/api/device/movie/details',enrich)
-        page.goto(self.origin+('/tv' if mobile or android_tv else '/tv?from=msx'))
+        page.goto(self.origin+('/tv' if mobile or android_tv else (msx_entry or '/tv?from=msx')))
         expect(page.locator('.homeHero h1')).to_have_text('Aurora')
         expect(page.locator('#wvHomePreload')).to_have_count(0)
         return page

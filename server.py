@@ -12,6 +12,10 @@ import android_device_cloud as android_cloud
 import android_ota
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
+import msx_cinema_shell
+from msx_intent_search import with_msx_intent_search
+from msx_live_performance import with_msx_live_performance
+from msx_series_cinema import apply as with_msx_series_cinema
 from device_identity import device_code, device_mac, operator_device_code
 import credits
 import customer_whatsapp as customer_wa
@@ -10847,6 +10851,22 @@ ASSETS['plugin.html'] = (ASSETS['plugin.html']
     .replace("var path='/tv?from=msx'", "var path='"+TV_ENTRY+"'")
     .replace(r'^\/tv\?from=msx',r'^\/tv\?(?:v=[a-f0-9]{10}&)?from=msx'))
 
+# Independently version the MSX shell, leaving the Android /tv bytes untouched.
+_msx_cinema_template = with_msx_intent_search(with_msx_series_cinema(
+    with_msx_live_performance(msx_cinema_shell.cinema_movie_polish(ASSETS['msx-tv.html']))))
+_msx_entry_template = msx_cinema_shell.CINEMA_PATH + '?v=WV_CINEMA_BUILD&from=msx'
+_msx_plugin_template = msx_cinema_shell.with_native_controls(ASSETS['plugin.html'], _msx_entry_template, TV_ENTRY)
+MSX_CINEMA_BUILD = hashlib.sha256((_msx_cinema_template + _msx_plugin_template).encode()).hexdigest()[:10]
+MSX_CINEMA_ENTRY = _msx_entry_template.replace('WV_CINEMA_BUILD', MSX_CINEMA_BUILD)
+ASSETS['msx-cinema.html'] = _msx_cinema_template.replace(TV_BUILD, MSX_CINEMA_BUILD)
+ASSETS['plugin.html'] = _msx_plugin_template.replace('WV_CINEMA_BUILD', MSX_CINEMA_BUILD)
+del _msx_cinema_template, _msx_plugin_template, _msx_entry_template
+
+
+def msx_entry(user_agent):
+    return TV_ENTRY if msx_cinema_shell.excluded(user_agent) else MSX_CINEMA_ENTRY
+
+
 
 @contextmanager
 def connect():
@@ -11478,7 +11498,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400,{'error':'Diagnóstico inválido'})
         ref=str(d.get('referrer',''))[:200]
         if not re.fullmatch(r'https?://(?:www\.)?msx\.benzac\.de/(?:index\.html)?',ref) and ref not in (
-                self.origin()+'/msx/plugin.html',self.origin()+'/tv',self.origin()+'/'):
+                self.origin()+'/msx/plugin.html',self.origin()+'/tv',self.origin()+msx_cinema_shell.CINEMA_PATH,self.origin()+'/'):
             ref=''
         print('msx_vod',json.dumps(dict({k:d[k] for k in fields},window_is_top=d['window_is_top'],
               platform=family,user_agent=' '.join(agents[:8]),referrer=ref)),flush=True)
@@ -11515,7 +11535,8 @@ class Handler(BaseHTTPRequestHandler):
         except (PermissionError,ValueError):
             return self.send(403,{'error':'Reprodução expirada'})
         if consume:
-            link='link:'+origin+TV_ENTRY+'#wv-msx-launch='+pending['launch']
+            entry=MSX_CINEMA_ENTRY if pending.get('cinema') else TV_ENTRY
+            link='link:'+origin+entry+'#wv-msx-launch='+pending['launch']
             props={'trigger:back':link,'trigger:stop':link,'trigger:end':link}
             if pending['resume']:
                 props['resume:key']=pending['resume']
@@ -11534,13 +11555,14 @@ class Handler(BaseHTTPRequestHandler):
                 scope=json.loads(unquote(resume.split(':',1)[1]))
                 if not isinstance(scope,list) or len(scope)!=3 or scope[:2]!=[device,profile]:raise ValueError
             except ValueError:return self.send(400,{'error':'Retomada inválida'})
+        cinema=d.get('edition')=='cinema' and not msx_cinema_shell.excluded(self.headers.get('User-Agent',''))
         title=re.sub(r'[\x00-\x1f\x7f{}]',' ',str(d.get('title') or 'WhoVision')[:150])
         launch=launch or secrets.token_hex(16)
         with MSX_LOCK:
             now=time.monotonic()
             for stale in [k for k,v in MSX_PENDING.items() if v['until']<=now]:del MSX_PENDING[stale]
             if len(MSX_PENDING)>=128 and key not in MSX_PENDING:return self.send(503,{'error':'Tente novamente'})
-            MSX_PENDING[key]=dict(until=now+60,launch=launch,url=url,profile=profile,title=title,resume=resume,seconds=seconds)
+            MSX_PENDING[key]=dict(until=now+60,launch=launch,url=url,profile=profile,title=title,resume=resume,seconds=seconds,cinema=cinema)
         print('msx_vod queued',digest(url)[:12],flush=True)
         return self.send(200,{'launch':launch})
 
@@ -11568,7 +11590,7 @@ class Handler(BaseHTTPRequestHandler):
                     'SELECT 1 FROM removed_primary WHERE device=?',(row.device,)).fetchone()
         return bool(current and current['mode']=='m3u' and current['id']==row.revision)
 
-    def movie_detail_resource(self,d):
+    def movie_detail_resource(self,d,*,series=False):
         from catalog_store import classify
         from artwork_thumbs import static_url
         if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
@@ -11594,6 +11616,8 @@ class Handler(BaseHTTPRequestHandler):
                 return current,200
         messages={401:'Dispositivo não registrado',403:'Dispositivo sem licença ativa',409:'Lista alterada; atualize o catálogo'}
         legacy='legacy_index' in d
+        if series and (legacy or set(d)-{'token','version','category','id','actor','actor_name'}):
+            return self.send(400,{'error':'Referência de série inválida'})
         current,status=device()
         if not current:return self.send(status,{'error':messages[status]})
         code=current['code']
@@ -11624,7 +11648,28 @@ class Handler(BaseHTTPRequestHandler):
         # caller turn off filtering or broaden a related/actor search.
         parental=True
         info={};private=();candidates=[]
-        if legacy:
+        if series:
+            if not published or published['mode']!='xtream':
+                return self.send(404,{'error':'Série indisponível nesta lista'})
+            picked=catalog.direct_source(owner)
+            if not picked or picked[0]!=revision:return self.send(409,{'error':messages[409]})
+            source=picked[1]
+            private=tuple(source.get('auth',{}).values())
+            category,ident=d.get('category'),d.get('id')
+            if not all(isinstance(v,str) and re.fullmatch(r'[0-9]{1,18}',v) for v in (category,ident)):
+                return self.send(400,{'error':'Referência de série inválida'})
+            try:
+                categories={c['id']:c['name'] for c in catalog.direct.categories(owner,revision,source,'series')}
+                if category not in categories or adult_category(categories[category]):
+                    return self.send(403,{'error':'Categoria protegida'})
+                item=catalog.direct.resolve_item(owner,revision,source,'series',category,ident)
+                info=catalog.direct.details(owner,revision,source,'series',category,ident)
+                item=dict(item,category=category,category_name=categories[category],direct=True)
+            except ValueError:
+                return self.send(404,{'error':'Série indisponível nesta lista'})
+            except OSError:
+                return self.send(502,{'error':'O provedor não respondeu'})
+        elif legacy:
             raw=json.loads(current['playlist'])
             if not isinstance(raw,list) or ix>=len(raw) or not isinstance(raw[ix],dict):
                 return self.send(404,{'error':'Filme não encontrado'})
@@ -11666,7 +11711,11 @@ class Handler(BaseHTTPRequestHandler):
         if parental and adult_category(name_group):return self.send(403,{'error':'Categoria protegida'})
         known=movie_meta.normalize(item,info,private=private)
         use_name=known['title']
-        tmdb=MOVIE_METADATA.movie(use_name,known['year']) if use_name!='Sem título' else None
+        lookup=MOVIE_METADATA.series if series else MOVIE_METADATA.movie
+        tmdb=lookup(use_name,known['year']) if use_name!='Sem título' else None
+        if series and tmdb:
+            tmdb=dict(tmdb,title=tmdb.get('name'),original_title=tmdb.get('original_name'),
+                      release_date=tmdb.get('first_air_date'))
         result=movie_meta.normalize(item,info,tmdb,private=private)
         if tmdb:result['metadata_source']='tmdb'
         pending_backdrop=result.pop('backdrop_source')
@@ -11741,8 +11790,8 @@ class Handler(BaseHTTPRequestHandler):
                 year=movie_meta.known_year(row)
                 if is_actor:
                     title=movie_meta.actor_title(name)
-                    if title==selected_actor_title and (not year or not selected_actor_year or year==selected_actor_year):continue
-                    if row.get('id')==item.get('id') and row.get('category')==item.get('category'):continue
+                    if not series and title==selected_actor_title and (not year or not selected_actor_year or year==selected_actor_year):continue
+                    if not series and row.get('id')==item.get('id') and row.get('category')==item.get('category'):continue
                     key=(title,year) if title else None
                 else:key=movie_meta.title_key(name)
                 if not key or key in shown or not when(row,key,year):continue
@@ -12385,12 +12434,18 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/health':return self.send(200,{'ok':True})
             if path=='/msx/start.json':
                 windows=re.search(r'\b(?:windows|win32|win64|winnt|uwp|winrt)\b',self.headers.get('User-Agent',''),re.I)
-                entry='home' if windows else 'launch'
+                ua=self.headers.get('User-Agent','')
+                versioned_entry=msx_entry(ua)
+                native=(not msx_cinema_shell.excluded(ua) and
+                        parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('mode')==['json'])
+                entry='home' if windows or native else 'launch'
                 plugin=self.origin()+'/msx/plugin.html'
                 start={'name':'WhoVision','version':'2.1.0'}
+                if native:
+                    plugin+='?v='+MSX_CINEMA_BUILD+'&mode=json'
                 if entry=='launch':
-                    plugin+='?v='+TV_BUILD
-                    start['tvUrl']=self.origin()+TV_ENTRY
+                    plugin+='?v='+(TV_BUILD if versioned_entry==TV_ENTRY else MSX_CINEMA_BUILD)
+                    start['tvUrl']=self.origin()+versioned_entry
                 start['parameter']='content:request:interaction:'+entry+'@'+plugin
                 return self.send(200,start)
             if path=='/api/admin/provider':
@@ -12671,6 +12726,15 @@ class Handler(BaseHTTPRequestHandler):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
                 if not asset.is_file():return self.send(404,{'error':'Motor de mídia indisponível'})
                 return self.send(200,asset.read_bytes(),'application/javascript; charset=utf-8' if path.endswith('.js') else 'text/plain; charset=utf-8')
+            if path==msx_cinema_shell.CINEMA_PATH:
+                ua=self.headers.get('User-Agent','')
+                if msx_cinema_shell.excluded(ua):
+                    return self.send(404,{'error':'Não encontrado'})
+                if tv_known_native_only(ua):
+                    return self.send(200,TV_UNSUPPORTED_HTML,'text/html; charset=utf-8')
+                if parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('from')!=['msx']:
+                    return self.send(302,b'',headers={'Location':MSX_CINEMA_ENTRY})
+                return self.send(200,ASSETS['msx-cinema.html'],'text/html; charset=utf-8')
             if path=='/tv' and tv_known_native_only(self.headers.get('User-Agent','')):
                 # These old engines cannot render the full shell; no legacy
                 # catalogue or host entry is exposed as a fallback.
@@ -13487,6 +13551,7 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('DELETE FROM provider_login_allowed WHERE code=?',(code,))
                 return self.send(status,result)
             if path=='/api/device/movie/details':return self.movie_detail_resource(d)
+            if path=='/api/device/msx/series/details':return self.movie_detail_resource(d,series=True)
             if path=='/api/device/playlists/detach':
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
                 token=d.get('token')

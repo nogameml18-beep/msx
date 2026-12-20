@@ -171,7 +171,7 @@ class MsxExitTests(unittest.TestCase):
         host.evaluate('simulateLaunch()')
         host.wait_for_function("hostActions.some(action=>action.startsWith('link:'))")
         target=host.evaluate("hostActions.find(action=>action.startsWith('link:')).slice(5)")
-        self.assertRegex(target,r'/tv\?v=[a-f0-9]{10}&from=msx&mac=[0-9A-F]{2}(?:%3A[0-9A-F]{2}){5}#wv-msx-launch=[a-z0-9-]{8,80}$')
+        self.assertRegex(target,r'/msx/cinema\?v=[a-f0-9]{10}&from=msx&mac=[0-9A-F]{2}(?:%3A[0-9A-F]{2}){5}#wv-msx-launch=[a-z0-9-]{8,80}$')
         tv=context.new_page()
         tv.route('https://image.tmdb.org/**',lambda route:route.fulfill(content_type='image/svg+xml',body=
             '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="100%" height="100%"/></svg>'))
