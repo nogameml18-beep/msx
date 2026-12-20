@@ -9,6 +9,8 @@ from catalog_jobs import CatalogJobs, validate_url
 from parental_categories import adult_category
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
+import android_ota
+from android_ota_ui import apply as with_android_ota
 import android_install_approval as android_install
 import movie_favorites
 from device_identity import device_code, device_mac, operator_device_code
@@ -10661,7 +10663,7 @@ body:not(.entry-mode) .stage>.top>.topTools{margin-left:auto!important}
 """
 
 ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace('</head>',TV_WEBOS_LEGACY_CSS+'</head>',1)
-ASSETS['msx-tv.html'] = with_movie_details(ASSETS['msx-tv.html'])
+ASSETS['msx-tv.html'] = with_android_ota(with_movie_details(ASSETS['msx-tv.html']))
 
 
 
@@ -11088,24 +11090,8 @@ def home_background(catalog, owner, revision, mode, kind, *, parental_filter=Fal
     return rows, 8 if popularity_pending(kind) else None
 
 
-def android_version():
-    """Never require an update when release metadata is absent or malformed."""
-    disabled = dict(versionCode=0, versionName='', apkUrl='', changelog='', mandatory=False)
-    name = os.getenv('ANDROID_LATEST_VERSION_NAME', '').strip()
-    url = os.getenv('ANDROID_LATEST_APK_URL', '').strip()
-    try:
-        code = int(os.getenv('ANDROID_LATEST_VERSION_CODE', '0'))
-        parsed = urlsplit(url)
-        if (not 0 < code <= 2100000000 or not name or len(name) > 80
-                or parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
-                or parsed.port == 0 or parsed.fragment or len(url) > 4096
-                or re.search(r'[\s\\\x00-\x1f]', url)):
-            return disabled
-    except ValueError:
-        return disabled
-    return dict(versionCode=code, versionName=name, apkUrl=url,
-                changelog=os.getenv('ANDROID_LATEST_CHANGELOG', '').strip()[:4000],
-                mandatory=os.getenv('ANDROID_UPDATE_MANDATORY', '').strip().lower() in ('1','true','yes','on'))
+def android_version(installed=None):
+    return android_ota.version(installed)
 
 
 @contextmanager
@@ -12191,7 +12177,14 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(TV_MEDIA_PREFIX):return self.serve_tv_media(path)
             if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
             if PUBLIC_ORIGINS and path!='/health':self.origin()
-            if path=='/api/android/version':return self.send(200,android_version())
+            if path=='/api/android/version':
+                query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                values=query.get('versionCode')
+                if values is None:return self.send(200,android_version())
+                if (len(values)!=1 or not re.fullmatch(r'[0-9]{1,10}',values[0])
+                        or int(values[0])>android_ota.MAX_CODE):
+                    return self.send(400,{'error':'Versão instalada inválida'})
+                return self.send(200,android_version(int(values[0])))
             if path.startswith(ARTWORK_PREFIX):return self.serve_artwork_thumb(path)
             if path=='/admin/backup':
                 if not self.auth():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
