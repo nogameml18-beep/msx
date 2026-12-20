@@ -3,6 +3,7 @@ import re
 import json
 import unittest
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 import test_tv_home_profile_cache as cache_fixture
 
 
@@ -129,7 +130,7 @@ class MsxExitTests(unittest.TestCase):
                                page.locator('.rankRail').first.locator('.tile').first,
                                page.locator('.rankRail').last.locator('.tile').first]:
                     page.keyboard.press('ArrowDown')
-                    expect(target).to_be_focused()
+                    expect_home_focus(target)
                 page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
                     document.querySelector('.wvHomeView')).transform).m42<0""")
                 page.keyboard.press('Escape')

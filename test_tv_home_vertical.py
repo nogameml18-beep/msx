@@ -1,5 +1,6 @@
 """Home camera behavior on the real HTML route in Chromium."""
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 import unittest
 
 import test_tv_home_profile_cache as cache_tests
@@ -29,7 +30,7 @@ class HomeVerticalTests(unittest.TestCase):
             with self.subTest(width=width):
                 page.set_viewport_size({'width':width,'height':height})
                 header.focus()
-                expect(track).to_have_css('will-change','transform')
+                expect(track).to_have_css('will-change','auto')
                 expect(page.locator('#catalog')).to_have_css('position','fixed')
                 expect(page.locator('#catalog')).to_have_css('overflow-y','clip')
                 page.evaluate("""() => {
@@ -49,7 +50,7 @@ class HomeVerticalTests(unittest.TestCase):
                 for direction, itinerary in [('ArrowDown',targets),('ArrowUp',list(reversed(targets[:-1]))+[header])]:
                     for target in itinerary:
                         press(direction)
-                        expect(target).to_be_focused()
+                        expect_home_focus(target)
                         page.wait_for_function("""() => {
                           const t=document.querySelector('.wvHomeView');
                           return !t.getAnimations().some(a=>a.playState==='running');
@@ -57,16 +58,16 @@ class HomeVerticalTests(unittest.TestCase):
                         focus_tests.TvFocusTests.assert_cursor(self,page,target)
                         self.assertEqual(page.evaluate('document.scrollingElement.scrollTop + document.getElementById("catalog").scrollTop'),0)
                     if direction=='ArrowDown':
-                        expect(track).to_have_css('transition-property','transform')
+                        expect(track).to_have_css('transition-property','none')
                         self.assertLess(track.evaluate('t=>new DOMMatrix(getComputedStyle(t).transform).m42'),0)
                         press('ArrowRight')
-                        expect(saved).to_be_focused()
+                        expect_home_focus(saved)
                         focus_tests.TvFocusTests.assert_cursor(self,page,saved)
                         press('ArrowLeft')
-                        expect(targets[-1]).to_be_focused()
+                        expect_home_focus(targets[-1])
                 self.assertEqual(track.evaluate('t=>new DOMMatrix(getComputedStyle(t).transform).m42'),0)
                 self.assertEqual(page.evaluate("document.scrollingElement.scrollTop"),0)
-                for key,target in [('ArrowDown',targets[-1]),('ArrowUp',header)]:
+                for key,target in [('ArrowDown',hero),('ArrowUp',header)]:
                     result=page.evaluate("""async key=>{
                       const anchor=document.activeElement,start=performance.now();
                       const original=Element.prototype.getBoundingClientRect;
@@ -78,7 +79,7 @@ class HomeVerticalTests(unittest.TestCase):
                       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
                       return {inKey,elapsed:performance.now()-start};
                     }""",key)
-                    expect(target).to_be_focused()
+                    expect_home_focus(target)
                     self.assertEqual(result['inKey'],0)
                     self.assertLess(result['elapsed'],300)
                     print(f" Home {width}x{height} {key}: {result['elapsed']:.1f} ms to two frames, layout reads in dispatch: {result['inKey']}",flush=True)
@@ -103,14 +104,14 @@ class HomeVerticalTests(unittest.TestCase):
             expect(page.locator('.continueName')).to_have_text('O Viajante')
             remove=page.locator('.resumeRemove')
             remove.focus()
-            expect(page.locator('.wvHomeView')).to_have_css('will-change','transform')
+            expect(page.locator('.wvHomeView')).to_have_css('will-change','auto')
             page.keyboard.press('Enter')
             expect(page.locator('.continueSection')).to_have_count(0)
             hero=page.locator('.homeHero .heroActions .primary')
             expect(hero).to_be_focused()
             page.keyboard.press('ArrowDown')
             tile=page.locator('.rankRail').first.locator('.tile').first
-            expect(tile).to_be_focused()
+            expect_home_focus(tile)
             page.wait_for_function("!document.querySelector('.wvHomeView').getAnimations().some(a=>a.playState==='running')")
             focus_tests.TvFocusTests.assert_cursor(self,page,tile)
             shortcut.click()

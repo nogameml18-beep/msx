@@ -94,17 +94,17 @@ class TvBootstrapTests(unittest.TestCase):
         self.assertEqual(notice.locator('b').count(),0)
         self.assertEqual(notice.evaluate('n=>getComputedStyle(n).pointerEvents'),'none')
         page.wait_for_function("document.activeElement.matches('button')")
-        page.evaluate('window.originalFocus=document.activeElement')
+        page.evaluate("window.tvLogical=()=>document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement; window.originalFocus=window.tvLogical()")
         page.keyboard.press('ArrowRight')
-        page.wait_for_function('document.activeElement!==window.originalFocus')
-        page.wait_for_function("document.activeElement.matches('.tv-focused,.tv-poster-focused')")
-        self.assertTrue(page.evaluate("""Array.from(document.querySelectorAll(':focus,:focus .poster,:focus .continueArt')).some(n=>getComputedStyle(n).outlineWidth==='3px')"""))
-        page.evaluate('window.beforeNotice=document.activeElement')
+        page.wait_for_function('window.tvLogical()!==window.originalFocus')
+        page.wait_for_function("(document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement).matches('.tv-focused,.tv-poster-focused')")
+        self.assertTrue(page.evaluate("""(()=>{const n=window.tvLogical(),a=n.querySelector('.poster,.continueArt')||n;const styles=[getComputedStyle(a),getComputedStyle(a,'::after')];return styles.some(s=>(parseFloat(s.outlineWidth)>=3&&s.outlineColor==='rgb(255, 255, 255)')||(parseFloat(s.borderTopWidth)>=3&&s.borderTopColor==='rgb(255, 255, 255)'))})()"""))
+        page.evaluate('window.beforeNotice=window.tvLogical()')
         with server.connect() as db:
             db.execute("UPDATE app_notices SET message='Atualizado'")
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(notice).to_have_text('Atualizado')
-        self.assertTrue(page.evaluate('document.activeElement===window.beforeNotice'))
+        self.assertTrue(page.evaluate('window.tvLogical()===window.beforeNotice'))
         # Server timestamps have one-second resolution. Exercise a real newer command.
         page.wait_for_timeout(1050)
         admin=page.request.post(self.origin+'/api/admin/login',data=dict(

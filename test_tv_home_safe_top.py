@@ -3,6 +3,7 @@ import json
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 import test_tv_home_profile_cache as home_fixture
 
 
@@ -58,10 +59,10 @@ class HomeSafeTopTests(unittest.TestCase):
                 topnav=page.locator('#topNav [data-nav=home]')
                 topnav.focus()
                 page.keyboard.press('ArrowDown')
-                expect(hero.locator('.heroActions .primary')).to_be_focused()
+                expect_home_focus(hero.locator('.heroActions .primary'))
                 page.keyboard.press('ArrowDown')
                 first=page.locator('.rankRail').first.locator('.tile').first
-                expect(first).to_be_focused()
+                expect_home_focus(first)
                 page.wait_for_function("""() => !document.querySelector('.wvHomeView')
                   .getAnimations().some(a=>a.playState==='running')""")
                 clipped=page.evaluate("""()=>{
@@ -96,7 +97,7 @@ class HomeSafeTopTests(unittest.TestCase):
                   requestAnimationFrame(inspect);
                 }""")
                 page.keyboard.press('ArrowUp')
-                expect(hero.locator('.heroActions .primary')).to_be_focused()
+                expect_home_focus(hero.locator('.heroActions .primary'))
                 page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
                     document.querySelector('.wvHomeView')).transform).m42===0""")
                 expect(page.locator('#catalog')).to_have_css('clip-path','none')

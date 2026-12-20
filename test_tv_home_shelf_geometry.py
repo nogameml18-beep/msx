@@ -3,6 +3,7 @@ import json
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_profile_cache as fixture
 
@@ -46,9 +47,9 @@ class TvHomeShelfGeometryTests(unittest.TestCase):
                 self.assertGreater(normal['art'][1],normal['shelves'][0][2],normal)
                 page.locator('#topNav [data-nav=home]').focus()
                 page.keyboard.press('ArrowDown')
-                expect(page.locator('.homeHero .heroActions .primary')).to_be_focused()
+                expect_home_focus(page.locator('.homeHero .heroActions .primary'))
                 page.keyboard.press('ArrowDown')
-                expect(page.locator('.rankRail').first.locator('.tile').first).to_be_focused()
+                expect_home_focus(page.locator('.rankRail').first.locator('.tile').first)
                 page.wait_for_function("""()=>document.body.classList.contains('wvHomeShelves')&&
                    !document.querySelector('.wvHomeView').getAnimations().some(a=>a.playState==='running')""")
                 pair=measure()
@@ -61,11 +62,11 @@ class TvHomeShelfGeometryTests(unittest.TestCase):
                 self.assertAlmostEqual(pair['shelves'][1][1],height,delta=2)
                 self.assertGreaterEqual(pair['shelves'][0][0],pair['bar']-1,pair)
                 for _ in range(6):
-                    if page.locator('.homeUtilities button:focus').count():
+                    if page.locator('.homeUtilities button.tv-focused').count():
                         break
                     page.keyboard.press('ArrowDown')
                     page.wait_for_timeout(50)
-                expect(page.locator('.homeUtilities button:focus')).to_have_count(1)
+                expect(page.locator('.homeUtilities button.tv-focused')).to_have_count(1)
                 page.wait_for_function("""()=>!document.querySelector('.wvHomeView').getAnimations()
                     .some(a=>a.playState==='running')""")
                 tail=measure()

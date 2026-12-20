@@ -2,6 +2,7 @@
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_profile_cache as fixture
 import test_tv_performance_mode as settings_fixture
@@ -16,7 +17,7 @@ class HomeFocusPaintTests(unittest.TestCase):
     settings = settings_fixture.TvPerformanceModeTests.settings
 
     def assert_ring(self, page, target, surface=None, *, overlay=True):
-        expect(target).to_be_focused()
+        expect_home_focus(target)
         if surface is None:
             surface = target
         # The physical ring is inset; also verify it isn't occluded/clipped at
@@ -26,7 +27,7 @@ class HomeFocusPaintTests(unittest.TestCase):
             visible=getComputedStyle(n), part=overlay?'border':'outline';
           const points=[[r.left+3,r.top+r.height/2],[r.right-3,r.top+r.height/2],
             [r.left+r.width/2,r.top+3],[r.left+r.width/2,r.bottom-3]];
-          return {text:document.activeElement.textContent, content:style.content,
+          return {text:(document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))||document.activeElement).textContent, content:style.content,
             color:style[part+'Color'], size:parseFloat(style[part+'Width']),
             line:style[part+'Style'], opaque:style.opacity, visibility:visible.visibility,
             clipped:r.left<0||r.top<0||r.bottom>innerHeight+.5||r.right>innerWidth+.5,
@@ -76,7 +77,7 @@ class HomeFocusPaintTests(unittest.TestCase):
                             page.keyboard.press('ArrowRight')
                     page.keyboard.press('ArrowDown')
                     resume = page.locator('.continueTile')
-                    expect(resume).to_be_focused()
+                    expect_home_focus(resume)
                     self.settle(page)
                     self.assert_ring(page, resume, resume.locator('.continueArt'))
                     page.keyboard.press('ArrowRight')
@@ -89,22 +90,22 @@ class HomeFocusPaintTests(unittest.TestCase):
                     ranks = page.locator('.rankRail')
                     for lane in range(2):
                         cards = ranks.nth(lane).locator('.tile')
-                        expect(cards.first).to_be_focused()
+                        expect_home_focus(cards.first)
                         self.settle(page)
                         self.assert_ring(page, cards.first, cards.first.locator('.poster'))
                         for i in range(1,10):
                             page.keyboard.press('ArrowRight')
-                            expect(cards.nth(i)).to_be_focused()
+                            expect_home_focus(cards.nth(i))
                         self.settle(page)
                         self.assert_ring(page,cards.last,cards.last.locator('.poster'))
                         page.keyboard.press('ArrowDown')
                     trending = page.locator('.wvHomeView .rail:not(.rankRail)').first.locator('.tile').first
-                    expect(trending).to_be_focused()
+                    expect_home_focus(trending)
                     self.settle(page)
                     self.assert_ring(page, trending, trending.locator('.poster'))
                     page.keyboard.press('ArrowDown')
                     surprise = page.locator('#wvSurpriseShortcut')
-                    expect(surprise).to_be_focused()
+                    expect_home_focus(surprise)
                     self.settle(page)
                     self.assert_ring(page,surprise)
                     page.keyboard.press('ArrowRight')

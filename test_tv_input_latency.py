@@ -5,6 +5,8 @@ import statistics
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
+from tv_browser_test_setup import expect_catalog_focus
 
 import test_tv_home_profile_cache as fixture
 
@@ -42,13 +44,16 @@ class TvInputLatencyTests(unittest.TestCase):
                   if(n.nodeType===1&&n.matches('.wvHeroBackdrop,.wvVodBackdrop'))probe.backdrops.push(n.src);
               }).observe(hero,{childList:true});
             }
+            const anchor=(title&&title.closest('.wvVodCatalog'))||document.querySelector('.stage');
+            const effective=()=>anchor&&document.activeElement===anchor?
+                document.getElementById(anchor.getAttribute('aria-activedescendant')):document.activeElement;
             let input=null;
             window.addEventListener('keydown',e=>{
-                if(/^Arrow/.test(e.key))input={at:e.timeStamp,node:document.activeElement};
+                if(/^Arrow/.test(e.key))input={at:e.timeStamp,node:effective()};
             },{capture:true});
-            document.addEventListener('focusin',e=>{
-                if(!input||input.node===e.target)return;
-                const {at}=input,node=e.target;
+            const mark=node=>{
+                if(!node||!input||input.node===node)return;
+                const {at}=input;
                 input=null;
                 const focus=performance.now()-at;
                 requestAnimationFrame(()=>{
@@ -56,9 +61,12 @@ class TvInputLatencyTests(unittest.TestCase):
                         getComputedStyle(node).outlineColor==='rgb(255, 255, 255)' ||
                         node.classList.contains('tv-focused');
                     probe.samples.push({focus,ms:performance.now()-at,
-                        moved:document.activeElement===node,white});
+                        moved:effective()===node,white});
                 });
-            });
+            };
+            document.addEventListener('focusin',e=>{if(e.target!==anchor)mark(e.target)});
+            if(anchor)new MutationObserver(()=>mark(effective())).observe(anchor,
+                {attributeFilter:['aria-activedescendant']});
         }""", editorial)
         for _ in range(count):
             page.keyboard.press(direction)
@@ -77,7 +85,7 @@ class TvInputLatencyTests(unittest.TestCase):
                 baseline = bool(os.getenv('WV_LAG_RECORD_BASELINE'))
                 if not baseline:
                     self.assertEqual(result['titles'], [], 'Intermediate positions must not change the Hero')
-                expect(dots.nth(count)).to_be_focused()
+                expect_home_focus(dots.nth(count))
                 expect(dots.nth(count)).to_have_attribute('aria-pressed', 'true')
                 final = page.evaluate('probe')
                 ms = [r['ms'] for r in final['samples']]
@@ -98,7 +106,7 @@ class TvInputLatencyTests(unittest.TestCase):
         vod.locator('.wvVodCategory[data-vod-category=all]').focus()
         page.keyboard.press('ArrowRight')
         cards = vod.locator('.wvVodCard')
-        expect(cards.first).to_be_focused()
+        expect_catalog_focus(cards.first)
         page.wait_for_timeout(350)
         burst = self.measure(page, cards.first, 4, editorial='.wvVodTitle')
         baseline = bool(os.getenv('WV_LAG_RECORD_BASELINE'))
@@ -109,18 +117,18 @@ class TvInputLatencyTests(unittest.TestCase):
             self.assertEqual(burst['titles'], [])
             self.assertTrue(all(s['white'] and s['moved'] for s in burst['samples']))
         card = vod.locator('.wvVodCard[data-vod-index="4"]')
-        expect(card).to_be_focused()
+        expect_catalog_focus(card)
         expect(vod.locator('.wvVodTitle')).to_have_text(card.locator('strong').text_content())
         resume = page.locator('.wvVodCard[data-vod-index="0"]')
         resume.focus()
         page.keyboard.down('ArrowRight')
-        expect(vod.locator('.wvVodCard[data-vod-index="1"]')).to_be_focused()
+        expect_catalog_focus(vod.locator('.wvVodCard[data-vod-index="1"]'))
         for _ in range(18):
             page.keyboard.down('ArrowRight')
         page.keyboard.up('ArrowRight')
         page.wait_for_timeout(110)
-        stopped = page.evaluate('document.activeElement.dataset.vodIndex')
+        stopped = page.evaluate("document.querySelector('.wvVodCard[data-tv-focus]').dataset.vodIndex")
         self.assertIn(int(stopped), range(1, 6))
         page.wait_for_timeout(350)
-        self.assertEqual(page.evaluate('document.activeElement.dataset.vodIndex'), stopped)
+        self.assertEqual(page.evaluate("document.querySelector('.wvVodCard[data-tv-focus]').dataset.vodIndex"), stopped)
         page.close()

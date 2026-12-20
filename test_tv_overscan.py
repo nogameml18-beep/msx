@@ -3,6 +3,7 @@ import json
 import unittest
 
 from playwright.sync_api import expect
+from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_profile_cache as home_fixture
 
@@ -58,14 +59,14 @@ class TvOverscanTests(unittest.TestCase):
                 home=page.locator('#topNav [data-nav=home]')
                 home.focus()
                 page.keyboard.press('ArrowDown')
-                expect(hero.locator('.heroActions .primary')).to_be_focused()
+                expect_home_focus(hero.locator('.heroActions .primary'))
                 page.keyboard.press('ArrowDown')
                 first=page.locator('.rankRail').first.locator('.tile').first
-                expect(first).to_be_focused()
+                expect_home_focus(first)
                 page.wait_for_function("""()=>!document.querySelector('.wvHomeView')
                      .getAnimations().some(a=>a.playState==='running')""")
                 poster=first.locator('.poster')
-                expect(poster).to_have_css('outline-width','4px')
+                self.assertTrue(poster.evaluate("n=>getComputedStyle(n,'::after').borderTopWidth==='4px'&&getComputedStyle(n,'::after').borderTopColor==='rgb(255, 255, 255)'"))
                 rect=poster.bounding_box()
                 self.assertGreaterEqual(rect['y'],top)
                 self.assertLessEqual(rect['y']+rect['height'],height-2)

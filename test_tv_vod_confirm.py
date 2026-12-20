@@ -1,3 +1,4 @@
+from tv_browser_test_setup import expect_catalog_focus
 """Explicit VOD category confirmation with a large list and a delayed category."""
 import unittest
 
@@ -75,7 +76,7 @@ class VodConfirmTests(unittest.TestCase):
         page.route('**/api/device/catalog/vod-browse',record)
         self.remote(page,page.locator('#topNav [data-nav="'+kind+'"]'))
         all_=self.cat(root,'all')
-        expect(all_).to_be_focused()
+        expect_catalog_focus(all_)
         expect(all_).to_have_attribute('aria-current','true')
         expect(self.cat(root,'continue')).to_contain_text('0')
         expect(self.cat(root,'favorite')).to_contain_text('0')
@@ -85,17 +86,20 @@ class VodConfirmTests(unittest.TestCase):
         old=card.element_handle()
         initial=len(calls)
         anime=self.cat(root,14)
-        for _ in range(4):
+        # Four distinct remote taps: each focus commit must be observable
+        # before delivering the next, not replayed in a single slow frame.
+        for group in (11,12,13,14):
             page.keyboard.press('ArrowDown')
-        expect(anime).to_be_focused()
+            expect_catalog_focus(self.cat(root,group))
+        expect_catalog_focus(anime)
         page.wait_for_timeout(300)
         expect(all_).to_have_attribute('aria-current','true')
         self.assertEqual(len(calls),initial)
         self.assertTrue(card.evaluate('(c,old)=>c===old',old))
         page.keyboard.press('ArrowRight')
-        expect(card).to_be_focused()
+        expect_catalog_focus(card)
         page.keyboard.press('ArrowLeft')
-        expect(all_).to_be_focused()
+        expect_catalog_focus(all_)
         anime.focus()
         with page.expect_request('**/api/device/catalog/vod-browse'):
             page.keyboard.press('Enter')
@@ -104,19 +108,19 @@ class VodConfirmTests(unittest.TestCase):
         expect(root.locator('.wvVodStatus')).to_be_visible()
         expect(root.locator('.wvVodStatus')).to_contain_text('Animação & Infantil')
         held.pop().continue_()
-        expect(card).to_be_focused()
+        expect_catalog_focus(card)
         expect(card).to_contain_text('Animação & Infantil')
         expect(root.locator('[data-vod-index="11"]')).to_be_visible()
         self.assertLessEqual(root.locator('.wvVodCard').count(),42)
         page.keyboard.press('ArrowLeft')
-        expect(anime).to_be_focused()
+        expect_catalog_focus(anime)
         before=len(calls)
         all_.focus()
         page.keyboard.press('Enter')
-        expect(card).to_be_focused()
+        expect_catalog_focus(card)
         expect(card).not_to_contain_text('Adultos')
         self.assertEqual(len(calls),before,'Voltar a Todos deve aproveitar seu cache')
         empty=self.cat(root,'continue')
         self.remote(page,empty)
-        expect(empty).to_be_focused()
+        expect_catalog_focus(empty)
         expect(root.locator('.wvVodStatus')).to_contain_text('Nenhum')

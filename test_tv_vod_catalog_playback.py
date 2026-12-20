@@ -1,3 +1,4 @@
+from tv_browser_test_setup import expect_catalog_focus
 """Selected category, sort and card identity survive real movie and episode playback."""
 import re
 import subprocess
@@ -66,7 +67,7 @@ class VodCatalogPlaybackTests(unittest.TestCase):
                 self.assertTrue(root.evaluate('(now,previous)=>now===previous',original))
                 expect(category).to_have_attribute('aria-pressed','true')
                 expect(order).to_have_accessible_name(re.compile(r'Ordenação:\s*Z[–-]A'))
-                expect(root.locator(f'.wvVodCard[data-item-key="{key}"][data-vod-index="{position}"]')).to_be_focused()
+                expect_catalog_focus(root.locator(f'.wvVodCard[data-item-key="{key}"][data-vod-index="{position}"]'))
                 expect(page.locator('.tv-focused')).to_have_count(1)
                 page.keyboard.press('Escape')
                 page.keyboard.press('Escape')

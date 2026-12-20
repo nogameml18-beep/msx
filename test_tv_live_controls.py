@@ -12,6 +12,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from tv_browser_test_setup import select_startup_profile
 
+from tv_browser_test_setup import expect_home_focus
+
 import server
 import test_tv_https_relay as relay
 import xtream_direct
@@ -417,20 +419,20 @@ class LiveTvControlsTests(unittest.TestCase):
                     first_rail.evaluate("node=>window.integratedRail=node")
                     home.focus()
                     page.keyboard.press('ArrowDown')
-                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    expect_home_focus(hero.locator('.heroActions .primary'))
                     page.keyboard.press('ArrowDown')
-                    expect(films.first).to_be_focused()
+                    expect_home_focus(films.first)
                     page.keyboard.press('ArrowRight')
-                    expect(films.nth(1)).to_be_focused()
+                    expect_home_focus(films.nth(1))
                     expect(page.locator('.tv-focused')).to_have_count(1)
-                    expect(films.nth(1).locator('.poster')).to_have_css('outline-width','4px')
+                    self.assertTrue(films.nth(1).locator('.poster').evaluate("n=>getComputedStyle(n,'::after').borderTopWidth==='4px'&&getComputedStyle(n,'::after').borderTopColor==='rgb(255, 255, 255)'"))
                     for index in range(2, 9):
                         page.keyboard.press('ArrowRight')
-                        expect(films.nth(index)).to_be_focused()
+                        expect_home_focus(films.nth(index))
                     page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
                         document.querySelector('.wvPivotTrack')).transform).m41<0""")
                     page.keyboard.press('ArrowUp')
-                    expect(hero.locator('.heroActions .primary')).to_be_focused()
+                    expect_home_focus(hero.locator('.heroActions .primary'))
                     page.wait_for_function("""() => new DOMMatrix(getComputedStyle(
                         document.querySelector('.wvHomeView')).transform).m42===0""")
                     selected_title=hero.locator('h1').text_content()
