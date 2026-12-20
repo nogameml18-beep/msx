@@ -2023,6 +2023,42 @@ body.wv-mobile-portrait .wvAndroidMacFooter button{cursor:pointer}
 body.wv-mobile-portrait .wvAndroidForm input:focus{outline:1px solid #b274f1}
 body.wv-mobile-portrait .wvAndroidForm button:focus:not(:focus-visible){outline:none}
 @media(max-height:480px){#activation.wv-android-minimal .wvAndroidEntry{padding-top:12px;padding-bottom:4px}.wvAndroidEntry h1.brand{margin-bottom:6px}}
+
+/* A confirmed pending MAC on short landscape displays; the APK entry, portrait
+   and provider login retain their own layouts. Flex margins work on old TVs. */
+@media (max-height:500px) and (orientation:landscape){
+ body.wv-premium-entry.entry-mode #activation.wvCompactLinkActive{
+  box-sizing:border-box;width:100%;max-width:none;height:100vh;min-height:0;overflow:hidden;
+  margin:0;padding:0!important;display:block
+ }
+ #activation.wvCompactLinkActive>.entryBrand,#activation.wvCompactLinkActive>.entryGrid,
+ #activation.wvCompactLinkActive>.entryFooter{display:none!important}
+ #wvCompactLink{height:100%;display:flex;flex-direction:column;justify-content:space-between;
+  box-sizing:border-box;padding:3vh 4vw;color:#f8f2ff}
+ #wvCompactLink .wvCompactBrand{display:flex;align-items:baseline;flex:none;line-height:1}
+ #wvCompactLink .wvCompactBrand .brand{font-size:24px;font-size:clamp(22px,6vh,37px);padding:0;margin:0 10px 0 0}
+ #wvCompactLink .wvCompactBrand small{font-size:10px;color:#dbcee8}
+ #wvCompactLink .wvCompactColumns{display:flex;align-items:stretch;flex:0 0 auto}
+ #wvCompactLink .wvCompactColumns>section{box-sizing:border-box;flex:1 1 0;width:48%;min-width:0;
+  border:1px solid #79579b;border-radius:14px;background:#21162f;padding:3vh 2.5vw}
+ #wvCompactLink .wvCompactColumns>section+section{margin-left:3vw}
+ #wvCompactLink #wvActivationTitle{font-size:20px;font-size:clamp(17px,4vh,29px);margin:0 0 6px;line-height:1.12}
+ #wvCompactLink #wvActivationHelp{font-size:12px;font-size:clamp(11px,2.55vh,15px);margin:0 0 8px;line-height:1.24}
+ #wvCompactLink .entryInfo{display:block;border:0;max-width:none;margin:0;padding:0}
+ #wvCompactLink .macPanel{margin:0;padding:6px 8px;border:1px solid #79579b;background:#161022}
+ #wvCompactLink .macPanel+.macPanel{margin:6px 0 0}
+ #wvCompactLink .macPanel small{font-size:10px;line-height:1.1}
+ #wvCompactLink .macValue{font-size:17px;font-size:clamp(15px,3.45vh,23px);margin:2px 0 0;letter-spacing:.03em}
+ #wvCompactLink #state{font-size:13px;font-weight:700;line-height:1.2;margin:0 0 8px}
+ #wvCompactLink .entryQrRow{display:block;margin:0}
+ #wvCompactLink .entrySteps{display:block;margin:0 0 6px;padding:0}
+ #wvCompactLink .entrySteps li{display:flex;justify-content:flex-start;align-items:center;text-align:left;
+  font-size:12px;font-size:clamp(11px,2.65vh,15px);line-height:1.2;margin:0 0 6px;padding:0}
+ #wvCompactLink .entrySteps b{flex:0 0 17px;width:17px;height:17px;margin:0 6px 0 0;font-size:10px}
+ #wvCompactLink #wvEntryDiagnostic{font-size:11px;line-height:1.2;margin:0 0 5px}
+ #wvCompactLink #check{min-height:36px;display:block;width:100%;margin:0;font-size:14px;padding:6px 10px}
+ #wvCompactLink footer{font-size:10px;color:#ddd0eb;line-height:1.2}
+}
 </style></head><body class="entry-mode wv-entry-checking">
 <script>
 /* Run synchronously before parsing the activation markup. No network probe
@@ -3356,6 +3392,34 @@ section('Aplicativo',appOptions);
 var notice=el('p','settingsNotice',refreshNote);notice.id='wvSettingsRefreshNotice';options.appendChild(notice);}
 function playlistSettings(){var c=$('content'),serial=++requestSerial;c.textContent='';c.classList.add('settingsList');c.appendChild(btn('← Configurações',function(){go('provider')}));c.appendChild(el('h1','','Minhas listas'));var profile=currentProfile(),account=el('div','accountProfile');var av=el('span','accountAvatar',avatarIcons[profile.avatar]);av.style.background=avatarColors[profile.avatar];account.appendChild(av);account.appendChild(el('strong','',profile.name));account.appendChild(btn('Trocar perfil',function(){go('profiles')},'seeAll'));c.appendChild(account);c.appendChild(el('h2','','Minhas listas'));c.appendChild(el('p','caption','Alterne entre as listas vinculadas pelo administrador.'));var msg=el('p','caption','Carregando...');c.appendChild(msg);post('playlists',{token:token}).then(function(rows){if(serial!==requestSerial||current!=='lists')return;rows=rows.filter(function(p){return p.ready});msg.textContent=rows.length?'Escolha a lista que deseja utilizar.':'Nenhuma lista liberada.';rows.forEach(function(p){var card=el('section','emptyCard'+(p.selected?' selected':''));card.appendChild(el('h2','',p.name));card.appendChild(el('p','caption',(p.mode==='xtream'?'Xtream · sob demanda':Number(p.count||0).toLocaleString('pt-BR')+' itens')+(p.selected?' · Em uso':'')));var b=btn(p.selected?'Lista atual':p.ready?'Selecionar':'Aguardando conexão',function(){b.disabled=true;post('playlists/select',{token:token,playlist:p.id}).then(function(){v3=null;rev='';current='home';nav();sync(true)}).catch(function(e){msg.textContent=e.message;b.disabled=false})},p.selected?'primary':'');b.disabled=p.selected||!p.ready;card.appendChild(b);c.appendChild(card)});if(!rows.length)c.appendChild(el('p','caption','Solicite a vinculação de uma lista ao administrador.'))}).catch(function(e){if(serial===requestSerial)msg.textContent=e.message})}
 
+var compactLinkNodes=[],compactLinkStatus=null,compactLinkQuery=null;
+function wvCompactLinkLayout(){
+ var shell=$('wvCompactLink'),view=$('activation'),enabled=!!(compactLinkQuery&&compactLinkQuery.matches&&
+  compactLinkStatus&&compactLinkStatus.status==='pending'&&/^\d{8}$/.test(compactLinkStatus.pairing_pin||'')&&
+  !compactLinkStatus.provider_login&&!androidNativeMac);
+ if(!view||enabled===!!shell)return;
+ var check=$('check'),focused=document.activeElement===check;
+ if(enabled){
+  shell=el('div');shell.id='wvCompactLink';
+  var header=el('header','wvCompactBrand'),brand=el('div','brand','Who'),cols=el('div','wvCompactColumns'),
+   left=el('section'),right=el('section'),foot=el('footer','','WhoVision · Vínculo do dispositivo · V3');
+  brand.appendChild(el('b','','Vision'));header.appendChild(brand);header.appendChild(el('small','','SMART TV PLAYER'));
+  cols.appendChild(left);cols.appendChild(right);shell.appendChild(header);shell.appendChild(cols);shell.appendChild(foot);
+  view.appendChild(shell);
+  function move(node,parent){
+   if(!node||!node.parentNode)return;
+   var spot=document.createComment('wvLink');node.parentNode.insertBefore(spot,node);parent.appendChild(node);
+   compactLinkNodes.push({node:node,spot:spot})
+  }
+  [$('wvActivationTitle'),$('wvActivationHelp'),view.querySelector('.entryInfo')].forEach(function(n){move(n,left)});
+  [$('state'),view.querySelector('.entryQrRow'),$('wvEntryDiagnostic'),$('wvDirectEntryActions')||check].forEach(function(n){move(n,right)});
+  view.classList.add('wvCompactLinkActive')
+ }else{
+  compactLinkNodes.forEach(function(row){if(row.spot.parentNode)row.spot.parentNode.replaceChild(row.node,row.spot)});
+  compactLinkNodes=[];view.classList.remove('wvCompactLinkActive');shell.parentNode.removeChild(shell)
+ }
+ if(focused&&!view.classList.contains('hidden')&&check.focus)check.focus()
+}
 function premiumEntryLogin(allowed){
  if(androidMinimal)return;
  var mount=$('entryLoginMount');if(!mount)return;
@@ -3433,6 +3497,11 @@ function initPremiumEntry(){
  };
  window.layoutManager.apply();
  wvDirectEntryInit(steps);
+ if(typeof matchMedia==='function'&&!androidNativeMac){
+  compactLinkQuery=matchMedia('(max-height:500px) and (orientation:landscape)');
+  if(compactLinkQuery.addEventListener)compactLinkQuery.addEventListener('change',wvCompactLinkLayout);
+  else if(compactLinkQuery.addListener)compactLinkQuery.addListener(wvCompactLinkLayout)
+ }
  $('check').textContent=wvMsxHost?'Verificar ativação':'Verificar lista';premiumEntryLogin(false);if(msxCinema&&!wvIsMobile())$('check').focus();
 }
 function androidProviderEntryForm(){
@@ -7036,6 +7105,7 @@ if(was&&d.revision!==rev){stop();chosen=null;lastMedia={};show('detail',false);}
  $('code').textContent=d.mac||d.code;
  confirmedLink=d.status==='active'&&!d.playlist_detached;
  $('pairing').textContent=d.pairing_pin||(confirmedLink?'Vinculado':'—');
+ compactLinkStatus=d;wvCompactLinkLayout();
  wvEntryReport('');
  if(confirmedLink&&!$('activation').classList.contains('hidden')){
   $('state').textContent='Vínculo confirmado. Preparando a lista…';
