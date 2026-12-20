@@ -105,6 +105,7 @@ class UnifiedTvEntryTests(unittest.TestCase):
         page.wait_for_function('nativeOpened.length===1')
         payload = page.evaluate('nativeOpened[0]')
         self.assertEqual((payload['url'], payload['type'], payload['startPositionMs']), (media, 'vod', 0))
+        page.evaluate('document.activeElement.blur()')
         page.evaluate('window.__wvOnNativePlayerClosed({positionMs:30000,durationMs:200000,ended:false})')
         page.wait_for_function("""() => {
             const button=document.getElementById('detailPlay'), owner=document.activeElement;
@@ -113,6 +114,11 @@ class UnifiedTvEntryTests(unittest.TestCase):
         expect(page.locator('#play')).to_be_hidden()
         self.assertTrue(page.evaluate("""Object.keys(localStorage).some(k=>k.includes('wv_resume_v1') &&
             Object.values(JSON.parse(localStorage[k])).some(i=>i.position===30 && i.duration===200))"""))
+
+        page.keyboard.press('Enter')
+        page.wait_for_function('nativeOpened.length===2', timeout=5000)
+        self.assertEqual(page.evaluate('nativeOpened[1].startPositionMs'), 30000)
+        page.evaluate('window.__wvOnNativePlayerClosed({positionMs:200000,durationMs:200000,ended:true})')
 
     def test_optional_native_bridge_receives_authorized_media_and_falls_back(self):
         page = self.open_page()

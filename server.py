@@ -4356,6 +4356,7 @@ function nativeTvPlayback(url,title,item){
    subtitle:String(i.subtitle||(episode?[i.seriesName,i.season&&'T'+i.season,i.episode&&'E'+i.episode].filter(Boolean).join(' · '):'')),
    startPositionMs:live?0:Math.max(0,Math.round(Number(i.resumeAt||0)*1000)),headers:headers};
   var focus=document.activeElement,device=profileDevice,profile=profileId,session=token,revision=rev;
+  var frame=i.kind==='movie'&&typeof wvMovieFrame==='function'&&wvMovieFrame();
   function closed(result){
    if(androidPlayback!==closed)return;
    androidPlayback=null;
@@ -4367,7 +4368,11 @@ function nativeTvPlayback(url,title,item){
    if(!result||!Number.isFinite(result.positionMs)||!Number.isFinite(result.durationMs)||
       result.positionMs<0||result.durationMs<=0||typeof result.ended!=='boolean')return;
    var dur=result.durationMs/1000,pos=Math.min(dur,result.positionMs/1000);
-   persistVodCheckpoint(i,pos,dur,result.ended||pos>=dur-5,true)
+   persistVodCheckpoint(i,pos,dur,result.ended||pos>=dur-5,true);
+   if(frame&&frame===wvMovieFrame()&&wvMovieScreen()&&wvMovieUi&&resumeKey(frame.item)===resumeKey(i)){
+    wvMovieUi.patch(null,wvMovieViewOpts(frame));
+    wvMovieRestoreFocus('detailPlay')
+   }
   }
   window.__wvOnNativePlayerClosed=androidPlayback=closed;
   try{if(bridge.openNativePlayer(JSON.stringify(payload))!==false)return true}
