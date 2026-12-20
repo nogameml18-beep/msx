@@ -31,6 +31,47 @@ class MsxWebVodUiTests(unittest.TestCase):
     def test_dedicated_msx_cinema_remux_manifest_failure_uses_original(self):
         self.check_original_fallback(server.MSX_CINEMA_ENTRY)
 
+    def test_msx_upstream_429_blocks_original_and_reports_provider(self):
+        server.CATALOG_V3.store.import_stream(self.code, io.BytesIO(
+            b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Filme HDR 4K\n'
+            b'https://example.invalid/movie/1.mp4\n'))
+        self.https()
+        page=self.browser.new_page(ignore_https_errors=True,
+            user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM) MSX Chrome/138.0',
+            viewport={'width':1280,'height':720})
+        self.addCleanup(page.close)
+        page.set_default_timeout(10000)
+        page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.device['token'])+");")
+        native=self.origin+'/api/device/tv-media/native/'+'A'*43+'/'+'b'*32+'.mp4'
+        page.route('**/api/device/catalog/play',lambda r:r.fulfill(json={
+            'prefer_native_player':True,'native_video_url':native,'container_extension':'mp4'}))
+        calls=[]
+        def limit(route):
+            calls.append(route.request.url)
+            route.fulfill(status=429,json={'diagnostic':'upstream_rate_limited','upstream_status':429,
+                'retry_after_ms':15000,'error':'https://origin.invalid/must-not-copy?token=private'})
+        page.route('**/api/device/vod/remux/probe',limit)
+        requests=[]
+        page.on('request',lambda r:requests.append(r.url))
+        page.goto(self.origin+server.MSX_CINEMA_ENTRY)
+        page.locator('#wvEntryProfiles button').first.click()
+        page.locator('#topNav [data-nav=movie]').click()
+        page.locator('#content .wvVodCard, #content .tile').get_by_text('Filme HDR 4K',exact=True).first.click()
+        page.locator('#detailPlay').click()
+        expect(page.locator('#playBlocked')).to_contain_text('provedor limitou a reprodução (HTTP 429)')
+        page.locator('#playRetry').click()
+        page.get_by_role('button',name='Original').click()
+        self.assertEqual(len(calls),1)
+        self.assertNotIn(native,requests)
+        self.assertFalse(any(url.endswith('/remux/compat') for url in requests))
+        page.get_by_role('button',name='Diagnóstico').click()
+        report=page.get_by_role('textbox',name='Relatório técnico sem credenciais').input_value()
+        self.assertIn('upstream_rate_limited',report)
+        self.assertIn('WV-429',report)
+        self.assertIn('retry_after_ms: 15000',report)
+        for forbidden in ('origin.invalid','must-not-copy','token=private','WV-4K-DECODER'):
+            self.assertNotIn(forbidden,report)
+
     def check_original_fallback(self, entry):
         server.CATALOG_V3.store.import_stream(self.code, io.BytesIO(
             b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",Filme HDR 4K\n'
@@ -81,7 +122,7 @@ class MsxWebVodUiTests(unittest.TestCase):
         compat_calls=[]
         def compat_busy(route):
             compat_calls.append(route.request.post_data_json)
-            route.fulfill(status=429,json={'diagnostic':'compat_busy','error':'Modo compatível ocupado'})
+            route.fulfill(status=429,json={'diagnostic':'compat_busy','catalog_match':'no_match','error':'Modo compatível ocupado'})
         page.route('**/api/device/vod/remux/compat',compat_busy)
         page.locator('#video').evaluate("""v=>{
           for (const [name,value] of [['videoWidth',3824],['videoHeight',1584],['buffered',{length:1,start:()=>0,end:()=>v.currentTime+1.3}]])
@@ -99,7 +140,7 @@ class MsxWebVodUiTests(unittest.TestCase):
         expect(page.get_by_role('button',name='Original')).to_be_enabled()
         page.get_by_role('button',name='Diagnóstico').click()
         report=page.get_by_role('textbox',name='Relatório técnico sem credenciais').input_value()
-        for expected in ('Rota VOD: Original','first_segment_empty','media.error.code 3','PIPELINE_ERROR_DECODE','WV-4K-DECODER'):
+        for expected in ('Rota VOD: Original','first_segment_empty','media.error.code 3','PIPELINE_ERROR_DECODE','WV-4K-DECODER','WV-COMPAT-BUSY','nenhuma versão Full HD/HD equivalente'):
             self.assertIn(expected,report)
         self.assertNotIn('origin.invalid',report)
         self.assertNotIn('do-not-copy',report)
