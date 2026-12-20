@@ -93,7 +93,7 @@ class Msx4kPipelineTests(unittest.TestCase):
             self.assertIn('cinema',props['resume:key'])
             self.assertFalse(self.post(endpoint,query)[1]['pending'])
             native=urlsplit(reply['native_video_url']).path
-            self.assertEqual(props['trigger:back'],'link:'+origin+'/tv?from=msx#wv-msx-launch=real-launch-123')
+            self.assertEqual(props['trigger:back'],'link:'+origin+server.TV_ENTRY+'#wv-msx-launch=real-launch-123')
             page.goto(props['trigger:back'][5:])
             expect(page.locator('#detailTitle')).to_have_text(name)
             # The cinematic dialog keeps DOM focus on its virtual owner.

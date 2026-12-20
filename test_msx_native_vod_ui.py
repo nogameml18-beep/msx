@@ -60,7 +60,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
                   executeAction:function(action,data){nativeActions.push({action:action,data:data})}};
                 """))
             entry=page.request.get(self.origin+'/msx/start.json').json()['parameter']
-            self.assertEqual(entry,'content:request:interaction:launch@'+self.origin+'/msx/plugin.html')
+            self.assertEqual(entry,'content:request:interaction:launch@'+self.origin+'/msx/plugin.html?v='+server.TV_BUILD)
             host.goto(entry.split('@')[1])
             host.wait_for_function("nativeActions.some(x=>x.action.indexOf('link:')===0)")
             url=host.evaluate("nativeActions.find(x=>x.action.indexOf('link:')===0).action.slice(5)")
@@ -92,7 +92,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
         outer=page
         if separated:
             self.assertFalse(host.evaluate("entryPage.restore"))
-            self.assertEqual(parse_qs(urlsplit(url).query),{'from':['msx'],'mac':[self.device['mac']]})
+            self.assertEqual(parse_qs(urlsplit(url).query),{'from':['msx'],'mac':[self.device['mac']],'v':[server.TV_BUILD]})
             page.goto(url)
             self.assertTrue(page.evaluate('window===top && !window.TVXInteractionPlugin'))
         else:
@@ -112,7 +112,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
             with outer.expect_response('**/api/device/tv-media/stop'):
                 page.locator('#detailPlay').click()
         if separated:
-            page.wait_for_url(self.origin+'/msx/plugin.html')
+            page.wait_for_url(self.origin+'/msx/plugin.html?v='+server.TV_BUILD)
         host.wait_for_function("window.nativeActions.some(x=>x.action.indexOf('video:')===0)")
         actions=host.evaluate("nativeActions.filter(x=>x.action.indexOf('video:')===0)")
         self.assertEqual(len(actions),1)
@@ -153,7 +153,9 @@ class MsxNativeVodUiTests(unittest.TestCase):
             expect(page.locator('#wvMovieDetails')).to_be_focused()
             expect(page.locator('#wvMovieDetails')).to_have_attribute('aria-activedescendant','detailPlay')
         expect(page.locator('#play')).to_be_hidden()
-        self.assertEqual(parse_qs(urlsplit(page.url).query),{'from':['msx']})
+        expected_query={'from':['msx']}
+        if separated:expected_query['v']=[server.TV_BUILD]
+        self.assertEqual(parse_qs(urlsplit(page.url).query),expected_query)
         self.assertFalse(errors)
 
     def test_preferred_mkv_uses_native_without_a_web_url_or_principal_profile(self):

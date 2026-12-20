@@ -29,22 +29,22 @@ STYLE = r'''
   background:linear-gradient(90deg,rgba(9,7,13,.96),rgba(10,8,16,.86) 29%,rgba(10,8,16,.45) 65%,rgba(10,8,16,.08)),
   linear-gradient(0deg,#0b0a10 1%,rgba(11,10,16,.76) 20%,transparent 60%)}
 .wvmd .wvmdEditorial{position:relative;z-index:1;width:68%;max-width:900px}
-.wvmd .wvmdMetadata{display:flex;flex-wrap:wrap;align-items:center;font-size:16px;font-size:clamp(14px,1.5vw,23px);
+.wvmd .wvmdMetadata{display:flex;flex-wrap:wrap;align-items:center;font-size:18px;
   color:#ece6f2;margin-bottom:9px}
 .wvmd .wvmdMetadata>*{margin:0 .72em .3em 0}
 .wvmd .wvmdKind,.wvmd .wvmdCertificate{padding:.13em .55em;border-radius:5px;
   background:#372a49;border:1px solid #78648c;color:#fff;white-space:nowrap}
 .wvmd .wvmdKind{font-size:.78em;font-weight:800;letter-spacing:.14em}
 .wvmd .wvmdRating{color:#ffd66b;font-weight:700;white-space:nowrap}
-.wvmd h1{font-size:54px;font-size:clamp(36px,6.05vw,94px);line-height:1.04;letter-spacing:-.028em;
+.wvmd h1{font-size:68px;line-height:1.04;letter-spacing:-.028em;
   font-weight:800;overflow-wrap:break-word;max-width:100%}
-.wvmd .wvmdTagline{margin-top:.35em;color:#eee7f4;font-style:italic;font-size:clamp(15px,1.55vw,23px)}
-.wvmd .wvmdSynopsis{margin-top:.65em;color:#f5f1f8;font-size:clamp(16px,1.6vw,24px);max-width:68ch}
-.wvmd .wvmdCredits{margin-top:.65em;color:#e1d8eb;font-size:clamp(14px,1.26vw,19px)}
+.wvmd .wvmdTagline{margin-top:.35em;color:#eee7f4;font-style:italic;font-size:19px}
+.wvmd .wvmdSynopsis{margin-top:.65em;color:#f5f1f8;font-size:20px;max-width:68ch}
+.wvmd .wvmdCredits{margin-top:.65em;color:#e1d8eb;font-size:16px}
 .wvmd .wvmdActions{display:flex;flex-wrap:wrap;align-items:center;margin:18px 0 0}
 .wvmd .wvmdAction{display:inline-flex;align-items:center;justify-content:center;min-height:46px;
   margin:5px 12px 5px 0;padding:.6em 1.15em;border:1px solid #665972;border-radius:8px;
-  background:#2a2333;font-size:clamp(16px,1.55vw,23px);font-weight:700;white-space:nowrap;box-shadow:none}
+  background:#2a2333;font-size:19px;font-weight:700;white-space:nowrap;box-shadow:none}
 #wvMovieDetails #detailPlay{background:#e50914;border-color:#e50914}
 .wvmd .wvmdProgress{height:4px;width:100%;max-width:180px;margin:8px 0 0;border-radius:4px;overflow:hidden;background:#746681}
 .wvmd .wvmdProgress[hidden]{display:none}
@@ -52,19 +52,18 @@ STYLE = r'''
 .wvmd .wvmdStatus{margin-top:6px;color:#ffe5e5;min-height:1.35em;max-width:70ch;font-size:15px}
 .wvmd .wvmdBelow{padding:8px 5vw 42px}
 .wvmd .wvmdSection{position:relative;margin-bottom:28px;padding:0}
-.wvmd h2{font-size:clamp(20px,2.3vw,35px);margin-bottom:9px;font-weight:750}
+.wvmd h2{font-size:28px;margin-bottom:9px;font-weight:750}
 .wvmd .wvmdRailViewport{overflow:hidden;padding:6px 4px 7px;position:relative;outline:none}
-.wvmd .wvmdRail{display:flex;align-items:flex-start;width:max-content;min-width:100%;position:relative}
+.wvmd .wvmdRail{display:flex;align-items:flex-start;width:-webkit-max-content;width:max-content;min-width:100%;position:relative}
 .wvmd .wvmdCard{display:block;flex:0 0 auto;margin:3px 15px 4px 3px;padding:0;text-align:left;color:#fff;
   background:none;border:0;border-radius:8px;box-shadow:none;min-width:0}
 .wvmd .wvmdCard:hover,.wvmd .wvmdCard:focus{background:none;box-shadow:none}
-.wvmd .wvmdActor{width:94px;width:clamp(94px,9.6vw,146px)}
-.wvmd .wvmdRelated{width:120px;width:clamp(115px,12.4vw,206px)}
+.wvmd .wvmdActor{width:120px}
+.wvmd .wvmdRelated{width:160px}
 .wvmd .wvmdPortrait,.wvmd .wvmdPoster{display:flex;align-items:center;justify-content:center;position:relative;
   overflow:hidden;background:#30233e;color:#fff}
 .wvmd .wvmdPortrait{width:80px;height:80px;border-radius:50%;font-size:26px;font-weight:800}
-.wvmd .wvmdPoster{width:100%;aspect-ratio:2/3;border-radius:8px;font-size:32px;font-weight:800}
-.wvmd .wvmdPoster:before{content:'';padding-top:150%}
+.wvmd .wvmdPoster{width:100%;height:240px;border-radius:8px;font-size:32px;font-weight:800}
 .wvmd .wvmdPortrait img,.wvmd .wvmdPoster img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;visibility:hidden}
 .wvmd .wvmdPortrait img.wvmdLoaded,.wvmd .wvmdPoster img.wvmdLoaded{visibility:visible}
 .wvmd .wvmdTone0{background:#3c2951}.wvmd .wvmdTone1{background:#47263e}.wvmd .wvmdTone2{background:#273e55}
@@ -82,10 +81,22 @@ STYLE = r'''
   border:1px solid #6a527c}
 body.perf-lite .wvmd .wvmdTrack,body.perf-lite .wvmd .wvmdRail{transition:none!important}
 @media (prefers-reduced-motion:reduce){.wvmd .wvmdTrack,.wvmd .wvmdRail{transition:none}}
+@media(min-width:1450px) and (min-height:601px) and (orientation:landscape){
+  .wvmd h1{font-size:90px}.wvmd h2{font-size:35px}
+  .wvmd .wvmdMetadata,.wvmd .wvmdTagline,.wvmd .wvmdAction{font-size:23px}
+  .wvmd .wvmdSynopsis{font-size:24px}.wvmd .wvmdCredits{font-size:19px}
+  .wvmd .wvmdRelated{width:206px}.wvmd .wvmdPoster{height:309px}.wvmd .wvmdActor{width:146px}
+}
+@media(max-width:1050px){
+  .wvmd h1{font-size:54px}.wvmd h2{font-size:22px}
+  .wvmd .wvmdMetadata,.wvmd .wvmdCredits{font-size:14px}
+  .wvmd .wvmdTagline,.wvmd .wvmdSynopsis,.wvmd .wvmdAction{font-size:16px}
+  .wvmd .wvmdRelated{width:120px}.wvmd .wvmdPoster{height:180px}.wvmd .wvmdActor{width:94px}
+}
 @media(max-height:600px) and (orientation:landscape){
   .wvmd .wvmdHero{padding-top:74px;padding-bottom:26px}
   .wvmd .wvmdActions{margin-top:9px}.wvmd .wvmdBack{top:16px;width:44px;height:44px}
-  .wvmd .wvmdEditorial{width:72%}.wvmd h1{font-size:clamp(33px,5.3vw,71px)}
+  .wvmd .wvmdEditorial{width:72%}.wvmd h1{font-size:50px}
 }
 .wvmd.wvmdTouch{overflow-y:auto;-webkit-overflow-scrolling:touch}
 .wvmd.wvmdTouch .wvmdTrack,.wvmd.wvmdTouch .wvmdRail{transform:none!important;transition:none!important}
@@ -94,6 +105,7 @@ body.perf-lite .wvmd .wvmdTrack,body.perf-lite .wvmd .wvmdRail{transition:none!i
 @media(max-width:900px) and (orientation:portrait){
   .wvmd.wvmdTouch .wvmdHero{min-height:auto;align-items:flex-end;padding:37vh 16px 28px}
   .wvmd.wvmdTouch .wvmdEditorial{width:100%}
+  .wvmd.wvmdTouch h1{font-size:36px}.wvmd.wvmdTouch h2{font-size:20px}
   .wvmd.wvmdTouch .wvmdBackdrop img{object-position:63% top}
   .wvmd.wvmdTouch .wvmdBackdrop:after{background:linear-gradient(0deg,#0b0a10 1%,#0b0a10 22%,rgba(11,10,16,.90) 53%,transparent 98%)}
   .wvmd.wvmdTouch button.wvmdBack{position:fixed;left:14px;top:14px;top:calc(14px + env(safe-area-inset-top,0px));width:44px;height:44px}
@@ -351,7 +363,7 @@ function create(root, cb) {
         while(n&&n!==track){y+=n.offsetTop;n=n.offsetParent;}
         r.y=Math.max(0,Math.min(limitY,y-reserve));
         if(r.rail){
-          r.w=r.viewport.clientWidth;r.max=Math.max(0,r.rail.offsetWidth-r.w+8);
+          r.w=r.viewport.clientWidth;r.max=Math.max(0,r.rail.scrollWidth-r.w+8);
           each(r.items,function(o){o.x=o.button.offsetLeft;o.right=o.x+o.button.offsetWidth;});
         }
       });

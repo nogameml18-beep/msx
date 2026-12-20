@@ -82,9 +82,55 @@ class LgFireStickParityTests(unittest.TestCase):
         css='\n'.join(re.findall(r'<style>(.*?)</style>',server.ASSETS['msx-tv.html'],re.S))
         self.assertNotRegex(css,r'(?:^|[;{])\s*(?:inset|translate|content-visibility|contain-intrinsic-size)\s*:')
         self.assertNotRegex(css,r'color-mix\(|:has\(|rgb\([^,;)]+/')
-        self.assertIn('display:flex;flex-wrap:wrap;align-items:flex-start;gap:0',css)
-        self.assertIn('height:var(--wvLegacyPosterH)',css)
-        self.assertIn('padding-top:150%',css)
+        self.assertNotRegex(css,r'(?<![\w-])(?:clamp|min|max)\(|aspect-ratio|:(?:is|where)\(|\d(?:dvh|svh|lvh|cqw|cqh)\b')
+        self.assertNotRegex(css,r'(?:^|[;{])\s*(?:(?:row|column)-)?gap\s*:|padding-top:\s*150%')
+        self.assertNotRegex(css,r'display:flex[^{}]*grid-(?:row-|column-)?gap:')
+        self.assertIn('height:198px;min-height:198px;max-height:198px',css)
+
+    def test_msx_start_versions_the_plugin_and_tv_together(self):
+        for path in ('/msx/start.json', '/tv'):
+            with urlopen(Request(self.origin+path,headers={'User-Agent':LG})) as response:
+                self.assertEqual(response.headers['Cache-Control'],'no-store, no-cache, must-revalidate, max-age=0')
+                self.assertEqual(response.headers['Pragma'],'no-cache')
+                if path.endswith('.json'):
+                    start=json.load(response)
+        self.assertRegex(start['tvUrl'],r'/tv\?v=[a-f0-9]{10}&from=msx$')
+        self.assertTrue(start['parameter'].endswith('/msx/plugin.html?v='+server.TV_BUILD))
+        self.assertIn("var path='"+server.TV_ENTRY+"'",server.ASSETS['plugin.html'])
+
+    def test_home_poster_survives_image_error_and_reports_real_size_in_settings(self):
+        page = self.open_page(user_agent=LG)
+        page.set_viewport_size(dict(width=1280, height=720))
+        page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.device['token'])+');')
+        page.goto(self.origin+server.TV_ENTRY)
+        self.home(page)
+        page.wait_for_function("""()=>{
+          const img=document.querySelector('.wvPivotTrack .poster img');
+          return img && img.complete && img.naturalWidth>0
+        }""")
+        expect(page.locator('.wvBuildInfo')).to_have_count(0)
+        sizes = page.evaluate("""()=>{
+          const card=document.querySelector('.wvPivotTrack .tile');
+          const poster=card.querySelector('.poster'), badge=poster.querySelector('.rank');
+          const title=card.querySelector('.name'), img=poster.querySelector('img');
+          title.textContent='Vingadores: Guerra Infinita (2018)';
+          const r=poster.getBoundingClientRect(), b=badge.getBoundingClientRect();
+          return [r.width,r.height,b.left-r.left,b.top-r.top,
+            title.scrollWidth>title.clientWidth,title.clientWidth<=card.clientWidth,
+            img.getAttribute('loading'),img.hasAttribute('decoding'),img.hasAttribute('crossorigin')]
+        }""")
+        self.assertEqual(sizes,[132,198,8,8,True,True,'eager',False,False])
+        page.locator('#settingsShortcut').click()
+        expect(page.locator('.settingsScreen .wvBuildInfo')).to_have_text(
+            re.compile(r'lg-css-v2-[a-f0-9]{10} · Chrome/53 · Capa: 132x198px · Carregadas: [1-9]\d*'))
+
+        page.route('https://image.tmdb.org/**',lambda route:route.fulfill(status=404))
+        page.reload()
+        failed=page.locator('.wvPivotTrack .tile .poster').first
+        expect(failed).to_be_visible()
+        expect(failed.locator('img')).to_have_count(0)
+        expect(failed.locator('.wvCoverPlaceholder')).to_be_visible()
+        self.assertEqual(failed.bounding_box()['height'],198)
 
     def test_hardware_key_mapping_and_transport_do_not_require_newer_apis(self):
         html=server.ASSETS['msx-tv.html']
