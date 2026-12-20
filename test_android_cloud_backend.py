@@ -71,7 +71,8 @@ class AndroidCloudBackendTests(unittest.TestCase):
         self.assertNotIn(alias,str(cloud))
         self.assertEqual(self.bootstrap(a,alias,auth=False)[0],401)
         self.assertEqual(self.bootstrap(b,alias,mac=a['mac'])[0],401)
-        self.assertEqual(self.bootstrap(a,alias,mac=alias)[0],400) # not a V3 MAC
+        self.assertEqual(self.bootstrap(a,alias,mac=alias)[0],200) # verified alias, same bearer
+        self.assertEqual(self.bootstrap(b,alias,mac=alias)[0],401)
         self.assertEqual(self.bootstrap(a,alias,platform='msx_generic')[0],400)
         self.activate(b,cookie)
         self.assertFalse(self.bootstrap(b,alias)[1]['native_mac_registered'])

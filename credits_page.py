@@ -1,3 +1,80 @@
+# Portable for the HTML pattern Unicode Sets flag; the dash is an escape,
+# not a character-class range. The 8-digit pairing PIN is a separate field.
+DEVICE_IDENTIFIER_PATTERN = r'\s*(?:[A-Fa-f0-9]{10}|[A-Fa-f0-9]{12}|[A-Fa-f0-9]{2}(?:(?::|\x2d|\s)+[A-Fa-f0-9]{2}){5})\s*'
+DEVICE_IDENTIFIER_ATTRS = (' pattern="' + DEVICE_IDENTIFIER_PATTERN + '" maxlength="64" autocomplete="off" '
+    'autocapitalize="characters" spellcheck="false" title="Informe o MAC de 12 dígitos hexadecimais ou o código da TV."')
+DEVICE_IDENTIFIER_JS = r"""
+function normalizeCode(value){
+ const id=String(value||'').trim().toUpperCase();
+ if(/^[0-9A-F]{10}$/.test(id))return id;
+ if(!/^(?:[0-9A-F]{12}|[0-9A-F]{2}(?:[-:\s]+[0-9A-F]{2}){5})$/.test(id))return '';
+ return id.replace(/[-:\s]/g,'').match(/../g).join(':')
+}
+function findPanelDevice(rows,value){
+ const normalized=normalizeCode(value);
+ return normalized&&rows.find(row=>[row.code,row.mac,row.native_mac,'02'+row.code].some(id=>normalizeCode(id)===normalized));
+}
+"""
+
+
+def with_main_device_identifiers(html):
+    # Apply at rendering of this shared page, after other portal adapters.
+    old = r"const normalizeCode=x=>{let c=String(x||'').trim().toUpperCase();return /^02(?::[0-9A-F]{2}){5}$/.test(c)?c.replace(/:/g,'').slice(2):/^02[0-9A-F]{10}$/.test(c)?c.slice(2):c};"
+    html = html.replace(old, DEVICE_IDENTIFIER_JS, 1)
+    attrs = DEVICE_IDENTIFIER_ATTRS.replace('\\', '\\\\')  # HTML inside a JavaScript string.
+    html = html.replace(' maxlength="17" pattern="([A-Fa-f0-9]{10}|02(:[A-Fa-f0-9]{2}){5}|02[A-Fa-f0-9]{10})" autocomplete="off" autocapitalize="characters"',
+                        attrs, 1)
+    html = html.replace('placeholder="Digite o código ou MAC virtual"', 'placeholder="Ex.: 06:D5:D4:BB:50:70"', 1)
+    html = html.replace('<input id="claimMac" required maxlength="17" autocomplete="off">','<input id="claimMac" required'+attrs+'>',1)
+    html = html.replace("code:$('claimMac').value,pin:", "code:normalizeCode($('claimMac').value),pin:",1)
+    html = html.replace("const d=devices.find(row=>row.code===selected);", "const d=findPanelDevice(devices,selected);",1)
+    html = html.replace("devices.find(d=>d.code===selected)", "findPanelDevice(devices,selected)")
+    html = html.replace("esc(d.mac||d.code)+'\">'+esc(d.name||'Sem nome')", "esc(d.native_mac||d.mac||d.code)+'\">'+esc(d.name||'Sem nome')",1)
+    html = html.replace(r"compact=q.replace(/[:\-]/g,'')",r"compact=q.replace(/[:\s-]/g,'')")
+    html = html.replace("if(!/^[A-F0-9]{10}$/.test(code)||!$('playlistRows'))", "if(!normalizeCode(code)||!$('playlistRows'))",1)
+    html = html.replace("if(!/^[A-F0-9]{10}$/.test(code))return;try{const j=", "if(!normalizeCode(code))return;try{const j=",1)
+    return html
+
+
+def with_typed_device_identifier(html, kind):
+    # Retain the existing selector and bookmarked device; typed MAC/code is an
+    # alternative, resolved by the same authenticated API as a selected row.
+    field = ('<label for="deviceMac">Código ou MAC da TV (opcional se selecionar acima)</label>'
+             '<input id="deviceMac"'+DEVICE_IDENTIFIER_ATTRS+' placeholder="Ex.: 06:D5:D4:BB:50:70">')
+    html = html.replace('<select id="device" required></select>', '<select id="device"></select>'+field,1)
+    html = html.replace("function msg(", DEVICE_IDENTIFIER_JS+r"""
+function selectedDeviceCode(){return normalizeCode($('deviceMac').value)||$('device').value}
+function deviceForActivation(){return findPanelDevice(devices,selectedDeviceCode())}
+function pickBookmarkedDevice(){
+ const field=$('deviceMac');
+ if(!field.value&&!field.dataset.seeded){
+  field.dataset.seeded='1';
+  const requested=normalizeCode(new URLSearchParams(location.search).get('code')),
+   known=findPanelDevice(devices,requested);
+  if(known)$('device').value=known.code;
+  else if(requested)field.value=requested
+ }
+}
+function syncDeviceField(){
+ const field=$('deviceMac');
+ $('device').required=!field.value.trim();
+ $('activate').disabled=!field.value.trim()&&!devices.length;
+}
+"""+"function msg(",1)
+    html = html.replace("devices.find(d=>d.code===$('device').value)", "deviceForActivation()")
+    updater = 'fillTrialName' if kind=='trial' else 'fillName'
+    html = html.replace(updater+"();$('activate').disabled=!devices.length;", "pickBookmarkedDevice();"+updater+"();syncDeviceField();",1)
+    html = html.replace("$('device').onchange="+updater+";", "$('device').onchange=()=>{$('deviceMac').value='';"+updater+"();syncDeviceField()};\n"
+        "$('deviceMac').oninput=()=>{"+updater+"();syncDeviceField()};",1)
+    html = html.replace("code:$('device').value,name:$('name').value", "code:selectedDeviceCode(),name:$('name').value",1)
+    html = html.replace("if(!$('device').value||!confirm", "if(!selectedDeviceCode()||!confirm",1)
+    html = html.replace("$('device').disabled=true;$('name')", "$('device').disabled=true;$('deviceMac').disabled=true;$('name')",1)
+    html = html.replace("$('device').disabled=!!pending;$('name')", "$('device').disabled=!!pending;$('deviceMac').disabled=!!pending;$('name')",1)
+    html = html.replace("$('activate').disabled=!devices.length;$('activate').textContent", "syncDeviceField();$('activate').textContent",1)
+    if kind=='trial':
+        html=html.replace("Nenhum dispositivo novo elegível.", "Nenhum dispositivo na lista. Informe o código ou MAC da TV.",1)
+    return html
+
 M3U_FIELD = '<label for="m3uUrl">Lista de reprodução M3U (URL)</label><input id="m3uUrl" name="m3u_url" type="url" required maxlength="4000" autocomplete="off" spellcheck="false" placeholder="https://servidor.com/get.php?..." aria-describedby="m3uHint m3uError"><small id="m3uHint"></small><p role="alert" id="m3uError" style="color:#ff90a1"></p>'
 M3U_SCRIPT = r'''function bindPlaylist(device){
  const input=$('m3uUrl'),saved=!!(device&&device.has_catalog);
