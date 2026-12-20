@@ -2849,7 +2849,7 @@ function post(path,data,signal){
      error.diagnostic=wvWebVodSafeCode(j&&j.diagnostic);
      var limited=wvWebVodRateInfo(j);
      if(limited){error.upstream_status=429;error.retry_after_ms=limited.wait}
-     else if((error.diagnostic==='compat_start_cooldown'||error.diagnostic==='compat_input_busy')&&j&&typeof j.retry_after_ms==='number'&&isFinite(j.retry_after_ms))error.retry_after_ms=Math.max(0,Math.min(30000,j.retry_after_ms));
+     else if((error.diagnostic==='compat_start_cooldown'||error.diagnostic==='compat_input_busy'||error.diagnostic==='remux_startup_timeout')&&j&&typeof j.retry_after_ms==='number'&&isFinite(j.retry_after_ms))error.retry_after_ms=Math.max(0,Math.min(30000,j.retry_after_ms));
      if(j&&j.catalog_match==='no_match')error.catalog_match='no_match';
     }throw error}return j})
  })
@@ -8554,12 +8554,15 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
    wvWebVodLaunch(item,hadWeb,offset,'compat_preflight');return
   }
   var compatBusy=['compat_busy','compat_start_cooldown','compat_input_busy'].indexOf(reason)>=0;
-  if(compatBusy){var delay=report&&report.retry_after_ms;state.compatCooldownUntil=Date.now()+(isFinite(delay)&&delay>0?Math.min(30000,delay):5000)}
+  var delay=report&&report.retry_after_ms;
+  if(compatBusy||(compat&&reason==='remux_startup_timeout'&&typeof delay==='number'&&isFinite(delay)&&delay>0))
+   state.compatCooldownUntil=Date.now()+(typeof delay==='number'&&isFinite(delay)&&delay>0?Math.min(30000,delay):5000);
   var cleanup=wvWebVodCancel();wvWebVodNote(state,op.phase==='probe'?'Inspeção':'Remux/manifesto',reason);
   lastMedia={format:'Preparação HLS',failure:compatBusy?'COMPAT_BUSY':reason==='remux_startup_timeout'||reason==='probe_timeout'?'TIMEOUT':'ENGINE',wvVod:wvWebVodDiagnosticText(state)};
   if(forceRemux!=='compat'&&forceRemux!=='compat_preflight'&&reason!=='unauthorised'&&reason!=='remux_stop_unconfirmed'&&wvWebVodOriginal(item,hadWeb,state,offset,false,cleanup))return;
   var msg=detailOnly?wvWebVodMessage(state.meta):wvWebVodReasons[reason]+'. Não foi possível preparar a reprodução.';
   if(!compatBusy&&(forceRemux==='compat'||forceRemux==='compat_preflight'))msg+=' WV-4K-DECODER · Escolha Full HD (1080p). '+state.media.join(' · ');
+  if(compatBusy&&state.media.length)msg+=' '+state.media.join(' · ');
   wvWebVodBlock(item,hadWeb,msg,detailOnly)
  }
  op.timer=setTimeout(function(){failed(op.phase==='probe'?'probe_timeout':'remux_startup_timeout')},16000);
