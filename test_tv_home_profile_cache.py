@@ -52,7 +52,7 @@ class HomeTvProfileCacheTests(unittest.TestCase):
                                          args=['--no-proxy-server'])
         stack.callback(self.browser.close)
         self.page = self.open_page()
-        self.register_fixture_device()
+        HomeTvProfileCacheTests.register_fixture_device(self)
 
     def register_fixture_device(self):
         """Create independent device/catalog/cloud state for destructive UI subtests."""
