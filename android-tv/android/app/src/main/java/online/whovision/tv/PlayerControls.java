@@ -3,8 +3,8 @@ package online.whovision.tv;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.os.SystemClock;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.text.TextUtils;
 import android.view.ContextThemeWrapper;
 import android.view.GestureDetector;
@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.Window;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -19,6 +20,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
@@ -26,6 +28,7 @@ import androidx.appcompat.widget.TooltipCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowCompat;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
@@ -54,7 +57,7 @@ final class PlayerControls extends FrameLayout {
     private final ProgressBar buffering;
     private Player player;
     private AlertDialog trackDialog;
-    private long openingAt, firstFrameMs = -1;
+    private boolean retainedFrame;
     private Insets safe = Insets.NONE;
     private PlayerOverlayPolicy.Geometry geometry;
     private boolean locked, dragging, visible, remoteInput, reconnecting;
@@ -234,7 +237,7 @@ final class PlayerControls extends FrameLayout {
                 scheduleHide();
             });
             action(R.id.wv_live_schedule, R.drawable.wv_live_ic_guide, "Programação",
-                () -> activity.requestLiveExit("schedule"));
+                this::showSchedule);
         }
         lock = action(R.id.wv_player_lock, R.drawable.wv_player_ic_lock, "Travar", this::lockScreen);
         tracksButton = action(R.id.wv_player_tracks, R.drawable.wv_player_ic_tracks, "Áudio / Legendas", this::chooseTracks);
@@ -291,7 +294,7 @@ final class PlayerControls extends FrameLayout {
         LinearLayout actions = row(Gravity.CENTER);
         failure.addView(actions);
         retry = textButton(actions, "Tentar novamente", restart);
-        if (liveActions) textButton(actions, "Diagnóstico", this::diagnostics);
+        textButton(actions, "Diagnóstico", live ? this::diagnostics : this::showVodDiagnostics);
         textButton(actions, "Voltar", activity::finish);
         addView(failure, new LayoutParams(-1, -1));
         failure.setVisibility(GONE);
@@ -411,15 +414,21 @@ final class PlayerControls extends FrameLayout {
         ((TextView) stack.getChildAt(1)).setText(favorite.isSelected() ? "Favorito" : "Favoritar");
     }
 
+    private void showSchedule() {
+        PlayerActivity activity = (PlayerActivity) getContext();
+        String now = LiveOverlayPolicy.label(activity.getIntent().getStringExtra("epgNow"));
+        String next = LiveOverlayPolicy.label(activity.getIntent().getStringExtra("epgNext"));
+        String schedule = "AGORA\n" + (now.isEmpty() ? "Programação indisponível" : now) +
+            "\n\nA SEGUIR\n" + (next.isEmpty() ? "Sem informação" : next);
+        showReadablePanel("Programação", schedule, "Abrir guia completo",
+            () -> activity.requestLiveExit("schedule"));
+    }
+
     private void diagnostics() {
         if (player == null) return;
         String state = LiveOverlayPolicy.status(reconnecting, failure.isShown(), player.isPlaying(),
             player.getPlaybackState() == Player.STATE_BUFFERING);
-        var size = player.getVideoSize();
-        if (size.width > 0 && size.height > 0) state += "\nVídeo: " + size.width + " × " + size.height;
-        if (player.getPlayerError() != null) state += "\nCódigo: " + player.getPlayerError().errorCode;
-        showTrackPanel(panelBuilder().setTitle("Diagnóstico").setMessage(state)
-            .setPositiveButton("Fechar", null).create());
+        showReadablePanel("Diagnóstico", state + "\n\n" + diagnosticReport(), null, null);
     }
 
     private TextView label(String value) {
@@ -541,20 +550,16 @@ final class PlayerControls extends FrameLayout {
     }
 
     private void showVodDiagnostics() {
-        if (player == null) return;
-        var size = player.getVideoSize();
-        var media = player.getCurrentMediaItem();
-        var local = media == null ? null : media.localConfiguration;
-        String report = PlayerDiagnosticPolicy.report(firstFrameMs,
-            player.getTotalBufferedDuration(), size.width, size.height,
-            local == null ? null : local.mimeType,
-            player.getPlayerError() == null ? 0 : player.getPlayerError().errorCode);
-        showTrackPanel(panelBuilder().setTitle("Diagnóstico").setMessage(report)
-            .setPositiveButton("Fechar", null).create());
+        if (player != null) showReadablePanel("Diagnóstico", diagnosticReport(), null, null);
+    }
+
+    private String diagnosticReport() {
+        return ((PlayerActivity) getContext()).mediaDiagnostics();
     }
 
     void vodFirstFrame() {
-        if (!live && firstFrameMs < 0) firstFrameMs = Math.max(0, SystemClock.elapsedRealtime() - openingAt);
+        retainedFrame = true;
+        refreshPlayback();
     }
 
     void attach(Player attached) {
@@ -567,6 +572,7 @@ final class PlayerControls extends FrameLayout {
     void detach() {
         if (player != null) player.removeListener(events);
         player = null;
+        retainedFrame = false;
         chrome.animate().cancel();
         if (trackDialog != null) trackDialog.dismiss();
         removeCallbacks(tick);
@@ -575,9 +581,12 @@ final class PlayerControls extends FrameLayout {
         removeCallbacks(hideFeedback);
     }
 
+    void presentationReady() {
+        if (tv && visible && !locked && !failure.isShown()) showChrome(true);
+        refreshPlayback();
+    }
+
     void ready() {
-        openingAt = SystemClock.elapsedRealtime();
-        firstFrameMs = -1;
         failure.setVisibility(GONE);
         reconnecting = false;
         status.setVisibility(GONE);
@@ -618,8 +627,9 @@ final class PlayerControls extends FrameLayout {
         TooltipCompat.setTooltipText(toggle, pause ? "Pausar" : "Reproduzir");
         boolean loading = !locked && !reconnecting && !failure.isShown() &&
             pause && player.getPlaybackState() == Player.STATE_BUFFERING;
-        buffering.setVisibility(loading ? VISIBLE : GONE);
-        toggle.setImageAlpha(loading ? 0 : 255);
+        boolean spinner = PlayerPresentationPolicy.showSpinner(loading, retainedFrame);
+        buffering.setVisibility(spinner ? VISIBLE : GONE);
+        toggle.setImageAlpha(spinner ? 0 : 255);
         alignBuffering();
         renderProgress();
     }
@@ -851,6 +861,62 @@ final class PlayerControls extends FrameLayout {
             showChrome(false);
         });
         dialog.show();
+    }
+
+    private void showReadablePanel(String title, String message, String action, Runnable run) {
+        ScrollView scroll = new ScrollView(getContext());
+        scroll.setFillViewport(true);
+        LinearLayout content = new LinearLayout(getContext());
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setBackgroundColor(0xff130e1e);
+        scroll.setBackgroundColor(0xff130e1e);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+
+        TextView heading = label(title);
+        heading.setTextSize(24);
+        heading.setTypeface(null, Typeface.BOLD);
+        content.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        TextView body = label(message);
+        body.setTextSize(16);
+        body.setPadding(0, dp(12), 0, dp(16));
+        content.addView(body, new LinearLayout.LayoutParams(-1, -2));
+
+        AlertDialog dialog = panelBuilder().setView(scroll, 0, 0, 0, 0).create();
+        if (action != null && run != null) {
+            Button more = textButton(content, action, () -> {
+                dialog.dismiss();
+                run.run();
+            });
+            more.setMinHeight(dp(48));
+        }
+        Button close = textButton(content, "Fechar", dialog::dismiss);
+        close.setMinHeight(dp(48));
+
+        ViewCompat.setOnApplyWindowInsetsListener(scroll, (v, insets) -> {
+            Insets edge = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            int safeWidth = PlayerPresentationPolicy.safeSpan(getWidth(), edge.left, edge.right);
+            int horizontal = safeWidth > 0 ? Math.min(dp(tv ? 36 : 20), safeWidth / 12) : dp(16);
+            content.setPadding(edge.left + horizontal, edge.top + dp(16),
+                edge.right + horizontal, edge.bottom + dp(16));
+            return insets;
+        });
+        showTrackPanel(dialog);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+            window.setBackgroundDrawable(new ColorDrawable(0xff130e1e));
+            window.setLayout(-1, -1);
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                var attributes = window.getAttributes();
+                attributes.layoutInDisplayCutoutMode =
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(attributes);
+            }
+            WindowCompat.getInsetsController(window, window.getDecorView())
+                .hide(WindowInsetsCompat.Type.systemBars());
+        }
+        ViewCompat.requestApplyInsets(scroll);
+        if (remoteInput || tv) close.requestFocus();
     }
 
     private void chooseTracks() {
