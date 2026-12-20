@@ -164,3 +164,21 @@ class MultiplatformTests(unittest.TestCase):
         self.assertEqual(self.request('POST',action(owned),data,cookie=cookie)[0],400)
         rows=self.request('GET','/api/admin/devices',cookie=cookie)[1]
         self.assertEqual([r['code'] for r in rows],[owned['code']])
+
+        # List and dashboard agree on financial holds without changing the manual block.
+        with server.connect() as db:
+            db.execute("UPDATE client_meta SET category='monthly' WHERE code=?",(owned['code'],))
+            db.execute('UPDATE devices SET expires=? WHERE code=?',(now+86400,owned['code']))
+            credits.set_manual_financial_block(db,1,None,True,'Teste do painel',now)
+        for held in (True,False):
+            with self.subTest(held=held):
+                rows=self.request('GET','/api/admin/devices',cookie=cookie)[1]
+                summary=self.request('GET','/api/admin/dashboard/summary',cookie=cookie)[1]
+                self.assertEqual([r['code'] for r in rows],[owned['code']])
+                self.assertFalse(rows[0]['blocked'])
+                self.assertEqual(rows[0]['financial_blocked'],held)
+                self.assertEqual(summary['active_devices'],int(not held))
+                self.assertEqual(summary['expiring_devices'],int(not held))
+            if held:
+                with server.connect() as db:
+                    credits.set_manual_financial_block(db,1,None,False,'Teste do painel',now)
