@@ -2474,6 +2474,26 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         finally:self.release_connection()
 
 
+def android_version():
+    """Never require an update when release metadata is absent or malformed."""
+    disabled = dict(versionCode=0, versionName='', apkUrl='', changelog='', mandatory=False)
+    name = os.getenv('ANDROID_LATEST_VERSION_NAME', '').strip()
+    url = os.getenv('ANDROID_LATEST_APK_URL', '').strip()
+    try:
+        code = int(os.getenv('ANDROID_LATEST_VERSION_CODE', '0'))
+        parsed = urlsplit(url)
+        if (not 0 < code <= 2100000000 or not name or len(name) > 80
+                or parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+                or parsed.port == 0 or parsed.fragment or len(url) > 4096
+                or re.search(r'[\s\\\x00-\x1f]', url)):
+            return disabled
+    except ValueError:
+        return disabled
+    return dict(versionCode=code, versionName=name, apkUrl=url,
+                changelog=os.getenv('ANDROID_LATEST_CHANGELOG', '').strip()[:4000],
+                mandatory=os.getenv('ANDROID_UPDATE_MANDATORY', '').strip().lower() in ('1','true','yes','on'))
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout=HTTP_SOCKET_TIMEOUT  # Socket inactivity timeout, not total request duration.
     def log_message(self,fmt,*args):
@@ -2876,6 +2896,7 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             if path=='/api/device/network-probe':return self.serve_network_probe()
             if PUBLIC_ORIGINS and path!='/health':self.origin()
+            if path=='/api/android/version':return self.send(200,android_version())
             if path.startswith(TV_MEDIA_PREFIX):return self.serve_tv_media(path)
             if path=='/admin/backup':
                 if not self.auth():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
