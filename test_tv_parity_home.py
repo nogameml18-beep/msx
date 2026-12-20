@@ -45,6 +45,24 @@ class TvParityHomeTests(unittest.TestCase):
                     context.close()
 
 
+    def test_first_tv_profile_choice_can_open_management_by_remote(self):
+        self.auto_profile=False
+        page=self.open_page(user_agent='SMART-TV Tizen MSX')
+        page.add_init_script("localStorage.setItem('wv_native_token','"+self.device['token']+"')")
+        page.goto(self.origin+'/tv?from=msx')
+        picker=page.locator('#wvEntryProfiles')
+        expect(picker).to_be_visible()
+        expect(picker.get_by_role('button',name='Adicionar',exact=True)).to_be_visible()
+        page.keyboard.press('ArrowDown')
+        page.keyboard.press('ArrowRight')
+        expect(picker.get_by_role('button',name='Gerenciar perfis',exact=True)).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(picker).not_to_be_visible()
+        expect(page.locator('.wvParityProfiles.wvProfilesEditing')).to_be_visible()
+        expect(page.get_by_role('button',name='Editar',exact=True).first).to_be_visible()
+        page.close()
+
+
 class WeeklyFilmRankingTests(unittest.TestCase):
     def test_real_view_dates_select_seven_calendar_days(self):
         import sqlite3

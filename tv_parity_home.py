@@ -10,6 +10,11 @@ STYLE = """
 .wvParityProfiles .wvProfileManage{padding:9px 14px;border:1px solid #af79ef;background:#2d1747;color:white;border-radius:8px;margin:8px 0}
 .wvParityProfiles .wvProfileManage:focus{outline:3px solid #fff;outline-offset:2px}
 .wvParityProfiles .wvProfileTelemetry{color:#c9afec;font-size:13px;margin:8px 0}
+.wvProfileStartTools{display:flex;justify-content:center;align-items:center;margin-top:14px}
+.wvProfileStartTools button{min-height:44px;margin:0 5px;padding:8px 13px;border:1px solid #9e6bd3;
+ color:#fff;background:#2d1747;border-radius:8px}
+.wvProfileStartTools button:focus{outline:3px solid #fff;outline-offset:2px}
+.wvProfileStartNote{color:#d5baf1;font-size:14px;margin-top:10px}
 body.wvParityHome .continueTile .continueTrack{height:4px;background:#594268}
 body.wvParityHome .continueTile .continueFill{background:#af74ff}
 body.wvParityHome .continueTile small.wvResumeTime{color:#dac5f5}
@@ -25,6 +30,12 @@ function wvParityProfileScope(){
  return !/\b(?:windows|win32|win64|winnt|uwp|winrt|roku|vidaa)\b/i.test(
     String(navigator.platform||'')+' '+String(navigator.userAgent||''))
 }
+if(wvParityProfileScope())window.WvParityProfileLaunch=function(action){
+ if(!active||playing||action!=='add'&&action!=='manage')return;
+ profileScreen();
+ if(action==='add'){if(profiles.length<5)profileForm(null);return}
+ var control=$('content').querySelector('.wvProfileManage');if(control){control.click();control.focus()}
+};
 function wvParityProfileActions(shell,grid){
  if(!wvParityProfileScope())return;
  shell.classList.add('wvParityProfiles');grid.id='wvParityProfileGrid';
@@ -55,6 +66,26 @@ WEEKLY = r"""
  }
 """
 
+STARTUP = r"""
+  if(profiles.length&&typeof window.WvParityProfileLaunch==='function'){
+   var footer=node('div','wvProfileStartTools'),actions=[];
+   function action(label,id){
+    var control=node('button','',label);control.type='button';
+    control.onclick=function(){
+     if(run!==current||current.selected||!current.valid())return;
+     current.selected=true;current.profileAction=id;
+     if(finish)finish(current)
+    };
+    actions.push(control);footer.appendChild(control)
+   }
+   if(profiles.length<5)action('Adicionar','add');
+   action('Gerenciar perfis','manage');
+   current.profileActions=actions;current.profilePreferred=preferred;
+   panel.appendChild(footer);
+   panel.appendChild(node('p','wvProfileStartNote','Escolha um perfil para continuar.'));
+  }
+"""
+
 def with_tv_parity_home(html):
     edits = (
         ('</head>', STYLE+'</head>'),
@@ -63,6 +94,16 @@ def with_tv_parity_home(html):
          "if(kind!=='movie'||!wvWeeklyFilms)renderRows(lanes[kind],kind==='movie'?'Top 10 filmes':'Top 10 séries',rows,true);"),
         (' if(wvHomeView&&wvHomeView.root===c){var view=wvHomeView;view.refresh=', WEEKLY+
          ' if(wvHomeView&&wvHomeView.root===c){var view=wvHomeView;view.refresh='),
+        ("  root.setAttribute('aria-busy','true');root.setAttribute('inert','');",
+         STARTUP+"  root.setAttribute('aria-busy','true');root.setAttribute('inert','');"),
+        ("  remove(job);if(job.valid())job.focus()",
+         "  remove(job);if(job.valid()){job.focus();if(job.profileAction&&window.WvParityProfileLaunch)window.WvParityProfileLaunch(job.profileAction)}"),
+        ("  var buttons=run.buttons,pos=buttons.indexOf(document.activeElement);",
+         r"""
+  var actions=run.profileActions||[],isAction=actions.indexOf(document.activeElement),vertical=/^(?:Arrow)?(?:Up|Down)$/.test(e)||code===38||code===40;
+  if(actions.length&&vertical){if(isAction!==-1)run.buttons[run.profilePreferred||0].focus();else actions[0].focus();return}
+  var buttons=isAction!==-1?actions:run.buttons,pos=buttons.indexOf(document.activeElement);
+"""),
         ('function profileScreen(){', JS+'\nfunction profileScreen(){'),
         ("card.appendChild(btn('Editar',function(){profileForm(p)},'seeAll'))",
          "card.appendChild(btn('Editar',function(){profileForm(p)},'seeAll wvProfileEdit'))"),
