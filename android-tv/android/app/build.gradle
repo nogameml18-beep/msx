@@ -2,6 +2,14 @@ apply plugin: 'com.android.application'
 
 def selfUpdate = providers.gradleProperty("ENABLE_SELF_UPDATE").orElse("true").get().toBoolean()
 
+// Only a protected CI job (or explicit local invocation) supplies these values.
+def signingEnv = ['ANDROID_KEYSTORE_PATH', 'ANDROID_KEYSTORE_PASSWORD',
+                  'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'].collect { providers.environmentVariable(it).orNull }
+def fixedSigning = signingEnv.every { it != null && !it.isEmpty() }
+if (!fixedSigning && signingEnv.any { it != null && !it.isEmpty() }) {
+    throw new GradleException('Android signing environment is incomplete')
+}
+
 android {
     if (!selfUpdate) {
         sourceSets.release.manifest.srcFile 'src/play/AndroidManifest.xml'
@@ -24,8 +32,19 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (fixedSigning) {
+            stable {
+                storeFile file(signingEnv[0])
+                storePassword signingEnv[1]
+                keyAlias signingEnv[2]
+                keyPassword signingEnv[3]
+            }
+        }
+    }
     buildTypes {
         release {
+            if (fixedSigning) signingConfig signingConfigs.stable
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

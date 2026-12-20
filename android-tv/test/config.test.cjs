@@ -26,11 +26,11 @@ test('Android TV and regular box launchers; no touch required', () => {
   assert.equal(png.readUInt32BE(16), 320);
   assert.equal(png.readUInt32BE(20), 180);
 });
-test('explicit debug compatibility flags and default cleartext opt-out', () => {
+test('keeps debug compatibility without forcing WebView debugging in release', () => {
   assert.equal(cfg.server.cleartext, true);
   assert.equal(cfg.android.allowMixedContent, true);
-  assert.equal(cfg.android.webContentsDebuggingEnabled, true);
-  assert.match(manifest, /android:usesCleartextTraffic="false"/);
+  assert.equal(cfg.android.webContentsDebuggingEnabled, undefined); // Capacitor uses the APK debuggable flag.
+  assert.match(manifest, /android:usesCleartextTraffic="false"\s+tools:replace="android:usesCleartextTraffic"/);
   assert.match(read('android/app/src/debug/AndroidManifest.xml'), /android:usesCleartextTraffic="true"/);
 });
 test('injects only the derived MAC synchronously on the first-party main /tv document', () => {

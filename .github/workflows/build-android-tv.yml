@@ -72,6 +72,44 @@ jobs:
       - name: Test and compile debug APK
         working-directory: android-tv/android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Test release signing with a disposable key
+        if: github.event_name == 'pull_request'
+        working-directory: android-tv/android
+        shell: bash
+        run: |
+          umask 077
+          fixture_dir=$(mktemp -d "$RUNNER_TEMP/whovision-signing-test.XXXXXX")
+          trap 'rm -rf -- "$fixture_dir"' EXIT
+          export ANDROID_KEYSTORE_PASSWORD="fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          export ANDROID_KEY_ALIAS=ci-fixture
+          keytool -genkeypair -storetype PKCS12 -keystore "$fixture_dir/test.p12" \
+            -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -dname "CN=WhoVision CI signing test" -keyalg RSA -keysize 2048 -validity 2
+          keytool -exportcert -keystore "$fixture_dir/test.p12" -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$fixture_dir/test.der"
+          export ANDROID_KEYSTORE_BASE64
+          ANDROID_KEYSTORE_BASE64=$(base64 -w0 "$fixture_dir/test.p12")
+          bash ../scripts/build-stable-apk.sh
+          candidate=app/build/outputs/apk/release/app-release.apk
+          signer_output=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$candidate")
+          cert_sha=$(sha256sum "$fixture_dir/test.der" | cut -d' ' -f1)
+          grep -Fqx "Signer #1 certificate SHA-256 digest: $cert_sha" <<< "$signer_output"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump xmltree "$candidate" AndroidManifest.xml > "$fixture_dir/manifest.txt"
+          grep -F 'android.intent.category.LEANBACK_LAUNCHER' "$fixture_dir/manifest.txt"
+          grep -E 'android:usesCleartextTraffic.*0x12\)0x0$' "$fixture_dir/manifest.txt"
+          rm -f -- "$candidate"
+      # Never expose the stable signing key to any pull request, including same-repo PRs.
+      - name: Build release with stable signing
+        if: github.ref == 'refs/heads/android-tv-apk-v1' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        working-directory: android-tv/android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash ../scripts/build-stable-apk.sh
       - name: Verify signed APK and launcher
         run: |
           mkdir -p out
@@ -84,9 +122,33 @@ jobs:
           "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > out/apk-manifest.txt
           grep -F 'android.intent.category.LEANBACK_LAUNCHER' out/apk-manifest.txt
           (cd out && sha256sum WhoVision-AndroidTV-debug.apk > WhoVision-AndroidTV-debug.apk.sha256)
+      - name: Verify stable signer and launcher
+        id: stable
+        shell: bash
+        run: |
+          candidate=android/app/build/outputs/apk/release/app-release.apk
+          if [[ ! -f "$candidate" ]]; then exit 0; fi
+          mkdir -p out-stable
+          apk=out-stable/WhoVision-AndroidTV.apk
+          cp "$candidate" "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > out-stable/apk-signing.txt
+          "$tools/aapt" dump badging "$apk" > out-stable/apk-badging.txt
+          grep -F "package: name='online.whovision.tv'" out-stable/apk-badging.txt
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > out-stable/apk-manifest.txt
+          grep -F 'android.intent.category.LEANBACK_LAUNCHER' out-stable/apk-manifest.txt
+          (cd out-stable && sha256sum WhoVision-AndroidTV.apk > WhoVision-AndroidTV.apk.sha256)
+          echo "built=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: WhoVision-AndroidTV-debug
           path: android-tv/out/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.stable.outputs.built == 'true'
+        with:
+          name: WhoVision-AndroidTV-stable
+          path: android-tv/out-stable/
           if-no-files-found: error
           retention-days: 14
