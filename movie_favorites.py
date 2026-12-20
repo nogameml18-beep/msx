@@ -1,4 +1,4 @@
-"""Device/profile scoped movie favorites. Store only verified catalog cards."""
+"""Device/profile scoped movie and live channel favorites. Store only verified catalog cards."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
@@ -11,6 +11,7 @@ import credits
 from parental_categories import adult_category
 
 
+_TABLES={'movie':'movie_favorites','live':'live_favorites'}
 _SCOPE_LIMIT=200
 _DEVICE_LIMIT=2000
 _VERSION=re.compile(r'(?:[a-f0-9]{32}|[a-f0-9]{64})')
@@ -26,20 +27,21 @@ class FavoriteProblem(Exception):
 
 
 def migrate(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS movie_favorites(
-        device TEXT NOT NULL REFERENCES devices(code) ON DELETE CASCADE,
-        profile TEXT NOT NULL,
-        owner TEXT NOT NULL,
-        revision TEXT NOT NULL,
-        ref TEXT NOT NULL,
-        favorite INTEGER NOT NULL CHECK(favorite IN (0,1)),
-        updated_at INTEGER NOT NULL,
-        card TEXT NOT NULL,
-        PRIMARY KEY(device,profile,owner,revision,ref))""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS wv_movie_favorites_device_removed
-        AFTER DELETE ON devices BEGIN
-          DELETE FROM movie_favorites WHERE device=OLD.code;
-        END""")
+    for table in (_TABLES['movie'], _TABLES['live']):
+        db.execute(f"""CREATE TABLE IF NOT EXISTS {table}(
+            device TEXT NOT NULL REFERENCES devices(code) ON DELETE CASCADE,
+            profile TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            revision TEXT NOT NULL,
+            ref TEXT NOT NULL,
+            favorite INTEGER NOT NULL CHECK(favorite IN (0,1)),
+            updated_at INTEGER NOT NULL,
+            card TEXT NOT NULL,
+            PRIMARY KEY(device,profile,owner,revision,ref))""")
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS wv_{table}_device_removed
+            AFTER DELETE ON devices BEGIN
+              DELETE FROM {table} WHERE device=OLD.code;
+            END""")
 
 
 def _hash(value):
@@ -98,10 +100,10 @@ def _text(value,limit,fallback='',*,confidential=()):
     return value[:limit]
 
 
-def _movie_not_found():
+def _movie_not_found(kind):
     # The new server sync always excludes adult categories. Existing
     # local-only PIN/unlock behavior is deliberately not extended to the API.
-    return FavoriteProblem(404,'Filme não encontrado na lista selecionada')
+    return FavoriteProblem(404, ('Canal' if kind=='live' else 'Filme') + ' não encontrado na lista selecionada')
 
 
 def _ref(data,mode):
@@ -122,85 +124,88 @@ def _ref(data,mode):
     raise FavoriteProblem(400,'Referência de filme inválida')
 
 
-def _local_card(db,scope,values):
+def _local_card(db,scope,values,kind):
     idx=values[0]
     if scope.mode=='m3u':
         row=db.execute("""SELECT i.kind,i.category,m.name FROM media.catalog_items i
                        JOIN media.shared_metadata m ON m.id=i.meta_id
                        WHERE i.version=? AND i.seq=?""",(scope.storage_id,idx)).fetchone()
-        if not row or row['kind']!='movie' or adult_category(row['category']):
-            raise _movie_not_found()
+        if not row or row['kind']!=kind or adult_category(row['category']):
+            raise _movie_not_found(kind)
         group=_text(row['category'],240)
-        return {'kind':'movie','version':scope.revision,'seq':idx,'id':idx,'category':group,
-                'name':_text(row['name'],240,'Sem título')}
+        live_group={'group':group} if kind=='live' else {}
+        return {'kind':kind,'version':scope.revision,'seq':idx,'id':idx,'category':group,
+                'name':_text(row['name'],240,'Sem título'),**live_group}
     items=json.loads(scope.legacy)
     if not isinstance(items,list) or idx>=len(items) or not isinstance(items[idx],dict):
-        raise _movie_not_found()
+        raise _movie_not_found(kind)
     item=items[idx];group=item.get('group','');name=item.get('name','');url=item.get('url')
     if (not isinstance(url,str) or not isinstance(name,str) or not isinstance(group,str)
-        or adult_category(group) or classify(group,name,url)!='movie'):
-        raise _movie_not_found()
-    return {'kind':'movie','version':scope.revision,'_wvLegacyIndex':idx,'_wvLegacyVersion':scope.revision,
+        or adult_category(group) or classify(group,name,url)!=kind):
+        raise _movie_not_found(kind)
+    return {'kind':kind,'version':scope.revision,'_wvLegacyIndex':idx,'_wvLegacyVersion':scope.revision,
             'group':_text(group,240),'name':_text(name,240,'Sem título')}
 
 
-def _direct_catalog(catalog,scope):
+def _direct_catalog(catalog,scope,kind):
     source=catalog.direct_source(scope.owner)
     if not source or source[0]!=scope.revision:
         raise FavoriteProblem(409,'Lista alterada; atualize o catálogo')
     config=source[1]
     try:
-        names={i['id']:i['name'] for i in catalog.direct.categories(scope.owner,scope.revision,config,'movie')}
+        names={i['id']:i['name'] for i in catalog.direct.categories(scope.owner,scope.revision,config,kind)}
     except (ValueError,OSError):
         raise FavoriteProblem(502,'O provedor não respondeu') from None
     return config,names
 
 
-def _direct_card(catalog,scope,values):
+def _direct_card(catalog,scope,values,kind):
     cat,movie=values
-    config,names=_direct_catalog(catalog,scope)
+    config,names=_direct_catalog(catalog,scope,kind)
     if cat not in names or adult_category(names[cat]):
-        raise _movie_not_found()
+        raise _movie_not_found(kind)
     secret=tuple(str(v) for v in config.get('auth',{}).values() if v)
     # The same actual category/item validation used by the Xtream catalog.
     # Never retain the playback token, icon URL or raw provider metadata.
     try:
-        row=catalog.direct.resolve_item(scope.owner,scope.revision,config,'movie',cat,movie)
+        row=catalog.direct.resolve_item(scope.owner,scope.revision,config,kind,cat,movie)
     except ValueError:
-        raise _movie_not_found() from None
+        raise _movie_not_found(kind) from None
     except OSError:
         raise FavoriteProblem(502,'O provedor não respondeu') from None
-    return {'kind':'movie','name':_text(row['name'],240,'Sem título',confidential=secret),
-            'version':scope.revision,'category':cat,'id':movie,'direct':True}
+    return {'kind':kind,'name':_text(row['name'],240,'Sem título',confidential=secret),
+            'version':scope.revision,'category':cat,'id':movie,'direct':True,
+            **({'group':_text(names[cat],240,confidential=secret)} if kind=='live' else {})}
 
 
-def _read(db,keys):
+def _read(db,keys,table):
     return [{'item':json.loads(row['card']),'favorite':bool(row['favorite'])}
-        for row in db.execute("""SELECT card,favorite FROM movie_favorites
+        for row in db.execute(f"""SELECT card,favorite FROM {table}
             WHERE device=? AND profile=? AND owner=? AND revision=?
             ORDER BY updated_at DESC, ref LIMIT ?""",(*keys,_SCOPE_LIMIT))]
 
 
-def _save(db,keys,ref,favorite,card):
-    exists=db.execute("""SELECT 1 FROM movie_favorites
+def _save(db,keys,ref,favorite,card,table):
+    exists=db.execute(f"""SELECT 1 FROM {table}
         WHERE device=? AND profile=? AND owner=? AND revision=? AND ref=?""",(*keys,ref)).fetchone()
     if not exists:
         device,_,owner,revision=keys
         # Never evict current likes/tombstones or favorites for a different
         # playlist silently. Old references cannot identify this revision.
-        db.execute('DELETE FROM movie_favorites WHERE device=? AND owner=? AND revision!=?',
+        db.execute(f'DELETE FROM {table} WHERE device=? AND owner=? AND revision!=?',
                    (device,owner,revision))
-        if (db.execute('SELECT COUNT(*) FROM movie_favorites WHERE device=?',(device,)).fetchone()[0]>=_DEVICE_LIMIT
-            or db.execute("""SELECT COUNT(*) FROM movie_favorites
+        if (db.execute(f'SELECT COUNT(*) FROM {table} WHERE device=?',(device,)).fetchone()[0]>=_DEVICE_LIMIT
+            or db.execute(f"""SELECT COUNT(*) FROM {table}
                 WHERE device=? AND profile=? AND owner=? AND revision=?""",keys).fetchone()[0]>=_SCOPE_LIMIT):
             raise FavoriteProblem(409,'Limite de favoritos sincronizados atingido neste dispositivo')
-    db.execute("""INSERT INTO movie_favorites(device,profile,owner,revision,ref,favorite,updated_at,card)
+    db.execute(f"""INSERT INTO {table}(device,profile,owner,revision,ref,favorite,updated_at,card)
         VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(device,profile,owner,revision,ref) DO UPDATE SET
         favorite=excluded.favorite,updated_at=excluded.updated_at,card=excluded.card""",
         (*keys,ref,int(favorite),time.time_ns()//1_000_000,json.dumps(card,ensure_ascii=False,separators=(',',':'))))
 
 
-def execute(connect,catalog,data,rate):
+def execute(connect,catalog,data,rate,*,kind='movie'):
+    table=_TABLES[kind]
     token=data.get('token')
     if not isinstance(token,str) or not _TOKEN.fullmatch(token):
         raise FavoriteProblem(401,'Dispositivo não registrado')
@@ -218,18 +223,18 @@ def execute(connect,catalog,data,rate):
     with _snapshot(connect,catalog) as db:
         scope=_scope(db,catalog,tokenhash,revision)
         keys=(scope.device,profile,scope.owner,revision)
-        if not rate(('movie-favorite',scope.device,action),60 if action=='set' else 30,60):
+        if not rate((kind+'-favorite',scope.device,action),60 if action=='set' else 30,60):
             raise FavoriteProblem(429,'Tente novamente em instantes')
         if action=='list':
-            entries=_read(db,keys)
+            entries=_read(db,keys,table)
         else:
             ref,values=_ref(data,scope.mode)
             if scope.mode!='xtream':
-                card=_local_card(db,scope,values)
+                card=_local_card(db,scope,values,kind)
             elif not data['favorite']:
                 # A confirmed old favorite can still be removed when the
                 # external provider is temporarily unavailable.
-                existing=db.execute("""SELECT card FROM movie_favorites
+                existing=db.execute(f"""SELECT card FROM {table}
                     WHERE device=? AND profile=? AND owner=? AND revision=? AND ref=?""",(*keys,ref)).fetchone()
                 card=json.loads(existing['card']) if existing else None
             else:
@@ -238,16 +243,16 @@ def execute(connect,catalog,data,rate):
         if entries and scope.mode=='xtream':
             # Upstream can change a category label without touching the
             # selected source revision. Check once, not once per favorite.
-            _,names=_direct_catalog(catalog,scope)
+            _,names=_direct_catalog(catalog,scope,kind)
             entries=[entry for entry in entries if entry['item']['category'] in names and
                      not adult_category(names[entry['item']['category']])]
             with _snapshot(connect,catalog) as db:
                 if _scope(db,catalog,tokenhash,revision)!=scope:
                     raise FavoriteProblem(409,'Lista alterada; atualize o catálogo')
         return {'entries':entries,'revision':revision}
-    if card is None:card=_direct_card(catalog,scope,values)
+    if card is None:card=_direct_card(catalog,scope,values,kind)
     with _snapshot(connect,catalog,write=True) as db:
         if _scope(db,catalog,tokenhash,revision)!=scope:
             raise FavoriteProblem(409,'Lista alterada; atualize o catálogo')
-        _save(db,keys,ref,data['favorite'],card)
+        _save(db,keys,ref,data['favorite'],card,table)
     return {'item':card,'favorite':data['favorite'],'revision':revision}
