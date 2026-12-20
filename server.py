@@ -12,6 +12,7 @@ import android_device_cloud as android_cloud
 import android_ota
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
+import profile_cloud
 import msx_cinema_shell
 from msx_intent_search import with_msx_intent_search
 from msx_live_performance import with_msx_live_performance
@@ -2866,6 +2867,358 @@ function classify(i){
 }
 function isSport(i){return i.kind==='live'&&/futebol|esport|sport|premiere|jogos|nba|espn|soccer/i.test(i.group+' '+i.name)}
 function itemKey(i){return i.direct?'xtream|'+i.version+'|'+i.kind+'|'+i.category+'|'+i.id:i.seq&&i.version?'v3|'+i.version+'|'+i.seq:i.group+'|'+i.name}
+/* BEGIN PROFILE CLOUD */
+var wvProfileCloud=null, wvProfileCloudTimer=0, wvProfileCloudEpoch=0;
+function wvCloudDict(value){return value&&typeof value==='object'&&!Array.isArray(value)?value:{}}
+function wvCloudOwn(value,key){return Object.prototype.hasOwnProperty.call(value,key)}
+function wvCloudStamp(value){return Number.isInteger(value)&&value>0&&value<=9007199254740991}
+function wvCloudProfileId(id){return typeof id==='string'&&/^[a-z0-9_-]{1,60}$/.test(id)}
+function wvCloudBase(kind,pid){
+ var names={favorite:'wv_favs',progress:'wv_resume_v1',recent:'wv_recent_v1',settings:'wv_settings_v1'};
+ return names[kind]+':'+profileDevice+':'+pid
+}
+function wvCloudPrefs(input){
+ var clean={},values={quality:['auto','uhd'],buffer:['fast','normal','stable'],fit:['contain','cover']};
+ input=wvCloudDict(input);
+ Object.keys(values).forEach(function(k){if(values[k].indexOf(input[k])>=0)clean[k]=input[k]});
+ ['timing','marathon'].forEach(function(k){if(typeof input[k]==='boolean')clean[k]=input[k]});
+ return clean
+}
+function wvCloudRef(item){
+ if(!item||['movie','series','episode','live'].indexOf(item.kind)<0||item.adult||
+    typeof msxRestrictedLabel==='function'&&msxRestrictedLabel(item.group||''))return null;
+ if(item.direct&&item.version===rev&&item.category!=null&&item.id!=null){
+  var category=String(item.category),id=String(item.id),sid=item.series_id==null?'':String(item.series_id);
+  if(!/^\d{1,18}$/.test(id)||!/^[\da-zA-Z_-]{1,64}$/.test(category)||item.kind==='episode'&&!/^\d{1,18}$/.test(sid))return null;
+  return Object.assign({kind:item.kind,category:category,id:id},sid&&item.kind==='episode'?{series_id:sid}:{})
+ }
+ if(item.version===rev&&Number.isInteger(item.seq)&&item.seq>0)return {kind:item.kind,seq:item.seq};
+ if(item._wvLegacyVersion===rev&&Number.isInteger(item._wvLegacyIndex)&&item._wvLegacyIndex>=0)
+  return {kind:item.kind,legacy_index:item._wvLegacyIndex};
+ return null
+}
+function wvCloudItem(raw){
+ if(!raw||raw.version!==rev||typeof raw.kind!=='string')return null;
+ var result={version:raw.version,kind:raw.kind,direct:raw.direct===true};
+ ['name','seriesName','group','category','id','series_id','year','season','episode'].forEach(function(k){
+  var value=raw[k];
+  if(typeof value==='string')result[k]=value.slice(0,200);
+  else if(typeof value==='number'&&Number.isFinite(value))result[k]=value
+ });
+ if(Number.isInteger(raw.seq))result.seq=raw.seq;
+ var legacy=Number.isInteger(raw._wvLegacyIndex)?raw._wvLegacyIndex:raw.legacy_index;
+ if(Number.isInteger(legacy)){result._wvLegacyIndex=legacy;result._wvLegacyVersion=rev}
+ return wvCloudRef(result)?result:null
+}
+function wvCloudRefKey(ref){
+ return ref?[ref.kind,ref.seq||'',Number.isInteger(ref.legacy_index)?ref.legacy_index:'',ref.category||'',ref.id||'',ref.series_id||''].join('|'):''
+}
+function wvCloudKey(kind,pid,ref){return [kind,pid,ref||''].join(':')}
+function wvCloudCatalog(){
+ return active&&token&&profileDevice&&typeof rev==='string'&&rev&&
+  (v3&&v3.version===rev||items&&items.length)&&!(licenseInfo&&licenseInfo.playlist_detached)&&
+  !/\b(?:windows|win32|win64|winnt|uwp|winrt|roku|vidaa)\b/i.test((navigator.platform||'')+' '+(navigator.userAgent||''))
+}
+function wvCloudState(){
+ if(!wvCloudCatalog())return null;
+ if(!wvProfileCloud||wvProfileCloud.token!==token||wvProfileCloud.device!==profileDevice||wvProfileCloud.version!==rev){
+  wvProfileCloud={token:token,device:profileDevice,version:rev,account:'',remote:Object.create(null),
+   pending:Object.create(null),clock:0,last:0,working:false,seeded:false,errorUntil:0,sent:null,revalidate:false};
+ }
+ return wvProfileCloud
+}
+function wvCloudValid(state){return state===wvProfileCloud&&wvCloudCatalog()&&token===state.token&&profileDevice===state.device&&rev===state.version}
+function wvCloudOutboxKey(state){return 'wv_profile_cloud_outbox_v1:'+state.device}
+function wvCloudSaveOutbox(state){
+ if(!state.account)return;
+ var pending=Object.keys(state.pending).slice(0,180).map(function(k){return state.pending[k]});
+ localWrite(wvCloudOutboxKey(state),{account:state.account,version:state.version,pending:pending})
+}
+function wvCloudAdd(kind,pid,item,value,quiet){
+ var s=wvCloudState(),ref=item?wvCloudRef(item):null;
+ if(!s||!wvCloudProfileId(pid)||item&&!ref)return;
+ var id=wvCloudKey(kind,pid,wvCloudRefKey(ref)),prior=s.pending[id],current=s.remote[id];
+ if(quiet&&(prior||current))return;
+ // Repeated playback ticks update the newest pending position but never
+ // retroactively change the revision the user's edit was based on.
+ var base=prior?prior.base_updated_at:current?current.updated_at:null;
+ if(value===null&&!base&&!(s.sent&&s.sent[id])){
+  if(prior){delete s.pending[id];if(!quiet)wvCloudSaveOutbox(s)}
+  return
+ }
+ if(Object.keys(s.pending).length>=180&&!prior)return;
+ s.pending[id]={kind:kind,profile:pid,key:current?current.key:prior?prior.key:'',
+  item:ref,base_updated_at:base,value:value,stamp:++s.clock};
+ if(!quiet){wvCloudSaveOutbox(s);wvCloudWake(380)}
+}
+function wvCloudWire(entry){
+ var op={kind:entry.kind,profile:entry.profile,key:entry.key,value:entry.value,base_updated_at:entry.base_updated_at};
+ if(entry.item&&entry.value!==null)op.item=entry.item;
+ return op
+}
+function wvCloudRequest(state,method,data){
+ var url=wvFreshUrl('/api/device/profile-cloud?version='+encodeURIComponent(state.version));
+ var controller=typeof AbortController==='function'?new AbortController():null;
+ var opts={method:method,cache:'no-store',credentials:'same-origin',headers:{Authorization:'Bearer '+state.token,'Cache-Control':'no-cache'}};
+ if(controller)opts.signal=controller.signal;
+ if(data){opts.body=JSON.stringify(data);opts.headers['Content-Type']='application/json'}
+ return new Promise(function(resolve,reject){
+  var ended=false,t=setTimeout(function(){if(!ended){ended=true;if(controller)controller.abort();reject(Error('Consulta de perfis indisponível'))}},6000);
+  function finish(fn,value){if(ended)return;ended=true;clearTimeout(t);fn(value)}
+  Promise.resolve().then(function(){return fetch(url,opts)}).then(function(r){
+   if(!r.ok){var e=Error('Consulta de perfis indisponível');e.status=r.status;throw e}
+   return r.json()
+  }).then(function(body){finish(resolve,body)},function(e){finish(reject,e)})
+ })
+}
+function wvCloudRestoreOutbox(state){
+ var bucket=localRead(wvCloudOutboxKey(state),null);
+ if(!bucket||bucket.account!==state.account||bucket.version!==state.version||!Array.isArray(bucket.pending))return;
+ bucket.pending.slice(0,180).forEach(function(row){
+  if(!row||['profile','settings','favorite','progress'].indexOf(row.kind)<0||!wvCloudProfileId(row.profile)||
+     !(row.base_updated_at===null||wvCloudStamp(row.base_updated_at)))return;
+  // Stored operations were already stripped down to safe fields. Rebuild
+  // them nevertheless before crossing the network.
+  var r=row.item,ref=r&&wvCloudRef(Object.assign({},r,{version:rev,direct:r.id!=null,_wvLegacyIndex:r.legacy_index,_wvLegacyVersion:rev}));
+  var value=row.value;
+  if(row.kind==='profile'&&value!==null){
+   if(!value||typeof value.name!=='string'||!Number.isInteger(value.avatar))return;
+   value={name:value.name.slice(0,24),avatar:value.avatar}
+  }else if(row.kind==='settings'&&value!==null)value=wvCloudPrefs(value);
+  else if(row.kind==='progress'&&value!==null){
+   if(!value||!Number.isFinite(value.position)||!Number.isFinite(value.duration))return;
+   value={position:value.position,duration:value.duration,completed:!!value.completed}
+  }else if(row.kind==='favorite'&&value!==null&&typeof value!=='boolean')return;
+  if((row.kind==='favorite'||row.kind==='progress')&&!ref)return;
+  var id=wvCloudKey(row.kind,row.profile,wvCloudRefKey(ref));
+  if(!state.pending[id])state.pending[id]={kind:row.kind,profile:row.profile,key:typeof row.key==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(row.key)?row.key:'',
+   item:ref,base_updated_at:row.base_updated_at,value:value,stamp:++state.clock}
+ })
+}
+function wvCloudSeed(state){
+ if(state.seeded)return;
+ state.seeded=true;
+ // First install may have old local data, but the server's winning records
+ // always take precedence. An empty client does not send a snapshot.
+ profiles.slice(0,5).forEach(function(p){
+  if(p.id!=='principal'||p.name!=='Principal'||p.avatar!==0)wvCloudAdd('profile',p.id,null,{name:p.name,avatar:p.avatar},true);
+  var prefs=wvCloudPrefs(localRead(wvCloudBase('settings',p.id),null));
+  if(Object.keys(prefs).length)wvCloudAdd('settings',p.id,null,prefs,true);
+  var localFav=wvCloudDict(localRead(wvCloudBase('favorite',p.id),null));
+  Object.keys(localFav).slice(0,30).forEach(function(k){var i=localFav[k];if(i&&typeof i==='object'&&wvCloudRef(i))wvCloudAdd('favorite',p.id,i,true,true)});
+  var localProgress=wvCloudDict(localRead(wvCloudBase('progress',p.id),null));
+  Object.keys(localProgress).slice(0,30).forEach(function(k){
+   var i=localProgress[k];
+   if(i&&wvCloudRef(i)&&Number.isFinite(i.position)&&Number.isFinite(i.duration)&&i.duration>0)
+    wvCloudAdd('progress',p.id,i,{position:i.position,duration:i.duration,completed:false},true)
+  })
+ })
+}
+function wvCloudRemember(state,body,sent){
+ if(!body||typeof body.account!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(body.account)||!Array.isArray(body.records))return false;
+ var bindingKey='wv_profile_cloud_account:'+state.device;
+ var before=state.account||localRead(bindingKey,'');
+ if(before&&before!==body.account){
+  wvProfileCloudEpoch++;
+  state.remote=Object.create(null);state.pending=Object.create(null);state.seeded=true;state.last=0;
+  profiles.forEach(function(p){['favorite','progress','recent','settings'].forEach(function(kind){localWrite(wvCloudBase(kind,p.id),{})})});
+  profiles=[defaultProfile()];profileId=profiles[0].id;persistProfiles();loadProfileFavorites();updateProfileShortcut();wvCloudRefreshUI(true,true)
+ }
+ var first=!state.account;
+ state.account=body.account;localWrite(bindingKey,state.account);
+ if(first)wvCloudRestoreOutbox(state);
+ var rows=body.records.slice(0,1050),next=Object.create(null);
+ rows.forEach(function(row){
+  if(!row||!wvCloudProfileId(row.profile)||['profile','settings','favorite','progress'].indexOf(row.kind)<0||
+     typeof row.key!=='string'||row.key.length>128||!wvCloudStamp(row.updated_at))return;
+  var item=wvCloudItem(row.item),ref=wvCloudRef(item);
+  if(item)row=Object.assign({},row,{item:item});
+  if((row.kind==='favorite'||row.kind==='progress')&&!ref){
+   // Correlate a tombstone across the same catalogue snapshot, even when
+   // the server no longer has a display item for this key.
+   var prior=Object.keys(state.remote).map(function(k){return state.remote[k]}).find(function(old){
+    return old.kind===row.kind&&old.profile===row.profile&&old.key===row.key
+   });
+   if(prior&&row.value===null){ref=wvCloudRef(prior.item);row=Object.assign({},row,{item:prior.item})}
+  }
+  if((row.kind==='favorite'||row.kind==='progress')&&!ref)return;
+  var id=wvCloudKey(row.kind,row.profile,wvCloudRefKey(ref));
+  next[id]=row;
+ });
+ Object.keys(next).forEach(function(id){
+  if(!state.remote[id]||state.remote[id].updated_at<=next[id].updated_at)state.remote[id]=next[id];
+ });
+ if(sent)Object.keys(sent).forEach(function(id){
+  var e=sent[id],current=state.pending[id],winner=state.remote[id];
+  if(current===e)delete state.pending[id];
+  else if(current&&current.base_updated_at===e.base_updated_at&&winner&&winner.updated_at!==e.base_updated_at&&
+          wvCloudSameValue(winner.value,e.value)){
+   current.key=winner.key;current.base_updated_at=winner.updated_at
+  }
+ });
+ wvCloudApply(state);
+ if(first)wvCloudSeed(state);
+ return true
+}
+function wvCloudSameValue(a,b){
+ if(a===b)return true;
+ if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;
+ var keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(function(k){return wvCloudOwn(b,k)&&a[k]===b[k]})
+}
+function wvCloudApply(state){
+ var staged=Object.create(null), nextProfiles=profiles.slice(), profileChanged=false, settingsChanged=false, personalChanged=false;
+ Object.keys(state.remote).forEach(function(id){
+  if(state.pending[id])return;
+  var row=state.remote[id],i=row.item,pid=row.profile,kind=row.kind,value=row.value;
+  var owner=state.remote[wvCloudKey('profile',pid,'')];
+  if(kind!=='profile'&&owner&&owner.value===null)return;
+  if(kind==='profile'){
+   var at=nextProfiles.findIndex(function(p){return p.id===pid});
+   if(value===null){
+    if(at>=0&&(pid!==profileId||!playing&&!(typeof androidPlayback!=='undefined'&&androidPlayback))){
+     nextProfiles.splice(at,1);profileChanged=true
+    }
+    return
+   }
+   if(!value||typeof value.name!=='string'||!value.name.trim()||!Number.isInteger(value.avatar)||value.avatar<0||value.avatar>=avatarColors.length)return;
+   var p={id:pid,name:value.name.slice(0,24),avatar:value.avatar};
+   if(at<0){nextProfiles.push(p);profileChanged=true}
+   else if(nextProfiles[at].name!==p.name||nextProfiles[at].avatar!==p.avatar){nextProfiles[at]=p;profileChanged=true}
+   return
+  }
+  if(kind==='settings'){
+   var key=wvCloudBase(kind,pid),old=wvCloudDict(localRead(key,{})),cloud=wvCloudPrefs(value),res=Object.assign({},old);
+   if(value===null)['quality','buffer','fit','timing','marathon'].forEach(function(k){delete res[k]});
+   else Object.assign(res,cloud);
+   if(JSON.stringify(old)!==JSON.stringify(res)){localWrite(key,res);settingsChanged=settingsChanged||pid===profileId}
+   return
+  }
+  if(!i||!wvCloudRef(i))return;
+  var refKey=kind==='progress'?resumeKey(i):i.kind==='live'&&cinemaOnly?'live-group|'+i.version+'|'+liveUnifiedGroupKey(i):itemKey(i);
+  if(!refKey)return;
+  function cache(type){
+   var key=wvCloudBase(type,pid);
+   if(!wvCloudOwn(staged,key))staged[key]={rows:wvCloudDict(localRead(key,{})),changed:false,pid:pid,favorites:type==='favorite'};
+   return staged[key]
+  }
+  function put(store,key,value){
+   if(value===null){if(wvCloudOwn(store.rows,key)){delete store.rows[key];store.changed=true}return}
+   if(JSON.stringify(store.rows[key])!==JSON.stringify(value)){store.rows[key]=value;store.changed=true}
+  }
+  var target=cache(kind);
+  if(kind==='favorite'){
+   var saved=target.rows[refKey];
+   if(value===true&&!saved)put(target,refKey,i);
+   else if(value!==true){
+    put(target,refKey,null);
+    if(i.kind==='live'&&cinemaOnly)Object.keys(target.rows).forEach(function(k){
+     var old=target.rows[k];if(old&&old.kind==='live'&&old.version===i.version&&liveUnifiedGroupKey(old)===liveUnifiedGroupKey(i))put(target,k,null)
+    })
+   }
+  }else{
+   var recent=cache('recent'),previous=target.rows[refKey]||recent.rows[refKey];
+   if(value===null){put(target,refKey,null);put(recent,refKey,null);return}
+   if(!value||!Number.isFinite(value.position)||!Number.isFinite(value.duration)||value.duration<=0)return;
+   var progress=Object.assign({},i,{updated:row.updated_at,position:value.position,duration:value.duration,completed:!!value.completed});
+   homeApplySavedArt(progress,i,previous);
+   put(recent,refKey,progress);
+   put(target,refKey,value.completed||value.position===0?null:progress)
+  }
+ });
+ Object.keys(staged).forEach(function(key){
+  var s=staged[key];if(!s.changed)return;
+  localWrite(key,s.rows);
+  if(s.pid===profileId){personalChanged=true;if(s.favorites)favs=s.rows}
+ });
+ if(profileChanged){
+  profiles=normalizeProfiles(nextProfiles);
+  if(!profiles.some(function(p){return p.id===profileId})){profileId=profiles[0].id;loadProfileFavorites()}
+  persistProfiles();updateProfileShortcut()
+ }
+ if(settingsChanged)applyScreen();
+ if(personalChanged||profileChanged)wvCloudRefreshUI(personalChanged,profileChanged)
+}
+function wvCloudRefreshUI(personal,profileChanged){
+ if(playing||typeof androidPlayback!=='undefined'&&androidPlayback)return;
+ // Rerender only the profile surfaces which changed, never relaunch Home
+ // or reset a remote cursor on a shelf while catalog requests are active.
+ if(profileChanged){
+  if(typeof WvHomePreload!=='undefined'&&WvHomePreload.refreshProfiles)WvHomePreload.refreshProfiles(profiles,profileId);
+  if(current==='profiles'&&!$('content').querySelector('.profileForm'))profileScreen()
+ }
+ if(!personal)return;
+ var c=$('content');
+ if(current==='home'&&!query){
+  var prev=c.querySelector('.continueSection'),hero=c.querySelector('.homeHero'),parent=hero&&hero.parentNode||prev&&prev.parentNode;
+  if(parent&&(!prev||!prev.contains(document.activeElement)&&!(typeof tvFocused!=='undefined'&&prev.contains(tvFocused)))){
+   var frag=document.createDocumentFragment(),following=hero?hero.nextSibling:prev&&prev.nextSibling;
+   continueRow(frag);if(following===prev)following=prev.nextSibling;
+   if(prev)prev.remove();parent.insertBefore(frag,following||null);
+   if(typeof homeNavInvalidate==='function')homeNavInvalidate()
+  }
+  if(c.querySelector('.hero'))homePersonalRows(c.querySelector('.wvHomePersonal')||c,true);
+ }
+ if(typeof msxVodView!=='undefined'&&msxVodView&&msxVodView.valid())msxVodView.refreshPersonal()
+}
+function wvCloudHasFavorite(item){
+ var s=wvCloudState(),ref=wvCloudRef(item);
+ if(!s||!ref)return false;
+ var key=wvCloudKey('favorite',profileId,wvCloudRefKey(ref));
+ return !!(s.remote[key]||s.pending[key])
+}
+function wvCloudWake(delay){
+ if(wvProfileCloudTimer)return;
+ wvProfileCloudTimer=setTimeout(function(){wvProfileCloudTimer=0;wvCloudSync()},delay||0)
+}
+function wvCloudSync(){
+ var s=wvCloudState();if(!s||s.working)return;
+ var now=Date.now();if(now<s.errorUntil){wvCloudWake(s.errorUntil-now);return}
+ var sent=null;
+ if(s.account&&!s.revalidate&&Object.keys(s.pending).length){
+  sent=Object.create(null);Object.keys(s.pending).slice(0,12).forEach(function(id){sent[id]=s.pending[id]});
+ }else if(!s.revalidate&&s.last&&now-s.last<30000)return;
+ s.working=true;s.sent=sent;
+ var data=sent&&{account:s.account,version:s.version,changes:Object.keys(sent).map(function(id){return wvCloudWire(sent[id])})};
+ wvCloudRequest(s,sent?'PATCH':'GET',data).then(function(body){
+  if(!wvCloudValid(s))return;
+  if(!wvCloudRemember(s,body,sent))throw Error('Resposta de perfis inválida');
+  s.last=Date.now();s.errorUntil=0;s.revalidate=false;wvCloudSaveOutbox(s)
+ }).catch(function(error){
+  if(!wvCloudValid(s))return;
+  s.revalidate=s.revalidate||!!(sent&&error&&(error.status===403||error.status===409));
+  s.errorUntil=Date.now()+15000;
+ }).then(function(){
+  s.working=false;s.sent=null;
+  if(wvCloudValid(s)&&Object.keys(s.pending).length)wvCloudWake(s.errorUntil?15000:250)
+ });
+}
+function wvCloudCheckpoint(item,pos,dur,complete,force){
+ var s=wvCloudState(),ref=wvCloudRef(item);
+ if(!s||!ref)return;
+ var key=wvCloudKey('progress',profileId,wvCloudRefKey(ref)),now=Date.now();
+ s.checkpoints=s.checkpoints||Object.create(null);
+ if(!force&&!complete&&s.checkpoints[key]&&now-s.checkpoints[key]<19000)return;
+ s.checkpoints[key]=now;
+ wvCloudAdd('progress',profileId,item,{position:Math.round(pos*1000)/1000,duration:Math.round(dur*1000)/1000,completed:!!complete})
+}
+function wvCloudRemoveHistory(item){
+ var s=wvCloudState();if(!s)return;
+ if(item)wvCloudAdd('progress',profileId,item,null);
+ else {
+  Object.keys(s.pending).forEach(function(id){
+   var r=s.pending[id],ref=r.item;
+   if(r.kind==='progress'&&r.profile===profileId&&ref)wvCloudAdd('progress',profileId,wvCloudItem(Object.assign({version:rev},ref)),null)
+  });
+  Object.keys(s.remote).forEach(function(id){
+   var r=s.remote[id];if(r.kind==='progress'&&r.profile===profileId&&r.item&&r.value!==null)wvCloudAdd('progress',profileId,r.item,null)
+  })
+ }
+}
+if(typeof window!=='undefined'&&typeof document!=='undefined'){
+ window.addEventListener('online',function(){var s=wvCloudState();if(s){s.errorUntil=0;s.last=0}wvCloudWake(0)});
+ document.addEventListener('visibilitychange',function(){if(!document.hidden){var s=wvCloudState();if(s)s.last=0;wvCloudWake(0)}})
+}
+/* END PROFILE CLOUD */
 var profileDevice='',profileId='principal',profiles=[],avatarColors=['#7442ba','#286f9b','#ad4279','#258678','#aa6a28','#5a58b6'],avatarIcons=['✦','●','◆','▲','♥','★'];
 function localRead(key,fallback){try{var value=wvStorageRead('local',key);return value===null?fallback:JSON.parse(value)}catch(e){return fallback}}
 function localWrite(key,value){try{return wvStorageSave('local',key,JSON.stringify(value))}catch(e){return false}}
@@ -2879,7 +3232,7 @@ function persistProfiles(){return localWrite(profileRegistryKey(),{profiles:prof
 function updateProfileShortcut(){var p=currentProfile(),b=$('profileShortcut');b.textContent=avatarIcons[p.avatar];if(p.avatar===0)b.innerHTML='<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3z"/></svg>';b.style.background=avatarColors[p.avatar];b.setAttribute('aria-label','Trocar perfil: '+p.name);b.title=p.name}
 function initProfiles(device){if(!device||profileDevice===device)return;lastMedia={};profileDevice=device;var key=profileRegistryKey(),saved=localRead(key,null);profiles=normalizeProfiles(saved&&saved.profiles);profileId=profiles.some(function(p){return saved&&p.id===saved.selected})?saved.selected:profiles[0].id;
 if(!saved){var oldFav=localRead('wv_favs',{}),oldResume=localRead('wv_resume_v1',{});var favOK=localWrite(profileKey('wv_favs'),oldFav),resumeOK=localWrite(profileKey('wv_resume_v1'),oldResume);if(favOK&&resumeOK&&persistProfiles()){try{localStorage.removeItem('wv_favs');localStorage.removeItem('wv_resume_v1')}catch(e){}}}loadProfileFavorites();updateProfileShortcut()}
-function switchProfile(id){if(!active||!profiles.some(function(p){return p.id===id}))return;homeCoverCancel();stop();chosen=null;lastMedia={};profileId=id;persistProfiles();loadProfileFavorites();updateProfileShortcut();go('home')}
+function switchProfile(id){if(!active||!profiles.some(function(p){return p.id===id}))return;homeCoverCancel();stop();chosen=null;lastMedia={};profileId=id;persistProfiles();loadProfileFavorites();updateProfileShortcut();var cloud=wvCloudState();if(cloud)cloud.last=0;wvCloudWake(0);go('home')}
 function profileScreen(){var c=$('content');++requestSerial;c.textContent='';var shell=el('section','profileScreen');shell.appendChild(el('span','brand','WhoVision'));shell.appendChild(el('h1','','Quem vai assistir?'));shell.appendChild(el('p','caption',msxCinema&&!cinemaOnly?'Cada perfil tem favoritos e progresso próprios neste modo Cinema. Os dados do modo nativo ainda são separados.':'Cada perfil tem seus favoritos e seu progresso neste aparelho.'));var grid=el('div','profileGrid');profiles.forEach(function(p){var card=el('div','profileCard'),b=btn('',function(){switchProfile(p.id)},'profileChoice'+(p.id===profileId?' selected':'')),av=el('span','profileAvatar',avatarIcons[p.avatar]);av.style.background=avatarColors[p.avatar];b.appendChild(av);b.appendChild(el('strong','',p.name));if(p.id===profileId)b.appendChild(el('small','caption','Perfil atual'));card.appendChild(b);card.appendChild(btn('Editar',function(){profileForm(p)},'seeAll'));grid.appendChild(card)});if(profiles.length<5){var card=el('div','profileCard'),add=btn('',function(){profileForm(null)},'profileChoice');add.appendChild(el('span','profileAvatar addAvatar','+'));add.appendChild(el('strong','','Adicionar perfil'));card.appendChild(add);grid.appendChild(card)}shell.appendChild(grid);shell.appendChild(entryLayoutPreference());var personal=el('div','profilePersonal');personal.appendChild(el('h2','','Minha área · '+currentProfile().name));personal.appendChild(btn('♡ Favoritos',function(){go('fav')}));personal.appendChild(btn('◷ Vistos por último',function(){go('recent')}));if(wvIsMobile())personal.appendChild(btn('Configurações',function(){homeOpenShortcut('provider','profileShortcut')}));shell.appendChild(personal);shell.appendChild(btn('Voltar ao início',function(){go('home')},'seeAll'));c.appendChild(shell)}
 function entryLayoutPreference(){
  var manager=window.layoutManager,shell=el('section','wvLayoutPreference'),labels=el('div'),
@@ -2897,8 +3250,8 @@ function entryLayoutPreference(){
  };
  row._wvPaint(manager.detect());return shell
 }
-function profileForm(existing){var c=$('content');++requestSerial;c.textContent='';var f=el('form','profileForm');f.appendChild(el('h1','',existing?'Editar perfil':'Novo perfil'));var label=el('label','caption','Nome do perfil'),input=el('input','search');input.required=true;input.maxLength=24;input.value=existing?existing.name:'';label.appendChild(input);f.appendChild(label);f.appendChild(el('p','caption','Escolha um avatar'));var grid=el('div','avatarPicker'),selected=existing?existing.avatar:profiles.length%avatarColors.length;avatarColors.forEach(function(color,index){var b=btn(avatarIcons[index],function(){selected=index;Array.prototype.forEach.call(grid.children,function(x,n){x.classList.toggle('selected',n===index);x.setAttribute('aria-pressed',n===index?'true':'false')})},'avatarOption'+(index===selected?' selected':''));b.type='button';b.style.background=color;b.setAttribute('aria-label','Avatar '+(index+1));b.setAttribute('aria-pressed',index===selected?'true':'false');grid.appendChild(b)});f.appendChild(grid);var msg=el('p','caption','');f.appendChild(msg);var actions=el('div','heroActions'),save=el('button','primary','Salvar');save.type='submit';actions.appendChild(save);var cancel=btn('Cancelar',profileScreen);cancel.type='button';actions.appendChild(cancel);f.appendChild(actions);if(existing&&profiles.length>1){var remove=btn('Excluir perfil',function(){var confirmBox=el('div','profileDelete');confirmBox.appendChild(el('p','','Excluir este perfil e seu histórico local? Sua licença e suas listas não serão afetadas.'));var yes=btn('Confirmar exclusão',function(){deleteProfile(existing.id)},'primary');yes.type='button';confirmBox.appendChild(yes);var no=btn('Cancelar',function(){confirmBox.remove();remove.disabled=false});no.type='button';confirmBox.appendChild(no);f.appendChild(confirmBox);remove.disabled=true},'seeAll');remove.type='button';f.appendChild(remove)}f.onsubmit=function(e){e.preventDefault();var name=input.value.trim();if(!name){msg.textContent='Informe o nome do perfil.';return}var previous=profiles.slice();if(existing)profiles=profiles.map(function(p){return p.id===existing.id?{id:p.id,name:name,avatar:selected}:p});else if(profiles.length<5){var id='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);profiles=profiles.concat([{id:id,name:name,avatar:selected}])}if(!persistProfiles()){profiles=previous;msg.textContent='Não foi possível salvar neste aparelho.';return}updateProfileShortcut();profileScreen()};c.appendChild(f);input.focus()}
-function deleteProfile(id){if(profiles.length<=1||!profiles.some(function(p){return p.id===id}))return;stop();chosen=null;var old=profiles,oldId=profileId;profiles=profiles.filter(function(p){return p.id!==id});if(profileId===id){profileId=profiles[0].id;lastMedia={};}if(!persistProfiles()){profiles=old;profileId=oldId;profileScreen();return}try{localStorage.removeItem('wv_favs:'+profileDevice+':'+id);localStorage.removeItem('wv_resume_v1:'+profileDevice+':'+id);localStorage.removeItem('wv_recent_v1:'+profileDevice+':'+id);localStorage.removeItem('wv_later_v1:'+profileDevice+':'+id);localStorage.removeItem('wv_live_recent_v1:'+profileDevice+':'+id)}catch(e){}loadProfileFavorites();updateProfileShortcut();profileScreen()}
+function profileForm(existing){var c=$('content');++requestSerial;c.textContent='';var f=el('form','profileForm');f.appendChild(el('h1','',existing?'Editar perfil':'Novo perfil'));var label=el('label','caption','Nome do perfil'),input=el('input','search');input.required=true;input.maxLength=24;input.value=existing?existing.name:'';label.appendChild(input);f.appendChild(label);f.appendChild(el('p','caption','Escolha um avatar'));var grid=el('div','avatarPicker'),selected=existing?existing.avatar:profiles.length%avatarColors.length;avatarColors.forEach(function(color,index){var b=btn(avatarIcons[index],function(){selected=index;Array.prototype.forEach.call(grid.children,function(x,n){x.classList.toggle('selected',n===index);x.setAttribute('aria-pressed',n===index?'true':'false')})},'avatarOption'+(index===selected?' selected':''));b.type='button';b.style.background=color;b.setAttribute('aria-label','Avatar '+(index+1));b.setAttribute('aria-pressed',index===selected?'true':'false');grid.appendChild(b)});f.appendChild(grid);var msg=el('p','caption','');f.appendChild(msg);var actions=el('div','heroActions'),save=el('button','primary','Salvar');save.type='submit';actions.appendChild(save);var cancel=btn('Cancelar',profileScreen);cancel.type='button';actions.appendChild(cancel);f.appendChild(actions);if(existing&&profiles.length>1&&(!wvCloudCatalog()||existing.id!=='principal')){var remove=btn('Excluir perfil',function(){var confirmBox=el('div','profileDelete');confirmBox.appendChild(el('p','','Excluir este perfil e seu histórico? Em uma conta vinculada, a exclusão também afeta os outros aparelhos. Sua licença e suas listas não serão afetadas.'));var yes=btn('Confirmar exclusão',function(){deleteProfile(existing.id)},'primary');yes.type='button';confirmBox.appendChild(yes);var no=btn('Cancelar',function(){confirmBox.remove();remove.disabled=false});no.type='button';confirmBox.appendChild(no);f.appendChild(confirmBox);remove.disabled=true},'seeAll');remove.type='button';f.appendChild(remove)}f.onsubmit=function(e){e.preventDefault();var name=input.value.trim();if(!name){msg.textContent='Informe o nome do perfil.';return}var previous=profiles.slice();if(existing)profiles=profiles.map(function(p){return p.id===existing.id?{id:p.id,name:name,avatar:selected}:p});else if(profiles.length<5){var id='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);profiles=profiles.concat([{id:id,name:name,avatar:selected}])}if(!persistProfiles()){profiles=previous;msg.textContent='Não foi possível salvar neste aparelho.';return}var saved=existing?profiles.find(function(p){return p.id===existing.id}):profiles[profiles.length-1];if(saved)wvCloudAdd('profile',saved.id,null,{name:saved.name,avatar:saved.avatar});updateProfileShortcut();profileScreen()};c.appendChild(f);input.focus()}
+function deleteProfile(id){if(profiles.length<=1||!profiles.some(function(p){return p.id===id}))return;stop();chosen=null;var old=profiles,oldId=profileId;profiles=profiles.filter(function(p){return p.id!==id});if(profileId===id){profileId=profiles[0].id;lastMedia={};}if(!persistProfiles()){profiles=old;profileId=oldId;profileScreen();return}wvCloudAdd('profile',id,null,null);try{localStorage.removeItem('wv_favs:'+profileDevice+':'+id);localStorage.removeItem('wv_resume_v1:'+profileDevice+':'+id);localStorage.removeItem('wv_recent_v1:'+profileDevice+':'+id);localStorage.removeItem('wv_later_v1:'+profileDevice+':'+id);localStorage.removeItem('wv_live_recent_v1:'+profileDevice+':'+id)}catch(e){}loadProfileFavorites();updateProfileShortcut();profileScreen()}
 function liveFavoriteKeys(i){
  var key='live-group|'+i.version+'|'+liveUnifiedGroupKey(i);
  return [key].concat(Object.keys(favs).filter(function(k){var r=favs[k];return k!==key&&r&&r.kind==='live'&&r.version===i.version&&liveUnifiedGroupKey(r)===liveUnifiedGroupKey(i)}))
@@ -2927,7 +3280,7 @@ function wvLiveCloudFavoriteSync(view){
   if(!result||!Array.isArray(result.entries)||liveCloudScope()!==scope||!view.valid())return;
   var changed=false,seen=Object.create(null);
   result.entries.forEach(function(e){
-   var i=e&&e.item;if(!i||i.kind!=='live'||i.version!==rev||typeof e.favorite!=='boolean')return;
+   var i=e&&e.item;if(!i||i.kind!=='live'||i.version!==rev||typeof e.favorite!=='boolean'||typeof wvCloudHasFavorite==='function'&&wvCloudHasFavorite(i))return;
    var key=scope+'|'+liveUnifiedGroupKey(i);
    if(seen[key]||liveCloudWrites[key]||(liveCloudTouched[key]||0)>earlier)return;
    seen[key]=true;
@@ -2968,7 +3321,7 @@ function laterScreen(restore){
  var back=btn('Voltar ao início',homeBackShortcut);back.id='wvLaterBack';c.appendChild(back);
  if(typeof restore==='number')homeUtilityFocus(ordered[Math.min(restore,ordered.length-1)]||back)
 }
-function toggleFav(i){var keys=cinemaOnly&&i.kind==='live'&&i.version?liveFavoriteKeys(i):[itemKey(i)],strict=!playing&&i.kind!=='live'&&(homeView()||current==='surprise'||current==='later'),previous=strict?favs[keys[0]]:null;var wasFavorite=favorite(i),oldLive=i.kind==='live'&&keys.map(function(k){return favs[k]}).find(function(row){return row&&row.kind==='live'});if(wasFavorite)keys.forEach(function(k){delete favs[k]});else favs[keys[0]]=i.direct?{direct:true,id:i.id,category:i.category,version:i.version,name:i.name,group:i.group,kind:i.kind,logo:'',_wvUnifiedKey:i._wvUnifiedKey}:i.seq&&i.version?{seq:i.seq,version:i.version,name:i.name,category:i.category,group:i.group,kind:i.kind,logo:'',_wvUnifiedKey:i._wvUnifiedKey}:true;if(favs[keys[0]]&&favs[keys[0]]!==true)homeApplySavedArt(favs[keys[0]],i);try{localStorage.setItem(profileKey('wv_favs'),JSON.stringify(favs))}catch(e){if(strict){if(previous)favs[keys[0]]=previous;else delete favs[keys[0]];return false}}if(current==='fav'&&!playing)render();else if(current==='home'&&!query&&!playing&&active&&v3&&$('content').querySelector('.hero')){homePersonalRows($('content').querySelector('.wvHomePersonal')||$('content'),true);var hero=homeNavHero;if(hero&&hero._wvParts&&hero._wvHeroItem&&itemKey(hero._wvHeroItem)===itemKey(i))hero._wvParts.showFavorite()}if(typeof msxVodView!=='undefined'&&msxVodView&&msxVodView.valid())msxVodView.refreshPersonal();wvMovieFavoriteWrite(i);if(i.kind==='live')wvLiveCloudFavoriteWrite(oldLive||i,!wasFavorite)}
+function toggleFav(i){var keys=cinemaOnly&&i.kind==='live'&&i.version?liveFavoriteKeys(i):[itemKey(i)],strict=!playing&&i.kind!=='live'&&(homeView()||current==='surprise'||current==='later'),previous=strict?favs[keys[0]]:null;var wasFavorite=favorite(i),oldLive=i.kind==='live'&&keys.map(function(k){return favs[k]}).find(function(row){return row&&row.kind==='live'});if(wasFavorite)keys.forEach(function(k){delete favs[k]});else favs[keys[0]]=i.direct?{direct:true,id:i.id,category:i.category,version:i.version,name:i.name,group:i.group,kind:i.kind,logo:'',_wvUnifiedKey:i._wvUnifiedKey}:i.seq&&i.version?{seq:i.seq,version:i.version,name:i.name,category:i.category,group:i.group,kind:i.kind,logo:'',_wvUnifiedKey:i._wvUnifiedKey}:true;if(favs[keys[0]]&&favs[keys[0]]!==true)homeApplySavedArt(favs[keys[0]],i);try{localStorage.setItem(profileKey('wv_favs'),JSON.stringify(favs))}catch(e){if(strict){if(previous)favs[keys[0]]=previous;else delete favs[keys[0]];return false}}if(current==='fav'&&!playing)render();else if(current==='home'&&!query&&!playing&&active&&v3&&$('content').querySelector('.hero')){homePersonalRows($('content').querySelector('.wvHomePersonal')||$('content'),true);var hero=homeNavHero;if(hero&&hero._wvParts&&hero._wvHeroItem&&itemKey(hero._wvHeroItem)===itemKey(i))hero._wvParts.showFavorite()}if(typeof msxVodView!=='undefined'&&msxVodView&&msxVodView.valid())msxVodView.refreshPersonal();wvMovieFavoriteWrite(i);wvCloudAdd('favorite',profileId,oldLive||i,wasFavorite?false:true);if(i.kind==='live')wvLiveCloudFavoriteWrite(oldLive||i,!wasFavorite)}
 /* A UI capability, not a device identity; never runs on an MSX launch. */
 var wvPhoneQuery=!wvMsxHost&&typeof matchMedia==='function'&&
  !/(?:Smart[ -]?TV|Android TV|Google TV|Tizen|Web0S|WebOS|NetCast|HbbTV|\bAFT\w*)/i.test(navigator.userAgent||'')&&
@@ -3689,12 +4042,12 @@ function performanceSetting(){
 var licenseInfo={},refreshBusy=false,refreshNote='',refreshJob=null,refreshDeferred=null,refreshToastTimer=null,lastMedia={};
 function preferences(){var d=localRead(profileKey('wv_settings_v1'),{});return {quality:d&&d.quality==='uhd'?'uhd':'auto',buffer:['fast','normal','stable'].indexOf(d&&d.buffer)>=0?d.buffer:'normal',fit:d&&d.fit==='cover'?'cover':'contain',timing:!!(d&&d.timing),marathon:!!(d&&d.marathon),cinema:cinemaOnly?true:d&&typeof d.cinema==='boolean'?d.cinema:msxCinema,screen:['auto','touch','tv'].indexOf(d&&d.screen)>=0?d.screen:'auto'}}
 function applyScreen(){var p=preferences(),phone=wvIsMobile();document.body.classList.toggle('wv-screen-touch',phone||p.screen==='touch');document.body.classList.toggle('wv-screen-tv',!phone&&p.screen==='tv')}
-function setPreference(k,v){var p=preferences();p[k]=v;if(!localWrite(profileKey('wv_settings_v1'),p))return false;applyScreen();return true}
+function setPreference(k,v){var p=preferences();p[k]=v;if(!localWrite(profileKey('wv_settings_v1'),p))return false;var cloud=wvCloudPrefs(p);if(wvCloudOwn(cloud,k))wvCloudAdd('settings',profileId,null,cloud);applyScreen();return true}
 function settingsButton(icon,title,subtitle,action){var b=btn('',action,'settingsButton'),t=el('span','settingsText');b.appendChild(el('span','settingsIcon',icon));t.appendChild(el('strong','',title));t.appendChild(el('small','',subtitle));b.appendChild(t);b.appendChild(el('span','settingsArrow','›'));return b}
 var leaveListBusy=false;var modalReturn=null;function dismissSettings(){$('settingsModal').removeAttribute('data-wv-expiry');show('settingsModal',false);$('settingsModal').setAttribute('aria-label','Configurações');$('settingsModalBody').textContent='';modalReturn=null}
 function closeSettings(){if(leaveListBusy&&$('wvLeaveConfirm'))return;var target=modalReturn;dismissSettings();if(usableFocus(target))target.focus();else focusFirst(playing?$('play'):active?$('catalog'):$('activation'));if(playing)wakeCinema()}
 function settingsModal(title,build,closeLabel){$('settingsModal').removeAttribute('data-wv-expiry');if($('settingsModal').classList.contains('hidden'))modalReturn=homeLogicalFocus();var c=$('settingsModalBody');c.textContent='';c.appendChild(el('h2','',title));build(c);c.appendChild(btn(closeLabel||'Fechar',closeSettings));show('settingsModal',true);var first=c.querySelector('button');if(first)first.focus()}
-function clearHistory(){settingsModal('Limpar histórico',function(c){c.appendChild(el('p','','Apagar Continuar assistindo do perfil atual, em todas as suas listas? Os favoritos e as listas serão preservados.'));c.appendChild(btn('Limpar histórico',function(){writeResume({});closeSettings();refreshNote='Histórico do perfil limpo.';settingsScreen()},'primary'))})}
+function clearHistory(){settingsModal('Limpar histórico',function(c){c.appendChild(el('p','','Apagar Continuar assistindo do perfil atual, em todas as suas listas? Os favoritos e as listas serão preservados.'));c.appendChild(btn('Limpar histórico',function(){writeResume({});wvCloudRemoveHistory();closeSettings();refreshNote='Histórico do perfil limpo.';settingsScreen()},'primary'))})}
 var wvPlayerPrefsKey='wv_player_controls_v1',wvPlayerPrefs=localRead(wvPlayerPrefsKey,{})||{};
 function livePlayerFormat(){return ['auto','m3u8','ts'].indexOf(wvPlayerPrefs.format)>=0?wvPlayerPrefs.format:'auto'}
 function livePlayerZoom(){return [100,110,120,130,150].indexOf(wvPlayerPrefs.zoom)>=0?wvPlayerPrefs.zoom:100}
@@ -3998,8 +4351,8 @@ function readRecent(){try{var d=JSON.parse(localStorage.getItem(profileKey('wv_r
 function writeRecent(d){try{Object.keys(d).sort(function(a,b){return (d[b].updated||0)-(d[a].updated||0)}).slice(100).forEach(function(k){delete d[k]});localStorage.setItem(profileKey('wv_recent_v1'),JSON.stringify(d));return true}catch(e){return false}}
 function readResume(){try{var d=JSON.parse(localStorage.getItem(profileKey('wv_resume_v1'))||'{}');return d&&typeof d==='object'&&!Array.isArray(d)?d:{}}catch(e){return {}}}
 function writeResume(d){try{var keys=Object.keys(d).sort(function(a,b){return (d[b].updated||0)-(d[a].updated||0)});keys.slice(100).forEach(function(k){delete d[k]});localStorage.setItem(profileKey('wv_resume_v1'),JSON.stringify(d));return true}catch(e){return false}}
-function persistVodCheckpoint(i,pos,dur,complete,force){var key=resumeKey(i),now=Date.now();if(!key||!Number.isFinite(pos)||!Number.isFinite(dur)||dur<=0||pos<0||pos>dur||(!force&&now-lastResumeWrite<5000))return false;
-var d=readResume(),recent=readRecent();if(pos<10&&!complete&&!d[key]&&!(recent[key]&&!recent[key].completed))return false;lastResumeWrite=now;var record={version:i.version,kind:i.kind,direct:!!i.direct,id:i.id,seq:i.seq,category:i.category,series_id:i.series_id,seriesName:i.seriesName,season:i.season,episode:i.episode,name:String(i.name||'').slice(0,200),group:String(i.group||'').slice(0,120),position:pos,duration:dur,updated:now};homeApplySavedArt(record,i,d[key]||recent[key]);recent[key]=Object.assign({},record,{completed:!!complete});var recentSaved=writeRecent(recent),resumeSaved=true;if(complete||pos===0){if(d[key]){delete d[key];resumeSaved=writeResume(d)}return checkpointWriteResult(recentSaved&&resumeSaved)}d[key]=record;resumeSaved=writeResume(d);return checkpointWriteResult(recentSaved&&resumeSaved)}
+function persistVodCheckpoint(i,pos,dur,complete,force){var key=resumeKey(i),now=Date.now();if(!key||!Number.isFinite(pos)||!Number.isFinite(dur)||dur<=0||pos<0||pos>dur||(!force&&now-lastResumeWrite<5000)||typeof wvProfileCloudEpoch==='number'&&i._wvCloudEpoch!=null&&i._wvCloudEpoch!==wvProfileCloudEpoch)return false;
+var d=readResume(),recent=readRecent();if(pos<10&&!complete&&!d[key]&&!(recent[key]&&!recent[key].completed))return false;lastResumeWrite=now;var record={version:i.version,kind:i.kind,direct:!!i.direct,id:i.id,seq:i.seq,category:i.category,series_id:i.series_id,seriesName:i.seriesName,season:i.season,episode:i.episode,name:String(i.name||'').slice(0,200),group:String(i.group||'').slice(0,120),position:pos,duration:dur,updated:now};homeApplySavedArt(record,i,d[key]||recent[key]);recent[key]=Object.assign({},record,{completed:!!complete});var recentSaved=writeRecent(recent),resumeSaved=true;if(typeof wvCloudCheckpoint==='function')wvCloudCheckpoint(i,pos,dur,complete,force);if(complete||pos===0){if(d[key]){delete d[key];resumeSaved=writeResume(d)}return checkpointWriteResult(recentSaved&&resumeSaved)}d[key]=record;resumeSaved=writeResume(d);return checkpointWriteResult(recentSaved&&resumeSaved)}
 // Local-only diagnostic; never expose storage exceptions, keys or credentials.
 function checkpointWriteResult(saved){if(typeof lastMedia!=='undefined'&&lastMedia&&typeof lastMedia==='object')lastMedia.checkpointStorageFailed=!saved;return saved}
 function captureVodCheckpointScope(){if(!playing||!active||!chosen||chosen.kind==='live'||!v3||chosen.version!==v3.version||!profileDevice||!resumeKey(chosen))return null;return {item:chosen,device:profileDevice,profile:profileId,token:token,version:v3.version,serial:playSerial}}
@@ -4081,7 +4434,7 @@ function refreshReturnedHistory(content,target){
  return true;
 }
 function homeHistoryIdentity(i){return i?(i.kind==='episode'?'series':i.kind)+'|'+homeTitle(i.seriesName||i.name).normalize('NFC').toLowerCase()+'|'+(i.kind==='movie'?homeYear(i.year||i.releaseDate||i.releasedate):''):''}
-function removeWatchingTitle(item,key,version){var oldR=readResume(),oldH=readRecent(),a=Object.assign({},oldR),b=Object.assign({},oldH),identity=homeHistoryIdentity(item);[a,b].forEach(function(store){Object.keys(store).forEach(function(k){var i=store[k];if(i&&i.version===version&&(k===key||homeHistoryIdentity(i)===identity))delete store[k]})});if(!writeResume(a))return false;if(!writeRecent(b)){writeResume(oldR);return false}return true}
+function removeWatchingTitle(item,key,version){var oldR=readResume(),oldH=readRecent(),a=Object.assign({},oldR),b=Object.assign({},oldH),identity=homeHistoryIdentity(item);[a,b].forEach(function(store){Object.keys(store).forEach(function(k){var i=store[k];if(i&&i.version===version&&(k===key||homeHistoryIdentity(i)===identity))delete store[k]})});if(!writeResume(a))return false;if(!writeRecent(b)){writeResume(oldR);return false}Object.keys(oldR).forEach(function(k){if(oldR[k]&&!a[k])wvCloudRemoveHistory(oldR[k])});return true}
 function continueRow(parent){if(!v3)return;var version=v3.version,serial=requestSerial,profile=profileId,device=profileDevice,sourceToken=token,d=readResume(),recent=readRecent(),keys=Object.keys(recent),records=[];Object.keys(d).forEach(function(k){if(keys.indexOf(k)<0)keys.push(k)});keys.forEach(function(k){var checkpoint=d[k],history=recent[k],resumable=!!(checkpoint&&checkpoint.version===version&&checkpoint.duration>0&&checkpoint.position>0&&checkpoint.position<checkpoint.duration),item=resumable?checkpoint:history;if(homeView()&&(!resumable||!msxFamilyItem(item)||(item.kind!=='movie'&&item.kind!=='episode'&&item.kind!=='series')))return;if(item&&item.version===version)records.push({key:k,item:item,resumable:resumable,history:history&&history.version===version?history:null})});records.sort(function(a,b){return b.item.updated-a.item.updated});if(homeView()){var watching=new Set();records=records.filter(function(r){var k=homeHistoryIdentity(r.item);if(watching.has(k))return false;watching.add(k);return true})}if(!records.length)return;
 var section=el('section','section continueSection'),head=el('div','sectionHead');section.dataset.personal='recent';head.appendChild(el('h2','',homeView()?'Continue assistindo':'Visto por último / Continuar assistindo'));head.appendChild(btn('Ver todos →',function(){go('recent')},'seeAll'));section.appendChild(head);var rail=el('div','continueRail');section.appendChild(rail);parent.appendChild(section);
 var mounted=0;function appendContinue(end){var start=mounted;mounted=Math.min(end,records.length);records.slice(start,mounted).forEach(function(r,at){var index=start+at,i=r.item,card=el('div','continueCard');card._wvContinueIndex=index;var b=btn('',function(){resumeItem(Object.assign({},i,{position:i.completed?0:i.position}))},'continueTile'),art=el('div','continueArt');art.appendChild(el('span',homeView()?'wvCoverPlaceholder':'continuePlay',homeView()?homeTitle(i.seriesName||i.name):'▶'));var track=el('div','continueTrack'),bar=el('div','continueFill');bar.style.width=(i.completed?100:Math.max(0,Math.min(100,100*i.position/(i.duration||1))))+'%';track.appendChild(bar);art.appendChild(track);b.appendChild(art);b.appendChild(el('strong','continueName',homeView()?homeTitle(i.seriesName||i.name):i.seriesName||i.name));var remain=Math.ceil((i.duration-i.position)/60),label=i.kind==='episode'?'T'+i.season+' · E'+i.episode+' · ':'';var caption=el('small','caption',label+(i.completed?'Concluído':r.resumable?'Faltam '+remain+' min':'Parou em '+Math.floor((i.position||0)/60)+' min'));b.appendChild(caption);b.dataset.personalKey=r.key;b.dataset.itemKey=itemKey(i);card.appendChild(b);if(r.resumable){var remove=btn('×',function(){if(!coversCurrent()||!card.isConnected)return;if(!removeWatchingTitle(i,r.key,version))return;var sibling=card.nextElementSibling||card.previousElementSibling,cardTrack=card.parentNode;card.remove();if(!cardTrack.children.length){var container=section.parentNode;section.remove();if(homeCameraActive()){homeCameraKeys=[];homeNavPending=null;homeCameraEnter=false;homeCameraWrite(0,false);homeNavInvalidate()}var first=container&&container.querySelector('.heroActions .primary'),poster=container&&container.querySelector('.homeRankings .tile');if(usableFocus(first))remoteFocus(first);else if(usableFocus(poster))remoteFocus(poster);else tvQueueRepair()}else if(sibling)remoteFocus(sibling.querySelector('.continueTile'))},'resumeRemove');remove.setAttribute('aria-label','Remover '+i.name+' de Continue assistindo');card.appendChild(remove)}rail.appendChild(card);
@@ -4346,6 +4699,7 @@ function nativeTvPlayback(url,title,item){
   var payload={url:media.href,title:String(title||'WhoVision'),type:live?'live':'vod',
    subtitle:String(i.subtitle||(episode?[i.seriesName,i.season&&'T'+i.season,i.episode&&'E'+i.episode].filter(Boolean).join(' · '):'')),
    startPositionMs:live?0:Math.max(0,Math.round(Number(i.resumeAt||0)*1000)),headers:headers};
+  var nativeCheckpoint=!live&&typeof wvWebVodAttempt==='function'&&wvWebVodAttempt();if(nativeCheckpoint)payload.checkpointSession=nativeCheckpoint;
   var nativeLive=live&&typeof bridge.hasNativeLiveInfo==='function'&&bridge.hasNativeLiveInfo();
   if(nativeLive){
    var programs=liveInfoSnapshot&&sameLiveInfoScope(liveInfoSnapshot.scope,i)?liveProgramWindow(liveInfoSnapshot.rows):{current:null,next:[]};
@@ -4354,13 +4708,22 @@ function nativeTvPlayback(url,title,item){
   }
   var focus=document.activeElement,device=profileDevice,profile=profileId,session=token,revision=rev;
   var frame=i.kind==='movie'&&typeof wvMovieFrame==='function'&&wvMovieFrame();
-  function ownsPlayback(){return active&&device===profileDevice&&profile===profileId&&session===token&&revision===rev}
+  var personalEpoch=typeof wvProfileCloudEpoch==='number'?wvProfileCloudEpoch:null;
+  function ownsPlayback(){return active&&device===profileDevice&&profile===profileId&&session===token&&revision===rev&&
+   (personalEpoch===null||personalEpoch===wvProfileCloudEpoch)}
   function liveAction(action){if(androidPlayback===closed&&ownsPlayback()&&live&&action==='favorite'){toggleFav(i);if(liveUnifiedView&&liveUnifiedView.valid())liveUnifiedView.refresh()}}
+  function checkpoint(result){
+   if(androidPlayback!==closed||!ownsPlayback()||!nativeCheckpoint||!result||result.sessionId!==nativeCheckpoint||!v3||i.version!==v3.version)return;
+   if(!Number.isFinite(result.positionMs)||!Number.isFinite(result.durationMs)||result.positionMs<0||result.durationMs<=0||result.ended!==false)return;
+   var dur=result.durationMs/1000,pos=Math.min(dur,result.positionMs/1000);
+   persistVodCheckpoint(i,pos,dur,false,true)
+  }
   function closed(result){
    if(androidPlayback!==closed)return;
+   if(window.__wvOnNativePlayerCheckpoint===checkpoint)window.__wvOnNativePlayerCheckpoint=null;
    androidPlayback=null;
    liveUnifiedRelease({url:media.href},session);
-   if(!active||device!==profileDevice||profile!==profileId||session!==token||revision!==rev)return;
+   if(!ownsPlayback())return;
    if(focus&&focus.isConnected&&focus!==document.body)focus.focus({preventScroll:true});
    try{if(typeof result==='string')result=JSON.parse(result)}catch(e){result=null}
    if(live){if(nativeLive&&liveUnifiedView&&liveUnifiedView.valid())liveUnifiedView.nativeReturn(i,result&&result.reason);return}
@@ -4375,8 +4738,10 @@ function nativeTvPlayback(url,title,item){
    }
   }
   window.__wvOnNativePlayerClosed=androidPlayback=closed;window.__wvOnNativeLiveAction=liveAction;
+  if(nativeCheckpoint)window.__wvOnNativePlayerCheckpoint=checkpoint;
   try{if(bridge.openNativePlayer(JSON.stringify(payload))!==false)return true}
   catch(ignore){}
+  if(window.__wvOnNativePlayerCheckpoint===checkpoint)window.__wvOnNativePlayerCheckpoint=null;
   androidPlayback=null;
   return false
  }catch(e){return false}
@@ -4385,7 +4750,7 @@ function play(i,openStarted){if(!active||!i)return;
  var firstOpen=typeof openStarted!=='number';
  if(firstOpen&&wvWebVodHasOpening(i))return;
  if(playing&&i.kind==='live'&&i.url&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.adopt(i))return;
- if(firstOpen)openStarted=Date.now();
+ if(firstOpen){openStarted=Date.now();i._wvCloudEpoch=wvProfileCloudEpoch}
  var vodKey=(cinemaOnly||wvWebVodEligible())&&(i.kind==='movie'||i.kind==='episode')?resumeKey(i)||itemKey(i):null;
  if(vodKey&&pendingVodOpen&&pendingVodOpen.key===vodKey&&pendingVodOpen.serial===playSerial&&pendingVodOpen.device===profileDevice&&pendingVodOpen.profile===profileId&&pendingVodOpen.token===token&&pendingVodOpen.revision===rev)return;
  if(firstOpen&&i.kind!=='live'&&(wvMsxHost||window.WhoVisionNative))wvMsxTrace('watch');
@@ -7675,7 +8040,7 @@ function initialM3uSummary(summaryToken,signal,entering){
 }
 function showEntryCatalog(){
  if(cinemaExitCommitted)return;
- wvLinkedClear();if(v3||items.length)startMsxHomePreload();
+ wvLinkedClear();if(v3||items.length){startMsxHomePreload();wvCloudWake(0)}
  entryAwaiting=false;androidEntryOpened=false;show('activation',false);wvEntryReport('');if(androidMinimal)androidCloudCatalogApplied();if(!playing){show('catalog',true);if(!WvHomePreload.active())maybeExpiryNotice()}}var pendingSync=false,entryRevisionRetried=false,entryRetryRevision=false;
 function wvEntryProblem(error,stage){
  if(error&&error.timeout)return 'Tempo limite ao '+(stage==='catalog'?'carregar a lista.':'verificar o dispositivo.');
@@ -10179,11 +10544,15 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
   var current=run={root:root,valid:valid,focus:focus,overlay:overlay,picker:picker,buttons:buttons,label:state,
    fill:fill,stageHost:root.closest('.stage'),stage:1,deadline:0,frame:0,pickerFrame:0,pending:0,total:0,done:0,queued:[],
    seen:[],observer:null,selected:!profiles.length,expired:false,ready:false};
-  profiles.forEach(function(profile,index){
+  function profileChoices(profiles,last){
+   var focused=document.activeElement,activeId=focused&&focused.getAttribute('data-profile-cloud-id');
+   choices.textContent='';buttons.length=0;preferred=0;
+   profiles.forEach(function(profile,index){
    var b=node('button','wvEntryProfileChoice'), avatar=node('span','profileAvatar',['✦','●','◆','▲','♥','★'][profile.avatar]);
    avatar.style.background=['#7442ba','#286f9b','#ad4279','#258678','#aa6a28','#5a58b6'][profile.avatar];
    avatar.setAttribute('aria-hidden','true');b.type='button';b.appendChild(avatar);b.appendChild(node('strong','',profile.name));
-   if(profile.id===last)preferred=index;
+   b.setAttribute('data-profile-cloud-id',profile.id);
+   if(profile.id===(activeId||last))preferred=index;
    buttons.push(b);choices.appendChild(b);
    b.onclick=function(){
     if(run!==current||current.selected||!current.valid())return;
@@ -10195,7 +10564,11 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
     // add a local Continue rail; give its visible art only the remaining budget.
     overlay.hidden=false;current.ready=false;schedule(current)
    }
-  });
+   });
+   current.profilePreferred=preferred;
+   if(activeId&&buttons[preferred])buttons[preferred].focus()
+  }
+  current.profileRefresh=profileChoices;profileChoices(profiles,last);
   root.setAttribute('aria-busy','true');root.setAttribute('inert','');
   if(current.stageHost)current.stageHost.setAttribute('inert','');
   document.body.appendChild(overlay);
@@ -10312,7 +10685,8 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
  }
  window.addEventListener('keydown',block,true);window.addEventListener('keyup',block,true);
  window.addEventListener('pagehide',function(){abort(false)});
- window.WvHomePreload={begin:begin,connecting:connecting,abort:abort,readyFocus:safeFocus,active:function(){return !!run}};
+ window.WvHomePreload={begin:begin,connecting:connecting,abort:abort,readyFocus:safeFocus,active:function(){return !!run},
+  refreshProfiles:function(profiles,last){if(run&&run.picker&&!run.selected&&run.profileRefresh)run.profileRefresh(profiles,last)}};
 
 })();
 </script>
@@ -10978,6 +11352,7 @@ def init():
         c.execute('CREATE TABLE IF NOT EXISTS client_groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)')
         c.execute("CREATE TABLE IF NOT EXISTS client_meta(code TEXT PRIMARY KEY, group_id INTEGER, category TEXT NOT NULL DEFAULT 'unclassified', contact TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0, was_blocked INTEGER NOT NULL DEFAULT 0)")
         customer_wa.migrate(c)
+        profile_cloud.migrate(c)
         if ADMIN_EMAIL:
             c.execute('INSERT INTO admin_identity(singleton,email) VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET email=excluded.email',(ADMIN_EMAIL,))
 
@@ -11289,12 +11664,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)))
         entry_path=urlsplit(self.path).path
         private_entry=(entry_path=='/tv' or entry_path.startswith('/api/device/msx/') or entry_path.startswith('/msx/') or entry_path.startswith('/api/device/profiles')
-            or entry_path.startswith('/api/android/device/') or entry_path in (
+            or entry_path.startswith('/api/android/device/') or entry_path==profile_cloud.PATH or entry_path in (
                 '/api/device/register','/api/device/status','/api/device/bootstrap',
                 '/api/device/catalog/summary','/api/device/provider/connect','/api/device/provider/status',
                 '/api/device/playlists','/api/device/playlists/select','/api/device/playlists/detach'))
         if private_entry:
-            self.send_header('Cache-Control','no-store, no-cache, must-revalidate, max-age=0')
+            control='no-store, no-cache, must-revalidate, max-age=0'
+            self.send_header('Cache-Control','private, '+control if entry_path==profile_cloud.PATH else control)
             self.send_header('Pragma','no-cache');self.send_header('Expires','0')
             vary=dict.fromkeys(('origin','user-agent'))
             for k,v in (headers or {}).items():
@@ -12526,6 +12902,32 @@ class Handler(BaseHTTPRequestHandler):
                             'reset_pin':False,'app_notice':identity['role']=='admin' and not identity.get('delegated'),
                             'force_logout_enforced':False}})
 
+    def profile_cloud_request(self,body=None):
+        try:
+            auth=self.headers.get_all('Authorization',[])
+            origins=self.headers.get_all('Origin',[])
+            sites=self.headers.get_all('Sec-Fetch-Site',[])
+            if (origins and origins!=[self.origin()] or len(sites)>1 or
+                    any(s.lower()=='cross-site' for s in sites)):
+                return self.send(403,{'error':'Origem não autorizada'})
+            token=auth[0][7:] if len(auth)==1 and auth[0].startswith('Bearer ') else ''
+            if not self.rate(('profile-cloud-ip',self.client_address[0]),180,60):
+                return self.send(429,{'error':'Tente novamente em instantes'})
+            query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+            flags={'_ts','_n'}
+            if (set(query)-flags-{'version'} or any(len(v)!=1 for v in query.values()) or
+                    any(not re.fullmatch(r'[0-9]{1,24}',query[name][0]) for name in flags & query.keys())):
+                raise profile_cloud.Problem(400,'Referência de lista inválida')
+            version=query.get('version',[None])[0]
+            if body is not None:
+                if version is not None and version!=body.get('version'):
+                    raise profile_cloud.Problem(400,'Referência de lista inválida')
+                version=body.get('version')
+            result=profile_cloud.execute(connect,CATALOG_V3,token,version,self.rate,body)
+            return self.send(200,result,headers={'Vary':'Authorization'})
+        except profile_cloud.Problem as err:
+            return self.send(err.status,{'error':str(err)},headers={'Vary':'Authorization'})
+
     def do_GET(self):
         try:
             path=urlsplit(self.path).path
@@ -12533,6 +12935,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(TV_MEDIA_PREFIX):return self.serve_tv_media(path)
             if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
             if PUBLIC_ORIGINS and path!='/health':self.origin()
+            if path==profile_cloud.PATH:return self.profile_cloud_request()
             if path=='/api/android/version':
                 query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
                 values=query.get('versionCode')
@@ -13073,6 +13476,14 @@ class Handler(BaseHTTPRequestHandler):
         TV_MEDIA.release_device(device['code'])
         return self.send(200,{'token':token,'mac':mac,'code':device['code']})
 
+    def do_PATCH(self):
+        if urlsplit(self.path).path!=profile_cloud.PATH:
+            self.close_connection=True
+            return self.send(405,{'error':'Método não autorizado'})
+        return self.do_POST()
+
+    do_PUT=do_PATCH
+
     def do_POST(self):
         self.body_reservation=0
         try:return self._dispatch_post()
@@ -13101,6 +13512,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.android_device_recovery(self.read_json(4096))
             if path=='/api/android/device/session':
                 return self.android_device_session(self.read_json(4096))
+            if path==profile_cloud.PATH:
+                if self.command not in ('PUT','PATCH'):
+                    self.close_connection=True
+                    return self.send(405,{'error':'Método não autorizado'})
+                return self.profile_cloud_request(self.read_json(48_000))
             if path in ('/api/device/movie/favorites','/api/device/live/favorites'):
                 try:
                     kind='live' if path=='/api/device/live/favorites' else 'movie'
@@ -13307,7 +13723,9 @@ class Handler(BaseHTTPRequestHandler):
                     elif action=='activate':
                         if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
                         result=credits.monthly_activate(c,dict(d,code=code),'admin' if identity['role']=='admin' else 'reseller:'+str(identity['id']),now,identity.get('group_id'))
-                        if not result['replayed']:mac_password.configure(c,code,identity,d)
+                        if not result['replayed']:
+                            mac_password.configure(c,code,identity,d)
+                            profile_cloud.member(c,code)
                     else:raise ValueError('Ação inválida')
                 return self.send(200,result)
             if path=='/api/admin/credits':
@@ -14045,6 +14463,24 @@ class Handler(BaseHTTPRequestHandler):
                         if not c.execute('SELECT 1 FROM devices WHERE code=?',(code,)).fetchone():return self.send(404,{'error':'Cliente não encontrado'})
                         self.require_mac_password(c,identity,code,d)
                         mac_password.configure(c,code,identity,d)
+                        c.commit()
+                        return self.send(200,{'ok':True})
+                    if action in ('cloud_link','cloud_unlink'):
+                        fields={'action','code'}
+                        if action=='cloud_link':fields.add('source')
+                        if not fields<=set(d) or set(d)-fields-{'mac_password','mac_passwords'}:
+                            raise ValueError('Dados da conta de perfis inválidos')
+                        destination=operator_device_code(c,d['code'])
+                        source=operator_device_code(c,d['source']) if action=='cloud_link' else None
+                        for target in (destination,source) if source is not None else (destination,):
+                            if not self.client_access(identity,target,c):
+                                return self.send(403,{'error':'Cliente não autorizado'})
+                            self.require_mac_password(c,identity,target,d)
+                        try:
+                            if source is None:profile_cloud.unlink(c,destination)
+                            else:profile_cloud.link(c,destination,source)
+                        except profile_cloud.Problem as err:
+                            return self.send(err.status,{'error':str(err)})
                         c.commit()
                         return self.send(200,{'ok':True})
                     if action=='whatsapp':

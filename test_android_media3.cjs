@@ -47,3 +47,29 @@ bridge.openNativePlayer=()=>false;
 assert.equal(open(),false);
 bridge.openNativePlayer=()=>{throw Error('unavailable')};
 assert.equal(open(),false);
+// Optional checkpoint bridge: a previous player's event, foreign ID or
+// changed profile may never report progress to this playback scope.
+ctx.wvWebVodAttempt=()=> 'a'.repeat(32);
+bridge.openNativePlayer=json=>{calls.push(JSON.parse(json));return true};
+assert.equal(open(),true);
+assert.equal(calls.at(-1).checkpointSession,'a'.repeat(32));
+const report=ctx.window.__wvOnNativePlayerCheckpoint;
+assert.equal(typeof report,'function');
+report({sessionId:'b'.repeat(32),positionMs:50000,durationMs:100000,ended:false});
+assert.deepEqual(JSON.parse(storage.wv_resume_v1),{});
+report({sessionId:'a'.repeat(32),positionMs:50000,durationMs:100000,ended:false});
+assert.equal(JSON.parse(storage.wv_resume_v1)['m|1|7'].position,50);
+ctx.profileId='other';
+report({sessionId:'a'.repeat(32),positionMs:68000,durationMs:100000,ended:false});
+assert.equal(JSON.parse(storage.wv_resume_v1)['m|1|7'].position,50);
+ctx.profileId='user';ctx.window.__wvOnNativePlayerClosed(result);
+assert.equal(ctx.window.__wvOnNativePlayerCheckpoint,null);
+report({sessionId:'a'.repeat(32),positionMs:92000,durationMs:100000,ended:false});
+assert.equal(JSON.parse(storage.wv_resume_v1)['m|1|7'].position,79.3);
+// Older sessions cannot publish their checkpoint into a re-linked account.
+ctx.wvProfileCloudEpoch=2;
+assert.equal(open(),true);
+ctx.wvProfileCloudEpoch=3;
+ctx.window.__wvOnNativePlayerCheckpoint({sessionId:'a'.repeat(32),positionMs:21000,durationMs:100000,ended:false});
+ctx.window.__wvOnNativePlayerClosed({positionMs:21000,durationMs:100000,ended:false});
+assert.equal(JSON.parse(storage.wv_resume_v1)['m|1|7'].position,79.3);

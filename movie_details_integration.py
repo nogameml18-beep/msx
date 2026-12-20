@@ -542,7 +542,7 @@ function wvMovieFavoriteSync(){
   var changed=false;
   d.entries.forEach(function(e){
    var i=wvMovieResolveCard(e.item);
-   if(!i||typeof e.favorite!=='boolean')return;
+   if(!i||typeof e.favorite!=='boolean'||typeof wvCloudHasFavorite==='function'&&wvCloudHasFavorite(i))return;
    var key=itemKey(i);
    if(pending[key]||(wvMovieFavoriteTouched[scope+'|'+key]||0)>earlier)return;
    if(e.favorite&&!favs[key]){
