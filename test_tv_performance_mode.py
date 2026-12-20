@@ -32,7 +32,7 @@ class TvPerformanceModeTests(unittest.TestCase):
                 rail = page.locator('.homeRankings .rankRail').first
                 track = rail.locator('.wvPivotTrack')
                 expect(rail.locator('.tile').first).to_be_focused()
-                expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0.1s')
+                expect(page.locator('.wvHomeView')).to_have_css('transition-duration', '0.08s')
                 page.wait_for_function("""()=> {
                     const title=document.querySelector('.homeRankings h2');
                     const bar=document.querySelector('.top').getBoundingClientRect();
@@ -40,14 +40,14 @@ class TvPerformanceModeTests(unittest.TestCase):
                 }""")
                 page.keyboard.down('ArrowRight')
                 expect(rail.locator('.tile').nth(1)).to_be_focused()
-                expect(track).to_have_css('transition-duration', '0.1s')
+                expect(track).to_have_css('transition-duration', '0.08s')
                 page.wait_for_timeout(120)
                 page.keyboard.down('ArrowRight')   # Chromium sets event.repeat
                 expect(rail.locator('.tile').nth(2)).to_be_focused()
                 expect(track).to_have_css('transition-duration', '0s')
                 page.keyboard.down('ArrowRight')   # too soon
                 page.keyboard.up('ArrowRight')
-                expect(track).to_have_css('transition-duration', '0.1s')
+                expect(track).to_have_css('transition-duration', '0.08s')
                 page.wait_for_timeout(150)
                 expect(rail.locator('.tile').nth(2)).to_be_focused()
                 page.keyboard.press('ArrowUp')
@@ -137,14 +137,14 @@ class VodPerformanceModeTests(unittest.TestCase):
                 card(0).focus()
                 page.keyboard.down('ArrowDown')
                 expect(card(6)).to_be_focused()
-                expect(track).to_have_css('transition-duration', '0.1s')
+                expect(track).to_have_css('transition-duration', '0.08s')
                 page.wait_for_timeout(125)
                 page.keyboard.down('ArrowDown')
                 expect(card(12)).to_be_focused()
                 expect(track).to_have_css('transition-duration', '0s')
                 page.keyboard.down('ArrowDown')
                 page.keyboard.up('ArrowDown')
-                expect(track).to_have_css('transition-duration', '0.1s')
+                expect(track).to_have_css('transition-duration', '0.08s')
                 page.wait_for_timeout(150)
                 expect(card(12)).to_be_focused()
                 self.assertFalse(errors, errors)
