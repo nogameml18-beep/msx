@@ -1,0 +1,10 @@
+const {execFileSync}=require('node:child_process'),{equal,ok,match}=require('node:assert/strict'),vm=require('node:vm');
+const result=execFileSync('python',['-c',"import server;print(server.ASSETS['msx-tv.html'])"],{encoding:'utf8',maxBuffer:3000000});
+const start=result.indexOf('function wvParityMeasureLive(');
+const end=result.indexOf('function wvParityFullscreen(',start);
+ok(start>0&&end>start);
+const f=vm.runInNewContext(result.slice(start,end)+'\nwvParityMeasureLive');
+equal(f(null,{format:'HLS.js',bufferAhead:1.3},541),'Canal aberto em 0,5s · HLS · Buffer 1,3 s');
+equal(f(null,{format:'https://example.invalid/private/token',bufferAhead:null},0),'Canal aberto em 0,0s · HTML5 · Buffer —');
+match(result,/<button id="wvParityFullscreen"[^>]*>Tela cheia<\/button>/);
+console.log('Web player: opt-in toast uses safe metrics and actual fullscreen entry');

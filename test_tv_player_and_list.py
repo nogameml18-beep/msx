@@ -233,7 +233,8 @@ class TvPlayerAndList(unittest.TestCase):
             page.on('request',lambda r:formats.append(r.post_data_json.get('live_output')) if r.url.endswith('/xtream/play') else None)
             page.locator('#topNav [data-nav=live]').click()
             toast=page.locator('#wvLiveOpenTime')
-            expect(toast).to_have_text(re.compile(r'^Canal aberto em [0-9]+,[0-9]s$'),timeout=12000)
+            expect(toast).to_have_text(re.compile(r'^Canal aberto em [0-9]+,[0-9]s · HLS · Buffer (?:—|[0-9]+,[0-9] s)$'),timeout=12000)
+            self.assertNotRegex(toast.inner_text(),r'https?://|/api/|fake|token')
             result=page.locator('#video').evaluate("""v=>{
               const c=v._wvMediaEngine.config;
               return [v.videoWidth,c.maxBufferLength,c.maxMaxBufferLength,c.liveSyncDurationCount,getComputedStyle(v).transform];
