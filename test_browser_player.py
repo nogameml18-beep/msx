@@ -75,7 +75,7 @@ class BrowserTests(unittest.TestCase):
                 action,url=start['parameter'].split('@')
                 self.assertEqual(action.split(':')[-1],'home' if 'Windows' in ua else 'launch')
                 page.goto(url)
-                if fail:page.route(re.compile(r'/tv\?from=msx(?:&|$)'),lambda r:r.fulfill(status=503))
+                if fail:page.route(re.compile(r'/tv\?v=[a-f0-9]{10}&from=msx(?:&|$)'),lambda r:r.fulfill(status=503))
                 result=page.evaluate("id=>new Promise(done=>handler.handleRequest(id,{},done))",action.split(':')[-1])
                 self.assertNotIn('Compatibilidade',json.dumps(result))
                 self.assertEqual(result['background'],base+'/msx/cinema-bg.png')
@@ -88,7 +88,7 @@ class BrowserTests(unittest.TestCase):
                 page.wait_for_function('actions.length>0',timeout=5000)
                 actions=page.evaluate('actions')
                 self.assertEqual(len(actions),1)
-                self.assertRegex(actions[0],r'^'+re.escape('link:'+base+'/tv?from=msx')+
+                self.assertRegex(actions[0],r'^'+re.escape('link:'+base+server.TV_ENTRY)+
                     r'&mac=[A-F0-9]{2}(?:%3A[A-F0-9]{2}){5}#wv-msx-launch=[a-z0-9-]{8,80}$')
                 return page
             launch('Media Station X UWP (Windows NT 10.0)')

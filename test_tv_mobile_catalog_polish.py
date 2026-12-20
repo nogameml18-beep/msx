@@ -34,7 +34,8 @@ class MobileCatalogPolishTests(unittest.TestCase):
                     expect(categories).to_have_css('scrollbar-width', 'none')
                     expect(grid).to_have_css('gap', '10px')
                     self.assertEqual(len(grid.evaluate('e=>getComputedStyle(e).gridTemplateColumns').split()), 3)
-                    expect(card.locator('.poster')).to_have_css('aspect-ratio', '2 / 3')
+                    box = card.locator('.poster').bounding_box()
+                    self.assertAlmostEqual(box['height'], 1.5 * box['width'], delta=1)
                     card.tap()
                     expect(page.locator('#detail')).to_be_visible()
                     self.assertLessEqual(page.locator('.detailCinema').bounding_box()['y'] +

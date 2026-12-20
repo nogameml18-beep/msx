@@ -16,7 +16,7 @@ import test_tv_home_profile_cache as fixture
 
 def emulate_legacy_css(html, chrome):
     def style(match):
-        css = match[1].replace('@supports not (aspect-ratio: 2 / 3)', '@media all')
+        css = match[1].replace('@supports not (display:grid)', '@media all' if chrome < 57 else '@media not all')
         css = re.sub(r'[^{}]+:(?:is|where)\([^{}]+?\)[^{}]*\{[^{}]*\}', '', css)
         props = r'inset|aspect-ratio|scrollbar-width|content-visibility|backdrop-filter'
         values = [r'clip\b', r'[^;}]*\d(?:dvh|dvw)\b']

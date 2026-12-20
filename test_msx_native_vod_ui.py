@@ -126,7 +126,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
         expect(page.locator('#detailPlay')).to_be_focused()
         expect(page.locator('#play')).to_be_hidden()
         expected_query={'from':['msx']}
-        if separated:expected_query['mac']=[self.device['mac']]
+        if separated:expected_query.update(mac=[self.device['mac']],v=[server.TV_BUILD])
         self.assertEqual(parse_qs(urlsplit(page.url).query),expected_query)
         self.assertFalse(errors)
 
