@@ -39,7 +39,10 @@ import java.util.ArrayList;
 final class PlayerControls extends FrameLayout {
     private static final int PURPLE = 0xffa878ff;
     private static final int PURPLE_RING = 0xffbd9aff;
-    private final boolean live, tv;
+    private final boolean live, tv, liveActions;
+    private final long guideStart, guideEnd;
+    private ProgressBar guideProgress;
+    private ImageButton channels, pictureInPicture;
     private final FrameLayout chrome;
     private final LinearLayout header, transport, bottom, times, actionRow, failure;
     private final View topScrim, bottomScrim;
@@ -85,6 +88,9 @@ final class PlayerControls extends FrameLayout {
     PlayerControls(PlayerActivity activity, PlayerView video, boolean live, Runnable restart) {
         super(activity);
         this.live = live;
+        liveActions = live && activity.getIntent().getBooleanExtra("liveActions", false);
+        guideStart = activity.getIntent().getLongExtra("epgStart", 0);
+        guideEnd = activity.getIntent().getLongExtra("epgEnd", 0);
         tv = MainActivity.isTelevision(activity);
         remoteInput = tv;
         setClipChildren(false);
@@ -129,6 +135,12 @@ final class PlayerControls extends FrameLayout {
         badge.setCompoundDrawablePadding(dp(6));
         badge.setVisibility(live ? VISIBLE : GONE);
         titleLine.addView(badge);
+        if (liveActions && activity.canOfferLivePictureInPicture()) {
+            pictureInPicture = icon(header, R.id.wv_live_pip, R.drawable.wv_live_ic_pip, "Janela flutuante", () -> {
+                if (!activity.enterLivePictureInPicture())
+                    flash("Janela flutuante indisponível", Gravity.CENTER_HORIZONTAL, 1800);
+            });
+        }
 
         transport = row(Gravity.CENTER);
         transport.setId(R.id.wv_player_center);
@@ -191,11 +203,41 @@ final class PlayerControls extends FrameLayout {
                 showChrome(false);
             }
         });
+        if (liveActions) {
+            String now = LiveOverlayPolicy.label(activity.getIntent().getStringExtra("epgNow"));
+            String next = LiveOverlayPolicy.label(activity.getIntent().getStringExtra("epgNext"));
+            TextView current = guideLabel(now.isEmpty() ? "Programação indisponível" : now, true);
+            bottom.addView(current, new LinearLayout.LayoutParams(-1, dp(23)));
+            guideProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+            guideProgress.setProgressTintList(ColorStateList.valueOf(PURPLE));
+            guideProgress.setProgressBackgroundTintList(ColorStateList.valueOf(0x66ffffff));
+            guideProgress.setVisibility(LiveOverlayPolicy.progress(guideStart, guideEnd, System.currentTimeMillis()) < 0 ? GONE : VISIBLE);
+            guideProgress.setContentDescription("Progresso do programa atual");
+            bottom.addView(guideProgress, new LinearLayout.LayoutParams(-1, dp(6)));
+            if (!next.isEmpty()) bottom.addView(guideLabel("A SEGUIR  ·  " + next, false),
+                new LinearLayout.LayoutParams(-1, dp(23)));
+        }
         actionRow = row(Gravity.CENTER);
         bottom.addView(actionRow);
+        if (liveActions) {
+            channels = action(R.id.wv_live_channels, R.drawable.wv_live_ic_channels, "Ao vivo",
+                () -> activity.requestLiveExit("channels"));
+            ImageButton favorite = action(R.id.wv_live_favorite, R.drawable.wv_live_ic_star, "Favoritar", () -> {});
+            favorite.setSelected(activity.getIntent().getBooleanExtra("liveFavorite", false));
+            updateFavorite(favorite);
+            favorite.setOnClickListener(v -> {
+                favorite.setSelected(!favorite.isSelected());
+                updateFavorite(favorite);
+                activity.toggleLiveFavorite();
+                scheduleHide();
+            });
+            action(R.id.wv_live_schedule, R.drawable.wv_live_ic_guide, "Programação",
+                () -> activity.requestLiveExit("schedule"));
+        }
         lock = action(R.id.wv_player_lock, R.drawable.wv_player_ic_lock, "Travar", this::lockScreen);
         tracksButton = action(R.id.wv_player_tracks, R.drawable.wv_player_ic_tracks, "Áudio / Legendas", this::chooseTracks);
         showTracks(false);
+        if (liveActions) ((View) lock.getParent()).setVisibility(GONE);
         int[] modes = {AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_FILL, AspectRatioFrameLayout.RESIZE_MODE_ZOOM};
         String[] modesText = {"Ajustar", "Preencher", "Zoom"};
         fit = action(R.id.wv_player_fit, R.drawable.wv_player_ic_fit, "Tela / Zoom", () -> {
@@ -205,9 +247,14 @@ final class PlayerControls extends FrameLayout {
             flash(modesText[scale], Gravity.CENTER_HORIZONTAL, 1200);
         });
         fitDescription(modesText[0]);
+        if (liveActions) {
+            action(R.id.wv_live_reload, R.drawable.wv_live_ic_reload, "Recarregar", restart);
+            action(R.id.wv_live_diagnostics, R.drawable.wv_live_ic_info, "Diagnóstico", this::diagnostics);
+            channels.setNextFocusUpId(toggle.getId());
+        }
         back.setNextFocusDownId(toggle.getId());
         toggle.setNextFocusUpId(back.getId());
-        toggle.setNextFocusDownId(live ? lock.getId() : seek.getId());
+        toggle.setNextFocusDownId(liveActions ? channels.getId() : live ? lock.getId() : seek.getId());
         lock.setNextFocusUpId(live ? toggle.getId() : seek.getId());
         seek.setNextFocusUpId(toggle.getId());
         seek.setNextFocusDownId(lock.getId());
@@ -241,6 +288,7 @@ final class PlayerControls extends FrameLayout {
         LinearLayout actions = row(Gravity.CENTER);
         failure.addView(actions);
         retry = textButton(actions, "Tentar novamente", restart);
+        if (liveActions) textButton(actions, "Diagnóstico", this::diagnostics);
         textButton(actions, "Voltar", activity::finish);
         addView(failure, new LayoutParams(-1, -1));
         failure.setVisibility(GONE);
@@ -304,7 +352,7 @@ final class PlayerControls extends FrameLayout {
         LayoutParams center = new LayoutParams(-2, -2, Gravity.CENTER);
         // Stay centered on normal TV/phone viewports, but preserve a gap between
         // rows on a shorter landscape viewport or when transient bars appear.
-        centerShift = dp(geometry.center(safeHeightDp, live) - safeHeightDp / 2);
+        centerShift = dp(geometry.center(safeHeightDp, live, liveActions) - safeHeightDp / 2);
         center.setMargins(safe.left / 2, safe.top / 2 + Math.max(0, centerShift), safe.right / 2,
             safe.bottom / 2 + Math.max(0, -centerShift));
         transport.setLayoutParams(center);
@@ -316,7 +364,7 @@ final class PlayerControls extends FrameLayout {
         LayoutParams chip = new LayoutParams(-2, dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         chip.setMargins(safe.left / 2, 0, safe.right / 2, safe.bottom + dp(12));
         unlock.setLayoutParams(chip);
-        for (ImageButton b : new ImageButton[]{back, minus, toggle, plus, lock, tracksButton, fit}) {
+        for (ImageButton b : new ImageButton[]{back, minus, toggle, plus, lock, tracksButton, fit, pictureInPicture}) {
             if (b == null) continue;
             int size = b == toggle ? geometry.playDp : b == back || b == minus || b == plus ? geometry.sideDp : 48;
             LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(size), dp(size));
@@ -339,6 +387,36 @@ final class PlayerControls extends FrameLayout {
         gradient.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{first, last}));
         chrome.addView(gradient, new LayoutParams(-1, 0, gravity));
         return gradient;
+    }
+
+    private TextView guideLabel(String value, boolean primary) {
+        TextView text = label(value);
+        text.setSingleLine(true);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        text.setTextSize(primary ? 16 : 12);
+        if (primary) text.setTypeface(null, Typeface.BOLD);
+        else text.setTextColor(0xffe2d8ef);
+        return text;
+    }
+
+    private void updateFavorite(ImageButton favorite) {
+        favorite.setImageTintList(ColorStateList.valueOf(favorite.isSelected() ? PURPLE_RING : Color.WHITE));
+        String name = favorite.isSelected() ? "Remover dos favoritos" : "Favoritar";
+        favorite.setContentDescription(name);
+        TooltipCompat.setTooltipText(favorite, name);
+        LinearLayout stack = (LinearLayout) favorite.getParent();
+        ((TextView) stack.getChildAt(1)).setText(favorite.isSelected() ? "Favorito" : "Favoritar");
+    }
+
+    private void diagnostics() {
+        if (player == null) return;
+        String state = LiveOverlayPolicy.status(reconnecting, failure.isShown(), player.isPlaying(),
+            player.getPlaybackState() == Player.STATE_BUFFERING);
+        var size = player.getVideoSize();
+        if (size.width > 0 && size.height > 0) state += "\nVídeo: " + size.width + " × " + size.height;
+        if (player.getPlayerError() != null) state += "\nCódigo: " + player.getPlayerError().errorCode;
+        showTrackPanel(panelBuilder().setTitle("Diagnóstico").setMessage(state)
+            .setPositiveButton("Fechar", null).create());
     }
 
     private TextView label(String value) {
@@ -415,12 +493,13 @@ final class PlayerControls extends FrameLayout {
     private ImageButton action(int id, int res, String title, Runnable run) {
         LinearLayout stack = column(Gravity.CENTER);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.setMargins(dp(5), 0, dp(5), 0);
+        int spacing = liveActions ? 3 : 5;
+        lp.setMargins(dp(spacing), 0, dp(spacing), 0);
         actionRow.addView(stack, lp);
         ImageButton button = icon(stack, id, res, title, run);
         TextView text = label(title);
         text.setGravity(Gravity.CENTER);
-        text.setTextSize(11);
+        text.setTextSize(liveActions ? 10 : 11);
         text.setSingleLine(true);
         text.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         stack.addView(text, new LinearLayout.LayoutParams(-2, dp(15)));
@@ -524,7 +603,12 @@ final class PlayerControls extends FrameLayout {
     }
 
     private void renderProgress() {
-        if (live || player == null || dragging || !visible) return;
+        if (player == null || dragging || !visible) return;
+        if (live) {
+            if (guideProgress != null && guideProgress.getVisibility() == VISIBLE)
+                guideProgress.setProgress(LiveOverlayPolicy.progress(guideStart, guideEnd, System.currentTimeMillis()));
+            return;
+        }
         long pos = player.getCurrentPosition(), total = player.getDuration();
         seek.setEnabled(seekable());
         seek.setProgress(PlayerOverlayPolicy.percent(pos, total));
@@ -724,7 +808,7 @@ final class PlayerControls extends FrameLayout {
         hasAudio = options(tracks, C.TRACK_TYPE_AUDIO).size() > 1;
         hasText = !options(tracks, C.TRACK_TYPE_TEXT).isEmpty();
         boolean hadFocus = tracksButton.hasFocus();
-        showTracks(hasAudio || hasText);
+        showTracks(!liveActions && (hasAudio || hasText));
         if (hadFocus && tracksButton.getVisibility() == GONE && remoteInput) lock.requestFocus();
     }
 

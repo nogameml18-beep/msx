@@ -1,10 +1,16 @@
 package online.whovision.tv;
 
+import android.app.PictureInPictureParams;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.util.Rational;
+import android.view.View;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ResultReceiver;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -29,6 +35,10 @@ import java.util.HashMap;
 
 @UnstableApi
 public class PlayerActivity extends AppCompatActivity {
+    static final int LIVE_FAVORITE = 1;
+    private String exitReason = "";
+    private boolean liveFailed;
+    private final Runnable retry = this::prepare;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable stable = () -> attempts = 0;
     private PlayerView video;
@@ -60,6 +70,7 @@ public class PlayerActivity extends AppCompatActivity {
         video.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER);
         root.addView(video);
         controls = new PlayerControls(this, video, live, () -> {
+            handler.removeCallbacks(retry);
             attempts = 0;
             resume = true;
             prepare();
@@ -75,7 +86,7 @@ public class PlayerActivity extends AppCompatActivity {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (!focused || video == null) return;
+        if (!focused || video == null || (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode())) return;
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), video);
         bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         bars.hide(WindowInsetsCompat.Type.systemBars());
@@ -132,6 +143,7 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     private void prepare() {
+        liveFailed = false;
         controls.ready();
         MediaItem item = MediaItem.fromUri(getIntent().getData());
         if (live) player.setMediaItem(item);
@@ -144,12 +156,14 @@ public class PlayerActivity extends AppCompatActivity {
         remember();
         long delay = PlaybackPolicy.retryDelay(live && recoverable, attempts);
         if (delay == 0) {
+            liveFailed = live;
             controls.error();
             return;
         }
         attempts++;
         controls.reconnecting();
-        handler.postDelayed(this::prepare, delay);
+        handler.removeCallbacks(retry);
+        handler.postDelayed(retry, delay);
     }
 
     private void remember() {
@@ -160,10 +174,44 @@ public class PlayerActivity extends AppCompatActivity {
         position = Math.max(0, player.getCurrentPosition());
     }
 
+    boolean canOfferLivePictureInPicture() {
+        return Build.VERSION.SDK_INT >= 26
+            && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    boolean enterLivePictureInPicture() {
+        if (!live || player == null || liveFailed || !canOfferLivePictureInPicture()
+                || Build.VERSION.SDK_INT < 26 || isFinishing()) return false;
+        try {
+            return enterPictureInPictureMode(new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(16, 9)).build());
+        } catch (IllegalStateException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean active, Configuration configuration) {
+        super.onPictureInPictureModeChanged(active, configuration);
+        // PiP is still visible: keep Media3 attached until the Activity actually stops.
+        if (controls != null) controls.setVisibility(active ? View.INVISIBLE : View.VISIBLE);
+    }
+
+    void requestLiveExit(String reason) {
+        exitReason = reason;
+        finish();
+    }
+
+    @SuppressWarnings("deprecation")
+    void toggleLiveFavorite() {
+        ResultReceiver receiver = getIntent().getParcelableExtra("liveReceiver");
+        if (receiver != null) receiver.send(LIVE_FAVORITE, null);
+    }
+
     @Override public void finish() {
         remember();
         String result = "{\"positionMs\":" + position + ",\"durationMs\":" + duration
-            + ",\"ended\":" + ended + "}";
+            + ",\"ended\":" + ended + (exitReason.isEmpty() && !liveFailed ? ""
+                : ",\"reason\":\"" + (exitReason.isEmpty() ? "error" : exitReason) + "\"") + "}";
         setResult(RESULT_OK, new Intent().putExtra("result", result));
         super.finish();
     }

@@ -16,4 +16,10 @@
     <item type="id" name="wv_player_tracks" />
     <item type="id" name="wv_player_fit" />
     <item type="id" name="wv_player_unlock" />
+    <item type="id" name="wv_live_channels"/>
+    <item type="id" name="wv_live_favorite"/>
+    <item type="id" name="wv_live_schedule"/>
+    <item type="id" name="wv_live_reload"/>
+    <item type="id" name="wv_live_diagnostics"/>
+    <item type="id" name="wv_live_pip"/>
 </resources>
