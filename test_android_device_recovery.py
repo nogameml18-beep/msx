@@ -64,7 +64,7 @@ class AndroidRecoveryTests(unittest.TestCase):
         status, recovered = self.restore(code.lower().replace('-', ' '), NATIVE_MAC.upper())
         self.assertEqual(status, 200, recovered)
         self.assertEqual(set(recovered), {'token', 'mac', 'code'})
-        self.assertEqual((recovered['mac'], recovered['code']), (device['mac'], device['code']))
+        self.assertEqual((recovered['mac'], recovered['code']), (NATIVE_MAC.upper(), device['code']))
         self.assertNotEqual(recovered['token'], device['token'])
         self.assertEqual(self.post('/api/device/status', {'token': device['token']})[0], 401)
         self.assertEqual(self.restore(code)[0], 401)

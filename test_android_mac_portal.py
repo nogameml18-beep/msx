@@ -64,7 +64,8 @@ class AndroidMacPortalApiTests(unittest.TestCase):
             name='Android fixture',request_id='activate-android-mac-06',m3u_url=SOURCE),admin)[0],200)
         status,rows,_=self.get('/api/admin/devices',{'Cookie':admin})
         self.assertEqual(status,200)
-        self.assertEqual([row['code'] for row in rows if row.get('native_mac')==MAC],[d['code']])
+        self.assertEqual([(row['code'],row['mac']) for row in rows if row.get('native_mac')==MAC],
+                         [(d['code'],MAC)])
         before=self.get('/api/device/bootstrap?mac='+quote(MAC),{'Authorization':'Bearer '+d['token']})[1]
         action_path='/api/admin/devices/'+quote(' '+MAC.lower().replace(':','-')+' ')+'/actions'
         status,result,_=self.post(action_path,dict(action='renew',plan='monthly',
@@ -84,7 +85,7 @@ class AndroidMacPortalApiTests(unittest.TestCase):
         status,body,_=self.post('/api/admin/update',dict(action='activate',code=MAC,
             name='Dispositivo ainda não vinculado',days=365,category='annual',m3u_url=SOURCE),self.admin())
         self.assertEqual(status,404)
-        self.assertIn('Vincular pelo painel',body['error'])
+        self.assertIn('instalação autorizada',body['error'])
         with server.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0],0)
 
     def test_bootstrap_requires_same_device_bearer_and_no_mac_only_recovery(self):
@@ -109,6 +110,9 @@ class AndroidMacPortalUiTests(unittest.TestCase):
     def test_pending_android_auto_opens_after_portal_activation_by_known_mac(self):
         d=self.new_device(self.admin(),active=False,authorize=False)
         page,url=ui.AndroidCloudUiTests.page(self,1280,720,d)
+        page.add_init_script('localStorage.setItem('+repr('wv_profiles_v1:'+d['code'])+
+                             ",JSON.stringify({selected:'child',profiles:[{id:'principal',name:'Principal',avatar:0},"+
+                             "{id:'child',name:'Infantil',avatar:1}]}));")
         page.add_init_script("""Object.defineProperty(window,'WhoVisionNative',{configurable:true,
           get:function(){return {getDeviceMac:function(){return '06:d5:d4:bb:50:70'},
           getPlatform:function(){return 'android_tv'}}},set:function(){}})""")
@@ -118,14 +122,14 @@ class AndroidMacPortalUiTests(unittest.TestCase):
             with server.connect() as db:db.execute('INSERT INTO android_device_cloud(device,native_mac) VALUES (?,?)',(d['code'],MAC))
             page.goto(url)
             expect(page.locator('#wvAndroidEntryMac')).to_have_text('MAC: '+MAC)
-            expect(page.locator('#wvAndroidPanelPairing')).to_be_visible()
-            page.locator('#wvAndroidPanelPairing').click()
-            expect(page.locator('#settingsModal')).to_contain_text(d['mac'])
-            expect(page.locator('#settingsModal')).to_contain_text('Código de vínculo')
+            expect(page.locator('#wvAndroidPanelPairing, #pairing, #check')).to_have_count(0)
+            expect(page.locator('#settingsModal')).to_be_hidden()
+            expect(page.get_by_text(d['mac'],exact=False)).to_have_count(0)
             status,body,_=self.post('/api/admin/update',dict(action='activate',code=MAC,
                 name='Android',days=365,category='annual',m3u_url=SOURCE),self.admin())
             self.assertEqual(status,200,body)
             self.home(page)
+            expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Infantil')
             expect(page.locator('#settingsModal')).to_be_hidden()
             expect(page.locator('#activation')).to_be_hidden()
         finally: page.close()

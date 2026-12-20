@@ -11,7 +11,10 @@ import test_tv_bootstrap as fixture
 class AndroidMacRecoveryUiTests(unittest.TestCase):
     setUp = fixture.TvBootstrapTests.setUp
     tearDown = fixture.TvBootstrapTests.tearDown
-    home = fixture.TvBootstrapTests.home
+    def home(self,page):
+        expect(page.locator('#catalog')).to_be_visible()
+        expect(page.locator('#activation')).to_be_hidden()
+        expect(page.locator('#wvEntryProfiles')).to_have_count(0)
 
     def open_android(self, native_mac, mobile=False, msx=False, existing=False):
         size = dict(width=390, height=844) if mobile else dict(width=1280, height=720)
@@ -25,7 +28,7 @@ class AndroidMacRecoveryUiTests(unittest.TestCase):
             key="wv_native_token" if msx else "wv_device_token"
             page.add_init_script('if(!sessionStorage.seeded){localStorage.setItem("'+key+'",'+
                                  json.dumps(self.device['token'])+');sessionStorage.seeded="1";}')
-        return page,self.origin+('/tv?from=msx' if msx else '/tv?link=1' if native_mac and not existing else '/tv')
+        return page,self.origin+('/tv?from=msx' if msx else '/tv?recover=1' if native_mac and not existing else '/tv')
 
     def test_android_clean_storage_requires_code_then_restores_existing_tv_or_mobile(self):
         for mobile in (False,True):
@@ -40,12 +43,11 @@ class AndroidMacRecoveryUiTests(unittest.TestCase):
                     if payload.get('recovery_code')!='ABCD-EFGH-JKLM-NPQR':
                         route.fulfill(status=401,json={'error':'Verifique o código.'})
                     else:
-                        route.fulfill(status=200,json=self.device)
+                        route.fulfill(status=200,json={**self.device,'mac':payload['native_mac']})
                 page.route('**/api/android/device/recovery',receive)
                 page.goto(url)
-                expect(page.locator('#wvAndroidColdId')).to_have_text('B2:10:20:30:40:50')
+                expect(page.locator('#wvAndroidEntryMac')).to_have_text('MAC: B2:10:20:30:40:50')
                 self.assertEqual(reg,[])
-                page.get_by_role('button',name='Recuperar acesso').click()
                 code=page.get_by_role('textbox',name='Código de recuperação')
                 code.fill('ZZZZ-ZZZZ-ZZZZ-ZZZZ')
                 page.get_by_role('button',name='Confirmar recuperação').click()
@@ -103,9 +105,8 @@ class AndroidMacRecoveryUiTests(unittest.TestCase):
         registers=[]
         fresh.route('**/api/device/register',lambda r:(registers.append(r.request.url),r.continue_()))
         fresh.goto(url)
-        expect(fresh.locator('#wvAndroidColdId')).to_have_text('B2:10:20:30:40:50')
+        expect(fresh.locator('#wvAndroidEntryMac')).to_have_text('MAC: B2:10:20:30:40:50')
         self.assertIsNone(fresh.evaluate('localStorage.getItem("wv_device_token")'))
-        fresh.get_by_role('button',name='Recuperar acesso').click()
         fresh.get_by_role('textbox',name='Código de recuperação').fill(saved_code)
         with fresh.expect_response('**/api/device/bootstrap?**') as bootstrap:
             fresh.get_by_role('button',name='Confirmar recuperação').click()

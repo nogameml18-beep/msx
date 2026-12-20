@@ -120,6 +120,8 @@ class AdminMultiplatformIntegration(unittest.TestCase):
             row=page.locator('.clientRows .clientRow')
             expect(row).to_have_count(1)
             expect(row).to_contain_text('Android por MAC')
+            expect(row).to_contain_text(alias)
+            expect(row).not_to_contain_text(d['mac'])
             row.locator('[data-device-action=configure]').click()
             box=page.get_by_role('dialog')
             playlist=box.locator('#linkedPlaylist')
