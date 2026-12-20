@@ -43,9 +43,10 @@ def static_url(value,credentials=(),*,tmdb=False):
 
 
 class ArtworkFailure(ValueError):
-    def __init__(self, status):
+    def __init__(self, status, retry_after=None):
         super().__init__('Imagem de origem indisponível')
         self.status=status
+        self.retry_after=retry_after
 
 
 def provider_url(value,credentials=(),*,tmdb=False):
@@ -93,10 +94,25 @@ _REDIRECTS={301,302,303,307,308}
 
 
 def download(u,credentials=()):
-    started=time.monotonic()
+    deadline=time.monotonic()+7
+    try:
+        return _download_once(u,credentials,deadline)
+    except ArtworkFailure as exc:
+        delay=exc.retry_after
+        if delay is None:raise
+    except (TimeoutError,ConnectionResetError):
+        delay=.25
+    # A second attempt gets only the original request's remaining budget.
+    # Don't rotate origin or retry rate-limited, unsafe, missing or invalid images.
+    if time.monotonic()+delay+.5>=deadline:raise ArtworkFailure(502)
+    time.sleep(delay)
+    return _download_once(u,credentials,deadline)
+
+
+def _download_once(u,credentials,deadline):
     visited=set()
     for _ in range(5):
-        remaining=7-(time.monotonic()-started)
+        remaining=deadline-time.monotonic()
         if remaining<=0 or u.geturl() in visited:raise ArtworkFailure(502)
         visited.add(u.geturl())
         port=u.port or (443 if u.scheme=='https' else 80)
@@ -121,6 +137,10 @@ def download(u,credentials=()):
                     if u is None:raise ArtworkFailure(502)
                     continue
                 if response.status in (404,410):raise ArtworkFailure(404)
+                if response.status in (502,503,504):
+                    hint=response.getheader('Retry-After')
+                    wait=.25 if hint is None else max(.25,int(hint)) if re.fullmatch(r'[0-9]{1,2}',hint) else None
+                    raise ArtworkFailure(502,wait)
                 if response.status!=200:raise ArtworkFailure(502)
                 kind=response.headers.get_content_type()
                 if kind not in FORMATS and kind!='application/octet-stream':raise ArtworkFailure(502)
@@ -129,7 +149,7 @@ def download(u,credentials=()):
                 if length is not None and (not re.fullmatch(r'[0-9]{1,9}',length) or int(length)>MAX_INPUT):
                     raise ArtworkFailure(502)
                 data=bytearray()
-                while len(data)<=MAX_INPUT and time.monotonic()-started<7:
+                while len(data)<=MAX_INPUT and time.monotonic()<deadline:
                     chunk=response.read1(min(65536,MAX_INPUT+1-len(data)))
                     if not chunk:return bytes(data),kind
                     data.extend(chunk)

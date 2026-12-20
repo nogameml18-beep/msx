@@ -116,6 +116,21 @@ class ProviderArtworkProxyTests(unittest.TestCase):
             self.assertEqual(get('r1')[0], 200)
             self.assertEqual(get('r2'), (502, None))
 
+    def test_transient_artwork_retries_once_without_retrying_an_upstream_429(self):
+        url = thumbs.provider_url('https://covers.example.org/image.webp')
+        for status, expected in ((503,2),(429,1),(404,1)):
+            with self.subTest(status=status):
+                conn=MagicMock()
+                conn.getresponse.side_effect=[response(status),response(200,chunks=(image_bytes(),b''))]
+                with patch.object(thumbs,'public_addresses',return_value='93.184.216.34'), \
+                        patch.object(thumbs.http.client,'HTTPSConnection',return_value=conn), \
+                        patch.object(thumbs.time,'sleep') as delay:
+                    if status==503:self.assertEqual(thumbs.download(url)[1],'image/webp')
+                    else:
+                        with self.assertRaises(thumbs.ArtworkFailure):thumbs.download(url)
+                self.assertEqual(conn.request.call_count,expected)
+                self.assertEqual(delay.call_count,expected-1)
+
     def test_redirect_rejected_when_next_host_resolves_nonpublic(self):
         cache = thumbs.ArtworkThumbs()
         url = 'https://covers.example.org:8443/images/logo.webp'
