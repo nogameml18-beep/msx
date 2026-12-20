@@ -50,6 +50,16 @@ class VodCatalogPlaybackTests(unittest.TestCase):
                 original=root.element_handle()
                 card.focus();page.keyboard.press('Enter')
                 expect(page.locator('#detailTitle')).to_contain_text(title)
+                if kind=='series':
+                    back=page.locator('.wvSeriesDetailTop #detailClose')
+                    port=page.locator('.wvSeriesDetailPort')
+                    expect(back).to_have_accessible_name('Voltar')
+                    expect(port).to_be_visible()
+                    self.assertLess(back.bounding_box()['y']+back.bounding_box()['height'],port.bounding_box()['y'])
+                    back.click()
+                    expect_catalog_focus(root.locator(f'.wvVodCard[data-item-key="{key}"][data-vod-index="{position}"]'))
+                    page.keyboard.press('Enter')
+                    expect(back).to_be_visible()
                 page.locator('#detailPlay').click()
                 if kind=='series':
                     season=page.get_by_role('button',name='Temporada 2',exact=True)

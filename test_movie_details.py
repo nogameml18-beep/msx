@@ -23,6 +23,27 @@ class MovieMetadataTests(unittest.TestCase):
             self.assertEqual(service.movie('Ação (2020) [4K]','2020')['id'],1)
             self.assertEqual(upstream.call_count,3)
 
+    def test_metadata_search_removes_provider_decorations_not_title_numbers(self):
+        service=md.Metadata()
+        with patch.object(service,'_request',return_value={'results':[]}) as request:
+            service.movie('✨ [L] 4K | Blade Runner 2049 (2017) [HDR10] [LEG]','2017')
+            self.assertEqual(request.call_args.args[1]['query'],'blade runner 2049')
+            service.movie('🎬 [DUB] 1917 (2019) UHD HDR','2019')
+            self.assertEqual(request.call_args.args[1]['query'],'1917')
+
+    def test_related_poster_search_is_exact_and_cached(self):
+        service=md.Metadata()
+        def request(endpoint,query,_deadline):
+            self.assertEqual(endpoint,'search/movie')
+            return {'results':[{'id':21,'title':'1917','release_date':'2019-04-16','poster_path':'/valid.jpg'},
+                               {'id':22,'title':'1917','release_date':'1990-04-16','poster_path':'/wrong.jpg'}]}
+        with patch.dict('os.environ',{'TMDB_API_KEY':'fixture'},clear=True), patch.object(service,'_request',side_effect=request) as up:
+            rows=[{'name':'[L] 1917 (2019) [HDR]','year':'2019'}]
+            for _ in range(2):
+                self.assertEqual(service.related_posters(rows),
+                    {('1917','2019'):'https://image.tmdb.org/t/p/w185/valid.jpg'})
+            self.assertEqual(up.call_count,1)
+
     def test_trusted_metadata_does_not_fabricate_missing_fields(self):
         m=md.normalize({'name':'Filme (2020)','category':'Filmes'},
             {'description':'https://private.example/key','director':'User42',

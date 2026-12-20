@@ -203,6 +203,65 @@ class MovieDetailBrowserTests(unittest.TestCase):
         expect(page.locator('#play')).to_be_hidden()
         expect(page.locator('.homeHero')).to_be_visible()
 
+    def test_related_poster_sources_paint_and_keep_portrait_ratio(self):
+        for mobile,size in ((False,(1280,720)),(False,(1920,1080)),(True,(360,800)),(True,(390,844))):
+            with self.subTest(mobile=mobile,size=size):
+                android_tv=not mobile and size[0]==1920
+                ua=('Mozilla/5.0 Android TV Chrome/120.0' if android_tv else
+                    'Mozilla/5.0 Web0S LG SmartTV Chrome/53.0 MSX' if not mobile else None)
+                page=self.film_page(mobile,size=size,hold=True,ua=ua,android_tv=android_tv)
+                detail=self.open_detail(page,mobile)
+                page.wait_for_function('window.detailFixturePending===true')
+                self.main['related_category'][1]['tmdb_poster']='https://image.tmdb.org/t/p/w185/fallback.jpg'
+                self.detail_held.pop(0).fulfill(json=self.main)
+                cards=detail.locator('.wvmdMore .wvmdRelated')
+                expect(cards).to_have_count(2)
+                for row in range(2):
+                    card=cards.nth(row)
+                    image=card.locator('img.wvmdLoaded')
+                    expect(image).to_be_visible()
+                    self.assertGreater(image.evaluate('img=>img.naturalWidth'),0)
+                    dimensions=card.locator('.wvmdPoster').bounding_box()
+                    self.assertAlmostEqual(dimensions['height']/dimensions['width'],1.5,places=2)
+                    expect(card.locator('.wvmdCardName')).to_have_css('text-overflow','ellipsis')
+                expect(cards.nth(1).locator('img')).to_have_attribute('src',re.compile('fallback.jpg$'))
+                if not mobile:
+                    for _ in range(2):page.keyboard.press('ArrowDown')
+                    poster=cards.first.locator('.wvmdPoster')
+                    expect(poster).to_have_css('outline-width','4px')
+                page.close()
+
+    def test_legacy_series_back_and_content_fit_portrait_without_hiding_seasons(self):
+        for size in ((360,800),(390,844)):
+            with self.subTest(size=size):
+                page=self.phone(size)
+                page.add_init_script("window.WhoVisionNative={getPlatform(){return 'android_mobile'}}")
+                page.route('**/api/device/xtream/episodes',lambda r:r.fulfill(json=[
+                    {'id':'82','series_id':'1','season':'2','episode':'1','name':'Estreia','kind':'episode','token':'fixture'}]))
+                page.goto(self.origin+'/tv')
+                expect(page.locator('.homeHero h1')).to_be_visible()
+                expect(page.locator('#wvHomePreload')).to_have_count(0)
+                page.locator('#mobileNav [data-nav=series]').tap()
+                card=page.locator('.vodGrid .tile').first
+                expect(card).to_be_visible()
+                card.tap()
+                modal=page.locator('#detail')
+                port=modal.locator('.wvSeriesDetailPort')
+                back=modal.locator('.wvSeriesDetailTop #detailClose')
+                expect(back).to_have_accessible_name('Voltar')
+                expect(page.locator('#wvMobileBack')).to_be_hidden()
+                for node in (modal.locator('.detailCinema'),port,port.locator('.detailBody')):
+                    self.assertTrue(node.evaluate("""el=>{
+                      const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&
+                        el.scrollWidth<=el.clientWidth+1;}"""))
+                self.assertLess(back.bounding_box()['y']+back.bounding_box()['height'],port.bounding_box()['y'])
+                back.tap()
+                expect(modal).to_be_hidden()
+                card.tap()
+                modal.locator('#detailPlay').tap()
+                expect(page.get_by_role('button',name='Temporada 2',exact=True)).to_be_visible()
+                page.close()
+
     def test_cinema_v2_fold_in_msx_and_android_tv(self):
         cases=[
             ((960,540),'Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX',False,True),
