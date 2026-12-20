@@ -30,6 +30,34 @@ def cinema_movie_polish(html):
   return (p[0].slice""")
 
 
+def cinema_remux_startup(html):
+    """Patch only the dedicated MSX HTML bundle, never the Android /tv."""
+    html = once(html, " first_segment_empty:'Primeiro segmento vazio',ffmpeg_failed:'FFmpeg encerrou com erro',",
+                """ first_segment_empty:'Primeiro segmento vazio',ffmpeg_failed:'FFmpeg encerrou com erro',
+ init_segment_invalid:'Segmento de inicialização inválido',first_segment_invalid:'Primeiro segmento inválido',
+ ffmpeg_killed:'O processo de vídeo foi interrompido no servidor',ffmpeg_oom:'O servidor não teve memória suficiente para preparar o vídeo',""")
+    html = once(html, "  status=status||wvMsxBridge().status;",
+                """  var webRemux=wvWebVodEligible();
+  status=webRemux?'not_required':status||wvMsxBridge().status;""")
+    html = once(html, "'android_native_bridge':wvWebVodEligible()?'web_remux'",
+                "'android_native_bridge':webRemux?'web_remux'")
+    html = once(html, "   if(r&&r.state==='ready'){begin(session.url", """   if(compat&&r&&r.state==='ready'&&r.package!=='validated'){
+    op.poll=setTimeout(function(){pollManifest(session)},400);return
+   }
+   if(r&&r.state==='ready'){begin(session.url""")
+    html = once(html, "if(forceRemux!=='compat'&&forceRemux!=='compat_preflight'&&reason!=='unauthorised'",
+                "if(forceRemux!=='compat'&&reason!=='unauthorised'")
+    html = once(html, " if(s.compatTried&&(compatible||catalog)){\n  var job=v._wvWebVod;",
+                """ if(compatible||catalog){
+  var job=v._wvWebVod;
+  // In-page playback owns the route. A repeated fatal event from this
+  // media epoch must not reopen the source or request another FFmpeg slot.
+  if(m.wvVodTerminal)return true;
+  m.wvVodTerminal=true;""")
+    return once(html, "   'Não foi possível abrir esta versão compatível.'+(parts.length?' '+parts.join(' · '):'');",
+                "   'Não foi possível abrir esta versão compatível.';\n  if(parts.length)explanation+=' '+parts.join(' · ');")
+
+
 NATIVE_EXTRA = r"""
 function wvNativeCinemaMode(){
  if(typeof navigator==='undefined'||

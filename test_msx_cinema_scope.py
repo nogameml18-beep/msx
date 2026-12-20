@@ -25,6 +25,7 @@ class MsxCinemaScopeTests(unittest.TestCase):
         android = self.read('/tv', 'Mozilla/5.0 (Linux; Android 14) Chrome/138 Mobile')[0]
         self.assertEqual(android, server.ASSETS['msx-tv.html'])
         self.assertNotIn('wvMsxCinemaEnhancements', android)
+        self.assertNotIn("r.package!=='validated'",android)
         self.assertNotIn('wvMsxCinemaEnhancements', self.read('/tv?from=msx')[0])
         for ua in (TIZEN, LG, 'Linux Android AFTM Media Station X'):
             start = json.loads(self.read('/msx/start.json', ua)[0])
@@ -32,6 +33,7 @@ class MsxCinemaScopeTests(unittest.TestCase):
             self.assertIsNotNone(path)
             cinema, headers = self.read(path.group(0), ua)
             self.assertIn('wvMsxCinemaEnhancements', cinema)
+            self.assertIn("r.package!=='validated'",cinema)
             self.assertIn('no-store', headers['Cache-Control'])
             self.assertIn('id="topNav"', cinema)
 

@@ -118,6 +118,9 @@ class RelayAccess:
 
 
 class RemuxHttp:
+    input_wait_seconds=4
+    startup_input_wait_seconds=7
+
     def __init__(self,port,*,access=None,engine_factory=RemuxEngine):
         self.loopback_power=secrets.token_urlsafe(32)
         self.loopback_host='127.0.0.1:'+str(port)
@@ -127,6 +130,7 @@ class RemuxHttp:
         self.lock=access.lock
         self.sessions={}
         self.preparing=Counter()
+        self.input_preparing=Counter()
         self.original=access.original
         self.original_readers=access.readers
         self.starts={}
@@ -145,25 +149,40 @@ class RemuxHttp:
         return (h.client_address[0]=='127.0.0.1' and hosts==[self.loopback_host] and len(headers)==1
                 and headers[0].isascii() and secrets.compare_digest(headers[0],self.loopback_power))
 
-    def _wait_for_input_locked(self,source,*,include_original=True):
-        # Child reconnects and HTTP Range seek handoffs can outlast 750 ms.
-        # Do not admit two origin connections or consume an unbounded slot.
-        deadline=time.monotonic()+4
-        while source in self.inputs or include_original and self.original[source]:
+    def _startup_input_owned(self,source,owner):
+        # The queue is shared across all tickets for a source, but only an
+        # authenticated job for this device/source gets the startup grace.
+        return bool(owner and (self.input_preparing[source,owner] or any(
+            entry.source==source and entry.owner==owner and
+            self.engine.input_starting(sid,owner=owner)
+            for sid,entry in self.sessions.items())))
+
+    def _wait_for_input_locked(self,source,*,include_original=True,waiter=None,owner=None):
+        started=time.monotonic()
+        while True:
+            if waiter is not None:
+                waiter.disconnect_if_gone()
+                if waiter.closed:raise ConnectionAbortedError('Remux input disconnected')
+            if source not in self.inputs and not (include_original and self.original[source]):
+                return True
             entry=self.inputs.get(source)
             if entry:entry.disconnect_if_gone()
-            remaining=deadline-time.monotonic()
+            elapsed=time.monotonic()-started
+            limit=self.input_wait_seconds
+            if (waiter is not None and elapsed>=limit and self._startup_input_owned(source,owner)):
+                limit=self.startup_input_wait_seconds
+            remaining=limit-elapsed
             if remaining<=0:return False
             self.input_condition.wait(min(.025,remaining))
-        return True
 
     @contextlib.contextmanager
     def internal_input(self,row,upstream,client):
         source=self.source_key(row,upstream)
         entry=None
+        waiter=InternalInput(client)
         with self.input_condition:
-            if self._wait_for_input_locked(source):
-                entry=self.inputs[source]=InternalInput(client)
+            if self._wait_for_input_locked(source,waiter=waiter,owner=row.tokenhash):
+                entry=self.inputs[source]=waiter
         try:yield entry
         finally:
             if entry is not None:
@@ -242,11 +261,14 @@ class RemuxHttp:
                 else:start.users+=1
             else:start=None
             self.preparing[source]+=1
+            self.input_preparing[source,owner]+=1
         try:
             yield start
         finally:
             with self.lock:
                 self._release(self.preparing,source)
+                self._release(self.input_preparing,(source,owner))
+                self.input_condition.notify_all()
                 if start:
                     start.users-=1
                     if not start.users and self.starts.get(owner) is start:
@@ -309,6 +331,7 @@ class RemuxHttp:
             if action=='status':
                 progress=self.engine.progress(sid,owner=owner) if record and record.compat else {}
                 return h.send(200,{'state':state,**({'progress':progress} if progress else {}),
+                                  **({'package':'validated'} if state=='ready' and record and record.compat else {}),
                                   **({'diagnostic':diagnostic(reason)} if reason else {})})
             return h.send(200,{'ok':True})
         if action not in ('probe','start','compat'):return h.send(404,{'error':'Não encontrado'})
