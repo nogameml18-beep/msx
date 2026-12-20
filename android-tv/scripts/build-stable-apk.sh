@@ -22,3 +22,8 @@ export ANDROID_KEYSTORE_PATH="$signing_dir/app.keystore"
 printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
 unset ANDROID_KEYSTORE_BASE64
 ./gradlew --no-daemon :app:assembleRelease
+if [[ -n "${WV_SIGNER_SHA_OUT:-}" ]]; then
+    # Verify output against the configured alias without printing keystore details.
+    keytool -exportcert -keystore "$ANDROID_KEYSTORE_PATH" -alias "$ANDROID_KEY_ALIAS"         -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$signing_dir/cert.der" >/dev/null 2>&1
+    sha256sum "$signing_dir/cert.der" | cut -d' ' -f1 > "$WV_SIGNER_SHA_OUT"
+fi

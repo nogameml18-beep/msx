@@ -98,13 +98,22 @@ public class PlaybackPlugin extends Plugin {
         if (canMessage) installPlayer(web, origins);
         String version = "{versionCode:" + BuildConfig.VERSION_CODE
             + ",versionName:" + org.json.JSONObject.quote(BuildConfig.VERSION_NAME)
-            + ",selfUpdateEnabled:" + BuildConfig.ENABLE_SELF_UPDATE + "}";
+            + ",selfUpdateEnabled:" + (canMessage && BuildConfig.ENABLE_SELF_UPDATE)
+            + ",serverUpdateUi:" + (canMessage && BuildConfig.ENABLE_SELF_UPDATE) + "}";
         String platform = org.json.JSONObject.quote(NativeBack.platform(MainActivity.isTelevision(getContext())));
         String androidId = Settings.Secure.getString(
             getContext().getContentResolver(), Settings.Secure.ANDROID_ID);
         String mac = org.json.JSONObject.quote(DeviceMac.fromAndroidId(androidId));
         String player = canMessage
             ? ",playVideo(url) {window.wvFullscreen.postMessage(url); return true; }" : "";
+        String update = canMessage && BuildConfig.ENABLE_SELF_UPDATE ? """
+            api.downloadAndInstallUpdate = (url, sha256) => {
+                if (typeof url !== 'string' || url.length > 2048 || !url.startsWith('https://') ||
+                    (sha256 && (typeof sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(sha256)))) return false;
+                window.wvUpdate.postMessage(JSON.stringify({url,sha256:sha256 || ''}));
+                return true;
+            };
+            """ : "";
         WebViewCompat.addDocumentStartJavaScript(web,
             "if (window === top && location.pathname === '/tv') {"
             + "const api = {getAppVersion(){return " + version + ";}" + player + "};"
@@ -121,6 +130,7 @@ public class PlaybackPlugin extends Plugin {
                     return true;
                 };
                 """ : "")
+            + update
             + "api.getDeviceMac = function getDeviceMac(){return " + mac + ";};"
             + "api.getPlatform = function getPlatform(){return " + platform + ";};}"
             + "window.WhoVisionNative = api; }", origins);

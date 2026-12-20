@@ -57,7 +57,7 @@
       primary.disabled = later.disabled = true;
       update({percent: 0});
       try {
-        if (bridge.downloadAndInstallUpdate(info.apkUrl) === false) fail('error');
+        if (bridge.downloadAndInstallUpdate(info.apkUrl, info.sha256 || '') === false) fail('error');
       } catch (_) { fail('error'); }
     };
     document.body.appendChild(dialog);
@@ -96,7 +96,7 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
     try {
-      const response = await fetch('/api/android/version', {cache:'no-store', signal:controller.signal});
+      const response = await fetch('/api/android/version?versionCode=' + encodeURIComponent(installed.versionCode), {cache:'no-store', signal:controller.signal});
       if (!response.ok) throw Error();
       const info = await response.json();
       if (!Number.isInteger(info.versionCode)) throw Error();
@@ -133,7 +133,7 @@
     bridge = window.WhoVisionNative;
     if (!bridge || typeof bridge.getAppVersion !== 'function') return;
     installed = bridge.getAppVersion();
-    if (!installed || installed.selfUpdateEnabled !== true) return;
+    if (!installed || installed.selfUpdateEnabled !== true || window.WhoVisionServerUpdateUi === true) return;
     if (!bridge.downloadAndInstallUpdate && window.wvUpdate) {
       bridge.downloadAndInstallUpdate = url => { window.wvUpdate.postMessage(url); return true; };
     }

@@ -18,7 +18,7 @@ def exercise(browser, html, width, height, mode):
     def route(r):
         if r.request.url.startswith(URL):
             r.fulfill(content_type='text/html; charset=utf-8', body=html)
-        elif r.request.url.endswith('/api/android/version'):
+        elif r.request.url.endswith('/api/android/version?versionCode=2'):
             requests.append(True)
             r.fulfill(json=release)
         else:
@@ -32,10 +32,12 @@ def exercise(browser, html, width, height, mode):
                 versionCode:2, versionName:'1.1.0', selfUpdateEnabled:%s
             }}};
         """ % ('false' if mode == 'disabled' else 'true'))
+    if mode == 'server-ui':
+        page.add_init_script('window.WhoVisionServerUpdateUi=true')
     page.add_init_script(path=ASSET)
     page.goto(URL + ('?from=msx' if mode == 'msx' else ''))
     modal = page.locator('#wvUpdateDialog')
-    if mode in ('web','disabled','msx'):
+    if mode in ('web','disabled','msx','server-ui'):
         page.wait_for_timeout(150)
         assert not requests and not modal.count() and not page.locator('#wvAppUpdate').count()
         page.close()
@@ -83,7 +85,7 @@ if __name__ == '__main__':
         function settingsScreen()''', 1)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM'), args=['--no-sandbox'])
-        for mode in ('web', 'disabled', 'msx', 'optional', 'required', 'mobile'):
+        for mode in ('web', 'disabled', 'msx', 'server-ui', 'optional', 'required', 'mobile'):
             width, height = (390,844) if mode in ('required','mobile') else (1280,720)
             exercise(browser, html, width, height, 'optional' if mode == 'mobile' else mode)
             print(mode, 'OK')

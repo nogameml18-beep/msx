@@ -135,3 +135,33 @@ Recuperar acesso no mesmo Android e informe o código de uso único. A sessão
 existente e a lista são recuperadas pelo servidor autorizado, nunca apenas pelo
 identificador. O código não restaura favoritos e preferências que só estavam no
 armazenamento local da WebView. Esse fluxo requer o correspondente servidor web.
+
+### Release Android estável e atualização no aplicativo
+
+Em `android-tv-apk-v1`, os quatro secrets `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD`
+devem corresponder **à mesma chave release dos APKs instalados**. Preserve a
+chave: pacotes de assinatura diferente não substituem o app e podem mudar o MAC.
+PRs geram artefatos de teste, nunca GitHub Releases. Sem secrets, o job publica
+apenas o artefato debug do CI e não promove nenhuma release.
+
+Após merge autorizado ou execução manual naquela branch, o job protegido
+confere a assinatura, o pacote e a versão do release. O publicador envia o APK
+e o manifesto a um rascunho, só então marca a release como latest. Cada build
+novo exige `versionCode` crescente; uma reexecução com bytes diferentes não
+pode substituir o APK de uma tag publicada. Uma release que ficou em rascunho
+por falha de upload deve ser inspecionada manualmente antes de tentar novamente.
+
+- APK: https://github.com/nogameml18-beep/msx/releases/latest/download/WhoVision-AndroidTV-stable.apk
+- Manifesto: https://github.com/nogameml18-beep/msx/releases/latest/download/latest-android.json
+
+No app, abra **Configurações → Atualização do aplicativo → Buscar atualizações**.
+Em Android 8+, autorize instalar apps dessa fonte se o sistema solicitar e
+confirme a instalação. A atualização valida pacote, versão, certificado e o
+SHA-256 quando disponível. Para uma versão Google Play, desative o OTA com
+`-PENABLE_SELF_UPDATE=false`.
+
+O APK 1.1.0 não segue redirecionamentos do GitHub Releases. A primeira migração
+para 1.1.1 precisa instalar o APK release **por cima**, sem desinstalar (ou
+usar temporariamente um espelho aprovado que entregue o APK diretamente com
+HTTPS 200). A assinatura deve ser a mesma; verifique também em hardware real.
