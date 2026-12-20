@@ -4,7 +4,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
-from urllib.request import urlopen
+from urllib.request import build_opener, ProxyHandler
 
 import server
 
@@ -16,7 +16,7 @@ class AndroidVersionTest(unittest.TestCase):
                 worker = threading.Thread(target=http.serve_forever, args=(0.01,))
                 worker.start()
                 try:
-                    with urlopen('http://127.0.0.1:%d/api/android/version' % http.server_port, timeout=3) as res:
+                    with build_opener(ProxyHandler({})).open('http://127.0.0.1:%d/api/android/version' % http.server_port, timeout=3) as res:
                         self.assertEqual(res.status, 200)
                         self.assertEqual(res.headers.get_content_type(), 'application/json')
                         self.assertEqual(res.headers['Cache-Control'], 'no-store')
