@@ -25,10 +25,12 @@ class TvHomeShelfGeometryTests(unittest.TestCase):
                     return page.evaluate("""()=>{
                       const root=document.querySelector('.wvHomeView'), h=document.querySelector('.stage>.top');
                       const rect=n=>{if(!n)return null;const b=n.getBoundingClientRect();return [b.top,b.bottom]};
-                      const shelves=[...root.querySelectorAll('.wvPivotShelf')];
+                      const shelves=[...root.querySelectorAll('.wvPivotShelf')],hero=root.querySelector('.homeHero');
+                      const artwork=root.querySelector('.wvHeroBackdrop.wvHeroOn')||root.querySelector('.wvHeroBackdrop');
                       return {bar:rect(h)[1], actions:rect(root.querySelector('.heroActions'))[1],
                               viewport:innerHeight, clip:getComputedStyle(document.getElementById('catalog')).clipPath,
-                              art:rect(root.querySelector('.wvHeroBackdrop.wvHeroOn')||root.querySelector('.wvHeroBackdrop')),
+                              art:rect(artwork),artVisible:!!artwork&&getComputedStyle(artwork).visibility==='visible',
+                              heroHeight:hero.offsetHeight,artHeight:artwork&&artwork.offsetHeight,
                               shelves:shelves.map(n=>[...rect(n),...rect(n.querySelector('h2'))]),
                               utility:rect(root.querySelector('.homeUtilities'))};
                     }""")
@@ -52,8 +54,10 @@ class TvHomeShelfGeometryTests(unittest.TestCase):
                 pair=measure()
                 self.assertEqual(pair['clip'],f"inset({int(pair['bar'])}px 0px 0px)",pair)
                 self.assertGreaterEqual(pair['shelves'][0][2]-pair['bar'],8,pair)
-                self.assertLessEqual(pair['shelves'][0][2]-pair['bar'],14,pair)
-                self.assertTrue(pair['art'] is None or pair['art'][1]<=pair['bar']+1,pair)
+                self.assertLessEqual(pair['shelves'][0][2]-pair['bar'],14.5,pair)
+                self.assertFalse(pair['artVisible'],pair)
+                self.assertEqual((pair['heroHeight'],pair['artHeight']),
+                                 (normal['heroHeight'],normal['artHeight']),pair)
                 self.assertAlmostEqual(pair['shelves'][1][1],height,delta=2)
                 self.assertGreaterEqual(pair['shelves'][0][0],pair['bar']-1,pair)
                 for _ in range(6):

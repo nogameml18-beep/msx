@@ -653,16 +653,16 @@ body.wvHome .homeHero{position:relative;isolation:isolate;align-items:flex-end;m
  .wvHome .homeHero .heroContent{max-width:100%}
  .wvHome .homeHero>.dots{bottom:12px;right:12px}
 }
-/* Only the MSX Home is composited. The header and all playback surfaces stay outside. */
+/* The shared TV Home is composited. The header and all playback surfaces stay outside. */
 body.wvHome.wvHomeTrack:not(.entry-mode) #catalog{
- position:fixed;inset:0;overflow:hidden;overflow:clip;padding:0 3vw;background:#08080d
+ position:fixed;inset:0;overflow:hidden;overflow:clip;padding:0 3vw;background:transparent
 }
 body.wvHome.wvHomeTrack:not(.entry-mode) .top{position:fixed;isolation:isolate}
 body.wvHome.wvHomeTrack .wvHomeView{
- position:relative;display:flow-root;padding-bottom:18px;transform:translate3d(0,0,0);
- will-change:transform;backface-visibility:hidden
+ position:relative;display:flow-root;padding-bottom:18px;transform:translate3d(0,0,0);transition:none
 }
-body.wvHome.wvHomeTrack .wvHomeView.wvHomeCameraMove{transition:transform var(--wv-track-ms,80ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1))}
+body.wvHome.wvHomeTrack:not(.perf-lite) .wvHomeView{will-change:transform}
+body.wvHome.wvHomeTrack .wvHomeView.wvHomeCameraMove{transition:transform var(--wv-track-ms,145ms) var(--wv-track-ease,cubic-bezier(.22,1,.36,1))}
 /* Only inner artwork is paint-contained: the cursor outline belongs outside it. */
 body.wvHome #content .tile .poster,body.wvHome #content .continueArt,
 .wvUnifiedShell .channelLogo,.wvVodPoster{contain:layout style paint}
@@ -677,10 +677,12 @@ body.wvHome.wvHomeTrack .wvHomeView .heroContent{filter:none;text-shadow:none}
 @media(prefers-reduced-motion:reduce){body.wvHome.wvHomeTrack .wvHomeView.wvHomeCameraMove{transition:none}}
 .wvPlaylistRefreshToast{position:fixed;z-index:9000;top:clamp(52px,9vh,100px);right:clamp(10px,3vw,42px);margin:0;max-width:min(90vw,440px);padding:10px 15px;background:#241630;color:#fff;border:1px solid #995ed1;border-radius:8px;pointer-events:none}
 .wvPlaylistRefreshToast[data-state=error]{border-color:#cf81a3}.wvPlaylistRefreshToast[hidden]{display:none!important}
-#refresh.wvRefreshSpinning{position:relative;color:transparent}
-#refresh.wvRefreshSpinning:after{content:'';position:absolute;top:50%;left:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border:2px solid #825bb0;border-top-color:#fff;border-radius:50%;animation:wvRefreshSpin .65s linear infinite}
-@keyframes wvRefreshSpin{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){#refresh.wvRefreshSpinning:after{animation:none}}
+/* A manual refresh can wait on the provider. Show a status without an
+   infinite toolbar animation; the aria-live toast reports the operation. */
+#refresh[aria-busy=true]{position:relative;color:transparent}
+#refresh[aria-busy=true]::before{
+ content:'…';position:absolute;inset:0;display:grid;place-items:center;color:#e9d5ff
+}
 .wvHomeLoading{background:linear-gradient(110deg,#1a1227,#2b1c3d);color:#e7d9f8;border-radius:10px;padding:14px 18px}.homeRankings .wvHomeLoading{min-height:14vh}
 
 /* Programação overlays only the right side; the shared video remains untouched. */
@@ -705,14 +707,12 @@ body.wvHome.wvHomeTrack .wvHomeView .heroContent{filter:none;text-shadow:none}
 
 /* Editorial Hero and toolbar. Kept out of touch, player and native routes. */
 @media (orientation:landscape) and (min-width:960px) and (min-height:500px){
- body.wvHome.wvHomeTrack:not(.entry-mode){background:#000}
  body.wvHome.wvHomeTrack:not(.entry-mode):not(.wv-screen-touch) .stage>.top{
   position:fixed;inset:0 0 auto;z-index:12;max-width:100%;
   gap:clamp(6px,.65vw,14px);padding:clamp(7px,1vh,12px) 4vw;
   background:linear-gradient(180deg,rgba(0,0,0,.98),rgba(0,0,0,.76) 54%,rgba(0,0,0,0));
   border:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;filter:none
  }
- body.wvHome.wvHomeTrack.wvHomeShelves:not(.entry-mode):not(.wv-screen-touch) .stage>.top{background:#000}
  body.wvHome.wvHomeTrack:not(.entry-mode):not(.wv-screen-touch) .top .brand{flex:0 0 auto;font-size:clamp(18px,2vw,36px)}
  body.wvHome.wvHomeTrack:not(.entry-mode):not(.wv-screen-touch) .top #topNav{min-width:0}
  body.wvHome.wvHomeTrack:not(.entry-mode):not(.wv-screen-touch) .top #topNav button{
@@ -727,7 +727,7 @@ body.wvHome.wvHomeTrack .wvHomeView .heroContent{filter:none;text-shadow:none}
   width:100%;margin:0;box-sizing:border-box;min-width:0;position:relative;isolation:isolate;
   padding:clamp(61px,8vh,105px) 4vw clamp(14px,2.6vh,30px);
   height:auto;min-height:clamp(312px,46vh,496px);
-  background:#000;border:0;border-radius:0;box-shadow:none
+  background:#070913;border:0;border-radius:0;box-shadow:none
  }
  body.wvHome.wvHomeTrack .homeHero:after{
   background:linear-gradient(90deg,#000 0%,rgba(0,0,0,.94) 20%,rgba(0,0,0,.73) 43%,rgba(0,0,0,.20) 76%,transparent 100%),
@@ -801,7 +801,6 @@ body.wvHome.wvHomeTrack .wvHomeView{
  --wvPivotGap:clamp(8px,0.8vw,16px);
  --wvPivotCard:min(calc((94vw - 82px) / 7.6),calc((var(--wvPivotShelf) - 76px) / 1.5));
 }
-body.wvHome.wvHomeTrack:not(.entry-mode) #catalog{background:#000}
 /* The content gutter belongs to the shelves, not the Hero artwork. The
    artwork shares its own viewport-wide plane with the soft fades; only the
    outer TV viewport clips it when the shelf camera moves. */
@@ -815,11 +814,11 @@ body.wvHome.wvHomeTrack #content .homeHero>.wvHeroBackdrop{
 }
 body.wvHome.wvHomeTrack #content .homeHero::after{
  /* One overlay keeps the text legible and fades the artwork into the first shelf. */
- background:radial-gradient(ellipse 72% 100% at 80% 5%,transparent 17%,rgba(0,0,0,.21) 43%,rgba(0,0,0,.79) 72%,#000 96%);
+ background:radial-gradient(ellipse 72% 100% at 80% 5%,transparent 17%,rgba(0,0,0,.21) 43%,rgba(7,9,19,.79) 72%,#070913 96%);
 }
 /* Do not reserve flow space for artwork continuing behind the first heading. */
-body.wvHome.wvHomeTrack:not(.wvHomeShelves) #content .homeHero>.wvHeroBackdrop{height:calc(100% + 38px)}
-body.wvHome.wvHomeTrack:not(.wvHomeShelves) #content .homeHero::after{bottom:-38px}
+body.wvHome.wvHomeTrack #content .homeHero>.wvHeroBackdrop{height:calc(100% + 38px)}
+body.wvHome.wvHomeTrack #content .homeHero::after{bottom:-38px}
 body.wvHome.wvHomeTrack .wvHomeView.wvHeroOut .homeHero{visibility:hidden}
 body.wvHome.wvHomeTrack .wvHeroRating{color:#ffda69}
 body.wvHome:not(.wvHomeTrack) .wvHeroCommand .dots{position:absolute;right:4vw;bottom:12px;z-index:2}
@@ -838,10 +837,10 @@ body.wvHome.wvHomeTrack #content [data-wv-pivot]{
 body.wvHome.wvHomeTrack .wvPivotTrack{
  display:grid;position:relative;width:max-content;min-width:100%;max-width:none;box-sizing:border-box;
  grid-auto-flow:column;grid-auto-columns:var(--wvPivotCard);gap:var(--wvPivotGap);
- align-items:start;padding:5px 8px 7px;transform:translate3d(0,0,0);
- will-change:transform;backface-visibility:hidden;
+ align-items:start;padding:5px 8px 7px;transform:translate3d(0,0,0);transition:none
 }
-body.wvHome.wvHomeTrack .wvPivotTrack.wvPivotMove{transition:transform var(--wv-track-ms,80ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1))}
+body.wvHome.wvHomeTrack:not(.perf-lite) .wvPivotTrack:focus-within{will-change:transform}
+body.wvHome.wvHomeTrack .wvPivotTrack.wvPivotMove{transition:transform var(--wv-track-ms,145ms) var(--wv-track-ease,cubic-bezier(.22,1,.36,1))}
 body.wvHome.wvHomeTrack #content [data-wv-pivot] .tile,
 body.wvHome.wvHomeTrack #content [data-wv-pivot] .continueCard{
  width:100%;min-width:0;max-width:none;padding:0;overflow:visible;border-color:transparent;position:relative;
@@ -917,7 +916,9 @@ body.wvHome.wvHomeTrack #content .wvPivotShelf .caption{font-size:clamp(10px,1.5
  body.wvHome.wvHomeTrack.wvHomeShelves:not(.entry-mode) #catalog{
   -webkit-clip-path:inset(var(--wv-safe-top) 0 0);clip-path:inset(var(--wv-safe-top) 0 0);
  }
- body.wvHome.wvHomeTrack.wvHomeShelves:not(.wv-screen-touch):not(.entry-mode) .stage>.top{background:#000}
+ body.wvHome.wvHomeTrack.wvHomeShelves:not(.wv-screen-touch):not(.entry-mode) .stage>.top{
+  background:var(--wv-top-surface,#11162b);border-bottom:1px solid rgba(148,163,255,.14)
+ }
  body.wvSafePersonal .top #device{display:none}
  body.wvHome.wvHomeTrack .top #topNav,body.wvSafePersonal .top #topNav{
   min-width:0;flex:0 1 auto;display:flex;flex-wrap:nowrap;gap:clamp(3px,.45vw,9px);
@@ -946,7 +947,7 @@ body.wvHome.wvHomeTrack #content .wvPivotShelf .caption{font-size:clamp(10px,1.5
   min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
  }
  body.wvHome.wvHomeTrack #content .homeHero h1{
-  font-size:clamp(30px,6.35vh,74px);line-height:1.01;max-height:2.02em;
+  font-size:clamp(30px,6.35vh,74px);line-height:1.01;min-height:2.02em;max-height:2.02em;
  }
  body.wvHome.wvHomeTrack #content .homeHero .heroSynopsis{
   font-size:clamp(13px,1.95vh,22px);margin-bottom:7px;
@@ -960,12 +961,35 @@ body.wvHome.wvHomeTrack #content .wvPivotShelf .caption{font-size:clamp(10px,1.5
   height:auto;
   padding-top:calc(var(--wv-safe-top) + 13px)
  }
+ body.wvHome.wvHomeTrack #content .homeHero h1{font-size:clamp(28px,6vh,34px)}
  body:not(.wv-screen-touch) .top .expiryNotice{font-size:10px;padding-inline:6px}
+}
+
+/* Static film-night palette; no filters, motion, or promotion on the canvas. */
+body.wvHomeTrack:not(.entry-mode):not(.wv-screen-touch),
+body.wvVodBrowse:not(.entry-mode):not(.wv-screen-touch){
+ background:#070913;--wv-top-surface:#11162b
+}
+body.wvHomeTrack:not(.entry-mode):not(.wv-screen-touch)::before,
+body.wvVodBrowse:not(.entry-mode):not(.wv-screen-touch)::before{
+ content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
+ background:radial-gradient(ellipse at 0% 0%,rgba(76,46,168,.24),transparent 62%),
+  radial-gradient(ellipse at 100% 0%,rgba(28,56,128,.16),transparent 60%),
+  radial-gradient(ellipse at 50% 24%,transparent 42%,rgba(2,4,12,.65) 100%),
+  linear-gradient(160deg,#070913,#0b0f1e);
+}
+body.wv-tv-focus.wvHomeTrack:not(.entry-mode) #content .homeUtilities>section{
+ background:#11162b;border-color:rgba(148,163,255,.14);color:#fff
+}
+body.wv-tv-focus.wvHomeTrack:not(.entry-mode) #content .homeUtilities h2{color:#fff}
+body.wv-tv-focus.wvHomeTrack:not(.entry-mode) #content .homeUtilities p{color:#e0def3}
+body.wvHome.wvHomeTrack #content .homeHero .heroActions>.primary{
+ background:#6620c9;color:#fff
 }
 
 /* Remote-only VOD catalog. Layout stays local to the mounted catalog, not
    to the shared video, legacy touch VOD or native MSX JSON. */
-body.wvVodBrowse:not(.entry-mode){overflow:hidden;background:#08080d}
+body.wvVodBrowse:not(.entry-mode){overflow:hidden}
 body.wvVodBrowse:not(.entry-mode) .stage{
  position:fixed;inset:0;margin:0;width:100%;height:100%;height:100dvh;min-height:0;
 }
@@ -1004,7 +1028,7 @@ body.wvVodBrowse.wvVodMenu .stage>.top .topTools{margin-left:auto}
  display:grid;grid-template-columns:minmax(0,22fr) minmax(0,78fr);
  width:100%;height:100%;min-height:0;gap:var(--wv-vod-gap);
  padding:var(--wv-vod-row-pad) var(--wv-vod-edge) 0;
- color:#f8f5ff;background:#08080d;
+ color:#f8f5ff;background:transparent;
 }
 .wvVodSidebar{
  display:flex;flex-direction:column;gap:var(--wv-vod-row-pad);
@@ -1091,10 +1115,11 @@ body.wvVodBrowse.wvVodMenu .stage>.top .topTools{margin-left:auto}
 }
 .wvVodTrack{
  position:relative;width:100%;height:100%;
- transition:transform var(--wv-track-ms,80ms) var(--wv-track-ease,cubic-bezier(.2,.9,.3,1));
+ transition:transform var(--wv-track-ms,145ms) var(--wv-track-ease,cubic-bezier(.22,1,.36,1));
 }
+body.wvVodBrowse:not(.perf-lite) .wvVodTrack:focus-within{will-change:transform}
 .wvVodRow{
- position:absolute;left:0;right:0;height:var(--wv-vod-row-px,250px);
+ contain:layout style;position:absolute;left:0;right:0;height:var(--wv-vod-row-px,250px);
  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);
  gap:var(--wv-vod-gap);padding:var(--wv-vod-row-pad) 3px;min-height:0;
 }
@@ -1219,7 +1244,7 @@ body.wv-nav-burst{--wv-track-ms:0ms;--wv-track-ease:linear}
    preallocated purple ring paint only the previous and next focus markers. */
 body.wvHome.wvHomeTrack #content .wvPivotTrack .poster,
 body.wvHome.wvHomeTrack #content .wvPivotTrack .continueArt{
- overflow:visible;contain:layout style;transform:none!important;transition:none!important
+ overflow:hidden;contain:layout style paint;transform:none!important;transition:none!important
 }
 body.wvHome.wvHomeTrack #content .wvPivotTrack img{border-radius:10px}
 /* Paint inside the artwork, above the image and progress overlay. A
@@ -2606,7 +2631,7 @@ function playerSettings(){
    var b=settingsButton(['◷','▷','▣','⏱'][i],name,display[i](read(i)),function(){change(1)});b.id='wvPlayerOption-'+keys[i];
    function change(delta){
     var list=values[i],x=list[(list.indexOf(read(i))+delta+list.length)%list.length],saved=true;
-    if(i===0){try{localStorage.setItem(liveBufferKey,JSON.stringify({mode:'manual',manualProfile:x}));liveBufferConfig=liveBufferValid({mode:'manual',manualProfile:x});bootOverride=true}catch(e){saved=false}}
+    if(i===0)saved=liveBufferSet('manual',x);
     else{var next=Object.assign({},wvPlayerPrefs);next[keys[i]]=x;saved=localWrite(wvPlayerPrefsKey,next);if(saved)wvPlayerPrefs=next}
     if(!saved){note.textContent='Não foi possível salvar neste aparelho.';return}
     b.querySelector('small').textContent=display[i](read(i));
@@ -2635,7 +2660,7 @@ function technicalSettings(){if(playing)clearCinemaIdle();settingsModal('Informa
 function listRefreshState(message,kind){
  refreshNote=message;
  var button=$('refresh'),settings=$('wvSettingsRefresh'),notice=$('wvSettingsRefreshNotice'),toast=$('wvPlaylistRefreshToast');
- if(button){button.setAttribute('aria-busy',String(refreshBusy));button.classList.toggle('wvRefreshSpinning',refreshBusy)}
+ if(button)button.setAttribute('aria-busy',String(refreshBusy));
  if(settings){settings.setAttribute('aria-busy',String(refreshBusy));var subtitle=settings.querySelector('small');if(subtitle)subtitle.textContent=refreshBusy?'Atualização em andamento':'Recarregar conteúdo do provedor'}
  if(notice)notice.textContent=message;
  if(!toast){toast=el('p','wvPlaylistRefreshToast');toast.id='wvPlaylistRefreshToast';toast.setAttribute('role','status');toast.setAttribute('aria-live','polite');document.body.appendChild(toast)}
@@ -2856,8 +2881,17 @@ queue.forEach(function(load){load()});
 var liveBufferProfiles={rapido:{id:'rapido',label:'Rápido',maxBufferLength:10,maxMaxBufferLength:20,backBufferLength:8,timeoutMs:6000,stashInitialSize:64*1024,liveBufferLatencyChasing:true,stallMs:2500},equilibrado:{id:'equilibrado',label:'Equilibrado',maxBufferLength:20,maxMaxBufferLength:35,backBufferLength:12,timeoutMs:8000,stashInitialSize:192*1024,liveBufferLatencyChasing:true,stallMs:3200},estavel:{id:'estavel',label:'Estável',maxBufferLength:35,maxMaxBufferLength:60,backBufferLength:15,timeoutMs:12000,stashInitialSize:384*1024,liveBufferLatencyChasing:false,stallMs:4500}};
 var liveBufferKey='whovision_buffer_config',liveBufferConfig={mode:'auto',manualProfile:'rapido'},liveBufferAuto='equilibrado',liveBufferAt=0,liveBufferFaults=[],liveBufferSamples=[],liveBufferLastProbe=null,liveBufferProbeJob=null;
 function liveBufferValid(c){return {mode:c&&c.mode==='manual'?'manual':'auto',manualProfile:c&&Object.prototype.hasOwnProperty.call(liveBufferProfiles,c.manualProfile)?c.manualProfile:'rapido'}}
-try{liveBufferConfig=liveBufferValid(JSON.parse(localStorage.getItem(liveBufferKey)||'null'))}catch(e){}
-function liveBufferSet(mode,profile){bootOverride=true;liveBufferConfig=liveBufferValid({mode:mode,manualProfile:profile});try{localStorage.setItem(liveBufferKey,JSON.stringify(liveBufferConfig))}catch(e){}}
+var liveBufferLocal=false;
+try{
+ var liveSaved=JSON.parse(localStorage.getItem(liveBufferKey)||'null');
+ liveBufferConfig=liveBufferValid(liveSaved);
+ liveBufferLocal=!!liveSaved&&(liveSaved.mode==='auto'||liveSaved.mode==='manual'&&liveSaved.manualProfile===liveBufferConfig.manualProfile)
+}catch(e){}
+function liveBufferSet(mode,profile){
+ var next=liveBufferValid({mode:mode,manualProfile:profile});
+ try{localStorage.setItem(liveBufferKey,JSON.stringify(next))}catch(e){return false}
+ liveBufferConfig=next;liveBufferLocal=true;return true
+}
 function liveBufferDecide(mbps,rtt,count,kind){if(count>=2||rtt>=300||mbps>0&&mbps<6||/^(slow-2g|2g)$/.test(kind||''))return 'estavel';if(mbps>=15&&rtt>0&&rtt<150&&count===0)return 'rapido';return 'equilibrado'}
 function liveBufferEvaluate(){
  var now=Date.now(),n=(typeof navigator!=='undefined'&&navigator.connection)||{},p=liveBufferLastProbe&&now-liveBufferLastProbe.at<300000?liveBufferLastProbe:null;
@@ -2869,8 +2903,13 @@ function liveBufferEvaluate(){
  }
  return m
 }
+function liveBufferRemoteDefault(){
+ // The device bootstrap includes 'balanced' even for untouched accounts.
+ // It is a neutral Live default, not a command to turn off auto or a saved choice.
+ return !liveBufferLocal&&typeof bootConfig!=='undefined'&&({low:'rapido',high:'estavel'})[bootConfig.buffer_mode]||''
+}
 function liveBufferProfile(){
- var remote=typeof bootConfig!=='undefined'&&!bootOverride&&({low:'rapido',balanced:'equilibrado',high:'estavel'})[bootConfig.buffer_mode];
+ var remote=liveBufferRemoteDefault();
  if(remote)return liveBufferProfiles[remote];
  liveBufferEvaluate();return liveBufferProfiles[liveBufferConfig.mode==='manual'?liveBufferConfig.manualProfile:liveBufferAuto]}
 function liveBufferMediaSample(mbps){if(!isFinite(mbps)||mbps<=0||mbps>1000)return;liveBufferSamples.push({mbps:mbps,at:Date.now()});if(liveBufferSamples.length>12)liveBufferSamples.shift();liveBufferEvaluate()}
@@ -2900,8 +2939,9 @@ function liveBufferSettings(){
   function paint(){
    var mbps=liveBufferEvaluate(),auto=liveBufferConfig.mode==='auto',recommend=liveBufferProfiles[liveBufferAuto],selected=liveBufferProfile();
    var activeId=lastMedia&&lastMedia.live&&liveBufferProfiles[lastMedia.mode]&&$('video').readyState>=2?lastMedia.mode:null;
-   status.textContent=(auto?'Automático · Perfil para sua conexão: ':'Manual · Perfil selecionado: ')+selected.label+
-    (mbps>0&&auto?' ('+Math.round(mbps)+' Mbps estimados)':'')+(activeId&&activeId!==selected.id?' · Ativo no canal: '+liveBufferProfiles[activeId].label:'')+
+   var isRemote=!!liveBufferRemoteDefault();
+   status.textContent=(isRemote?'Perfil inicial do painel: ':auto?'Automático · Perfil para sua conexão: ':'Manual · Perfil selecionado: ')+selected.label+
+    (mbps>0&&auto&&!isRemote?' ('+Math.round(mbps)+' Mbps estimados)':'')+(activeId&&activeId!==selected.id?' · Ativo no canal: '+liveBufferProfiles[activeId].label:'')+
     ' · Aplicado na próxima abertura ou reconexão.'+(busy?' Medindo conexão…':probeFailed?' Medição indisponível no momento.':'');
    manualRow.classList.toggle('hidden',auto);
    Object.keys(modes).forEach(function(k){modes[k].setAttribute('aria-pressed',String(k===liveBufferConfig.mode));modes[k].classList.toggle('primary',k===liveBufferConfig.mode)});
@@ -3391,7 +3431,7 @@ function mountMsxVod(c,kind){
   for(var row=start;row<end;row++){
    var parent=rows[row];
    if(!parent){parent=el('div','wvVodRow');parent.dataset.vodRow=String(row);rows[row]=parent;track.appendChild(parent)}
-   parent.style.top=row*rowPx+'px';
+   if(parent._wvRowPx!==rowPx){parent._wvRowPx=rowPx;parent.style.top=row*rowPx+'px'}
    for(var col=0;col<6&&row*6+col<count;col++){
     var n=row*6+col,i=rowAt(n);
     if(i&&!cards[n]){cards[n]=cardFor(i,n);parent.appendChild(cards[n])}
@@ -5752,7 +5792,7 @@ function boundedCheck(path,data,timeout,externalSignal){if(/^(xtream|catalog)\/p
  function cancel(){if(controller)controller.abort();end(reject,Error('Consulta cancelada'))}if(externalSignal){if(externalSignal.aborted){cancel();return}externalSignal.addEventListener('abort',cancel,{once:true})}cinemaRequests.add(cancel);function end(fn,value){mediaRequests.delete(controller);cinemaRequests.delete(cancel);if(finished)return;finished=true;clearTimeout(timer);if(externalSignal)externalSignal.removeEventListener('abort',cancel);fn(value)}Promise.resolve().then(function(){return post(path,data,controller&&controller.signal)}).then(function(value){end(resolve,value)},function(e){end(reject,e)})})}
 /* BEGIN DEVICE BOOTSTRAP */
 var APP_VERSION='tv-3.1.0',bootDevice='',bootMac='',bootLast=0,bootFlight=null,bootEpoch=0;
-var bootConfig={},bootUi='auto',bootOverride=false,bootRemoteExit=false,bootHandled=0;
+var bootConfig={},bootUi='auto',bootRemoteExit=false,bootHandled=0;
 function bootPlatform(){
  var ua=navigator.userAgent||'',capacitor=false;
  try{capacitor=!!(window.Capacitor&&window.Capacitor.getPlatform()==='android')}catch(ignore){}
@@ -5787,7 +5827,6 @@ function bootApply(d,changed){
  if(['low','balanced','high'].indexOf(p.buffer_mode)>=0)next.buffer_mode=p.buffer_mode;
  if(typeof p.https_relay==='boolean')next.https_relay=p.https_relay;
  if(['web','exoplayer'].indexOf(p.android_player)>=0)next.android_player=p.android_player;
- if(changed||next.buffer_mode!==bootConfig.buffer_mode)bootOverride=false;
  bootConfig=next;
  var mode=['animated','performance'].indexOf(d.ui_mode)>=0?d.ui_mode:'auto';
  if(changed||bootUi!==mode)bootMode(mode)
@@ -5807,7 +5846,8 @@ function bootBind(d){
  }
 }
 function bootVodBuffer(local){
- return ({low:'fast',balanced:'normal',high:'stable'})[bootConfig.buffer_mode]||local
+ // The neutral bootstrap default must not replace the saved VOD setting.
+ return ({low:'fast',high:'stable'})[bootConfig.buffer_mode]||local
 }
 function bootCloseNative(){
  try{if(!wvMsxHost&&window.WhoVisionNative&&typeof window.WhoVisionNative.stopVideo==='function')window.WhoVisionNative.stopVideo()}catch(ignore){}
@@ -6442,7 +6482,7 @@ function homeCameraWrite(y,animated){
   // polling or geometric reads while a compositor animation is running.
   homeCameraUnclip=setTimeout(function(){
    if(homeCameraRoot===root&&homeCameraY===0)document.body.classList.remove('wvHomeShelves')
-  },145)
+  },200)
  }else document.body.classList.remove('wvHomeShelves');
  var wasOut=homeCameraY>0;
  homeCameraY=y;root.style.transform='translate3d(0,'+(-y)+'px,0)';
@@ -6466,10 +6506,29 @@ function homePivotWrite(row,x,animated){
  track.classList.toggle('wvPivotMove',!!animated);
  rail._wvPivotX=x;track.style.transform='translate3d('+(-x)+'px,0,0)'
 }
-function homeCameraPosition(item,row,graph,animated){
+function homeCameraPosition(item,row,graph,animated,key){
  if(row.reset){homeCameraWrite(0,animated);homeCameraWarm(item,graph);return}
  if(row.track){
-  if(row.rail.contains(item.node)){row.rail._wvPivotFocus=item.node;homePivotWrite(row,item.pivotX,animated)}
+  if(row.rail.contains(item.node)){
+   row.rail._wvPivotFocus=item.node;
+   if(row.stride>0){
+    var first=Math.round(row.rail._wvPivotX/row.stride),last=first+row.full-1,index=item.pivotIndex;
+    // Leave up to two whole covers ahead of the cursor. A quick reversal
+    // or the next key can then paint its focus while the track is still sliding.
+    // Pointer/focus restoration moves the window only to reveal its target.
+    var gutter=Math.min(2,Math.floor((row.full-1)/2));
+    if(index<first||(key==='ArrowLeft'&&index<first+gutter))first=index-(key==='ArrowLeft'?gutter:0);
+    else if(index>last||(key==='ArrowRight'&&index>last-gutter))first=index-row.full+1+(key==='ArrowRight'?gutter:0);
+    // Do not restart a 145 ms slide every display frame when a remote
+    // floods distinct key events. Advance the cached window in that frame.
+    var rapid=false;
+    if(key==='ArrowLeft'||key==='ArrowRight'){
+     var now=performance.now();rapid=now-(row.rail._wvPivotKeyAt||-Infinity)<55;row.rail._wvPivotKeyAt=now;
+    }
+    homePivotWrite(row,first*row.stride,animated&&!rapid);
+    if(rapid)row.track.classList.remove('wvPivotMove');
+   }
+  }
   // Keep the paired shelves still if the focused heading and cards already fit.
   // Otherwise use the cached heading anchor, not the card's current position.
   var y=homeCameraY;
@@ -6603,14 +6662,14 @@ function homeNavBuild(){
   var track=camera&&rail&&rail._wvPivot,railBox=rail?rail.getBoundingClientRect():null,items=[];
   // Cache physical card stride and whole-card capacity outside the key handler.
   // A pixel-based scrollWidth limit would strand the first visible card halfway off the rail.
-  var anchor=0,stride=0,maxX=0,trackLeft=0;
+  var anchor=0,stride=0,maxX=0,trackLeft=0,full=1;
   if(track&&track.firstElementChild){
    var trackBox=track.getBoundingClientRect(),firstBox=track.firstElementChild.getBoundingClientRect();
    trackLeft=trackBox.left;anchor=firstBox.left-trackLeft;
    if(track.children.length>1){
     stride=track.children[1].getBoundingClientRect().left-firstBox.left;
     var room=railBox.width-2*anchor;
-    var full=stride>0?Math.max(1,1+Math.floor((room-firstBox.width+.05)/stride)):1;
+    full=stride>0?Math.max(1,1+Math.floor((room-firstBox.width+.05)/stride)):1;
     maxX=Math.max(0,track.children.length-full)*stride;
    }
    if(rail._wvPivotX>maxX)homePivotWrite({rail:rail,track:track,maxX:maxX},maxX,false);
@@ -6623,13 +6682,13 @@ function homeNavBuild(){
    var item={node:n,poster:!!n.querySelector('.poster,.continueArt'),bookmark:{key:tvIdentity(n),zone:(tvZone(n)||root).className,index:index},row:rows.length,index:index,left:track&&card.parentNode===track?z.left-trackLeft:railBox&&!track?z.left-railBox.left+rail.scrollLeft:0,
     right:track&&card.parentNode===track?z.right-trackLeft:railBox&&!track?z.right-railBox.left+rail.scrollLeft:0,
     y:z.top-origin,bottom:z.bottom-origin,x:(z.left+z.right)/2};
-   item.pivotX=stride>0?Math.min(maxX,Math.max(0,Math.round((item.left-anchor)/stride)*stride)):0;
+   item.pivotIndex=stride>0?Math.max(0,Math.round((item.left-anchor)/stride)):0;
    items.push(item);map.set(n,item)
   });
   var box=section&&section.getBoundingClientRect(),heading=track&&section&&section.querySelector('h2');
   var titleY=heading?heading.getBoundingClientRect().top-origin:box?box.top-origin:0;
   var shelfY=Math.max(0,Math.round(titleY-(headerHeight+14)));
-  rows.push({items:items,rail:rail,track:track,anchor:anchor,maxX:maxX,width:railBox?railBox.width:0,reset:reset,
+  rows.push({items:items,rail:rail,track:track,anchor:anchor,stride:stride,full:full,maxX:maxX,width:railBox?railBox.width:0,reset:reset,
     shelfY:shelfY,titleY:titleY,y:box?box.top-origin:0,bottom:box?box.bottom-origin:0});
   return items.length
  }
@@ -6662,7 +6721,7 @@ function homeNavCommit(){
  if(!pending||!homeNavAlive()||!pending.item.node.isConnected||(document.activeElement!==pending.origin&&document.activeElement!==document.body)){tvQueueRepair();return}
  var item=pending.item,row=pending.row,camera=homeCameraActive(),target=item.node;
  // Focus and transform are committed in the same requestAnimationFrame.
- if(camera)homeCameraPosition(item,row,homeNavGraph,true);
+ if(camera)homeCameraPosition(item,row,homeNavGraph,true,pending.key);
  homeCameraCommitting=true;homePaintItem=item;
  try{target.focus({preventScroll:true})}catch(e){target.focus()}
  finally{homeCameraCommitting=false;homePaintItem=null}
@@ -6707,7 +6766,7 @@ function homeRemoteKey(key,activeNode){
   next=graph.homeTab;context=graph.rows[0]
  }else return false;
  if(next&&next!==from){
-  homeNavPending={item:next,row:context,origin:activeNode};
+  homeNavPending={item:next,row:context,origin:activeNode,key:key};
   if(!homeNavFrame)homeNavFrame=requestAnimationFrame(homeNavCommit)
  }else if(from&&row.reset&&key==='ArrowUp'&&!homeNavPending){homeNavTop()}
  return true

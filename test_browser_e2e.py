@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import sys
+import time
 import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -24,6 +25,8 @@ from tv_browser_test_setup import select_startup_profile
 import server
 from catalog_jobs import CatalogJobs
 from test_catalog_api import fake_open
+
+ACTIVATION_M3U = "https://example.invalid/activation.m3u"
 
 class BrowserTests(unittest.TestCase):
     def test_reseller_manage_lists_mobile(self):
@@ -63,7 +66,10 @@ class BrowserTests(unittest.TestCase):
                     admin_page.close()
                     group=api(admin,'/api/admin/subresellers',{'name':'List reseller','email':'list@example.invalid','password':'fixture-password-123'})['group_id']
                     device=api(admin,'/api/device/register',{})
-                    api(admin,'/api/admin/update',{'action':'activate','code':device['code'],'name':'List client','days':365})
+                    api(admin,'/api/admin/update',{'action':'activate','code':device['code'],'name':'List client','days':365,'m3u_url':ACTIVATION_M3U})
+                    # The reseller scenario manages a new named list, not the
+                    # primary list required to release this license.
+                    self.assertEqual(api(admin,'/api/admin/playlists',{'action':'remove','code':device['code'],'playlist':device['code']}),[])
                     api(admin,'/api/admin/clients',{'action':'edit','code':device['code'],'name':'List client','category':'annual','group_id':group})
                     context=browser.new_context(viewport={'width':390,'height':844})
                     api(context,'/api/admin/login',{'email':'list@example.invalid','password':'fixture-password-123'})
@@ -130,7 +136,12 @@ class BrowserTests(unittest.TestCase):
                         self.assertTrue(r.ok,f'{path}: {r.status}')
                         return r.json()
                     api('/api/admin/provider',{'action':'add','url':'https://example.invalid'})
-                    api('/api/admin/update',{'action':'activate','code':device['code'],'name':'Browser provider','days':365})
+                    # Existing licensed sets without any catalog remain eligible for
+                    # provider login; commercial activation now atomically imports
+                    # a list and cannot create this historical state.
+                    with server.connect() as db:
+                        db.execute('UPDATE devices SET name=?,expires=? WHERE code=?',
+                                   ('Browser provider',int(time.time())+365*86400,device['code']))
                     admin.locator('#refresh').click()
                     admin.locator('#bottomNav button[data-page="clients"]').click()
                     expect(admin.locator('.clientIdentity')).to_contain_text('Browser provider')
@@ -196,6 +207,9 @@ class BrowserTests(unittest.TestCase):
                     self.assertTrue(page.locator('#days').evaluate('(e)=>e.readOnly'))
                     page.locator('#activationCode').fill(device['code'])
                     page.locator('#customer').fill('Annual fixture')
+                    playlist=page.locator('#activateForm #m3uUrl')
+                    self.assertTrue(playlist.evaluate('input=>input.required'))
+                    playlist.fill(ACTIVATION_M3U)
                     page.once('dialog',lambda d:d.accept())
                     with page.expect_response(lambda r:r.url.endswith('/api/admin/update')) as response:
                         page.locator('#activateForm button').click()
@@ -283,11 +297,13 @@ class BrowserTests(unittest.TestCase):
 
     def test_monthly_finance_report_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
-            server.DB=Path(temp)/'devices.sqlite3'
+            base=Path(temp)
+            server.DB=base/'devices.sqlite3'
             server.PASSWORD='synthetic-admin-password'
             server.PUBLIC='';server.RAILWAY=False
             server.SESSIONS.clear();server.ATTEMPTS.clear()
             server.init()
+            server.CATALOG_V3=CatalogJobs(base/'catalog.sqlite3',opener=fake_open)
             http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
             thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
             url='http://127.0.0.1:'+str(http.server_port)
@@ -304,7 +320,9 @@ class BrowserTests(unittest.TestCase):
                     device=api('/api/device/register',{})
                     api('/api/admin/clients',{'action':'edit','code':device['code'],'name':'Monthly fixture','group_id':group,'category':'unclassified'})
                     for i in range(2):
-                        api('/api/admin/monthly',{'action':'activate','code':device['code'],'request_id':'finance-browser-'+str(i)+'-0000'})
+                        payload={'action':'activate','code':device['code'],'request_id':'finance-browser-'+str(i)+'-0000'}
+                        if i==0:payload['m3u_url']=ACTIVATION_M3U
+                        api('/api/admin/monthly',payload)
                     page=context.new_page();errors=[]
                     select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
@@ -335,6 +353,7 @@ class BrowserTests(unittest.TestCase):
                     browser.close()
             finally:
                 http.shutdown();http.server_close();thread.join()
+                server.CATALOG_V3.close();server.CATALOG_V3=None
 
     def test_delegated_modalities_mobile(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -791,7 +810,7 @@ class BrowserTests(unittest.TestCase):
                         response=context.request.post(url+path,data=payload)
                         self.assertTrue(response.ok,f'{path}: {response.status}')
                         return response.json()
-                    api('/api/admin/update',{'action':'activate','code':mac,'name':'Browser fixture','days':365})
+                    api('/api/admin/update',{'action':'activate','code':mac,'name':'Browser fixture','days':365,'m3u_url':'http://127.0.0.1:25461/catalog'})
                     admin.set_viewport_size({'width':390,'height':844})
                     admin.locator('#refresh').click()
                     admin.locator('#bottomNav button[data-page="clients"]').click()

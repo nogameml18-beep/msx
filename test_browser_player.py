@@ -14,12 +14,18 @@ from urllib.parse import parse_qs,urlsplit
 
 from playwright.sync_api import sync_playwright,expect
 from catalog_jobs import CatalogJobs
+from test_catalog_api import M3U
 from tv_browser_test_setup import select_startup_profile
 
 import server
 
+ACTIVATION_M3U = "https://example.invalid/activation.m3u"
+
 @contextlib.contextmanager
 def provider(url):
+    if url==ACTIVATION_M3U:
+        yield io.BytesIO(M3U)
+        return
     q=parse_qs(urlsplit(url).query)
     action=q.get('action',[''])[0]
     if not action:result={'user_info':{'auth':1,'status':'Active'}}
@@ -105,9 +111,13 @@ class BrowserTests(unittest.TestCase):
                 response=page.request.post(base+'/api/admin/'+path,headers={'Cookie':login.headers['set-cookie'].split(';')[0]},
                     data=dict(action=action,code=device['mac'],**kwargs))
                 self.assertTrue(response.ok,response.text())
-            admin('activate',name='TV',days=30)
-            admin('add','playlists',name='Teste',url='http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
+                return response.json()
+            admin('activate',name='TV',days=30,m3u_url=ACTIVATION_M3U)
+            job=admin('add','playlists',name='Teste',url='http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
             self.assertTrue(jobs.process_one())
+            selection=page.request.post(base+'/api/device/playlists/select',
+                data={'token':token,'playlist':job['playlist']})
+            self.assertTrue(selection.ok,selection.text())
             expect(page.locator('.homeHero')).to_be_visible(timeout=7500)
             expect(page.locator('#wvHomePreload')).to_have_count(0)
             expect(page.locator('#topNav .nav')).to_have_count(5)
@@ -228,9 +238,13 @@ class BrowserTests(unittest.TestCase):
                     def admin(path,data):
                         result=ctx.request.post(base+'/api/admin/'+path,data=data,headers={'Cookie':cookie})
                         self.assertIn(result.status,(200,202),result.text());return result.json()
-                    admin('update',{'action':'activate','code':mac,'name':'Browser fixture','days':30})
-                    admin('playlists',{'action':'add','code':mac,'name':'Teste Xtream','url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'})
+                    admin('update',{'action':'activate','code':mac,'name':'Browser fixture','days':30,'m3u_url':ACTIVATION_M3U})
+                    job=admin('playlists',{'action':'add','code':mac,'name':'Teste Xtream','url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'})
                     self.assertTrue(jobs.process_one())
+                    token=page.evaluate('localStorage.wv_device_token')
+                    selection=ctx.request.post(base+'/api/device/playlists/select',
+                        data={'token':token,'playlist':job['playlist']})
+                    self.assertTrue(selection.ok,selection.text())
                     page.locator('#check').click()
                     expect(page.locator('#catalog')).to_be_visible()
                     expect(page.locator('.homeHero')).to_be_visible()

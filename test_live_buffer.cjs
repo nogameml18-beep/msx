@@ -23,4 +23,14 @@ for(const [id,max,maxMax,back,timeout,bytes,stall,chase] of [
     ts.stashInitialSize,p.stallMs,ts.liveBufferLatencyChasing],[max,maxMax,back,timeout,bytes,stall,chase]);
   assert.equal(hls.lowLatencyMode,false);assert.equal(hls.startFragPrefetch,true);assert.equal(ts.enableStashBuffer,true)
 }
+// Bootstrap's default balanced must not replace the adaptive Live logic.
+// An explicit low/high default is honored until the TV saves its own choice.
+stored=null;runtime.navigator.connection={downlink:28,rtt:45};runtime.bootConfig={buffer_mode:'balanced'};
+start();assert.equal(runtime.liveBufferProfile().id,'rapido');
+runtime.bootConfig={buffer_mode:'high'};assert.equal(runtime.liveBufferProfile().id,'estavel');
+runtime.liveBufferSet('manual','equilibrado');
+runtime.bootConfig={buffer_mode:'low'};
+start();assert.equal(runtime.liveBufferProfile().id,'equilibrado');
+runtime.liveBufferSet('auto','equilibrado');
+start();assert.equal(runtime.liveBufferProfile().id,'rapido');
 console.log('Automatic inference, recent faults, manual persistence and exact player options passed');

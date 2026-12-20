@@ -29,8 +29,8 @@ class HomeCompositorTests(unittest.TestCase):
                 for rail in ranks.all():
                     expect(rail.locator('.wvPivotTrack .tile')).to_have_count(10)
 
-                first = ranks.first.locator('.tile').first
-                second = ranks.first.locator('.tile').nth(1)
+                films = ranks.first.locator('.tile')
+                first = films.first
                 header = page.locator('#topNav [data-nav=home]')
                 header.focus()
                 page.keyboard.press('ArrowDown')
@@ -40,7 +40,12 @@ class HomeCompositorTests(unittest.TestCase):
                 page.wait_for_function("""()=>[document.querySelector('.wvHomeView'),
                   ...document.querySelectorAll('.wvPivotTrack')].every(el=>
                   el&&el.getAnimations().every(a=>a.playState!=='running'&&a.playState!=='pending'))""")
-                self.install_probe(page)
+                edge = ranks.first.evaluate('''r=>{
+                  const rail=r.getBoundingClientRect();
+                  return [...r.querySelectorAll('.tile')].filter(n=>n.getBoundingClientRect().right<=rail.right-7).length-2
+                }''')
+                films.nth(edge-1).focus()
+                self.install_probe(page,edge)
                 # Use a real keyboard event; the listener registered after app scripts samples
                 # the first frame after dispatch, not a late wait for animations to finish.
                 page.keyboard.press('ArrowRight')
@@ -50,7 +55,7 @@ class HomeCompositorTests(unittest.TestCase):
                 self.assertTrue(immediate['finite'],immediate)
                 self.assertLess(immediate['x'],immediate['before']-5,immediate)
                 self.assertIn('translate3d',immediate['style'])
-                expect(second).to_be_focused()
+                expect(films.nth(edge)).to_be_focused()
 
                 sample = self.burst(page)
                 self.assertTrue(sample['longTaskSupported'],'Chromium must supply real long-task telemetry')
@@ -75,8 +80,8 @@ class HomeCompositorTests(unittest.TestCase):
                 self.assertTrue(all(task['duration']<=180 for task in sample['longTasks']),sample)
                 page.close()
 
-    def install_probe(self,page):
-        page.evaluate("""()=>{
+    def install_probe(self,page,edge):
+        page.evaluate("""edge=>{
           const view=document.querySelector('.wvHomeView');
           const rails=[...view.querySelectorAll('[data-wv-pivot]')].map(rail=>{
             const track=rail.querySelector('.wvPivotTrack');
@@ -108,10 +113,10 @@ class HomeCompositorTests(unittest.TestCase):
             // all app callbacks of that frame, not just callbacks before ours.
             requestAnimationFrame(at=>setTimeout(()=>{
               probe.first={at,before,x:val(),style:film.track.style.transform,
-                           next:document.activeElement===tiles[1],finite:Number.isFinite(val())};
+                           next:document.activeElement===tiles[edge],finite:Number.isFinite(val())};
             },0));
           },true);
-        }""")
+        }""",edge)
 
     def burst(self,page):
         return page.evaluate("""async()=>{
@@ -137,7 +142,7 @@ class HomeCompositorTests(unittest.TestCase):
                 topSafe:r.width>0&&r.height>0&&bar.contains(hit)&&!p.view.contains(bar),
                 maskSafe:movingY>=-1||edge>=r.bottom-1,
                 stableHints:getComputedStyle(p.view).willChange.split(/,\\s*/).includes('transform')&&
-                  p.rails.every(a=>getComputedStyle(a.track).willChange.split(/,\\s*/).includes('transform'))});
+                  p.rails.every(a=>(getComputedStyle(a.track).willChange==='transform')===a.track.contains(document.activeElement))});
               done();
             }));
           }

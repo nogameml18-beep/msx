@@ -73,7 +73,7 @@ class HomeSafeTopTests(unittest.TestCase):
                    const section=document.querySelector('.homeRankings .homeSection').getBoundingClientRect(),
                          clip=getComputedStyle(c).clipPath;
                    return {above,clip,hardTop:box.top>=hbox.bottom-1,
-                           opaque:getComputedStyle(h).backgroundColor==='rgb(0, 0, 0)',
+                           opaque:getComputedStyle(h).backgroundColor==='rgb(17, 22, 43)',
                            first:section.top,top:hbox.bottom};
                 }""")
                 self.assertTrue(clipped['above'] and clipped['opaque'],clipped)

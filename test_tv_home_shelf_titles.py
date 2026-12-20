@@ -103,9 +103,9 @@ class HomeShelfTitlesTests(unittest.TestCase):
         self.assertGreater(tail['first'],0,tail)
         self.assertLessEqual(tail['right'],tail['clipRight']+1,tail)
         self.assertAlmostEqual(tail['left'],first_left,delta=2,msg=str(tail))
-        # At the final group of fully visible cards the shared offset may
-        # stay clamped; it must release in the first frame below the anchor.
-        crossing=tail['first']-1
+        # At the final group of fully visible cards, move in the same frame
+        # when the cursor reaches the safe edge, before it can be clipped.
+        crossing=tail['first']+1
         probe=page.evaluate("""async (index)=>{
           const r=document.querySelector('.homeRankings .rankRail'), track=r.querySelector('.wvPivotTrack');
           const tiles=[...track.querySelectorAll('.tile')], results=[];
