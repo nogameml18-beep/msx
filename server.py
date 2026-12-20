@@ -10927,7 +10927,8 @@ ASSETS['plugin.html'] = (ASSETS['plugin.html']
 
 # Independently version the MSX shell, leaving the Android /tv bytes untouched.
 _msx_cinema_template = with_msx_intent_search(with_msx_series_cinema(
-    with_msx_live_performance(msx_cinema_shell.cinema_movie_polish(ASSETS['msx-tv.html']))))
+    with_msx_live_performance(msx_cinema_shell.cinema_remux_startup(
+        msx_cinema_shell.cinema_movie_polish(ASSETS['msx-tv.html'])))))
 _msx_entry_template = msx_cinema_shell.CINEMA_PATH + '?v=WV_CINEMA_BUILD&from=msx'
 _msx_plugin_template = msx_cinema_shell.with_native_controls(ASSETS['plugin.html'], _msx_entry_template, TV_ENTRY)
 MSX_CINEMA_BUILD = hashlib.sha256((_msx_cinema_template + _msx_plugin_template).encode()).hexdigest()[:10]
@@ -11566,9 +11567,10 @@ class Handler(BaseHTTPRequestHandler):
             (r'Google TV','google_tv'),(r'Android','android'),(r'MSX|Media Station X','msx'))
             if re.search(pattern,ua,re.I)),'unknown')
         agents=re.findall(r'\b(?:Mozilla|AppleWebKit|Chrome|Safari|MSX|Tizen|webOS|Android|Version)[/ ]\d+(?:\.\d+){0,4}\b',ua,re.I)
-        fields={'event':('open','watch','dispatch','return'),'msx_bridge_status':('ready','missing_parent','plugin_not_loaded','timeout'),
+        fields={'event':('open','watch','dispatch','return'),'msx_bridge_status':('ready','missing_parent','plugin_not_loaded','timeout','not_required'),
                 'handoff_mode':('direct_tvx_plugin','backend_msx_return','android_native_bridge','web_remux')}
-        if any(d.get(k) not in values for k,values in fields.items()) or type(d.get('window_is_top')) is not bool:
+        if (any(d.get(k) not in values for k,values in fields.items()) or type(d.get('window_is_top')) is not bool
+                or d.get('msx_bridge_status')=='not_required' and d.get('handoff_mode')!='web_remux'):
             return self.send(400,{'error':'Diagnóstico inválido'})
         ref=str(d.get('referrer',''))[:200]
         if not re.fullmatch(r'https?://(?:www\.)?msx\.benzac\.de/(?:index\.html)?',ref) and ref not in (
@@ -12121,10 +12123,12 @@ class Handler(BaseHTTPRequestHandler):
         if not service:return self.send(404,b'','text/plain')
         return service.serve(self,path,TV_MEDIA)
 
-    def native_relay_log(self,status,stage):
+    def native_relay_log(self,status,stage,*,wait_ms=None):
         if self.rate('native-relay-diagnostic',1200,60):
             # No request URL, query, token, hostname, or origin supplied by a client.
-            print('msx_vod relay '+json.dumps({'method':self.command,'status':status,'stage':stage}),flush=True)
+            item={'method':self.command,'status':status,'stage':stage}
+            if wait_ms is not None:item['wait_ms']=wait_ms
+            print('msx_vod relay '+json.dumps(item),flush=True)
 
     def native_relay_origin(self,internal=False):
         origins=self.headers.get_all('Origin',[])
@@ -12227,8 +12231,17 @@ class Handler(BaseHTTPRequestHandler):
                     if reader is None:return fail(503,'REMUX_PREPARING','Preparando reprodução compatível')
                 if internal:
                     remux=vod_remux_http.for_handler(self)
-                    reader=relay_access.enter_context(remux.internal_input(row,url,self.connection))
-                    if reader is None:return fail(503,'INPUT_WAIT_TIMEOUT','A origem não liberou a leitura no prazo')
+                    wait_started=time.monotonic()
+                    try:
+                        reader=relay_access.enter_context(remux.internal_input(row,url,self.connection))
+                    except ConnectionAbortedError:
+                        self.close_connection=True
+                        return
+                    input_wait_ms=round((time.monotonic()-wait_started)*1000)
+                    if reader is None:
+                        self.native_relay_log(503,'INPUT_WAIT_TIMEOUT',wait_ms=input_wait_ms)
+                        return self.send(503,{'error':'A origem não liberou a leitura no prazo'})
+                    if not self.authorized_tv_media(row):raise PermissionError('Sessão inválida')
                 def track_media_socket(sock):
                     if reader:reader.track(sock)
                     TV_MEDIA.track_socket(row,sock)
@@ -12271,7 +12284,8 @@ class Handler(BaseHTTPRequestHandler):
                         'Access-Control-Expose-Headers':'Accept-Ranges, Content-Length, Content-Range, Content-Type'})
                     status=200 if head_length is not None else response.status
                     if native:self.native_relay_log(status,'REMUX_INPUT' if internal else
-                        'HEAD_RANGE_FALLBACK' if head_length is not None else 'PROGRESSIVE_VOD' if progressive_vod else 'MEDIA')
+                        'HEAD_RANGE_FALLBACK' if head_length is not None else 'PROGRESSIVE_VOD' if progressive_vod else 'MEDIA',
+                        wait_ms=input_wait_ms if internal else None)
                     self.send_response(status)
                     for key,value in headers.items():self.send_header(key,value)
                     started=True;self.end_headers();self.close_connection=True

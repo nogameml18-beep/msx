@@ -90,7 +90,7 @@ class ActualMsxRemux(unittest.TestCase):
               MediaSource.isTypeSupported=function(mime){return !/hvc1|hev1/i.test(mime)&&mse.call(this,mime)};
             """)
             page.set_default_timeout(15000)
-            page.goto(origin+'/tv?from=msx')
+            page.goto(origin+server.MSX_CINEMA_ENTRY)
             page.locator('#wvEntryProfiles button').first.click()
             page.locator('#topNav [data-nav=movie]').click()
             page.locator('#content .wvVodCard, #content .tile').get_by_text(title,exact=True).first.click()
@@ -109,6 +109,7 @@ class ActualMsxRemux(unittest.TestCase):
             self.assertLessEqual(height,720)
             self.assertAlmostEqual(width/height,3824/1584,places=2)
             status=page.request.post(origin+'/api/device/vod/remux/status',data={'token':self.token,'session':media['session']}).json()
+            self.assertEqual(status['package'],'validated')
             self.assertGreaterEqual(status['progress']['segments'],1)
             with page.expect_response('**/api/device/vod/remux/stop'):
                 page.keyboard.press('Escape')

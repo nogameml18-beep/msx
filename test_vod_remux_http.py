@@ -189,13 +189,72 @@ class RemuxHttpTests(unittest.TestCase):
                                        extra={'Range':'bytes=0-11'})[0],206)
 
 
+    def test_owned_start_waits_for_stale_reader_without_opening_second_upstream(self):
+        from vod_remux_http import RemuxHttp
+        service=RemuxHttp(55443)
+        self.addCleanup(service.close)
+        row=SimpleNamespace(device='fixture',owner='owner',revision='revision',tokenhash='ticket-owner')
+        upstream='http://fixture.invalid/studio.mp4'
+        source=service.source_key(row,upstream)
+        first_peer,first=socket.socketpair()
+        next_peer,next_conn=socket.socketpair()
+        for sock in (first_peer,first,next_peer,next_conn):self.addCleanup(sock.close)
+        acquired=threading.Event()
+        with service.prepare(source,row.tokenhash,0,None,'compat'):
+            with patch.object(service,'input_wait_seconds',.12,create=True),patch.object(
+                    service,'startup_input_wait_seconds',.5,create=True):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    def pending():
+                        with service.internal_input(row,upstream,next_conn) as entry:
+                            if entry is not None:acquired.set()
+                    with service.internal_input(row,upstream,first) as old:
+                        self.assertIsNotNone(old)
+                        waiter=pool.submit(pending)
+                        time.sleep(.23)
+                        self.assertIs(service.inputs[source],old)
+                        self.assertFalse(acquired.is_set())
+                    waiter.result(timeout=1)
+                    self.assertTrue(acquired.is_set())
+
+    def test_startup_grace_does_not_apply_to_another_owner(self):
+        from vod_remux_http import RemuxHttp
+        service=RemuxHttp(55443)
+        self.addCleanup(service.close)
+        row=SimpleNamespace(device='fixture',owner='owner',revision='revision',tokenhash='ticket-owner')
+        upstream='http://fixture.invalid/studio.mp4'
+        source=service.source_key(row,upstream)
+        peer,held=socket.socketpair()
+        standby,waiter=socket.socketpair()
+        for sock in (peer,held,standby,waiter):self.addCleanup(sock.close)
+        with patch.object(service,'input_wait_seconds',.05),patch.object(service,'startup_input_wait_seconds',2.0):
+            with service.prepare(source,'different-owner',0,None,'compat'),service.internal_input(row,upstream,held):
+                begin=time.monotonic()
+                with service.internal_input(row,upstream,waiter) as denied:
+                    self.assertIsNone(denied)
+                self.assertLess(time.monotonic()-begin,.8)
+
+    def test_abandoned_waiter_never_admits_origin_even_after_holder_leaves(self):
+        from vod_remux_http import RemuxHttp
+        service=RemuxHttp(55443)
+        self.addCleanup(service.close)
+        row=SimpleNamespace(device='fixture',owner='owner',revision='revision',tokenhash='ticket-owner')
+        upstream='http://fixture.invalid/studio.mp4'
+        peer,held=socket.socketpair()
+        departed,waiter=socket.socketpair()
+        for sock in (peer,held,departed,waiter):self.addCleanup(sock.close)
+        departed.close()
+        with service.internal_input(row,upstream,held):
+            with self.assertRaises(ConnectionAbortedError):
+                with service.internal_input(row,upstream,waiter):
+                    self.fail('disconnected FFmpeg request was admitted')
+
     def test_loopback_releases_abandoned_probe_before_second_upstream(self):
         source,_=self.sample()
         args={'token':self.token,'native_video_url':source}
         self.assertEqual(self.post('vod/remux/probe',args)[0],200)
         service=self.http.wv_remux
         self.addCleanup(service.close)
-        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision')
+        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision',tokenhash='owner')
         upstream='http://fixture.invalid/video.mkv'
         ready=threading.Event()
 
@@ -229,7 +288,7 @@ class RemuxHttpTests(unittest.TestCase):
     def test_preparation_cancels_stale_progressive_reader_and_waits_for_release(self):
         from vod_remux_http import RelayAccess, RemuxHttp
         import socket
-        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision')
+        row=SimpleNamespace(device='fixture',owner='fixture',revision='revision',tokenhash='owner')
         upstream='http://fixture.invalid/title.mkv'
         access=RelayAccess()
         service=RemuxHttp(55443,access=access)
