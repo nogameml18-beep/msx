@@ -76,8 +76,8 @@ def image(value,size):
 
 def public_tmdb_art(raw,backdrop=False):
     if not isinstance(raw,str):return ''
-    candidate=re.fullmatch(r'https://image\.tmdb\.org/t/p/(?:w\d+|original)(/[A-Za-z0-9_-]{1,100}\.jpg)',raw)
-    return image(candidate[1],'w780' if backdrop else 'w185') if candidate else ''
+    candidate=re.fullmatch(r'https?://image\.tmdb\.org/t/p/(?:[wh]\d+|original)(/[A-Za-z0-9_-]{1,100}\.(?:jpe?g|png|webp|avif))',raw,re.I)
+    return 'https://image.tmdb.org/t/p/'+('w780' if backdrop else 'w185')+candidate[1] if candidate else ''
 
 
 def rows(value,limit):

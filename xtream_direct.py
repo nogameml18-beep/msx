@@ -649,7 +649,8 @@ class XtreamDirect:
             ext=str(row.get('container_extension') or 'mp4')
             if not SAFE_EXT.fullmatch(ext):return None
             return dict(id=stream_id,kind='movie',direct=True,category=group,category_name=names[group],
-                        name=str(row.get('name') or 'Sem título')[:240],logo=row.get('stream_icon') or '',
+                        name=str(row.get('name') or 'Sem título')[:240],
+                        logo=row.get('stream_icon') or row.get('poster') or row.get('cover') or row.get('logo') or '',
                         year=row.get('year') or row.get('releaseDate') or row.get('releasedate') or '',
                         token=self._token(owner,revision,'movie',stream_id,ext))
         item=None

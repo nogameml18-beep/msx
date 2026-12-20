@@ -28,7 +28,7 @@ class MovieDetailsUITests(unittest.TestCase):
         return page
 
     def data(self):
-        return dict(title='Cinema 4K', original_title='Cinema', release_date='2020-06-24',
+        return dict(title='Cinema 4K (2020)', original_title='Cinema', release_date='2020-06-24',
                     year=2020, genres=['Drama','Ação'], runtime_minutes=124,
                     certification='16', rating=7.2, vote_count=2450, countries=['Brasil'],
                     studios=['WhoVision'], tagline='Uma história', overview='Uma sinopse.',
@@ -45,10 +45,13 @@ class MovieDetailsUITests(unittest.TestCase):
         for size in [(960,540),(1280,720),(1920,1080)]:
             with self.subTest(size=size):
                 page=self.open(*size)
-                self.show(page,self.data(),{'progress':.45,'favorite':False})
+                self.show(page,self.data(),{'progress':.45,'favorite':False,'canLater':True})
                 expect(page.locator('#wvMovieDetails')).to_be_visible()
                 expect(page.locator('#detailPlay')).to_have_css('background-color','rgb(229, 9, 20)')
-                expect(page.get_by_role('heading',name='Cinema 4K')).to_be_visible()
+                expect(page.get_by_role('heading',name='Cinema 4K',exact=True)).to_be_visible()
+                buttons=[page.locator('#'+name).bounding_box() for name in ('detailPlay','detailFav','detailLater')]
+                self.assertEqual(len({b['y'] for b in buttons}),1)
+                self.assertTrue(all(a['x']+a['width']<b['x'] for a,b in zip(buttons,buttons[1:])))
                 expect(page.get_by_text('★ 7,2',exact=True)).to_be_visible()
                 expect(page.get_by_text('24 de junho de 2020',exact=True)).to_be_attached()
                 expect(page.get_by_text('16 anos',exact=True)).to_be_attached()
@@ -63,6 +66,13 @@ class MovieDetailsUITests(unittest.TestCase):
                 self.assertEqual(page.evaluate('actions[1][2]'),True)
                 page.evaluate('film.patch(null,{favorite:true})')
                 expect(page.locator('.wvmdFocused')).to_have_text('★ Favoritado')
+                for _ in range(4):
+                    page.keyboard.press('ArrowDown')
+                expect(page.locator('.wvmdFocused')).to_have_attribute('id','wvMovieCategory')
+                page.wait_for_function('''()=> {
+                  const about=document.querySelector('.wvmdAbout').getBoundingClientRect();
+                  return about.top>=0 && about.bottom<=innerHeight && document.querySelector('#wvMovieDetails').scrollTop===0;
+                }''')
                 page.keyboard.press('Escape')
                 self.assertEqual(page.evaluate('actions[2][0]'),'back')
 

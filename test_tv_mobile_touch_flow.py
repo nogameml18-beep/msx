@@ -31,8 +31,9 @@ class MobileTouchFlowTests(unittest.TestCase):
                 self.assert_back_target(movie_back,width,height)
                 expect(button).to_be_hidden()  # The film owns one back affordance.
                 panel=detail.locator('#wvMovieDetails').bounding_box()
-                nav=page.locator('#mobileNav').bounding_box()
-                self.assertLessEqual(panel['y']+panel['height'],nav['y'])
+                expect(page.locator('#mobileNav')).to_be_hidden()
+                self.assertEqual(panel['y'],0)
+                self.assertEqual(panel['height'],height)
                 detail.locator('#detailTitle').tap()
                 expect(detail).to_be_visible()
                 movie_back.tap()
