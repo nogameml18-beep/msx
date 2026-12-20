@@ -59,6 +59,37 @@ class MsxSeriesCinemaTests(unittest.TestCase):
         """], input=json.dumps(routes), text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_detail_open_selects_one_metadata_owner(self):
+        ordinary = server.ASSETS["msx-tv.html"]
+        cinema = server.ASSETS["msx-cinema.html"]
+        # Exercise the actual opening prologue before its shared Xtream
+        # branch, with Cinema both claiming and declining the same open.
+        tail = "if(i.direct&&(i.kind==='movie'||i.kind==='series'))"
+        start = "show('detail',true);"
+        def block(html):
+            body = html.split("function details(i)", 1)[1]
+            return body.partition(start)[1] + body.partition(start)[2].split(tail,1)[0]
+        script = """
+            const assert=require('node:assert/strict'),vm=require('node:vm');
+            const [ordinary,cinema]=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+            function calls(src, claimed){
+                const events=[];
+                vm.runInNewContext('(function(i){'+src+'events.push("provider")})({kind:"series",direct:true})',{
+                    events, show(){}, detailCurrent:()=>true,
+                    wvMsxSeriesStart:()=>{events.push("cinema");return claimed},
+                    wvParitySeriesOpen:()=>events.push("parity"),
+                    $:()=>({focus:()=>events.push("focus")})
+                });
+                return events;
+            }
+            assert.deepEqual(calls(ordinary,true),["focus","parity","provider"]);
+            assert.deepEqual(calls(cinema,true),["cinema"]);
+            assert.deepEqual(calls(cinema,false),["cinema","focus","parity","provider"]);
+        """
+        result = subprocess.run(["node","-e",script],input=json.dumps([block(ordinary),block(cinema)]),
+                                text=True,capture_output=True)
+        self.assertEqual(0,result.returncode,result.stderr)
+
     def test_isolated_presentation_and_es5(self):
         ordinary = server.ASSETS["msx-tv.html"]
         cinema = msx_series_cinema.apply(ordinary)
