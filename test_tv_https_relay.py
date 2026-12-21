@@ -564,7 +564,12 @@ class TvHttpsRelayTests(unittest.TestCase):
                 page.wait_for_function('''selector=>{const v=document.querySelector(selector);return v===window.unifiedVideo && v.videoWidth>0 && v.videoHeight>0 && v.readyState>=2 && !v.paused && getComputedStyle(v).opacity==='1'}''',arg=selector,timeout=12000)
             page.evaluate("window.unifiedVideo=document.querySelector('#video');window.unifiedGrid=document.querySelector('.liveCinema')")
             first=channels.first
-            first.focus(); page.keyboard.press('Enter');decoded('#play.wvLiveDocked #video')
+            # Selecting the category already starts the first channel.
+            # Enter on that active row can promote it before its first frame;
+            # prove the docked preview first, then test Enter/fullscreen below.
+            expect(first).to_have_class(re.compile(r'\bselected\b'))
+            first.focus()
+            decoded('#play.wvLiveDocked #video')
             expected='/quality/uhd.ts'
             preview_socket=self.quality_connections[expected][-1]
             self.assertFalse(any(self.quality_connections.get('/quality/'+key+'.ts') for key in ('ufhd','uhevc','u4k')))

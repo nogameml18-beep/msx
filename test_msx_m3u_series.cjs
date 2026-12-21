@@ -41,6 +41,7 @@ for (const [name, expected] of [
   ['1 Contra Todos - S01E01 - A Justiça é Cega', 'E01 · A Justiça é Cega'],
   ['1 Contra Todos - S01E01 - S01E01 - A Justiça é Cega', 'E01 · A Justiça é Cega'],
   ['Episódio 1 · E01 · A Justiça é Cega', 'E01 · A Justiça é Cega'],
+  ['Episódio 1 · 1 Contra Todos - S01E01 - A Justiça é Cega', 'E01 · A Justiça é Cega'],
   ['S01E01', 'E01'],
   ['Episódio', 'E01'],
   ['1 Contra Todos S01E01 - [4K]', 'E01'],

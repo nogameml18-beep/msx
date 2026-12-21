@@ -168,7 +168,7 @@ function wvSeriesRefresh(s){
  $('detailTitle').textContent=title.replace(/\s*[([](?:19|20)\d{2}[)\]]\s*$/,'');
  var backdrop=homeArtSize(m.backdrop||homeSnapshotSafeArt(i,'backdrop'),'backdrop');
  $('detailArt').style.backgroundImage=backdrop?'url('+JSON.stringify(backdrop)+')':'';
- $('detailSynopsis').textContent=m.overview||i.plot||i.synopsis||(s.metaDone?'Sem sinopse para esta série.':'');
+ $('detailSynopsis').textContent=m.overview||i.plot||i.synopsis||'';
  wvSeriesButtonState(s);wvMsxSeriesMeasure()
 }
 function wvSeriesInitials(name){
@@ -176,17 +176,18 @@ function wvSeriesInitials(name){
   .replace(/[^A-Za-zÀ-ÖØ-öø-ÿ ]/g,' ').trim().split(/\s+/);
  return words.slice(0,2).map(function(word){return word.charAt(0)}).join('').toUpperCase()||'S'
 }
-function wvSeriesImage(box,urls){
- if(!urls.length)return;
- var img=el('img'),index=0;img.alt='';img.setAttribute('referrerpolicy','no-referrer');
+function wvSeriesImage(box,urls,row){
+ if(!urls.length&&!row)return;
+ var img=el('img'),index=0,attempted=false;img.alt='';img.setAttribute('referrerpolicy','no-referrer');
  box.classList.add('wvSeriesMediaLoading');
  img.onload=function(){box.classList.remove('wvSeriesMediaLoading');box.classList.add('wvSeriesMediaLoaded')};
- img.onerror=function(){
-  index++;
-  if(urls[index])img.src=urls[index];
-  else{box.classList.remove('wvSeriesMediaLoading');if(img.parentNode)img.parentNode.removeChild(img)}
- };
- box.appendChild(img);img.src=urls[0]
+ function missing(){box.classList.remove('wvSeriesMediaLoading');if(img.parentNode)img.parentNode.removeChild(img)}
+ function fallback(){
+  if(!row||attempted){missing();return}attempted=true;
+  wvCatalogPosterFallback(row,img).then(function(src){if(src&&urls.indexOf(src)<0&&img.isConnected)img.src=src;else missing()},missing)
+ }
+ img.onerror=function(){index++;if(urls[index])img.src=urls[index];else fallback()};
+ box.appendChild(img);if(urls.length)img.src=urls[0];else Promise.resolve().then(fallback)
 }
 function wvSeriesRail(section){
  var rail=el('div','wvSeriesRail'),track=el('div','wvSeriesRailTrack');
@@ -198,7 +199,7 @@ function wvSeriesCards(section,rows,open){
   var b=btn('',function(){open(row,b)}),cover=el('span','wvSeriesCover');
   cover.appendChild(el('span','wvSeriesInitials',wvSeriesInitials(row.name)));
   b.id='wvSeriesCard'+section.dataset.rail+index;b.setAttribute('aria-label',row.name);
-  wvSeriesImage(cover,wvMoviePosters(row));b.appendChild(cover);b.appendChild(el('span','wvSeriesName',wvSeriesTitle(row.name)));
+  wvSeriesImage(cover,wvMoviePosters(row),row);b.appendChild(cover);b.appendChild(el('span','wvSeriesName',wvSeriesTitle(row.name)));
   track.appendChild(b)
  })
 }
@@ -423,13 +424,14 @@ function wvMsxM3uSeriesTitle(value){
  return {title:title,key:wvSeriesKey(title),season:Number(m[1]||m[3]),episode:episode,
      episode_title:name.slice(m.index+m[0].length).replace(/^[\s.·:|\-_]+/,'')}
 }
+var wvSeriesEpisodeLead=/^\s*(?:(?:[ST]\d{1,3}\s*[EX]\d{1,3}|\d{1,3}x\d{1,3}|(?:epis[oó]dio\s*|E)\d{1,3})(?=$|[\s.·:|\-_])[\s.·:|\-_]*)+/i;
 function wvSeriesEpisode(raw,seriesName,number){
- var part=wvMsxM3uSeriesTitle(raw.name), season=raw.season,episode=raw.episode,
-     title=String(raw.name||'').trim(),code;
+ var title=String(raw.name||'').trim(), code,part=wvMsxM3uSeriesTitle(title.replace(wvSeriesEpisodeLead,'')),
+     season=raw.season,episode=raw.episode;
  if(!/^\d{1,3}$/.test(String(season)))season=part?part.season:1;
  if(!episode||!/^\d{1,3}$/.test(String(episode))||Number(episode)<=0)episode=part&&part.episode||number;
  if(part&&(!part.title||wvSeriesKey(part.title)===wvSeriesKey(seriesName)||!raw.direct))title=part.episode_title;
- title=title.replace(/^\s*(?:(?:[ST]\d{1,3}\s*[EX]\d{1,3}|\d{1,3}x\d{1,3}|(?:epis[oó]dio\s*|E)\d{1,3})(?=$|[\s.·:|\-_])[\s.·:|\-_]*)+/i,'');
+ title=title.replace(wvSeriesEpisodeLead,'');
  code=Number(episode);
  if(/^(?:epis[oó]dio|[\[\s]*(?:4K|UHD|FHD|HD|HDR10|HDR|2160p|1080p)[\]\s]*)$/i.test(title))title='';
  return {series_title:seriesName,season_number:Number(season),episode_number:code,episode_title:title}

@@ -107,9 +107,11 @@ class TizenActivationTests(unittest.TestCase):
             page.locator('#check').click()
         self.assertEqual(status.value.json()['catalog_state'],'loading')
         self.assertEqual(status.value.request.headers.get('cache-control'),'no-cache')
-        expect(page.locator('#activation')).to_be_hidden()
-        expect(page.locator('#wvLinkedRecovery')).to_contain_text('A lista está sendo preparada')
-        expect(page.locator('#wvLinkedRecovery')).to_contain_text('A verificação continua automaticamente')
+        # An active license no longer opens the catalogue while the approved
+        # playlist is waiting in the import queue.
+        expect(page.get_by_role('heading',name='Sincronizando lista')).to_be_visible()
+        expect(page.locator('#catalog')).to_be_hidden()
+        expect(page.get_by_role('progressbar',name='Progresso da sincronização')).to_be_visible()
         self.assertTrue(jobs.process_one())
         self.assert_home(page)
 

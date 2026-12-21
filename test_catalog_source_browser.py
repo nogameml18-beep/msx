@@ -1,0 +1,93 @@
+"""Catalog provider artwork takes precedence in both supported web entries."""
+import base64
+import json
+import unittest
+
+from playwright.sync_api import expect
+
+import test_tv_home_profile_cache as fixture
+
+PIXEL = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX9sAAAAASUVORK5CYII=')
+ORIGIN_ART = '/api/device/artwork-thumb/' + 'a'*32
+BROKEN_ART = '/api/device/artwork-thumb/' + 'b'*32
+FALLBACK = 'https://image.tmdb.org/t/p/w185/verified.jpg'
+
+
+class CatalogSourceBrowserTests(unittest.TestCase):
+    setUp = fixture.HomeTvProfileCacheTests.setUp
+    open_page = fixture.HomeTvProfileCacheTests.open_page
+    auto_profile = True
+
+    def test_grid_paints_provider_then_fallback_in_msx_and_android(self):
+        matrix = [
+            ('/msx/cinema', 'wv_native_token', 960, 540, False),
+            ('/msx/cinema', 'wv_native_token', 1280, 720, False),
+            ('/tv', 'wv_device_token', 1920, 1080, False),
+            ('/tv', 'wv_device_token', 360, 800, True),
+            ('/tv', 'wv_device_token', 390, 844, True),
+        ]
+        for path, token_key, width, height, mobile in matrix:
+            with self.subTest(path=path,width=width):
+                page = self.open_page(has_touch=mobile, user_agent=(
+                    'Mozilla/5.0 (Linux; Android 11; Mobile) Chrome/120.0 Safari/537.36'
+                    if mobile else 'Mozilla/5.0 (Linux; Android 5.1.1; AFTM) Chrome/59 Safari/537.36 MSX'
+                    if width==960 else 'SMART-TV Tizen MSX' if path.startswith('/msx')
+                    else 'Mozilla/5.0 (Linux; Android 11; Android TV) Chrome/120.0 Safari/537.36'))
+                if width == 960:
+                    page.context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {'rate':6})
+                page.set_viewport_size({'width':width,'height':height})
+                page.add_init_script(f'localStorage.setItem({json.dumps(token_key)},{json.dumps(self.device["token"])});')
+                if path == '/tv':
+                    platform = 'android_mobile' if mobile else 'android_tv'
+                    page.add_init_script(f'window.WhoVisionNative={{getPlatform:function(){{return "{platform}"}}}};')
+                page.route('**'+ORIGIN_ART, lambda rt: rt.fulfill(content_type='image/png', body=PIXEL))
+                page.route('**'+BROKEN_ART, lambda rt: rt.fulfill(status=404))
+                page.route(FALLBACK, lambda rt: rt.fulfill(content_type='image/png', body=PIXEL))
+                seen = []
+                def artwork(rt):
+                    args = rt.request.post_data_json
+                    if args.get('artwork_only'):
+                        seen.append(args['id'])
+                        rt.fulfill(json={'poster':FALLBACK} if args['id'] in ('402','403') else {})
+                    else:
+                        rt.fulfill(json={})
+                page.route('**/api/device/movie/details', artwork)
+                rows = [dict(id=str(401 + n), kind='movie', name=name,
+                             category='801', **({'thumb':thumb} if thumb else {}))
+                        for n, (name, thumb) in enumerate([
+                            ('A Capa do provedor',ORIGIN_ART), ('B Capa quebrada',BROKEN_ART),
+                            ('C Sem capa no provedor',''), ('D Sem arte em nenhuma fonte','')])]
+                def browse(rt):
+                    args = rt.request.post_data_json
+                    table = rows if args.get('category') == '801' else []
+                    rt.fulfill(json={'version':self.revision,'total':len(table),'catalog_total':0,
+                        'partial_all':True,'items':table,
+                        'categories':[{'id':'801','name':'Em Alta','count':len(rows)}]})
+                page.route('**/api/device/catalog/vod-browse', browse)
+                if mobile:
+                    page.route('**/api/device/xtream/categories', lambda r:r.fulfill(
+                        json=[{'id':'801','name':'Em Alta'}]))
+                    page.route('**/api/device/xtream/page', lambda r:r.fulfill(
+                        json={'version':self.revision,'items':rows,'count':len(rows),'next':None}))
+                page.goto(self.origin + path)
+                expect(page.locator('#wvHomePreload')).to_have_count(0, timeout=9000)
+                tab = page.locator(f'{"#mobileNav" if mobile else "#topNav"} [data-nav=movie]')
+                tab.click()
+                if not mobile:
+                    category = page.locator('[data-vod-category="group:801"]')
+                    expect(category).to_be_visible(timeout=9000)
+                    category.click()
+                def image(title):
+                    return page.get_by_role('button',name=title,exact=True).locator('img.wvVodPoster, .poster img')
+                for title, src in [(rows[0]['name'],ORIGIN_ART), (rows[1]['name'],FALLBACK), (rows[2]['name'],FALLBACK)]:
+                    img = image(title)
+                    expect(img).to_have_attribute('src',src,timeout=9000)
+                    expect(img).to_be_visible()
+                    geom = img.evaluate('node=>[node.naturalWidth,node.getBoundingClientRect().width,node.getBoundingClientRect().height]')
+                    self.assertGreater(geom[0],0)
+                    if not mobile:
+                        self.assertAlmostEqual(geom[2]/geom[1],1.5,delta=.04)
+                self.assertNotIn('401',seen)
+                expect(page.get_by_text('Lista geral indisponível. Escolha uma categoria.')).not_to_be_visible()
+                expect(page.get_by_text('O provedor não fornece a lista completa.',exact=False)).not_to_be_visible()
+                self.assertFalse(image(rows[3]['name']).is_visible())

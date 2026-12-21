@@ -1,5 +1,6 @@
 """MSX-only virtual focus, artwork, and season-picker regression checks."""
 import io
+import time
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +8,39 @@ from playwright.sync_api import expect
 
 import server
 import test_tv_vod_virtual_catalog as catalog_fixture
+import test_catalog_api as api_fixture
+
+
+class MsxSeriesTitleEndpointTests(unittest.TestCase):
+    setUp = api_fixture.ApiTests.setUp
+    tearDown = api_fixture.ApiTests.tearDown
+    post = api_fixture.ApiTests.post
+
+    def test_imported_series_title_uses_explicit_metadata_not_every_numeric_prefix(self):
+        _, device, _ = self.post('/api/device/register', {})
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=? WHERE code=?',
+                       (int(time.time()) + 3600, device['code']))
+        m3u = """#EXTM3U
+#EXTINF:-1 group-title="Séries" series-title="Contra Todos",1 CONTRA TODOS S01E01 - A Justiça é Cega
+https://example.invalid/series/1.mp4
+#EXTINF:-1 group-title="Séries" series-title="3 Body Problem",3 Body Problem S01E01 - Countdown
+https://example.invalid/series/2.mp4
+#EXTINF:-1 group-title="Séries",24 Horas S01E01 - Midnight
+https://example.invalid/series/3.mp4
+""".encode()
+        store = server.CATALOG_V3.store
+        store.import_stream(device['code'], io.BytesIO(m3u))
+        version = store.summary(device['code'])['version']
+        rows = store.page(device['code'], kind='series', version=version)['items']
+        expected = ('Contra Todos', '3 Body Problem', '24 Horas')
+        self.assertEqual(len(rows), len(expected))
+        with patch.object(server.MOVIE_METADATA, 'series', return_value=None):
+            for row, title in zip(rows, expected):
+                status, result, _ = self.post('/api/device/msx/series/details', {
+                    'token': device['token'], 'version': version, 'seq': row['seq']})
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result['title'], title)
 
 
 class MsxSeriesControlsTests(unittest.TestCase):

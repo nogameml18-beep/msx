@@ -2,6 +2,7 @@
 import unittest
 
 from playwright.sync_api import expect
+from tv_focus_fixture import register_focus_device
 from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_profile_cache as fixture
@@ -13,6 +14,7 @@ class HomeFocusPaintTests(unittest.TestCase):
     open_page = fixture.HomeTvProfileCacheTests.open_page
     home = fixture.HomeTvProfileCacheTests.home
     seed = fixture.HomeTvProfileCacheTests.seed
+    register_fixture_device = register_focus_device
     checkpoint = fixture.HomeTvProfileCacheTests.checkpoint
     settings = settings_fixture.TvPerformanceModeTests.settings
 
@@ -52,13 +54,16 @@ class HomeFocusPaintTests(unittest.TestCase):
           '.wvHomeView,.wvPivotTrack')).every(n=>n.getAnimations().every(a=>a.playState==='finished'))""")
 
     def test_white_focus_in_both_modes_at_all_tv_sizes(self):
-        page = self.page
-        self.seed()
         for width, height in ((960,540), (1280,720), (1920,1080)):
             for lite in (False, True):
                 with self.subTest(size=(width,height), performance_mode=lite):
+                    # Each run really deletes the checkpoint, including its
+                    # cloud copy. Re-seeding the same device would only supply
+                    # stale local state superseded by that remote tombstone.
+                    page = self.page = self.open_page()
+                    self.register_fixture_device()
+                    self.seed()
                     page.set_viewport_size({'width':width,'height':height})
-                    page.add_init_script('localStorage.removeItem("wv_performance_mode_v1")')
                     page.goto(self.origin+'/tv?from=msx')
                     self.home(page)
                     if lite:
@@ -110,6 +115,7 @@ class HomeFocusPaintTests(unittest.TestCase):
                     self.assert_ring(page,surprise)
                     page.keyboard.press('ArrowRight')
                     self.assert_ring(page,page.locator('#wvLaterShortcut'))
+                    page.close()
 
     def test_both_next_shelves_load_without_first_descent(self):
         page = self.page
