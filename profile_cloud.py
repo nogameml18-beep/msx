@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 from sqlite3 import complete_statement
 import time
 
@@ -13,12 +14,22 @@ import credits
 from parental_categories import adult_category
 
 PATH='/api/device/profile-cloud'
+PRESENCE_PATH=PATH+'/presence'
+PRESENCE_TTL=100
+_PRESENCE_LIMIT=4096
+_PRESENCE_PEERS=32
+_PRESENCE_ACTIONS=('check','claim','heartbeat','release')
+_PRESENCE_LOCK=threading.Lock()
+_PRESENCE={}
+_presence_clock=time.monotonic
+
 _TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
 _VERSION=re.compile(r'(?:[a-f0-9]{32}|[a-f0-9]{64})')
 _IDENT=re.compile(r'[0-9]{1,18}')
 _PROFILE=re.compile(r'[a-z0-9_-]{1,60}')
 _KEY=re.compile(r'[a-f0-9]{64}')
 _ACCOUNT=re.compile(r'[a-f0-9]{32}')
+_PRESENCE_SESSION=re.compile(r'[a-f0-9]{32}')
 _KINDS=('profile','settings','favorite','progress')
 _MEDIA=('movie','series','episode','live')
 _NUMBERED=re.compile(r'\b[st](\d{1,3})[ ._-]*e(\d{1,4})\b',re.I)
@@ -192,6 +203,105 @@ def _scope(db,catalog,hashed,version):
         if legacy!='[]' and _hash(legacy)==version:
             return Scope(code,owner,version,'legacy',legacy=legacy)
     raise Problem(409,'Lista alterada; atualize o catálogo')
+
+
+@dataclass(frozen=True)
+class _Presence:
+    account: str
+    profile: str
+    version: str
+    session: str
+    binding: str
+    expires: float
+
+
+def _presence_binding(tokenhash):
+    # Revoked/recovered bearers stop advertising presence immediately; never
+    # store bearer strings or return peer identities to another client.
+    return _hash('profile-presence:'+tokenhash)
+
+
+def _presence_result(*,in_use=False,active=False):
+    return {'in_use':in_use,'conflict':in_use,'active':active,'ttl_seconds':PRESENCE_TTL}
+
+
+def _presence_peer(db,catalog,device,lease):
+    authorized=db.execute("""SELECT d.tokenhash,m.account,m.cohort,
+                COALESCE(x.group_id,-1) AS current_cohort
+            FROM devices d JOIN profile_cloud_member m ON m.device=d.code
+            LEFT JOIN client_meta x ON x.code=d.code WHERE d.code=?""",(device,)).fetchone()
+    if (not authorized or authorized['account']!=lease.account or authorized['cohort']!=authorized['current_cohort']
+            or _presence_binding(authorized['tokenhash'])!=lease.binding):
+        return False
+    try:
+        return _scope(db,catalog,authorized['tokenhash'],lease.version).code==device
+    except Problem:
+        return False
+
+
+def execute_presence(connect,catalog,token,version,rate,body):
+    """Advisory profile usage, scoped to existing explicitly linked accounts.
+
+    Leases are memory-only, bounded, and expire automatically if a page or
+    service goes away. They never alter any profile records or deny playback.
+    """
+    if not isinstance(token,str) or not _TOKEN.fullmatch(token):
+        raise Problem(401,'Dispositivo não registrado')
+    if (not isinstance(version,str) or not _VERSION.fullmatch(version) or not isinstance(body,dict)
+            or set(body)!={'version','profile','session','action'} or body.get('version')!=version):
+        _reject('Dados de presença inválidos')
+    profile,session,action=body['profile'],body['session'],body['action']
+    if (not isinstance(profile,str) or not _PROFILE.fullmatch(profile) or not isinstance(session,str)
+            or not _PRESENCE_SESSION.fullmatch(session) or action not in _PRESENCE_ACTIONS):
+        _reject('Dados de presença inválidos')
+    if catalog is None:
+        raise Problem(503,'Catálogo indisponível')
+    hashed=_hash(token)
+    if not rate(('profile-presence',hashed),40,60):
+        raise Problem(429,'Tente novamente em instantes')
+    with _snapshot(connect,catalog) as db:
+        scope=_scope(db,catalog,hashed,version)
+        membership=db.execute("""SELECT m.account FROM profile_cloud_member m
+            LEFT JOIN client_meta x ON x.code=m.device
+            WHERE m.device=? AND m.cohort=COALESCE(x.group_id,-1)""",(scope.code,)).fetchone()
+        # Reading or checking use must not create cloud accounts, profiles,
+        # favorites or history. A standalone/unmaterialized scope is neutral.
+        if membership is None:
+            return _presence_result()
+        account=membership['account']
+        binding=_presence_binding(hashed)
+        with _PRESENCE_LOCK:
+            now=_presence_clock()
+            for device in tuple(_PRESENCE):
+                if _PRESENCE[device].expires<=now:
+                    del _PRESENCE[device]
+            previous=_PRESENCE.get(scope.code)
+            same=bool(previous and (previous.account,previous.profile,previous.version,previous.session,previous.binding)
+                      ==(account,profile,version,session,binding))
+            if action=='release':
+                if same:del _PRESENCE[scope.code]
+                return _presence_result()
+            if action=='heartbeat':
+                if same:
+                    _PRESENCE[scope.code]=_Presence(account,profile,version,session,binding,now+PRESENCE_TTL)
+                return _presence_result(active=same)
+            peers=[(device,lease) for device,lease in _PRESENCE.items()
+                   if device!=scope.code and lease.account==account and lease.profile==profile][:_PRESENCE_PEERS]
+            active=same
+            if action=='claim' and (previous is not None or len(_PRESENCE)<_PRESENCE_LIMIT):
+                # Advisory only: a user's "use anyway" claim is always
+                # recorded independently of devices already on this profile.
+                _PRESENCE[scope.code]=_Presence(account,profile,version,session,binding,now+PRESENCE_TTL)
+                active=True
+        for device,lease in peers:
+            if _presence_peer(db,catalog,device,lease):
+                with _PRESENCE_LOCK:
+                    current=_PRESENCE.get(device)
+                    if (current and current.expires>_presence_clock() and
+                        (current.account,current.profile,current.version,current.session,current.binding)==
+                        (lease.account,lease.profile,lease.version,lease.session,lease.binding)):
+                        return _presence_result(in_use=True,active=active)
+        return _presence_result(active=active)
 
 
 def _safe_string(value,limit):

@@ -21,8 +21,8 @@ class SyncScreenTests(unittest.TestCase):
         page.set_content(sync_screen.apply("<!doctype html><html><head></head>"
             "<body><div id='app'><h1>Behind sync</h1><button id='launch'>Sync</button></div></body></html>"))
         page.evaluate("""()=>{
-          window.pending=[];window.outcomes=[];window.backs=0;
-          window.overlay=WvSyncScreen.create({pollMs:400,onBack:()=>window.backs++,
+          window.pending=[];window.outcomes=[];window.backs=0;window.presentation={};
+          window.overlay=WvSyncScreen.create({pollMs:400,onBack:()=>window.backs++,presentation:()=>window.presentation,
             request:(kind,payload)=>new Promise((resolve,reject)=>window.pending.push({kind,payload,resolve,reject}))});
           window.startSync=(version)=>window.overlay.start({version}).then(value=>window.outcomes.push(value));
         }""")
@@ -48,10 +48,19 @@ class SyncScreenTests(unittest.TestCase):
                 expect(panel).to_have_css("background-color", "rgb(8, 10, 18)")
                 self.assertEqual(panel.bounding_box(), {"x": 0, "y": 0, "width": width, "height": height})
                 self.assertTrue(panel.evaluate("""e=>{
-                  const r=e.querySelector('button:not([hidden])').getBoundingClientRect();
+                  const r=e.querySelector('[role=heading]').getBoundingClientRect();
+                  const card=e.querySelector('.wvCatalogSyncPanel').getBoundingClientRect();
                   const n=document.elementFromPoint(1,1);
-                  return e.contains(n)&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight
+                  return e.contains(n)&&r.left>=card.left&&r.right<=card.right&&
+                    r.top>=card.top+14&&r.bottom<=card.bottom &&
+                    e.querySelector('.wvCatalogSyncCounts').getBoundingClientRect().width<=1
                 }"""))
+                expect(panel.locator('.wvCatalogSyncAvatar')).to_have_text('W')
+                expect(panel.locator('.wvCatalogSyncBrand')).to_have_text('WhoVision')
+                expect(panel.locator('.wvCatalogSyncSession')).to_be_hidden()
+                expect(panel.get_by_role('button')).to_have_count(0)
+                page.keyboard.press('Enter')
+                expect(panel).to_be_visible()
                 self.reply(page, 1, {"managed": True, "stage": "finalizing", "sync_id": "job",
                                      "sync_revision": 1, "progress": 100, "counts": {"live": 15, "movies": 20, "series": 4}})
                 expect(panel.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "99")
@@ -61,42 +70,29 @@ class SyncScreenTests(unittest.TestCase):
                 self.assertEqual(page.evaluate("outcomes[0].outcome"), "ready")
                 self.assertEqual(page.evaluate("pending[1].payload"), {"version": "old"})
 
-    def test_rate_limit_countdown_and_title_stays_inside_card(self):
-        for width, height in ((960, 540), (1280, 720), (1920, 1080), (360, 800), (390, 844)):
-            with self.subTest(size=(width, height)):
-                page = self.page(width, height)
-                # A host heading style must not pull this dialog title out of
-                # normal flow. The real MSX and /tv routes share this overlay.
-                page.add_style_tag(content="body h1 { position:fixed; top:0; margin:-20px 0 0 }")
-                page.evaluate("void startSync('playlist')")
-                panel = page.get_by_role("dialog")
-                status = panel.get_by_role("status")
-                bar = panel.get_by_role("progressbar")
-                self.reply(page, 0, {"state": "indexing_live", "sync_id": "same", "progress": 24,
-                                     "counts": {"live": 11}})
-                self.reply(page, 1, {"state": "waiting_rate_limit", "sync_id": "same",
-                                     "retry_after_seconds": 20})
-                expect(status).to_have_text(re.compile(r"Provedor ocupado \(429\).*automaticamente em \d+ s"))
-                expect(bar).to_have_attribute("aria-valuenow", "24")
-                expect(panel.locator(".wvCatalogSyncCount strong").first).to_have_text("11")
-                expect(panel.get_by_role("button", name="Tentar novamente")).to_have_count(0)
-                title = panel.get_by_role("heading", name="Sincronizando lista").bounding_box()
-                card = panel.locator(".wvCatalogSyncPanel").bounding_box()
-                self.assertGreaterEqual(title["y"], card["y"] + 14)
-                self.assertLessEqual(title["y"] + title["height"], card["y"] + card["height"])
-                self.assertGreater(title["x"], card["x"])
-                self.assertLessEqual(title["x"] + title["width"], card["x"] + card["width"])
-                self.reply(page, 2, {"state": "indexing_movies", "sync_id": "same", "progress": 29})
-                expect(status).to_have_text("Organizando os filmes…")
-                expect(bar).to_have_attribute("aria-valuenow", "29")
-                self.reply(page, 3, {"state": "error", "sync_id": "same", "retry_after_seconds": 10,
-                                     "error_message": "Limite do provedor"})
-                retry = panel.get_by_role("button", name="Tentar novamente")
-                expect(retry).to_be_disabled()
-                page.keyboard.press("ArrowRight")
-                expect(panel.get_by_role("button", name="Voltar")).to_be_focused()
-                retry.evaluate("el=>el.onclick()")
-                self.assertEqual(page.evaluate("pending.length"), 4)
+
+    def test_provided_profile_session_and_provider_wait(self):
+        page = self.page(960, 540)
+        page.add_style_tag(content="body h1 { position:fixed; top:0; margin:-20px 0 0 }")
+        page.evaluate("""()=>{
+          presentation={profileName:'Ana Silva',sessionLabel:'Sessão ativa'};
+          void startSync('old')
+        }""")
+        panel = page.get_by_role('dialog')
+        self.reply(page, 0, {'state':'indexing_live','sync_id':'one','progress':25,'counts':{'live':41}})
+        expect(panel.locator('.wvCatalogSyncAvatar')).to_have_text('AS')
+        expect(panel.locator('.wvCatalogSyncBrand')).to_have_text('Ana Silva')
+        expect(panel.locator('.wvCatalogSyncSession')).to_have_text('Sessão ativa')
+        self.reply(page, 1, {'state':'waiting_rate_limit','sync_id':'one','retry_after_seconds':9})
+        expect(panel.get_by_role('status')).to_have_text(re.compile(r'429.*automaticamente em \d+ s'))
+        expect(panel.get_by_role('progressbar')).to_have_attribute('aria-valuenow','25')
+        expect(panel.get_by_role('button')).to_have_count(0)
+        self.reply(page, 2, {'state':'error','sync_id':'one','retry_after_seconds':9,
+                             'error_code':'storage','fallback_revision':'published','fallback_counts':{'live':4}})
+        expect(panel.get_by_role('status')).to_contain_text('A lista anterior continua disponível.')
+        expect(panel.locator('.wvCatalogSyncCount strong').first).to_have_text('4')
+        expect(panel.get_by_role('button',name='Tentar novamente')).to_be_disabled()
+        expect(panel.get_by_role('button',name='Voltar')).to_be_focused()
 
     def test_retry_back_and_superseded_legacy_status(self):
         page = self.page()
@@ -109,7 +105,7 @@ class SyncScreenTests(unittest.TestCase):
         page.keyboard.press("Enter")
         page.wait_for_function("pending.length===2")
         self.assertTrue(page.evaluate("pending[1].payload.refresh"))
-        expect(panel.get_by_role("button", name="Voltar")).to_be_focused()
+        expect(panel).to_be_focused()
         page.evaluate("void startSync('new')")
         self.reply(page, 1, {"managed": True, "stage": "ready", "sync_revision": 1})
         self.reply(page, 2, {"managed": True, "stage": "indexing_series", "sync_id": "new-job", "sync_revision": 3})

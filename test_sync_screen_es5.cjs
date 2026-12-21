@@ -67,7 +67,7 @@ const find=(node,cls)=>node.className===cls?node:node.children.map(n=>find(n,cls
   const retry=find(doc.body,'wvCatalogSyncRetry');
   const meter=find(doc.body,'wvCatalogSyncMeter');
   const counts=find(doc.body,'wvCatalogSyncCounts').children;
-  const live=counts[0].children[0],movies=counts[1].children[0];
+  const live=counts[0].children[1],movies=counts[1].children[1];
   await advance(400);
   await respond(1,'waiting_rate_limit',{retry_after_seconds:4,
     stage_label:'Provedor ocupado (429). Retomando automaticamente em 4s...'});

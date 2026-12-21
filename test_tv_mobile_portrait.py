@@ -80,6 +80,13 @@ class MobilePortraitTests(unittest.TestCase):
                        + [{'id':f'guest{n}','name':f'Visita {n}','avatar':n} for n in range(1,5)]}
                 page.add_init_script(f"localStorage.setItem({json.dumps(profiles)},{json.dumps(json.dumps(saved))})")
                 page.goto(self.origin+'/tv')
+                # With several known profiles the Cinema entry intentionally
+                # waits for the viewer's choice before exposing Home controls.
+                picker=page.get_by_role('dialog',name='Quem está assistindo?')
+                choice=picker.get_by_role('button',name='Principal',exact=True)
+                expect(choice).to_be_visible()
+                choice.tap()
+                expect(picker).to_have_count(0)
                 expect(page.locator('.homeHero h1')).to_be_visible()
                 header=page.locator('.stage > .top')
                 settings=header.get_by_role('button',name='Configurações',exact=True)
