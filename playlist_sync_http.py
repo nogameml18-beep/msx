@@ -130,13 +130,18 @@ def _selected_status(catalog, device, *, for_fallback=False):
                ) ORDER BY j.created DESC,j.rowid DESC LIMIT 1""",
             (device, choice[0] if choice else None),
         ).fetchone()
-        wanted = pending['owner'] if pending else owner
-        if not pending:
-            pending = db.execute(
-                """SELECT id,owner,state FROM import_jobs WHERE owner=?
-                   ORDER BY created DESC,rowid DESC LIMIT 1""", (owner,),
-            ).fetchone()
         active = catalog._active(db, owner)
+        if not pending:
+            if not active:
+                # A named list may not carry an apply-on-device marker.
+                # Use the same owned job selection as activation diagnostics.
+                pending = catalog._entry_job(db, device)
+            else:
+                pending = db.execute(
+                    """SELECT id,owner,state FROM import_jobs WHERE owner=?
+                       ORDER BY created DESC,rowid DESC LIMIT 1""", (owner,),
+                ).fetchone()
+        wanted = pending['owner'] if pending else owner
         counts = {}
         retained_revision = None
         if pending and pending['state'] == 'failed' and wanted == owner:
@@ -168,7 +173,7 @@ def _selected_status(catalog, device, *, for_fallback=False):
         return wanted, active, dict(pending) if pending else None, counts
 
 
-def _storage_fallback(catalog, device, *, job_id=None):
+def _storage_fallback(catalog, device, *, job_id=None, boot=False):
     try:
         owner, active, pending, counts = _selected_status(catalog, device, for_fallback=True)
     except (sqlite3.Error,OSError):
@@ -178,17 +183,23 @@ def _storage_fallback(catalog, device, *, job_id=None):
     counts = _safe_counts(counts)
     if set(counts) != {'live','movies','series','categories'} or not any(counts.values()):
         return {}
-    return dict(fallback_revision=active['id'], fallback_counts=counts)
+    result = dict(fallback_revision=active['id'], fallback_counts=counts)
+    if boot and pending and pending['state'] in ('queued','running','failed'):
+        result['background_pending'] = True
+    return result
 
 
-def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=False):
+def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=False, _selection_retry=False):
     if cache_first and start and not refresh:
         # A pending import can target another list. Use the *selected*
         # published snapshot, not the pending job's owner or target ID.
         # Read selection, revision and completeness in one transaction.
-        cached = _storage_fallback(catalog, device)
+        cached = _storage_fallback(catalog, device, boot=True)
         if cached:
-            return status_payload(None, revision=cached['fallback_revision'], counts=cached['fallback_counts'])
+            result = status_payload(None, revision=cached['fallback_revision'], counts=cached['fallback_counts'])
+            if cached.get('background_pending'):
+                result['previous_catalog_in_use'] = True
+            return result
     if start:
         delay = catalog.unqueued_storage_delay(device)
         if delay:
@@ -202,7 +213,10 @@ def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=Fal
     if found:
         job = catalog.status(owner, found['id'], progress_detail=True)
         if not job:
-            return status_payload({'state': 'connecting', 'id': found['id']})
+            # The list may have just been deleted or replaced: don't pin a
+            # vanished job in a synthetic 'connecting' state.
+            return (status_payload(None) if _selection_retry else
+                    catalog_sync(catalog, device, _selection_retry=True))
     if job and job['state'] == 'failed':
         quota=job.get('error_code') in ('storage','catalog_capacity')
         def failed():

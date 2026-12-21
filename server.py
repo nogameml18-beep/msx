@@ -8722,10 +8722,14 @@ function wvCatalogSyncBack(d,status){
  active=true;licenseInfo=d;initProfiles(d.code);refreshExpiry(d);
  entryAwaiting=true;
  if(liveUnifiedView)liveUnifiedView.dispose();
- var problem=wvSyncCapacityMessage(status);
+ var seconds=status&&status.retry_after_seconds,problem=wvSyncCapacityMessage(status);
+ if(status&&(status.state==='waiting_rate_limit'||status.stage==='waiting_rate_limit'||status.error_code==='http_429')){
+  problem='O provedor limitou os pedidos (429).';
+  if(typeof seconds==='number'&&isFinite(seconds)&&seconds>0)problem+=' Aguarde '+Math.ceil(seconds)+' s.';
+ }
  wvLinkedWaiting('Dispositivo ativo. A lista ainda não está disponível.',
-  problem?problem+' Tente novamente mais tarde.':'A lista ainda está sendo preparada. Tente novamente mais tarde.');
- var seconds=status&&status.retry_after_seconds,retry=$('wvLinkedRetry');
+  problem||'Aguarde a conclusão da importação ou confira a lista no painel.');
+ var retry=$('wvLinkedRetry');
  if(typeof seconds==='number'&&isFinite(seconds)&&seconds>0&&retry){
   retry.disabled=true;
   wvLinkedRetryTimer=setTimeout(function(){if($('wvLinkedRetry')===retry)retry.disabled=false},Math.min(seconds*1000,2147483647))
@@ -8775,7 +8779,7 @@ function startMsxHomePreload(){
  });
  wvCatalogBootStarted=0
 }
-var wvLinkedRetryTimer=0;
+var wvLinkedRetryTimer=0,wvPreviousCatalogNoticeRevision=null;
 function wvLinkedClear(){
  clearTimeout(wvLinkedRetryTimer);wvLinkedRetryTimer=0;
  var node=$('wvLinkedRecovery');if(node)node.parentNode.removeChild(node)
@@ -8880,6 +8884,13 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
   if(result.outcome==='superseded')return {wvSyncCancelled:true};
   if(result.outcome!=='ready')return d;
   var revision=result.status.sync_revision;
+  if(result.status.previous_catalog_in_use===true&&d.catalog_v3===true&&revision===d.revision){
+   var noticeKey=d.playlist_id+':'+revision;
+   if(wvPreviousCatalogNoticeRevision!==noticeKey){
+    wvPreviousCatalogNoticeRevision=noticeKey;
+    listRefreshState('Catálogo anterior em uso. A nova lista ainda não está pronta.','pending')
+   }
+  }else wvPreviousCatalogNoticeRevision=null;
   wvInvalidatePlaylistView(revision);
   if(!revision||revision===d.revision)return d;
   full=true;
@@ -8915,9 +8926,11 @@ if(was&&d.revision!==rev){stop();chosen=null;lastMedia={};show('detail',false);}
   if(wvEntryStorageFault)wvEntryReport('Armazenamento indisponível; sessão temporária neste aparelho.')
  }
  updateEntryTitle(d);$('device').textContent='TV '+(androidNativeMac||d.mac||d.code);refreshExpiry(d);if(!active){wvCatalogBootStarted=0;wvLinkedClear();if(was){bootEpoch++;bootCloseNative()}WvHomePreload.abort(true);premiumEntryLogin(false);stop();lastMedia={};show('detail',false);show('activation',true);show('catalog',false);chosen=null;$('state').textContent=({pending:d.pairing_state==='awaiting_activation'?'Vínculo recebido. Aguardando ativação no painel.':'Aguardando configuração de lista.',expired:'A configuração do dispositivo precisa ser atualizada.',blocked:'Dispositivo bloqueado.'}[d.status]||'Aguardando');if(androidMinimal){androidEntryFeedback(d.status==='pending'?'':$('state').textContent);if(d.status==='pending')androidOfferRecovery()}items=[];v3=null;rev='';return}licenseInfo=d;entryStage='home';initProfiles(d.code);applyScreen();
- if(d.catalog_state==='loading'&&!d.playlist_detached&&!v3&&!items.length){
-  entryAwaiting=true;
-  wvLinkedWaiting('A lista está sendo preparada.','A verificação continua automaticamente.');return
+ if(d.catalog_state==='loading'&&!d.catalog_v3&&!d.playlist_detached){
+  // No usable revision was authorized. Discard a revoked in-memory
+  // catalog rather than showing cached content after a deletion.
+  v3=null;items=[];rev='';entryAwaiting=true;
+  wvLinkedWaiting('Verificando a fila do catálogo.','A sessão continua ativa; a lista ainda não está disponível.');return
  }
 if(d.playlist_detached){wvLinkedClear();WvHomePreload.abort(true);v3=null;items=[];rev='';entryAwaiting=true;showDetachedEntry(d);return}
 clearDetachedEntry();if(d.catalog_state==='failed'&&!d.catalog_v3&&!items.length){

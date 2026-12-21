@@ -42,6 +42,7 @@ class SyncEntryIntegrationTests(unittest.TestCase):
                                      ').forEach(function(p){localStorage.setItem(p[0],p[1])})')
                 page.goto(self.origin + route)
                 expect(page.locator('#catalog')).to_be_visible()
+                expect(page.locator('#wvPlaylistRefreshToast')).to_contain_text('Catálogo anterior em uso')
                 expect(page.get_by_role('heading', name='Sincronizando lista')).to_be_hidden()
                 expect(page.locator('#activation')).to_be_hidden()
                 self.assertEqual(catalog.android_playlist_snapshot(device)[3], first_revision)
@@ -51,6 +52,39 @@ class SyncEntryIntegrationTests(unittest.TestCase):
                 self.assertNotEqual(catalog.android_playlist_snapshot(device)[3], first_revision)
                 self.assertIn('Perfil preservado', page.evaluate('(k)=>localStorage.getItem(k)', profile))
                 page.close()
+
+    def test_cold_active_named_list_shows_429_then_enters_without_retry(self):
+        catalog=server.CATALOG_V3
+        catalog.complete_xtream=True
+        catalog.opener=test_catalog_api.fake_open
+        code=self.device['code']
+        catalog.remove_playlist(code,code)
+        job=catalog.add_playlist(code,'Lista após exclusão','https://example.invalid/new.m3u',apply=False)
+        with catalog.store.connect() as db:
+            db.execute("UPDATE import_jobs SET state='running' WHERE id=?",(job['id'],))
+            db.execute('INSERT INTO catalog_import_wait VALUES (?,?)',(job['id'],time.time()+35))
+        pages=[]
+        for route,ua in (('/tv','Mozilla/5.0 Android Mobile Chrome/120.0'),
+                         ('/msx/cinema','SMART-TV Tizen MSX')):
+            page=self.open_page(user_agent=ua)
+            seed={'wv_native_token':self.device['token'],'wv_device_token':self.device['token']}
+            page.add_init_script('Object.entries('+json.dumps(seed)+
+                                 ').forEach(function(p){localStorage.setItem(p[0],p[1])})')
+            page.goto(self.origin+route)
+            overlay=page.get_by_role('dialog',name='Sincronizando lista')
+            expect(overlay.get_by_role('status')).to_contain_text('429')
+            expect(overlay.get_by_role('status')).to_contain_text('s')
+            expect(page.locator('#wvLinkedRecovery')).to_be_hidden()
+            pages.append((page,overlay))
+        with catalog.store.connect() as db:
+            db.execute("UPDATE import_jobs SET state='queued' WHERE id=?",(job['id'],))
+            db.execute('DELETE FROM catalog_import_wait WHERE job=?',(job['id'],))
+        self.assertTrue(catalog.process_one())
+        for page,overlay in pages:
+            expect(overlay).to_be_hidden()
+            expect(page.locator('#wvLinkedRecovery')).to_be_hidden()
+            expect(page.locator('#catalog')).to_be_visible()
+            expect(page.locator('#activation')).to_be_hidden()
 
     def seed_quota_page(self, route):
         device = self.device['code']

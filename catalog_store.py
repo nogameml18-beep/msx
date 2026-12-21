@@ -469,7 +469,7 @@ class CatalogStore:
             return detail
     @staticmethod
     def _active(db,owner):
-        return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
+        return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version AND v.owner=a.owner AND v.state='ready' WHERE a.owner=?",(owner,)).fetchone()
     def summary(self,owner,*,parental_filter=False,category_keys=False):
         with self.connect() as db:
             self._reindex_if_needed(db,owner)

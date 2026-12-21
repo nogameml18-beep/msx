@@ -442,11 +442,26 @@ class CatalogJobs:
               AND NOT EXISTS(SELECT 1 FROM catalog_playlist_tombstones t WHERE t.owner=c.id AND t.owner<>t.device)
               AND (EXISTS(SELECT 1 FROM direct_playlists d WHERE d.owner=c.id)
                OR EXISTS(SELECT 1 FROM catalog_active a
-                         JOIN catalog_versions v ON v.storage_id=a.version
-                         WHERE a.owner=c.id))
+                         JOIN catalog_versions v ON v.storage_id=a.version AND v.owner=a.owner
+                         WHERE a.owner=c.id AND v.state='ready'))
             ORDER BY priority,created,id
             LIMIT 1""",(device,device,device,device)).fetchone()
         return None if row and row['id']=='!tv-detached' else row['id'] if row else device
+
+    @staticmethod
+    def _entry_job(db,device):
+        """Find the latest actionable job across this device's owned slots."""
+        return db.execute("""WITH owned(id) AS (
+            SELECT ? UNION ALL SELECT id FROM device_playlists WHERE device=?
+        )
+        SELECT j.id,j.owner,j.state
+        FROM owned o JOIN import_jobs j ON j.owner=o.id
+        WHERE j.state IN ('queued','running','failed')
+          AND NOT EXISTS(SELECT 1 FROM removed_primary p WHERE p.device=o.id)
+          AND NOT EXISTS(SELECT 1 FROM catalog_playlist_tombstones t WHERE t.owner=o.id AND t.owner<>t.device)
+          AND j.rowid=(SELECT x.rowid FROM import_jobs x WHERE x.owner=o.id ORDER BY x.created DESC,x.rowid DESC LIMIT 1)
+        ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
+                 j.updated DESC,j.rowid DESC LIMIT 1""",(device,device)).fetchone()
 
     def activation_snapshot(self,db,device,legacy,*,diagnostics=False):
         # Same attached transaction as the license read. Neither legacy nor
@@ -459,10 +474,7 @@ class CatalogJobs:
         catalog=self._active(db,owner)
         stage='ready' if catalog or legacy!='[]' else 'waiting'
         if stage=='waiting' and diagnostics:
-            job=db.execute("SELECT state FROM media.import_jobs WHERE owner=? "
-                "OR owner IN (SELECT id FROM media.device_playlists WHERE device=?) "
-                "ORDER BY CASE WHEN state IN ('queued','running') THEN 0 ELSE 1 END, "
-                "updated DESC,rowid DESC LIMIT 1",(device,device)).fetchone()
+            job=self._entry_job(db,device)
             if job and job['state'] in ('queued','running','failed'):
                 stage='failed' if job['state']=='failed' else 'loading'
         return owner,catalog,legacy,stage,revision
@@ -669,8 +681,12 @@ class CatalogJobs:
             return budget>DEFAULT_RAILWAY_BUDGET_MB*1_000_000
         old_total,old_budget,old_used,old_free=previous
         margin=STORAGE_RECOVERY_MARGIN
+        # Free bytes can fluctuate because of unrelated work on the same
+        # filesystem. Treat free-space growth as proof only when the old
+        # sample actually breached the physical reserve.
         return (total-old_total>=margin or budget-old_budget>=margin
-                or free-old_free>=margin or old_used-used>=margin)
+                or (old_free<MIN_FREE_BYTES and free-old_free>=margin)
+                or old_used-used>=margin)
 
     def _prune_unreachable_xtream_snapshots(self, limit=8):
         # All four tables are produced atomically with direct_playlists.
