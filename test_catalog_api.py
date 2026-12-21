@@ -139,6 +139,28 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.http.body_stats()['reserved_bytes'],0)
         self.assertEqual(self.post('/api/device/register',{})[0],200)
 
+    def test_m3u_episode_api_is_scoped_and_omits_duplicate_variants_and_playback_urls(self):
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        _,device,_=self.post('/api/device/register',{})
+        self.legacy_playlist(device)
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Episodes','days':30},cookie)[0],200)
+        rows=['#EXTM3U']
+        for group,name,stream in [('A','1 Contra Todos - S01E01 - Piloto [4K]','4k.mkv'),
+                                  ('B','1 Contra Todos - S01E01 - Piloto [FHD]','fhd.mp4'),
+                                  ('B','1 Contra Todos - S01E02 - Segundo','second.mp4')]:
+            rows.extend([f'#EXTINF:-1 group-title="{group}",{name}',f'https://example.invalid/series/{stream}'])
+        revision=server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(('\n'.join(rows)+'\n').encode()))['version']
+        request={'token':device['token'],'version':revision,'seq':1}
+        path='/api/device/catalog/episodes'
+        status,result,_=self.post(path,request)
+        self.assertEqual(status,200)
+        self.assertEqual([(e['seq'],e['name']) for e in result['items']],[(2,'Piloto'),(3,'Segundo')])
+        self.assertNotIn('https://example.invalid',json.dumps(result))
+        self.assertEqual(self.post(path,dict(request,version='0'*32))[0],404)
+        self.assertEqual(self.post(path,dict(request,token='bad'))[0],401)
+        self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
+        self.assertEqual(self.post(path,request)[0],403)
+
     def test_concurrent_device_catalog_isolation_and_license(self):
         from concurrent.futures import ThreadPoolExecutor
         import time
@@ -2190,16 +2212,19 @@ class ApiTests(unittest.TestCase):
         job=jobs.enqueue(device['code'],'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
         cleanup=jobs.store.collect_inactive
         calls=[]
-        def fail_after_publish():
-            calls.append(True)
-            if len(calls)>1:raise OSError('Synthetic maintenance failure')
-            return cleanup()
+        def fail_after_publish(**bounds):
+            if jobs.direct_source(device['code']) is not None:
+                calls.append('after_publish')
+                raise OSError('Synthetic maintenance failure')
+            self.assertGreater(bounds.get('max_batches', 0), 0)
+            calls.append('bounded_preflight')
+            return cleanup(**bounds)
         jobs.store.collect_inactive=fail_after_publish
         try:self.assertTrue(jobs.process_one())
         finally:jobs.store.collect_inactive=cleanup
         self.assertEqual(jobs.status(device['code'],job['id'])['state'],'ready')
         self.assertIsNotNone(jobs.direct_source(device['code']))
-        self.assertEqual(len(calls),2)
+        self.assertEqual(calls,['bounded_preflight','after_publish'])
 
     def test_rankings_and_receipts(self):
         _,a,_=self.post('/api/device/register',{})

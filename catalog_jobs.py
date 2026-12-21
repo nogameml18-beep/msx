@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import os
 from provider_registry import ProviderRegistry, resolve, base_url
@@ -11,6 +12,7 @@ import shutil
 import sqlite3
 import socket
 import ssl
+import tempfile
 import threading
 import time
 import uuid
@@ -34,6 +36,7 @@ MIN_FREE_BYTES = 64 * 1024 * 1024
 DEFAULT_RAILWAY_BUDGET_MB = 400
 M3U_RETRY_SECONDS = 900
 STORAGE_RETRY_DELAYS = (60, 120, 900)
+_LOG = logging.getLogger(__name__)
 QUOTA_MESSAGES = {
     'storage': 'Limite de armazenamento atingido; a revisão não foi publicada.',
     'catalog_capacity': 'A lista excedeu os limites de sincronização; a revisão não foi publicada.',
@@ -41,8 +44,9 @@ QUOTA_MESSAGES = {
 
 
 class CatalogStoragePressure(ValueError):
-    def __init__(self):
+    def __init__(self, cause='storage_pressure'):
         super().__init__('Espaço de armazenamento insuficiente para importar')
+        self.cause=cause
 
 
 def is_catalog_storage_pressure(error):
@@ -161,7 +165,10 @@ def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_red
             return
     except TimeoutError:
         raise TemporaryCatalogError('Tempo limite de importação atingido',408) from None
-    except (OSError,http.client.HTTPException):
+    except (OSError,http.client.HTTPException) as error:
+        # The caller writes SQLite while the response body is open. A disk
+        # failure from that body must not become an upstream network error.
+        if catalog_storage_error(error):raise
         raise TemporaryCatalogError('Falha de conexão com a origem do catálogo') from None
     finally:
         if conn:conn.close()
@@ -495,14 +502,19 @@ class CatalogJobs:
         for suffix in ('','-wal','-shm','-journal'):
             try:size+=Path(str(path)+suffix).stat().st_size
             except FileNotFoundError:pass
-        if (budget>0 and size>=budget*1_000_000) or shutil.disk_usage(path.parent).free<MIN_FREE_BYTES:
-            raise CatalogStoragePressure()
+        if budget>0 and size>=budget*1_000_000:
+            raise CatalogStoragePressure('catalog_budget')
+        if shutil.disk_usage(path.parent).free<MIN_FREE_BYTES:
+            raise CatalogStoragePressure('volume_reserve')
     def check_space_before_import(self):
+        # Reclaim only catalog-owned retired/failed stages before requesting
+        # upstream data; a pinned reader cannot hold the import indefinitely.
+        self.store.reclaim_catalog_space()
         try:
             self.check_space()
         except Exception as error:
             if not is_catalog_storage_pressure(error):raise
-            self.store.reclaim_catalog_space()
+            self.store.reclaim_catalog_space(under_pressure=True)
             self.check_space()
 
     def unqueued_storage_delay(self,device,*,failure=False):
@@ -552,9 +564,29 @@ class CatalogJobs:
             else:
                 db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
 
-    def _record_storage_failure(self,job,previous_revision,failed_stage,reason='storage',narrowed_request=None):
+    def _record_storage_failure(self,job,previous_revision,failed_stage,reason='storage',narrowed_request=None,error=None):
         if reason=='storage':
-            self.store.reclaim_catalog_space(failed_stage=failed_stage)
+            self.store.reclaim_catalog_space(failed_stage=failed_stage,under_pressure=True)
+            # Never log filesystem paths, device IDs, credentials or raw SQL
+            # exceptions. Known DB sidecars and filesystem totals suffice.
+            def bytes_at(path):
+                try:return path.stat().st_size
+                except OSError:return None
+            def usage(path):
+                try:
+                    result=shutil.disk_usage(path)
+                    return result.free,result.used
+                except OSError:return None,None
+            path=Path(self.store.path)
+            _LOG.warning(
+                'catalog_sync storage_failure stage=%s pressure=%s errno=%s sqlite_code=%s '
+                'catalog_db_bytes=%s catalog_wal_bytes=%s catalog_shm_bytes=%s catalog_journal_bytes=%s '
+                'catalog_volume_free_bytes=%s catalog_volume_used_bytes=%s tmp_volume_free_bytes=%s tmp_volume_used_bytes=%s',
+                'staging' if failed_stage else 'preflight_or_xtream',
+                error.cause if isinstance(error,CatalogStoragePressure) else 'write_error',
+                getattr(error,'errno',None),getattr(error,'sqlite_errorcode',None),
+                *(bytes_at(Path(str(path)+suffix)) for suffix in ('','-wal','-shm','-journal')),
+                *usage(path.parent),*usage(Path(tempfile.gettempdir())))
         try:secret,mode=self._seal_storage_retry(job,narrowed_request)
         except (ValueError,KeyError,TypeError):secret,mode=None,None
         try:
@@ -862,7 +894,10 @@ class CatalogJobs:
                    MAX(r.not_before,COALESCE(b.not_before,0),COALESCE(w.cooldown_until,0)) AS deadline
             FROM catalog_import_retry r LEFT JOIN catalog_storage_backoff b ON b.job=r.job
             LEFT JOIN catalog_import_wait w ON w.job=r.job
-            WHERE r.job=? AND r.expected_revision=? AND r.expires>?""",(job,expected_revision,now)).fetchone()
+            WHERE r.job=? AND r.expected_revision=? AND r.expires>? AND
+              (COALESCE(b.attempts,0)<? OR NOT EXISTS (SELECT 1 FROM catalog_import_errors e
+                  WHERE e.job=r.job AND e.code='storage'))""",
+                         (job,expected_revision,now,len(STORAGE_RETRY_DELAYS))).fetchone()
         return row if row and (allow_cooldown or row['deadline']<=now) else None
 
     def retry_m3u_import(self,owner,job,*,authorize_source=None):
@@ -934,7 +969,7 @@ class CatalogJobs:
                         WHERE job IN (SELECT id FROM import_jobs WHERE owner=?)''',(job['owner'],))
             except Exception as error:
                 if job is None or previous_revision is None or not is_catalog_storage_pressure(error):raise
-                self._record_storage_failure(job,previous_revision,None)
+                self._record_storage_failure(job,previous_revision,None,error=error)
                 return True
             failed_stage=None
             observed=None
@@ -981,7 +1016,6 @@ class CatalogJobs:
             try:
                 self.check_space_before_import()
                 transport=sync_transport(self.opener) if self.complete_xtream else None
-                self.store.collect_inactive()
                 source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched='';migration=None;refresh_base=None
                 explicit_m3u=not source.startswith('{')
                 if not explicit_m3u:
@@ -1118,7 +1152,7 @@ class CatalogJobs:
             except Exception as error:
                 reason=self._import_error_code(error)
                 if reason in QUOTA_MESSAGES:
-                    self._record_storage_failure(job,previous_revision,failed_stage,reason,retry_request)
+                    self._record_storage_failure(job,previous_revision,failed_stage,reason,retry_request,error)
                     return True
                 # Never persist raw exceptions, source URLs or credentials in public status.
                 message='Falha na importação. Confira catálogo, limites, conexão e espaço.'

@@ -1,5 +1,6 @@
 """Regression tests for storage fallback and atomic catalogue publication."""
 import contextlib
+import errno
 import io
 from pathlib import Path
 import sqlite3
@@ -8,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from catalog_jobs import CatalogJobs, CatalogStoragePressure, STORAGE_RETRY_DELAYS
+from catalog_jobs import CatalogJobs, CatalogStoragePressure, STORAGE_RETRY_DELAYS, open_catalog
 from catalog_store import catalog_storage_error
 from playlist_sync_http import catalog_sync
 from test_xtream_sync import Fixture
@@ -95,7 +96,84 @@ class StoragePressureTests(unittest.TestCase):
                     queued=catalog_sync(self.jobs,'owner',start=True,refresh=True)
                     self.assertEqual(queued['state'],'connecting')
                     job={'id':queued['sync_id']}
+            self.expire_delay(job['id'])
+            for _ in range(4):
+                terminal=catalog_sync(self.jobs,'owner',start=True,refresh=True)
+                self.assertEqual((terminal['state'],terminal['sync_id']),('error',job['id']))
+                self.assertFalse(self.jobs.process_one())
         self.assertEqual(self.calls,before)
+
+    def test_preflight_reclaims_before_open_and_records_sanitized_space_usage(self):
+        revision=self.publish()
+        job=self.jobs.enqueue('owner','https://lists.example/new.m3u?password=classified')
+        failure=OSError(errno.ENOSPC,'failed for classified path')
+        with patch.object(self.jobs.store,'reclaim_catalog_space',wraps=self.jobs.store.reclaim_catalog_space) as cleanup, \
+             patch.object(self.jobs.store,'import_stream',side_effect=failure) as ingest, \
+             self.assertLogs('catalog_jobs',level='WARNING') as logs:
+            self.assertTrue(self.jobs.process_one())
+            self.assertTrue(ingest.called)
+            self.assertEqual(cleanup.call_args_list[0].kwargs,{})
+        state=catalog_sync(self.jobs,'owner')
+        self.assertEqual((state['sync_id'],state['error_code'],state['fallback_revision']),(job['id'],'storage',revision))
+        self.assertIn('catalog_volume_free_bytes=',logs.output[0])
+        self.assertIn('catalog_db_bytes=',logs.output[0])
+        self.assertNotIn('classified',str(logs.output))
+
+    def test_transport_keeps_storage_errno_raised_by_import_body(self):
+        response=type('Response',(),{'status':200,'length':None,'getheader':lambda self,*args:'identity'})()
+        with patch('catalog_jobs.socket.getaddrinfo',return_value=[(None,None,None,None,('8.8.8.8',443))]), \
+             patch('catalog_jobs.http.client.HTTPSConnection') as connection:
+            connection.return_value.getresponse.return_value=response
+            with self.assertRaises(OSError) as ctx:
+                with open_catalog('https://lists.example/new.m3u'):
+                    raise OSError(errno.ENOSPC,'local disk exhausted')
+        self.assertEqual(ctx.exception.errno,errno.ENOSPC)
+
+    def test_large_stream_exhaustion_preserves_published_counts_and_owned_state(self):
+        revision=self.publish()
+        old_calls=len(self.calls)
+        class LargeM3U:
+            expected=None
+            received=0
+            def __init__(self):
+                self.lines=self.generate()
+            @staticmethod
+            def generate():
+                yield b'#EXTM3U\n'
+                for i in range(31_000):
+                    yield f'#EXTINF:-1 group-title="Costa",Canal {i}\n'.encode()
+                    yield f'https://lists.example/live/{i}.ts\n'.encode()
+            def readline(self,limit):
+                line=next(self.lines,b'')
+                self.received+=len(line)
+                return line
+        @contextlib.contextmanager
+        def source(url):
+            self.calls.append(url)
+            yield LargeM3U()
+        # Real writes through many batches, with quota exhaustion near the
+        # end. No old catalogue, cloud table, or unrelated file is removed.
+        with self.jobs.store.connect() as db:
+            db.execute('CREATE TABLE profile_data_fixture(value)')
+            db.execute("INSERT INTO profile_data_fixture VALUES ('retained')")
+        marker_file=self.root/'other-worker.tmp'
+        marker_file.write_bytes(b'untouched')
+        def check_space():
+            if space_checks[0]>=8:
+                raise OSError(errno.ENOSPC,'simulated full volume')
+            space_checks[0]+=1
+        space_checks=[0]
+        job=self.jobs.enqueue('owner','https://lists.example/large.m3u')
+        with patch.object(self.jobs,'opener',source),patch.object(self.jobs,'check_space',side_effect=check_space):
+            self.assertTrue(self.jobs.process_one())
+            self.assertFalse(self.jobs.process_one())
+        stats=catalog_sync(self.jobs,'owner')
+        self.assertEqual((stats['state'],stats['sync_id'],stats['fallback_revision']),('error',job['id'],revision))
+        self.assertEqual(stats['fallback_counts']['live'],1)
+        self.assertEqual(len(self.calls),old_calls+1)
+        self.assertEqual(marker_file.read_bytes(),b'untouched')
+        with self.jobs.store.connect() as db:
+            self.assertEqual(db.execute('SELECT value FROM profile_data_fixture').fetchone()[0],'retained')
 
     def test_database_unable_to_record_failure_still_exposes_limited_fallback(self):
         revision=self.publish()
@@ -152,7 +230,7 @@ class StoragePressureTests(unittest.TestCase):
         with patch.object(self.jobs.xtream_preparer,'prepare',side_effect=CatalogSyncError('capacity')), \
              patch.object(self.jobs.store,'reclaim_catalog_space') as reclamation:
             self.assertTrue(self.jobs.process_one())
-        reclamation.assert_not_called()
+        reclamation.assert_called_once_with()  # normal preflight only, no pressure recovery
         failed=catalog_sync(self.jobs,'owner')
         self.assertEqual((failed['error_code'],failed['fallback_revision']),('catalog_capacity',old))
         self.assertIn('limites',failed['error_message'])

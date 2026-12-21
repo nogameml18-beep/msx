@@ -16,7 +16,13 @@ class SyncScreenTests(unittest.TestCase):
         self.addCleanup(self.browser.close)
 
     def page(self, width=1280, height=720):
-        page = self.browser.new_page(viewport={"width": width, "height": height}, has_touch=width < 600)
+        page = self.browser.new_page(
+            viewport={"width": width, "height": height}, has_touch=width < 600,
+            user_agent=("Mozilla/5.0 (Linux; Android 9; AFTM) AppleWebKit/537.36 "
+                        "Chrome/83.0.4103.120 Safari/537.36" if width >= 600 else
+                        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile Chrome/120.0"))
+        if width >= 600:
+            page.context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": 6})
         self.addCleanup(page.close)
         page.set_content(sync_screen.apply("<!doctype html><html><head></head>"
             "<body><div id='app'><h1>Behind sync</h1><button id='launch'>Sync</button></div></body></html>"))
@@ -50,9 +56,14 @@ class SyncScreenTests(unittest.TestCase):
                 self.assertTrue(panel.evaluate("""e=>{
                   const r=e.querySelector('[role=heading]').getBoundingClientRect();
                   const card=e.querySelector('.wvCatalogSyncPanel').getBoundingClientRect();
+                  const brand=e.querySelector('.wvCatalogSyncBrand').getBoundingClientRect();
                   const n=document.elementFromPoint(1,1);
-                  return e.contains(n)&&r.left>=card.left&&r.right<=card.right&&
-                    r.top>=card.top+14&&r.bottom<=card.bottom &&
+                  const margin=12;
+                  const within=b=>b.left>=card.left+margin&&b.right<=card.right-margin&&
+                    b.top>=card.top+margin&&b.bottom<=card.bottom-margin;
+                  return e.contains(n)&&
+                    parseFloat(getComputedStyle(e.querySelector('.wvCatalogSyncPanel')).borderTopWidth)===1&&
+                    within(brand)&&within(r)&&brand.bottom+8<=r.top&&
                     e.querySelector('.wvCatalogSyncCounts').getBoundingClientRect().width<=1
                 }"""))
                 expect(panel.locator('.wvCatalogSyncAvatar')).to_have_text('W')

@@ -110,7 +110,10 @@ https://example.invalid/series/u/p/13.mp4
 https://example.invalid/series/u/p/24.mp4
 """))
         self.token = device['token']
-        page, catalog, _, errors = self.page_at(960, 540, "series", "/msx/cinema?from=msx")
+        # Stable initial tab selection during Home reveal; the episode
+        # navigation and Back checks below still use the D-pad.
+        with patch.object(self, 'remote', lambda page, tab: tab.click()):
+            page, catalog, _, errors = self.page_at(960, 540, "series", "/msx/cinema?from=msx")
         cdp = page.context.new_cdp_session(page)
         cdp.send("Emulation.setCPUThrottlingRate", {"rate": 6})
         self.remote(page, catalog.get_by_role("button", name="Amelia S01E03", exact=True))

@@ -9,15 +9,17 @@ CSS = r"""
 .wvCatalogSync[hidden],.wvCatalogSync [hidden]{display:none!important}
 .wvCatalogSync:focus{outline:none}
 .wvCatalogSyncPanel{position:relative;display:block;flex:0 0 auto;box-sizing:border-box;
- width:460px;max-width:92%;margin:auto;padding:22px 24px;text-align:center}
+ width:460px;max-width:92%;margin:auto;padding:24px 26px;text-align:center;
+ border:1px solid #51406b;border-radius:20px;background:#151020}
+.wvCatalogSyncHeader{position:static;display:block;box-sizing:border-box;width:100%;margin:0 0 10px}
 .wvCatalogSyncAvatar{display:block;box-sizing:border-box;width:88px;height:88px;
  margin:0 auto 16px;border-radius:22px;border:2px solid #b882ff;
  background:#302046;box-shadow:0 0 22px rgba(146,82,238,.26);
  font:bold 34px/84px Arial,sans-serif;color:#fff;text-align:center}
 .wvCatalogSyncBrand{font-weight:bold;font-size:23px;line-height:1.2;color:#f5eeff;
- margin:0 0 16px;word-wrap:break-word}
-.wvCatalogSyncPanel .wvCatalogSyncTitle{position:static;display:block;box-sizing:border-box;
- padding:0;margin:0 0 8px;font-size:21px;line-height:1.25;font-weight:bold;word-wrap:break-word}
+ margin:0 0 12px;word-wrap:break-word}
+.wvCatalogSyncHeader .wvCatalogSyncTitle{position:static;display:block;box-sizing:border-box;
+ padding:0;margin:0;font-size:21px;line-height:1.25;font-weight:bold;word-wrap:break-word}
 .wvCatalogSyncSpinner{display:block;width:18px;height:18px;box-sizing:border-box;margin:0 auto 8px;
  border:2px solid #51406a;border-top-color:#d0a9ff;border-radius:50%;animation:wvCatalogSpin 1s linear infinite}
 @keyframes wvCatalogSpin{to{transform:rotate(360deg)}}
@@ -85,10 +87,11 @@ function create(opts){
   root.setAttribute('aria-labelledby','wvCatalogSyncTitle');
   panel=node('div','wvCatalogSyncPanel');root.appendChild(panel);
   avatar=node('span','wvCatalogSyncAvatar','W');avatar.setAttribute('aria-hidden','true');panel.appendChild(avatar);
-  brand=node('p','wvCatalogSyncBrand','WhoVision');panel.appendChild(brand);
+  var header=node('div','wvCatalogSyncHeader');panel.appendChild(header);
+  brand=node('div','wvCatalogSyncBrand','WhoVision');header.appendChild(brand);
   // Keep the title in normal flow, independent of the route's heading styles.
   var title=node('div','wvCatalogSyncTitle','Sincronizando lista');title.id='wvCatalogSyncTitle';
-  title.setAttribute('role','heading');title.setAttribute('aria-level','1');panel.appendChild(title);
+  title.setAttribute('role','heading');title.setAttribute('aria-level','1');header.appendChild(title);
   var spinner=node('span','wvCatalogSyncSpinner');spinner.setAttribute('aria-hidden','true');panel.appendChild(spinner);
   status=node('p','wvCatalogSyncStatus');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
   panel.appendChild(status);meter=node('div','wvCatalogSyncMeter');meter.setAttribute('role','progressbar');

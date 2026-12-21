@@ -1,5 +1,8 @@
 """Public-data normalization and authenticated movie details regressions."""
 import http.client
+import sqlite3
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -43,6 +46,26 @@ class MovieMetadataTests(unittest.TestCase):
                 self.assertEqual(service.related_posters(rows),
                     {('1917','2019'):'https://image.tmdb.org/t/p/w185/valid.jpg'})
             self.assertEqual(up.call_count,1)
+
+    def test_disk_poster_lru_retains_a_recently_accessed_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'posters.sqlite3'
+            def poster(title):
+                result={'results':[{'id':1,'title':title,'poster_path':'/'+title.replace(' ','_')+'.jpg'}]}
+                cache=md.Metadata()
+                with patch.object(cache,'_request',return_value=result) as upstream:
+                    image=cache.poster(title,'',cache_path=path)
+                    return image,upstream.call_count
+            with patch.object(md,'_POSTER_DISK_ENTRIES',2):
+                self.assertEqual(poster('alpha')[1],1)
+                self.assertEqual(poster('beta')[1],1)
+                self.assertEqual(poster('alpha')[1],0)
+                self.assertEqual(poster('gamma')[1],1)
+                self.assertEqual(poster('alpha')[1],0)
+                with sqlite3.connect(path) as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM tmdb_posters').fetchone()[0],2)
+                self.assertLessEqual(path.stat().st_size,md._POSTER_DISK_BYTES)
+                self.assertEqual(poster('beta')[1],1)
 
     def test_trusted_metadata_does_not_fabricate_missing_fields(self):
         m=md.normalize({'name':'Filme (2020)','category':'Filmes'},

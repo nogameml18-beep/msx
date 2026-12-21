@@ -170,7 +170,7 @@ class MsxSeriesBrowserTests(unittest.TestCase):
                     self.assertEqual(errors,[])
                     page.close()
 
-    def test_m3u_series_groups_only_same_title_category_and_restores_focus(self):
+    def test_m3u_series_canonical_rows_across_categories_and_restores_focus(self):
         import io
         from playwright.sync_api import expect
         api=self.browser.new_context()
@@ -178,37 +178,88 @@ class MsxSeriesBrowserTests(unittest.TestCase):
         device=api.request.post(self.origin+'/api/device/register',data={}).json()
         with server.connect() as conn:
             conn.execute('UPDATE devices SET expires=unixepoch()+2592000 WHERE code=?',(device['code'],))
-        server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(b"""#EXTM3U
-#EXTINF:-1 group-title="Aventura",Amelia S01E03
-https://example.invalid/series/u/p/13.mp4
-#EXTINF:-1 group-title="Aventura",Amelia T02E04
-https://example.invalid/series/u/p/24.mp4
-#EXTINF:-1 group-title="Aventura",Amelia 2 S01E07
-https://example.invalid/series/u/p/27.mp4
-#EXTINF:-1 group-title="Outra",Amelia S03E05
-https://example.invalid/series/u/p/35.mp4
-"""))
+        entries = [
+            ("Aventura", "Amelia S01E03 - Fuga [4K]", 13),
+            ("Outra", "Amelia S01E03 - Fuga [FHD]", 113),
+            ("Outra", "Amelia S01E03 - Fuga [FHD]", 113),
+            ("Aventura", "Amelia T02E04", 24),
+            ("Aventura", "Amelia 2 S01E07", 27),
+            ("Outra", "Amelia S03E05 - Chegada", 35),
+        ]+[("Outra",f"Amelia S03E{n:02d} - Parte {n}",100+n) for n in range(6,19)]
+        rows = ['#EXTM3U']
+        for group, title, seq in entries:
+            rows.extend([f'#EXTINF:-1 group-title="{group}",{title}', f'https://example.invalid/series/{seq}.mp4'])
+        server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(('\n'.join(rows)+'\n').encode()))
         self.token=device['token']
-        # Open the fixture's starting tab by click. This scenario verifies
-        # episode focus and Back, not the initial Home focus transition; the
-        # real D-Pad is still used to open the card and return from episodes.
-        from unittest.mock import patch
-        with patch.object(self,'remote',lambda page,tab:tab.click()):
-            page,catalog,_,errors=self.page_at(1280,720,"series","/msx/cinema?from=msx")
-        card=catalog.get_by_role('button',name='Amelia S01E03',exact=True)
-        self.remote(page,card)
-        panel=page.locator("#detail")
-        panel.get_by_role('button',name='Ver temporadas').click()
-        section=panel.locator('.wvM3uSeriesSection')
-        expect(section.get_by_role('button',name='Temporada 1',exact=True)).to_be_visible()
-        expect(section.get_by_role('button',name='Temporada 3',exact=True)).to_have_count(0)
-        expect(section.get_by_role('button',name='E03',exact=True)).to_be_visible()
-        expect(section.get_by_role('button',name='E07',exact=True)).to_have_count(0)
-        section.get_by_role('button',name='Temporada 2',exact=True).click()
-        expect(section.get_by_role('button',name='E04',exact=True)).to_be_visible()
-        page.keyboard.press("Escape")
-        expect(panel.get_by_role('button',name='Ver temporadas')).to_have_attribute('data-series-focus','true')
-        self.assertEqual(errors,[])
+        import json
+        import re
+        from test_tv_vod_virtual_catalog import select_startup_profile
+        for path,width,height in (('/msx/cinema?from=msx',1280,720),('/tv',360,800),('/tv',390,844),('/tv',1920,1080)):
+            with self.subTest(path=path,width=width):
+                msx='msx' in path
+                ua=('Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LVY48F) AppleWebKit/537.36 Chrome/53.0 Safari/537.36 MSX' if msx else
+                    'Mozilla/5.0 (Linux; Android 11; '+('Pixel 6' if width<500 else 'Android TV')+') AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36')
+                page=self.browser.new_page(viewport={'width':width,'height':height},user_agent=ua,has_touch=width<500,is_mobile=width<500)
+                self.addCleanup(page.close)
+                select_startup_profile(page)
+                saved=json.dumps(self.token)
+                page.add_init_script(f'localStorage.setItem("wv_native_token",{saved});localStorage.setItem("wv_device_token",{saved});')
+                errors=[]
+                page.on('pageerror',lambda error:errors.append(str(error)))
+                if msx:
+                    cdp=page.context.new_cdp_session(page)
+                    cdp.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                page.goto(self.origin+path)
+                nav=page.locator(('#mobileNav' if width<500 else '#topNav')+' [data-nav=series]')
+                nav.tap() if width<500 else nav.click()
+                card=page.get_by_role('button',name=re.compile(r'^Amelia S01E03 - Fuga')).first
+                card.tap() if width<500 else self.remote(page,card)
+                panel=page.locator("#detail")
+                opener=panel.get_by_role('button',name='Ver temporadas')
+                with page.expect_response('**/api/device/catalog/episodes') as fetch:
+                    opener.tap() if width<500 else opener.click()
+                self.assertEqual(fetch.value.status,200)
+                section=panel.locator('.wvM3uSeriesSection,.wvParityEpisodeSection')
+                expect(section.get_by_role('button',name='Temporada 1',exact=True)).to_be_visible()
+                expect(section.get_by_role('button',name='Temporada 3',exact=True)).to_be_visible()
+                expect(section.get_by_role('button',name='E03 · Fuga',exact=True)).to_have_count(1)
+                expect(section.get_by_role('button',name='E07',exact=True)).to_have_count(0)
+                back=section.get_by_role('button',name='‹ Voltar à ficha',exact=True)
+                expect(back).to_be_visible()
+                expect(panel.locator('#detailClose')).to_be_hidden()
+                title=section.get_by_role('heading',name='Temporadas e episódios')
+                self.assertGreaterEqual(title.bounding_box()['x'],0)
+                self.assertGreaterEqual(back.bounding_box()['y'],0)
+                self.assertLessEqual(back.bounding_box()['x']+back.bounding_box()['width'],width)
+                section.get_by_role('button',name='Temporada 3',exact=True).click()
+                final=section.get_by_role('button',name='E05 · Chegada',exact=True)
+                expect(final).to_be_visible()
+                self.assertLess(final.bounding_box()['y']+final.bounding_box()['height'],height-10)
+                if 'msx' in path:
+                    page.keyboard.press('ArrowDown')
+                    expect(final).to_have_attribute('data-series-focus','true')
+                    for _ in range(13):page.keyboard.press('ArrowDown')
+                    last=section.get_by_role('button',name='E18 · Parte 18')
+                    expect(last).to_have_attribute('data-series-focus','true')
+                    rect=last.bounding_box()
+                    geometry=panel.evaluate('''p=>{const track=p.querySelector('.wvMsxSeriesTrack'),port=track.parentNode;return {port:port.clientHeight,track:track.scrollHeight,tf:getComputedStyle(track).transform}}''')
+                    self.assertLess(rect['y']+rect['height'],height-10,geometry)
+                    port=panel.locator('.wvSeriesDetailPort')
+                    self.assertEqual(port.evaluate('e=>e.scrollTop'),0)
+                    page.evaluate("(keyCode)=>document.dispatchEvent(new KeyboardEvent('keydown',{keyCode,bubbles:true}))",166)
+                    self.assertEqual(port.evaluate('e=>e.scrollTop'),0)
+                    expect(opener).to_have_attribute('data-series-focus','true')
+                else:
+                    if width<500:back.tap()
+                    else:
+                        back.focus()
+                        page.keyboard.press('ArrowDown')
+                        expect(section.get_by_role('button',name='Temporada 1',exact=True)).to_be_focused()
+                        page.keyboard.press('Escape')
+                    expect(opener).to_be_focused()
+                expect(section).to_have_count(0)
+                self.assertEqual(errors,[])
+                page.close()
 
     def test_series_cinema_geometry_posters_and_nested_back(self):
         from unittest.mock import patch

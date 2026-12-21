@@ -9,6 +9,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from contextlib import closing, suppress
 from datetime import date
 from urllib.parse import urlencode
 from urllib.request import HTTPSHandler, Request, build_opener
@@ -18,6 +19,9 @@ from home_curator import _FixedHostRedirects, title_key
 _YEAR=re.compile(r'(?:18|19|20|21)\d{2}')
 _TITLE_YEAR=re.compile(r'[\[(]((?:18|19|20|21)\d{2})[\])]')
 _IMAGE=re.compile(r'/[a-zA-Z0-9_-]{1,100}\.jpg')
+# This is a cache of public URLs, not the JPEG bodies (bounded in memory).
+_POSTER_DISK_BYTES = 8 * 1024 * 1024
+_POSTER_DISK_ENTRIES = 8192
 _EMPTY=frozenset(('-', '--', '—', 'n/a', 'null', 'none', 'undefined', 'sem título', 'sem sinopse', 'sem sinopse para este título.', 'sinopse não disponível.'))
 _SENSITIVE=re.compile(r'://|\b(?:token|password|username|api[_-]?key)\s*=',re.I)
 
@@ -97,7 +101,7 @@ def actor_name(value):
     return ' '.join(re.findall(r'[^\W_]+',folded(value)))
 
 
-_LOOKUP_TAGS=re.compile(r'\[\s*(?:l\.?|dub\.|leg\.|cine[^\]\r\n]{0,40}|'
+_LOOKUP_TAGS=re.compile(r'\[\s*(?:l\.?|dub\.|leg\.|dv|cine[^\]\r\n]{0,40}|'
                         r'(?:id|vod|tmdb)\s*[:#-]\s*\d{1,12})\s*\]|\(\s*b\s*\)')
 _LOOKUP_PREFIX=re.compile(r'^'+_QUALITY+r'(?:\s+|[|:·-]\s*)')
 _LOOKUP_CODE=re.compile(r'^#\d{1,12}\s*(?:[|:·-]\s*)')
@@ -184,6 +188,57 @@ def series_title(value):
     """Remove an episode suffix without merging different series/sequels."""
     return re.split(r'(?i)[\s.\-_]+(?:[st]\d{1,3}\s*[ex]\d{1,3}|\d{1,3}x\d{1,3})(?:\b|[._\-])',
                     str(value or ''),maxsplit=1)[0].strip()
+
+
+_EPISODE_CODE = re.compile(r'(?:^|[\s._·:|\-]+)(?:[ST]([0-9]{1,3})\s*[EX]([0-9]{1,3})|([0-9]{1,3})x([0-9]{1,3}))(?=$|[\s._·:|\-])', re.I)
+_EPISODE_LEAD = re.compile(r'^(?:(?:[ST][0-9]{1,3}\s*[EX][0-9]{1,3}|[0-9]{1,3}x[0-9]{1,3}|(?:epis[oó]dio\s*|E)[0-9]{1,3})(?=$|[\s._·:|\-])[\s._·:|\-]*)+', re.I)
+_EPISODE_QUALITY = re.compile(r'(?:\s*[\[(]\s*(?:4k|uhd|2160p|fhd|1080p|720p|hd|hdr10|hdr|dv)\s*[)\]]|\s+(?:2160p|1080p|720p))$', re.I)
+
+
+def episode_number(value, minimum=0):
+    raw = str(value)
+    return int(raw) if re.fullmatch(r'[0-9]{1,3}', raw) and int(raw) >= minimum else None
+
+
+def episode_metadata(name, fields=None):
+    """Return provider episode coordinates, never guess from list position."""
+    fields = fields or {}
+    raw = str(name or '').strip()
+    original = _EPISODE_LEAD.sub('', raw).strip()
+    # Match the original for titles starting with an explicit SxxExx, then
+    # handle imported labels like "E01 · Series - S01E01 - Subtitle".
+    source = original
+    hit = _EPISODE_CODE.search(source)
+    if not hit:
+        source = raw
+        hit = _EPISODE_CODE.search(source)
+    title = str(fields.get('series_title') or fields.get('original_title') or '').strip()
+    season = episode_number(fields.get('season_number'))
+    episode = episode_number(fields.get('episode_number'), 1)
+    subtitle = str(fields.get('episode_title') or '').strip()
+    if hit:
+        title = title or source[:hit.start()].strip(' ._·:|-')
+        if season is None: season = episode_number(hit[1] or hit[3])
+        if episode is None: episode = episode_number(hit[2] or hit[4], 1)
+        subtitle = subtitle or source[hit.end():].strip(' ._·:|-')
+    subtitle = _EPISODE_LEAD.sub('', subtitle).strip()
+    subtitle = _EPISODE_QUALITY.sub('', subtitle).strip()
+    return title, season, episode, subtitle or raw
+
+
+def episode_variant_priority(name, *, height=None, extension=''):
+    """Prefer a known broadly playable FHD stream, then HD/unknown, then 4K."""
+    height = number(height, 1, 10000, True)
+    label = str(name or '')
+    if (height and height > 1080) or re.search(r'\b(?:4k|uhd|2160p)\b', label, re.I):
+        quality = 3
+    elif height == 1080 or re.search(r'\b(?:fhd|1080p)\b', label, re.I):
+        quality = 0
+    elif (height and height >= 720) or re.search(r'\b(?:hd|720p)\b', label, re.I):
+        quality = 1
+    else:
+        quality = 2
+    return quality, str(extension).lower() != 'mp4'
 
 
 def normalize(item,info=None,tmdb=None,*,private=()):
@@ -419,16 +474,28 @@ class Metadata:
         def disk(poster=None):
             if cache_path is None:return None
             try:
-                with sqlite3.connect(cache_path,timeout=.12) as db:
+                with closing(sqlite3.connect(cache_path,timeout=.12)) as db, db:
                     db.execute('CREATE TABLE IF NOT EXISTS tmdb_posters (key TEXT PRIMARY KEY, poster TEXT, expires INTEGER)')
+                    max_pages=_POSTER_DISK_BYTES // db.execute('PRAGMA page_size').fetchone()[0]
+                    writable=db.execute(f'PRAGMA max_page_count={max_pages}').fetchone()[0] <= max_pages
+                    now=int(time.time())
                     if poster:
-                        now=int(time.time())
-                        db.execute('INSERT OR REPLACE INTO tmdb_posters VALUES(?,?,?)',(cache_key,poster,now+86400))
-                        db.execute('DELETE FROM tmdb_posters WHERE expires<=? OR rowid IN ('
-                                   'SELECT rowid FROM tmdb_posters ORDER BY rowid DESC LIMIT -1 OFFSET 8192)',(now,))
+                        if writable:
+                            # Keep expired entries out and free the LRU slot
+                            # before insertion so a saturated DB can reuse it.
+                            db.execute('DELETE FROM tmdb_posters WHERE key=? OR expires<=? OR rowid IN ('
+                                       'SELECT rowid FROM tmdb_posters ORDER BY rowid DESC LIMIT -1 OFFSET ?)',
+                                       (cache_key,now,_POSTER_DISK_ENTRIES-1))
+                            db.execute('INSERT INTO tmdb_posters VALUES(?,?,?)',(cache_key,poster,now+86400))
                         return poster
-                    entry=db.execute('SELECT poster FROM tmdb_posters WHERE key=? AND expires>?',(cache_key,int(time.time()))).fetchone()
-                    return public_tmdb_art(entry[0]) or None if entry else None
+                    entry=db.execute('SELECT poster,expires FROM tmdb_posters WHERE key=? AND expires>?',(cache_key,now)).fetchone()
+                    art=public_tmdb_art(entry[0]) if entry else None
+                    if art and writable:
+                        # Rowids track recent use without a schema migration,
+                        # and the touch does not extend the original expiry.
+                        with suppress(sqlite3.Error):
+                            db.execute('INSERT OR REPLACE INTO tmdb_posters VALUES(?,?,?)',(cache_key,art,entry[1]))
+                    return art or None
             except (OSError,sqlite3.Error):return None
         def fetch(deadline):
             cached=disk()

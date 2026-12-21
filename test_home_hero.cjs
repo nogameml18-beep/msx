@@ -9,7 +9,7 @@ function functionSource(start,next){
 }
 const ctx={window:{innerWidth:1280},URL,wvLegacyWebOs:false};
 vm.runInNewContext(functionSource('function homeArtUrl(value)','function homeIdentity(i)')+
- functionSource('function homeArtSize(value,role,keepFormat)','function homeHeroArtwork(image,h,poster)'),ctx);
+ functionSource('function homeArtSize(value,role,keepFormat)','function homeHeroArtwork('),ctx);
 const size=ctx.homeArtSize;
 assert.equal(size('https://image.tmdb.org/t/p/original/a.jpg','poster'),'https://image.tmdb.org/t/p/w185/a.jpg');
 assert.equal(size('https://image.tmdb.org/t/p/original/a.jpg','backdrop'),'https://image.tmdb.org/t/p/w780/a.jpg');

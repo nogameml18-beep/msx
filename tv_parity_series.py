@@ -11,6 +11,17 @@ CSS = r"""
 #detail.wvSeriesDetail .wvParitySeriesPoster img{display:block;position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
 #detail.wvSeriesDetail .wvParitySeriesPick strong{display:block;max-width:90px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #detail.wvSeriesDetail .wvParitySeriesPick:focus{outline:3px solid #dbbaff;outline-offset:-3px}
+#detail.wvParityEpisodesOpen.wvSeriesDetail .wvSeriesDetailTop,
+#detail.wvParityEpisodesOpen.wvSeriesDetail #detailArt{display:none}
+#detail.wvParityEpisodesOpen.wvSeriesDetail .wvSeriesDetailPort{display:block}
+#detail.wvParityEpisodesOpen.wvSeriesDetail .detailBody{max-height:none;overflow:visible}
+#detail.wvParityEpisodesOpen .detailBody>:not(.wvParityEpisodeSection){display:none}
+.wvParityEpisodeSection{color:#fff;padding:8px 0 28px;padding-bottom:calc(28px + env(safe-area-inset-bottom));max-width:100%;box-sizing:border-box}
+.wvParityEpisodeSection header h2{margin:12px 0 14px;font-size:1.25em}
+.wvParityEpisodeSection button{max-width:100%;min-height:40px;margin:0 8px 8px 0;text-align:left}
+.wvParityEpisodeSection .wvParityEpisodeItems button{display:block;width:100%;white-space:normal;overflow-wrap:break-word}
+.wvParityEpisodeSection button[aria-pressed=true]{background:#4d2579;border:2px solid #d2a7ff}
+.wvParityEpisodeSection button:focus{outline:4px solid #dac1fc;outline-offset:-4px}
 </style>
 """
 
@@ -26,12 +37,95 @@ function wvParitySeriesCast(value){
  });
  if(names.children.length)$('detailSynopsis').parentNode.appendChild(section)
 }
+function wvIndexedSeries(i){return !!(i&&!i.direct&&i.version&&/^[1-9][0-9]*$/.test(String(i.seq||'')))}
+function wvIndexedSeriesEpisodes(i){
+ return boundedCheck('catalog/episodes',{token:token,version:i.version,seq:Number(i.seq)},7000).then(function(data){
+  if(!data||data.version!==i.version||!Array.isArray(data.items))throw Error('Resposta de episódios inválida');
+  var slots=Object.create(null);
+  return data.items.filter(function(e){
+   if(!e||e.version!==i.version||e.kind!=='series'||!/^[1-9][0-9]*$/.test(String(e.seq||''))||
+      !/^[0-9]{1,3}$/.test(String(e.season))||!/^[1-9][0-9]{0,2}$/.test(String(e.episode)))return false;
+   var key=Number(e.season)+'|'+Number(e.episode);if(slots[key])return false;slots[key]=true;return true
+  }).map(function(e){
+   var item=Object.assign({},e,{seriesName:e.series_title||i.name,group:e.category});
+   homeApplySavedArt(item,i);return item
+  })
+ })
+}
+function wvIndexedSeriesLabel(e){
+ var num=Number(e.episode),label=String(e.episode_title||e.name||'');
+ return 'E'+(num<10?'0':'')+num+(label?' · '+label:'')
+}
+var wvParityEpisode=null;
+function wvParityEpisodeClose(restore){
+ var s=wvParityEpisode;if(!s)return false;wvParityEpisode=null;
+ s.panel.classList.remove('wvParityEpisodesOpen');
+ if(s.section.parentNode)s.section.parentNode.removeChild(s.section);
+ if(restore&&document.documentElement.contains(s.opener)){
+  try{s.opener.focus({preventScroll:true})}catch(e){s.opener.focus()}
+  s.scroll.forEach(function(saved){saved.node.scrollTop=saved.top})
+ }
+ return true
+}
+function wvParityEpisodeOpen(i,opener,valid){
+ if(wvParityEpisode||!valid())return;
+ var panel=$('detail'),section=el('section','wvParityEpisodeSection'),
+  head=el('header'),back=btn('‹ Voltar à ficha',function(){wvParityEpisodeClose(true)}),
+  tabs=el('div','wvParityEpisodeTabs'),list=el('div','wvParityEpisodeItems'),
+  more=el('div','wvParityEpisodeMore'),msg=el('p','caption','Consultando temporadas…'),
+  scope=wvMovieScope(),s={panel:panel,section:section,opener:opener,scroll:[]};
+ [panel,panel.querySelector('.detailCinema'),panel.querySelector('.wvSeriesDetailPort'),panel.querySelector('.detailBody')].forEach(function(node){
+  if(node)s.scroll.push({node:node,top:node.scrollTop})
+ });
+ wvParityEpisode=s;section.setAttribute('aria-label','Temporadas e episódios');
+ tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Temporadas');
+ msg.setAttribute('role','status');head.appendChild(back);head.appendChild(el('h2','','Temporadas e episódios'));
+ section.appendChild(head);section.appendChild(msg);section.appendChild(tabs);section.appendChild(list);section.appendChild(more);
+ panel.querySelector('.detailBody').appendChild(section);panel.classList.add('wvParityEpisodesOpen');back.focus();
+ function current(){return wvParityEpisode===s&&scope===wvMovieScope()&&valid()}
+ section.addEventListener('keydown',function(e){
+  var key=normalizedRemoteKey(e);if(!/^Arrow(Up|Down|Left|Right)$/.test(key))return;
+  var buttons=Array.prototype.slice.call(section.querySelectorAll('button')),index=buttons.indexOf(e.target);
+  if(index<0)return;
+  var next=index+((key==='ArrowUp'||key==='ArrowLeft')?-1:1);
+  e.preventDefault();e.stopPropagation();if(buttons[next])buttons[next].focus()
+ });
+ wvIndexedSeriesEpisodes(i).then(function(items){
+  if(!current())return;
+  var seasons=Object.create(null);
+  items.forEach(function(e){(seasons[e.season]||(seasons[e.season]=[])).push(e)});
+  var keys=Object.keys(seasons).sort(function(a,b){return Number(a)-Number(b)});
+  msg.textContent=keys.length?keys.length+(keys.length===1?' temporada':' temporadas'):'Nenhum episódio disponível.';
+  function draw(key,start){
+   Array.prototype.forEach.call(tabs.children,function(node){node.setAttribute('aria-pressed',String(node.getAttribute('data-season')===key))});
+   var rows=seasons[key];list.textContent='';more.textContent='';
+   rows.slice(start,start+40).forEach(function(ep){
+    list.appendChild(btn(wvIndexedSeriesLabel(ep),function(){
+     if(!current())return;
+     var upcoming=readResume()[resumeKey(ep)];
+     wvParityEpisodeClose(false);
+     if(upcoming&&upcoming.position>=10&&upcoming.position<upcoming.duration)resumeItem(upcoming);else play(ep)
+    }))
+   });
+   function paging(label,next){more.appendChild(btn(label,function(){draw(key,next);if(list.firstChild)list.firstChild.focus()}))}
+   if(start>0)paging('Episódios anteriores',start-40);
+   if(start+40<rows.length)paging('Mais episódios',start+40)
+  }
+  keys.forEach(function(key){var b=btn('Temporada '+key,function(){draw(key,0)});b.setAttribute('data-season',key);tabs.appendChild(b)});
+  if(keys.length)draw(keys[0],0)
+ }).catch(function(){if(current())msg.textContent='Não foi possível carregar os episódios. Volte e tente novamente.'})
+}
 function wvParitySeriesOpen(i,valid){
- ['wvParitySeriesCast','wvParitySeriesSuggested'].forEach(function(id){var node=$(id);if(node)node.remove()});
+ wvParityEpisodeClose(false);
+ ['wvParityEpisodeToggle','wvParitySeriesCast','wvParitySeriesSuggested'].forEach(function(id){var node=$(id);if(node)node.remove()});
  if(!wvParitySeriesLayerOpened)wvParitySeriesStack=[];
  wvParitySeriesLayerOpened=false;
  if(!i||i.kind!=='series'||!i.version||i.category==null||!valid())return;
  if(typeof wvMsxSeriesAllowed==='function'&&wvMsxSeriesAllowed(i))return;
+ if(wvMovieEnabled()&&wvIndexedSeries(i)){
+  var toggle=btn('Ver temporadas',function(){wvParityEpisodeOpen(i,toggle,valid)});
+  toggle.id='wvParityEpisodeToggle';$('detailPlay').parentNode.appendChild(toggle)
+ }
  var args={token:token,version:rev,kind:'series',category:i.category,limit:12,parental_filter:true},
      scope=wvMovieScope();
  boundedCheck(i.direct?'xtream/page':'catalog/page',args,5000).then(function(data){
@@ -55,6 +149,7 @@ function wvParitySeriesOpen(i,valid){
  }).catch(function(){})
 }
 function wvParitySeriesBack(){
+ if(wvParityEpisodeClose(true))return true;
  var prev=wvParitySeriesStack.pop();
  if(!prev||prev.scope!==wvMovieScope()){wvParitySeriesStack=[];return false}
  wvParitySeriesLayerOpened=true;details(prev.item);return true

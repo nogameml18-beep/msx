@@ -13,6 +13,7 @@ from contextlib import contextmanager, suppress
 from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
 from parental_categories import adult_category
+from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, text as safe_metadata_text
 
 MAX_ITEMS = 2_000_000
 MAX_BYTES = 1_000_000_000
@@ -163,6 +164,15 @@ def classify(group, name, url):
     return 'live'
 
 
+def _episode_identity(name,fields):
+    title,season,number,label=episode_metadata(name,fields)
+    title=title or name
+    year=known_year(dict(fields,name=title))
+    if year:
+        title=re.sub(r'(?:\s*[\[(]'+year+r'[\])]|\s+[-|]\s*'+year+r')$','',title)
+    return title,year,season,number,label
+
+
 class CatalogIntegrityError(ValueError):
     def __init__(self,received,accepted,rejected):
         self.received=received;self.accepted=accepted;self.rejected=rejected
@@ -196,7 +206,14 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=Non
             if url:
                 count+=1
                 name,group,logo,tvg,fields=info
-                item=(count,classify(group,name,url),group,name,normalize(name),logo,tvg,url)
+                kind=classify(group,name,url)
+                if provider_metadata and kind=='series':
+                    series,year,season,episode,label=_episode_identity(name,fields)
+                    if series and season is not None and episode is not None:
+                        fields=dict(fields,series_title=series,season_number=season,episode_number=episode,
+                                    episode_title=label,series_key=actor_name(series))
+                        if year and not fields.get('year'):fields['year']=year
+                item=(count,kind,group,name,normalize(name),logo,tvg,url)
                 yield (*item,fields) if provider_metadata else item
             else:rejected+=1
             info=None
@@ -264,6 +281,9 @@ class CatalogStore:
                     PRIMARY KEY(version,seq),
                     FOREIGN KEY(version,seq) REFERENCES catalog_items(version,seq) ON DELETE CASCADE
                 ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS cat_episode_series
+                    ON catalog_provider_metadata(version,json_extract(info,'$.series_key'))
+                    WHERE json_valid(info) AND json_extract(info,'$.series_key') IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS cat_kind ON catalog_items(version,kind,seq);
                 CREATE INDEX IF NOT EXISTS cat_group ON catalog_items(version,kind,category,seq);
                 CREATE INDEX IF NOT EXISTS cat_meta ON catalog_items(meta_id,version,seq);
@@ -612,6 +632,62 @@ class CatalogStore:
             if not row or (kind and row['kind']!=kind):return None
             return dict(row,_provider_metadata=self._provider_metadata(db,storage,seq))
 
+    def series_episodes(self,owner,revision,seq,*,parental_filter=True):
+        """One principal per series/season/episode while retaining original playback seqs."""
+        if type(seq) is not int or not 1 <= seq <= MAX_ITEMS:
+            return None
+        with self.connect() as db:
+            db.execute('BEGIN')
+            active=self._active(db,owner)
+            if not active or active['id']!=revision:return None
+            base="""SELECT i.seq,i.category,m.name,p.info, i.url
+                    FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
+                    LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq
+                    WHERE i.version=? AND i.kind='series'"""
+            storage=active['storage_id']
+            anchor=db.execute(base+' AND i.seq=?',(storage,seq)).fetchone()
+            if not anchor or (parental_filter and adult_category(anchor['category'])):
+                return None
+            def fields_for(row):
+                return json.loads(row['info']) if row['info'] else {}
+            anchor_fields=fields_for(anchor)
+            title,year,_,_,_=_episode_identity(anchor['name'],anchor_fields)
+            series=actor_name(title)
+            if not series:return []
+            picks={}
+            if anchor_fields.get('series_key')==series:
+                # A fresh indexed revision seeks only this series' membership
+                # rather than scanning every episode for every user request.
+                candidates=db.execute('''SELECT i.seq,i.category,m.name,p.info,i.url
+                  FROM catalog_provider_metadata p INDEXED BY cat_episode_series
+                  JOIN catalog_items i ON (i.version,i.seq)=(p.version,p.seq)
+                  JOIN shared_metadata m ON m.id=i.meta_id
+                  WHERE p.version=? AND json_valid(p.info)
+                    AND json_extract(p.info,'$.series_key') IS NOT NULL
+                    AND json_extract(p.info,'$.series_key')=? AND i.kind='series' ''',(storage,series))
+            else:
+                # Old snapshots retain their exact playback identifiers and
+                # remain readable until the next ordinary atomic sync.
+                candidates=db.execute(base+' AND (p.info IS NOT NULL OR m.search_name LIKE ?) ORDER BY i.seq',
+                                      (storage,'%'+series.split()[0]+'%'))
+            for row in candidates:
+                if parental_filter and adult_category(row['category']):continue
+                key,other_year,season,number,label=_episode_identity(row['name'],fields_for(row))
+                if actor_name(key)!=series or season is None or number is None or (year and other_year and year!=other_year):
+                    continue
+                # Do not mix explicitly year-qualified series without an
+                # anchor year across categories (remakes may share a title).
+                if not year and other_year and row['category']!=anchor['category']:continue
+                ext=urlsplit(row['url']).path.rsplit('.',1)[-1]
+                label=safe_metadata_text(label)
+                score=(*episode_variant_priority(row['name'],extension=ext),row['seq'])
+                slot=(season,number)
+                if slot not in picks or score<picks[slot][0]:
+                    picks[slot]=(score,{'id':row['seq'],'seq':row['seq'],'kind':'series','version':revision,
+                        'category':row['category'],'name':label,'season':str(season),'episode':str(number),
+                        'series_title':title,'episode_title':label})
+            return [picks[slot][1] for slot in sorted(picks)]
+
     def movie_metadata(self,owner,revision,seq,*,parental_filter=False,actor_artwork=False):
         """A bounded local candidate window, without playback URLs or credentials."""
         with self.connect() as db:
@@ -712,15 +788,18 @@ class CatalogStore:
                     db.executemany('DELETE FROM shared_metadata WHERE id=? AND NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=shared_metadata.id)',[(mid,) for mid in {r['meta_id'] for r in rows}])
         if not keys:return removed
         with self.connect() as db:
+            if max_batches is not None:db.execute('PRAGMA busy_timeout=300')
             db.execute('PRAGMA incremental_vacuum(2048)')
         return removed
 
-    def reclaim_catalog_space(self, *, failed_stage=None):
+    def reclaim_catalog_space(self, *, failed_stage=None, under_pressure=False):
         """Bounded, best-effort pruning confined to this catalog database.
 
         A checkpoint may release a large WAL; active readers win rather than
         waiting indefinitely. Do not rewrite the DB with a full VACUUM.
         An interrupted storage failure may leave one known stage as loading.
+        Never sweep system temp files: SQLite manages its own temp files,
+        and other processes may still be using media work directories.
         """
         def checkpoint():
             with self.connect() as db:
@@ -732,9 +811,10 @@ class CatalogStore:
             owner, revision = failed_stage
             with suppress(sqlite3.Error,OSError):
                 with self.connect() as db:
+                    db.execute('PRAGMA busy_timeout=300')
                     db.execute("UPDATE catalog_versions SET state='failed' WHERE owner=? AND id=? AND state='loading' "
                                "AND storage_id NOT IN (SELECT version FROM catalog_active)",(owner,revision))
         with suppress(sqlite3.Error,OSError):
-            self.collect_inactive(max_batches=8,batch_size=500)
+            self.collect_inactive(max_batches=24 if under_pressure else 8,batch_size=2000 if under_pressure else 500)
         with suppress(sqlite3.Error,OSError):
             checkpoint()
