@@ -93,6 +93,29 @@ class PlaylistSyncRouteTests(unittest.TestCase):
         self.assertNotEqual(first['id'], second['id'])
 
 
+    def test_activation_and_sync_track_first_named_list_without_apply_job(self):
+        import time
+        import server
+        catalog=server.CATALOG_V3
+        client=self.device()
+        other=self.device()
+        code, token=client['code'],client['token']
+        catalog.enqueue(other['code'],'https://example.invalid/unrelated.m3u')
+        job=catalog.add_playlist(code,'Lista nova','https://example.invalid/new.m3u',apply=False)
+        with catalog.store.connect() as db:
+            db.execute("UPDATE import_jobs SET state='running' WHERE id=?",(job['id'],))
+            db.execute('INSERT INTO catalog_import_wait VALUES (?,?)',(job['id'],time.time()+23))
+        license=self.post('/api/device/status',{'token':token,'entry_diagnostics':True})[1]
+        self.assertEqual((license['status'],license['catalog_state'],license['sync_supported']),
+                         ('active','loading',True))
+        for path in ('/api/sync/start','/api/sync/status'):
+            data=self.post(path,{'token':token,'cache_first':True})[1]
+            self.assertEqual((data['state'],data['sync_id']),('waiting_rate_limit',job['id']))
+            self.assertGreater(data['retry_after_seconds'],0)
+            self.assertNotIn('example.invalid',str(data))
+        catalog.remove_playlist(code,job['playlist'])
+        self.assertEqual(self.post('/api/sync/status',{'token':token})[1]['state'],'idle')
+
     def test_legacy_xtream_category_miss_respects_shared_host_cooldown(self):
         import contextlib
         from urllib.parse import parse_qs, urlsplit

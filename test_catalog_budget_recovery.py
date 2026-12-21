@@ -120,6 +120,14 @@ class CatalogBudgetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.jobs.retry_managed_import('owner', job)
 
+    def test_free_space_noise_does_not_release_a_catalog_budget_retry(self):
+        job=self.jobs.enqueue('owner','https://lists.example/library.m3u')['id']
+        with self.jobs.store.connect() as db:
+            db.execute('INSERT INTO catalog_storage_check VALUES (?,?,?,?,?)',
+                       (job,5000*MB,2000*MB,0,4100*MB))
+            with self.railway(), patch('catalog_jobs.shutil.disk_usage',return_value=self.volume(5000,4200)):
+                self.assertFalse(self.jobs.storage_recovered(db,job))
+
     def test_expired_retry_rebuilds_only_current_authorized_refresh(self):
         @contextlib.contextmanager
         def source(_url):
