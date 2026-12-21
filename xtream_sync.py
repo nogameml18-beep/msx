@@ -80,9 +80,15 @@ class SyncRateLimit(CatalogSyncError):
     """A deferred result; requests may not start before the provider deadline."""
     status = 429
 
-    def __init__(self, until, wall_time=time.time):
+    def __init__(self, until, wall_time=time.time, *, allow_m3u=False):
         self.until = until
+        self.allow_m3u = allow_m3u
         super().__init__('rate_limited', max(0, math.ceil(until-wall_time())))
+
+
+class SyncHostBusy(CatalogSyncError):
+    def __init__(self):
+        super().__init__('temporary', 1)
 
 
 class _SyncHost:
@@ -91,9 +97,11 @@ class _SyncHost:
         self.changed = threading.Condition()
 
     @contextlib.contextmanager
-    def turn(self, cancelled):
+    def turn(self, cancelled, *, background):
         ticket = object()
         with self.changed:
+            if self.waiters and not background:
+                raise SyncHostBusy()
             self.waiters.append(ticket)
         try:
             with self.changed:
@@ -165,6 +173,22 @@ class SyncTransport:
                        (self.wall_time()-86400,))
         return until
 
+    def _foreground_backoff(self, host):
+        # Foreground requests must yield immediately, so repeated headerless
+        # 429s cannot carry their attempt count on the Python call stack.
+        now = self.wall_time()
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("""CREATE TABLE IF NOT EXISTS catalog_foreground_429 (
+                          host TEXT PRIMARY KEY, strikes INTEGER NOT NULL, updated REAL NOT NULL)""")
+            db.execute('DELETE FROM catalog_foreground_429 WHERE updated<?', (now-900,))
+            row = db.execute('SELECT strikes FROM catalog_foreground_429 WHERE host=?',
+                             (host,)).fetchone()
+            strikes = min(4, (row[0] if row else 0)+1)
+            db.execute('INSERT OR REPLACE INTO catalog_foreground_429 VALUES (?,?,?)',
+                       (host,strikes,now))
+        return (5,15,30,60)[strikes-1]
+
     def _delay(self, duration):
         end = self.clock() + duration
         while True:
@@ -200,7 +224,7 @@ class SyncTransport:
         self.paced += gap
 
     @contextlib.contextmanager
-    def open(self, url, *, fallback=False, route='m3u', **kwargs):
+    def open(self, url, *, fallback=False, route='m3u', background=True, **kwargs):
         host = self._host(url)
         route = route if route in _SYNC_ROUTES else 'm3u'
         with _SYNC_SLOTS_LOCK:
@@ -208,7 +232,11 @@ class SyncTransport:
             if slot is None:
                 slot = _SyncHost()
                 _SYNC_SLOTS[host] = slot
-        with slot.turn(self.cancelled):
+        if not background:
+            until = self._until(host)
+            if until > self.wall_time():
+                raise SyncRateLimit(until,self.wall_time)
+        with slot.turn(self.cancelled, background=background):
             for attempt, base_delay in enumerate((5,15,30,60)):
                 self._wait_for_host(host)
                 exposed = False
@@ -221,15 +249,18 @@ class SyncTransport:
                     if exposed or getattr(error,'status',None) != 429:
                         raise
                     retry = _retry_after(getattr(error,'raw_retry_after',getattr(error,'retry_after',None)),self.wall_time)
+                    if retry is None and not background:
+                        base_delay = self._foreground_backoff(host)
                     delay = max(1,retry) if retry is not None else base_delay+self.jitter(0,base_delay/5)
                     until = self._remember(host,delay)
-                    strategy = 'm3u_after_cooldown' if fallback else 'retry_after_cooldown'
-                    if not fallback and (attempt==3 or self.waited+delay > self.max_wait):
+                    can_fallback = fallback and retry is not None
+                    strategy = 'm3u_after_cooldown' if can_fallback else 'retry_after_cooldown'
+                    if not can_fallback and (not background or attempt==3 or self.waited+delay > self.max_wait):
                         strategy = 'deferred'
                     _SYNC_LOG.warning('catalog_sync host=%s route=%s status=429 retry_after_seconds=%s cooldown_seconds=%s strategy=%s',
                                       host,route,retry,math.ceil(delay),strategy)
                     if strategy != 'retry_after_cooldown':
-                        raise SyncRateLimit(until,self.wall_time) from None
+                        raise SyncRateLimit(until,self.wall_time,allow_m3u=can_fallback) from None
                 finally:
                     with _SYNC_SLOTS_LOCK:
                         _SYNC_NEXT[host] = self.clock()+self.interval

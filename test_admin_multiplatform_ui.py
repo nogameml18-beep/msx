@@ -27,6 +27,12 @@ class AdminMultiplatformUiTests(unittest.TestCase):
                 calls.append((path,body))
             if path == '/admin':
                 return route.fulfill(content_type='text/html; charset=utf-8', body=render())
+            if path == '/api/admin/playlists' and body and body.get('action')=='list':
+                rows=[dict(id='primary',name='Principal <roteiro>',selected=True,count=20,
+                           url='https://private.invalid/password')]
+                if not any(data.get('action')=='remove' for _,data in calls):
+                    rows.append(dict(id='reserve',name='Reserva',ready=True,count=5))
+                return route.fulfill(json=rows)
             result = {
                 '/api/admin/devices': devices,
                 '/api/admin/account': dict(role='admin',email='operator@example.test',monthly_enabled=True),
@@ -82,6 +88,28 @@ class AdminMultiplatformUiTests(unittest.TestCase):
             expect(modal.get_by_role('button',name='Gerenciar vínculo Android')).to_have_count(0)
             expect(modal.get_by_role('button',name=re.compile('Aprovar|Identificar|Buscar pedidos'))).to_have_count(0)
             expect(modal.get_by_text('Forçar logout')).to_have_count(0)
+            modal.get_by_role('button',name='Gerenciar listas').click()
+            expect(modal.get_by_role('heading',name='Listas do cliente')).to_be_visible()
+            expect(modal.get_by_text('Principal <roteiro>',exact=True)).to_be_visible()
+            expect(modal.get_by_text('Em uso · 20 itens')).to_be_visible()
+            self.assertNotIn('private.invalid',modal.inner_html())
+            modal.get_by_role('button',name='Excluir Reserva').click()
+            expect(modal.get_by_role('heading',name='Excluir lista permanentemente')).to_be_visible()
+            self.assertFalse(any(data.get('action')=='remove' for _,data in calls))
+            modal.get_by_role('button',name='Excluir permanentemente').click()
+            expect(page.locator('#toast')).to_contain_text('Lista excluída permanentemente')
+            self.assertIn(('/api/admin/playlists',dict(action='remove',code=android['code'],playlist='reserve')),calls)
+            row.get_by_role('button',name='Opções do cliente').click()
+            modal.get_by_role('button',name='Gerenciar listas').click()
+            expect(modal.get_by_role('button',name='Excluir Reserva')).to_have_count(0)
+            modal.get_by_role('button',name='Adicionar lista').click()
+            modal.get_by_label('Nome da lista').fill('Lista nova')
+            modal.get_by_label('URL M3U').fill('https://example.invalid/nova.m3u')
+            modal.get_by_role('button',name='Adicionar lista').click()
+            expect(page.locator('#toast')).to_contain_text('Lista adicionada')
+            self.assertIn(('/api/admin/playlists',dict(action='add',code=android['code'],name='Lista nova',
+                url='https://example.invalid/nova.m3u')),calls)
+            row.get_by_role('button',name='Opções do cliente').click()
             modal.get_by_role('button',name='Cancelar').click()
             page.get_by_role('button',name='Ativar',exact=True).click()
             expect(page.get_by_role('heading',name='Ativação mensal')).to_be_visible()

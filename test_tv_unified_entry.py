@@ -86,7 +86,7 @@ class UnifiedTvEntryTests(unittest.TestCase):
         self.assertEqual(requests,[])
 
     def test_media3_returns_progress_to_same_detail(self):
-        page = self.open_page()
+        page = self.open_page(user_agent='Mozilla/5.0 (Linux; Android 9; AFTM) AppleWebKit/537.36 Chrome/138.0 Safari/537.36')
         page.add_init_script(f"""localStorage.setItem('wv_device_token',{json.dumps(self.device['token'])});
           window.nativeOpened=[];
           window.WhoVisionNative={{hasNativePlayer:()=>true,
@@ -96,13 +96,22 @@ class UnifiedTvEntryTests(unittest.TestCase):
             response = route.fetch()
             route.fulfill(response=response, json=dict(response.json(), url=media))
         page.route('**/api/device/xtream/play', authorize)
-        page.goto(self.origin+'/tv')
+        def diagnostic(event):
+            return lambda r: (r.url.endswith('/api/device/msx/diagnostic') and
+                              r.request.post_data_json.get('event') == event)
+        with page.expect_response(diagnostic('open')) as opened:
+            page.goto(self.origin+'/tv')
         page.locator('#topNav [data-nav=movie]').click()
         page.locator('.wvVodCard').first.click()
         play = page.locator('#detailPlay')
         play.focus()
-        page.keyboard.press('Enter')
+        with page.expect_response(diagnostic('watch')) as watched:
+            page.keyboard.press('Enter')
         page.wait_for_function('nativeOpened.length===1')
+        for event in (opened.value, watched.value):
+            d = event.request.post_data_json
+            self.assertEqual((event.status, d['window_is_top'], d['msx_bridge_status'], d['handoff_mode']),
+                             (200, True, 'not_required', 'android_native_bridge'))
         payload = page.evaluate('nativeOpened[0]')
         self.assertEqual((payload['url'], payload['type'], payload['startPositionMs']), (media, 'vod', 0))
         page.evaluate('document.activeElement.blur()')
@@ -121,7 +130,7 @@ class UnifiedTvEntryTests(unittest.TestCase):
         page.evaluate('window.__wvOnNativePlayerClosed({positionMs:200000,durationMs:200000,ended:true})')
 
     def test_optional_native_bridge_receives_authorized_media_and_falls_back(self):
-        page = self.open_page()
+        page = self.open_page(user_agent='Mozilla/5.0 (Linux; Android 9; AFTM) AppleWebKit/537.36 Chrome/138.0 Safari/537.36')
         page.add_init_script(f"""localStorage.setItem('wv_device_token',{json.dumps(self.device['token'])});
           window.nativeOpened=[];
           window.WhoVisionNative={{playVideo(url,title){{

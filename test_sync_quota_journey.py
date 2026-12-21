@@ -53,7 +53,7 @@ class SyncQuotaMsxJourneyTests(unittest.TestCase):
     setUp=msx.HomeTvProfileCacheTests.setUp
     open_page=msx.HomeTvProfileCacheTests.open_page
 
-    def test_msx_back_uses_real_published_index_without_swapping_catalogue(self):
+    def test_msx_uses_real_published_index_without_waiting_on_quota_failure(self):
         catalog=server.CATALOG_V3
         owner=self.device['code']
         catalog.opener=fixtures.fake_open
@@ -75,9 +75,8 @@ class SyncQuotaMsxJourneyTests(unittest.TestCase):
         self.assertEqual(failure['fallback_counts']['movies'],1)
         self.assertGreater(failure['retry_after_seconds'],0)
         overlay=page.get_by_role('dialog',name='Sincronizando lista')
-        expect(overlay.get_by_role('status')).to_contain_text('A lista anterior continua disponível')
-        overlay.get_by_role('button',name='Voltar').press('Enter')
         expect(page.locator('#catalog')).to_be_visible(timeout=12000)
+        expect(overlay).to_be_hidden()
         expect(page.locator('#activation')).to_be_hidden()
         expect(page.locator('#topNav [data-nav=home]')).to_be_visible()
         self.assertIn('Perfil antigo',page.evaluate('(key)=>localStorage.getItem(key)','wv_profiles_v1:'+owner))
@@ -138,9 +137,8 @@ class SyncQuotaAndroidJourneyTests(unittest.TestCase):
         self.assertEqual(resumed.value.json()['code'],owner)
         expect(page.locator('#activation')).to_be_hidden()
         overlay=page.get_by_role('dialog',name='Sincronizando lista')
-        expect(overlay.get_by_role('status')).to_contain_text('A lista anterior continua disponível',timeout=12000)
-        overlay.get_by_role('button',name='Voltar').click()
         self.home(page)
+        expect(overlay).to_be_hidden()
         page.wait_for_function("""key=>{
             var profiles=JSON.parse(localStorage.getItem(key)||'{}').profiles||[];
             return profiles.some(p=>p.id==='quota_family'&&p.name==='Cinema da família')

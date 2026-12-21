@@ -14,12 +14,14 @@ class SyncEntryIntegrationTests(unittest.TestCase):
     setUp = fixture.HomeTvProfileCacheTests.setUp
     open_page = fixture.HomeTvProfileCacheTests.open_page
 
-    def test_old_catalog_stays_out_of_ui_while_new_revision_is_queued(self):
+    def test_verified_catalog_opens_while_new_revision_is_queued(self):
         catalog = server.CATALOG_V3
         catalog.complete_xtream = True  # match the production boot, including managed legacy Xtream upgrades
         catalog.opener = test_catalog_api.fake_open
-        first_revision = self.revision
         device = self.device['code']
+        catalog.enqueue(device, 'https://example.invalid/catalog-a.m3u')
+        self.assertTrue(catalog.process_one())
+        first_revision = catalog.android_playlist_snapshot(device)[3]
         catalog.enqueue(device, 'https://example.invalid/catalog-b.m3u')
         for route in ('/tv', '/msx/cinema'):
             with self.subTest(route=route):
@@ -39,23 +41,13 @@ class SyncEntryIntegrationTests(unittest.TestCase):
                 page.add_init_script('Object.entries('+json.dumps(seed)+
                                      ').forEach(function(p){localStorage.setItem(p[0],p[1])})')
                 page.goto(self.origin + route)
-                heading = page.get_by_role('heading', name='Sincronizando lista')
-                expect(heading).to_be_visible()
-                self.assertTrue(heading.evaluate('''el=>{
-                  const panel=el.closest('.wvCatalogSyncPanel');
-                  const box=panel.getBoundingClientRect();
-                  const inside=node=>{
-                    const r=node.getBoundingClientRect();
-                    return r.top>=box.top+12&&r.left>=box.left+12&&
-                           r.right<=box.right-12&&r.bottom<=box.bottom-12;
-                  };
-                  return inside(el)&&inside(panel.querySelector('.wvCatalogSyncBrand'));
-                }'''))
-                expect(page.locator('.homeHero')).to_have_count(0)
-                self.assertEqual(catalog.android_playlist_snapshot(device)[3], first_revision)
-                self.assertTrue(catalog.process_one())
+                expect(page.locator('#catalog')).to_be_visible()
                 expect(page.get_by_role('heading', name='Sincronizando lista')).to_be_hidden()
                 expect(page.locator('#activation')).to_be_hidden()
+                self.assertEqual(catalog.android_playlist_snapshot(device)[3], first_revision)
+                self.assertTrue(catalog.process_one())
+                page.reload()
+                expect(page.locator('#catalog')).to_be_visible()
                 self.assertNotEqual(catalog.android_playlist_snapshot(device)[3], first_revision)
                 self.assertIn('Perfil preservado', page.evaluate('(k)=>localStorage.getItem(k)', profile))
                 page.close()

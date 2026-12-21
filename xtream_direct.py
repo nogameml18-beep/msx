@@ -134,9 +134,11 @@ class XtreamDirect:
     def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL,account_opener=None):
         self.opener=opener
         self.account_opener=account_opener or opener
+        self.catalog_opener=None
         self.snapshot_lookup=None
         self.snapshot_summary=None
         self.snapshot_live_page=None
+        self.cache_allowed=None
         self.secret=secrets.token_bytes(32)
         self.cache=OrderedDict()
         self.vod_indexes=OrderedDict()
@@ -219,9 +221,14 @@ class XtreamDirect:
             refresh=self.refreshes.get(owner)
             if refresh is not None:refresh['invalidated']=True
 
+    def _check_cache_owner(self,owner,revision):
+        if self.cache_allowed and not self.cache_allowed(owner,revision):
+            raise ValueError('Lista excluída; tente novamente')
+
     def refresh(self,owner,revision,source):
         # Never allow an older or invalidated refresh to overwrite a newer cache.
         with self.lock:
+            self._check_cache_owner(owner,revision)
             if owner in self.refreshes:
                 self.metrics['refresh_busy']+=1
                 raise ValueError('Atualização desta lista em andamento')
@@ -281,6 +288,7 @@ class XtreamDirect:
         key=(owner,revision,fingerprint,action,tuple(sorted(params.items())))
         raw=None
         with self.lock:
+            self._check_cache_owner(owner,revision)
             item=self.cache.pop(key,None)
             if item:
                 stamp,value=item;self.used-=len(value)
@@ -310,8 +318,15 @@ class XtreamDirect:
         started=time.monotonic();success=False
         try:
             staged=self.snapshot_lookup(owner,revision,action,params) if self.snapshot_lookup else None
-            raw,parsed=staged if staged is not None else self._request(source,action,**params)
+            opener=None
+            if staged is None and self.catalog_opener and any(action in values[:2] for values in KINDS.values()):
+                route=('xtream_categories' if action.endswith('_categories')
+                       else 'xtream_category' if params else 'xtream_bulk')
+                opener=lambda url:self.catalog_opener(url,route)
+            raw,parsed=staged if staged is not None else self._request(
+                source,action,**(dict(params,opener=opener) if opener else params))
             with self.lock:
+                self._check_cache_owner(owner,revision)
                 if flight['invalidated']:
                     raise ValueError('Lista atualizada; tente novamente')
                 old=self.cache.pop(key,None)
@@ -426,6 +441,7 @@ class XtreamDirect:
 
         def read_index():
             with self.lock:
+                self._check_cache_owner(owner,revision)
                 cached=self.vod_indexes.get(key)
                 epoch=self.vod_epoch
                 if cached and time.monotonic()-cached[0]<min(self.ttl,90):

@@ -103,6 +103,23 @@ class SyncRateLimitJobsTests(unittest.TestCase):
         self.assertEqual(catalog_sync(jobs, 'owner', start=True)['sync_revision'], ready['sync_revision'])
         self.assertEqual(self.calls, before)
 
+    def test_missing_retry_after_retries_xtream_instead_of_m3u_fallback(self):
+        jobs = self.make_jobs()
+        self.fail_action = 'get_live_streams'
+        self.fail_count = 1
+        self.retry_after = None
+        jobs.enqueue('owner', queued_refresh_source(self.provider.source))
+        join = self.run_job(jobs)
+        waiting = self.wait_for_state(jobs, 'owner', 'waiting_rate_limit')
+        self.assertGreaterEqual(waiting['retry_after_seconds'], 4)
+        join()
+        self.assertEqual(catalog_sync(jobs, 'owner', start=True)['state'], 'ready')
+        self.assertIsNotNone(jobs.direct_source('owner'))
+        self.assertNotIn('/get.php', [path for _, path, _ in self.calls])
+        retries = [t for t, _, action in self.calls if action == self.fail_action]
+        self.assertEqual(len(retries), 2)
+        self.assertGreaterEqual(retries[1] - retries[0], 5)
+
     def test_existing_xtream_refresh_waits_without_losing_finished_live_rows(self):
         jobs = self.make_jobs()
         jobs.enqueue('owner', queued_refresh_source(self.provider.source))
@@ -220,6 +237,10 @@ class SyncRateLimitJobsTests(unittest.TestCase):
         self.assertTrue(jobs.process_one())
         self.assertEqual(jobs.selected_owner('owner'), 'owner')
         self.assertEqual(catalog_sync(jobs, 'owner', start=True)['sync_id'], pending['id'])
+        warm = catalog_sync(jobs,'owner',start=True,cache_first=True)
+        self.assertEqual((warm['state'],warm['sync_revision']),('ready',previous))
+        self.assertEqual(warm['counts'],{'live':1,'movies':0,'series':0,'categories':1})
+        self.assertEqual(catalog_sync(jobs,'owner',cache_first=True)['state'],'error')
         with jobs.store.connect() as db:
             self.assertEqual(jobs._active(db, 'owner')['id'], previous)
         self.expire_rate_limit(jobs, pending['id'])

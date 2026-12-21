@@ -352,18 +352,29 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None, stage_guard=None):
         """Write batches to staging. Switch active version only after success."""
         ver=revision or uuid.uuid4().hex
         if not isinstance(ver,str) or not re.fullmatch(r'[0-9a-f]{32}',ver):raise ValueError('Revisão inválida')
         scope_name=scope or 'private:'+owner
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if stage_guard:stage_guard(db)
             db.execute('INSERT OR IGNORE INTO metadata_scopes(name) VALUES (?)',(scope_name,))
             scope_id=db.execute('SELECT id FROM metadata_scopes WHERE name=?',(scope_name,)).fetchone()[0]
             key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state,kind_epoch) VALUES (?,?,?,?,0,'loading',?)",(ver,owner,int(time.time()),scope_id,KIND_EPOCH)).lastrowid
         count=0; batch=[]
         collected={'live':0,'movies':0,'series':0,'categories':0,'total':0}
+        def require_stage(db):
+            db.execute('BEGIN IMMEDIATE')
+            # storage_id can be reused after purge; bind every batch to the
+            # exact immutable revision and prevent writes into a retired stage.
+            if not db.execute("SELECT 1 FROM catalog_versions WHERE storage_id=? AND id=? "
+                              "AND owner=? AND state='loading'",(key,ver,owner)).fetchone():
+                raise ValueError('Lista alterada; importação cancelada')
+            if stage_guard:stage_guard(db)
         def persist(db):
+            require_stage(db)
             if detail_progress:
                 delta=self._batch(db,batch,scope_id,scope_name,True)
                 for name,amount in delta.items():collected[name]+=amount
@@ -379,6 +390,7 @@ class CatalogStore:
                 if batch:persist(db)
                 if before_validate:before_validate()
                 with db:
+                    require_stage(db)
                     saved=db.execute('SELECT count(*) FROM catalog_items WHERE version=?',(key,)).fetchone()[0]
                     grouped=db.execute('SELECT COALESCE(sum(count),0) FROM catalog_groups WHERE version=?',(key,)).fetchone()[0]
                     if saved!=count or grouped!=count:raise CatalogIntegrityError(count,min(saved,grouped),abs(count-min(saved,grouped)))
@@ -765,32 +777,53 @@ class CatalogStore:
         This is a single-worker maintenance operation; free pages can be reused by later imports.
         """
         with self.connect() as db:
-            query=("SELECT storage_id FROM catalog_versions WHERE state IN ('retired','failed') "
+            query=("SELECT storage_id,id FROM catalog_versions WHERE state IN ('retired','failed') "
                    "AND storage_id NOT IN (SELECT version FROM catalog_active) ORDER BY created,storage_id")
-            keys=[r[0] for r in db.execute(query+' LIMIT ?',(-1 if max_batches is None else max_batches,))]
+            keys=list(db.execute(query+' LIMIT ?',(-1 if max_batches is None else max_batches,)))
         removed=0
         remaining=max_batches
-        for key in keys:
+        for key,revision in keys:
             while remaining is None or remaining>0:
                 if remaining is not None:remaining-=1
                 with self.connect() as db:
                     if max_batches is not None:db.execute('PRAGMA busy_timeout=300')
+                    db.execute('PRAGMA main.secure_delete=FAST')
                     db.execute('BEGIN IMMEDIATE')
-                    if db.execute('SELECT 1 FROM catalog_active WHERE version=?',(key,)).fetchone():break
+                    version=db.execute("SELECT scope_id FROM catalog_versions WHERE storage_id=? AND id=? "
+                                       "AND state IN ('retired','failed') AND storage_id NOT IN "
+                                       "(SELECT version FROM catalog_active)",(key,revision)).fetchone()
+                    if not version:break
                     rows=db.execute('SELECT seq,meta_id FROM catalog_items WHERE version=? ORDER BY seq LIMIT ?',(key,batch_size)).fetchall()
                     if not rows:
-                        db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND state IN ('retired','failed')",(key,))
+                        db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND id=?",(key,revision))
+                        scope=version['scope_id']
+                        db.execute("DELETE FROM metadata_scopes WHERE id=? "
+                                   "AND NOT EXISTS (SELECT 1 FROM catalog_versions WHERE scope_id=?) "
+                                   "AND NOT EXISTS (SELECT 1 FROM shared_metadata WHERE scope=?)",(scope,scope,scope))
                         break
                     db.executemany('DELETE FROM catalog_items WHERE version=? AND seq=?',[(key,r['seq']) for r in rows])
                     removed+=len(rows)
                     # Remove only the metadata touched by this retired/failed batch,
                     # in the same transaction. Shared references remain protected.
                     db.executemany('DELETE FROM shared_metadata WHERE id=? AND NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.meta_id=shared_metadata.id)',[(mid,) for mid in {r['meta_id'] for r in rows}])
-        if not keys:return removed
-        with self.connect() as db:
-            if max_batches is not None:db.execute('PRAGMA busy_timeout=300')
-            db.execute('PRAGMA incremental_vacuum(2048)')
+        if keys:self.compact_unused_catalog_pages(2048,wait_ms=300 if max_batches is not None else 1000)
         return removed
+
+    def compact_unused_catalog_pages(self,max_pages=2048,*,wait_ms=300):
+        """Reclaim reusable pages without copying the SQLite database."""
+        with self.connect() as db:
+            db.execute('PRAGMA busy_timeout='+str(int(wait_ms)))
+            pagelimit=max(1,min(8192,int(max_pages)))
+            before=db.execute('PRAGMA freelist_count').fetchone()[0]
+            if before and db.execute('PRAGMA auto_vacuum').fetchone()[0]==2:
+                # SQLite yields one row per released page; not draining this
+                # cursor frees just one page regardless of the specified limit.
+                db.execute('PRAGMA incremental_vacuum('+str(pagelimit)+')').fetchall()
+            after=db.execute('PRAGMA freelist_count').fetchone()[0]
+            # Includes WAL frames for the deleting transaction even if the
+            # database is from an older release without incremental vacuum.
+            db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+            return before>after and after>0
 
     def reclaim_catalog_space(self, *, failed_stage=None, under_pressure=False):
         """Bounded, best-effort pruning confined to this catalog database.

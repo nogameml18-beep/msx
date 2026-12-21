@@ -261,34 +261,39 @@ function create(opts){
    current.id=id||current.id;if(finite(revision)||typeof revision==='string')current.revision=revision;
    current.failures=0;current.stale=0;current.last=result;
    if(stage==='ready'){if(root&&!root.hidden)show(current,result);settle(current,'ready',result);return}
-   show(current,result);
-   if(stage==='error'||stage==='failed'){current.failed=true;return}
+   if(stage==='error'||stage==='failed'){
+    if(current.silent&&(result.error_code==='http_429'||result.error_code==='upstream_429')){settle(current,'error',result);return}
+    show(current,result);current.failed=true;return
+   }
+   if(!current.silent)show(current,result);
    schedule(current,'status')
   }).catch(function(error){
    if(!isCurrent(current))return;
    var code=error&&(error.status||error.code),last=current.last||{};
    if((!code||code===429||code>=500)&&++current.failures<3&&current.stale<4){
-    if(last.stage!=='waiting_rate_limit')show(current,{stage:last.stage||'connecting',stage_label:'Conexão instável. Tentando novamente…',counts:last.counts});
+    if(!current.silent&&last.stage!=='waiting_rate_limit')show(current,{stage:last.stage||'connecting',stage_label:'Conexão instável. Tentando novamente…',counts:last.counts});
     schedule(current,kind);return
    }
-   current.failed=true;
-   show(current,{stage:'error',counts:last.counts,error_message:code===401||code===403?
-    'Sessão indisponível. Volte e verifique a conexão do aparelho.':'Não foi possível consultar a sincronização. Tente novamente.'})
+   var failure={stage:'error',counts:last.counts,error_message:code===401||code===403?
+    'Sessão indisponível. Volte e verifique a conexão do aparelho.':'Não foi possível consultar a sincronização. Tente novamente.'};
+   if(current.silent){settle(current,'error',failure);return}
+   current.failed=true;show(current,failure)
   })
  }
- function start(payload){
+ function start(payload,options){
   if(run)settle(run,'superseded',run.last);
   var prior=++generation;
   return new Promise(function(resolve){
-   var current={generation:prior,payload:payload||{},resolve:resolve,progress:null,counts:{},failures:0,stale:0,last:null};
+   var current={generation:prior,payload:payload||{},resolve:resolve,silent:!!(options&&options.silent),progress:null,counts:{},failures:0,stale:0,last:null};
    run=current;
    // Delay painting the initial lookup to avoid flashing a screen over warm
    // boots or legacy sources. Pending jobs themselves display immediately.
-   current.paint=later(function(){current.paint=null;if(isCurrent(current)&&!current.last)show(current,null)},220);
+   if(!current.silent)current.paint=later(function(){current.paint=null;if(isCurrent(current)&&!current.last)show(current,null)},220);
    issue(current,'start')
   })
  }
  return {start:start,back:onBack,active:function(){return !!run},
+  background:function(){return !!(run&&run.silent&&(!root||root.hidden))},
   cancel:function(){if(run)settle(run,'superseded',run.last)},
   destroy:function(){if(run)settle(run,'superseded');if(root&&root.parentNode)root.parentNode.removeChild(root);
    if(root&&opts.captureKeys!==false)win.removeEventListener('keydown',key,true);root=null;counters=[]}}

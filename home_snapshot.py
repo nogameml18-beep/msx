@@ -134,6 +134,44 @@ class HomeCache:
                     try:file.unlink(missing_ok=True)
                     except OSError:pass
 
+    @staticmethod
+    def _owner_tag(owner):
+        return hashlib.sha256(owner.encode()).hexdigest()
+
+    def purge(self,owner,revisions=()):
+        """Permanently discard retired Home data; never expire into stale mode."""
+        revisions=set(revisions)
+        keys={(owner,revision,mode,kind) for revision in revisions
+              for mode in ('m3u','m3u:family','xtream','xtream:family','legacy','legacy:family')
+              for kind in ('movie','series')}
+        with self.disk_lock:
+            with self.lock:
+                keys.update(key for cache in (self.rows,self.failed,self.flights)
+                            for key in cache if key[0]==owner)
+                for key in keys:
+                    self.rows.pop(key,None)
+                    self.failed.pop(key,None)
+                    job=self.flights.pop(key,None)
+                    if job:job.set()
+            files={self._file(key) for key in keys}
+            # Legacy file names do not expose their owner; remove their known
+            # revisions above. New snapshots also identify owner via a digest
+            # so older, already-collected revisions are discoverable on disk.
+            if self.directory:
+                tag=self._owner_tag(owner)
+                prefix=('{"purge_tag":"'+tag+'",').encode()
+                try:
+                    for entry in self.directory.glob('*.json'):
+                        try:
+                            with entry.open('rb') as handle:
+                                if handle.read(len(prefix))==prefix:files.add(entry)
+                        except OSError:pass
+                    files.update(self.directory.glob('.wv-home-'+tag+'-*.tmp'))
+                except OSError:pass
+            for file in files-{None}:
+                try:file.unlink(missing_ok=True)
+                except OSError:pass
+
     def _file(self,key):
         return self.directory/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+'.json') if self.directory else None
 
@@ -156,7 +194,8 @@ class HomeCache:
         # Only persist static artwork without signed or provider URL paths.
         # An artless disk snapshot is still useful
         # as text; refresh immediately after loading it to recover richer artwork.
-        payload=json.dumps({'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
+        tag=self._owner_tag(key[0])
+        payload=json.dumps({'purge_tag':tag,'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
                            ensure_ascii=False,separators=(',',':')).encode()
         if len(payload)>_MAX_BYTES:return
         temp=None
@@ -166,7 +205,7 @@ class HomeCache:
                     with self.lock:
                         if self.flights.get(key) is not job:return
                 self.directory.mkdir(parents=True,mode=0o700,exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=self.directory,delete=False) as handle:
+                with tempfile.NamedTemporaryFile(dir=self.directory,prefix='.wv-home-'+tag+'-',suffix='.tmp',delete=False) as handle:
                     temp=handle.name;handle.write(payload)
                 os.replace(temp,file);temp=None
                 files=[]

@@ -36,11 +36,6 @@ def cinema_remux_startup(html):
                 """ first_segment_empty:'Primeiro segmento vazio',ffmpeg_failed:'FFmpeg encerrou com erro',
  init_segment_invalid:'Segmento de inicialização inválido',first_segment_invalid:'Primeiro segmento inválido',
  ffmpeg_killed:'O processo de vídeo foi interrompido no servidor',ffmpeg_oom:'O servidor não teve memória suficiente para preparar o vídeo',""")
-    html = once(html, "  status=status||wvMsxBridge().status;",
-                """  var webRemux=wvWebVodEligible();
-  status=webRemux?'not_required':status||wvMsxBridge().status;""")
-    html = once(html, "'android_native_bridge':wvWebVodEligible()?'web_remux'",
-                "'android_native_bridge':webRemux?'web_remux'")
     html = once(html, "if(forceRemux!=='compat'&&forceRemux!=='compat_preflight'&&reason!=='unauthorised'",
                 "if(forceRemux!=='compat'&&reason!=='unauthorised'")
     html = once(html, " if(s.compatTried&&(compatible||catalog)){\n  var job=v._wvWebVod;",

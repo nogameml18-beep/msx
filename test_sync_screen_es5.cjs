@@ -124,4 +124,16 @@ const find=(node,cls)=>node.className===cls?node:node.children.map(n=>find(n,cls
   await respond(7,'ready',{sync_revision:'revision'});
   assert.equal(outcome.outcome,'ready');
   assert.equal(timers.size,0);
+  const activeBefore = doc.activeElement;
+  screen.start({token:'test-token',refresh:true},{silent:true}).then(value=>{outcome=value});
+  await flush();
+  await advance(400);
+  await respond(8,'waiting_rate_limit',{retry_after_seconds:5});
+  assert.ok(!doc.body.children.some(node=>node.className.includes('wvCatalogSync')&&!node.hidden));
+  assert.equal(doc.activeElement,activeBefore);
+  await advance(400);
+  await respond(9,'error',{error_code:'http_429'});
+  assert.equal(outcome.outcome,'error');
+  assert.equal(screen.active(),false);
+  assert.equal(timers.size,0);
 })().catch(error=>{console.error(error);process.exitCode=1});
