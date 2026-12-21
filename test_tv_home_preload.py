@@ -41,13 +41,19 @@ class TvHomePreloadTests(unittest.TestCase):
             else:route.continue_()
         page.route(pattern,hold_catalog)
         art=[]
+        holding_art={'active':True}
+        def release_art(route):
+            width,height=(1280,720) if 'landscape' in route.request.url else (340,510)
+            route.fulfill(content_type='image/svg+xml',body=(
+                f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>'))
         if stalled:
             page.unroute('https://image.tmdb.org/**')
             def art_route(route):
                 if route.request.url.endswith('/broken.jpg'):
                     art.append(None)
                     route.fulfill(status=404)
-                else:art.append(route)
+                elif holding_art['active']:art.append(route)
+                else:release_art(route)
             page.route('https://image.tmdb.org/**',art_route)
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
@@ -89,16 +95,20 @@ class TvHomePreloadTests(unittest.TestCase):
             expect(page.locator('.homeHero img[fetchpriority=high]')).to_have_count(1)
         else:
             elapsed=page.evaluate('performance.now()')-phase
-            self.assertTrue(2000<elapsed<4700,elapsed)
-            self.assertGreater(len(art),1)
+            # A selected profile should not hold the Home until the full
+            # entry budget expires while its artwork is still in flight.
+            self.assertLess(elapsed,2700,elapsed)
+            # Loading is lazy now: look at actual intercepted requests, not
+            # the presence of the Hero image, which may still be queued.
+            for _ in range(5):
+                if any(route is not None for route in art):break
+                page.wait_for_timeout(80)
+            self.assertTrue(any(route is not None for route in art))
             self.assertGreater(page.locator('.rail .tile').count(),0)
             focus.evaluate('el=>{window.launchFocus=el}')
-            if len(art)>1:
-                for route in art[:]:
-                    if route is not None:
-                        width,height=(1280,720) if 'landscape' in route.request.url else (340,510)
-                        route.fulfill(content_type='image/svg+xml',body=
-                            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>')
+            holding_art['active']=False
+            for route in art[:]:
+                if route is not None:release_art(route)
             # A delayed image must not create a second startup barrier or steal the cursor.
             page.wait_for_timeout(250)
             expect(loader).to_have_count(0)

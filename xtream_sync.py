@@ -409,15 +409,15 @@ class XtreamPreparer:
         return source
 
     def prepare(self,adapter,source,*,progress=None,max_items=MAX_ITEMS,seconds=DEFAULT_SECONDS,
-                transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False):
+                transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False,preview_progress=None):
         # Only use a previously allowlisted source supplied by the caller.
         account=(source.get('base'),source.get('auth'))
         scope=hashlib.sha256(json.dumps(account,sort_keys=True).encode()).digest()
         if not self.slot.acquire(blocking=False):raise CatalogSyncError('temporary',2)
-        try:return self._prepare(adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified)
+        try:return self._prepare(adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress)
         finally:self.slot.release()
 
-    def _prepare(self,adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified):
+    def _prepare(self,adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress):
         deadline=self.clock()+max(1,min(seconds,DEFAULT_SECONDS))
         opener=self._endpoint(adapter,deadline)
         spent=0;last=-100;pages={};counts={};category_counts={};staged=0
@@ -509,6 +509,17 @@ class XtreamPreparer:
             expected={key:_expected(row) for key,row in categories.items()}
             names={key:dict(row) for key,row in categories.items()}
             scoped=None
+            seen_preview=set()
+            def preview_rows(groups):
+                if not preview_progress:return
+                for key,rows in groups.items():
+                    for row in rows[:12]:
+                        ident=row[id_key]
+                        if len(seen_preview)>=40:break
+                        if ident in seen_preview:continue
+                        seen_preview.add(ident)
+                        preview_progress(kind,row.get('name'),categories[key].get('category_name'),
+                                         row.get('stream_icon') or row.get('cover'))
             if not categories:
                 # With no group list, verify that this kind really has no rows;
                 # there is no category available for an authoritative fallback.
@@ -522,6 +533,7 @@ class XtreamPreparer:
                 except _UnsupportedBulk:candidate=None
                 if candidate is not None and all(len(candidate[key])==total for key,total in expected.items()):
                     scoped=candidate
+                    preview_rows(scoped)
             if scoped is None:
                 scoped={}
                 for key in categories:
@@ -530,6 +542,7 @@ class XtreamPreparer:
                     if candidate is None or expected[key] is not None and len(candidate[key])!=expected[key]:
                         raise CatalogSyncError('incomplete')
                     scoped[key]=candidate[key]
+                    preview_rows({key:scoped[key]})
             unique={}
             for key,rows in scoped.items():
                 for row in rows:unique.setdefault(row[id_key],row)

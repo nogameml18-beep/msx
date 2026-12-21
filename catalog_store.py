@@ -173,6 +173,10 @@ def _episode_identity(name,fields):
     return title,year,season,number,label
 
 
+class CatalogReuseUnavailable(ValueError):
+    """A donor revision stopped being published before cloning finished."""
+
+
 class CatalogIntegrityError(ValueError):
     def __init__(self,received,accepted,rejected):
         self.received=received;self.accepted=accepted;self.rejected=rejected
@@ -352,7 +356,7 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None, stage_guard=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None, stage_guard=None, before_publish=None, preview=None):
         """Write batches to staging. Switch active version only after success."""
         ver=revision or uuid.uuid4().hex
         if not isinstance(ver,str) or not re.fullmatch(r'[0-9a-f]{32}',ver):raise ValueError('Revisão inválida')
@@ -384,11 +388,13 @@ class CatalogStore:
         try:
             with self.connect() as db:
                 for item in iter_m3u(stream,source_url=source_url,provider_metadata=True):
+                    if preview:preview(item)
                     batch.append((key,*item)); count+=1
                     if len(batch)>=BATCH:
                         persist(db);batch=[]
                 if batch:persist(db)
                 if before_validate:before_validate()
+                if before_publish:before_publish(db)
                 with db:
                     require_stage(db)
                     saved=db.execute('SELECT count(*) FROM catalog_items WHERE version=?',(key,)).fetchone()[0]
@@ -410,6 +416,70 @@ class CatalogStore:
                 with self.connect() as db:
                     db.execute("UPDATE catalog_versions SET state='failed' WHERE id=? AND state='loading'",(ver,))
             raise
+    def clone_published(self,donor,donor_revision,owner,revision,*,stage_guard,progress,before_publish,publish_hook):
+        """Reuse one exact authorized origin using new private membership rows."""
+        if donor==owner:raise CatalogReuseUnavailable()
+        def donor_row(db):
+            active=self._active(db,donor)
+            if not active or active['id']!=donor_revision:raise CatalogReuseUnavailable()
+            return active
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            stage_guard(db)
+            active=donor_row(db)
+            donor_key,expected=active['storage_id'],active['count']
+            new_key=db.execute("""INSERT INTO catalog_versions(id,owner,created,scope_id,count,state,kind_epoch)
+                SELECT ?,?,?,scope_id,0,'loading',kind_epoch FROM catalog_versions WHERE storage_id=?""",
+                (revision,owner,int(time.time()),donor_key)).lastrowid
+        count=0
+        try:
+            with self.connect() as db:
+                last_seq=0
+                while count<expected:
+                    with db:
+                        db.execute('BEGIN IMMEDIATE')
+                        stage_guard(db)
+                        donor_row(db)
+                        bound=db.execute("""SELECT MAX(seq),COUNT(*) FROM (
+                            SELECT seq FROM catalog_items WHERE version=? AND seq>? ORDER BY seq LIMIT ?)""",
+                            (donor_key,last_seq,BATCH)).fetchone()
+                        end,n=bound
+                        if not n:raise CatalogReuseUnavailable()
+                        # URL prefixes remain private to each version; shared
+                        # metadata IDs are copied without rereading the provider.
+                        db.execute("""INSERT OR IGNORE INTO private_url_prefixes(version,prefix)
+                            SELECT DISTINCT ?,p.prefix FROM catalog_items i JOIN private_url_prefixes p ON p.id=i.url_prefix_id
+                            WHERE i.version=? AND i.seq>? AND i.seq<=?""",(new_key,donor_key,last_seq,end))
+                        db.execute("""INSERT INTO catalog_items
+                            SELECT ?,i.seq,i.meta_id,i.kind,i.category,i.private_logo,i.url,q.id
+                            FROM catalog_items i LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id
+                            LEFT JOIN private_url_prefixes q ON q.version=? AND q.prefix=p.prefix
+                            WHERE i.version=? AND i.seq>? AND i.seq<=?""",
+                            (new_key,new_key,donor_key,last_seq,end))
+                        db.execute("""INSERT INTO catalog_provider_metadata SELECT ?,seq,info
+                            FROM catalog_provider_metadata WHERE version=? AND seq>? AND seq<=?""",
+                            (new_key,donor_key,last_seq,end))
+                        count+=n;last_seq=end
+                    progress(count)
+                before_publish(db)
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    stage_guard(db)
+                    donor_row(db)
+                    db.execute("INSERT INTO catalog_groups SELECT ?,kind,category,count FROM catalog_groups WHERE version=?",
+                               (new_key,donor_key))
+                    db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(owner,))
+                    db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,revision))
+                    db.execute("""INSERT INTO catalog_active(owner,version) VALUES (?,?)
+                                ON CONFLICT(owner) DO UPDATE SET version=excluded.version""",(owner,new_key))
+                    publish_hook(db,count)
+            return count
+        except BaseException:
+            with suppress(sqlite3.Error,OSError):
+                with self.connect() as db:
+                    db.execute("UPDATE catalog_versions SET state='failed' WHERE id=? AND state='loading'",(revision,))
+            raise
+
     @staticmethod
     def _batch(db,batch,scope_id,scope_name,measure=False):
         groups={}; values={}; pending=[]; prefixes={}; extras=[]

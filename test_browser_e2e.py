@@ -202,7 +202,17 @@ class BrowserTests(unittest.TestCase):
                     playlist.fill(ACTIVATION_M3U)
                     with page.expect_response(lambda r:r.url.endswith('/api/admin/monthly') and r.request.method=='POST') as response:
                         page.locator('#activate').click()
-                    self.assertEqual(response.value.status,200)
+                    self.assertEqual(response.value.status,202)
+                    queued=response.value.json()
+                    job=queued['catalog_sync']
+                    self.assertEqual((job['state'],job['playlist']),('queued',device['code']))
+                    self.assertNotIn('expires',queued)
+                    with server.connect() as db:
+                        self.assertEqual(db.execute('SELECT expires FROM devices WHERE code=?',(device['code'],)).fetchone()[0],0)
+                    expect(page.locator('#activationStatus')).to_contain_text('Lista enviada')
+                    self.assertTrue(server.CATALOG_V3.process_one())
+                    self.assertEqual(server.CATALOG_V3.status(device['code'],job['id'])['state'],'ready')
+                    expect(page.locator('#activationStatus')).to_contain_text('Ativação registrada')
                     with server.connect() as db:
                         self.assertEqual(db.execute('SELECT category FROM client_meta WHERE code=?',(device['code'],)).fetchone()[0],'monthly')
                     page.locator('#nav [data-nav="clients"]').click()

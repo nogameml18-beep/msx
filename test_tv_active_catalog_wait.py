@@ -77,7 +77,9 @@ class ActiveCatalogWaitTests(unittest.TestCase):
         jobs.enqueue(device['code'],'http://example.invalid/get.php?username=test&password=fake&type=m3u_plus')
         self.assertTrue(jobs.process_one())
         with page.expect_response('**/api/device/status?*',timeout=10000) as polled:
-            page.clock.run_for(15050)
+            # Stop after the next entry poll, before the dialog's intentional
+            # seven-second auto-release from the first verified catalog.
+            page.clock.run_for(3050)
         self.assertTrue(polled.value.json()['catalog_v3'])
         expect(page.locator('#activation')).to_be_hidden()
         expect(page.locator('#wvEntryProfiles button').first).to_be_focused()

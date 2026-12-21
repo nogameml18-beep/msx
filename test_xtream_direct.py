@@ -53,6 +53,20 @@ class DirectTests(unittest.TestCase):
             self.assertFalse(result['future_available'])
             self.assertEqual(result['programs'][0]['end'],now+100)
 
+    def test_scoped_search_starts_in_requested_kind_without_live_calls(self):
+        movie=self.direct.search('a','v1',self.a,'Filme',limit=24,kind='movie')
+        self.assertEqual(len(movie['items']),24)
+        self.assertTrue(all(row['kind']=='movie' for row in movie['items']))
+        self.assertIsNotNone(movie['next'])
+        self.assertFalse(any(action.startswith('get_live') for _,action,_ in self.calls))
+        with self.assertRaises(ValueError):
+            self.direct.search('a','v1',self.a,'Série',cursor=movie['next'],kind='series')
+        series=self.direct.search('a','v1',self.a,'Série',kind='series')
+        self.assertEqual([row['kind'] for row in series['items']],['series'])
+        self.assertIsNone(series['next'])
+        default=self.direct.search('a','v1',self.a,'Filme',limit=24)
+        self.assertTrue(all(row['kind']=='live' for row in default['items']))
+
     def test_two_day_epg_only_returns_real_days_without_refetching(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo

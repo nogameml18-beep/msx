@@ -1,6 +1,19 @@
 """Opaque, ES5-compatible progress view for authenticated catalogue synchronization."""
 
 CSS = r"""
+.wvEntryPreview{box-sizing:border-box;margin:12px auto;max-width:65rem;padding:16px 20px;
+ border:1px solid #51406b;border-radius:14px;background:#151020;color:#f7f2ff}
+.wvEntryPreview h1{position:static;margin:0 0 12px;font-size:1.6rem}
+.wvEntryPreview h2{font-size:1.05rem;margin:14px 0 8px}
+.wvEntryPreviewStatus{max-width:48em;color:#e2d5f6;margin:0 0 14px}
+.wvEntryPreviewTitles{display:flex;flex-wrap:wrap;max-height:9rem;overflow:hidden;
+ list-style:none;margin:0;padding:0}
+.wvEntryPreviewTitles li{width:134px;max-width:calc(50% - 8px);box-sizing:border-box;
+ padding:7px 10px;margin:0 8px 7px 0;background:#291d3e;border-radius:6px;
+ overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+body.wv-entry-preview #searchShortcut,body.wv-entry-preview #profileShortcut{display:none}
+body.wv-entry-preview #topNav button:not([data-nav="home"]),body.wv-entry-preview #mobileNav button:not([data-nav="home"]){
+ opacity:.5;pointer-events:none}
 .wvCatalogSync{position:fixed;z-index:2147483000;top:0;right:0;bottom:0;left:0;
  display:flex;align-items:center;justify-content:center;overflow:auto;
  box-sizing:border-box;padding:16px 0;background:#080a12;
@@ -218,6 +231,7 @@ function create(opts){
   clearCountdown(current);
   if(current.paint!=null){clear(current.paint);current.paint=null}
   if(current.timer!=null){clear(current.timer);current.timer=null}
+  if(current.entryTimer!=null){clear(current.entryTimer);current.entryTimer=null}
   if(run===current){
    run=null;
    if(root){root.hidden=true;if(previous&&doc.documentElement.contains(previous)&&previous!==doc.body)focus(previous)}
@@ -286,6 +300,17 @@ function create(opts){
   return new Promise(function(resolve){
    var current={generation:prior,payload:payload||{},resolve:resolve,silent:!!(options&&options.silent),progress:null,counts:{},failures:0,stale:0,last:null};
    run=current;
+   if(options&&finite(options.timeoutMs)){
+    current.entryTimer=later(function(){
+     if(!isCurrent(current))return;
+     var result=current.last;
+     if(result&&current.deadline&&finite(result.retry_after_seconds)){
+      var adjusted={};Object.keys(result).forEach(function(k){adjusted[k]=result[k]});
+      adjusted.retry_after_seconds=remaining(current);result=adjusted
+     }
+     settle(current,'deadline',result)
+    },Math.max(0,Math.min(7000,options.timeoutMs)))
+   }
    // Delay painting the initial lookup to avoid flashing a screen over warm
    // boots or legacy sources. Pending jobs themselves display immediately.
    if(!current.silent)current.paint=later(function(){current.paint=null;if(isCurrent(current)&&!current.last)show(current,null)},220);

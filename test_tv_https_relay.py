@@ -659,7 +659,9 @@ class TvHttpsRelayTests(unittest.TestCase):
                     page.evaluate("window.originalHome=document.querySelector('.wvHomeView')")
                     live_tab.click()
                     channels=page.locator('.liveChannels .channelButton')
-                    expect(channels).to_have_count(42)
+                    expect(channels).to_have_count(36)
+                    more=page.locator('.liveChannels').get_by_role('button',name='Mais canais',exact=True)
+                    expect(more).to_be_visible()
                     page.evaluate("window.originalRows=Array.from(document.querySelectorAll('.liveChannels .channelButton'))")
                     target=channels.nth(31)
                     target.focus()
@@ -681,9 +683,11 @@ class TvHttpsRelayTests(unittest.TestCase):
                             (!limit||row.top>=limit.top&&row.bottom<=limit.bottom);
                         }"""))
 
-                    for n in range(32,37):
+                    for n in range(32,36):
                         page.keyboard.press('ArrowDown')
                         cursor(channels.nth(n))
+                    page.keyboard.press('ArrowDown')
+                    cursor(more)
                     for n in range(35,30,-1):
                         page.keyboard.press('ArrowUp')
                         cursor(channels.nth(n))

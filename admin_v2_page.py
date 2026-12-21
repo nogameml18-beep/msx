@@ -195,20 +195,25 @@ function drawActivation(){
   if(!id){code.setCustomValidity('Informe um MAC válido ou o código da TV.');code.reportValidity();return}
   const m3u=normalizeUrl(url);if(!m3u)return;
   code.value=id;
-  const p={action:'activate',code:id,m3u_url:m3u};
+  const p={action:'activate',code:id,m3u_url:m3u,server_first:true};
   if($('customer').value.trim())p.name=$('customer').value.trim();
   if($('activationWhatsApp').value.trim())p.customer_whatsapp=$('activationWhatsApp').value.trim();
   if($('newMacPassword').value)p.new_mac_password=$('newMacPassword').value;
   const key=JSON.stringify(p),at=$('activateForm');
+  at.pendingActivationId=null;
   if(at.requestKey!==key){at.requestKey=key;at.requestId=requestId()}
   p.request_id=at.requestId;
-  $('activationStatus').textContent='Validando e ativando…';
+  $('activationStatus').textContent='Registrando a solicitação…';
   busyButton($('activate'),async()=>{
    try{
     const result=await api('monthly',p);at.requestKey=null;activationDraft=null;
-    const msg='Ativação registrada. Validade: '+date(result.expires)+'.';
+    const msg=result.catalog_sync?'Lista enviada. A ativação será concluída automaticamente após a validação.':
+      'Ativação registrada. Validade: '+date(result.expires)+'.';
     try{await refresh()}catch(_){}
-    if(page==='activate'&&at.isConnected){at.reset();$('activationStatus').textContent=msg}
+    if(page==='activate'&&at.isConnected){
+     at.reset();$('activationStatus').textContent=msg;
+     if(result.catalog_sync)watchPaidActivation(at,result.catalog_sync);
+    }
     tell(msg);
    }catch(err){
     if(!at.isConnected)return;
@@ -217,6 +222,29 @@ function drawActivation(){
   })
  };
  if($('claim'))$('claim').onclick=claim;
+}
+function watchPaidActivation(form,job){
+ const started=Date.now();
+ form.pendingActivationId=job.id;
+ const alive=()=>form.isConnected&&form.pendingActivationId===job.id;
+ async function poll(){
+  if(!alive())return;
+  try{
+   const current=await api('catalog/status',{code:job.playlist,playlist:job.playlist,id:job.id});
+   if(!alive())return;
+   if(current.state==='ready'){
+    try{await refresh()}catch(_){}
+    if(alive())$('activationStatus').textContent='Ativação registrada. Lista validada.';
+    return;
+   }
+   if(current.state==='failed'||current.state==='none'){
+    $('activationStatus').textContent='A lista não foi validada. A validade anterior não mudou.';
+    return;
+   }
+  }catch(_){}
+  if(alive()&&Date.now()-started<300000)setTimeout(poll,2500);
+ }
+ setTimeout(poll,1500);
 }
 function modal(title,html,submitLabel,fn){
  const dialog=$('operation');
@@ -258,10 +286,11 @@ function renew(d){
    if(askList){url=normalizeUrl($('renewList'));if(!url)throw Error('Informe uma URL M3U válida.')}
    const prev=renewals.get(d.code),id=prev?.url===url?prev.id:requestId();renewals.set(d.code,{url,id});
    const payload={action:'renew',plan:'monthly',request_id:id};
-   if(url)payload.m3u_url=url;
+   if(url){payload.m3u_url=url;payload.server_first=true}
    const result=await api(actionPath(d,'renew'),payload);renewals.delete(d.code);
    try{await refresh();if(page==='clients')drawRows()}catch(_){}
-   tell('Renovação registrada'+(result.expires?'. Validade: '+date(result.expires):'.'));
+   tell(result.catalog_sync?'Lista enviada. A renovação será concluída automaticamente após a validação.':
+     'Renovação registrada'+(result.expires?'. Validade: '+date(result.expires):'.'));
   });
  if($('renewList'))$('renewList').oninput=()=>$('renewList').setCustomValidity('');
 }
