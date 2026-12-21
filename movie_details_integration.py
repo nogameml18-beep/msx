@@ -118,7 +118,7 @@ function wvMoviePoster(url,kind){
 }
 function wvMoviePosters(row){
  var urls=homePosterOptions(row).map(function(value){return value.url});
- [row.cover,row.stream_icon,row.tmdb_poster,row.backdrop].forEach(function(value){
+ [row.cover,row.stream_icon,row.tmdb_poster].forEach(function(value){
   var source=wvMoviePoster(value,'poster');if(source&&urls.indexOf(source)<0)urls.push(source)
  });
  return urls
@@ -159,6 +159,10 @@ function wvMovieEnsureUi(){
  if(wvMovieUi)return wvMovieUi;
  wvMovieUi=window.WvMovieDetails.create($('wvMovieDetails'),{
   image:wvMoviePoster,posters:wvMoviePosters,
+  posterFallback:function(row,img){
+   return typeof wvCatalogPosterFallback==='function'?wvCatalogPosterFallback(row,img):Promise.resolve('')
+  },
+  artworkValid:function(row){return !!(active&&row&&(!row.version||row.version===rev))},
   back:wvMovieBack,
   play:function(i){
    var f=wvMovieFrame(),r=wvMovieResume(i);
@@ -363,8 +367,15 @@ function wvMovieDrawActor(f){
  if(!touch){wvMovieActorSelect(f,Math.min(focus,f.actorNodes.length-1));wvMovieActorMeasure(f)}
 }
 function wvMovieActorPosters(row){
- var urls=wvMoviePosters(row),tmdb=wvMoviePoster(row.tmdb_poster,'poster');
- if(tmdb&&urls.indexOf(tmdb)<0)urls.push(tmdb);
+ var urls=[],primary=Object.assign({},row,{tmdb_poster:''});
+ function add(src){if(src&&urls.indexOf(src)<0)urls.push(src)}
+ // Catalog sources, including opaque JPEG alternatives, precede the
+ // filmography image. Leave other rows and the shared home cache unchanged.
+ [primary.thumb,primary.logo].concat(Array.isArray(row.poster_alternates)?row.poster_alternates.slice(0,3):[]).forEach(function(src){
+  add(wvMoviePoster(src,'poster'))
+ });
+ wvMoviePosters(primary).forEach(add);
+ add(wvMoviePoster(row.tmdb_poster,'poster'));
  return urls
 }
 function wvMovieActorPoster(panel,box,row,name){

@@ -1,5 +1,6 @@
 """Short-lived authorized thumbnail references; never accepts a client URL."""
 from collections import OrderedDict
+from dataclasses import dataclass,field
 from io import BytesIO
 import http.client
 import ipaddress
@@ -9,7 +10,7 @@ import socket
 import ssl
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from home_snapshot import public_art
 from tv_media_relay import public_addresses
@@ -21,6 +22,7 @@ MAX_PIXELS=6_000_000
 MAX_RESULT=360*1024
 TICKET_AGE=900
 CACHE_AGE=86400
+FAILURE_AGE={404:12,502:4}
 FORMATS={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP','image/avif':'AVIF'}
 
 
@@ -41,44 +43,126 @@ def static_url(value,credentials=(),*,tmdb=False):
     except (TypeError,ValueError):return None
 
 
-def download(u):
-    port=443 if u.scheme=='https' else 80
-    pinned=public_addresses(u.hostname,port)
-    ip=ipaddress.ip_address(pinned)
-    # Reject addresses intended to embed/translate IPv4 endpoints. Artwork
-    # from these networks can still use the browser's existing fallback.
-    if ip.version==6 and (ip.sixtofour or ip.teredo or
-            ip in ipaddress.ip_network('64:ff9b::/96') or
-            ip in ipaddress.ip_network('64:ff9b:1::/48')):
+class ArtworkFailure(ValueError):
+    def __init__(self, status, retry_after=None):
+        super().__init__('Imagem de origem indisponível')
+        self.status=status
+        self.retry_after=retry_after
+
+
+def provider_url(value,credentials=(),*,tmdb=False):
+    """Validate an artwork URL carried by an authorized catalog, not by the client.
+
+    This is separate from static_url/public_art, which authorizes the much
+    narrower URLs that may be returned directly to browsers or saved on disk.
+    Every network hop still requires fresh public DNS validation and IP pinning.
+    """
+    if (not isinstance(value,str) or not value or len(value)>2048 or
+            re.search(r'[\x00-\x20\x7f-\x9f\\]',value)):
         return None
-    cls=http.client.HTTPSConnection if u.scheme=='https' else http.client.HTTPConnection
-    options={'context':ssl.create_default_context()} if u.scheme=='https' else {}
-    connection=cls(u.hostname,port,timeout=3,**options)
-    started=time.monotonic()
-    def connect(_address,timeout=None,source_address=None):
-        return socket.create_connection((pinned,port),timeout=3,source_address=source_address)
-    connection._create_connection=connect
     try:
-        connection.request('GET',u.path,headers={'Accept':'image/jpeg,image/png,image/webp,image/avif',
-            'Accept-Encoding':'identity','Connection':'close','User-Agent':'WhoVision-Artwork/1.0'})
-        with connection.getresponse() as response:
-            kind=response.headers.get_content_type()
-            if response.status!=200 or kind not in FORMATS:return None
-            if response.getheader('Content-Encoding','identity').lower()!='identity':return None
-            length=response.getheader('Content-Length')
-            if length is not None and (not re.fullmatch(r'[0-9]{1,9}',length) or int(length)>MAX_INPUT):return None
-            data=bytearray()
-            while len(data)<=MAX_INPUT and time.monotonic()-started<7:
-                chunk=response.read1(min(65536,MAX_INPUT+1-len(data)))
-                if not chunk:return bytes(data),kind
-                data.extend(chunk)
+        u=urlsplit(value)
+        if (u.scheme not in ('http','https') or not u.hostname or '@' in u.netloc
+                or u.fragment or u.port==0 or not u.path.startswith('/')):
             return None
-    finally:connection.close()
+        if u.hostname=='image.tmdb.org':return static_url(value,credentials,tmdb=tmdb)
+        if u.hostname.endswith(('.internal','.local','.localhost')):return None
+        try:ip=ipaddress.ip_address(u.hostname)
+        except ValueError:
+            if not re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*',u.hostname,re.I):return None
+        else:
+            if not routable(ip):return None
+        path=unquote(u.path)
+        query=unquote(u.query)
+        if re.search(r'[\x00-\x1f\x7f-\x9f\\]',path+query):return None
+        parts=path.split('/')+[value for pair in parse_qsl(u.query,keep_blank_values=True) for value in pair]
+        if any(isinstance(x,str) and x and (x in parts or len(x)>=6 and x in path+'?'+query)
+               for x in credentials):
+            return None
+        return u
+    except (TypeError,ValueError):return None
+
+
+def routable(ip):
+    return (ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_loopback or
+            ip.is_link_local or ip.is_unspecified) and not (ip.version==6 and (
+            ip.ipv4_mapped or ip.sixtofour or ip.teredo or
+            ip in ipaddress.ip_network('64:ff9b::/96') or
+            ip in ipaddress.ip_network('64:ff9b:1::/48'))))
+
+
+_REDIRECTS={301,302,303,307,308}
+
+
+def download(u,credentials=()):
+    deadline=time.monotonic()+7
+    try:
+        return _download_once(u,credentials,deadline)
+    except ArtworkFailure as exc:
+        delay=exc.retry_after
+        if delay is None:raise
+    except (TimeoutError,ConnectionResetError):
+        delay=.25
+    # A second attempt gets only the original request's remaining budget.
+    # Don't rotate origin or retry rate-limited, unsafe, missing or invalid images.
+    if time.monotonic()+delay+.5>=deadline:raise ArtworkFailure(502)
+    time.sleep(delay)
+    return _download_once(u,credentials,deadline)
+
+
+def _download_once(u,credentials,deadline):
+    visited=set()
+    for _ in range(5):
+        remaining=deadline-time.monotonic()
+        if remaining<=0 or u.geturl() in visited:raise ArtworkFailure(502)
+        visited.add(u.geturl())
+        port=u.port or (443 if u.scheme=='https' else 80)
+        pinned=public_addresses(u.hostname,port)
+        if not routable(ipaddress.ip_address(pinned)):raise ArtworkFailure(502)
+        cls=http.client.HTTPSConnection if u.scheme=='https' else http.client.HTTPConnection
+        options={'context':ssl.create_default_context()} if u.scheme=='https' else {}
+        limit=min(3,remaining)
+        connection=cls(u.hostname,port,timeout=limit,**options)
+        def connect(_address,timeout=None,source_address=None):
+            return socket.create_connection((pinned,port),timeout=limit,source_address=source_address)
+        connection._create_connection=connect
+        try:
+            request_path=u.path+('?' + u.query if u.query else '')
+            connection.request('GET',request_path,headers={'Accept':'image/*',
+                'Accept-Encoding':'identity','Connection':'close','User-Agent':'Mozilla/5.0 (compatible; WhoVision-Artwork/1.1)'})
+            with connection.getresponse() as response:
+                if response.status in _REDIRECTS:
+                    location=response.getheader('Location')
+                    if not isinstance(location,str) or not location or re.search(r'[\x00-\x20\x7f-\x9f\\]',location):return None
+                    u=provider_url(urljoin(u.geturl(),location),credentials,tmdb=True)
+                    if u is None:raise ArtworkFailure(502)
+                    continue
+                if response.status in (404,410):raise ArtworkFailure(404)
+                if response.status in (502,503,504):
+                    hint=response.getheader('Retry-After')
+                    wait=.25 if hint is None else max(.25,int(hint)) if re.fullmatch(r'[0-9]{1,2}',hint) else None
+                    raise ArtworkFailure(502,wait)
+                if response.status!=200:raise ArtworkFailure(502)
+                kind=response.headers.get_content_type()
+                if kind not in FORMATS and kind!='application/octet-stream':raise ArtworkFailure(502)
+                if response.getheader('Content-Encoding','identity').lower()!='identity':raise ArtworkFailure(502)
+                length=response.getheader('Content-Length')
+                if length is not None and (not re.fullmatch(r'[0-9]{1,9}',length) or int(length)>MAX_INPUT):
+                    raise ArtworkFailure(502)
+                data=bytearray()
+                while len(data)<=MAX_INPUT and time.monotonic()<deadline:
+                    chunk=response.read1(min(65536,MAX_INPUT+1-len(data)))
+                    if not chunk:return bytes(data),kind
+                    data.extend(chunk)
+                raise ArtworkFailure(502)
+        finally:connection.close()
+    raise ArtworkFailure(502)
 
 
 def resize(data,mime,size):
     from PIL import Image
-    with Image.open(BytesIO(data),formats=(FORMATS[mime],)) as image:
+    formats=(FORMATS[mime],) if mime in FORMATS else tuple(FORMATS.values())
+    with Image.open(BytesIO(data),formats=formats) as image:
         if image.width<1 or image.height<1 or image.width*image.height>MAX_PIXELS or getattr(image,'is_animated',False):return None
         image.thumbnail(size,Image.Resampling.LANCZOS,reducing_gap=2)
         output=BytesIO()
@@ -87,8 +171,14 @@ def resize(data,mime,size):
         return output.getvalue() if 0<output.tell()<=MAX_RESULT else None
 
 
+@dataclass
+class ArtworkFlight:
+    done: threading.Event=field(default_factory=threading.Event)
+    result: tuple=(503,None)
+
+
 class ArtworkThumbs:
-    def __init__(self, *, capacity=1024, bytes_limit=8*1024*1024, fetch=download, clock=time.monotonic):
+    def __init__(self, *, capacity=1024, bytes_limit=8*1024*1024, fetch=None, clock=time.monotonic):
         self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(3)
         self.admitted=threading.BoundedSemaphore(12)
@@ -100,7 +190,7 @@ class ArtworkThumbs:
         self.capacity,self.bytes_limit,self.fetch,self.clock=capacity,bytes_limit,fetch,clock
 
     def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False):
-        target=static_url(url,credentials,tmdb=tmdb)
+        target=provider_url(url,credentials,tmdb=tmdb)
         if target is None:return ''
         key=(target.geturl(),(960,540) if backdrop else (185,278),scope)
         with self.lock:
@@ -109,10 +199,10 @@ class ArtworkThumbs:
             if known and self.tickets[known][0]>now:return PREFIX+known
             if known:self.tickets.pop(known,None)
             ticket=secrets.token_urlsafe(24)
-            self.tickets[ticket]=(now+TICKET_AGE,key)
+            self.tickets[ticket]=(now+TICKET_AGE,key,tuple(credentials))
             self.by_content[key]=ticket
             while len(self.tickets)>self.capacity:
-                outdated,(_,old)=self.tickets.popitem(last=False)
+                outdated,(_,old,_)=self.tickets.popitem(last=False)
                 if self.by_content.get(old)==outdated:self.by_content.pop(old)
             return PREFIX+ticket
 
@@ -120,58 +210,69 @@ class ArtworkThumbs:
         if not TOKEN.fullmatch(ticket):return None
         with self.lock:
             row=self.tickets.get(ticket)
-            return row[1] if row and row[0]>self.clock() else None
+            return (*row[1],row[2]) if row and row[0]>self.clock() else None
 
     def render(self,grant):
-        url,size,_scope=grant
-        key=url,size
+        return self.render_status(grant)[1]
+
+    def render_status(self,grant):
+        url,size,scope,credentials=grant
+        key=url,size,scope
         with self.lock:
             item=self.cache.get(key)
             if item:
                 if item[0]>self.clock():
                     self.cache.move_to_end(key)
-                    return item[1]
-                self.used-=len(self.cache.pop(key)[1])
-            if not self.admitted.acquire(blocking=False):return None
-            ready=self.pending.get(key)
-            leader=ready is None
+                    return item[1],item[2]
+                self.used-=len(self.cache.pop(key)[2] or b'')
+            if not self.admitted.acquire(blocking=False):return 503,None
+            flight=self.pending.get(key)
+            leader=flight is None
             if leader:
-                ready=self.pending[key]=threading.Event()
+                flight=self.pending[key]=ArtworkFlight()
         if not leader:
-            # The library and actor results can request the same poster at
-            # once. Share the authorized render instead of treating a cold,
-            # already-running download as a missing poster. Followers hold
-            # bounded admission, never worker slots or the thumbnail lock.
             try:
-                if not ready.wait(3.0):return None
-                with self.lock:
-                    item=self.cache.get(key)
-                    if item and item[0]>self.clock():
-                        self.cache.move_to_end(key)
-                        return item[1]
-                return None
+                return flight.result if flight.done.wait(8) else (503,None)
             finally:self.admitted.release()
+
+        response=(503,None)
         acquired=False
         try:
             acquired=self.slots.acquire(timeout=0.8)
-            if not acquired:return None
-            target=static_url(url,tmdb=True)
-            raw=self.fetch(target) if target else None
-            if not raw or len(raw[0])>MAX_INPUT or raw[1] not in FORMATS:return None
-            result=resize(*raw,size)
-            if result and len(result)<=self.bytes_limit:
-                with self.lock:
-                    self.cache[key]=(self.clock()+CACHE_AGE,result)
-                    self.used+=len(result)
-                    while self.used>self.bytes_limit or len(self.cache)>96:
-                        self.used-=len(self.cache.popitem(last=False)[1][1])
-            return result
-        except Exception:
-            # URLs and network details never leave this boundary.
-            return None
+            if acquired:
+                try:response=self._convert(url,size,credentials)
+                except ImportError:
+                    # Missing codec dependency is not a property of the origin.
+                    response=(502,None)
+                    return response
+                status,result=response
+                ttl=CACHE_AGE if result and len(result)<=self.bytes_limit else FAILURE_AGE.get(status)
+                if ttl:
+                    with self.lock:
+                        self.cache[key]=(self.clock()+ttl,status,result)
+                        self.used+=len(result or b'')
+                        while self.used>self.bytes_limit or len(self.cache)>96:
+                            self.used-=len(self.cache.popitem(last=False)[1][2] or b'')
+            return response
         finally:
             with self.lock:
                 self.pending.pop(key,None)
-                ready.set()
-                if acquired:self.slots.release()
-                self.admitted.release()
+                flight.result=response
+                flight.done.set()
+            if acquired:self.slots.release()
+            self.admitted.release()
+
+    def _convert(self,url,size,credentials):
+        try:
+            target=provider_url(url,credentials,tmdb=True)
+            raw=(self.fetch(target) if self.fetch is not None else download(target,credentials)) if target else None
+            if not raw or len(raw[0])>MAX_INPUT or (raw[1] not in FORMATS and raw[1]!='application/octet-stream'):
+                return 502,None
+            result=resize(*raw,size)
+            return (200,result) if result else (502,None)
+        except ArtworkFailure as error:
+            return error.status,None
+        except ImportError:raise
+        except Exception:
+            # URLs and network details never leave this boundary.
+            return 502,None

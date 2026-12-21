@@ -1,7 +1,7 @@
 const {execFileSync} = require('node:child_process');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const html = execFileSync('python', ['-c', 'import server;print(server.ASSETS["msx-tv.html"])'], {encoding:'utf8'});
+const html = execFileSync('python', ['-c', 'import server;print(server.ASSETS["msx-tv.html"])'], {encoding:'utf8',maxBuffer:3*1024*1024});
 const code = html.slice(html.indexOf('function androidCloudRevision('), html.indexOf('function bootRequest('));
 let record = {playlist_revision: 4, catalog_revision:'old'}, refreshes=0;
 let clean=[], notices=[], writes=0, requestCount=0;

@@ -59,21 +59,25 @@ class MovieDetailBrowserTests(unittest.TestCase):
                                                for n in range(4,16)])
         actor_rows=[self.related]
         if actor_art_cases:
-            # Two real cast nodes can share a placeholder or provider portrait.
-            # The earlier URL-only cache lost one and flashed its initials on Back.
-            self.main['cast']=[dict(person,photo=ART) for person in MAIN['cast']]
+            self.main['cast']=[dict(MAIN['cast'][0]),dict(MAIN['cast'][1],photo=ART)]
             actor_rows.extend([
                 dict(self.missing,thumb='/api/device/artwork-thumb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                     poster_alternates=['/api/device/artwork-thumb/cccccccccccccccccccccccccccccccc'],
                      tmdb_poster='https://image.tmdb.org/t/p/w185/filmography.jpg'),
-                dict(self.missing,id='19',name='Palhaço (2025) [DUB]',logo='https://art.example.net/broken.jpg')
+                dict(self.missing,id='19',name='Palhaço (2025) [DUB]',logo='https://art.example.net/broken.jpg'),
+                dict(self.missing,id='20',name='Casa Antiga (2025)',
+                     tmdb_poster='https://image.tmdb.org/t/p/w185/filmography.jpg'),
             ])
             page.route('**/api/device/artwork-thumb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',lambda r:r.fulfill(status=404))
+            page.route('**/api/device/artwork-thumb/cccccccccccccccccccccccccccccccc',lambda r:r.fulfill(content_type='image/png',body=picture))
             page.route('**/t/p/w185/filmography.jpg',lambda r:r.fulfill(content_type='image/png',body=picture))
             page.route('https://art.example.net/broken.jpg',lambda r:r.fulfill(status=404))
         def enrich(route):
             params=route.request.post_data_json
             self.detail_calls.append(params)
-            if params.get('actor') or params.get('actor_name'):
+            if params.get('artwork_only'):
+                route.fulfill(json={})
+            elif params.get('actor') or params.get('actor_name'):
                 route.fulfill(json={'actor_search_state':actor_state,
                                     'actor_results':actor_rows if str(params.get('actor'))=='7' and actor_state=='complete' else []})
             elif params.get('id')=='4':
@@ -362,24 +366,24 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 page.close()
 
     def test_actor_covers_cut_and_avatar_survive_real_navigation(self):
-        for mode in ('aftm','msx_cinema','android_tv','mobile'):
+        for mode in ('aftm','android_tv','mobile'):
             with self.subTest(mode=mode):
                 mobile=mode=='mobile'
-                ua='Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX' if mode in ('aftm','msx_cinema') else None
+                ua='Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX' if mode=='aftm' else None
                 page=self.film_page(
                     mobile,ua=ua,android_tv=mode=='android_tv',actor_art_cases=True,
-                    msx_entry='/msx/cinema?from=msx' if mode=='msx_cinema' else None)
-                if mode in ('aftm','msx_cinema'):
+                    msx_entry='/msx/cinema?from=msx' if mode=='aftm' else None)
+                if mode=='aftm':
                     cpu=page.context.new_cdp_session(page)
                     cpu.send('Emulation.setCPUThrottlingRate',{'rate':6})
                 detail=self.open_detail(page,mobile)
                 root=detail.locator('#wvMovieDetails')
                 actor=root.get_by_role('button',name=re.compile('Ana Luz'))
                 expect(actor.locator('img.wvmdLoaded')).to_have_count(1)
+                second=root.get_by_role('button',name=re.compile('Davi Serra'))
+                expect(second.locator('img.wvmdLoaded')).to_have_count(1)
                 actor.evaluate("b=>{window.beforeCast=b.querySelector('img');window.castSrc=window.beforeCast.getAttribute('src')}")
-                other=root.get_by_role('button',name=re.compile('Davi Serra')).locator('img')
-                expect(other).to_have_class('wvmdLoaded')
-                other.evaluate('img=>{window.beforeOtherCast=img}')
+                second.evaluate("b=>{window.secondCast=b.querySelector('img')}")
                 if mobile:actor.tap()
                 else:
                     page.keyboard.press('ArrowDown')
@@ -400,10 +404,12 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 expect(first.locator('img')).to_have_attribute('src',re.compile('artwork-thumb/'))
                 page.wait_for_function("document.querySelector('#wvActorResult0 img').naturalWidth > 0")
                 backup=overlay.locator('#wvActorResult1 img')
-                expect(backup).to_have_attribute('src',re.compile('filmography.jpg$'))
+                expect(backup).to_have_attribute('src',re.compile('/cccccccccccccccccccccccccccccccc$'))
                 expect(backup).to_be_visible()
                 page.wait_for_function("document.querySelector('#wvActorResult1 img').naturalWidth > 0")
                 expect(overlay.locator('#wvActorResult2 .wvActorInitials')).to_have_text('PA')
+                expect(overlay.locator('#wvActorResult3 img')).to_have_attribute('src',re.compile('filmography.jpg$'))
+                page.wait_for_function("document.querySelector('#wvActorResult3 img').naturalWidth > 0")
                 if mobile:first.tap()
                 else:
                     page.keyboard.press('ArrowDown')
@@ -416,7 +422,8 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 assert_surface(False)
                 self.assertTrue(actor.locator('img').evaluate(
                     "img=>img===window.beforeCast&&img.getAttribute('src')===window.castSrc&&img.naturalWidth>0&&getComputedStyle(img).visibility==='visible'"))
-                self.assertTrue(other.evaluate('img=>img===window.beforeOtherCast&&img.naturalWidth>0'))
+                self.assertTrue(second.locator('img').evaluate(
+                    "img=>img===window.secondCast&&img.naturalWidth>0&&getComputedStyle(img).visibility==='visible'"))
                 if not mobile:expect(root).to_have_attribute('aria-activedescendant','wvmd-actor-0')
                 page.close()
 

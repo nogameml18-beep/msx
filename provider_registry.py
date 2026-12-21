@@ -158,7 +158,7 @@ class ProviderRegistry:
         if not urls:raise ValueError('Provedor sem DNS disponível')
         return {'type':'provider','auth':auth,'output':output,'urls':urls}
 
-def resolve(request,opener):
+def resolve(request,opener,*,stop_on=None):
     """Use only registered origins; check Xtream user_info before building M3U."""
     auth=request['auth']
     for base in request['urls']:
@@ -174,7 +174,10 @@ def resolve(request,opener):
                 info=json.loads(b''.join(chunks)).get('user_info',{})
                 if str(info.get('auth'))!='1' or str(info.get('status','')).lower()!='active':continue
             return base+'/get.php?'+urlencode(dict(auth,type='m3u_plus',output=request['output'])),base
-        except Exception:
+        except Exception as error:
+            # A rate-limited sync must not try alternate registered DNS to
+            # avoid a Retry-After window. Other callers retain their policy.
+            if stop_on is not None and stop_on(error):raise
             # Never log remote messages or private query strings.
             continue
     raise ValueError('Nenhum DNS habilitado aceitou as credenciais')

@@ -335,7 +335,10 @@ function create(root, cb) {
   }
   function cancelImages() {
     images=[];
-    each(imageJobs,function(job){clearTimeout(job.timer);job.img.onload=job.img.onerror=null;job.img.removeAttribute('src');});
+    each(imageJobs,function(job){
+      if(typeof job.img._wvArtworkCancel==='function')job.img._wvArtworkCancel();
+      clearTimeout(job.timer);job.img.onload=job.img.onerror=null;job.img.removeAttribute('src');
+    });
     imageJobs=[];
   }
   function pumpImages(preferred) {
@@ -354,34 +357,55 @@ function create(root, cb) {
     }
   }
   function startImage(job) {
-    var img=job.img;
+    var img=job.img,owner=item,shared=global.WvArtworkQueue&&global.WvArtworkQueue.shared;
     imageJobs.push(job);
+    function current(){
+      return visible&&imageJobs.indexOf(job)>=0&&callback('artworkValid',[owner])!==false;
+    }
+    function load(src){
+      if(!current())return;
+      if(shared){
+        shared.image(img,src,current,function(){
+          return active&&active.row===job.row&&active.index===job.card?5:job.near?4:1;
+        },4000).then(function(ok){finish(ok===true);});
+      }else{
+        img.onload=function(){finish(true);};img.onerror=function(){finish(false);};
+        job.timer=setTimeout(function(){finish(false);},4000);
+        img.src=src;
+      }
+    }
     function finish(ok){
       var pos=imageJobs.indexOf(job);
       if(pos<0)return;
-      if(!ok&&job.at+1<job.src.length){
-        clearTimeout(job.timer);job.timer=setTimeout(function(){finish(false);},4000);
-        img.src=job.src[++job.at];return;
+      clearTimeout(job.timer);img.onload=img.onerror=null;
+      if(!current())ok=false;
+      else if(!ok&&job.at+1<job.src.length){load(job.src[++job.at]);return;}
+      else if(!ok&&job.fallback){
+        var resolve=job.fallback;job.fallback=null;
+        img.removeAttribute('src');
+        resolve(img).then(function(url){
+          if(!current()){finish(false);return;}
+          var src=safe(url);
+          if(!src||job.src.indexOf(src)>=0){finish(false);return;}
+          load(src);
+        },function(){finish(false);});return;
       }
-      imageJobs.splice(pos,1);clearTimeout(job.timer);img.onload=img.onerror=null;
+      imageJobs.splice(pos,1);
       if(ok)img.classList.add('wvmdLoaded');
       else if(img.parentNode)img.parentNode.removeChild(img);
       pumpImages(active&&active.row);
     }
-    img.onload=function(){finish(true);};img.onerror=function(){finish(false);};
-    job.timer=setTimeout(function(){finish(false);},4000);
-    img.src=job.src[0];
+    if(job.src.length)load(job.src[0]);else finish(false);
   }
-  function image(p, url, kind, row, actorKey) {
+  function image(p, url, kind, row, fallback, actorKey) {
     var prepared=Array.isArray(url),urls=prepared?url:[url], result=[];
     each(urls,function(value){
       if(!text(value))return;
       var mapped=!prepared&&typeof cb.image==='function'?callback('image',[value,kind]):value,src=safe(mapped);
       if(src&&result.indexOf(src)<0)result.push(src);
     });
-    if(!result.length)return;
-    // A provider can use one portrait URL for different roles. Keep
-    // the mounted image by film and cast entry, not just the HTTP URL.
+    if(!result.length&&!fallback)return;
+    // Cast entries sharing an image URL still own distinct decoded nodes.
     var key=kind==='portrait'?JSON.stringify([item.version,item.id,item.seq,item._wvLegacyIndex,actorKey,result[0]]):'';
     if(key&&portraits[key]){
       var cached=portraits[key];
@@ -392,7 +416,7 @@ function create(root, cb) {
     img.setAttribute('loading','eager');img.setAttribute('referrerpolicy','no-referrer');
     if(kind==='poster'){img.width=154;img.height=231;}
     var near=kind==='backdrop'||row&&row.items.length<=(kind==='poster'?6:3);
-    add(p,img);images.push({img:img,src:result,at:0,row:row||null,near:near,poster:kind==='poster',card:row?row.items.length-1:0,timer:0});
+    add(p,img);images.push({img:img,src:result,at:0,row:row||null,near:near,poster:kind==='poster',card:row?row.items.length-1:0,timer:0,fallback:fallback});
   }
   function row(key, anchor, rail, viewport) {
     var r={key:key,anchor:anchor,rail:rail||null,viewport:viewport||null,items:[],y:0,w:0,max:0,last:0};
@@ -461,8 +485,10 @@ function create(root, cb) {
       var visual=add(card,node('span',(actor?'wvmdPortrait':'wvmdPoster')+tone(title),initials(title,!actor)));
       visual.setAttribute('aria-hidden','true');
       var posters=actor?entry.photo:callback('posters',[entry])||
-          [entry.thumb,entry.poster,entry.cover,entry.logo,entry.stream_icon,entry.backdrop];
-      image(visual,posters,actor?'portrait':'poster',r,actor?[entry.tmdb_person_id||entry.id,title,entry.character,card.id]:null);
+          [entry.thumb,entry.poster,entry.cover,entry.logo,entry.stream_icon,entry.tmdb_poster];
+      image(visual,posters,actor?'portrait':'poster',r,!actor&&typeof cb.posterFallback==='function'?
+        function(img){return callback('posterFallback',[entry,img]);}:null,
+        actor?[entry.tmdb_person_id||entry.id,title,entry.character,card.id]:null);
       add(card,node('strong','wvmdCardName',title));
       if(actor&&text(entry.character))add(card,node('span','wvmdCardDetail',text(entry.character)));
     });
@@ -490,16 +516,15 @@ function create(root, cb) {
     back.setAttribute('aria-label','Voltar');
     var hero=add(track,node('header','wvmdHero'));
     var backdrop=add(hero,node('div','wvmdBackdrop'));backdrop.setAttribute('aria-hidden','true');
-    image(backdrop,text(details.backdrop)||text(item.backdrop),'backdrop');
+    image(backdrop,[text(details.backdrop),text(item.backdrop),text(details.tmdb_backdrop)].map(function(url){return callback('image',[url,'backdrop'])||url;}),'backdrop');
     var editorial=add(hero,node('div','wvmdEditorial'));
     var m=add(editorial,node('div','wvmdMetadata'));
     var year=text(String(details.year||item.year||'')), genres=words(details.genres||item.genre);
     if(!/^(18|19|20|21)\d\d$/.test(year))year='';
     var run=knownRuntime(details,item), cert=classInd(details.certification||item.certification), rate=rating(details.rating);
-    var title=text(details.title)||text(item.name||item.title)||'Filme', category=text(details.category_name)||text(item.category_name||item.group)||text(details.category);
+    var title=text(details.title)||text(item.name||item.title), category=text(details.category_name)||text(item.category_name||item.group)||text(details.category);
     title=filmTitle(title,year);
     var overview=text(details.overview)||text(item.synopsis||item.plot);
-    if(!overview&&opt.synopsisState!=='loading'&&opt.synopsisState!=='failed')overview='Sem sinopse para este título.';
     meta(m,'FILME','wvmdKind');meta(m,year);meta(m,genres,'wvmdGenres');meta(m,run);
     if(cert){
       var badge=add(m,node('span','wvmdCertificate wvmdCert'+cert.rank,cert.rank));
