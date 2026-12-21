@@ -28,3 +28,75 @@ assert.equal(context.wvLiveInitialChannel([promo, another, real], 'provider'), r
 assert.equal(context.wvLiveInitialChannel([promo, another], 'provider'), null);
 assert.equal(context.wvLiveInitialChannel([real, {key:'last', name:'Canal Horizonte'}], 'last').name, 'Canal Horizonte');
 console.log('Live category identity, punctuation and non-promotional preview checks passed.');
+
+// Exercise the grid's actual paging, grouping and counter code. Simulate a
+// temporary failure on page two so a retry cannot duplicate the first page.
+async function exerciseGrid() {
+  const names = ['| HBO','| Filmes Legendados','CANAIS | 4K UHD','| HBO / + &','HBO'];
+  const cats = names.map(name => context.wvLiveCategoryEntry({id:name,name}));
+  const buttons = Object.create(null);
+  for(const key of ['all', ...cats.map(cat => cat.key)]) buttons[key]={_wvCount:{textContent:''}};
+  const calls = [];
+  const data = Object.create(null);
+  const grid = vm.createContext({
+    cats,data,catButtons:buttons,byKey:Object.create(null),totalUnified:0,
+    shell:{querySelector:()=>null},session:{extras:{},choices:{}},
+    token:'local',version:'v',direct:false,valid:()=>true,itemKey:i=>i.seq,
+    categoryTimer:0,categoryRunning:false,categoryCoolingUntil:0,categoryQueue:[],mode:'all',
+    catalogRows:()=>Object.values(data).flat(),clearTimeout:()=>{},
+    setTimeout:fn=>fn(),
+    boundedCheck: async (path,args)=>{
+      assert.equal(path,'catalog/page');
+      const {category,after}=JSON.parse(JSON.stringify(args));
+      const index=names.indexOf(category);
+      assert.ok(index>=0);
+      calls.push([category,after]);
+      if(calls.length===2)throw {code:503};
+      const name='Canal '+index+(after?' SD':' HD');
+      return {version:'v',items:[{kind:'live',name,seq:index*2+after,category}],next:after?null:1};
+    }
+  });
+  const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+  vm.runInContext(section('function wvLiveCatalogRequest(','function liveUnifiedGrid(')+
+    section('/* BEGIN LIVE UNIFIED GROUPING */','/* END LIVE UNIFIED GROUPING */')+
+    section('function liveUnifiedGroupKey(i)','function liveUnifiedScoped(')+
+    section('function forceKey(r)','function liveFavs()')+
+    section('function updateCounts(){\n  Object.keys(catButtons)','function catButton(key,name)')+
+    section('function pumpCategories(){','function populateAll()'),grid);
+  for(const cat of cats){
+    const rows=await grid.load(cat);
+    assert.equal(rows.length,2);
+    assert.ok(rows.every(r=>r.group===cat.rawName&&r.category===cat.id));
+    assert.equal(buttons[cat.key]._wvCount.textContent,'1');
+  }
+  assert.deepEqual(calls.slice(0,3),[['| HBO',0],['| HBO',1],['| HBO',1]]);
+  assert.equal(buttons.all._wvCount.textContent,String(names.length));
+  // An authorization error and a catalog change must never trigger a second call.
+  for (const code of [403,429]) {
+    let active=true,attempts=0;
+    grid.setTimeout=(fn,ms)=>{assert.equal(ms,2500);active=false;fn()};
+    grid.boundedCheck=async()=>{attempts++;throw {code,liveWait:2500}};
+    await assert.rejects(grid.wvLiveCatalogRequest('xtream/categories',{},10000,()=>active),
+      error=>error.code===code);
+    assert.equal(attempts,1);
+  }
+  for(const name of ['⚠ | AVISO DO PROVEDOR','★ Filmes & séries sempre atualizados','[PUBLICIDADE]']){
+    assert.equal(context.wvLiveInitialChannel([{key:'last',name},real],'last'),real);
+  }
+}
+exerciseGrid().catch(e=>{console.error(e);process.exitCode=1});
+
+const vod = vm.createContext({auth:'local',version:'v',kind:'movie',sortKeys:['az'],
+  effectiveSort:()=>0,byCategory:{},categoryIndex:new Map(),term:''});
+vm.runInContext(source.slice(source.indexOf('function pageParams(offset){'),
+  source.indexOf('function loadPage(offset){',source.indexOf('function pageParams(offset){'))),vod);
+for (const kind of ['movie','series']) {
+  vod.kind=kind;
+  const name='| Cinema / Ação + Sci-Fi & Drama | 4K';
+  vod.selected='group:'+name;
+  assert.equal(context.wvCategoryLabel(name),'Cinema / Ação + Sci-Fi & Drama | 4K');
+  vod.categoryIndex.set(name,{cat_key:'cat:'+kind});
+  const request=JSON.parse(JSON.stringify(vod.pageParams(0)));
+  assert.equal(request.category,name);
+  assert.equal(request.cat_key,'cat:'+kind);
+}

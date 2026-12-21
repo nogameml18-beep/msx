@@ -229,6 +229,32 @@ class RemuxHttpTests(unittest.TestCase):
             self.assertNotIn('/movie/fixture/',result['alternative_url'])
             start.assert_not_called()
 
+    def test_catalog_alias_never_reissues_original_under_a_new_ticket(self):
+        from dataclasses import replace
+        self.sample()
+        origin,_,_=self.native_fixture((self.folder/'sample.mkv').read_bytes())
+        revision,rows=self.m3u_items(origin,[('movie/fixture/sample.mkv','Fixture 4K','Filmes'),
+                                             ('movie/fixture/alias.mkv','Fixture Full HD','Filmes'),
+                                             ('movie/fixture/hd.mkv','Fixture HD','Filmes')])
+        original=rows['Fixture 4K']['seq']
+        alias=rows['Fixture Full HD']['seq']
+        source=self.play('catalog',revision,seq=original)['native_video_url']
+        self.assertEqual(self.post("vod/remux/probe",{"token":self.token,"native_video_url":source})[0],200)
+        self.assertEqual(self.exchange('GET',urlsplit(source).path,extra={'Range':'bytes=0-31'})[0],206)
+        self.addCleanup(self.http.wv_remux.close)
+        engine=self.http.wv_remux.engine
+        probe=engine.probe
+        store=self.jobs.store
+        playback=store.playback_url
+        with patch.object(engine,'probe',side_effect=lambda *a,**kw:replace(probe(*a,**kw),width=3824,height=1584)), \
+             patch.object(store,'playback_url',side_effect=lambda owner,version,seq:playback(owner,version,original if seq==alias else seq)), \
+             patch.object(engine,'start') as start:
+            status,result=self.post('vod/remux/compat',{'token':self.token,'native_video_url':source})
+            self.assertEqual(status,200,result)
+            self.assertEqual(result.get('quality'),'HD')
+            self.assertNotEqual(result['alternative_url'],source)
+            start.assert_not_called()
+
     def test_startup_timeout_stops_ffmpeg_but_leaves_original_range_available(self):
         source,_=self.sample()
         args={'token':self.token,'native_video_url':source}

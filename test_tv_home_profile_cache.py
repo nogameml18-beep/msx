@@ -52,11 +52,6 @@ class HomeTvProfileCacheTests(unittest.TestCase):
                                          args=['--no-proxy-server'])
         stack.callback(self.browser.close)
         self.page = self.open_page()
-        HomeTvProfileCacheTests.register_fixture_device(self)
-
-    def register_fixture_device(self):
-        """Create independent device/catalog/cloud state for destructive UI subtests."""
-        jobs = server.CATALOG_V3
         self.device = self.page.request.post(self.origin+'/api/device/register', data={}).json()
         with server.connect() as db:
             db.execute('UPDATE devices SET expires=? WHERE code=?',

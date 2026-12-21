@@ -505,7 +505,7 @@ class RemuxHttp:
                         re.search(r'\b(?:4k|uhd|2160p)\b',row.vod_item.get('name',''),re.I)):
                         raise PermissionError('Mídia fora do modo 4K')
                     # Resolve from active authorized catalogue instead of a client URL.
-                    alternative=h.vod_compat_alternative(row,token)
+                    alternative=h.vod_compat_alternative(row,upstream)
                     log_outcome('catalog_match','matched' if alternative else 'no_match',metrics={'layer':'2_catalog_fhd_fallback',
                         'fallback_reason':None if alternative else 'no_catalog_equivalent'})
                     catalog_match='matched' if alternative else 'no_match'

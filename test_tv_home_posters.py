@@ -98,9 +98,9 @@ class HomePosterTests(unittest.TestCase):
         visible.evaluate('img=>img.decode()')
         expect(page.locator('.laterCard .wvCoverPlaceholder').first).to_be_hidden()
 
-    def test_eight_initial_posters_per_shelf_are_eager_without_a_key(self):
-        # Hold every image response: render must have already assigned all
-        # above-fold src attributes before the first download completes.
+    def test_initial_posters_drain_bounded_queue_without_a_key(self):
+        # Hold requests to assert the first wave fits the global budget, then
+        # release them and require eight eager decoded posters per rail.
         for width,height in ((960,540),(1280,720),(1920,1080)):
             with self.subTest(viewport=(width,height)):
                 page=self.open_page()
@@ -124,14 +124,18 @@ class HomePosterTests(unittest.TestCase):
                 page.goto(self.origin+'/tv?from=msx',wait_until='domcontentloaded')
                 rails=page.locator('.homeRankings .rankRail')
                 expect(rails).to_have_count(2)
+                expect(rails.first.locator('img[src][loading=eager]').first).to_be_attached()
+                page.wait_for_function("performance.getEntriesByType('resource').some(r=>r.name.includes('/tv?')) || !!document.querySelector('.rankRail img[src]')")
+                self.assertLessEqual(len(pending),5)
+                self.assertGreaterEqual(len(pending),1)
+                ready=True
+                for route in pending:finish(route)
                 for rail in rails.all():
                     images=rail.locator('img[src][loading=eager]')
                     expect(images.nth(7)).to_be_attached()
                     urls=images.evaluate_all('imgs=>imgs.slice(0,8).map(i=>i.getAttribute("src"))')
                     self.assertEqual(len(urls),8)
                     self.assertTrue(all('/t/p/w185/' in src for src in urls),urls)
-                ready=True
-                for route in pending:finish(route)
                 for rail in rails.all():
                     rail.evaluate('rail=>Promise.all([...rail.querySelectorAll("img[src][loading=eager]")].slice(0,8).map(i=>i.decode()))')
                 page.close()
