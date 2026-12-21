@@ -121,7 +121,7 @@ function wvSeriesRefresh(s){
  $('detailTitle').textContent=title.replace(/\s*[([](?:19|20)\d{2}[)\]]\s*$/,'');
  var backdrop=homeArtSize(m.backdrop||homeSnapshotSafeArt(i,'backdrop'),'backdrop');
  $('detailArt').style.backgroundImage=backdrop?'url('+JSON.stringify(backdrop)+')':'';
- $('detailSynopsis').textContent=m.overview||i.plot||i.synopsis||(s.metaDone?'Sem sinopse para esta série.':'');
+ $('detailSynopsis').textContent=m.overview||i.plot||i.synopsis||'';
  wvSeriesButtonState(s);wvMsxSeriesMeasure()
 }
 function wvSeriesInitials(name){
@@ -129,11 +129,16 @@ function wvSeriesInitials(name){
   .replace(/[^A-Za-zÀ-ÖØ-öø-ÿ ]/g,' ').trim().split(/\s+/);
  return words.slice(0,2).map(function(word){return word.charAt(0)}).join('').toUpperCase()||'S'
 }
-function wvSeriesImage(box,urls){
- if(!urls.length)return;
- var img=el('img'),index=0;img.alt='';img.setAttribute('referrerpolicy','no-referrer');
- img.onerror=function(){index++;if(urls[index])img.src=urls[index];else if(img.parentNode)img.parentNode.removeChild(img)};
- img.src=urls[0];box.appendChild(img)
+function wvSeriesImage(box,urls,row){
+ if(!urls.length&&!row)return;
+ var img=el('img'),index=0,attempted=false;img.alt='';img.setAttribute('referrerpolicy','no-referrer');
+ function missing(){if(img.parentNode)img.parentNode.removeChild(img)}
+ function fallback(){
+  if(!row||attempted){missing();return}attempted=true;
+  wvCatalogPosterFallback(row,img).then(function(src){if(src&&urls.indexOf(src)<0&&img.isConnected)img.src=src;else missing()})
+ }
+ img.onerror=function(){index++;if(urls[index])img.src=urls[index];else fallback()};
+ box.appendChild(img);if(urls.length)img.src=urls[0];else Promise.resolve().then(fallback)
 }
 function wvSeriesRail(section){
  var rail=el('div','wvSeriesRail'),track=el('div','wvSeriesRailTrack');
@@ -144,7 +149,7 @@ function wvSeriesCards(section,rows,open){
  rows.forEach(function(row,index){
   var b=btn('',function(){open(row,b)}),cover=el('span','wvSeriesCover',wvSeriesInitials(row.name));
   b.id='wvSeriesCard'+section.dataset.rail+index;b.setAttribute('aria-label',row.name);
-  wvSeriesImage(cover,wvMoviePosters(row));b.appendChild(cover);b.appendChild(el('span','wvSeriesName',wvSeriesTitle(row.name)));
+  wvSeriesImage(cover,wvMoviePosters(row),row);b.appendChild(cover);b.appendChild(el('span','wvSeriesName',wvSeriesTitle(row.name)));
   track.appendChild(b)
  })
 }

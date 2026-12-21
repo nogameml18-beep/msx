@@ -10,9 +10,9 @@ import uuid
 import unicodedata
 from contextlib import contextmanager
 from functools import lru_cache
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from parental_categories import adult_category
-from catalog_taxonomy import clean_categories
+from catalog_taxonomy import category_order, decorative_label, nonplayable_separator
 
 MAX_ITEMS = 2_000_000
 MAX_BYTES = 1_000_000_000
@@ -20,8 +20,95 @@ MAX_LINE = 65_536
 BATCH = 4000
 PAGE_MAX = 100
 KIND_EPOCH = 1
-ATTR = re.compile(r'([\w-]+)="([^"]*)"')
+ATTR = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
+_DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?')
+_INVISIBLE = re.compile(r'[\ufeff\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069]')
+_PROVIDER_FIELDS = {
+    'plot': ('plot', 'description', 'overview', 'tvg-description', 'synopsis'),
+    'year': ('year', 'tvg-year', 'release-year'),
+    'duration': ('duration-minutes', 'runtime', 'duration', 'tvg-duration'),
+    'duration_secs': ('duration-secs', 'duration_secs'),
+    'rating': ('rating', 'tvg-rating', 'vote-average', 'imdb-rating'),
+    'genre': ('genre', 'genres', 'tvg-genre'),
+    'cast': ('cast', 'actors', 'tvg-cast'),
+    'director': ('director',), 'writer': ('writer', 'screenplay'),
+    'original_title': ('original-title', 'original_title'),
+    'release_date': ('release-date', 'release_date', 'releasedate'),
+    'certification': ('certification', 'mpaa', 'parental-rating'),
+    'country': ('country', 'countries'), 'production_company': ('production-company', 'studios'),
+    'tagline': ('tagline',), 'seasons': ('seasons', 'number-of-seasons'),
+    'series_title': ('series-title', 'series_title'),
+    'season_number': ('season-number', 'season_number', 'season'),
+    'episode_number': ('episode-number', 'episode_number', 'episode'),
+    'episode_title': ('episode-title', 'episode_title'),
+}
+
+def clean_provider_text(value):
+    return _INVISIBLE.sub('', value).strip()
+
+def provider_url(value, source_url=None, *, limit=4000):
+    value=clean_provider_text(value)
+    if not value or '\\' in value or any(c.isspace() or ord(c)<32 for c in value):
+        return ''
+    try:
+        value=urljoin(source_url, value) if source_url else value
+        u=urlsplit(value)
+        port=u.port
+        if len(value)<=limit and u.scheme in ('http','https') and u.hostname and not u.username and not u.password and port!=0:
+            return value
+    except ValueError:
+        pass
+    return ''
+
+def parse_extinf(line, source_url=None):
+    """Read metadata before the first structural (outside an attribute) comma."""
+    start=_DURATION.match(line)
+    pos=start.end() if start else len('#EXTINF:')
+    attrs={}
+    while True:
+        match=ATTR.match(line,pos)
+        if not match:
+            break
+        key,double,single,bare=match.groups()
+        attrs.setdefault(key.lower(),clean_provider_text(next(x for x in (double,single,bare) if x is not None)))
+        pos=match.end()
+    # Standard but unrecognized header atoms must not consume the display name.
+    delim=line.find(',',pos)
+    name=clean_provider_text(line[delim+1:]) if delim>=0 else ''
+    name=name or attrs.get('tvg-name') or 'Sem título'
+    group=attrs.get('group-title') or 'Sem categoria'
+    logo=''
+    for key in ('tvg-logo','logo','poster','cover','stream_icon','stream-icon'):
+        if attrs.get(key):
+            logo=provider_url(attrs[key],source_url,limit=2048)
+            if logo:
+                break
+    fields={}
+    for key,aliases in _PROVIDER_FIELDS.items():
+        value=next((attrs[a] for a in aliases if attrs.get(a)),None)
+        if value:fields[key]=value[:4000 if key=='plot' else 400]
+    if start and 'duration' not in fields and 'duration_secs' not in fields:
+        seconds=start.group(0)[len('#EXTINF:'):]
+        if re.fullmatch(r'[1-9][0-9]{0,5}',seconds):
+            fields['duration_secs']=seconds
+    for alias in ('backdrop','backdrop_path','backdrop-path','fanart'):
+        if attrs.get(alias):
+            backdrop=provider_url(attrs[alias],source_url,limit=2048)
+            if backdrop:
+                fields['backdrop']=backdrop
+                break
+    return name,group,logo,attrs.get('tvg-id',''),fields
+
 HLS = re.compile(r'^#EXT-X-(?:TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE|ENDLIST)')
+def playlist_revision_hash(owner,revision):
+    if not revision:return None
+    kinds=('whovision/catalog/v1',owner,revision)
+    return hashlib.sha256(json.dumps(kinds,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+def catalog_category_key(owner,revision,kind,raw):
+    identity=('whovision/category/v1',owner,revision,kind,raw)
+    return 'cat:'+hashlib.sha256(json.dumps(identity,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
 def normalize(s):
     return ''.join(c for c in unicodedata.normalize('NFKD',s.casefold()) if not unicodedata.combining(c))
 
@@ -79,47 +166,49 @@ class CatalogIntegrityError(ValueError):
         self.received=received;self.accepted=accepted;self.rejected=rejected
         super().__init__(f'Catálogo incompleto: {received} entradas, {accepted} válidas, {rejected} rejeitadas. A versão anterior foi preservada.')
 
-def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS):
+def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=None, provider_metadata=False):
     """Count every EXTINF record; never silently discard an invalid record."""
-    total=0; count=0; received=0; rejected=0; first=True; info=None
+    total=0; count=0; received=0; rejected=0; ignored=0; first=True; info=None
     while True:
         raw=stream.readline(MAX_LINE+1)
         if not raw: break
         total+=len(raw)
         if len(raw)>MAX_LINE or total>max_bytes: raise ValueError('Limite do catálogo excedido')
-        line=raw.decode('utf-8-sig' if first else 'utf-8',errors='strict').strip()
+        line=clean_provider_text(raw.decode('utf-8-sig' if first else 'utf-8',errors='strict'))
         if first:
             first=False
             if not line.startswith('#EXTM3U'): raise ValueError('Catálogo M3U inválido')
             continue
         if HLS.match(line): raise ValueError('Envie o catálogo, não um manifesto HLS individual')
         if line.startswith('#EXTINF:'):
-            if info is not None:rejected+=1
+            if info is not None:
+                if nonplayable_separator(info[0],info[1]):ignored+=1
+                else:rejected+=1
             received+=1
             if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
-            parts=re.split(r',(?=(?:[^"]*"[^"]*")*[^"]*$)',line,maxsplit=1)
-            attrs=dict(ATTR.findall(parts[0]))
-            name=(parts[1].strip() if len(parts)>1 else '') or attrs.get('tvg-name') or 'Sem título'
-            group=attrs.get('group-title') or 'Sem categoria'
-            info=(name,group,attrs.get('tvg-logo',''),attrs.get('tvg-id',''))
+            info=parse_extinf(line,source_url)
         elif line and not line.startswith('#'):
+            if info is None and decorative_label(line):continue
             if info is None:
                 received+=1;rejected+=1
                 if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
                 continue
-            try:
-                u=urlsplit(line)
-                valid=u.scheme in ('http','https') and bool(u.hostname) and not u.username and not u.password and not any(c.isspace() or ord(c)<32 for c in line)
-                _=u.port
-            except ValueError: valid=False
-            if valid:
+            if decorative_label(line):
+                continue
+            url=provider_url(line,source_url,limit=MAX_LINE)
+            if nonplayable_separator(info[0],info[1],url):ignored+=1
+            elif url:
                 count+=1
-                name,group,logo,tvg=info
-                yield (count,classify(group,name,line),group,name,normalize(name),logo,tvg,line)
+                name,group,logo,tvg,fields=info
+                item=(count,classify(group,name,url),group,name,normalize(name),logo,tvg,url)
+                yield (*item,fields) if provider_metadata else item
             else:rejected+=1
             info=None
-    if info is not None:rejected+=1
-    if rejected or received!=count:raise CatalogIntegrityError(received,count,rejected)
+    if info is not None:
+        if nonplayable_separator(info[0],info[1]):ignored+=1
+        else:rejected+=1
+    expected=received-ignored
+    if rejected or expected!=count:raise CatalogIntegrityError(expected,count,rejected)
     if first or not count:raise ValueError('Catálogo vazio ou inválido')
 
 class CatalogStore:
@@ -165,6 +254,11 @@ class CatalogStore:
                     kind TEXT NOT NULL, category TEXT NOT NULL, private_logo TEXT NOT NULL,
                     url TEXT NOT NULL, url_prefix_id INTEGER REFERENCES private_url_prefixes(id),
                     PRIMARY KEY(version,seq)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS catalog_provider_metadata (
+                    version INTEGER NOT NULL, seq INTEGER NOT NULL, info TEXT NOT NULL,
+                    PRIMARY KEY(version,seq),
+                    FOREIGN KEY(version,seq) REFERENCES catalog_items(version,seq) ON DELETE CASCADE
                 ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS cat_kind ON catalog_items(version,kind,seq);
                 CREATE INDEX IF NOT EXISTS cat_group ON catalog_items(version,kind,category,seq);
@@ -234,25 +328,32 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None):
         """Write batches to staging. Switch active version only after success."""
-        ver=uuid.uuid4().hex
+        ver=revision or uuid.uuid4().hex
+        if not isinstance(ver,str) or not re.fullmatch(r'[0-9a-f]{32}',ver):raise ValueError('Revisão inválida')
         scope_name=scope or 'private:'+owner
         with self.connect() as db:
             db.execute('INSERT OR IGNORE INTO metadata_scopes(name) VALUES (?)',(scope_name,))
             scope_id=db.execute('SELECT id FROM metadata_scopes WHERE name=?',(scope_name,)).fetchone()[0]
             key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state,kind_epoch) VALUES (?,?,?,?,0,'loading',?)",(ver,owner,int(time.time()),scope_id,KIND_EPOCH)).lastrowid
         count=0; batch=[]
+        collected={'live':0,'movies':0,'series':0,'categories':0,'total':0}
+        def persist(db):
+            if detail_progress:
+                delta=self._batch(db,batch,scope_id,scope_name,True)
+                for name,amount in delta.items():collected[name]+=amount
+                detail_progress(count,dict(collected))
+            else:self._batch(db,batch,scope_id,scope_name)
+            if progress:progress(count)
         try:
             with self.connect() as db:
-                for item in iter_m3u(stream):
+                for item in iter_m3u(stream,source_url=source_url,provider_metadata=True):
                     batch.append((key,*item)); count+=1
                     if len(batch)>=BATCH:
-                        self._batch(db,batch,scope_id,scope_name); batch=[]
-                        if progress: progress(count)
-                if batch:
-                    self._batch(db,batch,scope_id,scope_name)
-                    if progress:progress(count)
+                        persist(db);batch=[]
+                if batch:persist(db)
+                if before_validate:before_validate()
                 with db:
                     saved=db.execute('SELECT count(*) FROM catalog_items WHERE version=?',(key,)).fetchone()[0]
                     grouped=db.execute('SELECT COALESCE(sum(count),0) FROM catalog_groups WHERE version=?',(key,)).fetchone()[0]
@@ -272,10 +373,11 @@ class CatalogStore:
                 db.execute("UPDATE catalog_versions SET state='failed' WHERE id=?",(ver,))
             raise
     @staticmethod
-    def _batch(db,batch,scope_id,scope_name):
-        groups={}; values={}; pending=[]; prefixes={}
+    def _batch(db,batch,scope_id,scope_name,measure=False):
+        groups={}; values={}; pending=[]; prefixes={}; extras=[]
         origin=urlsplit(scope_name)
-        for v,seq,kind,cat,name,search,logo,tvg,url in batch:
+        for v,seq,kind,cat,name,search,logo,tvg,url,fields in batch:
+            if fields:extras.append((v,seq,json.dumps(fields,ensure_ascii=False,separators=(',',':'))))
             # Exact public-looking cover references can be interned; query/userinfo and
             # same-origin or non-HTTPS covers remain in the private membership.
             try:
@@ -314,23 +416,56 @@ class CatalogStore:
                 part=common[offset:offset+500];q=','.join('?' for _ in part)
                 prefix_ids.update((row['prefix'],row['id']) for row in db.execute('SELECT id,prefix FROM private_url_prefixes WHERE version=? AND prefix IN ('+q+')',(version,*part)))
             db.executemany('INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?,?)',[(v,seq,ids[f],kind,cat,logo,tail if prefix in prefix_ids else url,prefix_ids.get(prefix)) for v,seq,f,kind,cat,logo,url,prefix,tail in pending])
-            db.executemany("INSERT INTO catalog_groups VALUES (?,?,?,?) ON CONFLICT(version,kind,category) DO UPDATE SET count=count+excluded.count",[(*k,n) for k,n in groups.items()])
+            if extras:db.executemany('INSERT INTO catalog_provider_metadata VALUES (?,?,?)',extras)
+            if measure:
+                # Count newly inserted distinct groups once per batch. This
+                # requires no per-import in-memory set or full table rescans.
+                inserted=db.executemany("INSERT OR IGNORE INTO catalog_groups VALUES (?,?,?,0)",groups).rowcount
+                db.executemany("UPDATE catalog_groups SET count=count+? WHERE version=? AND kind=? AND category=?",
+                               [(n,*k) for k,n in groups.items()])
+            else:
+                db.executemany("INSERT INTO catalog_groups VALUES (?,?,?,?) ON CONFLICT(version,kind,category) DO UPDATE SET count=count+excluded.count",[(*k,n) for k,n in groups.items()])
+        if measure:
+            detail={'live':0,'movies':0,'series':0,'categories':inserted,'total':len(batch)}
+            for (_,kind,_),amount in groups.items():detail['movies' if kind=='movie' else kind]+=amount
+            return detail
     @staticmethod
     def _active(db,owner):
         return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
-    def summary(self,owner,*,parental_filter=False):
+    def summary(self,owner,*,parental_filter=False,category_keys=False):
         with self.connect() as db:
             self._reindex_if_needed(db,owner)
             db.execute('BEGIN')
             a=self._active(db,owner)
             if not a:return {'version':None,'count':0,'groups':[]}
             groups=[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]
+            groups.sort(key=lambda group:(group['kind'],category_order(group['category'],group['kind'])))
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['category'])
                 count=sum(row['count'] for row in groups if not row['adult'])
             else:count=a['count']
-            return {'version':a['id'],'count':count,'groups':groups}
-    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False):
+            result={'version':a['id'],'count':count,'groups':groups}
+            if category_keys:
+                for row in groups:row['cat_key']=catalog_category_key(owner,a['id'],row['kind'],row['category'])
+                result['playlist_revision_hash']=playlist_revision_hash(owner,a['id'])
+            return result
+    @staticmethod
+    def _category_key(db,owner,revision,storage_id,kind,raw,key):
+        if key is None:return raw
+        if kind not in ('live','movie','series') or not isinstance(key,str) or not re.fullmatch(r'cat:[0-9a-f]{64}',key):
+            raise ValueError('Categoria inválida')
+        if raw is not None:
+            if not isinstance(raw,str) or catalog_category_key(owner,revision,kind,raw)!=key:
+                raise ValueError('Categoria não autorizada')
+            exists=db.execute('SELECT 1 FROM catalog_groups WHERE version=? AND kind=? AND category=?',
+                              (storage_id,kind,raw)).fetchone()
+            if exists:return raw
+        else:
+            for row in db.execute('SELECT category FROM catalog_groups WHERE version=? AND kind=?',(storage_id,kind)):
+                if catalog_category_key(owner,revision,kind,row['category'])==key:return row['category']
+        raise ValueError('Categoria não autorizada')
+
+    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False,include_relay_art=False,cat_key=None):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
@@ -349,19 +484,26 @@ class CatalogStore:
             art_expr="(CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END)"
             if has_art:where.append(art_expr+" LIKE 'https://%'")
             elif relay_art:where.append(art_expr+" LIKE 'http://%'")
+            category=self._category_key(db,owner,v,a['storage_id'],kind,category,cat_key)
             if category is not None:where.append('i.category=?');args.append(category)
             if parental_filter and not category:where.append('NOT wv_adult_category(i.category)')
             if query:
                 terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
                 for term in terms:
                     where.append('(instr(m.search_name,?)>0 OR instr(wv_normalize(i.category),?)>0)');args.extend([term,term])
-            sql="SELECT i.seq,i.kind,i.category,m.name,CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END AS logo,m.tvg_id"+(",i.private_logo='' AS _public_logo" if home_metadata else "")+" FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
+            # Signed proxy inputs remain internal unless explicitly requested.
+            enriched=include_relay_art or home_metadata
+            extra=(",i.private_logo AS _relay_logo" if include_relay_art else "")+(",p.info AS _art_metadata" if enriched else "")
+            membership=" LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq" if enriched else ""
+            logo_expr="CASE WHEN i.private_logo='' THEN m.logo ELSE '' END" if include_relay_art else art_expr
+            sql="SELECT i.seq,i.kind,i.category,m.name,"+logo_expr+" AS logo,m.tvg_id"+(",i.private_logo='' AS _public_logo" if home_metadata else "")+extra+" FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id"+membership+" WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
+            if enriched:self._relay_backdrops(rows,include_art=include_relay_art)
             if parental_filter:
                 for row in rows:row['adult']=adult_category(row['category'])
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
     def vod_browse(self,owner,version,kind,category=None,*,order='az',query='',offset=0,
-                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,relay_art=False):
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,relay_art=False,cat_key=None,category_keys=False):
         """Read one VOD window without changing the stored playlist schema."""
         sorts={'az':'m.search_name ASC,i.seq','za':'m.search_name DESC,i.seq',
                'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
@@ -379,20 +521,15 @@ class CatalogStore:
             current=self._active(db,owner)
             if not current or current['id']!=version:raise ValueError('Lista alterada; atualize o catálogo')
             storage=current['storage_id']
+            category=self._category_key(db,owner,version,storage,kind,category,cat_key)
             groups=[dict(r) for r in db.execute(
                 'SELECT category AS id,category AS name,count FROM catalog_groups WHERE version=? AND kind=? ORDER BY category',
                 (storage,kind))]
+            groups.sort(key=lambda group:category_order(group['name'],kind))
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['name'])
-            groups=clean_categories(groups)
-            visible_categories={group['id'] for group in groups}
             args=[storage,kind]
             clauses=['i.version=?','i.kind=?']
-            if visible_categories:
-                clauses.append('i.category IN ('+','.join('?' for _ in visible_categories)+')')
-                args.extend(sorted(visible_categories))
-            else:
-                clauses.append('0')
             restricted=parental_filter and (category in (None,'') or not adult_category_open or bool(query) or recent_only)
             if restricted:clauses.append('NOT wv_adult_category(i.category)')
             if category not in (None,''):
@@ -412,13 +549,64 @@ class CatalogStore:
             # entries first for Recém adicionados and report the missing metadata honestly.
             window=max(0,min(limit,total-offset))
             sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,"
-                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_vod_year(m.name) AS year"+(",i.private_logo AS _relay_logo" if relay_art else ""))
+                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_vod_year(m.name) AS year"
+                 +(",i.private_logo AS _relay_logo,(SELECT info FROM catalog_provider_metadata p WHERE p.version=i.version AND p.seq=i.seq) AS _art_metadata" if relay_art else ""))
             rows=[dict(r) for r in db.execute(sql+source+' ORDER BY '+sorts[order]+' LIMIT ? OFFSET ?',(*args,window,offset))]
+            if relay_art:self._relay_backdrops(rows)
             if parental_filter:
                 for row in rows:row['adult']=adult_category(row['category'])
             catalog_total=sum(g['count'] for g in groups if not g.get('adult'))
-            return {'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
+            category_props={}
+            if category_keys:
+                for row in groups:row['cat_key']=catalog_category_key(owner,version,kind,row['id'])
+                category_props['playlist_revision_hash']=playlist_revision_hash(owner,version)
+            return {**category_props,'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
                     'total':total,'items':rows,'next':offset+window if window and offset+window<total else None}
+
+    @staticmethod
+    def _relay_backdrops(rows,*,include_art=True):
+        # Compact browser fields only. Never project a raw metadata dictionary
+        # (it can include a signed artwork URL or other provider internals).
+        from movie_details import duration, genuine_date, known_year, number, text
+        for row in rows:
+            raw=row.pop('_art_metadata',None)
+            if not raw:continue
+            data=json.loads(raw)
+            backdrop=data.get('backdrop')
+            if include_art and backdrop:row['_relay_backdrop']=backdrop
+            for key,size in (('plot',350),('genre',120)):
+                value=text(data.get(key),size)
+                if value:row[key]=value
+            year=known_year({'year':data.get('year') or genuine_date(data.get('release_date')),'name':row['name']})
+            if year:row['year']=year
+            minutes=duration(data.get('duration'))
+            if minutes is None:
+                seconds=number(data.get('duration_secs'),60,36000,True)
+                if seconds:minutes=round(seconds/60)
+            if minutes:row['duration']=str(minutes)
+            rating=number(data.get('rating'),.1,10)
+            if rating is not None:row['rating']=rating
+            if row['kind']=='series' and (seasons:=number(data.get('seasons'),1,999,True)):
+                row['seasons']=seasons
+
+    @staticmethod
+    def _provider_metadata(db, storage, seq):
+        record=db.execute('SELECT info FROM catalog_provider_metadata WHERE version=? AND seq=?',(storage,seq)).fetchone()
+        return json.loads(record['info']) if record else {}
+
+    def item_metadata(self,owner,revision,seq,*,kind=None):
+        """Read the current catalog membership and its private provider fields."""
+        with self.connect() as db:
+            db.execute('BEGIN')
+            active=self._active(db,owner)
+            if not active or active['id']!=revision:return None
+            storage=active['storage_id']
+            row=db.execute("""SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,
+                  CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,i.private_logo AS _relay_logo
+                  FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE i.version=? AND i.seq=?""",
+                  (storage,seq)).fetchone()
+            if not row or (kind and row['kind']!=kind):return None
+            return dict(row,_provider_metadata=self._provider_metadata(db,storage,seq))
 
     def movie_metadata(self,owner,revision,seq,*,parental_filter=False):
         """A bounded local candidate window, without playback URLs or credentials."""
@@ -432,13 +620,14 @@ class CatalogStore:
             storage=active['storage_id']
             item=db.execute(sql+' AND i.seq=?',(storage,seq)).fetchone()
             if not item:return None,[]
-            if parental_filter and adult_category(item['category']):return dict(item),[]
+            item=dict(item,_provider_metadata=self._provider_metadata(db,storage,seq))
+            if parental_filter and adult_category(item['category']):return item,[]
             known={}
             scope=' AND NOT wv_adult_category(i.category)' if parental_filter else ''
             for filter,args,limit in ((' AND i.category=?',(item['category'],),180),('',(),660)):
                 for row in db.execute(sql+scope+filter+' ORDER BY i.seq LIMIT ?', (storage,*args,limit)):
                     known.setdefault(row['seq'],dict(row))
-            return dict(item),list(known.values())
+            return item,list(known.values())
 
     def movie_actor_candidates(self,owner,revision,match,*,timeout=.75,limit=72):
         """Check the active catalogue, not the short related-title window."""

@@ -118,7 +118,7 @@ function wvMoviePoster(url,kind){
 }
 function wvMoviePosters(row){
  var urls=homePosterOptions(row).map(function(value){return value.url});
- [row.cover,row.stream_icon,row.tmdb_poster,row.backdrop].forEach(function(value){
+ [row.cover,row.stream_icon,row.tmdb_poster].forEach(function(value){
   var source=wvMoviePoster(value,'poster');if(source&&urls.indexOf(source)<0)urls.push(source)
  });
  return urls
@@ -159,6 +159,10 @@ function wvMovieEnsureUi(){
  if(wvMovieUi)return wvMovieUi;
  wvMovieUi=window.WvMovieDetails.create($('wvMovieDetails'),{
   image:wvMoviePoster,posters:wvMoviePosters,
+  posterFallback:function(row,img){
+   return typeof wvCatalogPosterFallback==='function'?wvCatalogPosterFallback(row,img):Promise.resolve('')
+  },
+  artworkValid:function(row){return !!(active&&row&&(!row.version||row.version===rev))},
   back:wvMovieBack,
   play:function(i){
    var f=wvMovieFrame(),r=wvMovieResume(i);

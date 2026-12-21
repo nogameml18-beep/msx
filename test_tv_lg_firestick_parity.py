@@ -128,9 +128,13 @@ class LgFireStickParityTests(unittest.TestCase):
         page.reload()
         failed=page.locator('.wvPivotTrack .tile .poster').first
         expect(failed).to_be_visible()
-        expect(failed.locator('img')).to_have_count(0)
+        # The image slot may remain hidden while the shared artwork manager
+        # recycles it. No active or visible image may survive a terminal miss.
+        expect(failed.locator('img[src]')).to_have_count(0)
+        expect(failed.locator('img:visible')).to_have_count(0)
         expect(failed.locator('.wvCoverPlaceholder')).to_be_visible()
-        self.assertEqual(failed.bounding_box()['height'],198)
+        expect(failed.locator('.wvCoverPlaceholder')).to_have_text('')
+        expect(failed).to_have_css('height','198px')
 
     def test_hardware_key_mapping_and_transport_do_not_require_newer_apis(self):
         html=server.ASSETS['msx-tv.html']
