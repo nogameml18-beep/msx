@@ -181,7 +181,19 @@ def _storage_fallback(catalog, device, *, job_id=None):
     return dict(fallback_revision=active['id'], fallback_counts=counts)
 
 
-def catalog_sync(catalog, device, *, start=False, refresh=False):
+def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=False):
+    if cache_first and start and not refresh:
+        # A pending import can target another list. Use the *selected*
+        # published snapshot, not the pending job's owner or target ID.
+        # Read selection, revision and completeness in one transaction.
+        cached = _storage_fallback(catalog, device)
+        if cached:
+            return status_payload(None, revision=cached['fallback_revision'], counts=cached['fallback_counts'])
+    if start:
+        delay = catalog.unqueued_storage_delay(device)
+        if delay:
+            return status_payload({'state':'failed','error_code':'storage','retry_after_seconds':delay},
+                                  **_storage_fallback(catalog,device))
     owner, active, found, counts = _selected_status(catalog, device)
     if owner is None:
         return status_payload(None)
@@ -216,6 +228,17 @@ def catalog_sync(catalog, device, *, start=False, refresh=False):
         if start and refresh and job.get('retry_managed_available'):
             try:
                 catalog.retry_managed_import(owner, job['id'])
+            except ValueError:
+                _, _, latest, _ = _selected_status(catalog, device)
+                if not latest or latest['state'] not in ('queued', 'running'):
+                    return failed()
+            return catalog_sync(catalog, device)
+        if (start and refresh and job.get('error_code') == 'storage'
+                and catalog.can_refresh_recovered_storage(owner, job['id'], revision)):
+            # The sealed retry may have expired during a capacity incident.
+            # Rebuild the request only from the exact still-published source.
+            try:
+                catalog.refresh_selected(device, expected_owner=owner, expected_revision=revision)
             except ValueError:
                 _, _, latest, _ = _selected_status(catalog, device)
                 if not latest or latest['state'] not in ('queued', 'running'):
@@ -270,7 +293,7 @@ def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
     headers = {'Cache-Control': 'no-store'}
     if catalog is None:
         return handler.send(503, {'error': 'Catálogo indisponível'}, headers=headers)
-    if not isinstance(body, dict) or not set(body) <= {'token', 'refresh'}:
+    if not isinstance(body, dict) or not set(body) <= {'token', 'refresh', 'cache_first'}:
         return handler.send(400, {'error': 'Dados de sincronização inválidos'}, headers=headers)
     token = body.get('token')
     if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
@@ -294,12 +317,7 @@ def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
     if refresh and not handler.rate(('catalog-sync-refresh', code), 3, 60):
         return handler.send(429, {'error': 'Aguarde antes de atualizar novamente'}, headers={**headers, 'Retry-After': '10'})
     try:
-        if start:
-            delay=catalog.unqueued_storage_delay(code)
-            if delay:
-                return handler.send(200,status_payload({'state':'failed','error_code':'storage','retry_after_seconds':delay},
-                    **_storage_fallback(catalog,code)),headers=headers)
-        return handler.send(200, catalog_sync(catalog, code, start=start, refresh=refresh), headers=headers)
+        return handler.send(200, catalog_sync(catalog, code, start=start, refresh=refresh, cache_first=body.get('cache_first') is True), headers=headers)
     except Exception as error:
         if is_catalog_storage_pressure(error):
             delay=catalog.unqueued_storage_delay(code,failure=True)

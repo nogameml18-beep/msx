@@ -267,15 +267,55 @@ function renew(d){
 }
 function updateM3u(d){
  modal('Lista M3U', '<p class="subtle">A lista em uso continua disponível até a nova origem ser validada.</p>'+
-  field('newListUrl','Nova URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"'),
+  field('newListUrl','Nova URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"')+
+  btn('Gerenciar listas','id="manageM3uPlaylists"'),
   'Salvar lista',async()=>{
    const url=normalizeUrl($('newListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
    const rows=await api('playlists',{action:'list',code:d.code}),active=rows.find(r=>r.selected);
    if(active?.id)await api('playlists',{action:'refresh',code:d.code,playlist:active.id,url,apply_on_device:true});
-   else await api('catalog/import',{code:d.code,url,apply_on_device:true});
+   else await api('playlists',{action:'add',code:d.code,name:'Lista M3U',url,apply_on_device:true});
    tell('Lista enviada para validação.');
   });
  $('newListUrl').oninput=()=>$('newListUrl').setCustomValidity('');
+ $('manageM3uPlaylists').onclick=()=>managePlaylists(d);
+}
+function managePlaylists(d){
+ const dialog=modal('Listas do cliente','<p class="subtle">'+esc(d.name||mac(d))+'</p>'+
+  '<div class="rows" id="clientPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div>'+
+  btn('Adicionar lista','id="addClientPlaylist"'),'');
+ const list=$('clientPlaylists');
+ $('addClientPlaylist').onclick=()=>addClientPlaylist(d);
+ api('playlists',{action:'list',code:d.code}).then(rows=>{
+  if(!list.isConnected||!dialog.open)return;
+  const states={queued:'Na fila',running:'Importando',failed:'Falha na importação',ready:'Pronta'};
+  list.innerHTML=rows.length?rows.map((r,i)=>'<div class="entry"><strong>'+esc(r.name||'Lista')+'</strong>'+
+   '<div class="inline"><small>'+esc(r.selected?'Em uso':r.ready?'Pronta':states[r.state]||'Cadastrada')+
+   (Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
+   btn('Excluir','data-delete-playlist="'+i+'" aria-label="'+esc('Excluir '+(r.name||'lista'))+'"')+'</div></div>').join(''):
+   empty('Nenhuma lista cadastrada.');
+  for(const button of list.querySelectorAll('[data-delete-playlist]'))button.onclick=()=>removeClientPlaylist(d,rows[Number(button.dataset.deletePlaylist)]);
+ }).catch(err=>{if(list.isConnected&&dialog.open)list.textContent=err.message}).finally(()=>list.removeAttribute('aria-busy'));
+}
+function addClientPlaylist(d){
+ modal('Adicionar lista','<p class="subtle">A lista atual continua disponível durante a validação da nova.</p>'+
+  field('addedListName','Nome da lista','text','required maxlength="80" autocomplete="off"')+
+  field('addedListUrl','URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"'),
+  'Adicionar lista',async()=>{
+   const name=$('addedListName').value.trim();
+   if(!name)throw Error('Informe um nome para a lista.');
+   const url=normalizeUrl($('addedListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
+   await api('playlists',{action:'add',code:d.code,name,url});tell('Lista adicionada. A validação foi iniciada.');
+  });
+ $('addedListUrl').oninput=()=>$('addedListUrl').setCustomValidity('');
+}
+function removeClientPlaylist(d,r){
+ modal('Excluir lista permanentemente','<p>Excluir <strong>'+esc(r.name||'esta lista')+'</strong>? O catálogo desta lista será apagado e não poderá ser recuperado.</p>'+
+  '<p class="subtle">Se estiver em uso, outra lista pronta será selecionada, quando houver. A sessão e os perfis do cliente serão mantidos.</p>',
+  'Excluir permanentemente',async()=>{
+   await api('playlists',{action:'remove',code:d.code,playlist:r.id});
+   try{await refresh();if(page==='clients')drawRows()}catch(_){}
+   tell('Lista excluída permanentemente.');
+  });
 }
 function setPassword(d){
  modal('Senha do MAC','<p class="subtle">Protege alterações no painel sem mudar o acesso ao aplicativo.</p>'+
@@ -290,6 +330,7 @@ function setPassword(d){
 }
 function options(d){
  modal(d.name||'Opções do cliente','<div class="stack">'+btn('Editar nome e WhatsApp','id="editClient"')+
+  btn('Gerenciar listas','id="manageClientPlaylists"')+
   btn('Senha do MAC','id="clientMac"')+
   btn('Sincronização de perfis','id="clientCloud"')+
   btn(d.blocked?'Desbloquear':'Bloquear','id="blockClient"')+
@@ -303,6 +344,7 @@ function options(d){
    await refresh();drawRows();tell('Cliente atualizado.');
   });
  $('clientMac').onclick=()=>setPassword(d);
+ $('manageClientPlaylists').onclick=()=>managePlaylists(d);
  $('clientCloud').onclick=()=>cloudAccount(d);
  $('blockClient').onclick=()=>modal(d.blocked?'Desbloquear aparelho':'Bloquear aparelho',
   '<p>'+(d.blocked?'O acesso poderá voltar se a licença estiver válida.':'O aparelho deixa de acessar o catálogo.')+'</p>',

@@ -153,6 +153,14 @@ class NativeVodTests(unittest.TestCase):
             self.assertEqual(self.post('msx/diagnostic',dict(body,handoff_mode='backend_msx_return'))[0],400)
         self.assertIn('not_required',str(log.call_args_list))
 
+    def test_android_native_telemetry_does_not_require_tvx_parent(self):
+        body = dict(event='open', msx_bridge_status='not_required', window_is_top=True,
+                    handoff_mode='android_native_bridge')
+        with patch('builtins.print') as log:
+            self.assertEqual(self.post('msx/diagnostic', body)[0], 200)
+            self.assertEqual(self.post('msx/diagnostic', dict(body, handoff_mode='direct_tvx_plugin'))[0], 400)
+        self.assertIn('android_native_bridge', str(log.call_args_list))
+
     def test_m3u_direct_redirect_and_range_status_without_cookie(self):
         origin,payload,calls=self.native_fixture()
         files=[(f'movie/user/fake/r{status}.mkv',str(status),'Filmes UHD') for status in (301,302,307,308)]

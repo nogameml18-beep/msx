@@ -140,10 +140,11 @@ class SyncOriginTests(unittest.TestCase):
         transport=self.transport(always_limited,clock,interval=0)
         with self.assertLogs('whovision.catalog',level='WARNING'):
             with self.assertRaises(SyncRateLimit) as raised:
-                with transport.open('https://busy.example.test/get.php'):
+                with transport.open('https://busy.example.test/player_api.php',fallback=True,route='xtream_bulk'):
                     self.fail('429 must not open a stream')
         self.assertEqual(times,[50,55,70,100])
         self.assertEqual(raised.exception.retry_after,60)
+        self.assertFalse(raised.exception.allow_m3u)
         self.assertEqual(transport.cooldown('https://busy.example.test/player_api.php'),60)
 
         @contextmanager
@@ -156,6 +157,32 @@ class SyncOriginTests(unittest.TestCase):
                     self.fail('no stream')
         self.assertEqual(long.exception.retry_after,3600)
         self.assertEqual(clock.mono(),100)
+
+    def test_foreground_catalog_miss_shares_cooldown_and_does_not_wait(self):
+        clock=Clock()
+        calls=[]
+        @contextmanager
+        def provider(url):
+            calls.append(urlsplit(url).path)
+            raise ProviderCatalogHTTP(429)
+            yield
+        url='https://foreground.example.test/player_api.php'
+        with self.assertLogs('whovision.catalog',level='WARNING'):
+            for expected in (5,15,30):
+                attempt=self.transport(provider,clock,interval=0,max_wait=0)
+                with self.assertRaises(SyncRateLimit) as raised:
+                    with attempt.open(url,route='xtream_category',background=False):
+                        self.fail('429 must not open a stream')
+                self.assertEqual(raised.exception.retry_after,expected)
+                before=len(calls)
+                with self.assertRaises(SyncRateLimit) as guarded:
+                    with self.transport(provider,clock,interval=0,max_wait=0).open(
+                            'http://FOREGROUND.example.test:8080/get.php',route='m3u_fallback'):
+                        self.fail('host cooldown must block fallback for another route')
+                self.assertFalse(guarded.exception.allow_m3u)
+                self.assertEqual(len(calls),before)
+                clock.sleep(expected)
+        self.assertEqual(calls,['/player_api.php']*3)
 
     def test_staged_xtream_resume_does_not_fetch_previous_kinds_again(self):
         clock=Clock()

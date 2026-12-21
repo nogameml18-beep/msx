@@ -93,6 +93,41 @@ class PlaylistSyncRouteTests(unittest.TestCase):
         self.assertNotEqual(first['id'], second['id'])
 
 
+    def test_legacy_xtream_category_miss_respects_shared_host_cooldown(self):
+        import contextlib
+        from urllib.parse import parse_qs, urlsplit
+        import server
+        from test_xtream_sync import Fixture
+        from xtream_sync import ProviderCatalogHTTP, queued_refresh_source
+        d = self.device()
+        catalog = server.CATALOG_V3
+        provider = Fixture()
+        catalog.complete_xtream = False
+        catalog.opener = catalog.direct.opener = provider.open
+        catalog.enqueue(d['code'], queued_refresh_source(provider.source))
+        self.assertTrue(catalog.process_one())
+        revision = catalog.direct_source(d['code'])[0]
+        catalog.complete_xtream = True
+        catalog.direct.catalog_opener = catalog._open_xtream_catalog_page
+        catalog.direct.invalidate(d['code'])
+        hits = []
+
+        @contextlib.contextmanager
+        def throttled(url):
+            hits.append(parse_qs(urlsplit(url).query).get('action',[None])[0])
+            raise ProviderCatalogHTTP(429)
+            yield
+
+        catalog.direct.opener = throttled
+        fields = {'token':d['token'], 'version':revision, 'kind':'live'}
+        code, body, _ = self.post('/api/device/xtream/categories', fields)
+        self.assertEqual(code,429)
+        self.assertGreaterEqual(body['retry_after_ms'],5000)
+        code, body, _ = self.post('/api/device/xtream/page', dict(fields,category='1'))
+        self.assertEqual(code,429)
+        self.assertGreaterEqual(body['retry_after_ms'],4000)
+        self.assertEqual(hits,['get_live_categories'])
+
     def test_managed_xtream_is_queued_and_served_from_published_snapshot(self):
         import server
         from xtream_sync import queued_refresh_source

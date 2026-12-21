@@ -23,7 +23,7 @@ import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, catalog_storage_error,
                            playlist_revision_hash, MAX_BYTES, MAX_LINE)
 from xtream_direct import XtreamDirect, source_from_m3u
-from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, SyncTransport,
+from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, SyncTransport, SyncHostBusy,
                          XtreamPreparer, delete_snapshot, lookup_live_window, lookup_snapshot,
                          lookup_summary, migrate_snapshot, queued_refresh_source, save_snapshot,
                          sync_request_gap)
@@ -34,6 +34,8 @@ ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
 MIN_FREE_BYTES = 64 * 1024 * 1024
 DEFAULT_RAILWAY_BUDGET_MB = 400
+MAX_AUTO_RAILWAY_BUDGET_MB = 2000
+STORAGE_RECOVERY_MARGIN = 16 * 1024 * 1024
 M3U_RETRY_SECONDS = 900
 STORAGE_RETRY_DELAYS = (60, 120, 900)
 _LOG = logging.getLogger(__name__)
@@ -212,10 +214,12 @@ class CatalogJobs:
         self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
                                  if opener is open_catalog else opener)
         self.complete_xtream=complete_xtream
+        if complete_xtream:self.direct.catalog_opener=self._open_xtream_catalog_page
         self.xtream_preparer=XtreamPreparer()
         self.direct.snapshot_lookup=lambda owner,revision,action,params:lookup_snapshot(self.store.connect,owner,revision,action,params)
         self.direct.snapshot_summary=lambda owner,revision:lookup_summary(self.store.connect,owner,revision)
         self.direct.snapshot_live_page=lambda owner,revision,c,start,limit:lookup_live_window(self.store.connect,owner,revision,c,start,limit)
+        self.direct.cache_allowed=self._direct_cache_allowed
         self.wake=threading.Event()
         self.stop=threading.Event()
         self.worker=None
@@ -223,6 +227,8 @@ class CatalogJobs:
         self._storage_lock=threading.Lock()
         self._volatile_storage={}
         self._unqueued_storage={}
+        self._compact_deleted=threading.Event()
+        self._active_import=None
         with self.store.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS import_jobs (
@@ -250,6 +256,11 @@ class CatalogJobs:
                     job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
                     attempts INTEGER NOT NULL, not_before INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS catalog_storage_check (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    total INTEGER NOT NULL, budget INTEGER NOT NULL,
+                    used INTEGER NOT NULL, free INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS catalog_import_wait (
                     job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
                     cooldown_until REAL NOT NULL
@@ -272,6 +283,14 @@ class CatalogJobs:
                 CREATE TABLE IF NOT EXISTS view_receipts(nonce TEXT PRIMARY KEY,created INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS view_receipts_created ON view_receipts(created);
                 CREATE TABLE IF NOT EXISTS removed_primary (device TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS catalog_playlist_tombstones (
+                    owner TEXT PRIMARY KEY, device TEXT NOT NULL,
+                    deleted_at INTEGER NOT NULL, playlist_revision INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS catalog_deleted_direct_revisions (
+                    owner TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(owner,revision)
+                ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS catalog_import_owner ON import_jobs(owner);
                 CREATE TABLE IF NOT EXISTS android_pending_playlist_apply (
                     job TEXT PRIMARY KEY, device TEXT NOT NULL, previous_choice TEXT
                 );
@@ -287,6 +306,8 @@ class CatalogJobs:
                 db.execute('ALTER TABLE catalog_import_retry ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0')
             if 'mode' not in retry_columns:
                 db.execute("ALTER TABLE catalog_import_retry ADD COLUMN mode TEXT NOT NULL DEFAULT 'm3u'")
+            if db.execute('SELECT 1 FROM catalog_playlist_tombstones LIMIT 1').fetchone():
+                self._compact_deleted.set()
         self._protect_existing_sources()
     def _protect_existing_sources(self):
         # Validate the key for existing encrypted rows and upgrade older plaintext
@@ -303,11 +324,44 @@ class CatalogJobs:
                 else:db.execute('UPDATE direct_playlists SET source=? WHERE owner=?',(self.vault.seal(row['source'],context),row['owner']))
             for row in db.execute('SELECT owner,revision,source FROM m3u_refresh_sources').fetchall():
                 self.vault.open(row['source'],'m3u:'+row['owner']+':'+row['revision'])
+    @staticmethod
+    def _removed_owner(db,owner):
+        if owner is None:return True
+        # The legacy primary slot may be explicitly re-activated by the
+        # panel with a newly validated source. UUID-based owners are final.
+        if ':' not in owner:
+            return bool(db.execute('SELECT 1 FROM removed_primary WHERE device=?',(owner,)).fetchone())
+        return bool(db.execute('SELECT 1 FROM catalog_playlist_tombstones WHERE owner=?',(owner,)).fetchone())
+
+    def primary_deletion_revision(self,device):
+        with self.store.connect() as db:
+            return self.require_primary_deletion_revision(db,device)
+
+    @staticmethod
+    def require_primary_deletion_revision(db,device,expected=None):
+        row=db.execute('SELECT playlist_revision FROM catalog_playlist_tombstones WHERE owner=?',(device,)).fetchone()
+        current=row[0] if row else 0
+        if expected is not None and current!=expected:
+            raise ValueError('Lista alterada durante a ativação')
+        return current
+
+    def _direct_cache_allowed(self,owner,revision):
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            # An explicit reactivation may reuse the primary owner, but
+            # never the direct revision erased by an earlier deletion.
+            return not self._removed_owner(db,owner) and not db.execute(
+                'SELECT 1 FROM catalog_deleted_direct_revisions WHERE owner=? AND revision=?',
+                (owner,revision)).fetchone()
+
     def direct_source(self,owner):
         with self.store.connect() as db:
+            db.execute('BEGIN')
+            if self._removed_owner(db,owner):return None
             row=db.execute('SELECT revision,source FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
             return (row['revision'],json.loads(self.vault.open(row['source'],'direct:'+owner+':'+row['revision']))) if row else None
     def _active(self,db,owner):
+        if self._removed_owner(db,owner):return None
         direct=db.execute('SELECT revision AS id FROM direct_playlists WHERE owner=?',(owner,)).fetchone()
         if direct:return {'id':direct['id'],'count':None,'mode':'xtream','ready':True}
         local=self.store._active(db,owner)
@@ -334,11 +388,11 @@ class CatalogJobs:
             except ValueError:continue
             item['views']=row['views'];items.append(item)
         return items
-    def playlist_rows(self,device):
+    def playlist_rows(self,device,*,include_pending_primary=False):
         with self.store.connect() as db:
             db.execute('BEGIN')
-            return self._playlist_rows(db,device)
-    def _playlist_rows(self,db,device):
+            return self._playlist_rows(db,device,include_pending_primary=include_pending_primary)
+    def _playlist_rows(self,db,device,*,include_pending_primary=False):
         rows=[]
         for p in db.execute('SELECT id,name FROM device_playlists WHERE device=? ORDER BY created,id',(device,)):
             a=self._active(db,p['id'])
@@ -346,6 +400,11 @@ class CatalogJobs:
             rows.append(dict(p,count=a['count'] if a else 0,mode=a['mode'] if a else None,ready=bool(a),state=job['state'] if job else 'ready' if a else None,processed=job['count'] if job else 0))
         default=self._active(db,device)
         if default:rows.insert(0,dict(id=device,name='Lista principal',count=default['count'],mode=default['mode'],ready=True,state='ready'))
+        elif include_pending_primary and not self._removed_owner(db,device):
+            job=db.execute("SELECT state,count FROM import_jobs WHERE owner=? AND state IN ('queued','running','failed') "
+                           "ORDER BY created DESC,rowid DESC LIMIT 1",(device,)).fetchone()
+            if job:rows.insert(0,dict(id=device,name='Lista principal',count=0,mode=None,ready=False,
+                                     state=job['state'],processed=job['count']))
         choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
         available=[r['id'] for r in rows if r['ready']]
         selected=None if choice and choice[0]=='!tv-detached' else choice[0] if choice and choice[0] in available else available[0] if available else None
@@ -379,7 +438,9 @@ class CatalogJobs:
             FROM device_playlist_choice WHERE device=? AND playlist='!tv-detached'
             UNION ALL
             SELECT c.id,CASE WHEN c.id=(SELECT playlist FROM device_playlist_choice WHERE device=?) THEN 0 ELSE c.priority+1 END AS priority,c.created FROM candidates c
-            WHERE (EXISTS(SELECT 1 FROM direct_playlists d WHERE d.owner=c.id)
+            WHERE NOT EXISTS(SELECT 1 FROM removed_primary p WHERE p.device=c.id)
+              AND NOT EXISTS(SELECT 1 FROM catalog_playlist_tombstones t WHERE t.owner=c.id AND t.owner<>t.device)
+              AND (EXISTS(SELECT 1 FROM direct_playlists d WHERE d.owner=c.id)
                OR EXISTS(SELECT 1 FROM catalog_active a
                          JOIN catalog_versions v ON v.storage_id=a.version
                          WHERE a.owner=c.id))
@@ -468,23 +529,72 @@ class CatalogJobs:
     def primary_removed(self,device):
         with self.store.connect() as db:
             return bool(db.execute('SELECT 1 FROM removed_primary WHERE device=?',(device,)).fetchone())
-    def remove_playlist(self,device,ident):
-        with self.store.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            if ident!=device and not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():raise ValueError('Lista não encontrada')
-            if ident==device and not self._active(db,device):raise ValueError('Lista principal não encontrada')
-            if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(ident,)).fetchone():raise ValueError('Aguarde a importação terminar')
-            db.execute('DELETE FROM device_playlist_choice WHERE device=? AND playlist=?',(device,ident))
-            db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(ident,))
-            db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
-            db.execute('DELETE FROM direct_playlists WHERE owner=?',(ident,))
-            db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(ident,))
-            db.execute('DELETE FROM direct_views WHERE owner=?',(ident,))
-            db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
-            if ident==device:db.execute('INSERT OR IGNORE INTO removed_primary(device) VALUES (?)',(device,))
+    def remove_playlist(self,device,ident,*,allow_legacy=False,db=None,removed_revisions=None):
+        """Revoke an owned list, then let the catalog worker compact retired pages.
+
+        A caller holding the license DB transaction can attach this catalog as
+        media and clear the old serialized primary source atomically. It must
+        call finish_playlist_removal after the transaction commits.
+        """
+        if db is not None:
+            if not db.in_transaction or not db.execute('PRAGMA foreign_keys').fetchone()[0]:
+                raise RuntimeError('Remoção exige transação com chaves estrangeiras')
+            db.execute('PRAGMA media.secure_delete=FAST')
+            return self._remove_playlist(db,device,ident,allow_legacy,removed_revisions)
+        with self.store.connect() as conn:
+            conn.execute('PRAGMA main.secure_delete=FAST')
+            conn.execute('BEGIN IMMEDIATE')
+            rows=self._remove_playlist(conn,device,ident,allow_legacy,removed_revisions)
+        self.finish_playlist_removal(device,ident)
+        return rows
+
+    def _remove_playlist(self,db,device,ident,allow_legacy,removed_revisions):
+        if ident!=device:
+            if not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,ident)).fetchone():
+                raise ValueError('Lista não encontrada')
+        elif not self._active(db,device) and not (allow_legacy and not self._removed_owner(db,device)) and not db.execute(
+            "SELECT 1 FROM import_jobs WHERE owner=?",(device,)).fetchone():
+            raise ValueError('Lista principal não encontrada')
+        if removed_revisions is not None:
+            removed_revisions.extend(row[0] for row in db.execute(
+                """SELECT id FROM catalog_versions WHERE owner=?
+                UNION SELECT revision FROM direct_playlists WHERE owner=?
+                UNION SELECT revision FROM xtream_sync_meta WHERE owner=?""",(ident,ident,ident)))
+        # Source-bearing job rows and all their backoff/progress/retry children
+        # vanish. A running worker must re-check its exact job before writing.
+        db.execute('DELETE FROM android_pending_playlist_apply WHERE (device=? AND previous_choice=?) OR job IN '
+                   '(SELECT id FROM import_jobs WHERE owner=?)',(device,ident,ident))
+        db.execute('DELETE FROM import_jobs WHERE owner=?',(ident,))
+        db.execute('DELETE FROM device_playlist_choice WHERE device=? AND playlist=?',(device,ident))
+        db.execute("UPDATE catalog_versions SET state='retired' WHERE owner=?",(ident,))
+        db.execute('DELETE FROM catalog_active WHERE owner=?',(ident,))
+        if ident==device:
+            db.execute("INSERT OR IGNORE INTO catalog_deleted_direct_revisions "
+                       "SELECT owner,revision FROM direct_playlists WHERE owner=?",(ident,))
+        db.execute('DELETE FROM direct_playlists WHERE owner=?',(ident,))
+        delete_snapshot(db,ident)
+        db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(ident,))
+        db.execute('DELETE FROM direct_views WHERE owner=?',(ident,))
+        db.execute('DELETE FROM device_playlists WHERE id=? AND device=?',(ident,device))
+        if ident==device:db.execute('INSERT OR IGNORE INTO removed_primary(device) VALUES (?)',(device,))
+        db.execute("""INSERT INTO android_playlist_revisions(device,revision) VALUES (?,1)
+            ON CONFLICT(device) DO UPDATE SET revision=revision+1""",(device,))
+        revision=db.execute('SELECT revision FROM android_playlist_revisions WHERE device=?',(device,)).fetchone()[0]
+        db.execute("""INSERT INTO catalog_playlist_tombstones VALUES (?,?,?,?)
+            ON CONFLICT(owner) DO UPDATE SET deleted_at=excluded.deleted_at,
+                playlist_revision=excluded.playlist_revision""",(ident,device,int(time.time()),revision))
+        return self._playlist_rows(db,device)
+
+    def finish_playlist_removal(self,device,ident):
+        with self._storage_lock:
+            if self._active_import and self._active_import[0]==ident:self._active_import[1].set()
+            self._unqueued_storage.pop(device,None)
+            for job_id,record in list(self._volatile_storage.items()):
+                if record[1]['owner']==ident:self._volatile_storage.pop(job_id,None)
         self.direct.invalidate(ident)
+        self._compact_deleted.set()
         self.wake.set()
-        return self.playlist_rows(device)
+
     def recover(self):
         # Do not retry interrupted imports silently. Preserve the previous active catalog.
         with self.store.connect() as db:
@@ -493,27 +603,108 @@ class CatalogJobs:
             db.execute("""DELETE FROM android_pending_playlist_apply WHERE NOT EXISTS
                 (SELECT 1 FROM import_jobs WHERE id=android_pending_playlist_apply.job AND state='queued')""")
         self.store.collect_inactive()
-    def check_space(self):
-        # Explicit budget also protects hosted volumes when statvfs reports the
-        # underlying filesystem rather than the service's quota.
+    def _catalog_budget(self, disk):
+        hosted=bool(os.getenv('RAILWAY_SERVICE_ID'))
+        raw=os.getenv('WV_CATALOG_DISK_MB','')
+        try:
+            explicit=int(raw) if raw and len(raw)<=7 else -1
+        except ValueError:
+            explicit=-1
+        if 1<=explicit<=1_000_000:
+            return explicit*1_000_000
+        if not hosted:
+            return 0
+        mount=os.getenv('RAILWAY_VOLUME_MOUNT_PATH','')
+        parent=Path(self.store.path).resolve().parent
+        if mount and parent.is_relative_to(Path(mount).resolve()):
+            # Keep room for the license/profile DB, WAL and other service
+            # files. The absolute cap also bounds a host-wide statvfs value.
+            return min(MAX_AUTO_RAILWAY_BUDGET_MB*1_000_000,disk.total*4//5)
+        return DEFAULT_RAILWAY_BUDGET_MB*1_000_000
+
+    def _catalog_storage_sample(self, db=None):
         path=Path(self.store.path)
-        budget=int(os.getenv('WV_CATALOG_DISK_MB',str(DEFAULT_RAILWAY_BUDGET_MB if os.getenv('RAILWAY_SERVICE_ID') else 0)))
-        size=0
-        for suffix in ('','-wal','-shm','-journal'):
-            try:size+=Path(str(path)+suffix).stat().st_size
-            except FileNotFoundError:pass
-        if budget>0 and size>=budget*1_000_000:
-            raise CatalogStoragePressure('catalog_budget')
-        if shutil.disk_usage(path.parent).free<MIN_FREE_BYTES:
+        disk=shutil.disk_usage(path.parent)
+        budget=self._catalog_budget(disk)
+        used=0
+        if budget:
+            if db is None:
+                with self.store.connect() as connection:
+                    used=self._catalog_allocated_bytes(connection)
+            else:
+                used=self._catalog_allocated_bytes(db)
+            # Checkpoints reclaim this transient space; pages on the SQLite
+            # freelist are already reusable, even if the file has not shrunk.
+            for suffix in ('-wal','-shm','-journal'):
+                try:used+=Path(str(path)+suffix).stat().st_size
+                except FileNotFoundError:pass
+        return disk.total,budget,used,disk.free
+
+    @staticmethod
+    def _catalog_allocated_bytes(db):
+        page_size=db.execute('PRAGMA page_size').fetchone()[0]
+        pages=db.execute('PRAGMA page_count').fetchone()[0]
+        reusable=db.execute('PRAGMA freelist_count').fetchone()[0]
+        return max(0,pages-reusable)*page_size
+
+    def check_space(self, *, db=None):
+        _,budget,used,free=self._catalog_storage_sample(db)
+        if free<MIN_FREE_BYTES:
             raise CatalogStoragePressure('volume_reserve')
+        if budget and used>=budget:
+            raise CatalogStoragePressure('catalog_budget')
+
+    def storage_recovered(self, db, job):
+        previous=db.execute('SELECT total,budget,used,free FROM catalog_storage_check WHERE job=?',(job,)).fetchone()
+        try:
+            total,budget,used,free=self._catalog_storage_sample(db)
+        except (OSError,sqlite3.Error):
+            return False
+        if free<MIN_FREE_BYTES or (budget and used>=budget):
+            return False
+        if previous is None:
+            # An older deployment could leave a terminal 400 MB failure
+            # before recovery evidence existed. Only a verified larger
+            # catalogue budget unlocks that one historical retry.
+            return budget>DEFAULT_RAILWAY_BUDGET_MB*1_000_000
+        old_total,old_budget,old_used,old_free=previous
+        margin=STORAGE_RECOVERY_MARGIN
+        return (total-old_total>=margin or budget-old_budget>=margin
+                or free-old_free>=margin or old_used-used>=margin)
+
+    def _prune_unreachable_xtream_snapshots(self, limit=8):
+        # All four tables are produced atomically with direct_playlists.
+        # Identify orphan owner/revision pairs without guessing the owner of
+        # files or touching any reachable published snapshot.
+        tables=('xtream_sync_meta','xtream_sync_pages','xtream_sync_live_categories','xtream_sync_live_chunks')
+        try:
+            with self.store.connect() as db:
+                db.execute('PRAGMA busy_timeout=300')
+                db.execute('BEGIN IMMEDIATE')
+                stale=set()
+                for table in tables:
+                    remaining=limit-len(stale)
+                    if remaining<=0:break
+                    stale.update(tuple(row) for row in db.execute(
+                        'SELECT s.owner,s.revision FROM '+table+' s WHERE NOT EXISTS '
+                        '(SELECT 1 FROM direct_playlists d WHERE d.owner=s.owner AND d.revision=s.revision) '
+                        'GROUP BY s.owner,s.revision LIMIT ?',(remaining,)))
+                if stale:
+                    for table in tables:
+                        db.executemany('DELETE FROM '+table+' WHERE owner=? AND revision=?',stale)
+        except (sqlite3.Error,OSError):
+            pass  # normal space check still runs; held readers/jobs win
+
     def check_space_before_import(self):
         # Reclaim only catalog-owned retired/failed stages before requesting
         # upstream data; a pinned reader cannot hold the import indefinitely.
+        self._prune_unreachable_xtream_snapshots()
         self.store.reclaim_catalog_space()
         try:
             self.check_space()
         except Exception as error:
             if not is_catalog_storage_pressure(error):raise
+            self._prune_unreachable_xtream_snapshots(limit=24)
             self.store.reclaim_catalog_space(under_pressure=True)
             self.check_space()
 
@@ -557,6 +748,11 @@ class CatalogJobs:
             db.execute('INSERT OR REPLACE INTO catalog_storage_backoff VALUES (?,?,?)',
                        (job['id'],attempts,not_before))
             db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(job['id'],reason))
+            if reason=='storage':
+                try:sample=self._catalog_storage_sample(db)
+                except (sqlite3.Error,OSError):sample=None
+                if sample:
+                    db.execute('INSERT OR REPLACE INTO catalog_storage_check VALUES (?,?,?,?,?)',(job['id'],*sample))
             if secret:
                 db.execute("""INSERT OR REPLACE INTO catalog_import_retry
                     (job,source,expected_revision,expires,not_before,mode) VALUES (?,?,?,?,?,?)""",
@@ -638,6 +834,7 @@ class CatalogJobs:
         # Direct sources do not need a full catalog on disk.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            if self._removed_owner(db,owner):raise ValueError('Lista excluída')
             if expected_revision is not None:
                 active=self._active(db,owner)
                 if not active or active['id']!=expected_revision:raise ValueError('Lista alterada; tente novamente')
@@ -773,6 +970,22 @@ class CatalogJobs:
         with self.store.connect() as db:
             active=self._active(db,owner)
             if not active or active['id']!=request['revision']:raise ValueError('Lista alterada')
+    @contextlib.contextmanager
+    def _open_xtream_catalog_page(self,url,route):
+        """Share provider limits with refreshes without parking web requests."""
+        def source_opener(url):
+            if self.direct.opener is open_catalog:
+                return open_catalog(url,timeout=7,seconds=30,accept_compression=True)
+            return self.direct.opener(url)
+        transport=SyncTransport(self.store.connect,source_opener,max_wait=0)
+        try:
+            with transport.open(url,route=route,background=False) as stream:
+                yield stream
+        except SyncRateLimit as error:
+            raise TemporaryCatalogError('Provedor temporariamente indisponível',429,error.retry_after) from None
+        except SyncHostBusy as error:
+            raise TemporaryCatalogError('Provedor temporariamente indisponível',503,error.retry_after) from None
+
     def enqueue_xtream_sync(self,device,owner,revision):
         if not self.complete_xtream or self.selected_owner(device)!=owner:
             raise ValueError('Lista alterada; tente novamente')
@@ -871,9 +1084,9 @@ class CatalogJobs:
                     counts['movies' if row['kind']=='movie' else row['kind']]=row['count']
                     counts['categories']+=row['categories']
             retry=self._retry_target(db,owner,r['id'],revision or '',allow_cooldown=True) if phase=='failed' else None
-            delay=max(active_delay,max(0,retry['not_before']-int(time.time())) if retry else 0)
+            delay=max(active_delay,max(0,retry['deadline']-int(time.time())) if retry else 0)
             backoff=db.execute('SELECT not_before FROM catalog_storage_backoff WHERE job=?',(r['id'],)).fetchone() if phase=='failed' else None
-            if backoff:delay=max(delay,backoff[0]-int(time.time()))
+            if backoff and not (retry and retry['recovered']):delay=max(delay,backoff[0]-int(time.time()))
             if volatile:delay=max(delay,1,int(volatile[0]-time.monotonic()+.999))
             error=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(r['id'],)).fetchone() if phase=='failed' else None
             refresh=db.execute('SELECT revision FROM catalog_import_refresh WHERE job=?',(r['id'],)).fetchone() if phase=='failed' else None
@@ -891,14 +1104,40 @@ class CatalogJobs:
         if not latest or latest['id']!=job or latest['state']!='failed':return None
         now=int(time.time())
         row=db.execute("""SELECT r.source,r.not_before,r.mode,
-                   MAX(r.not_before,COALESCE(b.not_before,0),COALESCE(w.cooldown_until,0)) AS deadline
+                   COALESCE(b.not_before,0) AS storage_until,COALESCE(b.attempts,0) AS attempts,
+                   COALESCE(w.cooldown_until,0) AS provider_until,e.code
             FROM catalog_import_retry r LEFT JOIN catalog_storage_backoff b ON b.job=r.job
             LEFT JOIN catalog_import_wait w ON w.job=r.job
-            WHERE r.job=? AND r.expected_revision=? AND r.expires>? AND
-              (COALESCE(b.attempts,0)<? OR NOT EXISTS (SELECT 1 FROM catalog_import_errors e
-                  WHERE e.job=r.job AND e.code='storage'))""",
-                         (job,expected_revision,now,len(STORAGE_RETRY_DELAYS))).fetchone()
-        return row if row and (allow_cooldown or row['deadline']<=now) else None
+            LEFT JOIN catalog_import_errors e ON e.job=r.job
+            WHERE r.job=? AND r.expected_revision=? AND r.expires>?""",
+                         (job,expected_revision,now)).fetchone()
+        if row is None:
+            return None
+        recovered=row['code']=='storage' and self.storage_recovered(db,job)
+        if row['code']=='storage' and row['attempts']>=len(STORAGE_RETRY_DELAYS) and not recovered:
+            return None
+        deadline=max(row['provider_until'],0 if recovered else max(row['not_before'],row['storage_until']))
+        return dict(row,deadline=math.ceil(deadline),recovered=recovered) if allow_cooldown or deadline<=now else None
+
+    def can_refresh_recovered_storage(self, owner, job, revision):
+        """Check recovered space for the exact, still-authorized refresh.
+
+        An expired sealed request is never reopened here. Its caller may
+        explicitly refresh only the current selected, published source.
+        """
+        if not revision:
+            return False
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            latest=self._latest_job(db,owner)
+            active=self._active(db,owner)
+            if not latest or latest['id']!=job or latest['state']!='failed' or not active or active['id']!=revision:
+                return False
+            failed=db.execute("""SELECT w.cooldown_until FROM catalog_import_refresh f
+                JOIN catalog_import_errors e ON e.job=f.job AND e.code='storage'
+                LEFT JOIN catalog_import_wait w ON w.job=f.job
+                WHERE f.job=? AND f.revision=?""",(job,revision)).fetchone()
+            return bool(failed and (failed[0] or 0)<=time.time() and self.storage_recovered(db,job))
 
     def retry_m3u_import(self,owner,job,*,authorize_source=None):
         """Re-enqueue only the owner's latest failed explicit M3U URL."""
@@ -938,17 +1177,23 @@ class CatalogJobs:
                           VALUES (?,?,?,'queued',?,?)""",
                        (ident,owner,self.vault.seal(source,'job:'+owner+':'+ident),now,now))
             db.execute('DELETE FROM catalog_import_retry WHERE job=?',(job,))
-            db.execute('''INSERT INTO catalog_storage_backoff SELECT ?,CASE WHEN attempts>=? THEN 0 ELSE attempts END,0
-                          FROM catalog_storage_backoff WHERE job=?''',(ident,len(STORAGE_RETRY_DELAYS),job))
+            db.execute('''INSERT INTO catalog_storage_backoff SELECT ?,CASE WHEN ? OR attempts>=? THEN 0 ELSE attempts END,0
+                          FROM catalog_storage_backoff WHERE job=?''',(ident,current['recovered'],len(STORAGE_RETRY_DELAYS),job))
             db.execute('INSERT INTO catalog_import_refresh SELECT ?,revision FROM catalog_import_refresh WHERE job=?',(ident,job))
             db.execute('UPDATE android_pending_playlist_apply SET job=? WHERE job=?',(ident,job))
         self.wake.set()
         return {'id':ident,'owner':owner,'state':'queued'}
 
+    def _require_running_import(self,db,job):
+        if self._removed_owner(db,job['owner']) or not db.execute(
+            "SELECT 1 FROM import_jobs WHERE id=? AND owner=? AND state='running'",(job['id'],job['owner'])).fetchone():
+            raise ValueError('Lista alterada; importação cancelada')
+
     def process_one(self):
         # One import at a time per service. Single-process worker is required.
         if not self.guard.acquire(blocking=False):return False
         try:
+            cancelled=threading.Event()
             self._flush_storage_failures()
             job=None
             previous_revision=None
@@ -960,6 +1205,7 @@ class CatalogJobs:
                     if deferred:sql+=' AND id NOT IN ('+','.join('?' for _ in deferred)+')'
                     job=db.execute(sql+" ORDER BY created,id LIMIT 1",deferred).fetchone()
                     if not job:return False
+                    with self._storage_lock:self._active_import=(job['owner'],cancelled)
                     previous=self._active(db,job['owner'])
                     previous_revision=previous['id'] if previous else ''
                     db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
@@ -983,6 +1229,8 @@ class CatalogJobs:
                     if until is None:
                         db.execute('DELETE FROM catalog_import_wait WHERE job=?',(job['id'],))
                     else:
+                        db.execute('BEGIN IMMEDIATE')
+                        self._require_running_import(db,job)
                         db.execute('INSERT OR REPLACE INTO catalog_import_wait VALUES (?,?)',(job['id'],until))
 
             def sync_transport(opener):
@@ -1000,10 +1248,12 @@ class CatalogJobs:
                     def source_opener(url, **_kwargs):
                         return opener(url)
                 return SyncTransport(self.store.connect,source_opener,
-                                     on_wait=sync_wait,cancelled=self.stop.is_set)
+                                     on_wait=sync_wait,cancelled=lambda:cancelled.is_set() or self.stop.is_set())
 
             def report(phase='ingesting'):
                 with self.store.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self._require_running_import(db,job)
                     self._write_import_progress(db,job['id'],phase,
                         observed.received if observed else 0,observed.total if observed else None,counts=counters)
             def progress(count,staged_counts):
@@ -1011,6 +1261,8 @@ class CatalogJobs:
                 self.check_space()
                 counters=staged_counts
                 with self.store.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self._require_running_import(db,job)
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
                     self._write_import_progress(db,job['id'],'ingesting',observed.received,observed.total,counts=counters)
             try:
@@ -1073,6 +1325,8 @@ class CatalogJobs:
                             self.check_space()
                             phase_index[0]+=1
                             with self.store.connect() as db:
+                                db.execute('BEGIN IMMEDIATE')
+                                self._require_running_import(db,job)
                                 db.execute('UPDATE import_jobs SET count=?,updated=? WHERE id=?',(count,int(time.time()),job['id']))
                                 self._write_import_progress(db,job['id'],stages[phase_index[0]] if phase_index[0]<len(stages) else 'finalizing',counts=counters)
                         def xtream_counts(new_counts):
@@ -1083,8 +1337,8 @@ class CatalogJobs:
                             staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress,
                                 detail_progress=xtream_counts,transport=xtream_transport,
                                 fallback_on_rate_limit=explicit_m3u,auth_verified=bool(matched))
-                        except SyncRateLimit:
-                            if not explicit_m3u:raise
+                        except SyncRateLimit as limited:
+                            if not explicit_m3u or not limited.allow_m3u:raise
                             # Only the originally authorized playlist URL can
                             # replace Xtream here, using the same host budget.
                             direct=None
@@ -1097,6 +1351,7 @@ class CatalogJobs:
                     if migration:self.verify_migration(job['owner'],migration)
                     with self.store.connect() as db:
                         db.execute('BEGIN IMMEDIATE')
+                        self._require_running_import(db,job)
                         if refresh_base is not None:
                             current=self._active(db,job['owner'])
                             if not current or current['id']!=refresh_base:raise ValueError('Lista alterada')
@@ -1109,6 +1364,7 @@ class CatalogJobs:
                         counts=None
                         if staged is not None:
                             save_snapshot(db,job['owner'],revision,staged)
+                            self.check_space(db=db)
                             counts={'live':staged.counts['live'],'movies':staged.counts['movie'],
                                     'series':staged.counts['series'],
                                     'categories':sum(map(len,staged.category_counts.values()))}
@@ -1122,6 +1378,8 @@ class CatalogJobs:
                     return True
                 self.check_space()
                 def publish_local(db):
+                    self._require_running_import(db,job)
+                    self.check_space(db=db)
                     owner=job['owner'];published=self.store._active(db,owner);revision=published['id']
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
@@ -1147,7 +1405,7 @@ class CatalogJobs:
                     failed_stage=(job['owner'],revision)
                     self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
                         source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
-                        revision=revision)
+                        revision=revision,stage_guard=lambda db:self._require_running_import(db,job))
                 self.direct.invalidate(job['owner'])
             except Exception as error:
                 reason=self._import_error_code(error)
@@ -1187,6 +1445,7 @@ class CatalogJobs:
             except Exception:pass  # Retry maintenance on the next import/startup.
             return True
         finally:
+            with self._storage_lock:self._active_import=None
             self.guard.release()
     def start(self):
         if self.worker:return
@@ -1200,7 +1459,13 @@ class CatalogJobs:
                 if self.process_one():continue
                 # Process explicit removals even when there is no import queued.
                 if self.guard.acquire(blocking=False):
-                    try:self.store.collect_inactive()
+                    try:
+                        self.store.collect_inactive(max_batches=12,batch_size=1500)
+                        if self._compact_deleted.is_set():
+                            self._compact_deleted.clear()
+                            try:more=self.store.compact_unused_catalog_pages()
+                            except (sqlite3.Error,OSError):more=True
+                            if more:self._compact_deleted.set()
                     finally:self.guard.release()
             except Exception:
                 # Avoid printing origin information.

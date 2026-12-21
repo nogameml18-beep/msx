@@ -95,3 +95,24 @@ Teste API `test_consolidated_monthly_pix_manual_lifecycle`: cadastro com PIN, co
 - Complemento de concorrência: 16 dispositivos sintéticos em uma barreira simultânea, seis ativos M3U, seis ativos Xtream, quatro bloqueados. Cada um consulta estado, catálogo e autorização de reprodução; verifica versão/owner, credenciais fictícias correspondentes ao provedor, ausência de URLs nas páginas, recusa sem dados de reprodução para bloqueados, recuperação das reservas e ausência de rejeições no lote. Executado em servidor HTTP local e provedor simulado, sem tráfego externo, sem medir reprodução simultânea nem capacidade comercial do Railway.
 
 - Encerramento SQLite: fixtures de créditos e migração encerram conexões explicitamente (o contexto padrão SQLite apenas confirma/reverte transações). CatalogStore fecha a conexão mesmo quando a configuração inicial falha antes do yield. Teste de regressão injeta falha no registro da função SQL e nos PRAGMAs e verifica close. Avisos ResourceWarning observados na CI motivaram esta revisão; a ausência de avisos deve ser verificada na nova execução.
+
+### Espaço do catálogo em volumes Railway
+
+O catálogo usa o volume que contém o banco SQLite. Quando esse banco está sob
+`RAILWAY_VOLUME_MOUNT_PATH`, o orçamento padrão é 80% da capacidade reportada,
+limitado a 2.000 MB; quando a montagem não pode ser identificada, o padrão
+conservador é 400 MB. `WV_CATALOG_DISK_MB` pode definir um valor positivo em
+MB decimais. Valores inválidos não desativam a proteção. A reserva física de
+64 MiB continua valendo mesmo com orçamento explícito.
+
+Antes de sincronizar, o servidor limpa revisões inativas e snapshots
+inacessíveis em lotes e reduz o WAL quando não houver leitores impedindo o
+checkpoint. Páginas livres no SQLite podem ser reutilizadas. A sincronização
+não remove o catálogo publicado para abrir espaço, não usa `VACUUM` integral
+nem apaga a pasta de temporários de outros serviços. O painel da Railway pode
+mostrar volume livre e ainda assim o orçamento interno estar esgotado:
+consulte `pressure=catalog_budget` versus `pressure=volume_reserve` nos logs.
+
+Quando há ganho medido de capacidade ou espaço e a mesma revisão continua
+autorizada, uma nova tentativa explícita pode retomar a atualização. Isso
+não antecipa o prazo de HTTP 429 do provedor.

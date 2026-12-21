@@ -1878,6 +1878,47 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post(path,{**perm,'enabled':False},admin)[0],200)
         self.assertEqual(self.post(path,{**payload,'request_id':'monthly-operation-003'},reseller)[0],403)
 
+    def test_admin_permanent_remove_legacy_playlist_preserves_active_license(self):
+        _,device,_=self.post('/api/device/register',{})
+        self.legacy_playlist(device)
+        code=device['code'];token=device['token']
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':code,'name':'Legacy','days':30},cookie)[0],200)
+        check={'token':token,'catalog':True,'entry_diagnostics':True}
+        before=self.post('/api/device/status',check)[1]
+        self.assertTrue(before['items'])
+        path='/api/admin/playlists'
+        status,rows,_=self.post(path,{'action':'list','code':code},cookie)
+        self.assertEqual(status,200)
+        self.assertEqual([(row['id'],row['name']) for row in rows],[(code,'Lista principal')])
+        self.assertNotIn('example.invalid',json.dumps(rows))
+        status,group,_=self.post('/api/admin/subresellers',{'name':'Playlist owner','email':'owner@example.invalid',
+            'password':'test-password-123'},cookie)
+        self.assertEqual(status,201)
+        self.assertEqual(self.post('/api/admin/clients',{'action':'edit','code':code,'name':'Legacy',
+            'group_id':group['group_id'],'category':'monthly'},cookie)[0],200)
+        status,_,owner=self.post('/api/admin/login',{'email':'owner@example.invalid','password':'test-password-123'})
+        self.assertEqual(status,200)
+        secret='Fixture MAC secret'
+        self.assertEqual(self.post('/api/admin/clients',{'action':'mac_password','code':code,'new_mac_password':secret},owner.split(';')[0])[0],200)
+        before=self.post('/api/device/status',check)[1]
+        remove={'action':'remove','code':code,'playlist':code}
+        self.assertEqual(self.post(path,remove)[0],401)
+        self.assertEqual(self.post(path,remove,cookie)[1]['error_code'],'mac_password_required')
+        self.assertEqual(self.post(path,dict(remove,mac_password=secret),cookie)[:2],(200,[]))
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT playlist FROM devices WHERE code=?',(code,)).fetchone()[0],'[]')
+        self.assertTrue(server.CATALOG_V3.primary_removed(code))
+        self.assertEqual(self.post(path,{'action':'list','code':code},cookie)[:2],(200,[]))
+        self.assertEqual(self.post('/api/admin/update',dict(action='playlist',code=code,m3u=M3U.decode(),
+            mac_password=secret),cookie)[0],400)
+        after=self.post('/api/device/status',check)[1]
+        self.assertEqual(after['status'],'active')
+        self.assertEqual(after['expires'],before['expires'])
+        self.assertFalse(after.get('items'))
+        self.assertGreater(after['device_revision'],before['device_revision'])
+
     def test_reseller_catalog_permissions_and_preservation(self):
         _,_,admin=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         admin=admin.split(';')[0]

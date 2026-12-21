@@ -4518,19 +4518,20 @@ function refreshPlaylist(){
  if(refreshJob||!active||cinemaExitCommitted)return;
  if(licenseInfo.sync_supported===true&&wvCatalogSync&&!refreshHasPlayback()){
   if(wvCatalogSync.active())return;
-  var auth=token,scopeDevice=profileDevice;
+  var auth=token,scopeDevice=profileDevice,scopeOwner=licenseInfo.playlist_id;
   refreshBusy=true;listRefreshState('Atualizando lista...','pending');
-  wvCatalogSync.start({token:auth,refresh:true}).then(function(result){
+  wvCatalogSync.start({token:auth,refresh:true},{silent:wvSyncPublished(licenseInfo,null)}).then(function(result){
    refreshBusy=false;
-   if(auth!==token||profileDevice!==scopeDevice||cinemaExitCommitted){listRefreshState('','');return}
+   if(auth!==token||profileDevice!==scopeDevice||licenseInfo.playlist_id!==scopeOwner||cinemaExitCommitted){listRefreshState('','');return}
    if(result.outcome==='ready'){
     wvInvalidatePlaylistView(result.status.sync_revision);
     listRefreshState('Lista atualizada com sucesso','success');
     sync(true,'sync-ready')
    }else{
     listRefreshState('','');
-    if(result.outcome==='back'){
+    if(result.outcome==='back'||result.outcome==='error'){
      var problem=wvSyncCapacityMessage(result.status);
+     if(!problem&&result.outcome==='error')problem=result.status&&result.status.error_message||'Não foi possível atualizar a lista.';
      if(problem)listRefreshState(problem+' A lista anterior continua disponível.','error');
      // Manual refresh did not replace the visible authenticated catalog.
      wvCloudWake(0)
@@ -8847,7 +8848,7 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
  var gateToken=token;wvVerifiedEntry=d;confirmedLink=true;
  if(d.force_logout_at&&bootLogout(d)){wvCatalogSync.cancel();return {wvSyncCancelled:true}}
  // A background license poll must not replace a manually opened sync dialog.
- if(wvCatalogSync.active())return {wvSyncCancelled:true};
+ if(wvCatalogSync.active())return wvCatalogSync.background()&&d.catalog_v3?d:{wvSyncCancelled:true};
  if(wvSyncDismissed&&wvSyncDismissed.token===gateToken&&wvSyncDismissed.revision===d.revision&&
     wvSyncDismissed.owner===d.playlist_id&&cause!=='manual')
   return wvSyncDismissed.published&&d.catalog_v3?d:{wvSyncCancelled:true};
@@ -8857,7 +8858,7 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
   // splash timer can otherwise reveal activation and consume D-Pad Enter.
   finishEntryCheck();WvHomePreload.abort(true);show('activation',false)
  }
- return wvCatalogSync.start({token:gateToken}).then(function(result){
+ return wvCatalogSync.start({token:gateToken,cache_first:true}).then(function(result){
   if(gateToken!==token||cinemaExitCommitted||signal&&signal.aborted)return {wvSyncCancelled:true};
   if(result.outcome==='back'){
    // The overlay may have been open for minutes. Re-check license, logout
@@ -9696,10 +9697,13 @@ function wvMsxBridge(){
 function wvMsxTrace(event,status){
  try{
   var ref=document.referrer?new URL(document.referrer):null,android=!wvMsxHost&&window.WhoVisionNative;
-  status=status||wvMsxBridge().status;
+  var webRemux=wvWebVodEligible();
+  // WhoVisionNative runs in the APK WebView, not in the MSX parent.
+  // Inspect TVX only on routes that can actually use that bridge.
+  status=(android||webRemux)?'not_required':status||wvMsxBridge().status;
   post('msx/diagnostic',{event:event,window_is_top:window===window.top,msx_bridge_status:status,
    referrer:ref?ref.origin+ref.pathname:'',
-   handoff_mode:android?'android_native_bridge':wvWebVodEligible()?'web_remux':status==='ready'?'direct_tvx_plugin':wvMsxHost?'backend_msx_return':undefined
+   handoff_mode:android?'android_native_bridge':webRemux?'web_remux':status==='ready'?'direct_tvx_plugin':wvMsxHost?'backend_msx_return':undefined
   }).catch(function(){})
  }catch(ignore){}
 }
@@ -12948,6 +12952,7 @@ class Handler(BaseHTTPRequestHandler):
             return row
         staged=None
         published=False
+        deletion_revision=catalog.primary_deletion_revision(code) if url and catalog else None
         if url:
             with connect() as db:
                 if not new_mac:authorize(db)
@@ -12969,7 +12974,8 @@ class Handler(BaseHTTPRequestHandler):
                     scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
                     with catalog.opener(url) as stream:
                         staged=catalog.store.import_stream(code,stream,lambda _:catalog.check_space(),
-                                                           scope=scope,stage_only=True,source_url=url)
+                            scope=scope,stage_only=True,source_url=url,
+                            stage_guard=lambda db:catalog.require_primary_deletion_revision(db,code,deletion_revision))
                 except Exception:
                     raise ValueError('Não foi possível importar a lista M3U. Confira o link e o conteúdo.') from None
                 finally:IMPORT_LOCK.release()
@@ -13055,7 +13061,7 @@ class Handler(BaseHTTPRequestHandler):
         fields={'event':('open','watch','dispatch','return'),'msx_bridge_status':('ready','missing_parent','plugin_not_loaded','timeout','not_required'),
                 'handoff_mode':('direct_tvx_plugin','backend_msx_return','android_native_bridge','web_remux')}
         if (any(d.get(k) not in values for k,values in fields.items()) or type(d.get('window_is_top')) is not bool
-                or d.get('msx_bridge_status')=='not_required' and d.get('handoff_mode')!='web_remux'):
+                or d.get('msx_bridge_status')=='not_required' and d.get('handoff_mode') not in ('web_remux','android_native_bridge')):
             return self.send(400,{'error':'Diagnóstico inválido'})
         ref=str(d.get('referrer',''))[:200]
         if not re.fullmatch(r'https?://(?:www\.)?msx\.benzac\.de/(?:index\.html)?',ref) and ref not in (
@@ -15322,7 +15328,8 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/api/admin/playlists','/api/admin/catalog/import','/api/admin/catalog/status'):
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
-                if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
+                catalog=CATALOG_V3
+                if catalog is None:return self.send(503,{'error':'Catálogo indisponível'})
                 action=d.get('action','list') if path.endswith('/playlists') else 'import' if path.endswith('/import') else 'status'
                 ident=str(d.get('playlist',''))
                 if action not in ('list','add','refresh','rename','remove','import','status'):raise ValueError('Ação inválida')
@@ -15331,28 +15338,52 @@ class Handler(BaseHTTPRequestHandler):
                 if type(apply) is not bool or apply and action not in ('add','refresh','import'):
                     raise ValueError('Atualização remota inválida')
                 # Keep ownership stable until the catalog operation is accepted.
+                removed_revisions=[]
                 with connect() as c:
+                    if action=='remove':
+                        c.execute('PRAGMA foreign_keys=ON')
+                        c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
                     c.execute('BEGIN IMMEDIATE')
                     code=operator_device_code(c,d.get('code',''))
                     if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
-                    row=c.execute('SELECT d.code,COALESCE(m.archived,0) AS archived FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?',(code,)).fetchone()
+                    row=c.execute("""SELECT d.code,d.playlist!='[]' AS has_legacy,COALESCE(m.archived,0) AS archived
+                        FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
                     if not row:return self.send(404,{'error':'TV não encontrada'})
                     if action not in ('list','status'):self.require_mac_password(c,identity,code,d)
                     if action not in ('list','status') and row['archived']:raise ValueError('Restaure o cliente da lixeira primeiro')
                     if action in ('add','refresh','import'):
                         self.check_reseller_catalog_url(identity,d.get('url'),c)
-                    if action=='list':result=CATALOG_V3.playlist_rows(code);status=200
+                    if action=='list':
+                        result=catalog.playlist_rows(code,include_pending_primary=True)
+                        # Legacy licenses have a playlist even before it is imported
+                        # into the catalog. Expose its identity, never its contents.
+                        if row['has_legacy'] and not any(p['id']==code for p in result) and not catalog.primary_removed(code):
+                            result.insert(0,{'id':code,'name':'Lista principal','state':'ready','ready':True,
+                                             'selected':False,'count':0})
+                        status=200
                     elif action=='status':
                         result=CATALOG_V3.status(CATALOG_V3.playlist_owner(code,ident),str(d.get('id',''))) or {'state':'none','count':0};status=200
                     elif action=='add':result=CATALOG_V3.add_playlist(code,d.get('name',''),d.get('url',''),apply=apply);status=202
                     elif action=='refresh':result=CATALOG_V3.enqueue(CATALOG_V3.playlist_owner(code,ident),d.get('url',''),apply_device=code if apply else None);status=202
                     elif action=='import':result=CATALOG_V3.enqueue(code,d.get('url',''),apply_device=code if apply else None);status=202
                     elif action=='rename':result=CATALOG_V3.rename_playlist(code,ident,d.get('name',''));status=200
-                    else:result=CATALOG_V3.remove_playlist(code,ident);status=200
+                    else:
+                        legacy=ident==code and row['has_legacy']
+                        if legacy:
+                            previous=c.execute('SELECT playlist FROM devices WHERE code=?',(code,)).fetchone()[0]
+                            removed_revisions.append(digest(previous))
+                        catalog.remove_playlist(code,ident,allow_legacy=legacy,db=c,removed_revisions=removed_revisions)
+                        if legacy:
+                            c.execute("UPDATE devices SET playlist='[]' WHERE code=?",(code,))
+                        status=200
                     if action not in ('list','status'):
                         c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
                         c.execute('DELETE FROM provider_login_allowed WHERE code=?',(code,))
-                return self.send(status,result)
+                if action=='remove':
+                    catalog.finish_playlist_removal(code,ident)
+                    HOME_CACHE.purge(ident,removed_revisions)
+                    result=catalog.playlist_rows(code,include_pending_primary=True)
+                return self.send(status,result,headers={'Cache-Control':'no-store'})
             if path=='/api/device/movie/details':return self.movie_detail_resource(d)
             if path=='/api/device/msx/series/details':return self.movie_detail_resource(d,series=True)
             if path=='/api/device/playlists/detach':
@@ -15958,7 +15989,12 @@ class Handler(BaseHTTPRequestHandler):
                         if not result['replayed']:mac_password.configure(c,code,identity,payload)
                     return self.send(200,result)
                 items=None
+                catalog=CATALOG_V3
+                deletion_revision=None
                 if action=='playlist':
+                    if catalog:
+                        deletion_revision=catalog.primary_deletion_revision(code)
+                        if catalog.primary_removed(code):raise ValueError('Adicione uma nova lista no painel atual')
                     if not IMPORT_LOCK.acquire(blocking=False):return self.send(429,{'error':'Outra importação em andamento; tente novamente'})
                     try:
                         raw=download_catalog(str(d.get('url','')).strip()) if d.get('url') else str(d.get('m3u',''))
@@ -15981,6 +16017,10 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('UPDATE devices SET blocked=0 WHERE code=?',(code,))
                         credits.check_monthly_capacity(c,code,before,now)
                     elif action=='playlist':
+                        # A legacy admin upload may have started before a permanent
+                        # removal. Never write its items back after the tombstone.
+                        if catalog and (catalog.primary_deletion_revision(code)!=deletion_revision or catalog.primary_removed(code)):
+                            raise ValueError('A lista foi removida. Adicione uma nova lista no painel atual')
                         c.execute('UPDATE devices SET playlist=? WHERE code=?',(json.dumps(items,ensure_ascii=False),code))
                     else:raise ValueError('Ação inválida')
                 return self.send(200,{'ok':True})
@@ -15993,7 +16033,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(429,{'error':str(e)},headers={'Retry-After':'900'})
         except PermissionError as e:return self.send(403,{'error':str(e)[:150]})
         except TemporaryCatalogError as e:
-            if path in ('/api/device/xtream/page','/api/device/xtream/categories') and d.get('kind')=='live':
+            if path in ('/api/device/xtream/page','/api/device/xtream/categories','/api/device/catalog/vod-browse') and e.status in (429,503,408):
                 delay=e.retry_after or (2 if e.status==429 else 1)
                 return self.send(429 if e.status==429 else 503,
                     {'error':'Provedor temporariamente indisponível','retry_after_ms':delay*1000},

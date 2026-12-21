@@ -84,12 +84,14 @@ class BrowserTests(unittest.TestCase):
                     page.locator('#nav [data-nav=clients]').click()
                     page.locator('.client').get_by_role('button',name='M3U',exact=True).click()
                     page.get_by_label('Nova URL M3U').fill('https://example.invalid/catalog')
-                    with page.expect_response(lambda r:r.url.endswith('/api/admin/catalog/import') and r.request.method=='POST') as response:
+                    with page.expect_response(lambda r:r.url.endswith('/api/admin/playlists') and r.status==202) as response:
                         page.get_by_role('button',name='Salvar lista').click()
-                    self.assertEqual(response.value.status,202)
+                    self.assertEqual(response.value.request.post_data_json['action'],'add')
                     self.assertTrue(server.CATALOG_V3.process_one())
                     lists=api(context,'/api/admin/playlists',{'action':'list','code':device['code']})
-                    self.assertTrue(any(row['ready'] for row in lists))
+                    self.assertEqual([row['id'] for row in lists if row['ready'] and row['selected']],
+                                     [response.value.json()['playlist']])
+                    self.assertNotEqual(lists[0]['id'],device['code'])
                     expect(page.locator('#toast')).to_contain_text('Lista enviada')
                     self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
                     self.assertFalse(errors,errors)
