@@ -968,6 +968,8 @@ body.wvHome #content .homeHero .heroInfoButton .wvHeroInfoLabel{display:inline-b
 body.wvHome #content .homeHero .heroContent>.heroSynopsis:not([hidden]){margin-bottom:8px}
 @media (max-height:600px) and (orientation:landscape){
  body.wvHome:not(.wv-mobile-portrait) #content .homeHero .wvHeroCommand .heroActions>button{height:38px;min-height:38px}
+ /* Keep the compact Hero geometry stable when the synopsis has no copy. */
+ body.wvHome.wvHomeTrack #content .homeHero .heroContent>.heroSynopsis{margin-bottom:7px!important}
 }
 body.wvHome #content .homeHero h1{animation:none}
 body.wvHome.wvHomeTrack #content .wvPivotShelf{
