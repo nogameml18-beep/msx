@@ -383,6 +383,28 @@ class Metadata:
             return candidate
         return self._query(('series',query,year),fetch)
 
+    def hero_art(self,title,year,*,series=False):
+        """Search-only, unambiguous public artwork, using the shared lookup budget."""
+        year=known_year({'name':title,'year':year})
+        query=lookup_title(title,year)
+        if not query:return None
+        def fetch(deadline):
+            if series:
+                doc=self._request('search/tv',{'query':query,'include_adult':'false',
+                                  **({'first_air_date_year':year} if year else {})},deadline)
+                exact={r['id']:r for r in rows(doc.get('results'),40) if number(r.get('id'),1,10**12,True)
+                       and r.get('adult') is not True
+                       and query in (lookup_title(r.get('name')),lookup_title(r.get('original_name')))
+                       and (not year or genuine_date(r.get('first_air_date'))[:4]==year)} if doc else {}
+                candidate=next(iter(exact.values())) if len(exact)==1 else None
+            else:
+                _,candidate=self._exact_movie(query,year,deadline)
+            if not candidate:return None
+            found={field:url for field,key,size in (('backdrop','backdrop_path','w780'),('poster','poster_path','w185'))
+                   if (url:=image(candidate.get(key),size))}
+            return found or None
+        return self._query(('series-hero' if series else 'movie-hero',query,year),fetch)
+
     def poster(self,title,year,*,series=False,cache_path=None):
         """Lookup only a public poster, with bounded DNS/API work and disk cache.
 

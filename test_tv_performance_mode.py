@@ -36,12 +36,13 @@ class TvPerformanceModeTests(unittest.TestCase):
                 expect(hero).to_have_css('visibility', 'visible')
                 self.assertEqual(backdrop.evaluate('n=>[n.getBoundingClientRect().left,n.getBoundingClientRect().top,n.getBoundingClientRect().right]'), [0, 0, width])
                 original_height = hero.evaluate('n=>n.offsetHeight')
-                page.wait_for_function('wvTourIntervals.size === 1')
+                page.locator('#topNav [data-nav=home]').focus()
+                page.wait_for_function('wvTourTimers.size === 1')
                 page.locator('.homeHero .heroActions .primary').focus()
                 page.keyboard.press('ArrowDown')
                 expect(hero).to_have_css('visibility', 'hidden')
                 self.assertEqual(hero.evaluate('n=>n.offsetHeight'), original_height)
-                self.assertEqual(page.evaluate('wvTourIntervals.size'), 0)
+                self.assertEqual(page.evaluate('wvTourTimers.size'), 0)
                 rail = page.locator('.homeRankings .rankRail').first
                 track = rail.locator('.wvPivotTrack')
                 expect_home_focus(rail.locator('.tile').first)
@@ -72,7 +73,10 @@ class TvPerformanceModeTests(unittest.TestCase):
                 page.keyboard.press('ArrowUp')
                 expect(hero).to_have_css('visibility', 'visible')
                 self.assertEqual(page.locator('.wvHomeView').evaluate('n=>new DOMMatrix(n.style.transform).m42'), 0)
-                page.wait_for_function('wvTourIntervals.size === 1')
+                expect_home_focus(hero.locator('.heroActions .primary'))
+                self.assertEqual(page.evaluate('wvTourTimers.size'), 0)
+                page.locator('#topNav [data-nav=home]').focus()
+                page.wait_for_function('wvTourTimers.size === 1')
                 page.close()
 
     def test_remote_setting_is_immediate_persistent_and_manual_hero_works(self):
@@ -88,7 +92,7 @@ class TvPerformanceModeTests(unittest.TestCase):
         page.reload()
         self.home(page)
         expect(page.locator('body')).to_have_class(re.compile(r'\bperf-lite\b'))
-        self.assertEqual(page.evaluate('wvTourIntervals.size'), 0)
+        self.assertEqual(page.evaluate('wvTourTimers.size'), 0)
         dots = page.locator('.homeHero .dots button')
         expect(dots.nth(1)).to_be_visible()
         dots.nth(1).focus()
@@ -107,19 +111,24 @@ class TvPerformanceModeTests(unittest.TestCase):
         expect(toggle).to_have_attribute('aria-pressed', 'false')
         page.reload()
         self.home(page)
-        page.wait_for_function('wvTourIntervals.size === 1')
+        page.locator('#topNav [data-nav=home]').focus()
+        page.wait_for_function('wvTourTimers.size === 1')
 
     def boot(self, width, height):
         page = self.open_page()
         page.set_viewport_size({'width': width, 'height': height})
         page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(self.device['token'])+');')
         page.add_init_script("""{
-            const start=window.setInterval, stop=window.clearInterval;
-            const timers=window.wvTourIntervals=new Set();
-            window.setInterval=function(fn,ms,...args){
-                const id=start.call(this,fn,ms,...args); if(ms===8000)timers.add(id); return id;
+            const start=window.setTimeout, stop=window.clearTimeout;
+            const timers=window.wvTourTimers=new Set();
+            window.setTimeout=function(fn,ms,...args){
+                if(ms!==8000||!String(fn).includes('_wvTourTick'))return start.call(this,fn,ms,...args);
+                const id=start.call(this,function(...params){
+                    timers.delete(id);return fn.apply(this,params);
+                },ms,...args);
+                timers.add(id);return id;
             };
-            window.clearInterval=function(id){timers.delete(id);return stop.call(this,id)};
+            window.clearTimeout=function(id){timers.delete(id);return stop.call(this,id)};
         }""")
         page.goto(self.origin+'/tv?from=msx')
         self.home(page)

@@ -41,6 +41,58 @@ class HomePosterTests(unittest.TestCase):
                 self.assertTrue(held)
                 page.close()
 
+    def test_continue_uses_granted_provider_art_then_tmdb_on_image_failure(self):
+        for unavailable in (False,True):
+            with self.subTest(provider_unavailable=unavailable):
+                # AFTM / MSX actual HTML route; no catalog artwork may race the
+                # history item’s independent authorized artwork lookup.
+                page=self.open_page(user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LMY47O) AppleWebKit/537.36 Chrome/59.0.3071.125 Safari/537.36 MSX')
+                page.set_viewport_size({'width':960,'height':540})
+                session=page.context.new_cdp_session(page)
+                session.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                self.prior_record(page,'')
+                held=[]; requests=[]
+                page.route('**/api/device/catalog/home',lambda route:held.append(route))
+                provider='/api/device/artwork-thumb/'+'A'*32
+                def resolve(route):
+                    req=route.request.post_data_json
+                    if req.get('id')!='1':
+                        route.continue_()
+                        return
+                    requests.append('resolve')
+                    self.assertTrue(req.get('artwork_thumbs'))
+                    self.assertEqual(req.get('version'),self.revision)
+                    route.fulfill(json={'id':'1','kind':'movie','name':'Aurora',
+                                        'thumb':provider})
+                page.route('**/api/device/xtream/resolve',resolve)
+                def proxy(route):
+                    requests.append('provider')
+                    if unavailable:
+                        route.fulfill(status=502,body='')
+                    else:
+                        route.fulfill(content_type='image/svg+xml',body=(
+                            '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">'
+                            '<rect width="100%" height="100%" fill="#5868a7"/></svg>'))
+                page.route('**'+provider,proxy)
+                fallback='https://image.tmdb.org/t/p/w500/fallback-fixture.jpg'
+                def details(route):
+                    req=route.request.post_data_json
+                    if not req.get('artwork_only'):
+                        route.continue_()
+                        return
+                    requests.append('tmdb')
+                    self.assertEqual(req.get('id'),'1')
+                    route.fulfill(json={'poster':fallback})
+                page.route('**/api/device/movie/details',details)
+                page.goto(self.origin+'/msx/cinema?from=msx')
+                poster=page.locator('.continueTile img')
+                expect(poster).to_have_attribute('src','https://image.tmdb.org/t/p/w185/fallback-fixture.jpg' if unavailable else provider)
+                self.assertGreater(poster.evaluate('img=>img.decode().then(()=>img.naturalWidth)'),0)
+                self.assertGreater(poster.bounding_box()['width'],180)
+                self.assertEqual(requests,['resolve','provider']+(['tmdb'] if unavailable else []))
+                for route in held:route.abort()
+                page.close()
+
     def test_warm_catalog_supplies_first_cover_by_id_or_title_before_revalidation(self):
         from urllib.parse import quote
         for width,ident in ((1280,1),(1920,4242)):

@@ -38,7 +38,7 @@ def hero_provider(url):
                    'stream_icon': art+'poster.svg', 'rating': 11-i}
                   for i, name in enumerate(MOVIES, 1)]
     elif action == 'get_vod_info':
-        result = {'info': {'backdrop_path': [
+        result = {'info': {'plot': 'Uma sinopse da lista com espaço para o título e todos os botões. '*7, 'backdrop_path': [
             art+('portrait.svg', 'wide-first.svg', 'wide-second.svg')[int(params['vod_id'][0])-1]
         ]}}
     elif action == 'get_series':
@@ -49,7 +49,7 @@ def hero_provider(url):
 
 
 class TvHeroTests(unittest.TestCase):
-    def test_hero_opens_and_rotates_only_verified_widescreen_art(self):
+    def test_hero_prefers_verified_widescreen_and_uses_real_poster_when_needed(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             folder = Path(directory)
             jobs = CatalogJobs(folder/'catalog.db', opener=hero_provider)
@@ -71,8 +71,11 @@ class TvHeroTests(unittest.TestCase):
             jobs.enqueue(device['code'],'http://example.invalid/get.php?username=test&password=fake&type=m3u_plus')
             self.assertTrue(jobs.process_one())
 
-            def open_page(artworks):
-                page=browser.new_page(viewport={'width':1280,'height':720},user_agent='SMART-TV Tizen MSX')
+            def open_page(artworks, path='/tv?from=msx', viewport=(1280,720), aftm=False):
+                ua='Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LVY48F; wv) Chrome/59.0 Mobile Safari/537.36' if aftm else 'SMART-TV Tizen MSX'
+                page=browser.new_page(viewport={'width':viewport[0],'height':viewport[1]},user_agent=ua)
+                if aftm:
+                    page.context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate',{'rate':6})
                 select_startup_profile(page)
                 page.clock.install()
                 page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(device['token'])+');')
@@ -81,7 +84,7 @@ class TvHeroTests(unittest.TestCase):
                     w,h=(1280,720) if artworks and path.startswith('/wide-') else (340,500)
                     route.fulfill(content_type='image/svg+xml',body=f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="purple"/></svg>')
                 page.route('https://hero.example.invalid/**',serve)
-                page.goto(origin+'/tv?from=msx')
+                page.goto(origin+path)
                 expect(page.locator('#catalog')).not_to_have_attribute('inert','')
                 expect(page.locator('.wvHomeLaunchFocus')).to_be_focused()
                 return page
@@ -93,21 +96,63 @@ class TvHeroTests(unittest.TestCase):
             hero.evaluate("""h=>{window.heroTitles=[];new MutationObserver(()=>{
                const title=h.querySelector('h1');if(title)window.heroTitles.push(title.textContent);
             }).observe(h,{subtree:true,childList:true,characterData:true});}""")
-            page.clock.fast_forward(8100)
+            # Native focus on a Hero control blocks automatic rotation.
+            hero.locator('.heroFavorite').focus()
+            page.clock.fast_forward(16000)
+            expect(hero.locator('h1')).to_have_text('Primeiro Fundo')
+            # Moving focus away gives the current title a full new slide interval.
+            page.locator('#topNav [data-nav=home]').focus()
+            page.clock.fast_forward(7100)
+            expect(hero.locator('h1')).to_have_text('Primeiro Fundo')
+            page.clock.fast_forward(1100)
             expect(hero.locator('h1')).to_have_text('Segundo Fundo')
+            layout=hero.evaluate("""h=>{
+              const bounds=s=>h.querySelector(s).getBoundingClientRect(),
+                    actions=bounds('.heroActions'), dots=bounds('.dots'),
+                    plot=bounds('.heroSynopsis'), details=bounds('.heroInfoButton svg'),
+                    marker=bounds('.dots button.active .wvHeroDot');
+              return {dotsTop:dots.top, actionsBottom:actions.bottom,
+                plotBottom:plot.bottom, actionsTop:actions.top,
+                detailWidth:details.width, markerW:marker.width,markerH:marker.height};
+            }""")
+            self.assertGreater(layout['dotsTop'],layout['actionsBottom'])
+            self.assertGreater(layout['actionsTop'],layout['plotBottom'])
+            self.assertGreater(layout['detailWidth'],10)
+            self.assertGreater(layout['markerW'],layout['markerH'])
             page.clock.fast_forward(8100)
             expect(hero.locator('h1')).to_have_text('Primeiro Fundo')
             self.assertNotIn('Retrato Apenas', page.evaluate("window.heroTitles"))
+            # Rapid manual selection cannot leave text from the earlier slide.
+            for index in (2,0,1,0):
+                hero.locator('.dots button').nth(index).click()
+            expect(hero.locator('h1')).to_have_text('Primeiro Fundo')
+            page.clock.fast_forward(8200)
+            expect(hero.locator('h1')).to_have_text('Primeiro Fundo')
+            self.assertTrue(set(page.evaluate('window.heroTitles'))<=set(MOVIES))
+            page.close()
+
+            page=open_page(True, '/msx/cinema?from=msx', (960,540), True)
+            hero=page.locator('.homeHero')
+            expect(hero.locator('h1')).to_have_text('Primeiro Fundo')
+            active=hero.locator('.dots button[aria-pressed=true] .wvHeroDot')
+            dots=hero.locator('.dots').bounding_box()
+            controls=hero.locator('.heroActions').bounding_box()
+            marker=active.bounding_box()
+            self.assertGreater(dots['y'],controls['y']+controls['height'])
+            self.assertGreater(marker['width'],marker['height'])
+            self.assertEqual(page.evaluate("document.scrollingElement.scrollTop"),0)
             page.close()
 
             page=open_page(False)
             hero=page.locator('.homeHero')
             poster=page.locator('.homeRankings').get_by_role('button',name='Retrato Apenas',exact=True)
             expect(poster).to_be_visible()
-            expect(hero.locator('.heroContent')).to_have_text('Explore seu catálogo de filmes e séries')
+            expect(hero.locator('h1')).to_have_text('Retrato Apenas')
+            fallback=hero.locator('.wvHeroBackdrop.wvHeroOn')
+            expect(fallback).to_have_attribute('src',re.compile(r'poster\.svg$'))
+            self.assertGreater(fallback.evaluate('img=>img.naturalWidth'),0)
             page.clock.fast_forward(16000)
-            expect(hero.locator('h1')).to_have_count(0)
-            expect(hero.locator('.wvHeroBackdrop')).to_have_count(0)
+            self.assertGreater(hero.locator('.wvHeroBackdrop.wvHeroOn').last.evaluate('img=>img.naturalWidth'),0)
             poster.focus()
             expect(hero.locator('h1')).to_have_text('Retrato Apenas')
             page.close()

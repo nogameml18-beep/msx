@@ -92,35 +92,35 @@ class HomeVerticalTests(unittest.TestCase):
                           return (!s.backdropFilter||s.backdropFilter==='none')&&!s.filter.includes('blur(');
                          })"""))
 
-    def test_personal_rows_reposition_camera_and_keep_focus(self):
+    def test_personal_rows_reposition_camera_and_keep_focus_720p(self):
+        self.check_personal_rows(1280,720)
+
+    def test_personal_rows_reposition_camera_and_keep_focus_1080p(self):
+        self.check_personal_rows(1920,1080)
+
+    def check_personal_rows(self,width,height):
+        # Each viewport gets a fresh account fixture. A localStorage write
+        # must never resurrect an item deleted by the real cloud tombstone.
         page=self.page
+        page.set_viewport_size({'width':width,'height':height})
         page.goto(self.origin+'/tv?from=msx')
         self.home(page)
-        for width,height in ((1280,720),(1920,1080)):
-            page.set_viewport_size({'width':width,'height':height})
-            shortcut=page.locator('#profileShortcut')
-            shortcut.click()
-            page.locator('.profileChoice').filter(has_text='Segundo').click()
-            expect(page.locator('.continueName')).to_have_text('O Viajante')
-            remove=page.locator('.resumeRemove')
-            remove.focus()
-            expect(page.locator('.wvHomeView')).to_have_css('will-change','auto')
-            page.keyboard.press('Enter')
-            expect(page.locator('.continueSection')).to_have_count(0)
-            hero=page.locator('.homeHero .heroActions .primary')
-            expect(hero).to_be_focused()
-            page.keyboard.press('ArrowDown')
-            tile=page.locator('.rankRail').first.locator('.tile').first
-            expect_home_focus(tile)
-            page.wait_for_function("!document.querySelector('.wvHomeView').getAnimations().some(a=>a.playState==='running')")
-            focus_tests.TvFocusTests.assert_cursor(self,page,tile)
-            shortcut.click()
-            page.locator('.profileChoice').filter(has_text='Principal').click()
-            expect(page.locator('.continueTile')).to_have_count(1)
-            # Reseed the second profile for the next viewport; no app state is shared across tests.
-            if width==1280:
-                from json import dumps
-                row=self.checkpoint(4,'O Viajante')
-                page.evaluate("x=>localStorage.setItem(x[0],x[1])",
-                    [f'wv_resume_v1:{self.device["code"]}:other',
-                     dumps({f'x|{self.revision}|movie|1|4':row})])
+        shortcut=page.locator('#profileShortcut')
+        shortcut.click()
+        page.locator('.profileChoice').filter(has_text='Segundo').click()
+        expect(page.locator('.continueName')).to_have_text('O Viajante')
+        remove=page.locator('.resumeRemove')
+        remove.focus()
+        expect(page.locator('.wvHomeView')).to_have_css('will-change','auto')
+        page.keyboard.press('Enter')
+        expect(page.locator('.continueSection')).to_have_count(0)
+        hero=page.locator('.homeHero .heroActions .primary')
+        expect(hero).to_be_focused()
+        page.keyboard.press('ArrowDown')
+        tile=page.locator('.rankRail').first.locator('.tile').first
+        expect_home_focus(tile)
+        page.wait_for_function("!document.querySelector('.wvHomeView').getAnimations().some(a=>a.playState==='running')")
+        focus_tests.TvFocusTests.assert_cursor(self,page,tile)
+        shortcut.click()
+        page.locator('.profileChoice').filter(has_text='Principal').click()
+        expect(page.locator('.continueTile')).to_have_count(1)

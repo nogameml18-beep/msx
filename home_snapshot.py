@@ -63,6 +63,13 @@ def snapshot(rows, kind, disk=False):
         art=row.get('logo','')
         if isinstance(art,str) and len(art)<=2048 and (not disk or row.get('_public_logo',True) and public_art(art)):
             item['logo']=art
+        if not disk:
+            # Browser grants are minted after checking the active revision.
+            # Keep source-only art in RAM; it can carry origin query params.
+            for field in ('_relay_backdrop','_relay_logo'):
+                source=row.get(field)
+                if isinstance(source,str) and len(source)<=2048 and source.startswith(('http://','https://')):
+                    item[field]=source
         if not disk and not row.get('_public_logo',True):item['_public_logo']=False
         if not disk and row.get('_private_fields'):item['_private_fields']=row['_private_fields']
         if item.get('name') and ('id' in item or 'seq' in item):out.append(item)
