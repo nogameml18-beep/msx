@@ -89,7 +89,7 @@ function create(opts){
  }
  function focus(target){try{target.focus({preventScroll:true})}catch(e){target.focus()}}
  function key(e){
-  if(!run)return;
+  if(!run||!root||root.hidden)return;
   var k=e.key,code=e.keyCode||e.which,controls=root.contains(doc.activeElement);
   var goBack=backCodes[code]||k==='Escape'||k==='BrowserBack'||k==='GoBack'||k==='Backspace';
   var change=/^Arrow(Up|Down|Left|Right)$/.test(k||'')||code>=37&&code<=40||k==='Tab'||code===9;
@@ -128,6 +128,16 @@ function create(opts){
   var stage=result&&result.stage||'connecting',counts=result&&result.counts||{};
   var error=stage==='error'||stage==='failed',waiting=stage==='waiting_rate_limit';
   var label=error?(text(result.error_message)||stages.error):(text(result&&result.stage_label)||stages[stage]||stages.connecting);
+  var fallback=error&&text(result.fallback_revision)&&(result.error_code==='storage'||result.error_code==='catalog_capacity');
+  if(fallback){
+   counts=result.fallback_counts||{};
+   label=(result.error_code==='storage'?'Não houve espaço para atualizar.':'A lista excedeu o limite de sincronização.')+
+     ' A lista anterior continua disponível.'
+  }else if(error&&(result.error_code==='http_429'||result.error_code==='upstream_429')){
+   // The backend label is usable alone by legacy callers; this view owns its
+   // live countdown and must not append it to a stale server countdown.
+   label='O provedor limitou os pedidos (429).'
+  }
   var seconds=result&&result.retry_after_seconds;
   if(error||waiting){
    if(finite(seconds))current.deadline=now()+Math.max(0,Math.ceil(seconds))*1000;
@@ -141,13 +151,19 @@ function create(opts){
   bar.style.width=(shown===null?0:shown)+'%';percent.textContent=shown===null?'':shown+'%';
   ['live','movies','series','categories'].forEach(function(key,index){
    var value=counts[key];
-   if(!finite(value)&&finite(result&&result[key]))value=result[key];
-   if(finite(value)&&value>=0)current.counts[key]=value;
-   counters[index].textContent=finite(current.counts[key])?String(Math.floor(current.counts[key])):'—'
+   if(!fallback){
+    if(!finite(value)&&finite(result&&result[key]))value=result[key];
+    if(finite(value)&&value>=0)current.counts[key]=value;
+    value=current.counts[key]
+   }
+   // Fallback counts only belong to the previous published revision, never
+   // fill blanks with the failed job's partial counters (or mutate them).
+   counters[index].textContent=finite(value)&&value>=0?String(Math.floor(value)):'—'
   });
   var hadRetry=!retry.hidden;
   retry.hidden=!error;updateCountdown(current,stage,label);
-  if(error&&!hadRetry&&!retry.disabled)focus(retry);else if(first||hadRetry&&!error)focus(back)
+  if(error&&(!hadRetry||first))focus(retry.disabled?back:retry);
+  else if(first||hadRetry&&!error)focus(back)
  }
  function settle(current,outcome,result){
   clearCountdown(current);

@@ -66,9 +66,11 @@ const find=(node,cls)=>node.className===cls?node:node.children.map(n=>find(n,cls
   const status=find(doc.body,'wvCatalogSyncStatus');
   const retry=find(doc.body,'wvCatalogSyncRetry');
   const meter=find(doc.body,'wvCatalogSyncMeter');
-  const live=find(doc.body,'wvCatalogSyncCount').children[0];
+  const counts=find(doc.body,'wvCatalogSyncCounts').children;
+  const live=counts[0].children[0],movies=counts[1].children[0];
   await advance(400);
-  await respond(1,'waiting_rate_limit',{retry_after_seconds:4});
+  await respond(1,'waiting_rate_limit',{retry_after_seconds:4,
+    stage_label:'Provedor ocupado (429). Retomando automaticamente em 4s...'});
   assert.match(status.textContent,/Retomando automaticamente em 4 s/);
   assert.equal(meter.attrs['aria-valuenow'],'32');
   assert.equal(live.textContent,'5');
@@ -77,12 +79,14 @@ const find=(node,cls)=>node.className===cls?node:node.children.map(n=>find(n,cls
   assert.match(status.textContent,/Retomando automaticamente em 3 s/);
   assert.equal(requests.length,3);
   assert.equal(requests[2].kind,'status');
-  await respond(2,'indexing_movies',{progress:37});
+  await respond(2,'indexing_movies',{progress:37,counts:{movies:9}});
   assert.doesNotMatch(status.textContent,/429/);
   assert.equal(meter.attrs['aria-valuenow'],'37');
   assert.equal(live.textContent,'5');
   await advance(400);
-  await respond(3,'error',{error_message:'Limite do provedor',retry_after_seconds:3});
+  await respond(3,'error',{error_code:'http_429',
+    error_message:'O provedor limitou os pedidos (429). Tente novamente em 3s.',retry_after_seconds:3});
+  assert.equal(status.textContent,'O provedor limitou os pedidos (429). Próxima tentativa em 3 s.');
   assert.equal(retry.hidden,false);
   assert.equal(retry.disabled,true);
   for(let i=0;i<5;i++)retry.onclick(); // bypass native disable to test action guard
@@ -97,7 +101,27 @@ const find=(node,cls)=>node.className===cls?node:node.children.map(n=>find(n,cls
   assert.equal(requests.length,5);
   assert.equal(requests[4].kind,'start');
   assert.equal(requests[4].payload.refresh,true);
-  await respond(4,'ready',{sync_revision:'revision'});
+  await respond(4,'indexing_live',{sync_id:'new-job',counts:{live:7,movies:3}});
+  await advance(400);
+  await respond(5,'error',{sync_id:'new-job',error_code:'storage',fallback_revision:'published',
+    fallback_counts:{live:5},retry_after_seconds:1});
+  assert.match(status.textContent,/Não houve espaço.*lista anterior continua disponível/);
+  assert.equal(live.textContent,'5');
+  assert.equal(movies.textContent,'—');
+  assert.equal(retry.disabled,true);
+  assert.equal(screen.back(),true);
+  await flush();
+  assert.equal(outcome.outcome,'back');
+  assert.equal(outcome.status.fallback_revision,'published');
+  screen.start({token:'test-token'}).then(value=>{outcome=value});
+  await flush();
+  await respond(6,'error',{error_code:'catalog_capacity',fallback_revision:'published',
+    fallback_counts:{live:5,movies:14}});
+  assert.match(status.textContent,/excedeu o limite de sincronização/);
+  assert.equal(movies.textContent,'14');
+  retry.click();
+  await flush();
+  await respond(7,'ready',{sync_revision:'revision'});
   assert.equal(outcome.outcome,'ready');
   assert.equal(timers.size,0);
 })().catch(error=>{console.error(error);process.exitCode=1});
