@@ -177,6 +177,10 @@ function create(opts){
    counts=result.fallback_counts||{};
    label=(result.error_code==='storage'?'Não houve espaço para atualizar.':'A lista excedeu o limite de sincronização.')+
      ' A lista anterior continua disponível.'
+  }else if(error&&(result.error_code==='http_429'||result.error_code==='upstream_429')){
+   // The backend label is usable alone by legacy callers; this view owns its
+   // live countdown and must not append it to a stale server countdown.
+   label='O provedor limitou os pedidos (429).'
   }
   var seconds=result&&result.retry_after_seconds;
   if(error||waiting){
@@ -193,10 +197,14 @@ function create(opts){
   bar.style.width=shown===null?'':shown+'%';percent.textContent=shown===null?'':shown+'%';
   ['live','movies','series','categories'].forEach(function(key,index){
    var value=counts[key];
-   if(!fallback&&!finite(value)&&finite(result&&result[key]))value=result[key];
-   if(finite(value)&&value>=0)current.counts[key]=value;
-   else if(fallback)delete current.counts[key];
-   counters[index].textContent=finite(current.counts[key])?String(Math.floor(current.counts[key])):'—'
+   if(!fallback){
+    if(!finite(value)&&finite(result&&result[key]))value=result[key];
+    if(finite(value)&&value>=0)current.counts[key]=value;
+    value=current.counts[key]
+   }
+   // Fallback counts only belong to the previous published revision, never
+   // fill blanks with the failed job's partial counters (or mutate them).
+   counters[index].textContent=finite(value)&&value>=0?String(Math.floor(value)):'—'
   });
   var hadActions=!actions.hidden;
   actions.hidden=!error;retry.hidden=!error;updateCountdown(current,stage,label);

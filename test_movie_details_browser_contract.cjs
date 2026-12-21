@@ -88,3 +88,16 @@ assert.equal(boxes[1].children[0].text,'VI');
 assert.equal(boxes[1].children.length,1);
 c.wvMovieActorCancelImages(panel);
 assert.equal(boxes[3].children[1].src,undefined);
+
+// Keep priority from the actor API: provider alternatives before TMDB.
+c.homeArtSize=value=>typeof value==='string'?value:'';
+c.homePosterOptions=row=>[row.thumb,row.logo,row.tmdb_poster].filter(Boolean).map(url=>({url}));
+const posters=c.wvMovieActorPosters({
+ thumb:'/api/device/artwork-thumb/primary',logo:'',
+ poster_alternates:['/api/device/artwork-thumb/backup','/api/device/artwork-thumb/primary'],
+ tmdb_poster:'https://image.tmdb.org/t/p/w185/fallback.jpg'
+});
+assert.deepEqual(Array.from(posters),[
+ '/api/device/artwork-thumb/primary','/api/device/artwork-thumb/backup',
+ 'https://image.tmdb.org/t/p/w185/fallback.jpg'
+]);

@@ -99,10 +99,12 @@ def identifier(value):
     if not SAFE_ID.fullmatch(s):raise ValueError('Identificador inválido na resposta do provedor')
     return s
 
+_POSTER_FIELDS=('stream_icon','poster','cover','cover_big','movie_image','logo')
+
 def _with_provider_artwork(item,raw,source):
     """Expose dynamic aliases only to an authenticated JPEG grant caller."""
     private=tuple(s for s in source.get('auth',{}).values() if isinstance(s,str) and s)
-    logo=[raw.get(key) for key in ('stream_icon','poster','cover','cover_big','movie_image','logo')]
+    logo=[raw.get(key) for key in _POSTER_FIELDS]
     backdrop=raw.get('backdrop_path') or raw.get('backdrop') or raw.get('backdrops') or []
     item['logo']=''
     for field,candidates in (('logo',logo),('backdrop',backdrop)):
@@ -742,6 +744,7 @@ class XtreamDirect:
             return dict(id=stream_id,kind='movie',direct=True,category=group,category_name=names[group],
                         name=str(row.get('name') or 'Sem título')[:240],
                         logo=row.get('stream_icon') or row.get('poster') or row.get('cover') or row.get('logo') or '',
+                        _provider_posters=[row.get(key) for key in _POSTER_FIELDS],
                         year=row.get('year') or row.get('releaseDate') or row.get('releasedate') or '',
                         cast=row.get('cast') or row.get('actors') or '',original_title=row.get('original_title') or '',
                         token=self._token(owner,revision,'movie',stream_id,ext))
@@ -792,6 +795,7 @@ class XtreamDirect:
                     if not SAFE_EXT.fullmatch(ext):continue
                     row.update(id=ident,kind='movie',direct=True,category=group,category_name=names[group],
                                logo=raw.get('stream_icon') or raw.get('poster') or raw.get('cover') or raw.get('logo') or '',
+                               _provider_posters=[raw.get(key) for key in _POSTER_FIELDS],
                                token=self._token(owner,revision,'movie',ident,ext))
                     found.append(row)
                     if len(found)>=limit:

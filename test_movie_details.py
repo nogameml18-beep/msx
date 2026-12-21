@@ -245,8 +245,9 @@ class ActorFilmographyHttpTests(unittest.TestCase):
                        ('Long Lost Heart [LEG] HD','Romance'),('Coração Perdido (1985)','Romance'),
                        ('Filme adulto (2023)','XXX')])
         covers={titles[691][0]:'http://posters.example.com/art/catalog.png'}
+        alternatives={titles[691][0]:'http://posters.example.com/art/alternate.webp'}
         server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(
-            ('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="{category}" tvg-logo="{covers.get(title,"")}",{title}\n'
+            ('#EXTM3U\n'+''.join(f'#EXTINF:-1 group-title="{category}" tvg-logo="{covers.get(title,"")}" cover="{alternatives.get(title,"")}",{title}\n'
                 f'https://example.invalid/movie/cred/{i}.mp4\n'
                 for i,(title,category) in enumerate(titles))).encode()))
         version=server.CATALOG_V3.store.summary(device['code'])['version']
@@ -267,7 +268,11 @@ class ActorFilmographyHttpTests(unittest.TestCase):
                 self.assertEqual({x['name'] for x in found['actor_results']},
                     {'Coração Perdido (2023) [4K] [DUB]','Long Lost Heart [LEG] HD'})
                 art={x['name']:x for x in found['actor_results']}
-                self.assertRegex(art['Coração Perdido (2023) [4K] [DUB]']['thumb'],r'^/api/device/artwork-thumb/')
+                catalog_art=art['Coração Perdido (2023) [4K] [DUB]']
+                self.assertRegex(catalog_art['thumb'],r'^/api/device/artwork-thumb/')
+                self.assertEqual(len(catalog_art['poster_alternates']),1)
+                self.assertRegex(catalog_art['poster_alternates'][0],r'^/api/device/artwork-thumb/')
+                self.assertNotEqual(catalog_art['thumb'],catalog_art['poster_alternates'][0])
                 self.assertEqual(art['Long Lost Heart [LEG] HD'].get('tmdb_poster'),
                                  'https://image.tmdb.org/t/p/w185/lost-heart.jpg')
                 self.assertNotIn('http://posters.example.com',str(found))
@@ -297,7 +302,10 @@ class ActorFilmographyHttpTests(unittest.TestCase):
         categories=[{'category_id':'1','category_name':'Action'}, {'category_id':'2','category_name':'Drama'},
                     {'category_id':'3','category_name':'XXX'}]
         streams=[{'stream_id':'1','category_id':'1','name':'Selected (2020)'},
-                 {'stream_id':'2','category_id':'2','name':'Visible (2021)','cast':'Átora, Other'},
+                 {'stream_id':'2','category_id':'2','name':'Visible (2021)','cast':'Átora, Other',
+                  'stream_icon':'https://art.example.net/broken.png',
+                  'poster':'http://art.example.net:8080/alternative.webp',
+                  'cover':'https://art.example.net/secretFixture.png'},
                  {'stream_id':'3','category_id':'3','name':'Forbidden (2021)','cast':'Átora'},
                  {'stream_id':'4','category_id':'2','name':'Similar (2021)','cast':'Distinta Átora'}]
         def upstream(_owner,_revision,_source,action,**params):
@@ -318,5 +326,12 @@ class ActorFilmographyHttpTests(unittest.TestCase):
             self.assertEqual([x['name'] for x in result['actor_results']],['Visible (2021)'])
             self.assertEqual(result['actor_results'][0]['category'],'2')
             self.assertNotIn('privateFixture',str(result))
+            self.assertNotIn('secretFixture',str(result))
+            row=result['actor_results'][0]
+            self.assertTrue(row['thumb'].startswith('/api/device/artwork-thumb/'))
+            self.assertEqual(len(row['poster_alternates']),1)
+            self.assertNotEqual(row['thumb'],row['poster_alternates'][0])
+            self.assertTrue(row['poster_alternates'][0].startswith('/api/device/artwork-thumb/'))
+            self.assertNotIn('art.example.net',str(row))
             self.assertEqual(self.post(url,{**payload,'actor_name':'Stranger'})[0],404)
             tmdb.assert_called_once_with('Átora')
