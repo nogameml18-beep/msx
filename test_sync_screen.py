@@ -1,5 +1,6 @@
 """Chromium contract checks for the shared Android/MSX synchronization overlay."""
 import os
+import re
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
@@ -59,6 +60,43 @@ class SyncScreenTests(unittest.TestCase):
                 expect(panel).to_have_count(0)
                 self.assertEqual(page.evaluate("outcomes[0].outcome"), "ready")
                 self.assertEqual(page.evaluate("pending[1].payload"), {"version": "old"})
+
+    def test_rate_limit_countdown_and_title_stays_inside_card(self):
+        for width, height in ((960, 540), (1280, 720), (1920, 1080), (360, 800), (390, 844)):
+            with self.subTest(size=(width, height)):
+                page = self.page(width, height)
+                # A host heading style must not pull this dialog title out of
+                # normal flow. The real MSX and /tv routes share this overlay.
+                page.add_style_tag(content="body h1 { position:fixed; top:0; margin:-20px 0 0 }")
+                page.evaluate("void startSync('playlist')")
+                panel = page.get_by_role("dialog")
+                status = panel.get_by_role("status")
+                bar = panel.get_by_role("progressbar")
+                self.reply(page, 0, {"state": "indexing_live", "sync_id": "same", "progress": 24,
+                                     "counts": {"live": 11}})
+                self.reply(page, 1, {"state": "waiting_rate_limit", "sync_id": "same",
+                                     "retry_after_seconds": 20})
+                expect(status).to_have_text(re.compile(r"Provedor ocupado \(429\).*automaticamente em \d+ s"))
+                expect(bar).to_have_attribute("aria-valuenow", "24")
+                expect(panel.locator(".wvCatalogSyncCount strong").first).to_have_text("11")
+                expect(panel.get_by_role("button", name="Tentar novamente")).to_have_count(0)
+                title = panel.get_by_role("heading", name="Sincronizando lista").bounding_box()
+                card = panel.locator(".wvCatalogSyncPanel").bounding_box()
+                self.assertGreaterEqual(title["y"], card["y"] + 14)
+                self.assertLessEqual(title["y"] + title["height"], card["y"] + card["height"])
+                self.assertGreater(title["x"], card["x"])
+                self.assertLessEqual(title["x"] + title["width"], card["x"] + card["width"])
+                self.reply(page, 2, {"state": "indexing_movies", "sync_id": "same", "progress": 29})
+                expect(status).to_have_text("Organizando os filmes…")
+                expect(bar).to_have_attribute("aria-valuenow", "29")
+                self.reply(page, 3, {"state": "error", "sync_id": "same", "retry_after_seconds": 10,
+                                     "error_message": "Limite do provedor"})
+                retry = panel.get_by_role("button", name="Tentar novamente")
+                expect(retry).to_be_disabled()
+                page.keyboard.press("ArrowRight")
+                expect(panel.get_by_role("button", name="Voltar")).to_be_focused()
+                retry.evaluate("el=>el.onclick()")
+                self.assertEqual(page.evaluate("pending.length"), 4)
 
     def test_retry_back_and_superseded_legacy_status(self):
         page = self.page()
