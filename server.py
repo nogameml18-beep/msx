@@ -10,6 +10,7 @@ from playlist_sync_http import describe_xtream_categories, sync_post, xtream_cat
 from sync_screen import apply as with_sync_screen
 from catalog_artwork_ui import ARTWORK_QUEUE_SCRIPT, CATALOG_POSTER_FALLBACK_SCRIPT
 from parental_categories import adult_category
+from catalog_taxonomy import decorative_label, nonplayable_separator
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
@@ -6663,7 +6664,7 @@ function liveUnifiedGrid(c){
   if(col===middle&&key==='ArrowRight')liveGridFocus(fav);
   return true
  }
- var source=direct?homeLiveCategories(version):Promise.resolve((v3.groups||[]).filter(function(g){return g.kind==='live'}).map(function(g){return {id:g.category,name:g.category,display_name:g.cat_key?g.category:null,cat_key:g.cat_key,count:g.count}}));
+ var source=direct?homeLiveCategories(version):Promise.resolve((v3.groups||[]).filter(function(g){return g.kind==='live'}).map(function(g){return {id:g.category,name:g.category,display_name:wvCategoryLabel(g.category),cat_key:g.cat_key,count:g.count}}));
  source.then(function(items){
   if(!valid())return;
   var seen=Object.create(null);
@@ -11954,18 +11955,20 @@ def parse_m3u(s, source_url=None):
     from catalog_store import clean_provider_text,parse_extinf,provider_url
     if not s.lstrip('\ufeff \r\n\t').startswith('#EXTM3U'): raise ValueError('Arquivo não é um catálogo M3U')
     if re.search(r'^#EXT-X-(TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE|ENDLIST)',s,re.M): raise ValueError('Envie o catálogo M3U, não o manifesto HLS de um único canal')
-    items=[]; info=None
+    items=[]; info=None; received=0
     for match in re.finditer(r'[^\r\n]+',s):
         line=clean_provider_text(match.group(0))
         if line.startswith('#EXTINF:'):
+            received+=1
+            if received>MAX_CATALOG_ITEMS:raise ValueError('Catálogo excede 200 mil itens')
             name,group,logo,tvg,fields=parse_extinf(line,source_url)
             info={'name':name[:180],'group':group[:100],'logo':logo,**fields}
             if tvg:info['tvg_id']=tvg
         elif line and not line.startswith('#') and info:
             url=provider_url(line,source_url)
-            if url:items.append(dict(info,url=url))
+            if not url and decorative_label(line):continue
+            if url and not nonplayable_separator(info['name'],info['group'],url):items.append(dict(info,url=url))
             info=None
-            if len(items)>MAX_CATALOG_ITEMS: raise ValueError('Catálogo excede 200 mil itens')
     return items
 
 class HTTPBodyBusy(Exception):pass

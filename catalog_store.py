@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
 from parental_categories import adult_category
+from catalog_taxonomy import category_order, decorative_label, nonplayable_separator
 
 MAX_ITEMS = 2_000_000
 MAX_BYTES = 1_000_000_000
@@ -167,7 +168,7 @@ class CatalogIntegrityError(ValueError):
 
 def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=None, provider_metadata=False):
     """Count every EXTINF record; never silently discard an invalid record."""
-    total=0; count=0; received=0; rejected=0; first=True; info=None
+    total=0; count=0; received=0; rejected=0; ignored=0; first=True; info=None
     while True:
         raw=stream.readline(MAX_LINE+1)
         if not raw: break
@@ -180,25 +181,34 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=Non
             continue
         if HLS.match(line): raise ValueError('Envie o catálogo, não um manifesto HLS individual')
         if line.startswith('#EXTINF:'):
-            if info is not None:rejected+=1
+            if info is not None:
+                if nonplayable_separator(info[0],info[1]):ignored+=1
+                else:rejected+=1
             received+=1
             if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
             info=parse_extinf(line,source_url)
         elif line and not line.startswith('#'):
+            if info is None and decorative_label(line):continue
             if info is None:
                 received+=1;rejected+=1
                 if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
                 continue
+            if decorative_label(line):
+                continue
             url=provider_url(line,source_url,limit=MAX_LINE)
-            if url:
+            if nonplayable_separator(info[0],info[1],url):ignored+=1
+            elif url:
                 count+=1
                 name,group,logo,tvg,fields=info
                 item=(count,classify(group,name,url),group,name,normalize(name),logo,tvg,url)
                 yield (*item,fields) if provider_metadata else item
             else:rejected+=1
             info=None
-    if info is not None:rejected+=1
-    if rejected or received!=count:raise CatalogIntegrityError(received,count,rejected)
+    if info is not None:
+        if nonplayable_separator(info[0],info[1]):ignored+=1
+        else:rejected+=1
+    expected=received-ignored
+    if rejected or expected!=count:raise CatalogIntegrityError(expected,count,rejected)
     if first or not count:raise ValueError('Catálogo vazio ou inválido')
 
 class CatalogStore:
@@ -429,6 +439,7 @@ class CatalogStore:
             a=self._active(db,owner)
             if not a:return {'version':None,'count':0,'groups':[]}
             groups=[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]
+            groups.sort(key=lambda group:(group['kind'],category_order(group['category'],group['kind'])))
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['category'])
                 count=sum(row['count'] for row in groups if not row['adult'])
@@ -514,6 +525,7 @@ class CatalogStore:
             groups=[dict(r) for r in db.execute(
                 'SELECT category AS id,category AS name,count FROM catalog_groups WHERE version=? AND kind=? ORDER BY category',
                 (storage,kind))]
+            groups.sort(key=lambda group:category_order(group['name'],kind))
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['name'])
             args=[storage,kind]

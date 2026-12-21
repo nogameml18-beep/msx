@@ -273,8 +273,17 @@ def xtream_category(owner, revision, kind, raw, key, snapshot):
 
 def describe_xtream_categories(rows, owner, revision, kind, snapshot):
     from catalog_store import catalog_category_key
+    from catalog_taxonomy import category_label, category_order
 
     indexed = snapshot.get('categories', {}).get(kind, {}) if snapshot else {}
-    return [dict(row, cat_key=catalog_category_key(owner, revision, kind, row['id']),
-                 display_name=row['name'], count=indexed[row['id']]['count'])
-            if row['id'] in indexed else row for row in rows]
+    visible=[]
+    for row in rows:
+        identifier=row['id']
+        count=indexed.get(identifier,{}).get('count')
+        if count==0:continue
+        label=category_label(row['name']) or row['name']
+        item=dict(row,display_name=label)
+        if count is not None:
+            item.update(cat_key=catalog_category_key(owner,revision,kind,identifier),count=count)
+        visible.append(item)
+    return sorted(visible,key=lambda row:category_order(row['name'],kind))
