@@ -57,11 +57,17 @@ class LiveCategoryLoadingTests(unittest.TestCase):
                     page.add_init_script(f"localStorage.setItem('wv_native_token',{token});localStorage.setItem('wv_device_token',{token})")
                     address='/msx/cinema'
                 self.block_external_play(page)
+                requested=[]
+                page.on('request',lambda r:requested.append(r.post_data_json) if
+                        r.url.endswith('/api/device/catalog/page') and
+                        (r.post_data_json or {}).get('kind')=='live' else None)
                 page.goto(self.origin+address)
                 if mobile:
                     page.locator('#mobileNav [data-nav=live]').tap()
                     trigger=page.locator('.wvLivePhoneFilters button').first
-                    expect(trigger).to_have_text('Todos 55',timeout=15000)
+                    expect(trigger).to_have_text('Todos',timeout=15000)
+                    expect(page.get_by_role('button',name='Canal Real 01')).to_be_visible()
+                    self.assertLessEqual(len(requested),3,'startup must not drain all 55 categories')
                     trigger.tap()
                     picker=page.get_by_role('dialog',name='Categorias de canais')
                     picker.get_by_role('button',name='Notícias 1',exact=True).tap()
@@ -147,12 +153,16 @@ class LiveCategoryLoadingTests(unittest.TestCase):
         trigger.tap()
         page.get_by_role('dialog',name='Categorias de canais').get_by_role(
             'button',name=re.compile(r'^Pacote Grande')).tap()
+        expect(page.get_by_role('button',name='Canal 001')).to_be_visible()
+        self.assertEqual(cursors,[0])
+        page.get_by_role('button',name='Mais canais',exact=True).tap()
         retry=page.get_by_role('button',name='Tentar novamente')
         expect(retry).to_be_visible()
-        retry.tap()
         expect(page.get_by_role('button',name='Canal 001')).to_be_visible()
-        expect(trigger).to_have_text('Pacote Grande 110')
-        self.assertEqual(cursors,[0,100,100,100])
+        retry.tap()
+        expect(page.get_by_role('button',name='Canal 037')).to_be_visible()
+        expect(trigger).to_have_text('Pacote Grande')
+        self.assertEqual(cursors,[0,36,36,36])
         page.close()
 
     def test_xtream_live_page_propagates_provider_wait_as_safe_http(self):

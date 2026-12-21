@@ -727,7 +727,7 @@ class XtreamDirect:
             return item
         raise ValueError('Conteúdo não está mais disponível nesta lista')
 
-    def search(self,owner,revision,source,query,cursor=None,limit=60,*,parental_filter=False,relay_art=False):
+    def search(self,owner,revision,source,query,cursor=None,limit=60,*,parental_filter=False,relay_art=False,kind=None):
         """Search every category progressively, at most one category per request.
         Cursor encodes position only; all categories are checked against current credentials.
         """
@@ -736,16 +736,23 @@ class XtreamDirect:
         limit=max(1,min(100,int(limit)))
         cursor=cursor or {}
         if not isinstance(cursor,dict):raise ValueError('Posição inválida')
-        kinds=list(KINDS);ki=int(cursor.get('kind',0));ci=int(cursor.get('category',0));offset=int(cursor.get('offset',0))
+        kinds=list(KINDS)
+        if kind is not None and kind not in kinds:raise ValueError('Tipo inválido')
+        target=kinds.index(kind) if kind is not None else None
+        ki=int(cursor.get('kind',0 if target is None else target));ci=int(cursor.get('category',0));offset=int(cursor.get('offset',0))
         if not 0<=ki<len(kinds) or ci<0 or offset<0:raise ValueError('Posição inválida')
+        if target is not None and ki!=target:raise ValueError('Posição inválida para este tipo')
         while ki<len(kinds):
             kind=kinds[ki];cats=self.categories(owner,revision,source,kind)
             if parental_filter:cats=[cat for cat in cats if not adult_category(cat['name'])]
-            if ci>=len(cats):ki+=1;ci=0;offset=0;continue
+            if ci>=len(cats):
+                if target is not None:break
+                ki+=1;ci=0;offset=0;continue
             cat=cats[ci]
             page=self.page(owner,revision,source,kind,cat['id'],offset=offset,limit=limit,query=query,parental_filter=parental_filter,relay_art=relay_art)
             for item in page['items']:item['category_name']=cat['name']
-            nxt={'kind':ki,'category':ci,'offset':page['next']} if page['next'] is not None else {'kind':ki,'category':ci+1,'offset':0}
+            nxt={'kind':ki,'category':ci,'offset':page['next']} if page['next'] is not None else (
+                 None if target is not None and ci+1>=len(cats) else {'kind':ki,'category':ci+1,'offset':0})
             return {'version':revision,'items':page['items'],'next':nxt,'scanned':cat['name']}
         return {'version':revision,'items':[],'next':None,'scanned':''}
 

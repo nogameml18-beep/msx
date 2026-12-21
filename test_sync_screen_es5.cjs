@@ -136,4 +136,17 @@ const find=(node,cls)=>node.className===cls?node:node.children.map(n=>find(n,cls
   assert.equal(outcome.outcome,'error');
   assert.equal(screen.active(),false);
   assert.equal(timers.size,0);
+  // A held server request must not extend the authenticated entry gate.
+  outcome=undefined;
+  screen.start({token:'test-token'},{timeoutMs:6900}).then(value=>{outcome=value});
+  await flush();
+  assert.equal(requests.length,11);
+  await advance(6899);
+  assert.equal(outcome,undefined);
+  await advance(1);
+  assert.equal(outcome.outcome,'deadline');
+  assert.equal(screen.active(),false);
+  assert.equal(timers.size,0);
+  await respond(10,'ready',{sync_revision:'obsolete-late'});
+  assert.equal(outcome.outcome,'deadline');
 })().catch(error=>{console.error(error);process.exitCode=1});

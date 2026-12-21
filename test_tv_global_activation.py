@@ -68,15 +68,27 @@ def test_catalog_timeout_gives_retry_within_boot_budget(self):
         page.locator('#check').click()
     expect(page.locator('#entryChecking')).to_be_visible()
     expect(page.locator('#activation')).to_be_hidden()
-    page.clock.run_for(3540)
-    expect(page.locator('#wvLinkedRecovery')).to_be_visible()
-    expect(page.locator('#wvLinkedRecovery')).to_contain_text('Tempo limite')
+    page.clock.run_for(6905)
+    preview=page.locator('#wvEntryPreview')
+    expect(preview).to_be_visible()
+    expect(preview.get_by_role('button',name='Verificar atualização')).to_be_visible()
+    expect(page.locator('#wvLinkedRecovery')).to_be_hidden()
+    expect(page.locator('#activation')).to_be_hidden()
+    self.assertEqual(page.evaluate("localStorage.getItem('wv_native_token')"),device['token'])
     self.assertEqual(len(held),1)
     held[0].fulfill(status=503,body="fixture timeout")
     page.unroute(matcher)
-    page.locator('#wvLinkedRetry').click()
-    page.clock.run_for(100)
-    self.assert_home(page)
+    preview.get_by_role('button',name='Verificar atualização').click()
+    page.clock.run_for(1400)
+    # On promotion a first-time profile may still need an explicit choice,
+    # but a catalogue-loading layer must not block the now-ready Home.
+    first=page.locator('#wvEntryProfiles button').first
+    if first.is_visible():first.click()
+    page.clock.run_for(1400)
+    expect(page.locator('#catalog')).to_be_visible()
+    expect(preview).to_be_hidden()
+    expect(page.locator('.homeHero')).to_be_visible()
+    self.assertEqual(self.errors,[])
 
 
 def test_msx_uses_session_proof_after_localstorage_unavailable(self):

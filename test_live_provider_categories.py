@@ -229,16 +229,17 @@ class LiveXtreamPipeTests(unittest.TestCase):
             page.locator('#topNav [data-nav=live]').click()
             self.decoded(page,'#play.wvLiveDocked #video')
             expect(page.locator('.wvPreviewIdentity h2')).to_have_text('Cinema Um')
+            self.assertNotIn('10',calls,'the fourth category must wait for user navigation')
             for key,count,title in [('7',2,'Cinema Um'),('8',1,'Cinema Dois'),
                                     ('9',1,'Evento'),('10',2,'Outro HBO')]:
                 category = page.locator('.liveCategories [data-category="cat:'+key+'"]')
-                expect(category.locator('small')).to_have_text(str(count))
                 expect(category.locator('.wvCategoryLabel')).to_have_text(labels[key].lstrip('| '))
                 category.focus()
                 page.keyboard.press('Enter')
                 channels = page.locator('.liveChannels .channelButton')
                 expect(channels).to_have_count(count)
                 expect(channels.filter(has_text=title)).to_have_count(1)
+                expect(category.locator('small')).to_have_text(str(count))
             self.assertEqual(set(calls),set(labels))
             self.assertEqual(len(attempts),2)
             self.assertGreaterEqual(attempts[1]-attempts[0],0.95)

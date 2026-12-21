@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('server.py', 'utf8');
+const WV_CLIENT_PAGE = Number(/var WV_CLIENT_PAGE=(\d+)/.exec(source)[1]);
+assert.ok(WV_CLIENT_PAGE>=24&&WV_CLIENT_PAGE<=40);
 const helpers = source.split('function wvLiveCategoryEntry(')[1].split('function liveUnifiedGrid(')[0];
 const context = vm.createContext({});
 vm.runInContext('function wvLiveCategoryEntry(' + helpers, context);
@@ -42,12 +44,14 @@ async function exerciseGrid() {
     cats,data,catButtons:buttons,byKey:Object.create(null),totalUnified:0,
     shell:{querySelector:()=>null},session:{extras:{},choices:{}},
     token:'local',version:'v',direct:false,valid:()=>true,itemKey:i=>i.seq,
+    WV_CLIENT_PAGE,loadedCategoryKeys:[],
     categoryTimer:0,categoryRunning:false,categoryCoolingUntil:0,categoryQueue:[],mode:'all',
     catalogRows:()=>Object.values(data).flat(),clearTimeout:()=>{},
     setTimeout:fn=>fn(),
     boundedCheck: async (path,args)=>{
       assert.equal(path,'catalog/page');
-      const {category,after}=JSON.parse(JSON.stringify(args));
+      const {category,after,limit}=JSON.parse(JSON.stringify(args));
+      assert.equal(limit,WV_CLIENT_PAGE);
       const index=names.indexOf(category);
       assert.ok(index>=0);
       calls.push([category,after]);
@@ -65,12 +69,19 @@ async function exerciseGrid() {
     section('function pumpCategories(){','function populateAll()'),grid);
   for(const cat of cats){
     const rows=await grid.load(cat);
-    assert.equal(rows.length,2);
+    assert.equal(rows.length,1,'only the requested page loads');
     assert.ok(rows.every(r=>r.group===cat.rawName&&r.category===cat.id));
     assert.equal(buttons[cat.key]._wvCount.textContent,'1');
+    if(cat===cats[0]){
+      assert.deepEqual(calls,[['| HBO',0]],'first page does not dispatch the next cursor');
+      const next=await grid.load(cat,true,1);
+      assert.equal(next.length,1);
+      assert.match(next[0].name,/SD$/);
+    }
   }
   assert.deepEqual(calls.slice(0,3),[['| HBO',0],['| HBO',1],['| HBO',1]]);
-  assert.equal(buttons.all._wvCount.textContent,String(names.length));
+  assert.equal(Object.keys(data).length,4);
+  assert.equal(buttons.all._wvCount.textContent,'','not a fake total for a partial window');
   // An authorization error and a catalog change must never trigger a second call.
   for (const code of [403,429]) {
     let active=true,attempts=0;
@@ -87,7 +98,7 @@ async function exerciseGrid() {
 exerciseGrid().catch(e=>{console.error(e);process.exitCode=1});
 
 const vod = vm.createContext({auth:'local',version:'v',kind:'movie',sortKeys:['az'],
-  effectiveSort:()=>0,byCategory:{},categoryIndex:new Map(),term:''});
+  effectiveSort:()=>0,byCategory:{},categoryIndex:new Map(),term:'',WV_CLIENT_PAGE});
 vm.runInContext(source.slice(source.indexOf('function pageParams(offset){'),
   source.indexOf('function loadPage(offset){',source.indexOf('function pageParams(offset){'))),vod);
 for (const kind of ['movie','series']) {
@@ -99,4 +110,5 @@ for (const kind of ['movie','series']) {
   const request=JSON.parse(JSON.stringify(vod.pageParams(0)));
   assert.equal(request.category,name);
   assert.equal(request.cat_key,'cat:'+kind);
+  assert.equal(request.limit,WV_CLIENT_PAGE);
 }

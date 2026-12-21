@@ -98,6 +98,76 @@ class ActivationTests(unittest.TestCase):
         self.assertEqual(self.state(),(2,expiry+30*86400))
         self.assertEqual(server.CATALOG_V3.store.summary(code)['version'],version)
 
+    def test_panel_queues_before_provider_and_commits_only_valid_catalog(self):
+        from unittest.mock import patch
+        code=self.device['code']; jobs=server.CATALOG_V3; path='/api/admin/monthly'
+        payload=dict(self.monthly,m3u_url=URL,server_first=True,name='Assíncrona')
+        with patch.object(jobs,'opener',side_effect=AssertionError('network before returning 202')):
+            status,body,_=self.post(path,payload,self.seller)
+        self.assertEqual(status,202,body)
+        job=body['catalog_sync']
+        self.assertEqual((job['state'],job['playlist']),('queued',code))
+        self.assertNotIn('expires',body)
+        self.assertNotIn('fixture-secret',str(body))
+        self.assertEqual(self.state(),(2,0))
+        self.assertEqual(self.post(path,payload,self.seller)[:2],(202,body))
+        self.assertEqual(self.post(path,dict(payload,name='Outro cliente'),self.seller)[0],400)
+        self.assertEqual(self.post(path,dict(payload,request_id='async-duplicate-m3u'),self.seller)[0],400)
+        with jobs.store.connect() as db:
+            source=db.execute('SELECT payload FROM catalog_activation_intents WHERE job=?',(job['id'],)).fetchone()[0]
+            self.assertNotIn('fixture-secret',source)
+        self.assertTrue(jobs.process_one())
+        ready=jobs.status(code,job['id'])
+        self.assertEqual(ready['state'],'ready',ready)
+        self.assertEqual(jobs.store.summary(code)['count'],2)
+        expiry=self.state()[1]
+        self.assertGreater(expiry,0)
+        self.assertEqual(self.post(path,payload,self.seller)[1]['expires'],expiry)
+        old=jobs.store.summary(code)['version']
+        failed=dict(payload,request_id='async-failed-content',m3u_url='https://example.invalid/bad')
+        status,body,_=self.post(path,failed,self.seller)
+        self.assertEqual(status,202,body)
+        self.assertTrue(jobs.process_one())
+        self.assertEqual(jobs.status(code,body['catalog_sync']['id'])['state'],'failed')
+        self.assertEqual(self.state(),(2,expiry))
+        self.assertEqual(jobs.store.summary(code)['version'],old)
+
+    def test_queued_activation_is_revoked_by_removal_or_ownership_change(self):
+        code=self.device['code']; jobs=server.CATALOG_V3; path='/api/admin/monthly'
+        payload=dict(self.monthly,m3u_url=URL,server_first=True)
+        response=self.post(path,payload,self.seller)
+        self.assertEqual(response[0],202,response[1])
+        removed=response[1]['catalog_sync']['id']
+        self.assertEqual(self.post('/api/admin/playlists',dict(action='remove',code=code,playlist=code),self.admin)[0],200)
+        self.assertIsNone(jobs.status(code,removed))
+        self.assertFalse(jobs.process_one())
+        self.assertEqual(self.post(path,payload,self.seller)[0],400)
+        new_response=self.post(path,dict(payload,request_id='async-test-owner-change'),self.seller)
+        self.assertEqual(new_response[0],202,new_response[1])
+        with server.connect() as db:db.execute('UPDATE client_meta SET group_id=NULL WHERE code=?',(code,))
+        self.assertTrue(jobs.process_one())
+        self.assertEqual(jobs.status(code,new_response[1]['catalog_sync']['id'])['state'],'failed')
+        self.assertEqual(self.state(),(2,0))
+        self.assertTrue(jobs.primary_removed(code))
+        self.assertFalse(jobs.store.summary(code)['version'])
+
+    def test_failed_enqueue_rolls_back_new_mac_and_job(self):
+        from unittest.mock import patch
+        jobs=server.CATALOG_V3; original=jobs.queue_activation
+        def fail(*args,**kwargs):
+            original(*args,**kwargs)
+            raise ValueError('Falha simulada da fila')
+        mac='06:D5:D4:BB:50:70'
+        body=dict(action='activate',code=mac,request_id='async-rollback-new-mac',
+                  m3u_url=URL,server_first=True)
+        with patch.object(jobs,'queue_activation',side_effect=fail):
+            self.assertEqual(self.post('/api/admin/monthly',body,self.admin)[0],400)
+        with server.connect() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM android_device_cloud WHERE native_mac=?',(mac,)).fetchone())
+            self.assertFalse(db.execute('SELECT 1 FROM panel_activation_receipts').fetchone())
+            self.assertFalse(db.execute('SELECT 1 FROM monthly_operations').fetchone())
+        with jobs.store.connect() as db:self.assertFalse(db.execute('SELECT 1 FROM import_jobs').fetchone())
+
     def test_frontend_and_monthly_replace(self):
         with sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
@@ -121,8 +191,9 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(len(posts),before)
             field.fill(URL)
             page.click('#activate')
-            expect(page.locator('#activationStatus')).to_contain_text('Ativação registrada')
+            expect(page.locator('#activationStatus')).to_contain_text('Lista enviada')
             expect(field).to_have_value('')
+            self.assertTrue(server.CATALOG_V3.process_one())
             wallet,expiry=self.state()
             self.assertEqual(wallet,2)
             old=server.CATALOG_V3.store.summary(self.device['code'])['version']
@@ -130,7 +201,8 @@ class ActivationTests(unittest.TestCase):
             expect(page.locator('#activationCode')).to_have_value(self.device['code'])
             field.fill(URL+'2')
             page.click('#activate')
-            expect(page.locator('#activationStatus')).to_contain_text('Ativação registrada')
+            expect(page.locator('#activationStatus')).to_contain_text('Lista enviada')
+            self.assertTrue(server.CATALOG_V3.process_one())
             self.assertNotEqual(server.CATALOG_V3.store.summary(self.device['code'])['version'],old)
             self.assertEqual(self.state(),(2,expiry+30*86400))
             self.assertFalse(errors)
@@ -151,8 +223,10 @@ class ActivationTests(unittest.TestCase):
             page.goto(self.origin+'/admin/monthly?code='+self.device['code'])
             page.locator('#m3uUrl').fill(URL)
             page.click('#activate')
-            expect(page.locator('#activationStatus')).to_contain_text('Ativação registrada')
+            expect(page.locator('#activationStatus')).to_contain_text('Lista enviada')
             expect(page.locator('#m3uUrl')).to_have_value('')
+            self.assertTrue(server.CATALOG_V3.process_one())
+            expect(page.locator('#activationStatus')).to_contain_text('Ativação registrada')
             revision=server.CATALOG_V3.store.summary(self.device['code'])['version']
             balance,expiry=self.state()
             self.assertEqual(balance,2)

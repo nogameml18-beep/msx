@@ -38,7 +38,7 @@ def with_msx_intent_search(html):
         ("version:revision,query:term,kind:state.kind,cursor:state.cursor,limit:cap",
          "version:revision,query:lookup,kind:state.kind,cursor:state.cursor,limit:cap"),
         ("pageV3(state.kind,'',term,state.cursor||0,cap)", "pageV3(state.kind,'',lookup,state.cursor||0,cap)"),
-        ("i.group=i.category_name}add(i)", "i.group=i.category_name}if(wvMsxIntentMatches(i,intent))add(i)"),
+        ("var k=itemKey(i);if(!seen[k])", "if(!wvMsxIntentMatches(i,intent))return;var k=itemKey(i);if(!seen[k])"),
     )
     for old, new in edits:
         if html.count(old) != 1:

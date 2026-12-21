@@ -1,0 +1,30 @@
+'use strict';
+const {readFileSync}=require('node:fs');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const source=readFileSync('server.py','utf8');
+const start=source.indexOf('function homeSnapshotStore(');
+const end=source.indexOf('function homeSnapshotWrite(',start);
+assert(start>=0&&end>start);
+const rows=new Map(),now=Date.now(),prefix='wv_home_snapshot_v1:';
+const area={get length(){return rows.size},key:i=>[...rows.keys()][i]||null,
+  getItem:k=>rows.get(k)||null,removeItem:k=>rows.delete(k)};
+const box={HOME_SNAPSHOT:prefix,HOME_SNAPSHOT_AGE:86400000,window:{localStorage:area},
+  localWrite:(k,v)=>{rows.set(k,JSON.stringify(v));return true}};
+vm.runInNewContext(source.slice(start,end),box);
+rows.set('wv_device_token','auth');
+rows.set('wv_profiles_v1:valid','profiles');
+rows.set('wv_cloud_outbox:valid','outbox');
+rows.set(prefix+'expired',JSON.stringify({at:now-90000000}));
+rows.set(prefix+'oversized','X'.repeat(40000));
+for(let i=0;i<9;i++)rows.set(prefix+i,JSON.stringify({at:now-1000+i}));
+assert(box.homeSnapshotStore(prefix+'latest',{at:now}));
+assert.equal([...rows.keys()].filter(k=>k.startsWith(prefix)).length,6);
+assert(rows.has(prefix+'8'));assert(!rows.has(prefix+'0'));
+assert(!rows.has(prefix+'expired'));assert(!rows.has(prefix+'oversized'));
+assert.equal(box.homeSnapshotStore(prefix+'huge',{at:now,rows:'x'.repeat(45000)}),false);
+assert(!rows.has(prefix+'huge'));
+assert.equal(rows.get('wv_device_token'),'auth');
+assert.equal(rows.get('wv_profiles_v1:valid'),'profiles');
+assert.equal(rows.get('wv_cloud_outbox:valid'),'outbox');
+console.log('Home cache size, LRU and session/profile preservation passed');
