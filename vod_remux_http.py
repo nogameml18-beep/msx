@@ -7,13 +7,14 @@ import re
 import secrets
 import select
 import socket
+import sqlite3
 import threading
 import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from tv_media_relay import NATIVE_PREFIX, OriginFailure, native_range
+from tv_media_relay import PREFIX as TV_MEDIA_PREFIX, NATIVE_PREFIX, OriginFailure, native_range
 from vod_remux import RemuxEngine, RemuxError, diagnostic, log_outcome
 
 PREFIX='/api/device/vod/remux/'
@@ -21,6 +22,7 @@ TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
 SESSION=re.compile(r'[A-Za-z0-9_-]{20,64}')
 ATTEMPT=re.compile(r'[0-9a-f]{32}')
 NATIVE_RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:mkv|mp4|m4v|webm|avi|mov|mpg|mpeg|ts)')
+LIVE_RESOURCE=re.compile(r'[a-f0-9]{32}\.ts')
 FILES={'index.m3u8':'application/vnd.apple.mpegurl','init.mp4':'video/mp4'}
 SEGMENT=re.compile(r'seg-\d{6}\.(?:m4s|ts)')
 CONFIG_LOCK=threading.RLock()
@@ -48,6 +50,7 @@ class Session:
     compat: bool = False
     info: object = None
     provider: str = ''
+    live: bool = False
 
 
 class InternalInput:
@@ -118,6 +121,40 @@ class RelayAccess:
         # Do not use ticket, revision or title here, or log any identifiers.
         return digest(repr((row.owner or row.device,url.hostname,url.port or (443 if url.scheme=='https' else 80))))
 
+    @staticmethod
+    def playback_host_key(upstream):
+        hostname=urlsplit(upstream).hostname
+        return digest('media-host:'+hostname.rstrip('.').lower().encode('idna').decode('ascii'))
+
+    def playback_host_check(self,key,*,upstream=None,catalog_connect=None):
+        self.provider_check(key)
+        if upstream and catalog_connect:
+            from xtream_sync import media_host_retry_after
+            try:remaining=media_host_retry_after(catalog_connect,upstream)
+            except sqlite3.Error:return  # keep the process-local gate usable
+            if remaining>0:raise ProviderLimited(remaining)
+
+    @contextlib.contextmanager
+    def playback_host(self,key,*,upstream=None,catalog_connect=None):
+        # Gate new live/HLS connections, but do not serialize segment downloads
+        # or hold up other viewers behind one continuous live stream.
+        self.playback_host_check(key,upstream=upstream,catalog_connect=catalog_connect)
+        try:
+            yield
+        except OriginFailure as error:
+            if error.status!=429:raise
+            with self.condition:
+                for stale, (_,_,expiry) in tuple(self.cooldowns.items()):
+                    if time.monotonic()>=expiry:del self.cooldowns[stale]
+                limited=(ProviderLimited(max(3,error.retry_after))
+                         if len(self.cooldowns)>=1024 and key not in self.cooldowns
+                         else self._rate_limited(key,error))
+            if upstream and catalog_connect:
+                from xtream_sync import note_media_host_throttle
+                try:note_media_host_throttle(catalog_connect,upstream,limited.remaining)
+                except sqlite3.Error:pass
+            raise limited from None
+
     def provider_check(self,key):
         with self.condition:
             until,_,_=self.cooldowns.get(key,(0,0,0))
@@ -128,7 +165,7 @@ class RelayAccess:
         now=time.monotonic()
         _,hits,expires=self.cooldowns.get(key,(0,0,0))
         hits=min(5,hits+1) if now<expires else 1
-        delay=max(error.retry_after,3*2**(hits-1)+secrets.randbelow(500)/1000)
+        delay=max(error.retry_after,self.cooldowns.get(key,(0,0,0))[0]-now,3*2**(hits-1)+secrets.randbelow(500)/1000)
         self.cooldowns[key]=(now+delay,hits,now+delay+120)
         return ProviderLimited(delay)
 
@@ -305,9 +342,9 @@ class RemuxHttp:
 
     @staticmethod
     @contextlib.contextmanager
-    def grant(h,tickets,input_ref,owner,*,allow_manifest=False):
+    def grant(h,tickets,input_ref,owner,*,allow_manifest=False,live=False):
         ticket,filename=input_ref
-        with tickets.lease(ticket,filename,h.authorized_tv_media,native=True) as (row,upstream,is_manifest):
+        with tickets.lease(ticket,filename,h.authorized_tv_media,native=not live) as (row,upstream,is_manifest):
             if row.root!=filename or is_manifest and not allow_manifest or not secrets.compare_digest(row.tokenhash,owner):
                 raise PermissionError('Sessão de vídeo inválida')
             yield row,upstream
@@ -333,14 +370,14 @@ class RemuxHttp:
     @contextlib.contextmanager
     def prepare(self,source,owner,offset,attempt,action):
         with self.lock:
-            if action in ('start','compat') and attempt and self._is_cancelled(owner,attempt):
+            if action in ('start','compat','live') and attempt and self._is_cancelled(owner,attempt):
                 raise RemuxError('attempt_cancelled')
             # An already-open progressive Range may survive video.load().
             # Supersede its sockets, then let loopback wait for actual release.
             # Never replace an upstream connection by opening another in parallel.
             for reader in tuple(self.original_readers.get(source,())):
                 reader.cancel(client=True)
-            if action in ('start','compat'):
+            if action in ('start','compat','live'):
                 start=self.starts.get(owner)
                 if not start or (start.source,start.offset)!=(source,offset):
                     start=Start(source,offset)
@@ -379,6 +416,56 @@ class RemuxHttp:
             self.cancelled.popitem(last=False)
         return (owner,attempt) in self.cancelled
 
+    def start_live(self,h,origin,data,tickets,owner):
+        raw=data.get('relay_url')
+        attempt=data.get('attempt')
+        prefix=origin+TV_MEDIA_PREFIX
+        if (set(data)!={'token','relay_url','attempt'} or not isinstance(attempt,str) or not ATTEMPT.fullmatch(attempt)
+                or not isinstance(raw,str) or len(raw)>400 or not raw.startswith(prefix)):
+            return h.send(400,{'error':'Referência de TV ao vivo inválida'})
+        ref=raw[len(prefix):].split('/')
+        if len(ref)!=2 or not TOKEN.fullmatch(ref[0]) or not LIVE_RESOURCE.fullmatch(ref[1]):
+            return h.send(400,{'error':'Referência de TV ao vivo inválida'})
+        if not h.rate(('live-remux',owner),24,60) or not h.rate('live-remux-global',180,60):
+            return h.send(429,{'error':'Aguarde antes de tentar novamente'},headers={'Retry-After':'3'})
+        try:
+            with self.grant(h,tickets,ref,owner,live=True) as (row,upstream):
+                source=self.source_key(row,upstream)
+                provider=self.access.playback_host_key(upstream)
+            self.access.provider_check(provider)
+            with self.prepare(source,owner,0,attempt,'live') as start, self.lock:
+                if self.starts.get(owner) is not start or self._is_cancelled(owner,attempt):
+                    raise RemuxError('attempt_cancelled')
+                sid=None
+                for stale,entry in tuple(self.sessions.items()):
+                    state,_=self.engine.result(stale,owner=entry.owner)
+                    if state=='missing':
+                        self.sessions.pop(stale,None)
+                    elif state!='failed' and entry.live and entry.owner==owner:
+                        if (entry.ticket,entry.resource)==tuple(ref):
+                            if len(entry.attempts)>=16 and attempt not in entry.attempts:
+                                raise RemuxError("busy")
+                            entry.attempts.add(attempt)
+                            sid=stale
+                        else:
+                            self.sessions.pop(stale,None)
+                            self.engine.stop(stale,owner=owner)
+                if sid is None:
+                    self.access.provider_check(provider)
+                    sid=self.engine.start_live(self.loopback+TV_MEDIA_PREFIX+'/'.join(ref),owner=owner)
+                    self.sessions[sid]=Session(owner,*ref,{attempt},source,0,provider=provider,live=True)
+            return h.send(200,{'url':origin+PREFIX+sid+'/index.m3u8','session':sid,'transport':'mpegts'},
+                          headers={'Cache-Control':'private, no-store'})
+        except PermissionError:return h.send(403,{'error':'Sessão de vídeo inválida'})
+        except ProviderLimited as error:return provider_reply(h,error)
+        except RemuxError as error:
+            code=diagnostic(error.code)
+            status=409 if code=='attempt_cancelled' else 503 if code in ('busy','storage') else 502
+            return h.send(status,{'error':'Não foi possível preparar TV ao vivo','diagnostic':code},
+                          headers={'Retry-After':'3'} if status==503 else None)
+        except (OSError,RuntimeError,ValueError):
+            return h.send(503,{'error':'Preparação de TV ao vivo temporariamente indisponível'})
+
     def post(self,h,path,data,tickets):
         try:origin=h.origin()
         except (PermissionError,ValueError):return h.send(403,{'error':'Origem não autorizada'})
@@ -388,6 +475,7 @@ class RemuxHttp:
             return h.send(403,{'error':'Sessão de vídeo inválida'})
         owner=digest(token)
         action=path.removeprefix(PREFIX)
+        if action=='live':return self.start_live(h,origin,data,tickets,owner)
         if action in ('stop','status'):
             sid=data.get('session')
             attempt=data.get('attempt')
@@ -525,7 +613,7 @@ class RemuxHttp:
                             # tombstone TTL. A seek only replaces active jobs.
                             if state=='missing':
                                 self.sessions.pop(stale,None)
-                            elif state!='failed' and entry.owner==owner:
+                            elif state!='failed' and not entry.live and entry.owner==owner:
                                 if (entry.source,entry.offset,entry.compat)==(source,offset,action=='compat'):
                                     entry.attempts.add(attempt)
                                     sid=stale
@@ -592,7 +680,7 @@ class RemuxHttp:
         if not entry:return h.send(404,b'','text/plain')
         owner,ticket,resource=entry.owner,entry.ticket,entry.resource
         try:
-            with self.grant(h,tickets,(ticket,resource),owner):pass
+            with self.grant(h,tickets,(ticket,resource),owner,live=entry.live):pass
         except PermissionError:
             self.stop_for_ticket(ticket,owner)
             return h.send(403,b'','text/plain')
@@ -614,8 +702,8 @@ class RemuxHttp:
             return h.send(503 if headers else 404,b'','text/plain',headers)
         with handle:
             try:
-                with self.grant(h,tickets,(ticket,resource),owner) as (row,_):
-                    if h.command=='GET' and name.startswith('seg-'):row.vod_playback_attempted=True
+                with self.grant(h,tickets,(ticket,resource),owner,live=entry.live) as (row,_):
+                    if not entry.live and h.command=='GET' and name.startswith('seg-'):row.vod_playback_attempted=True
             except PermissionError:
                 self.stop_for_ticket(ticket,owner)
                 return h.send(403,b'','text/plain')
@@ -679,7 +767,7 @@ def for_handler(h,create=False,server_class=None):
             class RemuxInput(h.__class__):
                 def do_GET(self):
                     path=urlsplit(self.path).path
-                    if not path.startswith(NATIVE_PREFIX):return self.send(404,b'','text/plain')
+                    if not path.startswith(NATIVE_PREFIX) and not re.fullmatch(re.escape(TV_MEDIA_PREFIX)+TOKEN.pattern+'/'+LIVE_RESOURCE.pattern,path):return self.send(404,b'','text/plain')
                     service=self.server.wv_remux
                     if not service.internal_allowed(self,self.headers.get_all('X-WV-Remux-Input',[])):
                         return self.send(403,b'','text/plain')

@@ -59,7 +59,7 @@ class KindIsolationTests(unittest.TestCase):
             path=Path(tmp)/'catalog.sqlite3'
             store=CatalogStore(path)
             # Previous engine trusted the title/group before transport evidence.
-            with patch('catalog_store.classify',return_value='movie'):
+            with patch('catalog_store._classify_path',return_value='movie'):
                 old=store.import_stream('device',playlist(),scope='https://provider.example:443')
             with store.connect() as db:
                 if 'kind_epoch' in {row['name'] for row in db.execute('PRAGMA table_info(catalog_versions)')}:

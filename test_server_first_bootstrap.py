@@ -99,6 +99,35 @@ class ServerFirstBootstrapTests(unittest.TestCase):
         self.assertEqual(body['revision'],body['bootstrap_ready_revision'])
         self.assertNotIn('bootstrap_snapshot',body)
 
+    def test_all_failed_status_is_sanitized_and_published_index_still_wins(self):
+        device=self.device['code']
+        one=self.catalog.add_playlist(device,'Primeira','https://example.invalid/failure.m3u')
+        two=self.catalog.add_playlist(device,'Segunda','https://example.invalid/other.m3u')
+        with self.catalog.store.connect() as db:
+            db.execute("UPDATE import_jobs SET state='failed',message=? WHERE id=?",
+                       ('https://example.invalid/secret-token',one['id']))
+            db.execute("INSERT INTO catalog_import_errors(job,code) VALUES (?,?)",(one['id'],'timeout'))
+        waiting=self.request(entry_diagnostics=True,bootstrap_preview=True)[1]
+        self.assertEqual(waiting['catalog_state'],'loading')
+        self.assertNotIn('catalog_failure',waiting)
+        with self.catalog.store.connect() as db:
+            db.execute("UPDATE import_jobs SET state='failed',updated=?,message=? WHERE id=?",
+                       (int(time.time())+1,'https://example.invalid/secret-token',two['id']))
+            db.execute("INSERT INTO catalog_import_errors(job,code) VALUES (?,?)",(two['id'],'upstream_429'))
+            db.execute("INSERT INTO catalog_import_wait(job,cooldown_until) VALUES (?,?)",(two['id'],time.time()+40))
+        failed=self.request(entry_diagnostics=True,bootstrap_preview=True)[1]
+        self.assertEqual(failed['status'],'active')
+        self.assertEqual(failed['catalog_state'],'failed')
+        self.assertEqual(failed['catalog_failure']['code'],'http_429')
+        self.assertIn(failed['catalog_failure']['retry_after_seconds'],range(1,41))
+        self.assertNotIn('secret-token',json.dumps(failed))
+        self.assertNotIn('catalog_failure',self.request()[1])
+        self.catalog.store.import_stream(device,io.BytesIO(b'#EXTM3U\n#EXTINF:-1,Canal preservado\nhttps://example.invalid/live/demo.m3u8\n'))
+        warm=self.request(entry_diagnostics=True,bootstrap_preview=True)[1]
+        self.assertEqual(warm['bootstrap_ready_revision'],warm['revision'])
+        self.assertTrue(warm['bootstrap_previous_in_use'])
+        self.assertNotIn('catalog_failure',warm)
+
     def test_revoked_and_detached_devices_never_receive_preview(self):
         with patch.object(self.catalog,'bootstrap_snapshot',return_value=self.preview,create=True) as preview:
             code=self.device['code']

@@ -70,7 +70,7 @@ class CatalogFullImportProgressTests(unittest.TestCase):
                 self.assertEqual(step['processed_items'], BATCH)
                 self.assertIsNone(step['counts'])
                 self.assertEqual(step['processed_counts'],
-                    {'live':1334,'movies':1333,'series':1333,'categories':3,'total':4000})
+                    {'live':(BATCH+2)//3,'movies':(BATCH+1)//3,'series':BATCH//3,'categories':3,'total':BATCH})
                 self.assertGreater(step['bytes_received'], 0)
                 self.assertEqual(step['bytes_total'], generated.expected)
                 self.assertLess(step['progress_percent'], 100)

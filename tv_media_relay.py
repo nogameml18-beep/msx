@@ -1,9 +1,12 @@
 """Bounded HTTPS gateway for device-authorized TV playback."""
+import base64
 import contextlib
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import re
+import select
 import secrets
 import socket
 import ssl
@@ -47,14 +50,19 @@ def low_latency_socket(sock):
     try:sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
     except (AttributeError,OSError):pass
 SESSION_SECONDS=4*3600
+START_SECONDS=90
 SESSION_BYTES=24*1024*1024*1024
 NATIVE_SESSION_BYTES=128*1024*1024*1024
 HOURLY_BYTES=128*1024*1024*1024
 MAX_SESSIONS=64
 MAX_REFS=4096
-URI=re.compile(r'(?:^|,)URI="([^"\r\n]+)"')
+ATTRIBUTE = re.compile(r'([A-Z0-9-]+)=("[^"\r\n]*"|[^,"\r\n]+)(,|$)')
+PLAYLIST_URI_TAGS={'#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF','#EXT-X-IMAGE-STREAM-INF'}
+HLS_TYPES={'application/vnd.apple.mpegurl','application/x-mpegurl','audio/mpegurl','audio/x-mpegurl'}
+TS_TYPES={'video/mp2t','video/mpegts','application/mp2t'}
+MEDIA_HEADERS=3*204+3
 URI_TAGS={'#EXT-X-KEY','#EXT-X-MAP','#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF',
-          '#EXT-X-SESSION-KEY','#EXT-X-SESSION-DATA'}
+          '#EXT-X-SESSION-KEY','#EXT-X-SESSION-DATA'} | PLAYLIST_URI_TAGS
 UNSUPPORTED={'#EXT-X-DEFINE','#EXT-X-CONTENT-STEERING','#EXT-X-PART','#EXT-X-PRELOAD-HINT',
              '#EXT-X-RENDITION-REPORT','#EXT-X-SKIP'}
 TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
@@ -107,12 +115,36 @@ def source_format(url):
     path=u.path.lower()
     # get.php is a catalogue, not a video endpoint.
     if path.endswith('/get.php'):return None
-    for ext,fmt in (('.m3u8','hls'),('.ts','ts'),('.mp4','mp4'),('.mkv','mkv')):
+    for ext,fmt in (('.m3u8','hls'),('.ts','ts'),('.mpegts','ts'),('.mp4','mp4'),('.mkv','mkv')):
         if path.endswith(ext):return fmt
     values=parse_qs(u.query).get('output',[])
     if len(values)==1:
         return {'mpegts':'ts','ts':'ts','hls':'hls','m3u8':'hls'}.get(values[0].lower())
     return None
+
+def sniff_format(response):
+    """Inspect authorized content only when the URL contains no format hint."""
+    kind=response.getheader('Content-Type','').split(';',1)[0].strip().lower()
+    if kind in HLS_TYPES:return 'hls'
+    if kind in TS_TYPES:return 'ts'
+    if kind and kind not in ('text/plain','application/octet-stream','binary/octet-stream'):
+        return None
+    data=bytearray()
+    read=getattr(response,'read1',response.read)
+    while len(data)<MEDIA_HEADERS:
+        chunk=read(MEDIA_HEADERS-len(data))
+        if not chunk:break
+        data.extend(chunk)
+        if data.startswith((b'#EXTM3U\n',b'#EXTM3U\r\n',b'\xef\xbb\xbf#EXTM3U\n',b'\xef\xbb\xbf#EXTM3U\r\n')):
+            return 'hls'
+        # Three successive sync bytes distinguish TS from a random binary payload.
+        for offset,stride in ((0,188),(4,192),(0,204)):
+            last=offset+2*stride
+            if len(data)>last and all(data[offset+i*stride]==0x47 for i in range(3)):
+                return 'ts'
+        if len(data)>=16 and data[0]!=0x47 and data[4]!=0x47:return None
+    return None
+
 
 def eligible_url(url):
     return source_format(url)=='hls'
@@ -136,6 +168,7 @@ class Session:
     vod_item:dict|None=field(default=None,repr=False)
     vod_playback_attempted:bool=False
     vod_uhd_probed:bool=False
+    start_by:float|None=None
 
 class MediaLimit(RuntimeError):
     def __init__(self,code):
@@ -145,6 +178,8 @@ class MediaLimit(RuntimeError):
 class HlsSessions:
     def __init__(self,clock=time.monotonic):
         self.clock=clock
+        # These capabilities live only as long as their in-memory sessions.
+        self._ticket_key=secrets.token_bytes(32)
         self.lock=threading.Lock()
         self.sessions={}
         self.inflight=0
@@ -154,7 +189,7 @@ class HlsSessions:
     def _sweep(self):
         now=self.clock()
         for k,row in list(self.sessions.items()):
-            if row.deadline<=now:
+            if row.deadline<=now or row.start_by is not None and row.start_by<=now:
                 self._drop(k)
         if now-self.hour>=3600:
             self.hour=now
@@ -191,13 +226,24 @@ class HlsSessions:
         with self.lock:
             row.sockets.discard(sock)
 
-    @staticmethod
-    def key(ticket):
+    def _ticket_tag(self,nonce):
+        return hmac.digest(self._ticket_key,b'whovision/tv-media/v1\0'+nonce,'sha256')[:16]
+
+    def _new_ticket(self):
+        nonce=secrets.token_bytes(16)
+        return base64.urlsafe_b64encode(nonce+self._ticket_tag(nonce)).rstrip(b'=').decode('ascii')
+
+    def key(self,ticket):
         if not isinstance(ticket,str) or not TOKEN.fullmatch(ticket):
             raise PermissionError('Sessão inválida')
-        return hashlib.sha256(ticket.encode()).hexdigest()
+        encoded=ticket.encode('ascii')
+        raw=base64.urlsafe_b64decode(encoded+b'=')
+        if (base64.urlsafe_b64encode(raw).rstrip(b'=')!=encoded
+                or not hmac.compare_digest(raw[16:],self._ticket_tag(raw[:16]))):
+            raise PermissionError('Sessão inválida')
+        return hashlib.sha256(raw).hexdigest()
 
-    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls',native_ext=None,force_logout_at=None,vod_item=None):
+    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls',native_ext=None,force_logout_at=None,vod_item=None,detected=False):
         u,_=validate_url(url)
         if mode not in ('xtream','m3u','legacy'):
             raise ValueError('Fonte de mídia inválida')
@@ -208,13 +254,16 @@ class HlsSessions:
             suffix='.'+native_ext
         else:
             formats={'hls':('hls','.m3u8'),'live_ts':('ts','.ts'),'mp4':('mp4','.mp4'),'mkv':('mkv','.mkv')}
-            if kind not in formats or source_format(url)!=formats[kind][0]:
+            if kind not in formats or (source_format(url)!=formats[kind][0] and not (
+                    detected and kind in ('hls','live_ts') and source_format(url) is None)):
                 raise ValueError('Fonte HLS inválida')
             manifest=kind=='hls';suffix=formats[kind][1]
-        ticket=secrets.token_urlsafe(32)
+        ticket=self._new_ticket()
         native=native_ext is not None
-        row=Session(device,tokenhash,owner,revision,mode,self.clock()+SESSION_SECONDS,key=self.key(ticket),
-                    native=native,force_logout_at=force_logout_at,vod_item=vod_item)
+        now=self.clock()
+        row=Session(device,tokenhash,owner,revision,mode,now+SESSION_SECONDS,key=self.key(ticket),
+                    native=native,force_logout_at=force_logout_at,vod_item=vod_item,
+                    start_by=now+START_SECONDS if not native and kind in ('hls','live_ts') else None)
         with self.lock:
             self._sweep()
             # A stale preview preparation can finish after fullscreen starts.
@@ -243,13 +292,13 @@ class HlsSessions:
                 raise PermissionError('Sessão inválida')
         # Authorization may touch the DB. Never hold the relay mutex across it.
         if not authorize(row):raise PermissionError('Sessão inválida')
-        new_ticket=secrets.token_urlsafe(32)
+        new_ticket=self._new_ticket()
         with self.lock:
             self._sweep()
             if self.sessions.get(key) is not row:raise PermissionError('Sessão inválida')
             # Preserve the accounting and lifetime; reload must not bypass limits.
             fresh=Session(row.device,row.tokenhash,row.owner,row.revision,row.mode,row.deadline,
-                          used=row.used,key=self.key(new_ticket),root=root)
+                          used=row.used,key=self.key(new_ticket),root=root,start_by=row.start_by)
             for ref in (root,ident):
                 fresh.refs[ref]=row.refs[ref]
                 fresh.reverse[row.refs[ref]]=ref
@@ -304,6 +353,14 @@ class HlsSessions:
         try:
             if not authorize(row):
                 raise PermissionError('Sessão inválida')
+            with self.lock:
+                now=self.clock()
+                if (self.sessions.get(key) is not row or row.deadline<=now
+                        or row.start_by is not None and row.start_by<=now):
+                    raise PermissionError('Sessão inválida')
+                # Only successful first use turns the starter into the
+                # existing, longer ongoing viewing lease.
+                row.start_by=None
             yield row,url,manifest
         finally:
             with self.lock:
@@ -325,7 +382,7 @@ def rewrite_manifest(data,base,register):
             raise ValueError('Referência HLS inválida')
         target=urljoin(base,value)
         validate_url(target)
-        return register(target,playlist or urlsplit(target).path.lower().endswith('.m3u8'))
+        return register(target,playlist or source_format(target)=='hls')
     for raw in lines:
         line=raw.strip()
         if not line:
@@ -340,14 +397,36 @@ def rewrite_manifest(data,base,register):
             raise ValueError('Variante HLS não suportada no piloto')
         if tag=='#EXT-X-STREAM-INF':
             next_playlist=True
-        if sep and re.search(r'(?:^|,)[A-Z0-9-]*URI\s*=',attrs):
-            if tag not in URI_TAGS or not URI.search(attrs):
-                raise ValueError('Atributo HLS não suportado')
-            if tag in ('#EXT-X-KEY','#EXT-X-SESSION-KEY'):
-                if re.search(r'(?:^|,)KEYFORMAT="(?!identity")',attrs):
+        if tag=='#EXTINF' and sep:
+            # The segment title is optional and can contain private text.
+            line=tag+':'+attrs.split(',',1)[0]+','
+        elif tag in URI_TAGS and sep:
+            fields=[]
+            cursor=0
+            seen=set()
+            for match in ATTRIBUTE.finditer(attrs):
+                name,value,separator=match.groups()
+                if match.start()!=cursor or name in seen or separator and match.end()==len(attrs):
+                    raise ValueError('Atributos HLS inválidos')
+                cursor=match.end()
+                seen.add(name)
+                if name=='KEYFORMAT' and value!='"identity"' and tag in ('#EXT-X-KEY','#EXT-X-SESSION-KEY'):
                     raise ValueError('DRM não suportado neste transporte')
-            attrs=URI.sub(lambda m:m.group(0).replace('"'+m.group(1)+'"','"'+register_uri(m.group(1),tag in ('#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF'))+'"'),attrs)
-            line=tag+':'+attrs
+                if name.endswith('URI'):
+                    if name!='URI' or not value.startswith('"'):
+                        raise ValueError('Atributo HLS não suportado')
+                    value='"'+register_uri(value[1:-1],tag in PLAYLIST_URI_TAGS)+'"'
+                elif '://' in value or '{$' in value:
+                    raise ValueError('Atributo HLS não suportado')
+                fields.append(name+'='+value)
+            if cursor!=len(attrs):
+                raise ValueError('Atributos HLS inválidos')
+            line=tag+':'+','.join(fields)
+        elif not line.startswith(('#EXTM3U','#EXT')):
+            # Ordinary origin comments need not travel to the client.
+            continue
+        elif sep and (re.search(r'(?:^|,)[A-Z0-9-]*URI\s*=',attrs) or '://' in attrs or '{$' in attrs):
+            raise ValueError('Atributo HLS não suportado')
         out.append(line)
     result=('\n'.join(out)+'\n').encode('utf-8')
     if len(result)>MANIFEST_MAX:
@@ -377,6 +456,109 @@ def retry_after_seconds(headers, now=None):
     return max(delays,default=0)
 
 
+class DownstreamDisconnect:
+    """Cancel an idle live origin read when the downstream socket hangs up."""
+
+    def __init__(self, client):
+        self.client=client
+        self.lock=threading.Lock()
+        self.finished=threading.Event()
+        self.origin=None
+        self.closed=False
+
+    def __enter__(self):
+        if hasattr(select,'poll'):
+            threading.Thread(target=self._watch,daemon=True).start()
+        return self
+
+    def __exit__(self,*exc):
+        self.finished.set()
+
+    def _watch(self):
+        flags=select.POLLHUP|select.POLLERR|getattr(select,'POLLRDHUP',0)
+        poller=select.poll()
+        try:poller.register(self.client,flags)
+        except (OSError,ValueError):return
+        while not self.finished.is_set():
+            try:events=poller.poll(100)
+            except (OSError,ValueError):return
+            if events and not self.finished.is_set():
+                with self.lock:
+                    if self.finished.is_set():return
+                    self.closed=True
+                    if self.origin is not None:
+                        try:self.origin.shutdown(socket.SHUT_RDWR)
+                        except OSError:pass
+                return
+
+    def track(self, sock):
+        with self.lock:
+            if self.closed:
+                sock.close()
+                raise ConnectionAbortedError('Cliente desconectado')
+            self.origin=sock
+
+    def untrack(self, sock):
+        with self.lock:
+            if self.origin is sock:self.origin=None
+
+
+class SegmentConnections:
+    """Global idle budget; revalidate and pin DNS before taking a socket."""
+
+    def __init__(self, *, clock=time.monotonic):
+        self.clock=clock
+        self.lock=threading.Lock()
+        self.idle=[]
+        self.reaper=None
+
+    def _expire(self, now):
+        current=[]
+        for key,deadline,conn in self.idle:
+            if now<deadline:current.append((key,deadline,conn))
+            else:conn.close()
+        self.idle=current
+
+    def take(self, key):
+        with self.lock:
+            self._expire(self.clock())
+            while any(entry[0]==key for entry in self.idle):
+                i=next(i for i in range(len(self.idle)-1,-1,-1) if self.idle[i][0]==key)
+                conn=self.idle.pop(i)[2]
+                try:
+                    # An idle readable socket has EOF or unexpected data, so
+                    # discard it rather than attempting to reuse it.
+                    if conn.sock is not None and not select.select([conn.sock],[],[],0)[0]:
+                        return conn
+                except (OSError,ValueError):pass
+                conn.close()
+        return None
+
+    def _reap(self):
+        with self.lock:
+            self.reaper=None
+            self._expire(self.clock())
+            self._schedule_reap()
+
+    def _schedule_reap(self):
+        if self.reaper is None and self.idle:
+            delay=max(.01,self.idle[0][1]-self.clock())
+            self.reaper=threading.Timer(delay,self._reap)
+            self.reaper.daemon=True
+            self.reaper.start()
+
+    def put(self, key, conn):
+        with self.lock:
+            now=self.clock()
+            self._expire(now)
+            if len(self.idle)>=16:self.idle.pop(0)[2].close()
+            self.idle.append((key,now+4,conn))
+            self._schedule_reap()
+
+
+SEGMENT_CONNECTIONS=SegmentConnections()
+
+
 @contextlib.contextmanager
 def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=False,on_socket=None,off_socket=None,native=False,method='GET'):
     """Follow only explicit bounded redirects, revalidating and pinning public DNS at every hop.
@@ -387,14 +569,22 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
     opened=None
     response=None
     current=url
+    pool_key=None
+    complete=False
     try:
         for hop in range(4):
             try:u,port=validate_url(current)
             except ValueError:raise OriginFailure('INVALID_TARGET') from None
             try:ip=public_addresses(u.hostname,port)
             except ValueError:raise OriginFailure('DNS_OR_NONPUBLIC') from None
-            conn=(http.client.HTTPSConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT,context=ssl.create_default_context())
-                  if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT))
+            pool_key=(u.scheme,u.hostname,port,ip) if is_segment and method=='GET' else None
+            conn=SEGMENT_CONNECTIONS.take(pool_key) if pool_key else None
+            if conn is None:
+                conn=(http.client.HTTPSConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT,context=ssl.create_default_context())
+                      if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT))
+            else:
+                opened=conn.sock
+                if on_socket:on_socket(opened)
             def connect_pinned(address,timeout=None,source_address=None):
                 nonlocal opened
                 opened=socket.create_connection((ip,port),CONNECT_TIMEOUT,source_address)
@@ -403,7 +593,7 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
                 if on_socket:on_socket(opened)
                 return opened
             conn._create_connection=connect_pinned
-            if on_socket and u.scheme=='https':
+            if on_socket and u.scheme=='https' and conn.sock is None:
                 connect_tls=conn.connect
                 def track_tls():
                     nonlocal opened
@@ -438,6 +628,9 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
             for name in ('content-length','content-range','content-encoding','transfer-encoding'):
                 if sum(k.lower()==name for k,v in raw)>1:
                     raise ValueError('Cabeçalhos ambíguos')
+            if (response.getheader('Content-Length') is not None and
+                    response.getheader('Transfer-Encoding') is not None):
+                raise ValueError('Transferência de mídia ambígua')
             if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
                 raise ValueError('Codificação inválida')
             if native and range_header and response.status==416:
@@ -459,7 +652,9 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
                 raise OriginFailure('UNEXPECTED_PARTIAL',response.status)
             if live and opened is not None:response._wv_live_socket=opened
             yield response,current
+            complete=True
             return
+    except PermissionError:raise
     except ssl.SSLError:
         raise OriginFailure('TLS_FAILURE') from None
     except TimeoutError:
@@ -468,9 +663,19 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
         raise OriginFailure('ORIGIN_IO') from None
     finally:
         if opened is not None and off_socket:off_socket(opened)
+        reusable=(complete and pool_key and response is not None and response.isclosed()
+                  and (response.length is None or response.length==0) and not response.will_close
+                  and conn is not None and conn.sock is opened and opened is not None)
         if response:response.close()
-        if conn:conn.close()
-        if opened is not None:opened.close()
+        if reusable:
+            # The connection object must not retain a session callback from
+            # an idle socket. A subsequent checkout installs fresh pinning.
+            del conn._create_connection
+            if 'connect' in conn.__dict__:del conn.connect
+            SEGMENT_CONNECTIONS.put(pool_key,conn)
+        else:
+            if conn:conn.close()
+            if opened is not None:opened.close()
 
 @contextlib.contextmanager
 def native_file_response(url,range_header=None,*,method='GET',**kwargs):
@@ -585,7 +790,9 @@ def stream_media(response,charge,authorize,*,live=False):
         size=INITIAL_CHUNK if warmup>0 else CHUNK
         chunk=read(size if remaining is None else min(size,remaining))
         if first is not None:
-            first.settimeout(ORIGIN_TIMEOUT)
+            # http.client may close its original socket as soon as a
+            # finite TS resource is drained, even during the first read.
+            if not getattr(response,'isclosed',lambda:False)():first.settimeout(ORIGIN_TIMEOUT)
             first=None
         warmup-=len(chunk)
         if not chunk:

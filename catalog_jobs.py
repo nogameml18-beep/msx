@@ -48,6 +48,17 @@ QUOTA_MESSAGES = {
     'storage': 'Limite de armazenamento atingido; a revisão não foi publicada.',
     'catalog_capacity': 'A lista excedeu os limites de sincronização; a revisão não foi publicada.',
 }
+PANEL_FAILURE_MESSAGES = {
+    'upstream_429':'Provedor limitou acesso (HTTP 429)',
+    'storage':'Espaço insuficiente no catálogo do servidor',
+    'timeout':'Tempo limite ao baixar a lista',
+    'upstream_401':'Credencial ou URL inválida',
+    'upstream_403':'Credencial ou URL inválida',
+    'upstream_404':'Credencial ou URL inválida',
+    'invalid_source':'Credencial ou URL inválida',
+    'incomplete':'Download da lista incompleto',
+    'catalog_capacity':'A lista excedeu o limite do catálogo',
+}
 
 
 class CatalogStoragePressure(ValueError):
@@ -327,6 +338,12 @@ class CatalogJobs:
                     not_before INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS catalog_import_retry_expiry ON catalog_import_retry(expires);
+                CREATE TABLE IF NOT EXISTS catalog_panel_retry (
+                    owner TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    source TEXT NOT NULL, expected_revision TEXT NOT NULL, not_before INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS catalog_host_cooldown (
+                    host TEXT PRIMARY KEY, cooldown_until REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS catalog_storage_backoff (
                     job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
                     attempts INTEGER NOT NULL, not_before INTEGER NOT NULL
@@ -475,14 +492,18 @@ class CatalogJobs:
             rows.append(dict(p,count=a['count'] if a else 0,mode=a['mode'] if a else None,ready=bool(a),state=job['state'] if job else 'ready' if a else None,processed=job['count'] if job else 0))
         default=self._active(db,device)
         if default:rows.insert(0,dict(id=device,name='Lista principal',count=default['count'],mode=default['mode'],ready=True,state='ready'))
-        elif include_pending_primary and not self._removed_owner(db,device):
-            job=db.execute("SELECT state,count FROM import_jobs WHERE owner=? AND state IN ('queued','running','failed') "
-                           "ORDER BY created DESC,rowid DESC LIMIT 1",(device,)).fetchone()
+        elif include_pending_primary:
+            job=db.execute("""SELECT state,count FROM import_jobs WHERE owner=? AND state IN ('queued','running','failed')
+                AND (? OR EXISTS(SELECT 1 FROM catalog_activation_jobs a WHERE a.job=import_jobs.id))
+                ORDER BY created DESC,rowid DESC LIMIT 1""",(device,not self._removed_owner(db,device))).fetchone()
             if job:rows.insert(0,dict(id=device,name='Lista principal',count=0,mode=None,ready=False,
                                      state=job['state'],processed=job['count']))
         choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
         available=[r['id'] for r in rows if r['ready']]
         selected=None if choice and choice[0]=='!tv-detached' else choice[0] if choice and choice[0] in available else available[0] if available else None
+        if include_pending_primary:
+            for row in rows:
+                row.update(self._panel_failure(db,row['id']))
         return [dict(r,selected=r['id']==selected) for r in rows]
     def android_playlist_snapshot(self,device,*,active=True):
         with self.store.connect() as db:
@@ -537,6 +558,22 @@ class CatalogJobs:
           AND j.rowid=(SELECT x.rowid FROM import_jobs x WHERE x.owner=o.id ORDER BY x.created DESC,x.rowid DESC LIMIT 1)
         ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
                  j.updated DESC,j.rowid DESC LIMIT 1""",(device,device)).fetchone()
+
+    def entry_failure(self,db,device):
+        """Describe only a terminal job in the current authorized snapshot."""
+        job=self._entry_job(db,device)
+        if not job or job['state']!='failed':return None
+        row=db.execute("""SELECT e.code,w.cooldown_until,b.not_before,r.not_before AS retry_at
+            FROM media.import_jobs j
+            LEFT JOIN media.catalog_import_errors e ON e.job=j.id
+            LEFT JOIN media.catalog_import_wait w ON w.job=j.id
+            LEFT JOIN media.catalog_storage_backoff b ON b.job=j.id
+            LEFT JOIN media.catalog_import_retry r ON r.job=j.id
+            WHERE j.id=? AND j.state='failed'""",(job['id'],)).fetchone()
+        if not row:return None
+        deadline=max(row['cooldown_until'] or 0,row['not_before'] or 0,row['retry_at'] or 0)
+        return {'state':'failed','error_code':row['code'],
+                'retry_after_seconds':max(0,math.ceil(deadline-time.time())) or None}
 
     def activation_snapshot(self,db,device,legacy,*,diagnostics=False):
         # Same attached transaction as the license read. Neither legacy nor
@@ -923,6 +960,9 @@ class CatalogJobs:
                 db.execute("""INSERT OR REPLACE INTO catalog_import_retry
                     (job,source,expected_revision,expires,not_before,mode) VALUES (?,?,?,?,?,?)""",
                            (job['id'],secret,previous_revision,not_before+M3U_RETRY_SECONDS,not_before,mode))
+                if mode in ('m3u','xtream_refresh'):
+                    db.execute('INSERT OR REPLACE INTO catalog_panel_retry VALUES (?,?,?,?,?)',
+                               (job['owner'],job['id'],secret,previous_revision,not_before))
             else:
                 db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
 
@@ -1196,6 +1236,9 @@ class CatalogJobs:
         if isinstance(error,CatalogIntegrityError):return 'incomplete'
         if isinstance(error,ValueError):
             msg=str(error)
+            if msg in ('Catálogo M3U inválido','Envie o catálogo, não um manifesto HLS individual',
+                       'URL de catálogo inválida','URL de catálogo inválida ou porta não permitida'):
+                return 'invalid_source'
             if msg=='Transferência HTTP incompleta':return 'incomplete'
             if msg=='Tempo limite de importação atingido':return 'timeout'
             if msg in ('Limite do catálogo excedido','Catálogo excede o limite integral de entradas'):
@@ -1309,6 +1352,93 @@ class CatalogJobs:
     def retry_m3u_import(self,owner,job,*,authorize_source=None):
         """Re-enqueue only the owner's latest failed explicit M3U URL."""
         return self._retry_import(owner,job,authorize_source=authorize_source)
+
+    def _panel_retry_data(self,db,owner,job):
+        active=self._active(db,owner)
+        revision=active['id'] if active else ''
+        row=db.execute("""SELECT source,not_before FROM catalog_panel_retry
+                          WHERE owner=? AND job=? AND expected_revision=?""",(owner,job,revision)).fetchone()
+        if not row:
+            row=db.execute("""SELECT source,not_before FROM catalog_import_retry
+                WHERE job=? AND expected_revision=? AND mode IN ('m3u','xtream_refresh') AND expires>?""",
+                (job,revision,int(time.time()))).fetchone()
+        if not row:return None,None,None
+        try:
+            source=self.vault.open(row['source'],'retry:'+owner+':'+job)
+            url=source
+            if source.startswith('{'):
+                request=json.loads(source)
+                if (active is None or active['mode']!='xtream' or set(request)!={'type','revision','url'}
+                        or request['type']!='xtream-refresh' or request['revision']!=revision):
+                    return None,None,None
+                url=request['url']
+            validate_url(url)
+            host=SyncTransport._host(url)
+        except (ValueError,UnicodeError):
+            return None,None,None
+        cooldown=db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',(host,)).fetchone()
+        wait=db.execute('SELECT cooldown_until FROM catalog_import_wait WHERE job=?',(job,)).fetchone()
+        deadline=max(row['not_before'],wait[0] if wait else 0,cooldown[0] if cooldown else 0)
+        return source,url,max(0,math.ceil(deadline-time.time()))
+
+    def import_host_cooldown(self,url):
+        validate_url(url)
+        with self.store.connect() as db:
+            row=db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',
+                           (SyncTransport._host(url),)).fetchone()
+        return max(0,math.ceil(row[0]-time.time())) if row else 0
+
+    def _panel_failure(self,db,owner):
+        job=self._latest_job(db,owner)
+        if not job or job['state']!='failed':return {}
+        failure=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(job['id'],)).fetchone()
+        source,_,delay=self._panel_retry_data(db,owner,job['id'])
+        if delay is None:
+            wait=db.execute('SELECT cooldown_until FROM catalog_import_wait WHERE job=?',(job['id'],)).fetchone()
+            delay=max(0,math.ceil(wait[0]-time.time())) if wait else 0
+        return {'state':'failed','failure_reason':PANEL_FAILURE_MESSAGES.get(failure[0] if failure else None,
+                    'Não foi possível validar a lista'),'retry_after_seconds':delay,
+                'retry_job_id':job['id'] if source else None}
+
+    def retry_panel_import(self,db,device,owner,job,*,authorize_source):
+        # The panel holds the license transaction, with catalog attached as
+        # media. Membership, password and reseller DNS scope are rechecked.
+        if not db.in_transaction or self._removed_owner(db,owner) and owner!=device:
+            raise ValueError('Lista excluída')
+        if owner!=device and not db.execute('SELECT 1 FROM device_playlists WHERE id=? AND device=?',(owner,device)).fetchone():
+            raise ValueError('Lista não vinculada ao cliente')
+        latest=self._latest_job(db,owner)
+        if not latest or latest['id']!=job or latest['state']!='failed':
+            raise ValueError('A lista mudou; atualize a tela')
+        source,url,delay=self._panel_retry_data(db,owner,job)
+        if not source:raise ValueError('Importação não disponível para tentar novamente')
+        if delay:return None,delay
+        authorize_source(url)
+        if db.execute("""SELECT 1 FROM import_jobs WHERE state IN ('queued','running') AND
+            (owner=? OR owner IN (SELECT id FROM device_playlists WHERE device=?))""",(device,device)).fetchone():
+            raise ValueError('Já existe uma importação para este cliente')
+        if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
+            raise ValueError('Fila cheia; aguarde as importações atuais')
+        activation=db.execute('SELECT deletion_revision FROM catalog_activation_jobs WHERE job=?',(job,)).fetchone()
+        if self._removed_owner(db,owner) and not activation:raise ValueError('Lista excluída')
+        ident=uuid.uuid4().hex;now=int(time.time())
+        db.execute("""INSERT INTO import_jobs(id,owner,source,state,created,updated)
+                      VALUES (?,?,?,'queued',?,?)""",(ident,owner,self.vault.seal(source,'job:'+owner+':'+ident),now,now))
+        if activation:
+            self.require_primary_deletion_revision(db,device,activation['deletion_revision'])
+            intent=db.execute('SELECT payload FROM catalog_activation_intents WHERE job=?',(job,)).fetchone()
+            if not intent:raise ValueError('Ativação não disponível para tentar novamente')
+            payload=self.vault.open(intent['payload'],'activation:'+job)
+            db.execute('UPDATE catalog_activation_intents SET job=?,payload=? WHERE job=?',
+                (ident,self.vault.seal(payload,'activation:'+ident),job))
+            db.execute('UPDATE panel_activation_receipts SET job=? WHERE job=?',(ident,job))
+            db.execute('UPDATE catalog_activation_jobs SET job=? WHERE job=?',(ident,job))
+        db.execute('DELETE FROM catalog_panel_retry WHERE owner=?',(owner,))
+        db.execute('DELETE FROM catalog_import_retry WHERE job=?',(job,))
+        db.execute('INSERT INTO catalog_storage_backoff SELECT ?,attempts,0 FROM catalog_storage_backoff WHERE job=?',(ident,job))
+        db.execute('INSERT INTO catalog_import_refresh SELECT ?,revision FROM catalog_import_refresh WHERE job=?',(ident,job))
+        db.execute('UPDATE android_pending_playlist_apply SET job=? WHERE job=?',(ident,job))
+        return {'id':ident,'playlist':owner,'state':'queued'},0
 
     def retry_managed_import(self,owner,job):
         """Resume an authorized active-device sync from its sealed request."""
@@ -1494,6 +1624,7 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
                     self._write_import_progress(db,job['id'],'connecting')
                     db.execute('DELETE FROM catalog_import_retry WHERE expires<=?',(int(time.time()),))
+                    db.execute('DELETE FROM catalog_panel_retry WHERE owner=?',(job['owner'],))
                     db.execute('''DELETE FROM catalog_import_retry
                         WHERE job IN (SELECT id FROM import_jobs WHERE owner=?)''',(job['owner'],))
             except Exception as error:
@@ -1503,6 +1634,7 @@ class CatalogJobs:
             failed_stage=None
             observed=None
             retry_source=None
+            panel_source=None
             retry_request=None
             counters=None
             def sync_wait(until):
@@ -1558,6 +1690,7 @@ class CatalogJobs:
                     if request.get('type')=='xtream-refresh':
                         refresh_base=request['revision']
                         if refresh_base!=previous_revision:raise ValueError('Lista alterada')
+                        panel_source=source  # sealed refresh intent, not a new M3U activation
                         source=request['url']
                     elif request.get('type')=='migration':
                         migration=request
@@ -1593,6 +1726,7 @@ class CatalogJobs:
                             source,matched=resolve(request,authorized_probe,stop_on=stop_resolution)
                             retry_request=dict(request,urls=[matched])
                 validate_url(source)
+                if explicit_m3u:panel_source=source
                 if explicit_m3u:
                     with self.store.connect() as db:
                         hinted=db.execute('SELECT 1 FROM catalog_import_refresh WHERE job=?',(job['id'],)).fetchone()
@@ -1747,6 +1881,10 @@ class CatalogJobs:
                             (job,source,expected_revision,expires,not_before,mode) VALUES (?,?,?,?,?,?)""",
                             (job['id'],self.vault.seal(retry_source,'retry:'+job['owner']+':'+job['id']),previous_revision,
                              max(now,not_before)+M3U_RETRY_SECONDS,not_before,mode))
+                    if changed and panel_source:
+                        db.execute('INSERT OR REPLACE INTO catalog_panel_retry VALUES (?,?,?,?,?)',
+                            (job['owner'],job['id'],self.vault.seal(panel_source,'retry:'+job['owner']+':'+job['id']),
+                             previous_revision,not_before))
                     if code!='upstream_429' or not retry_source:
                         db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
             try:self.store.collect_inactive()

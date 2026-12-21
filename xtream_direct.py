@@ -170,7 +170,7 @@ class XtreamDirect:
                         hit_percent=round(100*m['hits']/requests,1) if requests else None,
                         fetch_mean_ms=round(1000*self.fetch_elapsed/completed,1) if completed else None)
 
-    def _request(self,source,action=None,*,max_bytes=MAX_RESPONSE,opener=None,**params):
+    def _request(self,source,action=None,*,max_bytes=MAX_RESPONSE,opener=None,retain_raw=True,**params):
         query=dict(source['auth'])
         if action:query['action']=action
         query.update(params)
@@ -182,8 +182,11 @@ class XtreamDirect:
                 if not data:break
                 raw.extend(data)
                 if len(raw)>max_bytes:raise ValueError('Resposta do provedor muito grande; use categoria menor ou modo M3U')
-        try:return bytes(raw),json.loads(raw)
+        try:decoded=json.loads(raw)
         except (ValueError,UnicodeError):raise ValueError('Resposta Xtream inválida') from None
+        # Ingestion validates the parsed page and need not duplicate the wire
+        # payload. Request/cache callers still receive immutable bytes.
+        return (bytes(raw) if retain_raw else None),decoded
 
     def probe(self,source):
         _,result=self._request(source)

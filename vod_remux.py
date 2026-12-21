@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 _TICKET = re.compile(r'/api/device/tv-media/native/[A-Za-z0-9_-]{43}/[a-f0-9]{32}\.(?:mkv|mp4|m4v|webm|avi|mov|mpg|mpeg|ts)\Z')
 _ASSET = re.compile(r'(?:index\.m3u8|init\.mp4|seg-[0-9]{6}\.(?:m4s|ts))\Z')
 _SECRET = re.compile(r'[A-Za-z0-9_-]{20,128}\Z')
+_LIVE_TICKET = re.compile(r'/api/device/tv-media/[A-Za-z0-9_-]{43}/[a-f0-9]{32}\.ts\Z')
 _DEMUXERS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,mpeg,avi,flv'
 _MIB = 1024 * 1024
 _MANIFEST_MAX = 64*1024
@@ -161,7 +162,7 @@ class _Session:
     owner: object
     opened: float
     touched: float
-    info: MediaInfo
+    info: MediaInfo | None
     ready: bool = False
     stderr: bytearray = field(default_factory=bytearray)
     compat_device: object = None
@@ -171,6 +172,7 @@ class _Session:
     last_progress: float = 0
     recovery_scope: str | None = None
     input_bytes: int = 0
+    live: bool = False
 
 
 def _codec_data(raw: str) -> bytes:
@@ -314,9 +316,9 @@ class RemuxEngine:
         if os.getenv('PATH'):
             self._env['PATH']=os.environ['PATH']
 
-    def _validate(self, input_url: str) -> str:
+    def _validate(self, input_url: str, *, live=False) -> str:
         if (not isinstance(input_url,str) or not input_url.startswith(self.origin) or
-                not _TICKET.fullmatch(input_url[len(self.origin):])):
+                not (_LIVE_TICKET if live else _TICKET).fullmatch(input_url[len(self.origin):])):
             raise RemuxError('invalid_input')
         return input_url
 
@@ -328,7 +330,7 @@ class RemuxEngine:
             headers=f'X-WV-Remux-Input: {self.request_secret}\r\n'
             if startup_job is not None:headers+=f'X-WV-Remux-Job: {startup_job}\r\n'
             args += ['-headers',headers]
-        return args + (['-f',demuxer] if demuxer in ('matroska','mov') else []) + ['-i',url]
+        return args + (['-f',demuxer] if demuxer in ('matroska','mov','mpegts') else []) + ['-i',url]
 
     def _bounded_probe_output(self, args: list[str], stats: dict, *, timeout=None, collect_info=False) -> bytes:
         cap, result, errors = 2*_MIB, bytearray(), bytearray()
@@ -509,11 +511,18 @@ class RemuxEngine:
                 raise RemuxError('compat_start_cooldown',metrics={'retry_after_ms':math.ceil(remaining*1000)})
             self._compat_recovery.pop(scope,None)
 
-    def start(self, input_url: str, info: MediaInfo, *, offset=0, owner=None, compat=False, device=None, legacy=False, recovery_scope=None) -> str:
-        url = self._validate(input_url)
-        if not isinstance(info,MediaInfo) or info.video_codec not in ('h264','hevc'):
+    def start_live(self, input_url: str, *, owner) -> str:
+        # Live HTTP sources are always read by the existing authenticated
+        # loopback relay. Opening FFprobe first would consume a second stream.
+        if not owner or not self.request_secret:
+            raise RemuxError('invalid_input')
+        return self.start(input_url, None, owner=owner, _live=True)
+
+    def start(self, input_url: str, info: MediaInfo | None, *, offset=0, owner=None, compat=False, device=None, legacy=False, recovery_scope=None, _live=False) -> str:
+        url = self._validate(input_url,live=_live)
+        if not _live and (not isinstance(info,MediaInfo) or info.video_codec not in ('h264','hevc')):
             raise RemuxError('unsupported_video')
-        if info.dolby_vision_requires_decoder:
+        if not _live and info.dolby_vision_requires_decoder:
             raise RemuxError('dolby_vision_requires_decoder')
         if compat:
             if not self.compat_enabled:
@@ -539,12 +548,12 @@ class RemuxEngine:
                 raise RemuxError('storage')
             session_id = secrets.token_urlsafe(24)
             directory = Path(tempfile.mkdtemp(prefix='session-',dir=self._temp.name))
-            legacy=bool(compat and legacy)
+            legacy=bool(_live or compat and legacy)
             args = [self.ffmpeg,'-hide_banner','-loglevel','error','-nostdin',
-                    '-fflags','+genpts','-threads','1','-readrate','1.0',
-                    '-probesize','8388608' if info.recovered_input else '1048576',
-                    '-analyzeduration','4500000' if info.recovered_input else '1000000']
-            if self._can_burst():
+                    '-fflags','+genpts','-threads','1', *([] if _live else ['-readrate','1.0']),
+                    '-probesize','8388608' if info and info.recovered_input else '1048576',
+                    '-analyzeduration','4500000' if info and info.recovered_input else '1000000']
+            if not _live and self._can_burst():
                 # Allow only the first short GOP to arrive unthrottled for
                 # compatibility output; keep subsequent input paced at 1x.
                 args += ['-readrate_initial_burst','2.5' if compat else '4']
@@ -552,20 +561,20 @@ class RemuxEngine:
                 args += ['-ss',f'{offset:.3f}']
             if compat:
                 args += ['-filter_threads','1']
-            args += [*self._input(url,demuxer=info.demuxer_hint,startup=True,startup_job=session_id if compat else None),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
+            args += [*self._input(url,demuxer='mpegts' if _live else info.demuxer_hint,startup=True,startup_job=session_id if compat else None),'-map','0:V:0','-map','0:a:0?','-sn','-dn',
                      '-map_metadata','-1','-map_chapters','-1']
             if compat:
                 args += _compat_output(info,min(720,self.compat_height) if legacy else self.compat_height,self.compat_threads,legacy=legacy)
             else:
                 args += ['-c:v','copy']
-            if not compat and info.video_codec == 'hevc':
+            if not _live and not compat and info.video_codec == 'hevc':
                 args += ['-tag:v','hvc1']
-            if not compat and info.audio_compatible:
+            if _live or not compat and info.audio_compatible:
                 args += ['-c:a','copy']
             elif not compat and info.audio_codec:
                 args += ['-c:a','aac','-ac','2','-b:a','192k','-threads:a','1']
             args += ['-max_muxing_queue_size','256','-muxing_queue_data_threshold',str(16*_MIB),
-                     '-max_interleave_delta','2000000','-f','hls','-hls_time','2','-hls_list_size','12',
+                     '-max_interleave_delta','2000000','-f','hls','-hls_time','2','-hls_list_size','6' if _live else '12',
                      '-hls_delete_threshold','2','-hls_segment_type','mpegts' if legacy else 'fmp4',
                      '-hls_flags','delete_segments+independent_segments+temp_file',
                      '-hls_segment_filename','seg-%06d.ts' if legacy else 'seg-%06d.m4s']
@@ -597,7 +606,7 @@ class RemuxEngine:
             now = time.monotonic()
             self._sessions[session_id] = _Session(process,directory,owner,now,now,info,
                                                 compat_device=device if compat else None,legacy_transport=legacy,last_progress=now,
-                                                recovery_scope=recovery_scope if compat else None)
+                                                recovery_scope=recovery_scope if compat else None,live=_live)
             if compat:
                 log_outcome('compat_slot','opened',metrics={'layer':'3_server_h264_compat'})
             if self._worker is None:
@@ -630,7 +639,7 @@ class RemuxEngine:
         now = time.monotonic()
         for sid, s in list(self._sessions.items()):
             lease=max(s.touched,s.last_progress) if s.compat_device is not None and not s.ready else s.touched
-            if now-lease >= (min(25,self.idle_timeout) if s.compat_device is not None else self.idle_timeout) or now-s.opened >= self.max_runtime:
+            if now-lease >= (min(25,self.idle_timeout) if s.compat_device is not None or s.live else self.idle_timeout) or now-s.opened >= self.max_runtime:
                 self._drop(sid)
         for sid, entry in list(self._failures.items()):
             if now >= entry[2]:
@@ -672,7 +681,8 @@ class RemuxEngine:
             pass
         return _metrics(s.info, elapsed_ms=round((time.monotonic()-s.opened)*1000),
                         bytes=size, segments=nseg, input_bytes=s.input_bytes, exit_code=s.process.poll(),
-                        stderr_summary=_stderr_class(s.stderr))
+                        stderr_summary=_stderr_class(s.stderr),
+                        **({'layer':'live_ts_copy','transport':'mpegts'} if s.live else {}))
 
     @staticmethod
     def _compatible_asset(path, size, *, kind, legacy):
@@ -717,7 +727,7 @@ class RemuxEngine:
         if not first or b'#EXTINF:' not in data:
             return 'first_segment_missing'
         names=[(first[0].decode('ascii'),'first_segment')]
-        if s.compat_device is not None:
+        if s.compat_device is not None or s.live:
             # Reject the first manifest entry rather than skipping an invalid
             # reference to pick up a later segment which HLS.js will not start on.
             lines=data.splitlines()
@@ -739,7 +749,7 @@ class RemuxEngine:
             if not stat.S_ISREG(meta.st_mode):return kind+'_missing'
             if not meta.st_size:return kind+'_empty'
             if meta.st_size>self.max_asset_bytes:return 'output_limit'
-            if s.compat_device is not None and not self._compatible_asset(
+            if (s.compat_device is not None or s.live) and not self._compatible_asset(
                     path,meta.st_size,kind=kind,legacy=s.legacy_transport):
                 return kind+'_invalid'
         return None
@@ -771,7 +781,7 @@ class RemuxEngine:
     def _refresh(self, sid, s):
         self._stderr(s)
         rc=s.process.poll()
-        if rc not in (None,0):
+        if rc not in (None,0) or (s.live and rc==0):
             self._fail(sid,s,self._process_failure(s))
             return
         if not s.ready:
@@ -875,7 +885,7 @@ class RemuxEngine:
             if s:
                 self._refresh(session_id,s)
                 if session_id in self._sessions:
-                    if s.compat_device is None:s.touched=time.monotonic()
+                    if s.compat_device is None and not s.live:s.touched=time.monotonic()
                     return ('ready' if s.ready else 'starting'),None
             failed=self._failures.get(session_id)
             if failed and failed[0]==owner:
@@ -913,7 +923,7 @@ class RemuxEngine:
             except (OSError,ValueError):
                 os.close(fd)
                 return None
-            if s.compat_device is None or name.startswith('seg-'):
+            if s.compat_device is None and not s.live or name.startswith('seg-'):
                 s.touched = time.monotonic()
             return stream
 
@@ -927,9 +937,10 @@ class RemuxEngine:
 
     def stop(self, session_id: str, *, owner=None) -> bool:
         with self._lock:
-            if self._owned(session_id,owner) is not None:
+            session=self._owned(session_id,owner)
+            if session is not None:
                 self._drop(session_id)
-                log_outcome('start','stopped')
+                log_outcome('start','stopped',metrics={'layer':'live_ts_copy'} if session.live else None)
                 return True
             failed=self._failures.get(session_id)
             if not failed or failed[0]!=owner:return False
