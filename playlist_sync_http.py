@@ -4,6 +4,7 @@ _LABELS = {
     'idle': 'Nenhuma lista para sincronizar.',
     'connecting': 'Conectando à lista...',
     'downloading': 'Baixando lista de reprodução...',
+    'waiting_rate_limit': 'Provedor ocupado (429). Retomando automaticamente...',
     'indexing_live': 'Organizando Canais Ao Vivo...',
     'indexing_movies': 'Organizando Filmes...',
     'indexing_series': 'Organizando Séries...',
@@ -23,7 +24,7 @@ _ERRORS = {
     'storage': 'Não há espaço para concluir a sincronização. O catálogo anterior foi preservado.',
 }
 _PROGRESS_STATES = {
-    'connecting', 'downloading', 'indexing_live', 'indexing_movies', 'indexing_series', 'finalizing'
+    'connecting', 'downloading', 'waiting_rate_limit', 'indexing_live', 'indexing_movies', 'indexing_series', 'finalizing'
 }
 
 
@@ -61,18 +62,27 @@ def status_payload(job, *, revision=None, counts=None):
     error_code = job.get('error_code')
     if isinstance(error_code, str) and error_code.startswith('upstream_'):
         error_code = 'http_'+error_code[9:]
+    seconds = job.get('retry_after_seconds')
+    seconds = seconds if type(seconds) is int and seconds > 0 else None
+    label = _LABELS[state]
+    if state == 'waiting_rate_limit' and seconds:
+        label = f'Provedor ocupado (429). Retomando automaticamente em {seconds}s...'
+    error = None
+    if state == 'error':
+        error = _ERRORS.get(error_code, 'A lista não pôde ser preparada. Tente novamente ou fale com o administrador.')
+        if error_code == 'http_429' and seconds:
+            error = f'O provedor limitou os pedidos (429). Tente novamente em {seconds}s.'
     return {
         'managed': state != 'idle',
         'state': state,
         'sync_revision': published if state == 'ready' else job.get('target_revision') or job.get('id'),
         'sync_id': job.get('id'),
         'progress': progress,
-        'stage_label': _LABELS[state],
+        'stage_label': label,
         'counts': {field: raw_counts[field] for field in ('live', 'movies', 'series', 'categories')
                    if type(raw_counts.get(field)) is int and raw_counts[field] >= 0},
-        'retry_after_seconds': job.get('retry_after_seconds') if type(job.get('retry_after_seconds')) is int else None,
-        'error_message': (_ERRORS.get(error_code, 'A lista não pôde ser preparada. Tente novamente ou fale com o administrador.')
-                          if state == 'error' else None),
+        'retry_after_seconds': seconds,
+        'error_message': error,
     }
 
 
@@ -88,8 +98,17 @@ def _selected_status(catalog, device):
         pending = db.execute(
             """SELECT j.id,j.owner,j.state FROM android_pending_playlist_apply p
                JOIN import_jobs j ON j.id=p.job
-               WHERE p.device=? AND p.previous_choice IS ? AND j.state IN ('queued','running')
-               ORDER BY j.created DESC,j.rowid DESC LIMIT 1""",
+               WHERE p.device=? AND p.previous_choice IS ? AND (
+                 j.state IN ('queued','running') OR (
+                   j.state='failed' AND EXISTS (
+                     SELECT 1 FROM catalog_import_errors e JOIN catalog_import_retry r ON r.job=e.job
+                     WHERE e.job=j.id AND e.code='upstream_429' AND r.expires>CAST(strftime('%s','now') AS INTEGER)
+                   ) AND NOT EXISTS (
+                     SELECT 1 FROM import_jobs other WHERE other.owner=j.owner AND
+                       (other.created>j.created OR (other.created=j.created AND other.rowid>j.rowid))
+                   )
+                 )
+               ) ORDER BY j.created DESC,j.rowid DESC LIMIT 1""",
             (device, choice[0] if choice else None),
         ).fetchone()
         wanted = pending['owner'] if pending else owner
@@ -100,7 +119,13 @@ def _selected_status(catalog, device):
             ).fetchone()
         active = catalog._active(db, owner)
         counts = {}
-        if active and active['mode'] == 'm3u' and (not pending or pending['state'] == 'ready'):
+        retained_revision = None
+        if pending and pending['state'] == 'failed' and wanted == owner:
+            refresh = db.execute('SELECT revision FROM catalog_import_refresh WHERE job=?',
+                                 (pending['id'],)).fetchone()
+            retained_revision = refresh['revision'] if refresh else None
+        if active and active['mode'] == 'm3u' and (
+                not pending or pending['state'] == 'ready' or active['id'] == retained_revision):
             indexed = db.execute(
                 """SELECT g.kind,SUM(g.count) AS items,COUNT(*) AS categories
                    FROM catalog_groups g JOIN catalog_active a ON g.version=a.version
@@ -125,6 +150,32 @@ def catalog_sync(catalog, device, *, start=False, refresh=False):
         job = catalog.status(owner, found['id'], progress_detail=True)
         if not job:
             return status_payload({'state': 'connecting', 'id': found['id']})
+    if job and job['state'] == 'failed':
+        if start and not refresh and revision and job.get('error_code') == 'upstream_429' and (
+                job.get('refresh_revision') == job.get('active_revision') == revision):
+            # A new TV boot may reuse the still-published index for exactly
+            # this unchanged source. The refresh flow still sees its failure,
+            # and a pending different source cannot masquerade as a refresh.
+            if active['mode'] == 'm3u':
+                return status_payload(None, revision=revision, counts=counts)
+            if active['mode'] == 'xtream':
+                existing = catalog.direct.snapshot_summary(owner, revision)
+                if existing:
+                    return status_payload(None, revision=revision, counts=dict(
+                        existing['counts'], movies=existing['counts'].get('movie',0),
+                        categories=sum(map(len,existing['categories'].values()))))
+        # In particular, a published Xtream snapshot must not permit a
+        # refresh click to requeue a just-rate-limited synchronization.
+        if job.get('retry_after_seconds'):
+            return status_payload(job, revision=revision)
+        if start and refresh and job.get('retry_managed_available'):
+            try:
+                catalog.retry_managed_import(owner, job['id'])
+            except ValueError:
+                _, _, latest, _ = _selected_status(catalog, device)
+                if not latest or latest['state'] not in ('queued', 'running'):
+                    return status_payload(job, revision=revision)
+            return catalog_sync(catalog, device)
     if active and active['mode'] == 'xtream' and catalog.complete_xtream:
         snapshot = catalog.direct.snapshot_summary(owner, revision)
         if job and job['state'] in ('queued', 'running'):
@@ -144,9 +195,6 @@ def catalog_sync(catalog, device, *, start=False, refresh=False):
             return status_payload({'id': None, 'state': 'connecting'})
     if start and refresh and (not job or job['state'] not in ('queued', 'running')):
         if job and job['state'] == 'failed':
-            if job.get('retry_available'):
-                catalog.retry_m3u_import(owner, job['id'])
-                return catalog_sync(catalog, device)
             return status_payload(job, revision=revision)
         if revision and active['mode'] == 'm3u':
             try:

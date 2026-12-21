@@ -3,14 +3,18 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import math
+import os
+import random
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
+from weakref import WeakValueDictionary
 
 from parental_categories import adult_category
 from xtream_direct import (KINDS, MAX_RESPONSE, SAFE_EXT, SAFE_ID,
@@ -63,6 +67,178 @@ def _retry_after(value,wall_time=time.time):
         pass
     return None
 
+
+_SYNC_LOG = logging.getLogger('whovision.catalog')
+_SYNC_SLOTS_LOCK = threading.Lock()
+_SYNC_SLOTS = WeakValueDictionary()
+_SYNC_NEXT = OrderedDict()
+_SYNC_NEXT_LIMIT = 1024
+_SYNC_ROUTES = {'m3u','m3u_fallback','xtream_auth','xtream_categories','xtream_bulk','xtream_category'}
+
+
+class SyncRateLimit(CatalogSyncError):
+    """A deferred result; requests may not start before the provider deadline."""
+    status = 429
+
+    def __init__(self, until, wall_time=time.time):
+        self.until = until
+        super().__init__('rate_limited', max(0, math.ceil(until-wall_time())))
+
+
+class _SyncHost:
+    def __init__(self):
+        self.waiters = deque()
+        self.changed = threading.Condition()
+
+    @contextlib.contextmanager
+    def turn(self, cancelled):
+        ticket = object()
+        with self.changed:
+            self.waiters.append(ticket)
+        try:
+            with self.changed:
+                while self.waiters[0] is not ticket:
+                    if cancelled():
+                        raise CatalogSyncError('temporary')
+                    self.changed.wait(.25)
+            yield
+        finally:
+            with self.changed:
+                self.waiters.remove(ticket)
+                self.changed.notify_all()
+
+
+def sync_request_gap():
+    try:
+        return max(350, min(2000, int(os.environ.get('WV_CATALOG_SYNC_INTERVAL_MS','450'))))/1000
+    except ValueError:
+        return .45
+
+
+class SyncTransport:
+    """Serialize the entire body by hostname, not by device or credentials.
+
+    SQLite deadlines survive restarts. The FIFO and pacing apply to all jobs
+    in the existing single-process catalog worker. No playback changes.
+    """
+
+    def __init__(self, connect, opener, *, on_wait=None, cancelled=None,
+                 clock=time.monotonic, wall_time=time.time, sleep=time.sleep,
+                 jitter=random.uniform, interval=None, max_wait=120):
+        self.connect, self.opener = connect, opener
+        self.on_wait = on_wait or (lambda until: None)
+        self.cancelled = cancelled or (lambda: False)
+        self.clock, self.wall_time, self.sleep, self.jitter = clock, wall_time, sleep, jitter
+        self.interval = sync_request_gap() if interval is None else interval
+        self.max_wait = max_wait
+        self.waited = 0
+        self.paced = 0
+        with self.connect() as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS catalog_host_cooldown (
+                          host TEXT PRIMARY KEY, cooldown_until REAL NOT NULL)''')
+
+    @staticmethod
+    def _host(url):
+        hostname = urlsplit(url).hostname
+        if not hostname:
+            raise ValueError('Host de catálogo inválido')
+        return hostname.rstrip('.').lower().encode('idna').decode('ascii')
+
+    def _until(self, host):
+        with self.connect() as db:
+            row = db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',
+                             (host,)).fetchone()
+        return row[0] if row else 0
+
+    def cooldown(self, url):
+        return max(0, math.ceil(self._until(self._host(url))-self.wall_time()))
+
+    def _remember(self, host, delay):
+        until = self.wall_time()+delay
+        with self.connect() as db:
+            db.execute('''INSERT INTO catalog_host_cooldown VALUES (?,?)
+                ON CONFLICT(host) DO UPDATE SET cooldown_until=MAX(cooldown_until,excluded.cooldown_until)''',
+                (host, until))
+            until = db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',
+                               (host,)).fetchone()[0]
+            db.execute('DELETE FROM catalog_host_cooldown WHERE cooldown_until<?',
+                       (self.wall_time()-86400,))
+        return until
+
+    def _delay(self, duration):
+        end = self.clock() + duration
+        while True:
+            if self.cancelled():
+                raise CatalogSyncError('temporary')
+            remaining = end-self.clock()
+            if remaining <= 0:
+                return
+            self.sleep(min(1,remaining))
+
+    def _wait_for_host(self, host):
+        announced = None
+        try:
+            while True:
+                until = self._until(host)
+                delay = max(0, until-self.wall_time())
+                if not delay:
+                    break
+                if self.waited+delay > self.max_wait:
+                    raise SyncRateLimit(until,self.wall_time)
+                if announced != until:
+                    self.on_wait(until)
+                    announced = until
+                self._delay(delay)
+                self.waited += delay
+        finally:
+            if announced is not None:
+                self.on_wait(None)
+        with _SYNC_SLOTS_LOCK:
+            next_at = _SYNC_NEXT.get(host, 0)
+        gap = max(0,next_at-self.clock())
+        self._delay(gap)
+        self.paced += gap
+
+    @contextlib.contextmanager
+    def open(self, url, *, fallback=False, route='m3u', **kwargs):
+        host = self._host(url)
+        route = route if route in _SYNC_ROUTES else 'm3u'
+        with _SYNC_SLOTS_LOCK:
+            slot = _SYNC_SLOTS.get(host)
+            if slot is None:
+                slot = _SyncHost()
+                _SYNC_SLOTS[host] = slot
+        with slot.turn(self.cancelled):
+            for attempt, base_delay in enumerate((5,15,30,60)):
+                self._wait_for_host(host)
+                exposed = False
+                try:
+                    with self.opener(url, **kwargs) as stream:
+                        exposed = True
+                        yield stream
+                        return
+                except Exception as error:
+                    if exposed or getattr(error,'status',None) != 429:
+                        raise
+                    retry = _retry_after(getattr(error,'raw_retry_after',getattr(error,'retry_after',None)),self.wall_time)
+                    delay = max(1,retry) if retry is not None else base_delay+self.jitter(0,base_delay/5)
+                    until = self._remember(host,delay)
+                    strategy = 'm3u_after_cooldown' if fallback else 'retry_after_cooldown'
+                    if not fallback and (attempt==3 or self.waited+delay > self.max_wait):
+                        strategy = 'deferred'
+                    _SYNC_LOG.warning('catalog_sync host=%s route=%s status=429 retry_after_seconds=%s cooldown_seconds=%s strategy=%s',
+                                      host,route,retry,math.ceil(delay),strategy)
+                    if strategy != 'retry_after_cooldown':
+                        raise SyncRateLimit(until,self.wall_time) from None
+                finally:
+                    with _SYNC_SLOTS_LOCK:
+                        _SYNC_NEXT[host] = self.clock()+self.interval
+                        _SYNC_NEXT.move_to_end(host)
+                        if len(_SYNC_NEXT)>_SYNC_NEXT_LIMIT:
+                            now = self.clock()
+                            for key,value in list(_SYNC_NEXT.items()):
+                                if value <= now and len(_SYNC_NEXT)>_SYNC_NEXT_LIMIT:
+                                    del _SYNC_NEXT[key]
 
 def _expected(row):
     observed=set()
@@ -201,18 +377,24 @@ class XtreamPreparer:
                 yield stream
         return source
 
-    def prepare(self,adapter,source,*,progress=None,max_items=MAX_ITEMS,seconds=DEFAULT_SECONDS):
+    def prepare(self,adapter,source,*,progress=None,max_items=MAX_ITEMS,seconds=DEFAULT_SECONDS,
+                transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False):
         # Only use a previously allowlisted source supplied by the caller.
         account=(source.get('base'),source.get('auth'))
         scope=hashlib.sha256(json.dumps(account,sort_keys=True).encode()).digest()
         if not self.slot.acquire(blocking=False):raise CatalogSyncError('temporary',2)
-        try:return self._prepare(adapter,source,scope,progress,max_items,seconds)
+        try:return self._prepare(adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified)
         finally:self.slot.release()
 
-    def _prepare(self,adapter,source,scope,progress,max_items,seconds):
+    def _prepare(self,adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified):
         deadline=self.clock()+max(1,min(seconds,DEFAULT_SECONDS))
         opener=self._endpoint(adapter,deadline)
         spent=0;last=-100;pages={};counts={};category_counts={};staged=0
+        initial_wait = transport.waited+transport.paced if transport else 0
+
+        def cutoff():
+            # Fair-use pauses do not consume the active provider-read budget.
+            return deadline + (transport.waited+transport.paced-initial_wait if transport else 0)
         def save(action,params,value):
             nonlocal staged
             payload=json.dumps(value,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode()
@@ -224,11 +406,11 @@ class XtreamPreparer:
             nonlocal spent,last
             with self.lock:pause=self.cooldowns.get(scope)
             now=self.clock()
-            if pause and pause[0]>now:
+            if not transport and pause and pause[0]>now:
                 raise CatalogSyncError(pause[1],math.ceil(pause[0]-now))
-            delay=max(0,last+.18-now)
+            delay=0 if transport else max(0,last+.18-now)
             if spent>=MAX_REQUESTS:raise CatalogSyncError('capacity')
-            if now+delay>=deadline:raise CatalogSyncError('temporary')
+            if now+delay>=cutoff():raise CatalogSyncError('temporary')
             if delay:self.sleep(delay)
             spent+=1;last=self.clock()
 
@@ -242,8 +424,13 @@ class XtreamPreparer:
             for attempt in range(2):
                 consume_budget()
                 try:
-                    _raw,value=adapter._request(source,action,max_bytes=MAX_RESPONSE,opener=opener,**params)
-                    if self.clock()>=deadline:raise CatalogSyncError('temporary')
+                    selected = opener
+                    if transport:
+                        route = ('xtream_auth' if action is None else 'xtream_categories' if action.endswith('_categories')
+                                 else 'xtream_category' if params else 'xtream_bulk')
+                        selected = lambda url: transport.open(url,fallback=fallback_on_rate_limit,route=route)
+                    _raw,value=adapter._request(source,action,max_bytes=MAX_RESPONSE,opener=selected,**params)
+                    if self.clock()>=cutoff():raise CatalogSyncError('temporary')
                     return value
                 except ProviderCatalogHTTP as error:
                     retry=_retry_after(error.retry_after,self.wall_time)
@@ -277,14 +464,15 @@ class XtreamPreparer:
                     if str(error) not in ('Falha de conexão com a origem do catálogo','Tempo limite de importação atingido'):
                         raise CatalogSyncError('incomplete') from None
                     delay=1
-                if attempt or self.clock()+delay>=deadline:
+                if attempt or self.clock()+delay>=cutoff():
                     raise CatalogSyncError('temporary',delay) from None
                 self.sleep(delay)
 
-        auth=query()
-        user=auth.get('user_info') if isinstance(auth,dict) else None
-        if not isinstance(user,dict) or str(user.get('auth'))!='1' or str(user.get('status','')).lower()!='active':
-            raise CatalogSyncError('unauthorized')
+        if not auth_verified:
+            auth=query()
+            user=auth.get('user_info') if isinstance(auth,dict) else None
+            if not isinstance(user,dict) or str(user.get('auth'))!='1' or str(user.get('status','')).lower()!='active':
+                raise CatalogSyncError('unauthorized')
         for kind,(category_action,item_action,id_key) in KINDS.items():
             categories=_categories(kind,query(category_action))
             expected={key:_expected(row) for key,row in categories.items()}
@@ -323,6 +511,10 @@ class XtreamPreparer:
             all_rows=(list(unique.values()) if kind=='live'
                       else [row for rows in scoped.values() for row in rows])
             save(item_action,{},all_rows)
+            if detail_progress:
+                detail_progress(dict(
+                    {('movies' if k=='movie' else k):value for k,value in counts.items()},
+                    categories=sum(map(len,category_counts.values())),total=sum(counts.values())))
             if progress:progress(sum(counts.values()))
         return PreparedXtream(counts,category_counts,pages)
 

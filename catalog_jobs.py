@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import json
+import math
 import os
 from provider_registry import ProviderRegistry, resolve, base_url
 import http.client
@@ -18,8 +19,10 @@ from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
 import android_device_cloud as android_cloud
 from catalog_store import CatalogStore, CatalogIntegrityError, playlist_revision_hash, MAX_BYTES, MAX_LINE
 from xtream_direct import XtreamDirect, source_from_m3u
-from xtream_sync import (CatalogSyncError, XtreamPreparer, delete_snapshot, lookup_live_window,
-                         lookup_snapshot, lookup_summary, migrate_snapshot, queued_refresh_source, save_snapshot)
+from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, SyncTransport,
+                         XtreamPreparer, delete_snapshot, lookup_live_window, lookup_snapshot,
+                         lookup_summary, migrate_snapshot, queued_refresh_source, save_snapshot,
+                         sync_request_gap)
 from source_vault import SourceVault, PREFIX
 from catalog_stream_encoding import CatalogEncodingReader
 
@@ -52,6 +55,7 @@ class TemporaryCatalogError(ValueError):
     def __init__(self, message, status=503, retry_after=None):
         super().__init__(message)
         self.status = status
+        self.raw_retry_after = retry_after
         delay = str(retry_after or '').strip()
         self.retry_after = int(delay) if delay.isascii() and delay.isdigit() and len(delay)<=8 else 0
 
@@ -72,9 +76,11 @@ class TimedReader:
         return data
 
 @contextlib.contextmanager
-def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_redirects=False):
+def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_redirects=False,
+                 accept_compression=False, sync_redirect_pause=0):
     deadline=time.monotonic()+seconds
     conn=None
+    accept_compression=accept_compression or follow_m3u_redirects
     try:
         for hop in range(5):
             u,port=validate_url(url)
@@ -95,7 +101,7 @@ def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_red
             conn=(http.client.HTTPSConnection(u.hostname,port,timeout=dial,context=ssl.create_default_context())
                   if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=dial))
             conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),timeout,source_address)
-            conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'gzip, deflate' if follow_m3u_redirects else 'identity'})
+            conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'gzip, deflate' if accept_compression else 'identity'})
             response=conn.getresponse()
             if follow_m3u_redirects and response.status in (301,302,303,307,308):
                 location=response.getheader('Location')
@@ -113,6 +119,10 @@ def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_red
                 conn.close()
                 conn=None
                 url=target
+                if sync_redirect_pause:
+                    if time.monotonic()+sync_redirect_pause>=deadline:
+                        raise TemporaryCatalogError('Tempo limite de importação atingido',408)
+                    time.sleep(sync_redirect_pause)
                 continue
             if response.status!=200:
                 if on_status is not None:on_status(response.status,response.getheader('Retry-After'))
@@ -124,7 +134,7 @@ def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_red
             if remaining<=0:raise TemporaryCatalogError('Tempo limite de importação atingido',408)
             if encoding in ('','identity'):
                 yield TimedReader(response,seconds=remaining,source_url=url)
-            elif follow_m3u_redirects and encoding in ('gzip','deflate'):
+            elif accept_compression and encoding in ('gzip','deflate'):
                 reader=CatalogEncodingReader(response,encoding,expected=response.length,max_bytes=MAX_BYTES,
                                              max_line=MAX_LINE,seconds=remaining)
                 reader.source_url=url
@@ -208,6 +218,14 @@ class CatalogJobs:
                     not_before INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS catalog_import_retry_expiry ON catalog_import_retry(expires);
+                CREATE TABLE IF NOT EXISTS catalog_import_wait (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    cooldown_until REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS catalog_import_refresh (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    revision TEXT NOT NULL
+                );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_owner ON import_jobs(owner)
                   WHERE state IN ('queued','running');
                 CREATE INDEX IF NOT EXISTS import_job_queue ON import_jobs(state,created);
@@ -232,8 +250,11 @@ class CatalogJobs:
             db.execute('BEGIN IMMEDIATE')
             android_cloud.migrate_catalog(db)
             migrate_snapshot(db)
-            if 'not_before' not in {r['name'] for r in db.execute('PRAGMA table_info(catalog_import_retry)')}:
+            retry_columns={r['name'] for r in db.execute('PRAGMA table_info(catalog_import_retry)')}
+            if 'not_before' not in retry_columns:
                 db.execute('ALTER TABLE catalog_import_retry ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0')
+            if 'mode' not in retry_columns:
+                db.execute("ALTER TABLE catalog_import_retry ADD COLUMN mode TEXT NOT NULL DEFAULT 'm3u'")
         self._protect_existing_sources()
     def _protect_existing_sources(self):
         # Validate the key for existing encrypted rows and upgrade older plaintext
@@ -500,6 +521,8 @@ class CatalogJobs:
                 if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
                 db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
             db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
+            if expected_revision is not None:
+                db.execute('INSERT INTO catalog_import_refresh VALUES (?,?)',(job,expected_revision))
             if apply_device is not None:
                 # The latest explicit push for this device has priority over
                 # an older pending job (both can still publish their content).
@@ -682,7 +705,10 @@ class CatalogJobs:
             published=progress['published_revision'] if progress else None
             ready=r['state']=='ready' and published is not None and published==revision
             phase=r['state']
-            if phase=='running':phase=progress['phase'] if progress else 'connecting'
+            wait=db.execute('SELECT cooldown_until FROM catalog_import_wait WHERE job=?',(r['id'],)).fetchone()
+            active_delay=max(0,math.ceil(wait['cooldown_until']-time.time())) if wait else 0
+            if phase=='running':
+                phase='waiting_rate_limit' if active_delay else progress['phase'] if progress else 'connecting'
             elif phase=='ready' and not ready:phase='superseded' if published else 'untracked'
             received=progress['received'] if progress else 0
             expected=progress['expected'] if progress else None
@@ -695,42 +721,54 @@ class CatalogJobs:
                     counts['movies' if row['kind']=='movie' else row['kind']]=row['count']
                     counts['categories']+=row['categories']
             retry=self._retry_target(db,owner,r['id'],revision or '',allow_cooldown=True) if phase=='failed' else None
-            delay=max(0,retry['not_before']-int(time.time())) if retry else None
+            delay=max(active_delay,max(0,retry['not_before']-int(time.time())) if retry else 0)
             error=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(r['id'],)).fetchone() if phase=='failed' else None
+            refresh=db.execute('SELECT revision FROM catalog_import_refresh WHERE job=?',(r['id'],)).fetchone() if phase=='failed' else None
             return dict(result,phase=phase,processed_items=r['count'],bytes_received=received,bytes_total=expected,
                 progress_percent=(100 if ready else min(99,received*100//expected) if r['state']=='running' and expected else None),
                 active_revision=revision,published_revision=published,ready=ready,counts=counts,
                 processed_counts=job_counts,error_code=error['code'] if error else None,
-                playlist_revision_hash=playlist_revision_hash(owner,revision),retry_available=bool(retry and not delay),retry_after_seconds=delay or None)
+                playlist_revision_hash=playlist_revision_hash(owner,revision),
+                retry_available=bool(retry and retry['mode']=='m3u' and not delay),
+                retry_managed_available=bool(retry and not delay),retry_after_seconds=delay or None,
+                refresh_revision=refresh['revision'] if refresh else None)
 
     def _retry_target(self,db,owner,job,expected_revision,*,allow_cooldown=False):
         latest=self._latest_job(db,owner)
         if not latest or latest['id']!=job or latest['state']!='failed':return None
         now=int(time.time())
-        row=db.execute("""SELECT source,not_before FROM catalog_import_retry
+        row=db.execute("""SELECT source,not_before,mode FROM catalog_import_retry
             WHERE job=? AND expected_revision=? AND expires>?""",(job,expected_revision,now)).fetchone()
         return row if row and (allow_cooldown or row['not_before']<=now) else None
 
     def retry_m3u_import(self,owner,job,*,authorize_source=None):
-        """Re-enqueue only the owner's latest recent failed explicit M3U import.
+        """Re-enqueue only the owner's latest recent failed explicit M3U import."""
+        return self._retry_import(owner,job,authorize_source=authorize_source)
 
-        The caller still authorizes the owner/license. Administrative callers
-        may additionally reapply their current provider-origin policy to the
-        private URL before retrying. The URL is never returned to the client.
-        """
+    def retry_managed_import(self,owner,job):
+        """Retry an authorized TV sync using the server's encrypted request only."""
+        return self._retry_import(owner,job,allow_registered=True)
+
+    def _retry_import(self,owner,job,*,authorize_source=None,allow_registered=False):
         with self.store.connect() as db:
             db.execute('BEGIN')
             active=self._active(db,owner); revision=active['id'] if active else ''
             remembered=self._retry_target(db,owner,job,revision)
-        if not remembered:raise ValueError('Importação não disponível para tentar novamente')
+        if not remembered or (remembered['mode']!='m3u' and not allow_registered):
+            raise ValueError('Importação não disponível para tentar novamente')
         source=self.vault.open(remembered['source'],'retry:'+owner+':'+job)
-        validate_url(source)
-        if authorize_source:authorize_source(source)
+        if remembered['mode']=='m3u':
+            validate_url(source)
+            if authorize_source:authorize_source(source)
+        elif remembered['mode']!='registered' or json.loads(source).get('type')!='provider':
+            raise ValueError('Origem inválida para tentar novamente')
+        # The worker checks the current provider authorization before sending
+        # the previously saved credentials to the single original origin.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             active=self._active(db,owner)
             current=self._retry_target(db,owner,job,revision)
-            if (active['id'] if active else '')!=revision or not current or current['source']!=remembered['source']:
+            if (active['id'] if active else '')!=revision or not current or current['source']!=remembered['source'] or current['mode']!=remembered['mode']:
                 raise ValueError('Lista alterada; tente novamente')
             if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
                 raise ValueError('Fila cheia; aguarde as importações atuais')
@@ -739,6 +777,8 @@ class CatalogJobs:
                           VALUES (?,?,?,'queued',?,?)""",
                        (ident,owner,self.vault.seal(source,'job:'+owner+':'+ident),now,now))
             db.execute('DELETE FROM catalog_import_retry WHERE job=?',(job,))
+            db.execute('INSERT INTO catalog_import_refresh SELECT ?,revision FROM catalog_import_refresh WHERE job=?',(ident,job))
+            db.execute('UPDATE android_pending_playlist_apply SET job=? WHERE job=?',(ident,job))
         self.wake.set()
         return {'id':ident,'owner':owner,'state':'queued'}
 
@@ -759,7 +799,34 @@ class CatalogJobs:
                     WHERE job IN (SELECT id FROM import_jobs WHERE owner=?)''',(job['owner'],))
             observed=None
             retry_source=None
+            retry_request=None
             counters=None
+            def sync_wait(until):
+                # Keep the current phase/counts in the progress row. Pollers see
+                # the persisted wait as an overlay until this request resumes.
+                with self.store.connect() as db:
+                    if until is None:
+                        db.execute('DELETE FROM catalog_import_wait WHERE job=?',(job['id'],))
+                    else:
+                        db.execute('INSERT OR REPLACE INTO catalog_import_wait VALUES (?,?)',(job['id'],until))
+
+            def sync_transport(opener):
+                if opener is open_catalog:
+                    def provider_status(status,value):
+                        raise ProviderCatalogHTTP(status,value)
+                    def source_opener(url, **kwargs):
+                        if urlsplit(url).path=='/player_api.php':
+                            kwargs.setdefault('on_status',provider_status)
+                            kwargs.setdefault('timeout',7)
+                            kwargs.setdefault('seconds',30)
+                        return open_catalog(url,accept_compression=True,
+                                            sync_redirect_pause=sync_request_gap(),**kwargs)
+                else:
+                    def source_opener(url, **_kwargs):
+                        return opener(url)
+                return SyncTransport(self.store.connect,source_opener,
+                                     on_wait=sync_wait,cancelled=self.stop.is_set)
+
             def report(phase='ingesting'):
                 with self.store.connect() as db:
                     self._write_import_progress(db,job['id'],phase,
@@ -772,6 +839,7 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
                     self._write_import_progress(db,job['id'],'ingesting',observed.received,observed.total,counts=counters)
             try:
+                transport=sync_transport(self.opener) if self.complete_xtream else None
                 self.store.collect_inactive()
                 source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched='';migration=None;refresh_base=None
                 explicit_m3u=not source.startswith('{')
@@ -794,9 +862,28 @@ class CatalogJobs:
                     else:
                         enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
                         request['urls']=[u for u in request['urls'] if u in enabled]
-                    if migration is None and refresh_base is None:source,matched=resolve(request,self.opener)
+                    if migration is None and refresh_base is None:
+                        if transport is None:
+                            source,matched=resolve(request,self.opener)
+                        else:
+                            @contextlib.contextmanager
+                            def authorized_probe(url):
+                                nonlocal retry_request
+                                try:
+                                    with transport.open(url,route='xtream_auth',timeout=7,seconds=25) as stream:
+                                        yield stream
+                                except SyncRateLimit:
+                                    base=url.split('/player_api.php?',1)[0]
+                                    if base in request['urls']:
+                                        retry_request=dict(request,urls=[base])
+                                    raise
+                            source,matched=resolve(request,authorized_probe,
+                                                   stop_on=lambda error:isinstance(error,SyncRateLimit))
+                            retry_request=dict(request,urls=[matched])
                 validate_url(source)
                 direct=source_from_m3u(source)
+                if explicit_m3u and (direct is None or self.complete_xtream):retry_source=source
+                configured_m3u_fallback=explicit_m3u and direct is not None
                 if direct is not None:
                     revision=import_revision(job['owner'],source,job['id'])
                     staged=None
@@ -810,11 +897,24 @@ class CatalogJobs:
                             phase_index[0]+=1
                             with self.store.connect() as db:
                                 db.execute('UPDATE import_jobs SET count=?,updated=? WHERE id=?',(count,int(time.time()),job['id']))
-                                self._write_import_progress(db,job['id'],stages[phase_index[0]] if phase_index[0]<len(stages) else 'finalizing')
-                        staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress)
+                                self._write_import_progress(db,job['id'],stages[phase_index[0]] if phase_index[0]<len(stages) else 'finalizing',counts=counters)
+                        def xtream_counts(new_counts):
+                            nonlocal counters
+                            counters=new_counts
+                        xtream_transport=transport if self.opener is self.direct.opener else sync_transport(self.direct.opener)
+                        try:
+                            staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress,
+                                detail_progress=xtream_counts,transport=xtream_transport,
+                                fallback_on_rate_limit=explicit_m3u,auth_verified=bool(matched))
+                        except SyncRateLimit:
+                            if not explicit_m3u:raise
+                            # Only the originally authorized playlist URL can
+                            # replace Xtream here, using the same host budget.
+                            direct=None
                     else:
                         self.direct.probe(direct)
                         for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
+                if direct is not None:
                     if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group']):
                         raise ValueError('Autorização do provedor alterada')
                     if migration:self.verify_migration(job['owner'],migration)
@@ -843,7 +943,6 @@ class CatalogJobs:
                     try:self.store.collect_inactive()
                     except Exception:pass  # Published revision is already committed; maintenance cannot mark it failed.
                     return True
-                if explicit_m3u:retry_source=source
                 self.check_space()
                 def publish_local(db):
                     owner=job['owner'];published=self.store._active(db,owner);revision=published['id']
@@ -856,7 +955,11 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
                                (published['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
                 if migration:self.verify_migration(job['owner'],migration)
-                with (self.opener(source,follow_m3u_redirects=True) if self.opener is open_catalog else self.opener(source)) as stream:
+                if transport is not None:
+                    incoming=transport.open(source,route='m3u_fallback' if configured_m3u_fallback else 'm3u',follow_m3u_redirects=True)
+                else:
+                    incoming=self.opener(source,follow_m3u_redirects=True) if self.opener is open_catalog else self.opener(source)
+                with incoming as stream:
                     actual=getattr(stream,'source_url',None) or source
                     media_origin,media_port=validate_url(actual)
                     # Same-origin artwork is private, including the final origin
@@ -879,13 +982,24 @@ class CatalogJobs:
                     if isinstance(error,CatalogSyncError):
                         code={'rate_limited':'upstream_429','unauthorized':'unauthorized','capacity':'storage'}.get(error.code,error.code)
                     if changed:db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(job['id'],code))
+                    not_before=now
+                    if changed and code=='upstream_429':
+                        delay=getattr(error,'retry_after',0)
+                        not_before=(math.ceil(error.until) if isinstance(error,SyncRateLimit)
+                                    else now+min(86_400,max(5,delay if type(delay) is int else 0)))
+                        if isinstance(error,SyncRateLimit):
+                            db.execute('INSERT OR REPLACE INTO catalog_import_wait VALUES (?,?)',(job['id'],not_before))
+                    mode='m3u'
+                    if code=='upstream_429' and retry_request is not None:
+                        mode='registered'
+                        retry_source=json.dumps(retry_request,ensure_ascii=False)
                     if changed and retry_source:
-                        wait=getattr(error,'retry_after',0)
-                        wait=max(5,wait if type(wait) is int else 0) if code=='upstream_429' else 0
-                        db.execute("INSERT OR REPLACE INTO catalog_import_retry VALUES (?,?,?,?,?)",
+                        db.execute("""INSERT OR REPLACE INTO catalog_import_retry
+                            (job,source,expected_revision,expires,not_before,mode) VALUES (?,?,?,?,?,?)""",
                             (job['id'],self.vault.seal(retry_source,'retry:'+job['owner']+':'+job['id']),previous_revision,
-                             now+M3U_RETRY_SECONDS,now+min(wait,86_400)))
-                    db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
+                             max(now,not_before)+M3U_RETRY_SECONDS,not_before,mode))
+                    if code!='upstream_429' or not retry_source:
+                        db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
             try:self.store.collect_inactive()
             except Exception:pass  # Retry maintenance on the next import/startup.
             return True
