@@ -635,6 +635,11 @@ class XtreamDirect:
                 for field,cap in (('genre',120),('duration',32),('plot',350)):
                     value=row.get(field)
                     if isinstance(value,str) and value.strip():item[field]=value.strip()[:cap]
+                if provider_artwork:
+                    # Keep source-only URL in a field stripped by the Home endpoint.
+                    # A JPEG grant is emitted only for the current authenticated revision.
+                    art=_with_provider_artwork({},row,source)
+                    if art.get('_relay_backdrop'):item['_relay_backdrop']=art['_relay_backdrop']
                 records[(category,ident)]=(item,ext)
         try:collect(self._cached(owner,revision,source,action))
         except (ValueError,OSError):pass
@@ -813,7 +818,7 @@ class XtreamDirect:
             return [],False
         return result if done.wait(timeout) else ([],False)
 
-    def details(self,owner,revision,source,kind,category,ident,*,provider_metadata=False):
+    def details(self,owner,revision,source,kind,category,ident,*,provider_metadata=False,relay_art=False):
         item=self.resolve_item(owner,revision,source,kind,category,ident)
         if kind not in ('movie','series'):return {}
         action='get_vod_info' if kind=='movie' else 'get_series_info'
@@ -831,6 +836,10 @@ class XtreamDirect:
             elif isinstance(data.get('seasons'),list):
                 result['seasons']=len(data['seasons'])
         if provider_metadata:return dict(info,**result)
+        if relay_art:
+            art=_with_provider_artwork({},info,source)
+            if art.get('_relay_backdrop') and not urlsplit(art['_relay_backdrop']).path.lower().endswith('.svg'):
+                result['_relay_backdrop']=art['_relay_backdrop']
         for key,aliases in {'plot':('plot','description'),'genre':('genre',),'cast':('cast','actors'),'director':('director',),'year':('releasedate','releaseDate','year'),'duration':('duration',),'rating':('rating',)}.items():
             for alias in aliases:
                 value=info.get(alias)
