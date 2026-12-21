@@ -19,7 +19,7 @@ import profile_cloud
 import msx_cinema_shell
 from msx_intent_search import with_msx_intent_search
 from msx_live_performance import with_msx_live_performance
-from msx_series_cinema import apply as with_msx_series_cinema
+from msx_series_cinema import apply as with_msx_series_cinema, catalog_series_title as msx_catalog_series_title
 from tv_parity_player import with_tv_parity_player
 from tv_parity_series import with_tv_parity_series
 from tv_parity_home import with_tv_parity_home
@@ -12696,7 +12696,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(400,{'error':'Referência de série inválida'})
                 item=catalog.store.item_metadata(owner,revision,seq,kind='series')
                 if not item:return self.send(404,{'error':'Série indisponível nesta lista'})
-            item=dict(item,name=movie_meta.series_title(item['name']))
+            provider_series=item.get('_provider_metadata') or {}
+            declared=provider_series.get('series_title') or provider_series.get('original_title') or info.get('name') or info.get('title')
+            item=dict(item,name=msx_catalog_series_title(item['name'],declared))
         elif legacy:
             raw=json.loads(current['playlist'])
             if not isinstance(raw,list) or ix>=len(raw) or not isinstance(raw[ix],dict):
@@ -12909,7 +12911,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not series and row.get('id')==item.get('id') and row.get('category')==item.get('category'):continue
                     key=(title,year) if title else None
                 else:
-                    name=movie_meta.series_title(name) if series else name
+                    name=msx_catalog_series_title(name) if series else name
                     key=movie_meta.title_key(name)
                 if not key or key in shown or not when(row,key,year):continue
                 cover=thumb=''
