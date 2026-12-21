@@ -1,5 +1,12 @@
 """Public sync status contract; never serializes a provider URL or exception."""
 
+from contextlib import nullcontext
+import sqlite3
+
+from catalog_jobs import is_catalog_storage_pressure
+from xtream_sync import lookup_summary
+
+
 _LABELS = {
     'idle': 'Nenhuma lista para sincronizar.',
     'connecting': 'Conectando à lista...',
@@ -20,14 +27,21 @@ _ERRORS = {
     'temporary': 'O provedor está temporariamente indisponível. Tente novamente.',
     'unauthorized': 'O provedor recusou o acesso à lista. Confira a configuração.',
     'incomplete': 'A lista chegou incompleta. Tente novamente ou fale com o administrador.',
-    'storage': 'Não há espaço para concluir a sincronização. O catálogo anterior foi preservado.',
+    'storage': 'Não há espaço para concluir a sincronização no servidor.',
+    'catalog_capacity': 'A lista excedeu os limites de sincronização do catálogo.',
 }
 _PROGRESS_STATES = {
     'connecting', 'downloading', 'indexing_live', 'indexing_movies', 'indexing_series', 'finalizing'
 }
 
 
-def status_payload(job, *, revision=None, counts=None):
+def _safe_counts(value):
+    value = value if isinstance(value, dict) else {}
+    return {field:value[field] for field in ('live', 'movies', 'series', 'categories')
+            if type(value.get(field)) is int and value[field] >= 0}
+
+
+def status_payload(job, *, revision=None, counts=None, fallback_revision=None, fallback_counts=None):
     """Translate private job details to an allowlisted response for a TV session.
 
     The published revision, not a client identifier, gates the fast path.
@@ -57,10 +71,16 @@ def status_payload(job, *, revision=None, counts=None):
     else:
         progress = None
     raw_counts = (job.get('counts') if state == 'ready' else job.get('processed_counts') or job.get('counts')) if job else counts
-    raw_counts = raw_counts if isinstance(raw_counts, dict) else {}
     error_code = job.get('error_code')
     if isinstance(error_code, str) and error_code.startswith('upstream_'):
         error_code = 'http_'+error_code[9:]
+    if state != 'error' or not isinstance(error_code, str) or error_code not in _ERRORS:
+        error_code = None
+    fallback = state == 'error' and error_code in ('storage','catalog_capacity') and fallback_revision
+    error_message = (_ERRORS.get(error_code, 'A lista não pôde ser preparada. Tente novamente ou fale com o administrador.')
+                     if state == 'error' else None)
+    if fallback:
+        error_message += ' A lista anterior está disponível.'
     return {
         'managed': state != 'idle',
         'state': state,
@@ -68,15 +88,16 @@ def status_payload(job, *, revision=None, counts=None):
         'sync_id': job.get('id'),
         'progress': progress,
         'stage_label': _LABELS[state],
-        'counts': {field: raw_counts[field] for field in ('live', 'movies', 'series', 'categories')
-                   if type(raw_counts.get(field)) is int and raw_counts[field] >= 0},
+        'counts': _safe_counts(raw_counts),
         'retry_after_seconds': job.get('retry_after_seconds') if type(job.get('retry_after_seconds')) is int else None,
-        'error_message': (_ERRORS.get(error_code, 'A lista não pôde ser preparada. Tente novamente ou fale com o administrador.')
-                          if state == 'error' else None),
+        'error_code': error_code,
+        'error_message': error_message,
+        'fallback_revision': fallback_revision if fallback else None,
+        'fallback_counts': _safe_counts(fallback_counts) if fallback else {},
     }
 
 
-def _selected_status(catalog, device):
+def _selected_status(catalog, device, *, for_fallback=False):
     # Read the selection and pending application from the same SQLite snapshot
     # as the active catalog. A stale pending job must not hijack a user selection.
     with catalog.store.connect() as db:
@@ -88,8 +109,17 @@ def _selected_status(catalog, device):
         pending = db.execute(
             """SELECT j.id,j.owner,j.state FROM android_pending_playlist_apply p
                JOIN import_jobs j ON j.id=p.job
-               WHERE p.device=? AND p.previous_choice IS ? AND j.state IN ('queued','running')
-               ORDER BY j.created DESC,j.rowid DESC LIMIT 1""",
+               WHERE p.device=? AND p.previous_choice IS ? AND (
+                 j.state IN ('queued','running') OR (
+                   j.state='failed' AND EXISTS (
+                     SELECT 1 FROM catalog_import_errors e JOIN catalog_import_retry r ON r.job=e.job
+                     WHERE e.job=j.id AND e.code IN ('storage','catalog_capacity') AND r.expires>CAST(strftime('%s','now') AS INTEGER)
+                   ) AND NOT EXISTS (
+                     SELECT 1 FROM import_jobs other WHERE other.owner=j.owner AND
+                       (other.created>j.created OR (other.created=j.created AND other.rowid>j.rowid))
+                   )
+                 )
+               ) ORDER BY j.created DESC,j.rowid DESC LIMIT 1""",
             (device, choice[0] if choice else None),
         ).fetchone()
         wanted = pending['owner'] if pending else owner
@@ -100,7 +130,7 @@ def _selected_status(catalog, device):
             ).fetchone()
         active = catalog._active(db, owner)
         counts = {}
-        if active and active['mode'] == 'm3u' and (not pending or pending['state'] == 'ready'):
+        if active and active['mode'] == 'm3u' and (for_fallback or not pending or pending['state'] == 'ready'):
             indexed = db.execute(
                 """SELECT g.kind,SUM(g.count) AS items,COUNT(*) AS categories
                    FROM catalog_groups g JOIN catalog_active a ON g.version=a.version
@@ -112,7 +142,29 @@ def _selected_status(catalog, device):
                 if field:
                     counts[field] += row['items']
                     counts['categories'] += row['categories']
+            if for_fallback and sum(counts[key] for key in ('live','movies','series')) != active['count']:
+                counts = {}
+        elif active and active['mode'] == 'xtream' and for_fallback:
+            # Same SQLite read snapshot as the active owner/revision, without
+            # starting a provider request or trusting a client identifier.
+            snapshot = lookup_summary(lambda: nullcontext(db), owner, active['id'])
+            if snapshot:
+                counts = dict(snapshot['counts'], movies=snapshot['counts'].get('movie',0),
+                              categories=sum(map(len,snapshot['categories'].values())))
         return wanted, active, dict(pending) if pending else None, counts
+
+
+def _storage_fallback(catalog, device, *, job_id=None):
+    try:
+        owner, active, pending, counts = _selected_status(catalog, device, for_fallback=True)
+    except (sqlite3.Error,OSError):
+        return {}  # an unreadable snapshot cannot grant fallback
+    if not owner or not active or (job_id and (not pending or pending['id'] != job_id)):
+        return {}
+    counts = _safe_counts(counts)
+    if set(counts) != {'live','movies','series','categories'} or not any(counts.values()):
+        return {}
+    return dict(fallback_revision=active['id'], fallback_counts=counts)
 
 
 def catalog_sync(catalog, device, *, start=False, refresh=False):
@@ -125,6 +177,17 @@ def catalog_sync(catalog, device, *, start=False, refresh=False):
         job = catalog.status(owner, found['id'], progress_detail=True)
         if not job:
             return status_payload({'state': 'connecting', 'id': found['id']})
+    if job and job.get('error_code') in ('storage','catalog_capacity'):
+        if start and refresh and job.get('retry_managed_available') and not job.get('retry_after_seconds'):
+            try:
+                catalog.retry_managed_import(owner,job['id'])
+            except ValueError:
+                _,_,latest,_ = _selected_status(catalog,device)
+                if latest and latest['state'] in ('queued','running'):
+                    return catalog_sync(catalog,device)
+            else:
+                return catalog_sync(catalog,device)
+        return status_payload(job,revision=revision,**_storage_fallback(catalog,device,job_id=job['id']))
     if active and active['mode'] == 'xtream' and catalog.complete_xtream:
         snapshot = catalog.direct.snapshot_summary(owner, revision)
         if job and job['state'] in ('queued', 'running'):
@@ -199,9 +262,20 @@ def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
     if refresh and not handler.rate(('catalog-sync-refresh', code), 3, 60):
         return handler.send(429, {'error': 'Aguarde antes de atualizar novamente'}, headers={**headers, 'Retry-After': '10'})
     try:
+        if start:
+            delay=catalog.unqueued_storage_delay(code)
+            if delay:
+                return handler.send(200,status_payload({'state':'failed','error_code':'storage','retry_after_seconds':delay},
+                    **_storage_fallback(catalog,code)),headers=headers)
         return handler.send(200, catalog_sync(catalog, code, start=start, refresh=refresh), headers=headers)
-    except ValueError:
-        return handler.send(200, status_payload({'state': 'failed'}), headers=headers)
+    except Exception as error:
+        if is_catalog_storage_pressure(error):
+            delay=catalog.unqueued_storage_delay(code,failure=True)
+            return handler.send(200,status_payload({'state':'failed','error_code':'storage','retry_after_seconds':delay},
+                **_storage_fallback(catalog,code)),headers=headers)
+        if isinstance(error,ValueError):
+            return handler.send(200, status_payload({'state': 'failed'}), headers=headers)
+        raise
 
 
 def xtream_category(owner, revision, kind, raw, key, snapshot):

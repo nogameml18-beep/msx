@@ -22,6 +22,7 @@ CSS = r"""
  border:1px solid #685487;border-radius:7px;background:#241a38;color:#fff;
  font:600 15px Arial,sans-serif;cursor:pointer}
 .wvCatalogSyncActions button.wvCatalogSyncRetry{background:#6845ad;border-color:#9f7de7}
+.wvCatalogSyncActions button:disabled{opacity:.55;cursor:default}
 .wvCatalogSyncActions button:focus{outline:3px solid #fff;outline-offset:2px}
 @media(max-width:420px){.wvCatalogSyncPanel{padding:20px 15px}.wvCatalogSyncTitle{font-size:22px}
  .wvCatalogSyncCount{font-size:13px}.wvCatalogSyncCount strong{font-size:18px}}
@@ -70,7 +71,7 @@ function create(opts){
   });
   var actions=node('div','wvCatalogSyncActions');panel.appendChild(actions);
   retry=node('button','wvCatalogSyncRetry','Tentar novamente');retry.type='button';retry.hidden=true;
-  retry.onclick=function(){if(run&&run.failed){var current=run;current.failed=false;current.failures=0;
+  retry.onclick=function(){if(run&&run.failed&&!retry.disabled&&retryRemaining(run)===0){var current=run;current.failed=false;current.failures=0;current.retryDeadline=0;
    current.id='';current.revision=null;current.progress=null;current.last=null;current.retry=true;show(current,null);issue(current,'start')}};
   actions.appendChild(retry);
   back=node('button','','Voltar');back.type='button';back.onclick=onBack;actions.appendChild(back);
@@ -87,9 +88,27 @@ function create(opts){
   if(goBack||change||accept||!controls){
    e.preventDefault();e.stopImmediatePropagation();
    if(goBack){if(!e.repeat)onBack();return}
-   if(change){focus(!retry.hidden&&doc.activeElement!==retry?retry:back);return}
+   if(change){focus(!retry.hidden&&!retry.disabled&&doc.activeElement!==retry?retry:back);return}
    if(accept&&!e.repeat){if(!retry.hidden&&doc.activeElement===retry)retry.click();else back.click()}
   }
+ }
+ function clearRetryTimer(current){
+  if(current.retryTimer!=null){clear(current.retryTimer);current.retryTimer=null}
+ }
+ function retryRemaining(current){return Math.max(0,Math.ceil(((current.retryDeadline||0)-Date.now())/1000))}
+ function showRetryDelay(current,label,error){
+  clearRetryTimer(current);
+  function update(){
+   current.retryTimer=null;
+   if(!isCurrent(current)||root.hidden)return;
+   var seconds=error?retryRemaining(current):0;
+   var caption=seconds?label+' Tente novamente em '+seconds+' s.':label;
+   if(status.textContent!==caption)status.textContent=caption;
+   retry.disabled=seconds>0;
+   if(retry.disabled&&doc.activeElement===retry)focus(back);
+   if(seconds)current.retryTimer=later(update,1000)
+  }
+  update()
  }
  function show(current,result){
   var first=!root||root.hidden;build();
@@ -97,7 +116,13 @@ function create(opts){
   var stage=result&&result.stage||'connecting',counts=result&&result.counts||{};
   var error=stage==='error'||stage==='failed';
   var label=error?(text(result.error_message)||stages.error):(text(result&&result.stage_label)||stages[stage]||stages.connecting);
-  if(status.textContent!==label)status.textContent=label;
+  if(error&&text(result.fallback_revision)&&(result.error_code==='storage'||result.error_code==='catalog_capacity')){
+   counts=result.fallback_counts||{};
+   label=(result.error_code==='storage'?'Não houve espaço para atualizar.':'A lista excedeu o limite de sincronização.')+
+     ' A lista anterior continua disponível.';
+  }
+  if(error&&finite(result.retry_after_seconds))current.retryDeadline=Date.now()+Math.max(0,result.retry_after_seconds)*1000;
+  else if(!error)current.retryDeadline=0;
   var requested=result&&result.progress;
   if(stage==='ready')current.progress=100;
   else if(finite(requested))current.progress=Math.max(current.progress||0,Math.max(0,Math.min(99,Math.floor(requested))));
@@ -111,10 +136,11 @@ function create(opts){
    counters[index].textContent=finite(value)&&value>=0?String(Math.floor(value)):'—'
   });
   var hadRetry=!retry.hidden;
-  retry.hidden=!error;
-  if(error&&!hadRetry)focus(retry);else if(first||hadRetry&&!error)focus(back)
+  retry.hidden=!error;showRetryDelay(current,label,error);
+  if(error&&!hadRetry&&!retry.disabled)focus(retry);else if(first||hadRetry&&!error)focus(back)
  }
  function settle(current,outcome,result){
+  clearRetryTimer(current);
   if(current.paint!=null){clear(current.paint);current.paint=null}
   if(current.timer!=null){clear(current.timer);current.timer=null}
   if(run===current){

@@ -2443,11 +2443,46 @@ function wvStorageRead(area,key){
  if(Object.prototype.hasOwnProperty.call(saved,key))return saved[key];
  try{return window[area+'Storage'].getItem(key)}catch(ignore){wvEntryStorageFault=true;return null}
 }
+var wvStorageCatalogScope=function(){return ''};
+function wvIsCatalogCacheKey(key){return typeof key==='string'&&key.indexOf('wv_home_snapshot_v1:')===0}
+function wvTrimCatalogCaches(storage,includeActive){
+ var scope=wvStorageCatalogScope();
+ // If no revision has been confirmed yet, do not guess which of the local
+ // snapshots is live. Use the existing in-memory persistence fallback.
+ if(!scope)return 0;
+ var current='wv_home_snapshot_v1:'+scope,keys=[];
+ for(var i=0;i<storage.length;i++){
+  var name=storage.key(i);
+  if(wvIsCatalogCacheKey(name)&&(includeActive||name!==current))keys.push(name)
+ }
+ keys.forEach(function(name){storage.removeItem(name);delete wvEntryStorage.local[name]});
+ // Catalog snapshots are expendable; session and cloud state are not.
+ Object.keys(wvEntryStorage.local).forEach(function(name){
+  if(wvIsCatalogCacheKey(name)&&(includeActive||name!==current))delete wvEntryStorage.local[name]
+ });
+ return keys.length
+}
+function wvStorageIsQuota(error){
+ return error&&(error.name==='QuotaExceededError'||error.name==='NS_ERROR_DOM_QUOTA_REACHED'||error.code===22||error.code===1014)
+}
 function wvStorageSave(area,key,value){
- var saved=wvEntryStorage[area];
- try{window[area+'Storage'].setItem(key,value);delete saved[key];return true}catch(ignore){
+ var saved=wvEntryStorage[area],store;
+ function save(){store.setItem(key,value);delete saved[key];return true}
+ try{store=window[area+'Storage'];return save()}catch(error){
+  if(wvStorageIsQuota(error)&&area==='local'&&store&&!wvIsCatalogCacheKey(key)){
+   try{
+    if(wvTrimCatalogCaches(store,false)){
+     try{return save()}catch(again){if(!wvStorageIsQuota(again))throw again}
+    }
+    // Only durable identity may evict the current visual snapshot. Remote
+    // paginated content stays available even when no local snapshot fits.
+    if(/^(?:wv_native_token|wv_device_token|wv_android_mac_v1)$/.test(key)&&
+       wvTrimCatalogCaches(store,true))return save()
+   }catch(ignore){}
+  }
   wvEntryStorageFault=true;
-  if(String(value).length<=8192&&(Object.prototype.hasOwnProperty.call(saved,key)||Object.keys(saved).length<32))saved[key]=String(value);
+  if(!wvIsCatalogCacheKey(key)&&String(value).length<=8192&&
+   (Object.prototype.hasOwnProperty.call(saved,key)||Object.keys(saved).length<32))saved[key]=String(value);
   return false
  }
 }
@@ -2677,7 +2712,11 @@ function androidEntryStart(){
   }
   var delay=d&&d.unavailable?Math.max(15000,d.retryFor||0):15000;
   androidResumeNext=Date.now()+delay;
-  if(androidRecoverLink&&androidOfferRecovery())return;
+  if(d&&d.unavailable&&!$('wvAndroidEntryForm')._wvSubmitting){
+   wvLinkedWaiting('Não foi possível confirmar o acesso agora.','O aparelho vai verificar novamente sem pedir as credenciais do provedor.','Verificando dispositivo');
+   androidEntryRetry(delay);return
+  }
+  wvLinkedClear();if(androidRecoverLink&&androidOfferRecovery())return;
   show('activation',true);
   if(!$('wvAndroidEntryForm')._wvSubmitting)androidEntryFeedback(d&&d.denied?d.message:'');
   androidEntryRetry(delay)
@@ -4174,7 +4213,12 @@ function refreshPlaylist(){
     sync(true,'sync-ready')
    }else{
     listRefreshState('','');
-    if(result.outcome==='back')wvCatalogSyncBack();
+    if(result.outcome==='back'){
+     var problem=wvSyncCapacityMessage(result.status);
+     if(problem)listRefreshState(problem+' A lista anterior continua disponível.','error');
+     // Manual refresh did not replace the visible authenticated catalog.
+     wvCloudWake(0)
+    }
    }
   });
   return
@@ -7641,6 +7685,7 @@ function surpriseScreen(c,valid){var revision=v3.version,pid=profileId,run=0;c.a
  actions.appendChild(btn('Escolher um filme',function(){start('movie')},'primary'));actions.appendChild(btn('Escolher uma série',function(){start('series')},'primary'));actions.appendChild(btn('Voltar ao início',homeBackShortcut));result.appendChild(el('p','caption','Escolha filme ou série para começar. Nenhuma reprodução será iniciada automaticamente.'))}
 var wvHomeView=null,wvHomeRefreshRequest=0,HOME_SNAPSHOT='wv_home_snapshot_v1:',HOME_SNAPSHOT_AGE=86400000;
 function homeScope(){return v3&&profileDevice?[profileDevice,v3.version].map(encodeURIComponent).join(':'):''}
+wvStorageCatalogScope=homeScope;
 function homePublicArt(value){try{var u=new URL(homeArtUrl(value));return !u.search&&!u.hash&&u.hostname==='image.tmdb.org'&&/^\/t\/p\/[a-z0-9]+\/[A-Za-z0-9_.-]+\.(?:jpe?g|png|webp)$/i.test(u.pathname)?u.href:''}catch(e){return ''}}
 function homeSnapshotSafeArt(i,k){
  var preferred=i['snapshot_'+k],row=i.snapshot;
@@ -8130,6 +8175,7 @@ function bootCloseNative(){
 function bootBlock(d){
  if(!active)return;
  ++bootEpoch;active=false;entryAwaiting=true;pendingSync=false;wvLinkedClear();
+ if(wvCatalogSync)wvCatalogSync.cancel();
  if(cinemaSyncAbort)cinemaSyncAbort.abort();
  WvHomePreload.abort(true);bootCloseNative();stop();
  if(liveUnifiedView)liveUnifiedView.dispose();
@@ -8277,12 +8323,37 @@ var wvCatalogSync=window.WvSyncScreen?window.WvSyncScreen.create({
   return boundedCheck('sync/'+kind,fields,6500)
  }
 }):null;
-function wvCatalogSyncBack(){
+function wvSyncCapacityMessage(status){
+ if(status&&status.error_code==='storage')return 'Não houve espaço para atualizar.';
+ if(status&&status.error_code==='catalog_capacity')return 'A lista excedeu o limite de sincronização.';
+ return ''
+}
+function wvSyncPublished(d,status){
+ // The server's license response selects the revision. Never treat an
+ // arbitrary job ID, MAC or persistent browser value as authorization.
+ return !!(d&&d.status==='active'&&d.catalog_v3&&!d.playlist_detached&&
+  typeof d.revision==='string'&&d.revision&&
+  (status&&status.fallback_revision===d.revision||active&&v3&&rev===d.revision&&licenseInfo.playlist_id===d.playlist_id))
+}
+function wvCatalogSyncBack(d,status){
+ var available=wvSyncPublished(d,status);
+ if(available)return true;
+ // Preserve the verified session while the selected list has no index yet.
+ // The existing linked-device screen has a retry and no provider form.
+ bootBind(d);if(bootLogout(d))return false;
+ active=true;licenseInfo=d;initProfiles(d.code);refreshExpiry(d);
  entryAwaiting=true;
- WvHomePreload.abort(true);if(liveUnifiedView)liveUnifiedView.dispose();
- show('detail',false);show('catalog',false);show('activation',true);
- if(androidMinimal)androidEntryFeedback('Toque em Entrar ou verifique a configuração da lista.');
- else $('state').textContent='Volte à conexão ou verifique novamente a lista.';
+ if(liveUnifiedView)liveUnifiedView.dispose();
+ var problem=wvSyncCapacityMessage(status);
+ wvLinkedWaiting('Dispositivo ativo. A lista ainda não está disponível.',
+  problem?problem+' Tente novamente mais tarde.':'A lista ainda está sendo preparada. Tente novamente mais tarde.');
+ var seconds=status&&status.retry_after_seconds,retry=$('wvLinkedRetry');
+ if(typeof seconds==='number'&&isFinite(seconds)&&seconds>0&&retry){
+  retry.disabled=true;
+  wvLinkedRetryTimer=setTimeout(function(){if($('wvLinkedRetry')===retry)retry.disabled=false},Math.min(seconds*1000,2147483647))
+ }
+ wvCloudWake(0);
+ return false
 }
 function wvInvalidatePlaylistView(next){
  if(!next||!rev||next===rev)return;
@@ -8321,14 +8392,16 @@ function startMsxHomePreload(){
  },wvCatalogBootStarted?Math.max(0,3500-(Date.now()-wvCatalogBootStarted)):3500);
  wvCatalogBootStarted=0
 }
+var wvLinkedRetryTimer=0;
 function wvLinkedClear(){
+ clearTimeout(wvLinkedRetryTimer);wvLinkedRetryTimer=0;
  var node=$('wvLinkedRecovery');if(node)node.parentNode.removeChild(node)
 }
 function wvLinkedLoading(){
  wvLinkedClear();show('activation',false);show('catalog',false);
  WvHomePreload.connecting('Ativação confirmada! Abrindo...')
 }
-function wvLinkedWaiting(message,detail){
+function wvLinkedWaiting(message,detail,heading){
  wvCatalogBootStarted=0;WvHomePreload.abort(true);show('activation',false);show('catalog',false);show('detail',false);
  var root=$('wvLinkedRecovery'),created=!root;
  if(created){
@@ -8341,6 +8414,7 @@ function wvLinkedWaiting(message,detail){
   var retry=btn('Tentar novamente',function(){sync(true,'manual')},'primary');
   retry.id='wvLinkedRetry';card.appendChild(retry);root.appendChild(card);document.body.appendChild(root)
  }
+ var label=heading||'Dispositivo ativo';if($('wvLinkedTitle').textContent!==label)$('wvLinkedTitle').textContent=label;
  var copy=message+(detail?' '+detail:'');
  if($('wvLinkedMessage').textContent!==copy)$('wvLinkedMessage').textContent=copy;
  if(created&&!wvIsMobile())$('wvLinkedRetry').focus()
@@ -8382,15 +8456,40 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
   token=d.token;bootBind(d);bootRequest(false);wvSaveDeviceToken(token);
  });
  registration.then(function(){if(cinemaExitCommitted)return;var data={token:token,catalog:false,supports_v3:true,supports_xtream:true,home_warmup:msxCinema,parental_filter:msxCinema,playlist_expiry:true,entry_diagnostics:true};return licenseCheck(data,signal).catch(function(e){if(cinemaExitCommitted||!active||full||e.invalidDevice||e.code&&[502,503,504].indexOf(e.code)<0)throw e;return licenseCheck(data,signal)})}).then(function(d){return full?d:tvIdleStatus(d)}).then(function(d){
+ if(d&&wvCatalogSync&&wvCatalogSync.active()&&(d.status!=='active'||d.playlist_detached))wvCatalogSync.cancel();
  if(!d||d.status!=='active'||d.sync_supported!==true||d.playlist_detached||!wvCatalogSync||
     refreshHasPlayback()||cinemaExitCommitted||signal&&signal.aborted)return d;
- var gateToken=token;
- if(wvSyncDismissed&&wvSyncDismissed.token===gateToken&&wvSyncDismissed.revision===d.revision&&cause!=='manual')
-  return {wvSyncCancelled:true};
+ var gateToken=token;confirmedLink=true;
+ if(d.force_logout_at&&bootLogout(d)){wvCatalogSync.cancel();return {wvSyncCancelled:true}}
+ // A background license poll must not replace a manually opened sync dialog.
+ if(wvCatalogSync.active())return {wvSyncCancelled:true};
+ if(wvSyncDismissed&&wvSyncDismissed.token===gateToken&&wvSyncDismissed.revision===d.revision&&
+    wvSyncDismissed.owner===d.playlist_id&&cause!=='manual')
+  return wvSyncDismissed.published&&d.catalog_v3?d:{wvSyncCancelled:true};
  wvSyncDismissed=null;
+ if(opening){
+  // The authenticated sync dialog is now the only entry blocker. The old
+  // splash timer can otherwise reveal activation and consume D-Pad Enter.
+  finishEntryCheck();WvHomePreload.abort(true);show('activation',false)
+ }
  return wvCatalogSync.start({token:gateToken}).then(function(result){
   if(gateToken!==token||cinemaExitCommitted||signal&&signal.aborted)return {wvSyncCancelled:true};
-  if(result.outcome==='back'){wvSyncDismissed={token:gateToken,revision:d.revision};wvCatalogSyncBack();return {wvSyncCancelled:true}}
+  if(result.outcome==='back'){
+   // The overlay may have been open for minutes. Re-check license, logout
+   // and selection before exposing a previously published revision.
+   return licenseCheck({token:gateToken,catalog:false,supports_v3:true,supports_xtream:true,
+    home_warmup:msxCinema,parental_filter:msxCinema,playlist_expiry:true,entry_diagnostics:true},signal).then(function(fresh){
+     if(gateToken!==token||cinemaExitCommitted||signal&&signal.aborted)return {wvSyncCancelled:true};
+     if(fresh.status!=='active'||fresh.playlist_detached)return fresh;
+     if(fresh.revision!==d.revision||fresh.playlist_id!==d.playlist_id){entryRetryRevision=true;return {wvSyncCancelled:true}}
+     var published=wvCatalogSyncBack(fresh,result.status);
+     wvSyncDismissed={token:gateToken,revision:fresh.revision,owner:fresh.playlist_id,published:published};
+     if(!published)return {wvSyncCancelled:true};
+     var problem=wvSyncCapacityMessage(result.status);
+     if(problem)listRefreshState(problem+' Abrindo a lista anterior.','error');
+     return fresh
+    })
+  }
   if(result.outcome==='superseded')return {wvSyncCancelled:true};
   if(result.outcome!=='ready')return d;
   var revision=result.status.sync_revision;
@@ -8458,7 +8557,7 @@ entryStage='home';items=(j.items||[]).map(function(i,index){
  // A failed transport or catalogue never revokes an already verified
  // activation. A definitive server denial still follows the existing path.
  var retryable=!e.invalidDevice&&(!e.code||e.code===200||e.code===409||e.code===429||e.code>=500);
- if(active&&retryable){
+ if((active||confirmedLink)&&retryable){
   if(confirmedLink&&opening||$('wvLinkedRecovery')){
    entryAwaiting=true;
    wvLinkedWaiting('Vínculo confirmado. Não foi possível abrir a lista.',wvEntryProblem(e,entryStage));
@@ -8475,7 +8574,10 @@ entryStage='home';items=(j.items||[]).map(function(i,index){
    wvLinkedWaiting('Não foi possível confirmar a sessão agora.',wvEntryProblem(e,'status'));
    return
   }
-  if(v3||items.length)return
+  if(v3||items.length)return;
+  entryAwaiting=true;
+  wvLinkedWaiting('Dispositivo ativo. Não foi possível carregar a lista agora.',wvEntryProblem(e,entryStage));
+  return
  }
  wvLinkedClear();WvHomePreload.abort(true);refreshExpiry(null);licenseInfo={};updateEntryTitle(null);premiumEntryLogin(false);if(e.invalidDevice){
  if(wvMsxHost&&!wvMsxHtmlOnly){returnToMsxHost();return}

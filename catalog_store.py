@@ -2,13 +2,14 @@
 Integration with authentication, network fetching and clients is intentionally separate.
 """
 import re
+import errno
 import hashlib
 import json
 import sqlite3
 import time
 import uuid
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
 from parental_categories import adult_category
@@ -201,6 +202,17 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=Non
     if rejected or received!=count:raise CatalogIntegrityError(received,count,rejected)
     if first or not count:raise ValueError('Catálogo vazio ou inválido')
 
+
+def catalog_storage_error(error):
+    """Distinguish real disk exhaustion from invalid or incomplete providers."""
+    if isinstance(error, sqlite3.Error):
+        code = getattr(error, 'sqlite_errorcode', None)
+        if isinstance(code, int):
+            return (code & 0xff) == sqlite3.SQLITE_FULL
+        return str(error).strip().lower() == 'database or disk is full'
+    return isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
 class CatalogStore:
     def __init__(self, path):
         self.path=str(path)
@@ -358,9 +370,11 @@ class CatalogStore:
                     if publish_hook:publish_hook(db)
             return {'version':ver,'count':count}
         except BaseException:
-            # Previous active version is not affected; failed staging can be garbage-collected.
-            with self.connect() as db:
-                db.execute("UPDATE catalog_versions SET state='failed' WHERE id=?",(ver,))
+            # A second write can also fail on a full volume. Preserve the
+            # original error; the worker can later reclaim this exact stage.
+            with suppress(sqlite3.Error,OSError):
+                with self.connect() as db:
+                    db.execute("UPDATE catalog_versions SET state='failed' WHERE id=? AND state='loading'",(ver,))
             raise
     @staticmethod
     def _batch(db,batch,scope_id,scope_name,measure=False):
@@ -654,20 +668,25 @@ class CatalogStore:
             row=db.execute("SELECT COALESCE(p.prefix,'')||i.url AS url FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)",(owner,version,int(seq))).fetchone()
             return row['url'] if row else None
 
-    def collect_inactive(self):
+    def collect_inactive(self, *, max_batches=None, batch_size=2000):
         """Remove explicitly retired versions and failed staging rows in bounded transactions.
         The active pointer is rechecked in each transaction. Never remove loading versions.
         This is a single-worker maintenance operation; free pages can be reused by later imports.
         """
         with self.connect() as db:
-            keys=[r[0] for r in db.execute("SELECT storage_id FROM catalog_versions WHERE state IN ('retired','failed') AND storage_id NOT IN (SELECT version FROM catalog_active)")]
+            query=("SELECT storage_id FROM catalog_versions WHERE state IN ('retired','failed') "
+                   "AND storage_id NOT IN (SELECT version FROM catalog_active) ORDER BY created,storage_id")
+            keys=[r[0] for r in db.execute(query+' LIMIT ?',(-1 if max_batches is None else max_batches,))]
         removed=0
+        remaining=max_batches
         for key in keys:
-            while True:
+            while remaining is None or remaining>0:
+                if remaining is not None:remaining-=1
                 with self.connect() as db:
+                    if max_batches is not None:db.execute('PRAGMA busy_timeout=300')
                     db.execute('BEGIN IMMEDIATE')
                     if db.execute('SELECT 1 FROM catalog_active WHERE version=?',(key,)).fetchone():break
-                    rows=db.execute('SELECT seq,meta_id FROM catalog_items WHERE version=? ORDER BY seq LIMIT 2000',(key,)).fetchall()
+                    rows=db.execute('SELECT seq,meta_id FROM catalog_items WHERE version=? ORDER BY seq LIMIT ?',(key,batch_size)).fetchall()
                     if not rows:
                         db.execute("DELETE FROM catalog_versions WHERE storage_id=? AND state IN ('retired','failed')",(key,))
                         break
@@ -680,3 +699,27 @@ class CatalogStore:
         with self.connect() as db:
             db.execute('PRAGMA incremental_vacuum(2048)')
         return removed
+
+    def reclaim_catalog_space(self, *, failed_stage=None):
+        """Bounded, best-effort pruning confined to this catalog database.
+
+        A checkpoint may release a large WAL; active readers win rather than
+        waiting indefinitely. Do not rewrite the DB with a full VACUUM.
+        An interrupted storage failure may leave one known stage as loading.
+        """
+        def checkpoint():
+            with self.connect() as db:
+                db.execute('PRAGMA busy_timeout=300')
+                db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+        with suppress(sqlite3.Error,OSError):
+            checkpoint()
+        if failed_stage is not None:
+            owner, revision = failed_stage
+            with suppress(sqlite3.Error,OSError):
+                with self.connect() as db:
+                    db.execute("UPDATE catalog_versions SET state='failed' WHERE owner=? AND id=? AND state='loading' "
+                               "AND storage_id NOT IN (SELECT version FROM catalog_active)",(owner,revision))
+        with suppress(sqlite3.Error,OSError):
+            self.collect_inactive(max_batches=8,batch_size=500)
+        with suppress(sqlite3.Error,OSError):
+            checkpoint()

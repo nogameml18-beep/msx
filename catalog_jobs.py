@@ -7,6 +7,7 @@ from provider_registry import ProviderRegistry, resolve, base_url
 import http.client
 import ipaddress
 import shutil
+import sqlite3
 import socket
 import ssl
 import threading
@@ -16,7 +17,8 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
 
 import android_device_cloud as android_cloud
-from catalog_store import CatalogStore, CatalogIntegrityError, playlist_revision_hash, MAX_BYTES, MAX_LINE
+from catalog_store import (CatalogStore, CatalogIntegrityError, catalog_storage_error,
+                           playlist_revision_hash, MAX_BYTES, MAX_LINE)
 from xtream_direct import XtreamDirect, source_from_m3u
 from xtream_sync import (CatalogSyncError, XtreamPreparer, delete_snapshot, lookup_live_window,
                          lookup_snapshot, lookup_summary, migrate_snapshot, queued_refresh_source, save_snapshot)
@@ -28,6 +30,22 @@ MAX_QUEUED = 10
 MIN_FREE_BYTES = 64 * 1024 * 1024
 DEFAULT_RAILWAY_BUDGET_MB = 400
 M3U_RETRY_SECONDS = 900
+STORAGE_RETRY_DELAYS = (60, 120, 900)
+QUOTA_MESSAGES = {
+    'storage': 'Limite de armazenamento atingido; a revisão não foi publicada.',
+    'catalog_capacity': 'A lista excedeu os limites de sincronização; a revisão não foi publicada.',
+}
+
+
+class CatalogStoragePressure(ValueError):
+    def __init__(self):
+        super().__init__('Espaço de armazenamento insuficiente para importar')
+
+
+def is_catalog_storage_pressure(error):
+    return (isinstance(error,CatalogStoragePressure) or catalog_storage_error(error)
+            or (isinstance(error,ValueError) and str(error)=='Espaço de armazenamento insuficiente para importar'))
+
 
 def validate_url(url):
     if not isinstance(url,str) or len(url)>4000 or any(c.isspace() or ord(c)<32 for c in url):
@@ -185,6 +203,9 @@ class CatalogJobs:
         self.stop=threading.Event()
         self.worker=None
         self.guard=threading.Lock()
+        self._storage_lock=threading.Lock()
+        self._volatile_storage={}
+        self._unqueued_storage={}
         with self.store.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS import_jobs (
@@ -208,6 +229,10 @@ class CatalogJobs:
                     not_before INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS catalog_import_retry_expiry ON catalog_import_retry(expires);
+                CREATE TABLE IF NOT EXISTS catalog_storage_backoff (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    attempts INTEGER NOT NULL, not_before INTEGER NOT NULL
+                );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_owner ON import_jobs(owner)
                   WHERE state IN ('queued','running');
                 CREATE INDEX IF NOT EXISTS import_job_queue ON import_jobs(state,created);
@@ -232,8 +257,11 @@ class CatalogJobs:
             db.execute('BEGIN IMMEDIATE')
             android_cloud.migrate_catalog(db)
             migrate_snapshot(db)
-            if 'not_before' not in {r['name'] for r in db.execute('PRAGMA table_info(catalog_import_retry)')}:
+            retry_columns={r['name'] for r in db.execute('PRAGMA table_info(catalog_import_retry)')}
+            if 'not_before' not in retry_columns:
                 db.execute('ALTER TABLE catalog_import_retry ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0')
+            if 'mode' not in retry_columns:
+                db.execute("ALTER TABLE catalog_import_retry ADD COLUMN mode TEXT NOT NULL DEFAULT 'm3u'")
         self._protect_existing_sources()
     def _protect_existing_sources(self):
         # Validate the key for existing encrypted rows and upgrade older plaintext
@@ -450,7 +478,87 @@ class CatalogJobs:
             try:size+=Path(str(path)+suffix).stat().st_size
             except FileNotFoundError:pass
         if (budget>0 and size>=budget*1_000_000) or shutil.disk_usage(path.parent).free<MIN_FREE_BYTES:
-            raise ValueError('Espaço de armazenamento insuficiente para importar')
+            raise CatalogStoragePressure()
+    def check_space_before_import(self):
+        try:
+            self.check_space()
+        except Exception as error:
+            if not is_catalog_storage_pressure(error):raise
+            self.store.reclaim_catalog_space()
+            self.check_space()
+
+    def unqueued_storage_delay(self,device,*,failure=False):
+        # If the filesystem cannot even allocate a queued job, throttle
+        # repeat refreshes without writing to disk or retaining credentials.
+        now=time.monotonic()
+        with self._storage_lock:
+            for key,until in list(self._unqueued_storage.items()):
+                if until<=now:self._unqueued_storage.pop(key,None)
+            if failure:
+                if len(self._unqueued_storage)<256 or device in self._unqueued_storage:
+                    self._unqueued_storage.setdefault(device,now+STORAGE_RETRY_DELAYS[0])
+                return STORAGE_RETRY_DELAYS[0]
+            return max(0,int(self._unqueued_storage.get(device,now)-now+.999))
+
+    def _seal_storage_retry(self,job):
+        key=job['owner']+':'+job['id']
+        source=self.vault.open(job['source'],'job:'+key)
+        mode='m3u'
+        if source.startswith('{'):
+            mode={'provider':'registered','xtream-refresh':'xtream_refresh'}.get(json.loads(source).get('type'))
+            if not mode:return None,None  # administrative migration is not a TV retry
+        return self.vault.seal(source,'retry:'+key),mode
+
+    def _write_storage_failure(self,job,previous_revision,secret,mode,reason):
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            now=int(time.time())
+            changed=db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? "
+                               "WHERE id=? AND state IN ('queued','running')",
+                               (QUOTA_MESSAGES[reason],now,job['id'])).rowcount
+            if not changed:return
+            entry=db.execute('SELECT attempts FROM catalog_storage_backoff WHERE job=?',(job['id'],)).fetchone()
+            attempts=min(len(STORAGE_RETRY_DELAYS),(entry[0] if entry else 0)+1)
+            not_before=now+STORAGE_RETRY_DELAYS[attempts-1]
+            db.execute('INSERT OR REPLACE INTO catalog_storage_backoff VALUES (?,?,?)',
+                       (job['id'],attempts,not_before))
+            db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(job['id'],reason))
+            if secret:
+                db.execute("""INSERT OR REPLACE INTO catalog_import_retry
+                    (job,source,expected_revision,expires,not_before,mode) VALUES (?,?,?,?,?,?)""",
+                           (job['id'],secret,previous_revision,not_before+M3U_RETRY_SECONDS,not_before,mode))
+            else:
+                db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
+
+    def _record_storage_failure(self,job,previous_revision,failed_stage,reason='storage'):
+        if reason=='storage':
+            self.store.reclaim_catalog_space(failed_stage=failed_stage)
+        try:secret,mode=self._seal_storage_retry(job)
+        except (ValueError,KeyError,TypeError):secret,mode=None,None
+        try:
+            self._write_storage_failure(job,previous_revision,secret,mode,reason)
+        except (sqlite3.Error,OSError):
+            # At absolute disk exhaustion even the error ledger may be
+            # unwritable. Expose a bounded in-memory terminal status until
+            # the worker can commit the sanitized failure record.
+            record=(time.monotonic()+STORAGE_RETRY_DELAYS[0],job,previous_revision,secret,mode,failed_stage,reason)
+            with self._storage_lock:self._volatile_storage[job['id']]=record
+
+    def _flush_storage_failures(self):
+        with self._storage_lock:
+            records=list(self._volatile_storage.values())
+        now=time.monotonic()
+        for until,job,previous,secret,mode,failed_stage,reason in records:
+            if until>now:continue
+            if reason=='storage':self.store.reclaim_catalog_space(failed_stage=failed_stage)
+            try:
+                self._write_storage_failure(job,previous,secret,mode,reason)
+            except (sqlite3.Error,OSError):
+                record=(now+STORAGE_RETRY_DELAYS[0],job,previous,secret,mode,failed_stage,reason)
+                with self._storage_lock:self._volatile_storage[job['id']]=record
+            else:
+                with self._storage_lock:self._volatile_storage.pop(job['id'],None)
+
     def enqueue(self,owner,url,*,apply_device=None):
         validate_url(url)
         return self._enqueue(owner,url,apply_device=apply_device)
@@ -643,6 +751,8 @@ class CatalogJobs:
         return dict(self._enqueue(owner,source,expected_revision=row['revision']),mode='m3u')
     @staticmethod
     def _import_error_code(error):
+        if is_catalog_storage_pressure(error):return 'storage'
+        if isinstance(error,CatalogSyncError) and error.code=='capacity':return 'catalog_capacity'
         status=getattr(error,'status',None)
         if status not in (401,403,404,408,429):status=getattr(error,'status_code',None)
         if status==408:return 'timeout'
@@ -653,7 +763,8 @@ class CatalogJobs:
             msg=str(error)
             if msg=='Transferência HTTP incompleta':return 'incomplete'
             if msg=='Tempo limite de importação atingido':return 'timeout'
-            if msg=='Espaço de armazenamento insuficiente para importar':return 'storage'
+            if msg in ('Limite do catálogo excedido','Catálogo excede o limite integral de entradas'):
+                return 'catalog_capacity'
         return 'import_failed'
 
     @staticmethod
@@ -675,13 +786,19 @@ class CatalogJobs:
                           (job,owner)).fetchone() if job else self._latest_job(db,owner))
             if not r:return None
             result=dict(r)
+            with self._storage_lock:
+                volatile=self._volatile_storage.get(r['id'])
+            if volatile and result['state'] in ('queued','running'):
+                result.update(state='failed',message=QUOTA_MESSAGES[volatile[6]])
+            else:
+                volatile=None
             if not progress_detail:return result
             active=self._active(db,owner)
             progress=db.execute('SELECT * FROM catalog_import_progress WHERE job=?',(r['id'],)).fetchone()
             revision=active['id'] if active else None
             published=progress['published_revision'] if progress else None
             ready=r['state']=='ready' and published is not None and published==revision
-            phase=r['state']
+            phase=result['state']
             if phase=='running':phase=progress['phase'] if progress else 'connecting'
             elif phase=='ready' and not ready:phase='superseded' if published else 'untracked'
             received=progress['received'] if progress else 0
@@ -695,42 +812,57 @@ class CatalogJobs:
                     counts['movies' if row['kind']=='movie' else row['kind']]=row['count']
                     counts['categories']+=row['categories']
             retry=self._retry_target(db,owner,r['id'],revision or '',allow_cooldown=True) if phase=='failed' else None
-            delay=max(0,retry['not_before']-int(time.time())) if retry else None
+            delay=max(0,retry['not_before']-int(time.time())) if retry else 0
+            backoff=db.execute('SELECT not_before FROM catalog_storage_backoff WHERE job=?',(r['id'],)).fetchone() if phase=='failed' else None
+            if backoff:delay=max(delay,backoff[0]-int(time.time()))
+            if volatile:delay=max(delay,1,int(volatile[0]-time.monotonic()+.999))
             error=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(r['id'],)).fetchone() if phase=='failed' else None
             return dict(result,phase=phase,processed_items=r['count'],bytes_received=received,bytes_total=expected,
                 progress_percent=(100 if ready else min(99,received*100//expected) if r['state']=='running' and expected else None),
                 active_revision=revision,published_revision=published,ready=ready,counts=counts,
-                processed_counts=job_counts,error_code=error['code'] if error else None,
-                playlist_revision_hash=playlist_revision_hash(owner,revision),retry_available=bool(retry and not delay),retry_after_seconds=delay or None)
+                processed_counts=job_counts,error_code=volatile[6] if volatile else error['code'] if error else None,
+                playlist_revision_hash=playlist_revision_hash(owner,revision),
+                retry_available=bool(retry and retry['mode']=='m3u' and not delay),
+                retry_managed_available=bool(retry and not delay),retry_after_seconds=delay or None)
 
     def _retry_target(self,db,owner,job,expected_revision,*,allow_cooldown=False):
         latest=self._latest_job(db,owner)
         if not latest or latest['id']!=job or latest['state']!='failed':return None
         now=int(time.time())
-        row=db.execute("""SELECT source,not_before FROM catalog_import_retry
+        row=db.execute("""SELECT source,not_before,mode FROM catalog_import_retry
             WHERE job=? AND expected_revision=? AND expires>?""",(job,expected_revision,now)).fetchone()
         return row if row and (allow_cooldown or row['not_before']<=now) else None
 
     def retry_m3u_import(self,owner,job,*,authorize_source=None):
-        """Re-enqueue only the owner's latest recent failed explicit M3U import.
+        """Re-enqueue only the owner's latest failed explicit M3U URL."""
+        return self._retry_import(owner,job,authorize_source=authorize_source)
 
-        The caller still authorizes the owner/license. Administrative callers
-        may additionally reapply their current provider-origin policy to the
-        private URL before retrying. The URL is never returned to the client.
-        """
+    def retry_managed_import(self,owner,job):
+        """Resume an authorized active-device sync from its sealed request."""
+        return self._retry_import(owner,job,allow_managed=True)
+
+    def _retry_import(self,owner,job,*,authorize_source=None,allow_managed=False):
         with self.store.connect() as db:
             db.execute('BEGIN')
             active=self._active(db,owner); revision=active['id'] if active else ''
             remembered=self._retry_target(db,owner,job,revision)
-        if not remembered:raise ValueError('Importação não disponível para tentar novamente')
+        if not remembered or (remembered['mode']!='m3u' and not allow_managed):
+            raise ValueError('Importação não disponível para tentar novamente')
         source=self.vault.open(remembered['source'],'retry:'+owner+':'+job)
-        validate_url(source)
-        if authorize_source:authorize_source(source)
+        if remembered['mode']=='m3u':
+            validate_url(source)
+            if authorize_source:authorize_source(source)
+        else:
+            kind={'registered':'provider','xtream_refresh':'xtream-refresh'}.get(remembered['mode'])
+            # The worker rechecks current registration or revision, just as
+            # for a brand-new request. Only the sealed internal data is used.
+            if not kind or json.loads(source).get('type')!=kind:
+                raise ValueError('Origem inválida para tentar novamente')
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             active=self._active(db,owner)
             current=self._retry_target(db,owner,job,revision)
-            if (active['id'] if active else '')!=revision or not current or current['source']!=remembered['source']:
+            if (active['id'] if active else '')!=revision or not current or current['source']!=remembered['source'] or current['mode']!=remembered['mode']:
                 raise ValueError('Lista alterada; tente novamente')
             if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
                 raise ValueError('Fila cheia; aguarde as importações atuais')
@@ -739,6 +871,9 @@ class CatalogJobs:
                           VALUES (?,?,?,'queued',?,?)""",
                        (ident,owner,self.vault.seal(source,'job:'+owner+':'+ident),now,now))
             db.execute('DELETE FROM catalog_import_retry WHERE job=?',(job,))
+            db.execute('''INSERT INTO catalog_storage_backoff SELECT ?,CASE WHEN attempts>=? THEN 0 ELSE attempts END,0
+                          FROM catalog_storage_backoff WHERE job=?''',(ident,len(STORAGE_RETRY_DELAYS),job))
+            db.execute('UPDATE android_pending_playlist_apply SET job=? WHERE job=?',(ident,job))
         self.wake.set()
         return {'id':ident,'owner':owner,'state':'queued'}
 
@@ -746,17 +881,29 @@ class CatalogJobs:
         # One import at a time per service. Single-process worker is required.
         if not self.guard.acquire(blocking=False):return False
         try:
-            with self.store.connect() as db:
-                db.execute('BEGIN IMMEDIATE')
-                job=db.execute("SELECT * FROM import_jobs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
-                if not job:return False
-                db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
-                self._write_import_progress(db,job['id'],'connecting')
-                previous=self._active(db,job['owner'])
-                previous_revision=previous['id'] if previous else ''
-                db.execute('DELETE FROM catalog_import_retry WHERE expires<=?',(int(time.time()),))
-                db.execute('''DELETE FROM catalog_import_retry
-                    WHERE job IN (SELECT id FROM import_jobs WHERE owner=?)''',(job['owner'],))
+            self._flush_storage_failures()
+            job=None
+            previous_revision=None
+            try:
+                with self.store.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    with self._storage_lock:deferred=tuple(self._volatile_storage)
+                    sql="SELECT * FROM import_jobs WHERE state='queued'"
+                    if deferred:sql+=' AND id NOT IN ('+','.join('?' for _ in deferred)+')'
+                    job=db.execute(sql+" ORDER BY created,id LIMIT 1",deferred).fetchone()
+                    if not job:return False
+                    previous=self._active(db,job['owner'])
+                    previous_revision=previous['id'] if previous else ''
+                    db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
+                    self._write_import_progress(db,job['id'],'connecting')
+                    db.execute('DELETE FROM catalog_import_retry WHERE expires<=?',(int(time.time()),))
+                    db.execute('''DELETE FROM catalog_import_retry
+                        WHERE job IN (SELECT id FROM import_jobs WHERE owner=?)''',(job['owner'],))
+            except Exception as error:
+                if job is None or previous_revision is None or not is_catalog_storage_pressure(error):raise
+                self._record_storage_failure(job,previous_revision,None)
+                return True
+            failed_stage=None
             observed=None
             retry_source=None
             counters=None
@@ -772,6 +919,7 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
                     self._write_import_progress(db,job['id'],'ingesting',observed.received,observed.total,counts=counters)
             try:
+                self.check_space_before_import()
                 self.store.collect_inactive()
                 source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched='';migration=None;refresh_base=None
                 explicit_m3u=not source.startswith('{')
@@ -863,26 +1011,32 @@ class CatalogJobs:
                     # after redirects. Keep refresh anchored at the original URL.
                     scope=media_origin.scheme+'://'+media_origin.hostname.lower()+':'+str(media_port)
                     observed=ImportProgressReader(stream,report);report()
+                    revision=import_revision(job['owner'],source,job['id'])
+                    failed_stage=(job['owner'],revision)
                     self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
                         source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
-                        revision=import_revision(job['owner'],source,job['id']))
+                        revision=revision)
                 self.direct.invalidate(job['owner'])
             except Exception as error:
+                reason=self._import_error_code(error)
+                if reason in QUOTA_MESSAGES:
+                    self._record_storage_failure(job,previous_revision,failed_stage,reason)
+                    return True
                 # Never persist raw exceptions, source URLs or credentials in public status.
-                message='Limite de armazenamento atingido; catálogo anterior preservado.' if isinstance(error,ValueError) and str(error)=='Espaço de armazenamento insuficiente para importar' else 'Falha na importação. Confira catálogo, limites, conexão e espaço.'
+                message='Falha na importação. Confira catálogo, limites, conexão e espaço.'
                 if isinstance(error,CatalogIntegrityError):message=str(error)
                 elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
                 with self.store.connect() as db:
                     now=int(time.time())
                     changed=db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=? AND state='running'",(message,now,job['id'])).rowcount
-                    code=self._import_error_code(error)
+                    code=reason
                     if isinstance(error,CatalogSyncError):
-                        code={'rate_limited':'upstream_429','unauthorized':'unauthorized','capacity':'storage'}.get(error.code,error.code)
+                        code={'rate_limited':'upstream_429'}.get(error.code,error.code)
                     if changed:db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(job['id'],code))
                     if changed and retry_source:
                         wait=getattr(error,'retry_after',0)
                         wait=max(5,wait if type(wait) is int else 0) if code=='upstream_429' else 0
-                        db.execute("INSERT OR REPLACE INTO catalog_import_retry VALUES (?,?,?,?,?)",
+                        db.execute("INSERT OR REPLACE INTO catalog_import_retry (job,source,expected_revision,expires,not_before) VALUES (?,?,?,?,?)",
                             (job['id'],self.vault.seal(retry_source,'retry:'+job['owner']+':'+job['id']),previous_revision,
                              now+M3U_RETRY_SECONDS,now+min(wait,86_400)))
                     db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
