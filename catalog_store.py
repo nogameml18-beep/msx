@@ -18,11 +18,15 @@ from movie_details import actor_name, episode_metadata, episode_variant_priority
 MAX_ITEMS = 2_000_000
 MAX_BYTES = 1_000_000_000
 MAX_LINE = 65_536
-BATCH = 4000
+BATCH = 5000
+BATCH_TEXT_LIMIT = 8 * 1024 * 1024
 PAGE_MAX = 100
 KIND_EPOCH = 1
 ATTR = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
 _DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?')
+_BAD_URL_CHAR = re.compile(r"[\s\x00-\x1f\\]")
+_DURATION_SECONDS = re.compile(r"[1-9][0-9]{0,5}")
+_COMPACT_JSON = json.JSONEncoder(ensure_ascii=False,separators=(',',':')).encode
 _INVISIBLE = re.compile(r'[\ufeff\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069]')
 _PROVIDER_FIELDS = {
     'plot': ('plot', 'description', 'overview', 'tvg-description', 'synopsis'),
@@ -43,25 +47,35 @@ _PROVIDER_FIELDS = {
     'episode_number': ('episode-number', 'episode_number', 'episode'),
     'episode_title': ('episode-title', 'episode_title'),
 }
+# One lookup per actual attribute, preserving each metadata field's alias order.
+_FIELD_BY_ALIAS = {alias:(name,rank) for name,aliases in _PROVIDER_FIELDS.items()
+                   for rank,alias in enumerate(aliases)}
 
 def clean_provider_text(value):
     return _INVISIBLE.sub('', value).strip()
 
-def provider_url(value, source_url=None, *, limit=4000):
-    value=clean_provider_text(value)
-    if not value or '\\' in value or any(c.isspace() or ord(c)<32 for c in value):
-        return ''
+def _provider_url_parts(value, source_url, limit):
+    if not value or len(value)>limit or _BAD_URL_CHAR.search(value):
+        return '',None
     try:
-        value=urljoin(source_url, value) if source_url else value
+        # Absolute common-case URLs need no relative resolution or second
+        # parse. Keep the exact upstream path/query in the private index.
+        if source_url and not value.startswith(('http://','https://')):
+            value=urljoin(source_url,value)
         u=urlsplit(value)
         port=u.port
         if len(value)<=limit and u.scheme in ('http','https') and u.hostname and not u.username and not u.password and port!=0:
-            return value
+            return value,u
     except ValueError:
         pass
-    return ''
+    return '',None
 
-def parse_extinf(line, source_url=None):
+
+def provider_url(value, source_url=None, *, limit=4000):
+    return _provider_url_parts(clean_provider_text(value),source_url,limit)[0]
+
+
+def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
     """Read metadata before the first structural (outside an attribute) comma."""
     start=_DURATION.match(line)
     pos=start.end() if start else len('#EXTINF:')
@@ -77,7 +91,7 @@ def parse_extinf(line, source_url=None):
     delim=line.find(',',pos)
     name=clean_provider_text(line[delim+1:]) if delim>=0 else ''
     name=name or attrs.get('tvg-name') or 'Sem título'
-    group=attrs.get('group-title') or 'Sem categoria'
+    group=attrs.get('group-title') or default_group
     posters=[]
     for key in ('tvg-logo','logo','poster','cover','stream_icon','stream-icon'):
         if attrs.get(key):
@@ -87,12 +101,17 @@ def parse_extinf(line, source_url=None):
     logo=posters[0] if posters else ''
     fields={}
     if len(posters)>1:fields['_provider_posters']=posters[1:]
-    for key,aliases in _PROVIDER_FIELDS.items():
-        value=next((attrs[a] for a in aliases if attrs.get(a)),None)
-        if value:fields[key]=value[:4000 if key=='plot' else 400]
+    priorities={}
+    for alias,value in attrs.items():
+        target=_FIELD_BY_ALIAS.get(alias)
+        if value and target:
+            key,rank=target
+            if rank<priorities.get(key,100):
+                priorities[key]=rank
+                fields[key]=value[:4000 if key=='plot' else 400]
     if start and 'duration' not in fields and 'duration_secs' not in fields:
         seconds=start.group(0)[len('#EXTINF:'):]
-        if re.fullmatch(r'[1-9][0-9]{0,5}',seconds):
+        if _DURATION_SECONDS.fullmatch(seconds):
             fields['duration_secs']=seconds
     for alias in ('backdrop','backdrop_path','backdrop-path','fanart'):
         if attrs.get(alias):
@@ -113,6 +132,7 @@ def catalog_category_key(owner,revision,kind,raw):
     return 'cat:'+hashlib.sha256(json.dumps(identity,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
 def normalize(s):
+    if s.isascii():return s.lower()
     return ''.join(c for c in unicodedata.normalize('NFKD',s.casefold()) if not unicodedata.combining(c))
 
 # Use ASCII boundaries after normalizing; Unicode punctuation separates provider labels.
@@ -120,8 +140,10 @@ _CHANNEL_GROUP = re.compile(
     r'(?<![a-z0-9])(?:canal|canais|24[ ._-]*h(?:oras?)?|ao[ ._-]+vivo|abert[oa]s?|'
     r'esportes?|sports?|noticias?|news|variedades)(?![a-z0-9])')
 _TV_GROUP = re.compile(r'(?:^|[|:/;•·])\s*(?:(?:br|pt)[ ._\-]+)?tv(?![a-z0-9])')
-_EPISODE = re.compile(r'(?<![a-z0-9])[st]\d{1,2}[ ._-]*e\d{1,3}(?![a-z0-9])', re.I)
+_EPISODE = re.compile(r'(?<![a-z0-9])(?:[st][0-9]{1,3}[ ._-]*[ex][0-9]{1,3}|[0-9]{1,3}x[0-9]{1,3})(?![a-z0-9])', re.I)
+_SERIES_GROUP = re.compile(r'(?<![a-z0-9])(?:series?|seriados?|episodios?|temporadas?)(?![a-z0-9])')
 _VIDEO_FILE = re.compile(r'\.(?:mp4|mkv|avi)$', re.I)
+_CHANNEL_NAME_PUNCT = re.compile(r'[\[\]()|]+')
 _CHANNEL_NAME = re.compile(
     r'(?:(?:br|pt)[ ._:\-]+)?(?:amc|film[ +&]+arts|megapix|telecine(?:[ ._\-]+(?:action|cult|fun|pipoca|premium|touch))?|'
     r'hbo(?:[ ._\-]+(?:[2-9]|family|plus|pop|signature|xtreme|mundi))?)'
@@ -146,18 +168,24 @@ def classify(group, name, url):
         # A previously persisted malformed row must never reindex as movie
         # or abort the rest of the catalog's classification.
         return 'live'
+    return _classify_path(group,name,normalize(name),path)
+
+
+def _classify_path(group,name,search,path):
     if channel_group(group) or '/live/' in path:
         return 'live'
     # Even an apparently VOD URL is not evidence for a branded linear channel.
-    if _CHANNEL_NAME.fullmatch(re.sub(r'[\[\]()|]+',' ',normalize(name)).strip()):
+    if _CHANNEL_NAME.fullmatch(_CHANNEL_NAME_PUNCT.sub(' ',search).strip()):
         return 'live'
     if '/series/' in path:
         return 'series'
     if '/movie/' in path:
         return 'movie'
-    if path.endswith('.ts'):
-        return 'live'
-    if _EPISODE.search(path) or _EPISODE.search(name):
+    # Bare TS is commonly linear even when the provider embeds the current
+    # programme's episode in the channel title. Require an episode locator
+    # or an explicit series group before promoting such a title to VOD.
+    if _EPISODE.search(path) or (_EPISODE.search(name) and
+            (not path.endswith('.ts') or _SERIES_GROUP.search(normalize(group)))):
         return 'series'
     if _VIDEO_FILE.search(path):
         return 'movie'
@@ -166,11 +194,15 @@ def classify(group, name, url):
 
 def _episode_identity(name,fields):
     title,season,number,label=episode_metadata(name,fields)
-    title=title or name
+    title,year=_episode_title_year(title or name,fields)
+    return title,year,season,number,label
+
+
+def _episode_title_year(title,fields):
     year=known_year(dict(fields,name=title))
     if year:
         title=re.sub(r'(?:\s*[\[(]'+year+r'[\])]|\s+[-|]\s*'+year+r')$','',title)
-    return title,year,season,number,label
+    return title,year
 
 
 class CatalogReuseUnavailable(ValueError):
@@ -182,48 +214,75 @@ class CatalogIntegrityError(ValueError):
         self.received=received;self.accepted=accepted;self.rejected=rejected
         super().__init__(f'Catálogo incompleto: {received} entradas, {accepted} válidas, {rejected} rejeitadas. A versão anterior foi preservada.')
 
+_SEPARATOR = re.compile(r'[\W_]*(?:(?:separador|aviso|divider)[\W_]*)?',re.I)
+
+def _empty_catalog_marker(info):
+    # Deliberately conservative: a legitimate title with any valid stream is
+    # always retained. Only obvious visual separators / bare notice labels
+    # without a valid locator may be skipped without rejecting the update.
+    return not info[3] and not info[2] and (
+        info[0]=='Sem título' or _SEPARATOR.fullmatch(info[0]) is not None)
+
+
 def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=None, provider_metadata=False):
-    """Count every EXTINF record; never silently discard an invalid record."""
-    total=0; count=0; received=0; rejected=0; first=True; info=None
+    """Read each entry exactly once; never silently drop a playable stream."""
+    total=0; count=0; received=0; rejected=0; skipped=0; info=None; extgrp=''
+    readline=stream.readline
+    # Decode once per physical line. UTF-8 BOM is removed from the header by
+    # clean_provider_text, and strict decoding still detects broken transfers.
+    first=readline(MAX_LINE+1)
+    total=len(first)
+    if total>MAX_LINE or total>max_bytes:raise ValueError('Limite do catálogo excedido')
+    if not clean_provider_text(first.decode('utf-8')).startswith('#EXTM3U'):
+        raise ValueError('Catálogo M3U inválido')
     while True:
-        raw=stream.readline(MAX_LINE+1)
+        raw=readline(MAX_LINE+1)
         if not raw: break
         total+=len(raw)
-        if len(raw)>MAX_LINE or total>max_bytes: raise ValueError('Limite do catálogo excedido')
-        line=clean_provider_text(raw.decode('utf-8-sig' if first else 'utf-8',errors='strict'))
-        if first:
-            first=False
-            if not line.startswith('#EXTM3U'): raise ValueError('Catálogo M3U inválido')
-            continue
-        if HLS.match(line): raise ValueError('Envie o catálogo, não um manifesto HLS individual')
-        if line.startswith('#EXTINF:'):
-            if info is not None:rejected+=1
-            received+=1
-            if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
-            info=parse_extinf(line,source_url)
-        elif line and not line.startswith('#'):
+        if len(raw)>MAX_LINE or total>max_bytes:raise ValueError('Limite do catálogo excedido')
+        line=clean_provider_text(raw.decode('utf-8'))
+        if line.startswith('#'):
+            if line.startswith('#EXTINF:'):
+                if info is not None:
+                    if _empty_catalog_marker(info):skipped+=1
+                    else:rejected+=1
+                received+=1
+                if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
+                info=parse_extinf(line,source_url,default_group=None)
+                extgrp=''
+            elif info is not None and line.startswith('#EXTGRP:'):
+                extgrp=extgrp or line[len('#EXTGRP:'):].strip()
+            elif line.startswith('#EXT-X-') and HLS.match(line):
+                raise ValueError('Envie o catálogo, não um manifesto HLS individual')
+        elif line:
             if info is None:
                 received+=1;rejected+=1
                 if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
                 continue
-            url=provider_url(line,source_url,limit=MAX_LINE)
+            url,parsed=_provider_url_parts(line,source_url,MAX_LINE)
             if url:
                 count+=1
                 name,group,logo,tvg,fields=info
-                kind=classify(group,name,url)
+                group=group or extgrp or 'Sem categoria'
+                search=normalize(name)
+                kind=_classify_path(group,name,search,parsed.path.lower())
                 if provider_metadata and kind=='series':
-                    series,year,season,episode,label=_episode_identity(name,fields)
-                    if series and season is not None and episode is not None:
+                    series,season,episode,label=episode_metadata(name,fields)
+                    if season is not None and episode is not None:
+                        series,year=_episode_title_year(series or name,fields)
                         fields=dict(fields,series_title=series,season_number=season,episode_number=episode,
                                     episode_title=label,series_key=actor_name(series))
                         if year and not fields.get('year'):fields['year']=year
-                item=(count,kind,group,name,normalize(name),logo,tvg,url)
+                item=(count,kind,group,name,search,logo,tvg,url)
                 yield (*item,fields) if provider_metadata else item
+            elif _empty_catalog_marker(info):skipped+=1
             else:rejected+=1
             info=None
-    if info is not None:rejected+=1
-    if rejected or received!=count:raise CatalogIntegrityError(received,count,rejected)
-    if first or not count:raise ValueError('Catálogo vazio ou inválido')
+    if info is not None:
+        if _empty_catalog_marker(info):skipped+=1
+        else:rejected+=1
+    if rejected or received!=count+skipped:raise CatalogIntegrityError(received-skipped,count,rejected)
+    if not count:raise ValueError('Catálogo vazio ou inválido')
 
 
 def catalog_storage_error(error):
@@ -367,7 +426,7 @@ class CatalogStore:
             db.execute('INSERT OR IGNORE INTO metadata_scopes(name) VALUES (?)',(scope_name,))
             scope_id=db.execute('SELECT id FROM metadata_scopes WHERE name=?',(scope_name,)).fetchone()[0]
             key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state,kind_epoch) VALUES (?,?,?,?,0,'loading',?)",(ver,owner,int(time.time()),scope_id,KIND_EPOCH)).lastrowid
-        count=0; batch=[]
+        count=0; batch=[]; batch_text=0
         collected={'live':0,'movies':0,'series':0,'categories':0,'total':0}
         def require_stage(db):
             db.execute('BEGIN IMMEDIATE')
@@ -390,8 +449,12 @@ class CatalogStore:
                 for item in iter_m3u(stream,source_url=source_url,provider_metadata=True):
                     if preview:preview(item)
                     batch.append((key,*item)); count+=1
-                    if len(batch)>=BATCH:
-                        persist(db);batch=[]
+                    # Full-size batches on normal playlists, but cap text
+                    # accumulation for providers with pathological line sizes.
+                    batch_text+=4*(len(item[2])+len(item[3])+len(item[4])+len(item[5])+len(item[6])+len(item[7]))
+                    if item[8]:batch_text+=4*sum(len(str(value)) for value in item[8].values())
+                    if len(batch)>=BATCH or batch_text>=BATCH_TEXT_LIMIT:
+                        persist(db);batch=[];batch_text=0
                 if batch:persist(db)
                 if before_validate:before_validate()
                 if before_publish:before_publish(db)
@@ -485,7 +548,7 @@ class CatalogStore:
         groups={}; values={}; pending=[]; prefixes={}; extras=[]
         origin=urlsplit(scope_name)
         for v,seq,kind,cat,name,search,logo,tvg,url,fields in batch:
-            if fields:extras.append((v,seq,json.dumps(fields,ensure_ascii=False,separators=(',',':'))))
+            if fields:extras.append((v,seq,_COMPACT_JSON(fields)))
             # Exact public-looking cover references can be interned; query/userinfo and
             # same-origin or non-HTTPS covers remain in the private membership.
             try:
@@ -495,7 +558,7 @@ class CatalogStore:
             shared_logo=logo if public else ''
             private_logo='' if public else logo
             meta=(kind,cat,name,search,shared_logo,tvg)
-            fingerprint=hashlib.blake2b(json.dumps(meta,ensure_ascii=False,separators=(',',':')).encode(),digest_size=16).digest()
+            fingerprint=hashlib.blake2b(_COMPACT_JSON(meta).encode(),digest_size=16).digest()
             if fingerprint in values and values[fingerprint]!=meta:raise ValueError('Colisão de metadados')
             values[fingerprint]=meta
             # Only factor exact strings; never infer or rewrite credentials or media paths.

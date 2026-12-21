@@ -276,7 +276,7 @@ function create(opts){
    current.failures=0;current.stale=0;current.last=result;
    if(stage==='ready'){if(root&&!root.hidden)show(current,result);settle(current,'ready',result);return}
    if(stage==='error'||stage==='failed'){
-    if(current.silent&&(result.error_code==='http_429'||result.error_code==='upstream_429')){settle(current,'error',result);return}
+    if(current.settleFailure||current.silent&&(result.error_code==='http_429'||result.error_code==='upstream_429')){settle(current,'error',result);return}
     show(current,result);current.failed=true;return
    }
    if(!current.silent)show(current,result);
@@ -298,7 +298,7 @@ function create(opts){
   if(run)settle(run,'superseded',run.last);
   var prior=++generation;
   return new Promise(function(resolve){
-   var current={generation:prior,payload:payload||{},resolve:resolve,silent:!!(options&&options.silent),progress:null,counts:{},failures:0,stale:0,last:null};
+   var current={generation:prior,payload:payload||{},resolve:resolve,silent:!!(options&&options.silent),settleFailure:!!(options&&options.settleFailure),progress:null,counts:{},failures:0,stale:0,last:null};
    run=current;
    if(options&&finite(options.timeoutMs)){
     current.entryTimer=later(function(){

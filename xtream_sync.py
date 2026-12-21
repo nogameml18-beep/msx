@@ -123,6 +123,69 @@ def sync_request_gap():
         return .45
 
 
+_HOST_TABLE_SQL="""CREATE TABLE IF NOT EXISTS catalog_host_cooldown (
+    host TEXT PRIMARY KEY, cooldown_until REAL NOT NULL)"""
+_MEDIA_HOST_LOCK=threading.Lock()
+_MEDIA_HOST_CACHE=OrderedDict()
+
+
+def _known_media_deadline(connect, host, until, *, observed_at=None):
+    key=(connect,host)
+    with _MEDIA_HOST_LOCK:
+        previous,expires=_MEDIA_HOST_CACHE.pop(key,(0,0))
+        # A lookup can finish after another thread learned a 429, but an
+        # expired cache must not overrule a newer successful SQLite read.
+        if observed_at is not None and observed_at<expires-.5:
+            until=max(until,previous)
+        _MEDIA_HOST_CACHE[key]=(until,time.monotonic()+.5)
+        if len(_MEDIA_HOST_CACHE)>256:_MEDIA_HOST_CACHE.popitem(last=False)
+        return _MEDIA_HOST_CACHE[key][0]
+
+
+def _read_host_deadline(db, host):
+    row=db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',(host,)).fetchone()
+    return row[0] if row else 0
+
+
+def _persist_host_deadline(connect, host, now, delay, *, media=False):
+    until=now+delay
+    observed_at=time.monotonic()
+    if media:
+        # Even with catalog write contention the current process respects the
+        # provider's deadline; the database write has a small blocking limit.
+        _known_media_deadline(connect,host,until,observed_at=0)
+    with connect() as db:
+        if media:
+            db.execute('PRAGMA busy_timeout=150')
+            db.execute(_HOST_TABLE_SQL)
+        db.execute("""INSERT INTO catalog_host_cooldown VALUES (?,?)
+            ON CONFLICT(host) DO UPDATE SET cooldown_until=MAX(cooldown_until,excluded.cooldown_until)""",(host,until))
+        until=_read_host_deadline(db,host)
+        db.execute('DELETE FROM catalog_host_cooldown WHERE cooldown_until<?',(now-86400,))
+    _known_media_deadline(connect,host,until,observed_at=observed_at)
+    return until
+
+
+def media_host_retry_after(connect, url):
+    """Use the durable import cooldown without a SQLite read per HLS segment."""
+    host=SyncTransport._host(url)
+    with _MEDIA_HOST_LOCK:
+        recent=_MEDIA_HOST_CACHE.get((connect,host))
+        if recent and recent[1]>time.monotonic():
+            return max(0,recent[0]-time.time())
+    observed_at=time.monotonic()
+    with connect() as db:
+        # The catalog worker may not have opened its first import yet.
+        db.execute('PRAGMA busy_timeout=150')
+        table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_host_cooldown'").fetchone()
+        until=_read_host_deadline(db,host) if table else 0
+    return max(0,_known_media_deadline(connect,host,until,observed_at=observed_at)-time.time())
+
+
+def note_media_host_throttle(connect,url,delay):
+    return _persist_host_deadline(connect,SyncTransport._host(url),time.time(),delay,media=True)
+
+
 class SyncTransport:
     """Serialize the entire body by hostname, not by device or credentials.
 
@@ -142,8 +205,7 @@ class SyncTransport:
         self.waited = 0
         self.paced = 0
         with self.connect() as db:
-            db.execute('''CREATE TABLE IF NOT EXISTS catalog_host_cooldown (
-                          host TEXT PRIMARY KEY, cooldown_until REAL NOT NULL)''')
+            db.execute(_HOST_TABLE_SQL)
 
     @staticmethod
     def _host(url):
@@ -154,24 +216,13 @@ class SyncTransport:
 
     def _until(self, host):
         with self.connect() as db:
-            row = db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',
-                             (host,)).fetchone()
-        return row[0] if row else 0
+            return _read_host_deadline(db,host)
 
     def cooldown(self, url):
         return max(0, math.ceil(self._until(self._host(url))-self.wall_time()))
 
     def _remember(self, host, delay):
-        until = self.wall_time()+delay
-        with self.connect() as db:
-            db.execute('''INSERT INTO catalog_host_cooldown VALUES (?,?)
-                ON CONFLICT(host) DO UPDATE SET cooldown_until=MAX(cooldown_until,excluded.cooldown_until)''',
-                (host, until))
-            until = db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',
-                               (host,)).fetchone()[0]
-            db.execute('DELETE FROM catalog_host_cooldown WHERE cooldown_until<?',
-                       (self.wall_time()-86400,))
-        return until
+        return _persist_host_deadline(self.connect,host,self.wall_time(),delay)
 
     def _foreground_backoff(self, host):
         # Foreground requests must yield immediately, so repeated headerless
@@ -460,7 +511,7 @@ class XtreamPreparer:
                         route = ('xtream_auth' if action is None else 'xtream_categories' if action.endswith('_categories')
                                  else 'xtream_category' if params else 'xtream_bulk')
                         selected = lambda url: transport.open(url,fallback=fallback_on_rate_limit,route=route)
-                    _raw,value=adapter._request(source,action,max_bytes=MAX_RESPONSE,opener=selected,**params)
+                    _,value=adapter._request(source,action,max_bytes=MAX_RESPONSE,opener=selected,retain_raw=False,**params)
                     if self.clock()>=cutoff():raise CatalogSyncError('temporary')
                     return value
                 except ProviderCatalogHTTP as error:

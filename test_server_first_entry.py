@@ -118,6 +118,64 @@ class ServerFirstEntryTests(unittest.TestCase):
         expect(page.locator('#wvEntryPreview')).to_have_count(0)
         page.close()
 
+    def test_terminal_import_keeps_session_and_manual_retry_recovers_after_preview(self):
+        base=self.status()
+        ready=dict(base,sync_supported=True,bootstrap_ready_revision=base['revision'])
+        failed=dict(base,catalog_v3=False,catalog_mode='',catalog_state='failed',revision='',
+                    sync_supported=True,provider_login=True,
+                    catalog_failure={'code':'timeout','message':'https://private.invalid/user/password'})
+        pending=dict(failed,catalog_state='loading',catalog_failure=None,bootstrap_snapshot={
+            'sync_id':'a'*32,'sync_revision':'b'*32,'items':{'movie':[{'kind':'movie','name':'Filme em preparação'}]}})
+        state={'status':pending,'requests':[]}
+        def update(route):
+            request=route.request.post_data_json
+            state['requests'].append(request)
+            state['status']=ready
+            route.fulfill(json={'state':'ready','sync_revision':ready['revision']})
+        page=self.prepare((360,800),pending,update)
+        page.route('**/api/device/status*',lambda route:route.fulfill(json=state['status']))
+        page.goto(self.origin+'/tv',wait_until='domcontentloaded')
+        expect(page.locator('#wvEntryPreview')).to_be_visible()
+        state['status']=failed
+        retry=page.locator('#wvLinkedRetry')
+        expect(retry).to_be_visible(timeout=4500)
+        expect(page.locator('#wvLinkedMessage')).to_contain_text('demorou para enviar')
+        expect(page.locator('#wvLinkedMessage')).not_to_contain_text('private.invalid')
+        expect(page.locator('#providerLoginForm')).to_have_count(0)
+        expect(page.locator('#wvEntryPreview')).to_have_count(0)
+        self.assertEqual(state['requests'],[])
+        self.assertEqual(page.evaluate("localStorage.getItem('wv_native_token')"),self.device['token'])
+        retry.click()
+        expect(page.locator('#catalog')).to_be_visible(timeout=4000)
+        expect(retry).to_have_count(0)
+        self.assertIs(state['requests'][0]['refresh'],True)
+        page.close()
+
+    def test_terminal_rate_limit_and_previous_catalog_across_viewports(self):
+        base=self.status()
+        failure=dict(base,catalog_v3=False,catalog_mode='',catalog_state='failed',revision='',
+                     sync_supported=True,provider_login=True,catalog_failure={
+                         'code':'http_429','retry_after_seconds':30})
+        ready=dict(base, sync_supported=True,bootstrap_ready_revision=base['revision'],
+                   bootstrap_previous_in_use=True)
+        for i,viewport in enumerate(((360,800),(1280,720),(1920,1080))):
+            with self.subTest(viewport=viewport):
+                route='/tv' if i==0 else '/msx/cinema'
+                page=self.prepare(viewport,failure)
+                page.goto(self.origin+route,wait_until='domcontentloaded')
+                retry=page.locator('#wvLinkedRetry')
+                expect(retry).to_be_visible(timeout=2500)
+                expect(retry).to_be_disabled()
+                expect(page.locator('#wvLinkedMessage')).to_contain_text('429')
+                expect(page.locator('#providerLoginForm')).to_have_count(0)
+                page.close()
+                page=self.prepare(viewport,ready)
+                page.goto(self.origin+route,wait_until='domcontentloaded')
+                expect(page.locator('#catalog')).to_be_visible(timeout=3000)
+                expect(page.locator('#wvLinkedRecovery')).to_have_count(0)
+                expect(page.get_by_text('Catálogo anterior em uso.',exact=False)).to_be_visible()
+                page.close()
+
     def test_no_catalog_after_provider_limit_keeps_sanitized_retry_countdown(self):
         pending = dict(self.status(),catalog_v3=False,catalog_mode='',catalog_state='loading',
                        revision='',sync_supported=True,provider_login=True)

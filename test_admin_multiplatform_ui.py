@@ -32,6 +32,10 @@ class AdminMultiplatformUiTests(unittest.TestCase):
                            url='https://private.invalid/password')]
                 if not any(data.get('action')=='remove' for _,data in calls):
                     rows.append(dict(id='reserve',name='Reserva',ready=True,count=5))
+                if not any(data.get('action')=='retry' for _,data in calls):
+                    rows.append(dict(id='failed-list',name='Lista com falha',state='failed',
+                        failure_reason='Provedor limitou acesso (HTTP 429)',retry_after_seconds=1,retry_job_id='a'*32,
+                        message='https://private.invalid/password?token=secret'))
                 return route.fulfill(json=rows)
             result = {
                 '/api/admin/devices': devices,
@@ -93,6 +97,14 @@ class AdminMultiplatformUiTests(unittest.TestCase):
             expect(modal.get_by_text('Principal <roteiro>',exact=True)).to_be_visible()
             expect(modal.get_by_text('Em uso · 20 itens')).to_be_visible()
             self.assertNotIn('private.invalid',modal.inner_html())
+            failed=modal.locator('.entry').filter(has_text='Lista com falha')
+            expect(failed).to_contain_text('Falha na importação')
+            expect(failed).to_contain_text('Provedor limitou acesso (HTTP 429)')
+            expect(failed.get_by_role('button',name='Reimportar')).to_be_disabled()
+            expect(failed.get_by_role('button',name='Reimportar')).to_be_enabled()
+            failed.get_by_role('button',name='Reimportar').click()
+            expect(page.locator('#toast')).to_contain_text('Lista enfileirada para reimportação')
+            self.assertIn(('/api/admin/playlists',dict(action='retry',code=android['code'],playlist='failed-list',job='a'*32)),calls)
             modal.get_by_role('button',name='Excluir Reserva').click()
             expect(modal.get_by_role('heading',name='Excluir lista permanentemente')).to_be_visible()
             self.assertFalse(any(data.get('action')=='remove' for _,data in calls))

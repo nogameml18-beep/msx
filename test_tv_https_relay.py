@@ -58,7 +58,35 @@ class TvHttpsRelayTests(unittest.TestCase):
                 path = urlsplit(self.path).path
                 parent.fixture_requests.append((path, self.headers.get('Range')))
                 if path=='/quality/broken.ts' or path in parent.reject_media:return self.send_error(404)
-                if path=='/multi.m3u8':
+                if path == '/ambiguous.ts':
+                    self.send_response(200)
+                    self.send_header('Content-Length','1')
+                    self.send_header('Transfer-Encoding','chunked')
+                    self.end_headers()
+                    return
+                elif path == '/broadcast/demo/opaque/11':
+                    payload = b'\x47' + bytes(187) + b'\x47' + bytes(187) + b'\x47' + bytes(187)
+                    kind = 'application/octet-stream'
+                elif path == '/broadcast/demo/opaque/12':
+                    self.send_response(302)
+                    self.send_header('Location', '/nested/index')
+                    self.end_headers()
+                    return
+                elif path == '/nested/index':
+                    payload = b'\xef\xbb\xbf#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English, URI=no",URI="voice"\n#EXT-X-STREAM-INF:BANDWIDTH=400000,AUDIO="a"\ntrack\n'
+                    kind = 'application/octet-stream'
+                elif path in ('/nested/voice', '/nested/track'):
+                    payload = b'#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI="key?opaque=private"\n#EXT-X-MAP:URI="init.m4s"\n#EXTINF:4,private title\nfixture.ts\n#EXT-X-ENDLIST\n'
+                    kind = 'application/vnd.apple.mpegurl'
+                elif path in ('/nested/key', '/nested/init.m4s', '/nested/fixture.ts'):
+                    payload = b'fixture'
+                    kind = 'application/octet-stream'
+                elif path == '/rate.m3u8':
+                    self.send_response(429)
+                    self.send_header('Retry-After', '11')
+                    self.end_headers()
+                    return
+                elif path=='/multi.m3u8':
                     payload=b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=160x90\n/child.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=96x54\n/low.m3u8\n'
                     kind='application/vnd.apple.mpegurl'
                 elif path=='/low.m3u8':
@@ -227,6 +255,130 @@ class TvHttpsRelayTests(unittest.TestCase):
         self.assertEqual(self.post('tv-media/stop',{'token':self.token,'ticket':ticket})[0],200)
         self.assertTrue(self.stopped.wait(1),'relay left upstream connected after Stop')
         self.assertEqual(self.exchange('GET',ts)[0],403)
+
+    def test_extensionless_ts_and_hls_relay_with_relative_redirects(self):
+        self.m3u = (f'#EXTM3U\n#EXTINF:-1 group-title="TV",Opaque TS\n{self.source}/broadcast/demo/opaque/11\n'
+                    f'#EXTINF:-1 group-title="TV",Opaque HLS\n{self.source}/broadcast/demo/opaque/12\n').encode()
+        version, items = self.setup_m3u()
+        paths = {i['name']: self.play('catalog', version, seq=i['seq']) for i in items}
+        self.assertTrue(paths['Opaque TS'].endswith('.ts'))
+        status, payload, headers = self.exchange('GET', paths['Opaque TS'])
+        self.assertEqual((status, headers['Content-Type'], len(payload)), (200, 'video/mp2t', 564))
+        self.assertEqual(payload[::188], b'GGG')
+        self.assertTrue(paths['Opaque HLS'].endswith('.m3u8'))
+        status, master, headers = self.exchange('GET', paths['Opaque HLS'])
+        self.assertEqual(status, 200)
+        self.assertIn('no-store', headers['Cache-Control'])
+        urls = re.findall(rb'(?:URI="|^)(/api/device/tv-media/[^"\n]+)', master, re.M)
+        self.assertEqual(len(urls), 2)
+        for url in urls:
+            status, playlist, _ = self.exchange('GET', url.decode())
+            self.assertEqual(status, 200)
+            self.assertNotIn(b'private', playlist)
+            refs = re.findall(rb'(?:URI="|^)(/api/device/tv-media/[^"\n]+)', playlist, re.M)
+            self.assertEqual(len(refs), 3)
+            for ref in refs:
+                self.assertEqual(self.exchange('GET', ref.decode())[:2], (200,b'fixture'))
+        self.assertIn(('/nested/track', None), self.fixture_requests)
+
+    def test_relay_rejects_ambiguous_media_response_framing(self):
+        self.m3u=(f'#EXTM3U\n#EXTINF:-1 group-title="TV",Ambiguous response\n'
+                  f'{self.source}/ambiguous.ts\n').encode()
+        version,items=self.setup_m3u()
+        path=self.play('catalog',version,seq=items[0]['seq'])
+        response=self.exchange('GET',path,stream=True)
+        self.addCleanup(response.close)
+        self.assertEqual(response.status,502)
+        self.assertNotIn(b'media-fixture',response.read())
+
+    def test_live_ts_client_disconnect_cancels_idle_origin_read(self):
+        version,items=self.setup_m3u()
+        ts=next(i for i in items if i['name']=='TS local')
+        path=self.play('catalog',version,seq=ts['seq'])
+        response=self.exchange('GET',path,stream=True)
+        self.assertEqual(response.read(188),b'G'*188)
+        self.assertTrue(self.ts_started.wait(1))
+        response.close()
+        self.assertTrue(self.stopped.wait(1),'idle TS origin was not closed with the client')
+
+    def test_supported_client_uses_protected_relay_without_overriding_player_preferences(self):
+        version,items=self.setup_m3u()
+        selected=next(i for i in items if i['name']=='HLS local')
+        status,media=self.post('catalog/play',{'token':self.token,'version':version,'seq':selected['seq'],
+                                              'tv_relay':False,'tv_protected':True})
+        self.assertEqual(status,200,media)
+        self.assertTrue(media['url'].startswith(TV_ORIGIN+'/api/device/tv-media/'))
+        self.assertNotIn('media-fixture',json.dumps(media))
+
+    def test_known_https_stream_grants_do_not_return_origin(self):
+        self.m3u=(b'#EXTM3U\n#EXTINF:-1 group-title="TV",Secure HLS\n'
+                  b'https://media-fixture.invalid/live/index.m3u8?private=nope\n'
+                  b'#EXTINF:-1 group-title="TV",Secure TS\n'
+                  b'https://media-fixture.invalid/live/stream?output=mpegts&private=nope\n'
+                  b'#EXTINF:-1 group-title="Filmes",Secure WebM\n'
+                  b'https://media-fixture.invalid/movie/test.webm?private=nope\n')
+        version,items=self.setup_m3u()
+        paths = {i['name']: self.play('catalog', version, seq=i['seq']) for i in items}
+        self.assertTrue(paths['Secure TS'].endswith('.ts'))
+        self.assertTrue(paths['Secure HLS'].endswith('.m3u8'))
+        self.assertRegex(paths['Secure WebM'],r'/native/.+\.webm$')
+        self.assertEqual(self.fixture_requests,[])
+
+    def test_keepalive_reuses_drained_segment_socket(self):
+        peers = []
+        class KeepAlive(BaseHTTPRequestHandler):
+            protocol_version='HTTP/1.1'
+            timeout=1
+            def log_message(self,*args):pass
+            def do_GET(self):
+                peers.append(self.client_address[1])
+                self.send_response(200)
+                self.send_header('Content-Length','1')
+                self.end_headers()
+                self.wfile.write(b'x')
+        fixture=self.start_http(KeepAlive)
+        with patch.object(catalog_jobs,'ALLOWED_PORTS',catalog_jobs.ALLOWED_PORTS+(fixture.server_port,)), \
+             patch.object(tv_media_relay,'public_addresses',return_value='127.0.0.1'):
+            url=f'http://keepalive-fixture.invalid:{fixture.server_port}/segment'
+            for _ in range(2):
+                with tv_media_relay.upstream(url,is_segment=True) as (response,_):
+                    self.assertEqual(response.read(),b'x')
+            # Incompletely consumed responses never reenter the pool.
+            with tv_media_relay.upstream(url,is_segment=True):
+                pass
+            with tv_media_relay.upstream(url,is_segment=True) as (response,_):
+                self.assertEqual(response.read(),b'x')
+        self.assertEqual(len(set(peers[:3])),1)
+        self.assertNotEqual(peers[2],peers[3])
+
+    def test_browser_relay_shares_retry_after_without_second_origin_request(self):
+        self.m3u = (f'#EXTM3U\n#EXTINF:-1 group-title="TV",Rate limited\n{self.source}/rate.m3u8\n'
+                    f'#EXTINF:-1 group-title="TV",Other stream\n{self.source}/master.m3u8\n').encode()
+        version, items = self.setup_m3u()
+        paths = {i['name']: self.play('catalog', version, seq=i['seq']) for i in items}
+        for name in ('Rate limited', 'Other stream'):
+            status, body, headers = self.exchange('GET', paths[name])
+            self.assertEqual(status, 429)
+            self.assertGreaterEqual(int(headers['Retry-After']), 10)
+            self.assertNotIn(b'media-fixture', body)
+        self.assertEqual(self.fixture_requests, [('/rate.m3u8', None)])
+        from xtream_sync import SyncTransport
+        ingestion=SyncTransport(self.jobs.store.connect,None)
+        self.assertGreaterEqual(ingestion.cooldown(self.source),10)
+
+    def test_ingestion_host_cooldown_prevents_new_media_request(self):
+        from xtream_sync import SyncTransport
+        ingestion=SyncTransport(self.jobs.store.connect,None)
+        version,items=self.setup_m3u()
+        program=next(i for i in items if i['name']=='HLS local')
+        path=self.play('catalog',version,seq=program['seq'])
+        first_status,_,_=self.exchange('GET',path)
+        self.assertEqual(first_status,200)
+        before=self.fixture_requests[:]
+        ingestion._remember(ingestion._host(self.source),17)
+        self.assertEqual(self.exchange('GET',path)[0],429)
+        self.assertEqual(self.fixture_requests,before)
+
 
     def test_xtream_payload_no_credentials_and_license_recheck(self):
         owner=self.device['code']

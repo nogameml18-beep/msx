@@ -314,16 +314,46 @@ function managePlaylists(d){
   btn('Adicionar lista','id="addClientPlaylist"'),'');
  const list=$('clientPlaylists');
  $('addClientPlaylist').onclick=()=>addClientPlaylist(d);
- api('playlists',{action:'list',code:d.code}).then(rows=>{
+ const alive=()=>list.isConnected&&dialog.open;
+ function countdown(){
+  if(!alive())return;
+  let waiting=false;
+  for(const b of list.querySelectorAll('[data-retry-until]')){
+   const seconds=Math.max(0,Math.ceil((Number(b.dataset.retryUntil)-Date.now())/1000));
+   b.disabled=!!seconds||b.dataset.sending==='1';
+   b.closest('.entry').querySelector('[data-wait]').textContent=seconds?' — tente em '+seconds+'s':'';
+   waiting=waiting||seconds>0;
+  }
+  if(waiting)setTimeout(countdown,1000);
+ }
+ function read(){
+  api('playlists',{action:'list',code:d.code}).then(rows=>{
   if(!list.isConnected||!dialog.open)return;
   const states={queued:'Na fila',running:'Importando',failed:'Falha na importação',ready:'Pronta'};
   list.innerHTML=rows.length?rows.map((r,i)=>'<div class="entry"><strong>'+esc(r.name||'Lista')+'</strong>'+
-   '<div class="inline"><small>'+esc(r.selected?'Em uso':r.ready?'Pronta':states[r.state]||'Cadastrada')+
+   '<small>'+esc(r.state==='failed'?states.failed:r.selected?'Em uso':r.ready?'Pronta':states[r.state]||'Cadastrada')+
    (Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
+   (r.state==='failed'?'<p><small>'+esc(r.failure_reason||'Não foi possível validar a lista')+'<span data-wait></span></small></p>':'')+
+   '<div class="inline">'+
+   (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
+    (Date.now()+1000*Math.max(0,Math.min(86400,Number(r.retry_after_seconds)||0)))+'" disabled'):'')+
    btn('Excluir','data-delete-playlist="'+i+'" aria-label="'+esc('Excluir '+(r.name||'lista'))+'"')+'</div></div>').join(''):
    empty('Nenhuma lista cadastrada.');
   for(const button of list.querySelectorAll('[data-delete-playlist]'))button.onclick=()=>removeClientPlaylist(d,rows[Number(button.dataset.deletePlaylist)]);
- }).catch(err=>{if(list.isConnected&&dialog.open)list.textContent=err.message}).finally(()=>list.removeAttribute('aria-busy'));
+  for(const button of list.querySelectorAll('[data-retry-playlist]'))button.onclick=async()=>{
+   if(button.disabled)return;
+   const r=rows[Number(button.dataset.retryPlaylist)];
+   button.dataset.sending='1';button.disabled=true;
+   try{
+    await api('playlists',{action:'retry',code:d.code,playlist:r.id,job:r.retry_job_id});
+    tell('Lista enfileirada para reimportação.');
+   }catch(err){tell(err.message)}
+   if(alive())read();
+  };
+  countdown();
+  }).catch(err=>{if(alive())list.textContent=err.message}).finally(()=>list.removeAttribute('aria-busy'));
+ }
+ read();
 }
 function addClientPlaylist(d){
  modal('Adicionar lista','<p class="subtle">A lista atual continua disponível durante a validação da nova.</p>'+

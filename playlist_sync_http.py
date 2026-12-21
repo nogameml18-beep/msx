@@ -27,6 +27,7 @@ _ERRORS = {
     'timeout': 'O provedor demorou a responder. Tente novamente.',
     'temporary': 'O provedor está temporariamente indisponível. Tente novamente.',
     'unauthorized': 'O provedor recusou o acesso à lista. Confira a configuração.',
+    'invalid_source': 'A URL ou o formato da lista não é válido.',
     'incomplete': 'A lista chegou incompleta. Tente novamente ou fale com o administrador.',
     'storage': 'Não há espaço para concluir a sincronização no servidor.',
     'catalog_capacity': 'A lista excedeu os limites de sincronização do catálogo.',

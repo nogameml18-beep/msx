@@ -216,6 +216,7 @@ class TvBootstrapTests(unittest.TestCase):
                 for source in ('xtream','catalog'):
                     page.evaluate('s=>fixture.relay(s+"/play")',source)
                     self.assertEqual(sent[-1]['tv_relay'],relay)
+                    self.assertIs(sent[-1]['tv_protected'],True)
         # Default 'balanced' no longer erases the validated advanced local VOD choice.
         page.evaluate("fixture.configure({player_config:{buffer_mode:'balanced'},ui_mode:'auto'},false)")
         self.assertEqual(page.evaluate("fixture.vod('stable')"),30)

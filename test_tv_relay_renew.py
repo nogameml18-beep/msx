@@ -34,6 +34,24 @@ class RelayRenewTests(unittest.TestCase):
             self.assertEqual((url,manifest),(source,False))
             self.assertEqual((after.used,after.deadline),(700,before.deadline))
 
+    def test_unused_stream_grant_expires_without_shortening_active_relay(self):
+        now=[100]
+        media=HlsSessions(clock=lambda:now[0])
+        url='https://provider.example/live/demo/source.ts'
+        unused,resource=self.parts(media.issue('tv','digest','owner','revision','m3u',url,kind='live_ts'))
+        now[0]+=40
+        refreshed=media.renew_live(unused,resource,'digest',lambda r:True)
+        renewed,ident=self.parts(refreshed['url'])
+        armed,other=self.parts(media.issue('tv','digest','owner','revision','m3u',url,kind='live_ts'))
+        with media.lease(armed,other,lambda r:True):pass
+        now[0]=191
+        with self.assertRaises(PermissionError):
+            with media.lease(renewed,ident,lambda r:True):self.fail('Unused relay exceeded its startup window')
+        with media.lease(armed,other,lambda r:True) as (row,_,__):
+            now[0]=row.deadline+1
+        with self.assertRaises(PermissionError):
+            with media.lease(armed,other,lambda r:True):self.fail('Overall relay session limit was bypassed')
+
     def test_keeps_selected_native_hls_variant_and_master_without_exposing_origin(self):
         media=HlsSessions()
         source='http://provider.example/users/private/master.m3u8'
