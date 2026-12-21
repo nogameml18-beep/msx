@@ -113,9 +113,10 @@ class RelayAccess:
     @staticmethod
     def provider_key(row,upstream):
         url=urlsplit(upstream)
-        # Scope by authorized device/playlist owner + upstream authority,
-        # not by ticket, revision or title. Never log the key or the address.
-        return digest(repr((row.device,row.owner,url.hostname,url.port or (443 if url.scheme=='https' else 80))))
+        # A selected playlist owner is the authorized upstream account,
+        # including when another authorized device opens that same playlist.
+        # Do not use ticket, revision or title here, or log any identifiers.
+        return digest(repr((row.owner or row.device,url.hostname,url.port or (443 if url.scheme=='https' else 80))))
 
     def provider_check(self,key):
         with self.condition:
@@ -127,7 +128,7 @@ class RelayAccess:
         now=time.monotonic()
         _,hits,expires=self.cooldowns.get(key,(0,0,0))
         hits=min(5,hits+1) if now<expires else 1
-        delay=max(error.retry_after,2**hits+secrets.randbelow(500)/1000)
+        delay=max(error.retry_after,3*2**(hits-1)+secrets.randbelow(500)/1000)
         self.cooldowns[key]=(now+delay,hits,now+delay+120)
         return ProviderLimited(delay)
 
@@ -217,6 +218,19 @@ class RemuxHttp:
         hosts=h.headers.get_all('Host',[])
         return (h.client_address[0]=='127.0.0.1' and hosts==[self.loopback_host] and len(headers)==1
                 and headers[0].isascii() and secrets.compare_digest(headers[0],self.loopback_power))
+
+    def input_meter(self,job,owner):
+        """At most four observations a second per loopback stream."""
+        last=None
+        pending=0
+        def note(size):
+            nonlocal last,pending
+            pending+=size
+            now=time.monotonic()
+            if last is None or now-last>=.25:
+                self.engine.confirm_input(job,owner,pending)
+                last,pending=now,0
+        return note
 
     def input_layer(self,ticket):
         with self.lock:
@@ -412,7 +426,11 @@ class RemuxHttp:
             if action=='status':
                 if limited:return provider_reply(h,limited,status=200)
                 progress=self.engine.progress(sid,owner=owner) if record and record.compat else {}
-                return h.send(200,{'state':state,**({'progress':progress} if progress else {}),
+                recovery={}
+                if record and record.owner==owner and record.compat and state=='failed':
+                    try:self.engine.check_compat_recovery(record.provider)
+                    except RemuxError as error:recovery={'retry_after_ms':error.metrics['retry_after_ms']}
+                return h.send(200,{'state':state,**recovery,**({'progress':progress} if progress else {}),
                                   **({'package':'validated'} if state=='ready' and record and record.compat else {}),
                                   **({'diagnostic':diagnostic(reason)} if reason else {})})
             return h.send(200,{'ok':True})
@@ -445,8 +463,21 @@ class RemuxHttp:
                 # identity changes when a new authorized catalog is published.
                 source=self.source_key(row,upstream)
                 provider=self.access.provider_key(row,upstream)
+            if action=='probe':
+                # A stale inspection for an already-ready package is only a
+                # metadata read. Never compete with its FFmpeg, or report a
+                # later provider hold as a failure of already-published media.
+                with self.lock:
+                    ready=next((entry.info for sid,entry in self.sessions.items()
+                                if entry.owner==owner and entry.source==source and entry.info is not None
+                                and self.engine.result(sid,owner=owner)[0]=='ready'),None)
+                if ready is not None:return self.probe_response(h,row,ready)
             self.access.provider_check(provider)
             if action=='provider-status':return h.send(200,{'state':'available'},headers={'Cache-Control':'private, no-store'})
+            if action=='compat':
+                # Run before FFprobe and the catalogue lookup on repeated
+                # attempts. The 429 provider hold still takes precedence.
+                self.engine.check_compat_recovery(provider)
             if action=='compat' and not (row.vod_playback_attempted or data.get('preflight') is True and row.vod_uhd_probed):
                 # Also accept a prior owned HLS remux that the browser tried.
                 with self.lock:
@@ -474,7 +505,7 @@ class RemuxHttp:
                         re.search(r'\b(?:4k|uhd|2160p)\b',row.vod_item.get('name',''),re.I)):
                         raise PermissionError('Mídia fora do modo 4K')
                     # Resolve from active authorized catalogue instead of a client URL.
-                    alternative=h.vod_compat_alternative(row,token)
+                    alternative=h.vod_compat_alternative(row,upstream)
                     log_outcome('catalog_match','matched' if alternative else 'no_match',metrics={'layer':'2_catalog_fhd_fallback',
                         'fallback_reason':None if alternative else 'no_catalog_equivalent'})
                     catalog_match='matched' if alternative else 'no_match'
@@ -503,7 +534,13 @@ class RemuxHttp:
                                     self.engine.stop(stale,owner=owner)
                         if sid is None:
                             self.access.provider_check(provider)
-                            sid=(self.engine.start(address,info,offset=offset,owner=owner,compat=True,device=row.device,**({'legacy':True} if legacy else {}))
+                            if action=='compat' and (provider in self.access.providers or source in self.inputs or self.original[source]):
+                                # Cleanup can finish after stop() returned.
+                                # Leave the scarce compatibility slot free
+                                # until the previous input releases its lease.
+                                raise RemuxError('compat_input_busy',metrics={'retry_after_ms':1000})
+                            sid=(self.engine.start(address,info,offset=offset,owner=owner,compat=True,device=row.device,
+                                                   recovery_scope=provider,**({'legacy':True} if legacy else {}))
                                  if action=='compat' else self.engine.start(address,info,offset=offset,owner=owner))
                             self.sessions[sid]=Session(owner,*ref,{attempt},source,offset,action=='compat',info,provider)
                 else:sid=None
@@ -521,10 +558,13 @@ class RemuxHttp:
                 except ProviderLimited as error:return self.rate_limited(h,action,error,began)
             code=diagnostic(e.code)
             if action in ('start','compat'):log_outcome('start','failed',code,metrics=getattr(e,"metrics",None))
-            capacity=code in ('busy','probe_busy','storage','compat_busy')
-            status=409 if code=='attempt_cancelled' else 429 if capacity else 502
+            capacity=code in ('busy','probe_busy','storage','compat_busy','compat_start_cooldown')
+            status=409 if code=='attempt_cancelled' else 429 if capacity else 503 if code=='compat_input_busy' else 502
+            delay=(e.metrics or {}).get('retry_after_ms') if code in ('compat_input_busy','compat_start_cooldown') else None
             return h.send(status,{'error':'Não foi possível preparar este formato','diagnostic':code,
-                                  **({'catalog_match':catalog_match} if catalog_match else {})})
+                                  **({'catalog_match':catalog_match} if catalog_match else {}),
+                                  **({'retry_after_ms':delay} if delay else {})},
+                          **({'headers':{'Retry-After':str(math.ceil(delay/1000)), 'Cache-Control':'private, no-store'}} if delay else {}))
         except (OSError,RuntimeError,ValueError):
             log_outcome(action,'failed','service_unavailable')
             return h.send(503,{'error':'Preparação de vídeo temporariamente indisponível','diagnostic':'service_unavailable'})

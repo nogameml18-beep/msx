@@ -41,6 +41,35 @@ class RemuxPolicyTests(unittest.TestCase):
             with patch('vod_remux.time.monotonic',return_value=145):
                 self.assertTrue(engine._startup_expired(row))
 
+    def test_only_owned_compatibility_input_can_extend_startup_without_escaping_hard_limit(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        engine=RemuxEngine('http://127.0.0.1:55321',startup_timeout=10)
+        with tempfile.TemporaryDirectory() as path:
+            sid='s'*32
+            job=SimpleNamespace(owner='owner',opened=100,last_progress=100,compat_device='device',
+                                ready=False,input_bytes=0,output_bytes=0,output_segments=0,path=Path(path))
+            engine._sessions[sid]=job
+            try:
+                with patch('vod_remux.time.monotonic',return_value=108):
+                    engine.confirm_input(sid,'other',700)
+                    self.assertEqual(job.input_bytes,0)
+                    engine.confirm_input(sid,'owner',500)
+                self.assertEqual(engine.progress(sid,owner='owner')['input_bytes'],500)
+                with patch('vod_remux.time.monotonic',return_value=112):
+                    self.assertFalse(engine._startup_expired(job))
+                with patch('vod_remux.time.monotonic',return_value=119):
+                    self.assertTrue(engine._startup_expired(job))
+                with patch('vod_remux.time.monotonic',return_value=145):
+                    engine.confirm_input(sid,'owner',500)
+                    self.assertTrue(engine._startup_expired(job))
+                job.ready=True
+                engine.confirm_input(sid,'owner',1000)
+                self.assertEqual(job.input_bytes,1000)
+            finally:
+                engine._sessions.pop(sid)
+                engine.close()
+
     def test_url_must_be_an_exact_ticket_on_owned_loopback_origin(self):
         engine = RemuxEngine('http://127.0.0.1:55321')
         self.addCleanup(engine.close)

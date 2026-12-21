@@ -127,6 +127,16 @@ class RemuxHttpTests(unittest.TestCase):
         with patch('vod_remux_http.time.monotonic',return_value=86500):
             with gate.provider(key,None):pass
 
+    def test_provider_scope_is_shared_only_for_the_same_authorized_catalogue(self):
+        from vod_remux_http import RelayAccess
+        first=SimpleNamespace(device='device1',owner='playlist1')
+        second=SimpleNamespace(device='device2',owner='playlist1')
+        unrelated=SimpleNamespace(device='device2',owner='playlist2')
+        scope=RelayAccess.provider_key(first,'https://provider.invalid/first.mkv')
+        self.assertEqual(scope,RelayAccess.provider_key(second,'https://provider.invalid/second.mkv'))
+        self.assertNotEqual(scope,RelayAccess.provider_key(unrelated,'https://provider.invalid/second.mkv'))
+        self.assertNotEqual(scope,RelayAccess.provider_key(second,'https://other.invalid/second.mkv'))
+
     def test_origin_gate_has_one_live_reader_across_routes(self):
         from vod_remux_http import RelayAccess
         gate=RelayAccess()
@@ -219,6 +229,32 @@ class RemuxHttpTests(unittest.TestCase):
             self.assertNotIn('/movie/fixture/',result['alternative_url'])
             start.assert_not_called()
 
+    def test_catalog_alias_never_reissues_original_under_a_new_ticket(self):
+        from dataclasses import replace
+        self.sample()
+        origin,_,_=self.native_fixture((self.folder/'sample.mkv').read_bytes())
+        revision,rows=self.m3u_items(origin,[('movie/fixture/sample.mkv','Fixture 4K','Filmes'),
+                                             ('movie/fixture/alias.mkv','Fixture Full HD','Filmes'),
+                                             ('movie/fixture/hd.mkv','Fixture HD','Filmes')])
+        original=rows['Fixture 4K']['seq']
+        alias=rows['Fixture Full HD']['seq']
+        source=self.play('catalog',revision,seq=original)['native_video_url']
+        self.assertEqual(self.post("vod/remux/probe",{"token":self.token,"native_video_url":source})[0],200)
+        self.assertEqual(self.exchange('GET',urlsplit(source).path,extra={'Range':'bytes=0-31'})[0],206)
+        self.addCleanup(self.http.wv_remux.close)
+        engine=self.http.wv_remux.engine
+        probe=engine.probe
+        store=self.jobs.store
+        playback=store.playback_url
+        with patch.object(engine,'probe',side_effect=lambda *a,**kw:replace(probe(*a,**kw),width=3824,height=1584)), \
+             patch.object(store,'playback_url',side_effect=lambda owner,version,seq:playback(owner,version,original if seq==alias else seq)), \
+             patch.object(engine,'start') as start:
+            status,result=self.post('vod/remux/compat',{'token':self.token,'native_video_url':source})
+            self.assertEqual(status,200,result)
+            self.assertEqual(result.get('quality'),'HD')
+            self.assertNotEqual(result['alternative_url'],source)
+            start.assert_not_called()
+
     def test_startup_timeout_stops_ffmpeg_but_leaves_original_range_available(self):
         source,_=self.sample()
         args={'token':self.token,'native_video_url':source}
@@ -249,6 +285,86 @@ class RemuxHttpTests(unittest.TestCase):
         self.assertEqual((status,len(body)),(206,12))
         self.assertIn('bytes 0-11/',headers['Content-Range'])
 
+
+    def test_compat_startup_timeout_holds_slot_even_after_stop_without_blocking_original(self):
+        from dataclasses import replace
+        source,calls=self.sample()
+        args={'token':self.token,'native_video_url':source}
+        self.assertEqual(self.exchange('GET',urlsplit(source).path,extra={'Range':'bytes=0-11'})[0],206)
+        self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        service=self.http.wv_remux
+        self.addCleanup(service.close)
+        engine=service.engine
+        probe=engine.probe
+        engine.startup_timeout=.25
+        tool=self.folder/'slow_ffmpeg'
+        tool.write_text(f'#!{sys.executable}\nimport time; time.sleep(20)\n')
+        tool.chmod(0o700)
+        engine.ffmpeg=str(tool)
+        with patch.object(engine,'probe',side_effect=lambda *a,**kw:replace(probe(*a,**kw),width=3824,height=1584)):
+            status,job=self.post('vod/remux/compat',args)
+        self.assertEqual(status,200,job)
+        sid=job['session']
+        until=time.monotonic()+3
+        while time.monotonic()<until:
+            result=self.post('vod/remux/status',{'token':self.token,'session':sid})[1]
+            if result.get('state')=='failed':break
+            time.sleep(.03)
+        self.assertEqual(result['diagnostic'],'remux_startup_timeout')
+        self.assertEqual(self.post('vod/remux/stop',{'token':self.token,'session':sid})[0],200)
+        before=len(calls)
+        with patch.object(engine,'probe',wraps=probe) as reprobe, patch.object(engine,'start',wraps=engine.start) as restart:
+            status,report=self.post('vod/remux/compat',{**args,'native_video_url':self.alt_source})
+            self.assertEqual((status,report.get('diagnostic')),(429,'compat_start_cooldown'))
+            self.assertGreater(report['retry_after_ms'],0)
+            self.assertNotIn('upstream_status',report)
+            reprobe.assert_not_called()
+            restart.assert_not_called()
+        self.assertEqual(len(calls),before)
+        self.assertEqual(self.exchange('GET',urlsplit(source).path,extra={'Range':'bytes=0-11'})[0],206)
+
+    def test_busy_authenticated_input_does_not_allocate_compat_slot(self):
+        from dataclasses import replace
+        source,calls=self.sample()
+        args={'token':self.token,'native_video_url':source}
+        self.assertEqual(self.exchange('GET',urlsplit(source).path,extra={'Range':'bytes=0-11'})[0],206)
+        self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        service=self.http.wv_remux
+        self.addCleanup(service.close)
+        probe=service.engine.probe
+        with patch.object(service.access,'provider_key',return_value='held'),service.access.provider('held',None):
+            with patch.object(service.engine,'probe',side_effect=lambda *a,**kw:replace(probe(*a,**kw),width=3824,height=1584)), \
+                 patch.object(service.engine,'start',wraps=service.engine.start) as spawn:
+                before=len(calls)
+                status,report=self.post('vod/remux/compat',args)
+                self.assertEqual((status,report.get('diagnostic')),(503,'compat_input_busy'))
+                self.assertEqual(report['retry_after_ms'],1000)
+                self.assertEqual(len(calls),before)
+                spawn.assert_not_called()
+
+    def test_late_probe_reuses_ready_package_during_provider_cooldown(self):
+        from tv_media_relay import OriginFailure
+        source,calls=self.sample()
+        args={'token':self.token,'native_video_url':source}
+        self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        service=self.http.wv_remux
+        self.addCleanup(service.close)
+        status,job=self.post('vod/remux/start',args)
+        self.assertEqual(status,200,job)
+        path=urlsplit(job['url']).path
+        self.assertEqual(self.exchange('GET',path)[0],200)
+        sid=job['session']
+        self.assertEqual(self.exchange('GET',urlsplit(source).path,
+                                      extra={'X-WV-Remux-Job':sid})[0],403)
+        record=service.sessions[sid]
+        with service.access.condition:
+            service.access._rate_limited(record.provider, OriginFailure('UPSTREAM_STATUS',429,4))
+        before=len(calls)
+        with patch.object(service.engine,'probe',side_effect=AssertionError('late probe contacted origin')):
+            self.assertEqual(self.post('vod/remux/probe',args)[0],200)
+        self.assertEqual(self.post('vod/remux/status',{'token':self.token,'session':sid})[1]['state'],'ready')
+        self.assertEqual(self.exchange('GET',path)[0],200)
+        self.assertEqual(len(calls),before)
 
     def test_parallel_starts_share_session_and_original_waits_without_connecting(self):
         source,calls=self.sample()

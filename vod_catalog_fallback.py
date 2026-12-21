@@ -73,12 +73,12 @@ def _ref(row):
     return None
 
 
-def find_equivalent(original, fetch, *, max_pages=3):
-    """Return a playable *reference*, never URLs. Fetch is an authorized page reader."""
+def ranked_equivalents(original, fetch, *, max_pages=3):
+    """Return up to three playable references, never upstream URLs."""
     key, original_ref = identify(original), _ref(original)
     if not key.title or original.get('kind', 'movie') != 'movie':
-        return None
-    cursor, best, rank, seen = None, None, None, set()
+        return []
+    cursor, matches, seen, found_refs = None, [], set(), set()
     for _ in range(max(1, min(3, max_pages))):
         batch = fetch(key.title[:180].rsplit(' ', 1)[0] if len(key.title) > 180 else key.title, cursor)
         if not isinstance(batch, dict) or not isinstance(batch.get('items'), list):
@@ -93,11 +93,20 @@ def find_equivalent(original, fetch, *, max_pages=3):
                 continue
             # Rank known release and language ahead of ambiguous copies in a tie.
             score = (candidate.quality, bool(key.year and candidate.year == key.year), not candidate.languages)
-            if rank is None or score > rank:
-                rank, best = score, {**ref, 'quality': ('Padrão', 'HD', 'Full HD')[candidate.quality]}
+            ref_key = tuple(ref.items())
+            if ref_key not in found_refs:
+                found_refs.add(ref_key)
+                matches.append((score, {**ref, 'quality': ('Padrão', 'HD', 'Full HD')[candidate.quality]}))
         cursor = batch.get('next')
         marker = repr(cursor)
         if cursor is None or marker in seen:
             break
         seen.add(marker)
-    return best
+    matches.sort(key=lambda match: match[0], reverse=True)
+    return [ref for _, ref in matches[:3]]
+
+
+def find_equivalent(original, fetch, *, max_pages=3):
+    """Return the best reference, never URLs. Fetch reads the authorized catalog."""
+    matches = ranked_equivalents(original, fetch, max_pages=max_pages)
+    return matches[0] if matches else None
