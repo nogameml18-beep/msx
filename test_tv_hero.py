@@ -1,4 +1,4 @@
-"""Verify opening widescreen selection and automatic Hero rotation in real Chromium."""
+"""Verify Hero priority, real portrait fallback and rotation in Chromium."""
 import contextlib
 import io
 import json
@@ -49,7 +49,7 @@ def hero_provider(url):
 
 
 class TvHeroTests(unittest.TestCase):
-    def test_hero_opens_and_rotates_only_verified_widescreen_art(self):
+    def test_hero_prefers_verified_widescreen_and_can_use_real_poster_fallback(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             folder = Path(directory)
             jobs = CatalogJobs(folder/'catalog.db', opener=hero_provider)
@@ -78,7 +78,10 @@ class TvHeroTests(unittest.TestCase):
                 page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(device['token'])+');')
                 def serve(route):
                     path=urlsplit(route.request.url).path
-                    w,h=(1280,720) if artworks and path.startswith('/wide-') else (340,500)
+                    if not artworks:
+                        route.fulfill(status=404)
+                        return
+                    w,h=(1280,720) if artworks is True and path.startswith('/wide-') else (340,500)
                     route.fulfill(content_type='image/svg+xml',body=f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="purple"/></svg>')
                 page.route('https://hero.example.invalid/**',serve)
                 page.goto(origin+'/tv?from=msx')
@@ -100,14 +103,25 @@ class TvHeroTests(unittest.TestCase):
             self.assertNotIn('Retrato Apenas', page.evaluate("window.heroTitles"))
             page.close()
 
+            page=open_page('poster')
+            hero=page.locator('.homeHero')
+            expect(hero.locator('h1')).to_have_text('Retrato Apenas')
+            real=hero.locator('.wvHeroBackdrop.wvHeroOn').last
+            expect(real).to_have_attribute('src',re.compile(r'poster\.svg$'))
+            self.assertGreater(real.evaluate('image=>image.naturalWidth'),200)
+            page.close()
+
             page=open_page(False)
             hero=page.locator('.homeHero')
-            poster=page.locator('.homeRankings').get_by_role('button',name='Retrato Apenas',exact=True)
-            expect(poster).to_be_visible()
             expect(hero.locator('.heroContent')).to_have_text('Explore seu catálogo de filmes e séries')
             page.clock.fast_forward(16000)
             expect(hero.locator('h1')).to_have_count(0)
             expect(hero.locator('.wvHeroBackdrop')).to_have_count(0)
+            # The shelf already prunes failed covers independently. Any
+            # remaining real item must still support an explicit preview.
+            poster=page.locator('.homeRankings .tile').first
+            expect(poster).to_be_visible()
+            chosen=poster.get_attribute('aria-label')
             poster.focus()
-            expect(hero.locator('h1')).to_have_text('Retrato Apenas')
+            expect(hero.locator('h1')).to_have_text(chosen)
             page.close()

@@ -82,7 +82,10 @@ body.wvMsxSeries [data-series-focus=true]{outline:4px solid #fff!important;outli
  width:140px;height:210px;background:#281e41;border-radius:6px;overflow:hidden}
 .wvSeriesRelated button{width:142px;background:#181829}
 .wvSeriesRelated .wvSeriesName{padding:7px 4px;text-align:left}
-.wvM3uSeriesSection{padding:12px 0}
+body.wvMsxSeries #detail.wvSeriesEpisodesOpen .wvSeriesDetailTop{display:none}
+body.wvMsxSeries #detail.wvSeriesEpisodesOpen .detailBody{height:auto;max-height:none;overflow:visible}
+.wvM3uSeriesSection{padding:12px 0 28px;padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+.wvSeriesEpisodeMode .wvM3uSeriesSectionHead button{min-height:40px;flex:0 0 auto}
 .wvM3uSeriesSection button{margin:0 8px 8px 0}
 .wvM3uSeriesSectionHead{display:flex;flex-wrap:wrap;align-items:center;margin:0 0 10px}
 .wvM3uSeriesSectionHead h2{margin:0 0 8px 8px;font-size:3vh}
@@ -236,7 +239,8 @@ function wvSeriesReturnHero(s){
  if(actor)actor.parentNode.removeChild(actor);
  if(episode)episode.parentNode.removeChild(episode);
  s.track.classList.remove('wvSeriesActorMode');s.track.classList.remove('wvSeriesEpisodeMode');
- s.y=s.savedY||0;
+ s.root.classList.remove('wvSeriesEpisodesOpen');
+ s.y=s.savedY||0;s.track.style.transform=s.track.style.webkitTransform='translate3d(0,'+(-s.y)+'px,0)';
  s.node=document.getElementById(s.returnId||'detailPlay');wvMsxSeriesMeasure()
 }
 function wvSeriesPlayingBack(item){
@@ -268,7 +272,9 @@ function wvMsxSeriesMeasure(){
           rail:rail,left:br.left+offset-(view?view.left:box.left),right:br.right+offset-(view?view.left:box.left),
           width:view?view.width:box.width,bottom:br.bottom-pr.top+s.y,top:br.top-pr.top+s.y}
  });
- s.h=s.port.clientHeight;s.max=Math.max(0,s.track.scrollHeight-s.h);
+ // The root is the actual clipping viewport, even on legacy engines
+ // that grow the inner flex port to its content height.
+ s.h=Math.max(0,Math.min(s.port.clientHeight,box.bottom-pr.top));s.max=Math.max(0,s.track.scrollHeight-s.h);
  wvMsxSeriesFocus(Math.max(0,s.nodes.indexOf(saved||$('detailPlay'))));
 }
 function wvMsxSeriesFocus(index){
@@ -311,7 +317,7 @@ function wvSeriesLockedScroll(e){e.target.scrollTop=0;e.target.scrollLeft=0}
 function wvMsxSeriesClear(){
  var s=wvMsxSeriesState;if(!s)return;
  if(s.node)s.node.removeAttribute('data-series-focus');
- s.root.removeAttribute('aria-activedescendant');
+ s.root.classList.remove('wvSeriesEpisodesOpen');s.root.removeAttribute('aria-activedescendant');
  s.root.removeAttribute('tabindex');s.root.removeEventListener('mousedown',wvSeriesNoPointerFocus);
  Array.prototype.forEach.call(s.root.querySelectorAll('[data-wv-series-tab]'),function(b){
   var prior=b.getAttribute('data-wv-series-tab');
@@ -346,11 +352,9 @@ function wvMsxSeriesStart(i){
  $('detailClose').textContent='‹';
  var s=wvMsxSeriesState={root:root,port:port,track:track,item:i,scope:wvMovieScope(),y:0,
   opener:detailReturn,rows:null,meta:null,metaDone:false};
- var options=btn(i.direct||i.seq&&wvMsxM3uSeriesTitle(i._wvSeriesLookup||i.name)?'Ver temporadas':'Episódios',function(){
-  wvSeriesEpisodesView(wvMsxSeriesState)
- },'wvM3uSeriesToggle');
+ var options=btn('Ver temporadas',function(){wvSeriesEpisodesView(wvMsxSeriesState)},'wvM3uSeriesToggle');
  options.id='wvSeriesSeasons';
- if(i.direct||i.seq&&wvMsxM3uSeriesTitle(i._wvSeriesLookup||i.name))$('detailPlay').parentNode.appendChild(options);
+ if(i.direct||wvIndexedSeries(i))$('detailPlay').parentNode.appendChild(options);
  s.playLabel=function(){var item=wvSeriesBest(s);$('detailPlay').textContent=item&&item.position?'▶ Continuar':'▶ Assistir'};
  if(old&&wvSeriesDetached(old)){
   s.opener=old.opener;detailReturn=s.opener;
@@ -358,6 +362,7 @@ function wvMsxSeriesStart(i){
   s.savedY=old.savedY;s.returnId=old.returnId;
   old.sections.forEach(function(node){body.appendChild(node)});
   if(old.mode)track.classList.add(old.mode==='actor'?'wvSeriesActorMode':'wvSeriesEpisodeMode');
+  if(old.mode==='episode')root.classList.add('wvSeriesEpisodesOpen');
   track.style.transform=track.style.webkitTransform='translate3d(0,'+(-s.y)+'px,0)';
   s.node=document.getElementById(old.nodeId)
  }
@@ -370,11 +375,15 @@ function wvMsxSeriesStart(i){
 function wvSeriesBest(s){
  var history=readResume(),recent=readRecent(),latest=null,complete=null;
  function matches(e){
-  if(!e||e.version!==s.item.version||String(e.category)!==String(s.item.category))return false;
+  if(!e||e.version!==s.item.version)return false;
+  if(s.item.direct&&String(e.category)!==String(s.item.category))return false;
   if(s.item.direct)return e.kind==='episode'&&String(e.series_id)===String(s.item.id);
   if(e.seq===s.item.seq)return true;
   var a=wvMsxM3uSeriesTitle(e.name),b=wvMsxM3uSeriesTitle(s.item._wvSeriesLookup||s.item.name);
-  return e.kind==='series'&&a&&b&&a.key===b.key
+  if(String(e.category)===String(s.item.category)&&e.kind==='series'&&a&&b&&a.key===b.key)return true;
+  return !!(e.kind==='series'&&s.rows&&Object.keys(s.rows).some(function(season){
+   return s.rows[season].some(function(row){return row.seq===e.seq})
+  }))
  }
  Object.keys(history).forEach(function(k){var e=history[k];if(matches(e)&&e.position>=10&&e.position<e.duration&&(!latest||e.updated>latest.updated))latest=e});
  Object.keys(recent).forEach(function(k){var e=recent[k];if(matches(e)&&e.completed&&(!complete||e.updated>complete.updated))complete=e});
@@ -383,7 +392,9 @@ function wvSeriesBest(s){
  var ordered=[];Object.keys(s.rows).sort(function(a,b){return Number(a)-Number(b)}).forEach(function(n){ordered=ordered.concat(s.rows[n])});
  if(complete){
   for(var index=0;index<ordered.length;index++){
-   if(resumeKey(ordered[index])===resumeKey(complete))return ordered[index+1]||ordered[0]
+   var e=ordered[index],part=wvMsxM3uSeriesTitle(complete.name);
+   var sameSlot=!s.item.direct&&part&&Number(e.season)===part.season&&Number(e.episode)===part.episode;
+   if(resumeKey(e)===resumeKey(complete)||sameSlot)return ordered[index+1]||ordered[0]
   }
  }
  return ordered[0]||null
@@ -399,12 +410,12 @@ function wvSeriesPlayPrimary(s){
  if(!s||s.loadingPlay)return;
  var best=wvSeriesBest(s);
  if(best){wvSeriesPlayEpisode(s,best);return}
- if(!s.item.direct&&!wvMsxM3uSeriesTitle(s.item._wvSeriesLookup||s.item.name)){wvSeriesPlayEpisode(s,s.item);return}
+ if(!s.item.direct&&!wvIndexedSeries(s.item)){wvSeriesPlayEpisode(s,s.item);return}
  s.loadingPlay=true;detailPlaybackStatus('Preparando episódios…');
  wvSeriesFetchEpisodes(s).then(function(){
   if(wvMsxSeriesState!==s)return;
   s.loadingPlay=false;var episode=wvSeriesBest(s);
-  if(episode)wvSeriesPlayEpisode(s,episode);else detailPlaybackStatus('Nenhum episódio está disponível.')
+  if(episode||!s.item.direct)wvSeriesPlayEpisode(s,episode||s.item);else detailPlaybackStatus('Nenhum episódio está disponível.')
  }).catch(function(){
   s.loadingPlay=false;if(wvMsxSeriesState===s)detailPlaybackStatus('Não foi possível carregar os episódios. Tente novamente.')
  })
@@ -443,26 +454,12 @@ function wvSeriesEpisodeLabel(ep,number){
 function wvSeriesFetchEpisodes(s){
  if(s.rows)return Promise.resolve(s.rows);
  if(s.episodeRequest)return s.episodeRequest;
- var i=s.item,seasons=Object.create(null),identity=wvMsxM3uSeriesTitle(i._wvSeriesLookup||i.name),total=0;
- var seen=Object.create(null);
+ var i=s.item,seasons=Object.create(null),seen=Object.create(null);
  function add(e){
   if(e.direct&&e.id){if(seen[e.id])return;seen[e.id]=true}
   var part=wvSeriesEpisode(e,e.seriesName,1),n=part.season_number,list=seasons[n]||(seasons[n]=[]);
   e.episode_data=wvSeriesEpisode(e,e.seriesName,list.length+1);
-  list.push(e);total++
- }
- function page(after,round){
-  return boundedCheck('catalog/page',{token:token,version:i.version,kind:'series',category:i.category,
-    query:identity.title.slice(0,180),after:after,limit:60,parental_filter:true},3500).then(function(result){
-   if(!wvSeriesDetached(s)||wvMsxSeriesState!==s)return seasons;
-   (result.items||[]).forEach(function(row){
-    var part=wvMsxM3uSeriesTitle(row.name);
-    if(!part||part.key!==identity.key||row.kind!=='series'||row.adult||!row.seq||total>=120)return;
-    if((seasons[part.season]||[]).some(function(ep){return ep.episode===part.episode}))return;
-    add(Object.assign({},row,{version:i.version,group:row.category,season:part.season,episode:part.episode,seriesName:identity.title}))
-   });
-   return result.next&&round<3&&total<120?page(result.next,round+1):seasons
-  })
+  list.push(e)
  }
  var request=i.direct?boundedCheck('xtream/resolve',{token:token,version:i.version,kind:'series',category:i.category,id:i.id},7000).then(function(resolved){
   if(!wvSeriesDetached(s)||wvMsxSeriesState!==s)return [];
@@ -471,7 +468,13 @@ function wvSeriesFetchEpisodes(s){
   (rows||[]).forEach(function(ep){add(Object.assign({},ep,{kind:'episode',direct:true,series_id:i.id,
     version:i.version,category:i.category,group:'Temporada '+ep.season,seriesName:wvSeriesTitle(i.name)}))});
   return seasons
- }):identity?page(0,1):Promise.resolve(seasons);
+ }):wvIndexedSeries(i)?wvIndexedSeriesEpisodes(i).then(function(rows){
+  rows.forEach(function(e){
+   e.episode_data={episode_number:Number(e.episode),episode_title:e.episode_title||e.name||''};
+   (seasons[e.season]||(seasons[e.season]=[])).push(e)
+  });
+  return seasons
+ }):Promise.resolve(seasons);
  s.episodeRequest=request.then(function(result){
   Object.keys(result).forEach(function(n){result[n].sort(function(a,b){return a.episode_data.episode_number-b.episode_data.episode_number})});
   s.rows=result;s.episodeRequest=null;
@@ -490,7 +493,7 @@ function wvSeriesEpisodesView(s){
  close.id='wvSeriesEpisodeBack';head.appendChild(close);head.appendChild(el('h2','','Temporadas e episódios'));section.appendChild(head);
  section.appendChild(msg);section.appendChild(tabs);section.appendChild(episodes);section.appendChild(slot);
  s.returnId='wvSeriesSeasons';s.savedY=s.y;
- s.track.querySelector('.detailBody').appendChild(section);s.track.classList.add('wvSeriesEpisodeMode');s.node=close;wvMsxSeriesMeasure();
+ s.track.querySelector('.detailBody').appendChild(section);s.track.classList.add('wvSeriesEpisodeMode');s.root.classList.add('wvSeriesEpisodesOpen');s.node=close;s.y=0;s.track.style.transform=s.track.style.webkitTransform='';wvMsxSeriesMeasure();
  function draw(n,start){
   var current=wvMsxSeriesState;if(!current||current.item!==s.item||!current.rows)return;
   current.selected=n;episodes.textContent='';slot.textContent='';

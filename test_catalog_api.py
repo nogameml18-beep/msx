@@ -2212,16 +2212,19 @@ class ApiTests(unittest.TestCase):
         job=jobs.enqueue(device['code'],'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts')
         cleanup=jobs.store.collect_inactive
         calls=[]
-        def fail_after_publish():
-            calls.append(True)
-            if len(calls)>1:raise OSError('Synthetic maintenance failure')
-            return cleanup()
+        def fail_after_publish(**bounds):
+            if jobs.direct_source(device['code']) is not None:
+                calls.append('after_publish')
+                raise OSError('Synthetic maintenance failure')
+            self.assertGreater(bounds.get('max_batches', 0), 0)
+            calls.append('bounded_preflight')
+            return cleanup(**bounds)
         jobs.store.collect_inactive=fail_after_publish
         try:self.assertTrue(jobs.process_one())
         finally:jobs.store.collect_inactive=cleanup
         self.assertEqual(jobs.status(device['code'],job['id'])['state'],'ready')
         self.assertIsNotNone(jobs.direct_source(device['code']))
-        self.assertEqual(len(calls),2)
+        self.assertEqual(calls,['bounded_preflight','after_publish'])
 
     def test_rankings_and_receipts(self):
         _,a,_=self.post('/api/device/register',{})

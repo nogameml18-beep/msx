@@ -725,7 +725,7 @@ body.wvHome.wv-light-motion #content .rankRail .tile .poster{transition:none}
 body.wvHome:not(.entry-mode){background:#08080d}
 body.wvHome .homeHero{position:relative;isolation:isolate;align-items:flex-end;min-width:0;border:0;border-radius:0;box-shadow:none;background:radial-gradient(ellipse at 81% 18%,#32184c 0,#150e23 45%,#08080d 82%);overflow:hidden}
 .wvHome .homeHero:after{content:'';position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;z-index:-1;background:linear-gradient(90deg,#08080df5 0%,#08080de8 26%,#08080d87 56%,#08080d2b 100%),linear-gradient(0deg,#08080d 0%,#08080d00 50%)}
-.wvHome .wvHeroBackdrop{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center 40%;z-index:-2;opacity:0;pointer-events:none;transition:opacity 180ms ease-out}.wvHome .wvHeroBackdrop.wvHeroOn{opacity:1}
+.wvHome .wvHeroBackdrop{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center 20%;z-index:-2;opacity:0;pointer-events:none;transition:opacity 180ms ease-out}.wvHome .wvHeroBackdrop.wvHeroOn{opacity:1}
 .wvHome.wv-light-motion .wvHeroBackdrop{transition:none}@media(prefers-reduced-motion:reduce){.wvHome .wvHeroBackdrop{transition:none}}
 .wvHome .homeHero .heroContent{animation:none;max-width:65%;z-index:1}
 .wvHome .homeHero h1{text-transform:none;min-height:0;line-height:1.05;font-weight:800;letter-spacing:-.035em}
@@ -896,10 +896,7 @@ body.wvHome.wvHomeTrack .homeHero .heroInfoLine > * + *{margin-left:10px}
   display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden
  }
  body.wvHome.wvHomeTrack .homeHero .heroSynopsis[hidden]{visibility:hidden}
- body.wvHome.wvHomeTrack .homeHero .wvHeroCommand{
-  display:flex;align-items:center;min-width:0
- }
-body.wvHome.wvHomeTrack .homeHero .wvHeroCommand > * + *{margin-left:13px}
+ body.wvHome.wvHomeTrack .homeHero .wvHeroCommand{min-width:0}
  body.wvHome.wvHomeTrack .homeHero .wvHeroCommand .heroActions{
   display:flex;flex-wrap:nowrap;align-items:center;margin:0;min-width:0
  }
@@ -912,24 +909,7 @@ body.wvHome.wvHomeTrack .homeHero .wvHeroCommand .heroActions > * + *{margin-lef
  body.wvHome.wvHomeTrack:not(.wv-screen-touch) .homeHero .wvHeroCommand .heroActions>.primary{
   background:#842af0;color:#fff;border-color:#9f62f9
  }
- body.wvHome.wvHomeTrack:not(.wv-screen-touch) .homeHero .wvHeroCommand .heroActions>.heroInfoButton{
-  display:grid;place-items:center;width:42px;height:42px;
-  min-width:0;padding:0!important;border-radius:50%!important;font-size:0
- }
- body.wvHome.wvHomeTrack .homeHero .heroInfoButton:before{content:'ⓘ';font-size:22px;line-height:1}
- body.wvHome.wvHomeTrack .homeHero .wvHeroCommand .dots{
-  position:static;display:flex;flex:0 0 auto;align-items:center;margin:0 0 0 13px;z-index:auto
- }
- body.wvHome.wvHomeTrack .homeHero .wvHeroCommand .dots[hidden]{display:none}
- body.wvHome.wvHomeTrack .homeHero .wvHeroCommand .dots button{
-  position:relative;flex:0 0 auto;width:17px;height:27px;margin:0;
-  min-width:0;min-height:0;padding:0;border:0;border-radius:5px;background:transparent
- }
- body.wvHome.wvHomeTrack .homeHero .wvHeroCommand .dots button:after{
-  content:'';position:absolute;top:50%;left:50%;width:5px;height:5px;
-  margin:-2.5px 0 0 -2.5px;transform:none;background:#bdbdbd;border-radius:50%
- }
- body.wvHome.wvHomeTrack .homeHero .wvHeroCommand .dots button.active:after{width:14px;height:5px;margin:-2.5px 0 0 -7px;background:#fff}
+
 }
 
 
@@ -950,16 +930,45 @@ body.wvHome.wvHomeTrack #content .homeHero>.wvHeroBackdrop{
  object-fit:cover;object-position:center 20%;
 }
 body.wvHome.wvHomeTrack #content .homeHero::after{
- /* One overlay keeps the text legible and fades the artwork into the first shelf. */
- background:radial-gradient(ellipse 72% 100% at 80% 5%,transparent 17%,rgba(0,0,0,.21) 43%,rgba(7,9,19,.79) 72%,#070913 96%);
+ /* Left scrim for text; bottom fade terminates at the first shelf. */
+ background:linear-gradient(90deg,rgba(7,9,19,.9) 0%,rgba(7,9,19,.72) 32%,transparent 78%),
+            linear-gradient(0deg,#070913 0%,rgba(7,9,19,.64) 18%,transparent 55%);
 }
 /* Do not reserve flow space for artwork continuing behind the first heading. */
 body.wvHome.wvHomeTrack #content .homeHero>.wvHeroBackdrop{height:calc(100% + 38px)}
 body.wvHome.wvHomeTrack #content .homeHero::after{bottom:-38px}
 body.wvHome.wvHomeTrack .wvHomeView.wvHeroOut .homeHero{visibility:hidden}
 body.wvHome.wvHomeTrack .wvHeroRating{color:#ffda69}
-body.wvHome:not(.wvHomeTrack) .wvHeroCommand .dots{position:absolute;right:4vw;bottom:12px;z-index:2}
-body.wvHome:not(.wvHomeTrack) .wvHeroCommand .dots[hidden]{display:none}
+/* Hero action and indicator rows do not compete for width. Markers are
+   children so the legacy D-pad focus pseudo-element cannot distort them. */
+body.wvHome #content .homeHero .wvHeroCommand{display:block;min-width:0}
+body.wvHome #content .homeHero .wvHeroCommand .heroActions{display:flex;align-items:center;margin:0;flex-wrap:nowrap}
+body.wvHome:not(.wv-mobile-portrait) #content .homeHero .wvHeroCommand .heroActions>button{
+ height:44px;min-height:44px;flex:0 0 auto;white-space:nowrap
+}
+body.wvHome #content .homeHero .wvHeroCommand .dots{
+ position:static;display:flex;align-items:center;margin:5px 0 0;z-index:auto
+}
+body.wvHome #content .homeHero .wvHeroCommand .dots[hidden]{display:none}
+body.wvHome #content .homeHero .wvHeroCommand .dots button{
+ position:relative;display:flex;justify-content:center;align-items:center;
+ flex:0 0 auto;width:28px;height:24px;min-width:0;min-height:0;
+ padding:0;margin:0;border:0;border-radius:5px;background:transparent
+}
+body.wvHome #content .homeHero .wvHeroDot{
+ display:block;flex:none;width:6px;height:6px;border-radius:4px;background:#bdbdbd;pointer-events:none
+}
+body.wvHome #content .homeHero .dots button.active .wvHeroDot{width:24px;height:8px;background:#fff}
+body.wvHome #content .homeHero .wvHeroCommand .heroActions>.heroInfoButton{
+ display:inline-flex;align-items:center;justify-content:center;width:auto;min-width:76px;
+ padding:0 12px!important;border-radius:999px!important
+}
+body.wvHome #content .homeHero .heroInfoButton svg{display:block;flex:none;width:18px;height:18px}
+body.wvHome #content .homeHero .heroInfoButton .wvHeroInfoLabel{display:inline-block;margin-left:6px;font-size:inherit;line-height:1}
+body.wvHome #content .homeHero .heroContent>.heroSynopsis:not([hidden]){margin-bottom:8px}
+@media (max-height:600px) and (orientation:landscape){
+ body.wvHome:not(.wv-mobile-portrait) #content .homeHero .wvHeroCommand .heroActions>button{height:38px;min-height:38px}
+}
 body.wvHome.wvHomeTrack #content .wvPivotShelf{
  box-sizing:border-box;position:relative;z-index:1;
  height:var(--wvPivotShelf);margin:0;padding:14px 0 0;
@@ -1099,9 +1108,16 @@ body.wvHome.wvHomeTrack .top .topTools > * + *,body.wvSafePersonal .top .topTool
 @media (orientation:landscape) and (min-width:960px) and (max-width:1024px) and (min-height:500px){
  body.wvHome.wvHomeTrack:not(.wv-screen-touch) #content .homeHero{
   height:auto;
-  padding-top:calc(var(--wv-safe-top) + 13px)
+  padding-top:calc(var(--wv-safe-top) + 8px)
  }
- body.wvHome.wvHomeTrack #content .homeHero h1{font-size:34px}
+ /* On short TV viewports, reserve one synopsis line and keep both
+    control rows within the original Hero footprint. */
+ body.wvHome.wvHomeTrack #content .homeHero h1{font-size:29px;min-height:2.02em}
+ body.wvHome.wvHomeTrack #content .homeHero .heroSynopsis,
+ body.wvHome.wvHomeTrack #content .homeHero .heroSynopsis[hidden]{
+  min-height:1.37em;max-height:1.37em;-webkit-line-clamp:1
+ }
+ body.wvHome.wvHomeTrack #content .homeHero .wvHeroCommand .dots{margin-top:4px}
  body:not(.wv-screen-touch) .top .expiryNotice{font-size:10px;padding-inline:6px}
 }
 
@@ -1771,7 +1787,7 @@ body.wv-premium-entry #entryLoginMount button[aria-disabled="true"]{cursor:wait;
   background:linear-gradient(180deg,rgba(9,9,13,.4) 0%,transparent 27%,rgba(9,9,13,.27) 43%,rgba(9,9,13,.89) 77%,#09090d 100%)
  }
  body.wv-mobile-portrait:not(.entry-mode) #content .homeHero>.wvHeroBackdrop{
-  position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center 32%;z-index:-2
+  position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center 20%;z-index:-2
  }
  body.wv-mobile-portrait:not(.entry-mode) #content .homeHero .heroContent{
   width:100%;max-width:none;min-width:0;z-index:1
@@ -1807,12 +1823,10 @@ body.wv-mobile-portrait #content .homeHero .heroActions > * + *{margin-left:10px
   color:#fff;background:#ffffff26;border:1px solid #ffffff33;font-weight:700
  }
  body.wv-mobile-portrait #content .homeHero .heroActions>button.primary{order:0;background:#6d28d9;border-color:#8147df}
- body.wv-mobile-portrait #content .homeHero .heroActions>button.heroInfoButton{
-  order:1;min-width:0;padding:0!important;border-radius:12px!important;font-size:0
+ body.wv-mobile-portrait.wvHome #content .homeHero .wvHeroCommand .heroActions>button.heroInfoButton{
+  order:1;min-width:0;padding:0 8px!important;font-size:14px
  }
- body.wv-mobile-portrait #content .homeHero .heroActions>button.heroInfoButton::after{
-  content:'ⓘ  Detalhes';font-size:14px
- }
+ body.wv-mobile-portrait.wvHome #content .homeHero .heroActions>button.heroInfoButton svg{width:16px;height:16px}
  body.wv-mobile-portrait #content .homeHero .heroActions>button.heroFavorite{
   order:2;flex:0 0 46px;font-size:0;padding:0;line-height:1
  }
@@ -1820,21 +1834,12 @@ body.wv-mobile-portrait #content .homeHero .heroActions > * + *{margin-left:10px
   content:'♡';font-size:24px;line-height:1;color:#fff
  }
  body.wv-mobile-portrait #content .homeHero .heroActions>button.heroFavorite[aria-pressed=true]::after{content:'♥';color:#dda8ff}
- body.wv-mobile-portrait #content .homeHero .dots{
-  position:static;margin:5px auto 0;display:flex;justify-content:center;align-items:center;
+ body.wv-mobile-portrait.wvHome #content .homeHero .wvHeroCommand .dots{
+  margin:5px auto 0;justify-content:center
  }
-body.wv-mobile-portrait #content .homeHero .dots > * + *{margin-left:3px}
- body.wv-mobile-portrait #content .homeHero .dots[hidden]{display:none}
- body.wv-mobile-portrait #content .homeHero .dots button{
-  width:17px;height:22px;min-width:0;min-height:0;display:grid;place-items:center;padding:0;
-  border:0;border-radius:4px;background:transparent
- }
- body.wv-mobile-portrait #content .homeHero .dots button::before{
-  content:'';width:6px;height:6px;border-radius:999px;background:#ffffff6e
- }
- body.wv-mobile-portrait #content .homeHero .dots button::after{content:none}
- body.wv-mobile-portrait #content .homeHero .dots button.active{width:23px}
- body.wv-mobile-portrait #content .homeHero .dots button.active::before{width:18px;background:#fff}
+ body.wv-mobile-portrait.wvHome #content .homeHero .wvHeroCommand .dots button{width:17px;height:22px;border-radius:4px}
+ body.wv-mobile-portrait.wvHome #content .homeHero .wvHeroCommand .dots button.active{width:23px}
+ body.wv-mobile-portrait.wvHome #content .homeHero .wvHeroCommand .dots button.active .wvHeroDot{width:18px;height:6px}
 
  body.wv-mobile-portrait #content .homeSection,body.wv-mobile-portrait #content .continueSection,
  body.wv-mobile-portrait #content .homeRankings,body.wv-mobile-portrait #content .homeRecommendations{
@@ -4029,19 +4034,19 @@ function homeArtSize(value,role,keepFormat){
  }catch(e){}
  return safe
 }
-function homeHeroArtwork(image,h){
- var url=homeArtSize(image,'backdrop');if(!url)return Promise.resolve(null);
- var original=wvLegacyWebOs?homeArtSize(image,'backdrop',true):'';
+function homeHeroArtwork(image,h,poster){
+ var role=poster?'poster':'backdrop',url=homeArtSize(image,role);if(!url)return Promise.resolve(null);
+ var original=wvLegacyWebOs?homeArtSize(image,role,true):'',key=role+'|'+url;
  var cache=h._wvHeroArt||(h._wvHeroArt=Object.create(null));
- if(cache[url])return cache[url];
+ if(cache[key])return cache[key];
  var keys=Object.keys(cache);if(keys.length>=8)delete cache[keys[0]];
- cache[url]=new Promise(function(done){
-  var img=el('img','wvHeroBackdrop'),pending=true,timer=setTimeout(function(){finish(null);img.removeAttribute('src')},2300);
-  img.alt='';img.setAttribute('aria-hidden','true');img.referrerPolicy='no-referrer';
+ var job=cache[key]=new Promise(function(done){
+  var img=el('img','wvHeroBackdrop'),pending=true,timer=setTimeout(function(){finish(null);img.removeAttribute('src')},url.indexOf('/api/device/artwork-thumb/')===0?8500:2300);
+  img.alt='';img._wvHeroPoster=!!poster;img.setAttribute('aria-hidden','true');img.referrerPolicy='no-referrer';
   if($('wvHomePreload')&&!h._wvShown)img.setAttribute('fetchpriority','high');
   function finish(value){if(!pending)return;pending=false;clearTimeout(timer);img.onload=img.onerror=null;done(value)}
   img.onload=function(){
-   if(img.naturalWidth<640||img.naturalHeight<340||img.naturalWidth/img.naturalHeight<1.55||img.naturalWidth/img.naturalHeight>2.5){finish(null);return}
+   if(poster ? img.naturalWidth<120||img.naturalHeight<120 : img.naturalWidth<480||img.naturalHeight<250||img.naturalWidth/img.naturalHeight<1.35||img.naturalWidth/img.naturalHeight>3){finish(null);return}
    if(wvLegacyWebOs||typeof img.decode!=='function'){finish(img);return}
    img.decode().then(function(){finish(img)},function(){finish(null)})
   };
@@ -4050,7 +4055,8 @@ function homeHeroArtwork(image,h){
    finish(null)
   };img.src=url
  });
- return cache[url]
+ job.then(function(img){if(!img&&cache[key]===job)setTimeout(function(){if(cache[key]===job)delete cache[key]},15000)});
+ return job
 }
 function homeHeroDetails(h,i,scope){
  if(!i.direct||!v3||i.version!==v3.version||!scope())return Promise.resolve(null);
@@ -4065,14 +4071,54 @@ function homeHeroDetails(h,i,scope){
  }
  return cache[key]
 }
+function homeHeroFallback(h,i,scope){
+ if(!scope())return Promise.resolve(null);
+ var legacy=wvNativeVodLegacy(i),version=legacy?rev:i.version;
+ if(!version||!legacy&&(!v3||version!==v3.version))return Promise.resolve(null);
+ var req={token:token,version:version,artwork_only:true,hero_artwork:true,parental_filter:true};
+ if(legacy)req.legacy_index=i._wvLegacyIndex;
+ else if(i.direct&&i.id!=null){req.category=String(i.category==null?'':i.category);req.id=String(i.id)}
+ else if(i.seq)req.seq=i.seq;
+ else return Promise.resolve(null);
+ var key=itemKey(i),cache=h._wvHeroFallback||(h._wvHeroFallback=Object.create(null)),keys=Object.keys(cache),now=Date.now();
+ if(!cache[key]||cache[key].until<now){
+  if(keys.length>=12)delete cache[keys[0]];
+  var path=i.kind==='series'?'msx/series/details':'movie/details',entry=cache[key]={until:now+20000};
+  entry.promise=boundedCheck(path,req,3500).catch(function(){return null})
+ }
+ return cache[key].promise
+}
 function homeHeroCandidate(h,i,scope){
  if(!scope())return Promise.resolve(null);
- return homeHeroArtwork(i.backdrop_thumb||i.backdrop,h).then(function(image){
+ var seen=Object.create(null);
+ function tryImages(values,poster,at){
+  if(!scope()||at>=values.length)return Promise.resolve(null);
+  var url=values[at];
+  if(!url||seen[url])return tryImages(values,poster,at+1);
+  seen[url]=true;
+  return homeHeroArtwork(url,h,poster).then(function(img){return img&&scope()?img:tryImages(values,poster,at+1)})
+ }
+ return tryImages([i.backdrop_url,i.backdrop_thumb,i.backdrop],false,0).then(function(img){
   if(!scope())return null;
-  if(image){if(i.snapshot_backdrop===i.backdrop)image._wvPublicBackdrop=i.snapshot_backdrop;return {image:image}};
+  if(img){if(i.snapshot_backdrop&&i.snapshot_backdrop===i.backdrop)img._wvPublicBackdrop=i.snapshot_backdrop;return {image:img}}
   return homeHeroDetails(h,i,scope).then(function(info){
-   if(!scope()||!info||!info.backdrop||info.backdrop===i.backdrop)return null;
-   return homeHeroArtwork(info.backdrop_thumb||info.backdrop,h).then(function(thumb){return thumb||!info.backdrop_thumb?thumb:homeHeroArtwork(info.backdrop,h)}).then(function(fallback){if(!fallback||!scope())return null;if(info.snapshot_backdrop===info.backdrop)fallback._wvPublicBackdrop=info.snapshot_backdrop;return {image:fallback,info:info}})
+   if(!scope())return null;
+   return tryImages(info?[info.backdrop_url,info.backdrop_thumb,info.backdrop]:[],false,0).then(function(fallback){
+    if(!scope())return null;
+    if(fallback){if(info.snapshot_backdrop===info.backdrop)fallback._wvPublicBackdrop=info.snapshot_backdrop;return {image:fallback,info:info}}
+    var posters=[i.poster_url,info&&info.poster_url,info&&info.thumb].concat(homePosterOptions(i).map(function(row){return row.url}));
+    posters=posters.filter(function(value,index){return value&&posters.indexOf(value)===index});
+    return tryImages(posters.slice(0,3),true,0).then(function(cover){
+     if(!scope())return null;
+     if(cover)return {image:cover,info:info};
+     return homeHeroFallback(h,i,scope).then(function(art){
+      if(!art||!scope())return null;
+      return tryImages([art.backdrop],false,0).then(function(wide){
+       return wide||tryImages([art.poster],true,0)
+      }).then(function(image){return image&&scope()?{image:image,info:info}:null})
+     })
+    })
+   })
   })
  })
 }
@@ -4174,6 +4220,7 @@ function syncHeroDots(h,dots,arr){
  while(dots.children.length>arr.length)dots.lastElementChild.remove();
  for(var n=dots.children.length;n<arr.length;n++){(function(index){var b=btn('',function(){tvCancelFocusPreview(h);heroIndex=index;drawHero(h,h._wvSlides||arr);remoteFocus(b)});
  b.setAttribute('aria-label','Destaque '+(index+1));
+ var marker=el('span','wvHeroDot');marker.setAttribute('aria-hidden','true');b.appendChild(marker);
  b._wvHomeFocusPreview=function(){
   if(!homeCameraCommitting||h._wvSelectedSlide===index)return;
   tvScheduleFocusPreview(h,b,function(){
@@ -4238,7 +4285,9 @@ function homeHeroParts(h){
  var actions=el('div','heroActions'),fav=btn('♡ Favoritar',function(){var item=h._wvHeroItem;if(!item)return;if(toggleFav(item)===false){fav.textContent='Não foi possível salvar';return}showFavorite() },'heroFavorite');
  function showFavorite(){var item=h._wvHeroItem,on=item&&favorite(item);fav.textContent=on?'♥ Favorito':'♡ Favoritar';fav.setAttribute('aria-pressed',String(!!on));if(wvIsMobile())fav.setAttribute('aria-label',on?'Remover favorito':'Favoritar')}
  var playButton=btn('▶︎ Assistir',function(){if(h._wvHeroItem)play(h._wvHeroItem)},'primary');
- var infoButton=btn('ⓘ Info',function(){if(h._wvHeroItem)details(h._wvHeroItem)},'heroInfoButton');infoButton.setAttribute('aria-label','Detalhes');
+ var infoButton=btn('',function(){if(h._wvHeroItem)details(h._wvHeroItem)},'heroInfoButton');infoButton.setAttribute('aria-label','Detalhes');
+ var infoIcon=liveOsdSvg('diagnostics');infoButton.appendChild(infoIcon);
+ infoButton.appendChild(el('span','wvHeroInfoLabel','Info'));
  infoLine.appendChild(tag);infoLine.appendChild(meta);d.appendChild(infoLine);d.appendChild(title);d.appendChild(synopsis);
  var controls=el('div','wvHeroCommand'),dots=el('div','dots');
  actions.appendChild(playButton);actions.appendChild(fav);actions.appendChild(infoButton);
@@ -4329,16 +4378,27 @@ function homeTour(hero,slides,valid){
   pendingEpoch=tourEpoch;
   function done(){if(pendingEpoch===tourEpoch)pendingEpoch=null}
   function current(){return tourEpoch===(hero._wvTourEpoch||0)&&epoch===hero._wvHeroGeneration&&allowed()}
+  var poster=null;
+  function show(item,candidate){
+   if(candidate.complete)hero._wvOpeningComplete=true;
+   var live=slides.indexOf(item);done();
+   if(live<0)return;
+   heroIndex=live;drawHero(hero,slides,item,candidate)
+  }
   function next(step){
-   if(step>=rows.length||!current()){done();return}
+   if(!current()){done();return}
+   if(step>=rows.length){if(poster)show(poster.item,poster.candidate);else done();return}
    var index=(from+step)%rows.length,item=rows[index];
    homeHeroCompleteCandidate(hero,item,current).catch(function(){return null}).then(function(candidate){
     if(!current()){done();return}
     if(!candidate||hero._wvOpeningComplete&&!candidate.complete){next(step+1);return}
-    if(candidate.complete)hero._wvOpeningComplete=true;
-    var live=slides.indexOf(item);done();
-    if(live<0)return;
-    heroIndex=live;drawHero(hero,slides,item,candidate)
+    // A complete, decoded widescreen stays ahead of portrait covers in the
+    // editorial tour. A cover can still recover a slide or a poster-only list.
+    if(candidate.image._wvHeroPoster){
+     if(!poster)poster={item:item,candidate:candidate};
+     next(step+1);return
+    }
+    show(item,candidate)
    })
   }
   next(1)
@@ -4745,17 +4805,28 @@ function resumeItem(i){if(!active||!v3||i.version!==v3.version)return;var openSt
 function historyReturnTarget(target,item){return !!(target&&item&&target.isConnected&&target.classList&&(target.classList.contains('continueTile')||target.classList.contains('recentHistoryTile'))&&target.dataset.personalKey&&target.dataset.personalKey===resumeKey(item))}
 // Recover authorized artwork only as needed, using the shared bounded cover queue.
 function bindRecentCover(item,button,art,valid,eager){
- var requested=false,painting=false,ready=false,fetched=null,tried=Object.create(null);
- var stub=art.querySelector('.wvCoverPlaceholder');
+ var requested=false,fetching=false,fallbackRequested=false,painting=false,ready=false,fetched=null,fallback=null,tried=Object.create(null);
+ var stub=art.querySelector('.wvCoverPlaceholder'),continued=art.classList.contains('continueArt');
  function reveal(show){if(stub)stub.hidden=!show}
  function usable(){return valid()&&button.isConnected&&art.isConnected}
  function paint(){
   if(painting||ready)return true;
-  var candidate=homePosterOptions(item,fetched).find(function(row){return !tried[row.url]});
+  var candidates=homePosterOptions(item);
+  if(fetched)candidates=candidates.concat(homePosterOptions(fetched));
+  if(continued){
+   var coverView=wvHomeView,identity=homeArtworkId(item),known=coverView&&coverView.scope===homeScope()&&
+       item.version===rev&&identity&&coverView.art&&coverView.art[identity];
+   var grants=homeResumeProviderArt(item);
+   if(fetched)grants=grants.concat(homeResumeProviderArt(fetched));
+   if(known&&known.resume)grants=grants.concat(known.resume);
+   candidates=grants.map(function(url){return {url:url,publicUrl:''}}).concat(candidates)
+  }
+  if(fallback)candidates.push({url:fallback,publicUrl:homeArtStorageUrl(fallback)});
+  var candidate=candidates.find(function(row){return !tried[row.url]});
   if(!candidate)return false;
   tried[candidate.url]=true;painting=true;
   var deferred=homeDeferCover(eager)&&document.activeElement!==button;
-  var img=coverImage(deferred?'':candidate.url,eager,eager&&art.classList.contains('continueArt'));
+  var img=coverImage(deferred||continued?'':candidate.url,eager,eager&&continued);
   img.width=185;img.height=278;
   button._wvPosterImage=img;img._wvPosterPlaceholder=stub;if(deferred)img._wvPosterSrc=candidate.url;
   img.onload=function(){if(img._wvFireSuspended)return;reveal(false);
@@ -4768,12 +4839,28 @@ function bindRecentCover(item,button,art,valid,eager){
    if(!usable())return;
    if(!paint()){reveal(true);load()}
   };
-  art.insertBefore(img,art.firstChild);return true
+  art.insertBefore(img,art.firstChild);
+  if(continued&&!deferred)wvSchedulePoster(img,candidate.url,eager?6:3);
+  return true
  }
  function load(){
-  if(!usable()||paint()||requested)return;
-  requested=true;
-  homeCoverRequest(item,usable).then(function(row){if(row&&usable()){fetched=row;paint()}}).catch(function(){});
+  if(!usable()||paint()||fetching)return;
+  if(!requested){
+   requested=true;fetching=true;
+   homeCoverRequest(item,usable).then(function(row){
+    fetching=false;if(!usable())return;
+    fetched=row;load()
+   }).catch(function(){fetching=false;if(usable())load()});
+   return
+  }
+  if(fallbackRequested||!button.classList.contains('continueTile'))return;
+  fallbackRequested=true;
+  var source=item;
+  if(item.kind==='episode')source=Object.assign({},item,{kind:'series',id:item.series_id,seq:item.series_seq||item.seq});
+  wvCatalogPosterFallback(source,art,false,eager?5:2).then(function(url){
+   if(url&&usable()){fallback=url;paint()}
+  }).catch(function(){});
+
  }
  function selectCover(){activateDeferredPoster(button._wvPosterImage);load()}
  button.addEventListener('focus',selectCover);button.addEventListener('pointerenter',selectCover);
@@ -4797,7 +4884,7 @@ function pumpHomeCovers(){
  }
  while(homeCoverActive<2&&homeCoverQueue.length){var task=homeCoverQueue.shift();if(!task.valid()){task.finish(null);continue}homeCoverActive++;(function(job){Promise.resolve().then(function(){return job.valid()?job.load():null}).then(job.finish,function(){job.finish(null)}).then(function(){homeCoverActive--;pumpHomeCovers()},function(){homeCoverActive--;pumpHomeCovers()})})(task)}}
 ''' + CATALOG_POSTER_FALLBACK_SCRIPT + r'''
-function homeCoverRequest(i,valid){var version=v3.version,serial=requestSerial,profile=profileId,device=profileDevice,sourceToken=token;function scopeValid(){return active&&!playing&&v3&&v3.version===version&&requestSerial===serial&&profileId===profile&&profileDevice===device&&token===sourceToken}if(!homeCoverScope||!homeCoverScope.valid()){homeCoverCancel();homeCoverScope={valid:scopeValid,requests:Object.create(null),controller:typeof AbortController==='function'?new AbortController():null}}var kind=i.kind==='episode'?'series':i.kind,id=i.kind==='episode'?i.series_id:i.id,key=i.direct?[kind,i.category,id].join('|'):'m|'+i.seq,cache=homeCoverScope.requests,signal=homeCoverScope.controller&&homeCoverScope.controller.signal;if(!scopeValid()||!valid())return Promise.resolve(null);if(!cache[key]){cache[key]=new Promise(function(resolve){homeCoverQueue.push({valid:scopeValid,finish:resolve,load:function(){return i.direct?homeCoverFetch('xtream/resolve',{token:sourceToken,version:version,kind:kind,category:i.category,id:id,artwork:true},signal):homeCoverFetch('catalog/page',{token:sourceToken,version:version,after:i.seq-1,limit:1},signal).then(function(d){return d.items.find(function(row){return row.seq===i.seq})||null})}});pumpHomeCovers()})}return cache[key]}
+function homeCoverRequest(i,valid){var version=v3.version,serial=requestSerial,profile=profileId,device=profileDevice,sourceToken=token;function scopeValid(){return active&&!playing&&v3&&v3.version===version&&requestSerial===serial&&profileId===profile&&profileDevice===device&&token===sourceToken}if(!homeCoverScope||!homeCoverScope.valid()){homeCoverCancel();homeCoverScope={valid:scopeValid,requests:Object.create(null),controller:typeof AbortController==='function'?new AbortController():null}}var kind=i.kind==='episode'?'series':i.kind,id=i.kind==='episode'?i.series_id:i.id,key=i.direct?[kind,i.category,id].join('|'):'m|'+i.seq,cache=homeCoverScope.requests,signal=homeCoverScope.controller&&homeCoverScope.controller.signal;if(!scopeValid()||!valid())return Promise.resolve(null);if(!cache[key]){cache[key]=new Promise(function(resolve){homeCoverQueue.push({valid:scopeValid,finish:resolve,load:function(){return i.direct?homeCoverFetch('xtream/resolve',{token:sourceToken,version:version,kind:kind,category:i.category,id:id,artwork:true,artwork_thumbs:true},signal):homeCoverFetch('catalog/page',{token:sourceToken,version:version,after:i.seq-1,limit:1,artwork_thumbs:true},signal).then(function(d){return d.items.find(function(row){return row.seq===i.seq})||null})}});pumpHomeCovers()})}return cache[key]}
 // Replace only the history rail and restore its exact logical focus after playback.
 function refreshReturnedHistory(content,target){
  var old=content.querySelector('.continueSection'),hero=content.querySelector('.homeHero');
@@ -4819,7 +4906,7 @@ function homeHistoryIdentity(i){return i?(i.kind==='episode'?'series':i.kind)+'|
 function removeWatchingTitle(item,key,version){var oldR=readResume(),oldH=readRecent(),a=Object.assign({},oldR),b=Object.assign({},oldH),identity=homeHistoryIdentity(item);[a,b].forEach(function(store){Object.keys(store).forEach(function(k){var i=store[k];if(i&&i.version===version&&(k===key||homeHistoryIdentity(i)===identity))delete store[k]})});if(!writeResume(a))return false;if(!writeRecent(b)){writeResume(oldR);return false}Object.keys(oldR).forEach(function(k){if(oldR[k]&&!a[k])wvCloudRemoveHistory(oldR[k])});return true}
 function continueRow(parent){if(!v3)return;var version=v3.version,serial=requestSerial,profile=profileId,device=profileDevice,sourceToken=token,d=readResume(),recent=readRecent(),keys=Object.keys(recent),records=[];Object.keys(d).forEach(function(k){if(keys.indexOf(k)<0)keys.push(k)});keys.forEach(function(k){var checkpoint=d[k],history=recent[k],resumable=!!(checkpoint&&checkpoint.version===version&&checkpoint.duration>0&&checkpoint.position>0&&checkpoint.position<checkpoint.duration),item=resumable?checkpoint:history;if(homeView()&&(!resumable||!msxFamilyItem(item)||(item.kind!=='movie'&&item.kind!=='episode'&&item.kind!=='series')))return;if(item&&item.version===version)records.push({key:k,item:item,resumable:resumable,history:history&&history.version===version?history:null})});records.sort(function(a,b){return b.item.updated-a.item.updated});if(homeView()){var watching=new Set();records=records.filter(function(r){var k=homeHistoryIdentity(r.item);if(watching.has(k))return false;watching.add(k);return true})}if(!records.length)return;
 var section=el('section','section continueSection'),head=el('div','sectionHead');section.dataset.personal='recent';head.appendChild(el('h2','',homeView()?'Continue assistindo':'Visto por último / Continuar assistindo'));head.appendChild(btn('Ver todos →',function(){go('recent')},'seeAll'));section.appendChild(head);var rail=el('div','continueRail');section.appendChild(rail);parent.appendChild(section);
-var mounted=0;function appendContinue(end){var start=mounted;mounted=Math.min(end,records.length);records.slice(start,mounted).forEach(function(r,at){var index=start+at,i=r.item,card=el('div','continueCard');card._wvContinueIndex=index;var b=btn('',function(){resumeItem(Object.assign({},i,{position:i.completed?0:i.position}))},'continueTile'),art=el('div','continueArt');art.appendChild(el('span',homeView()?'wvCoverPlaceholder':'continuePlay',homeView()?homeTitle(i.seriesName||i.name):'▶'));var track=el('div','continueTrack'),bar=el('div','continueFill');bar.style.width=(i.completed?100:Math.max(0,Math.min(100,100*i.position/(i.duration||1))))+'%';track.appendChild(bar);art.appendChild(track);b.appendChild(art);b.appendChild(el('strong','continueName',homeView()?homeTitle(i.seriesName||i.name):i.seriesName||i.name));var remain=Math.ceil((i.duration-i.position)/60),label=i.kind==='episode'?'T'+i.season+' · E'+i.episode+' · ':'';var caption=el('small','caption',label+(i.completed?'Concluído':r.resumable?'Faltam '+remain+' min':'Parou em '+Math.floor((i.position||0)/60)+' min'));b.appendChild(caption);b.dataset.personalKey=r.key;b.dataset.itemKey=itemKey(i);card.appendChild(b);if(r.resumable){var remove=btn('×',function(){if(!coversCurrent()||!card.isConnected)return;if(!removeWatchingTitle(i,r.key,version))return;var sibling=card.nextElementSibling||card.previousElementSibling,cardTrack=card.parentNode;card.remove();if(!cardTrack.children.length){var container=section.parentNode;section.remove();if(homeCameraActive()){homeCameraKeys=[];homeNavPending=null;homeCameraEnter=false;homeCameraWrite(0,false);homeNavInvalidate()}var first=container&&container.querySelector('.heroActions .primary'),poster=container&&container.querySelector('.homeRankings .tile');if(usableFocus(first))remoteFocus(first);else if(usableFocus(poster))remoteFocus(poster);else tvQueueRepair()}else if(sibling)remoteFocus(sibling.querySelector('.continueTile'))},'resumeRemove');remove.setAttribute('aria-label','Remover '+i.name+' de Continue assistindo');card.appendChild(remove)}rail.appendChild(card);
+var mounted=0;function appendContinue(end){var start=mounted;mounted=Math.min(end,records.length);records.slice(start,mounted).forEach(function(r,at){var index=start+at,i=r.item,card=el('div','continueCard');card._wvContinueIndex=index;var b=btn('',function(){resumeItem(Object.assign({},i,{position:i.completed?0:i.position}))},'continueTile'),art=el('div','continueArt');if(homeView())homeCoverPlaceholder(art,i);else art.appendChild(el('span','continuePlay','▶'));var duration=Number(i.duration),position=Number(i.position)||0;if(i.completed||duration>0){var track=el('div','continueTrack'),bar=el('div','continueFill'),progress=i.completed?100:Math.max(0,Math.min(100,100*position/duration));bar.style.width=progress+'%';track.setAttribute('role','progressbar');track.setAttribute('aria-label','Progresso de reprodução');track.setAttribute('aria-valuemin','0');track.setAttribute('aria-valuemax','100');track.setAttribute('aria-valuenow',String(Math.round(progress)));track.appendChild(bar);art.appendChild(track)}b.appendChild(art);b.appendChild(el('strong','continueName',homeView()?homeTitle(i.seriesName||i.name):i.seriesName||i.name));var remain=Math.ceil((i.duration-i.position)/60),label=i.kind==='episode'?'T'+i.season+' · E'+i.episode+' · ':'';var caption=el('small','caption',label+(i.completed?'Concluído':r.resumable?'Faltam '+remain+' min':'Parou em '+Math.floor((i.position||0)/60)+' min'));b.appendChild(caption);b.dataset.personalKey=r.key;b.dataset.itemKey=itemKey(i);card.appendChild(b);if(r.resumable){var remove=btn('×',function(){if(!coversCurrent()||!card.isConnected)return;if(!removeWatchingTitle(i,r.key,version))return;var sibling=card.nextElementSibling||card.previousElementSibling,cardTrack=card.parentNode;card.remove();if(!cardTrack.children.length){var container=section.parentNode;section.remove();if(homeCameraActive()){homeCameraKeys=[];homeNavPending=null;homeCameraEnter=false;homeCameraWrite(0,false);homeNavInvalidate()}var first=container&&container.querySelector('.heroActions .primary'),poster=container&&container.querySelector('.homeRankings .tile');if(usableFocus(first))remoteFocus(first);else if(usableFocus(poster))remoteFocus(poster);else tvQueueRepair()}else if(sibling)remoteFocus(sibling.querySelector('.continueTile'))},'resumeRemove');remove.setAttribute('aria-label','Remover '+(homeView()?homeTitle(i.seriesName||i.name):i.name)+' de Continue assistindo');card.appendChild(remove)}rail.appendChild(card);
 bindRecentCover(i,b,art,coversCurrent,index<8||!homeView())
 })}
 appendContinue(homeCameraActive()?20:12);
@@ -7948,11 +8035,21 @@ function homeArtworkTitle(i){
  var kind=i.kind==='episode'?'series':i.kind,name=i.seriesName||i.name;
  return kind+'|'+homeTitle(name).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
 }
+// Catalog/Home grants are revision-scoped. Never persist them with a cloud
+// checkpoint and never reuse them for a fuzzy title match.
+function homeResumeProviderArt(item){
+ if(!item)return [];
+ var results=[];
+ [item.backdrop_thumb,item.backdrop_url,item.thumb,item.poster_url].forEach(function(value){
+  if(typeof value==='string'&&/^\/api\/device\/artwork-thumb\/[A-Za-z0-9_-]{32}$/.test(value)&&results.indexOf(value)<0)results.push(value)
+ });
+ return results
+}
 function homeArtIndex(view,item){
  var name=homeArtworkTitle(item),year=homeYear(item.year||item.releaseDate||item.releasedate),key=homeArtworkId(item);
  var row={logo:homeArtUrl(item.logo),poster:homeArtStorageUrl(homeSnapshotSafeArt(item,'logo')),
-  backdrop:homeArtStorageUrl(homeSnapshotSafeArt(item,'backdrop')),year:year};
- if(!row.logo&&!row.poster&&!row.backdrop)return;
+  backdrop:homeArtStorageUrl(homeSnapshotSafeArt(item,'backdrop')),resume:homeResumeProviderArt(item),year:year};
+ if(!row.logo&&!row.poster&&!row.backdrop&&!row.resume.length)return;
  if(key)view.art[key]=row;
  var exact='title|'+name+'|'+year,loose='name|'+name,previous=view.art[loose];
  view.art[exact]=row;
@@ -8022,7 +8119,7 @@ function homeSnapshotHero(i){
 }
 function homeRememberHero(h,img){
  var view=wvHomeView,scope=homeScope(),i=h._wvHeroItem;
- if(!view||view.scope!==scope||!view.root.contains(h)||!h.isConnected||!i||!img||!img.naturalWidth)return;
+ if(!view||view.scope!==scope||!view.root.contains(h)||!h.isConnected||!i||!img||img._wvHeroPoster||!img.naturalWidth)return;
  var key=itemKey(i),info=h._wvHeroInfo&&h._wvHeroInfo[key],art=img._wvPublicBackdrop||homePublicArt(img.currentSrc||img.src);
  var hero=homeSnapshotHero({key:key,backdrop:art,plot:info&&info.snapshot_plot||i.snapshot_plot});
  if(!hero)return;
@@ -8091,7 +8188,7 @@ function vodHome(c,valid,direct,legacy){
  var openingReady={movie:false,series:false},openingFallback=null;
  var preferred=warm.hero&&warm.hero.key;
  function priority(i){
-  return (homeArtUrl(i.backdrop)?2:0)+(homeHeroPlot(i.plot)?1:0);
+  return (homeArtSize(i.backdrop_thumb||i.backdrop,'backdrop')?2:0)+(homeHeroPlot(i.plot)?1:0);
  }
  hero._wvSlides=slides;
  function seed(kind,items){
@@ -8106,7 +8203,7 @@ function vodHome(c,valid,direct,legacy){
    hero._wvSelectedSlide=slides.findIndex(function(item){return itemKey(item)===hero._wvShown});
    if(hero._wvSelectedSlide>=0){
     heroIndex=hero._wvSelectedSlide;var fresh=slides[heroIndex],shown=hero._wvHeroItem;
-    if(shown&&(shown.name!==fresh.name||shown.logo!==fresh.logo)){hero._wvShown=null;drawHero(hero,slides,fresh)}
+    if(shown&&(shown.name!==fresh.name||shown.logo!==fresh.logo||shown.backdrop_thumb!==fresh.backdrop_thumb||shown.backdrop!==fresh.backdrop)){hero._wvShown=null;drawHero(hero,slides,fresh)}
    }
   }
   var dots=hero.querySelector('.dots');if(dots)syncHeroDots(hero,dots,slides);
@@ -8125,7 +8222,7 @@ function vodHome(c,valid,direct,legacy){
   }
   var batch=slides.filter(function(item){
    // A fresh response can add artwork or synopsis to a previously examined ID.
-   var key=itemKey(item),sig=(item.backdrop||'')+'|'+(item.plot||'');
+   var key=itemKey(item),sig=(item.backdrop_thumb||item.backdrop||item.thumb||item.logo||'')+'|'+(item.plot||'');
    return examined[key]!==sig
   }).slice(0,2);
   if(!batch.length){
@@ -8136,15 +8233,16 @@ function vodHome(c,valid,direct,legacy){
    return
   }
   looking=true;
-  var loads=batch.map(function(item){examined[itemKey(item)]=(item.backdrop||'')+'|'+(item.plot||'');return homeHeroCompleteCandidate(hero,item,stillOpening).catch(function(){return null})});
+  var loads=batch.map(function(item){examined[itemKey(item)]=(item.backdrop_thumb||item.backdrop||item.thumb||item.logo||'')+'|'+(item.plot||'');return homeHeroCompleteCandidate(hero,item,stillOpening).catch(function(){return null})});
   function next(n){
    if(!stillOpening()){looking=false;return}
    if(n>=loads.length){looking=false;homeWhenQuiet().then(function(ok){if(ok)pickOpening()});return}
    loads[n].then(function(candidate){
     if(!stillOpening()){looking=false;return}
     if(candidate){
-     if(candidate.complete&&showOpening(batch[n],candidate)){looking=false;return}
-     if(!openingFallback||!slides.some(function(i){return itemKey(i)===itemKey(openingFallback.item)}))
+     if(candidate.complete&&!candidate.image._wvHeroPoster&&showOpening(batch[n],candidate)){looking=false;return}
+     if(!openingFallback||openingFallback.candidate.image._wvHeroPoster&&!candidate.image._wvHeroPoster||
+        !slides.some(function(i){return itemKey(i)===itemKey(openingFallback.item)}))
       openingFallback={item:batch[n],candidate:candidate}
     }
     next(n+1)
@@ -8188,8 +8286,8 @@ function vodHome(c,valid,direct,legacy){
   }
  }
  function thirdRows(){var all=[displayed.movie,displayed.series],remaining=all[0].slice(10).concat(all[1].slice(10));if(!remaining.length)remaining=all[0].slice(0,4).concat(all[1].slice(0,4));var ordered=remaining.slice().sort(function(a,b){return (Number(b.added_at)||0)-(Number(a.added_at)||0)}),now=Date.now()/1000,recent=ordered.filter(function(i){return i.added_at&&now-i.added_at<=30*86400}),next=recent.length>=3?recent:ordered, sig=signature(next);if(fingerprints.third!==sig){fingerprints.third=sig;renderRows(third,recent.length>=3?'Lançamentos':'Em alta',next,false)}}
- function apply(kind,rows){if(!valid()||!rows.length)return;if(!visible()&&!legacy){staged[kind]=rows;return}var sig=signature(rows);if(fingerprints[kind]===sig)return;fingerprints[kind]=sig;displayed[kind]=rows;if(wvHomeView&&wvHomeView.root===c){rows.forEach(function(i){homeArtIndex(wvHomeView,i)});wvHomeView.artWatch=wvHomeView.artWatch.filter(function(entry){return entry.alive()&&!entry.paint()})}seed(kind,rows);renderRows(lanes[kind],kind==='movie'?'Top 10 filmes':'Top 10 séries',rows,true);thirdRows();if(visible())homeRestoreCard(false)}
- ['movie','series'].forEach(function(kind){var rows=homePaintableRows(scopeRows(warm[kind],kind));candidates[kind]=rows;if(rows.length)apply(kind,rows)});
+ function apply(kind,rows){if(!valid()||!rows.length)return;if(!visible()&&!legacy){staged[kind]=rows;return}var sig=signature(rows);if(fingerprints[kind]===sig)return;fingerprints[kind]=sig;displayed[kind]=rows;if(wvHomeView&&wvHomeView.root===c){rows.forEach(function(i){homeArtIndex(wvHomeView,i)});wvHomeView.artWatch=wvHomeView.artWatch.filter(function(entry){return entry.alive()&&!entry.paint()})}renderRows(lanes[kind],kind==='movie'?'Top 10 filmes':'Top 10 séries',rows,true);thirdRows();if(visible())homeRestoreCard(false)}
+ ['movie','series'].forEach(function(kind){var rows=homePaintableRows(scopeRows(warm[kind],kind));candidates[kind]=rows;if(rows.length){seed(kind,rows);apply(kind,rows)}});
  // Skip the fetch on warm boot only when a previous opening decoded this
  // public backdrop and persisted a complete, provider-sanitized synopsis.
  if(warm.hero&&warm.hero.plot&&!hero._wvShown){
@@ -8213,7 +8311,7 @@ function vodHome(c,valid,direct,legacy){
    if(tryNumber<3)setTimeout(function(){if(currentRequest())shelf(kind,tryNumber+1)},[600,1100,1800][tryNumber]);
    else {if(!displayed[kind].length)lanes[kind].textContent='';openingReady[kind]=true;pickOpening()}
   }
-  lookup.then(function(items){return homeWhenQuiet().then(function(ok){return ok&&currentRequest()?{rows:homePaintableRows(scopeRows(items,kind)),refreshing:items._wvRefreshing}:null})}).then(function(next){if(!currentRequest())return;pending[kind]=false;if(!next)return;if(next.rows.length){candidates[kind]=next.rows;next.rows=visibleArt(kind);apply(kind,next.rows);if(!legacy){homeSnapshotWrite(kind,next.rows);if(hero._wvHeroImage)homeRememberHero(hero,hero._wvHeroImage)}}if(next.refreshing){retry()}else{if(!displayed[kind].length)lanes[kind].textContent='';openingReady[kind]=true;pickOpening()}},function(){if(currentRequest()){pending[kind]=false;retry()}});
+  lookup.then(function(items){return homeWhenQuiet().then(function(ok){return ok&&currentRequest()?{rows:homePaintableRows(scopeRows(items,kind)),refreshing:items._wvRefreshing}:null})}).then(function(next){if(!currentRequest())return;pending[kind]=false;if(!next)return;if(next.rows.length){candidates[kind]=next.rows;seed(kind,next.rows);next.rows=visibleArt(kind);apply(kind,next.rows);if(!legacy){homeSnapshotWrite(kind,next.rows);if(hero._wvHeroImage)homeRememberHero(hero,hero._wvHeroImage)}}if(next.refreshing){retry()}else{if(!displayed[kind].length)lanes[kind].textContent='';openingReady[kind]=true;pickOpening()}},function(){if(currentRequest()){pending[kind]=false;retry()}});
  }
  if(wvHomeView&&wvHomeView.root===c){var view=wvHomeView;view.refresh=function(){Object.keys(staged).forEach(function(kind){var rows=staged[kind];delete staged[kind];apply(kind,rows)});var shown=hero._wvHeroItem;if(shown){var parts=homeHeroParts(hero);parts.showFavorite();homeTour(hero,slides,visible)}else pickOpening()};view.revalidate=function(force){if(view.refreshEpoch!==wvHomeRefreshRequest){view.refreshEpoch=wvHomeRefreshRequest;pending.movie=pending.series=false;staged={}}view.lastRequested=Date.now();shelf('movie',0,force);shelf('series',0,force)};view.revalidate(false)}else{shelf('movie',0);shelf('series',0)}
 
@@ -11898,9 +11996,7 @@ TV_WEBOS_LEGACY_CSS = r'''
   }
   body.wvHome.wvHomeTrack #content .homeHero .heroActions>button+button{margin-left:6px}
   body.wvHome.wvHomeTrack #content .homeHero .wvHeroCommand .heroActions>button{min-height:36px;padding:5px 12px}
-  body.wvHome.wvHomeTrack #content .homeHero .wvHeroCommand .heroInfoButton{width:38px;height:38px;padding:0!important}
-  body.wvHome.wvHomeTrack #content .homeHero .wvHeroCommand .dots{margin-left:8px}
-  body.wvHome.wvHomeTrack #content .homeHero .wvHeroCommand .dots button{width:18px}
+
   body.wvHome.wvHomeTrack #content .wvPivotShelf h2{font-size:18px}
   body.wvHome.wvHomeTrack #content  .homeUtilities{display:flex;align-items:flex-start}
   body.wvHome.wvHomeTrack #content .homeUtilities>section{width:49%;min-width:0}
@@ -12001,22 +12097,33 @@ def tv_poster_css(width, spacing):
     height=width*3//2
     return f"""
  #catalog #content .wvHomeView .rail>.tile,
- #catalog #content .wvHomeView .continueRail>.continueCard,
  #catalog #content .wvPivotTrack>.tile,
- #catalog #content .wvPivotTrack>.continueCard,
  #catalog #content .grid:not(.livegrid) .tile{{
   display:block;box-sizing:border-box;overflow:hidden;padding:0;border:0;
   width:{width}px;min-width:{width}px;max-width:{width}px;flex:0 0 {width}px;margin:0 {spacing}px 0 0
  }}
  #catalog #content .grid:not(.livegrid) .tile{{margin-bottom:12px}}
  #catalog #content .wvHomeView .rail>.tile .poster,
- #catalog #content .wvHomeView .continueRail>.continueCard .continueArt,
  #catalog #content .wvPivotTrack .tile .poster,
- #catalog #content .wvPivotTrack .continueArt,
  #catalog #content .grid:not(.livegrid) .tile .poster{{
   width:{width}px!important;min-width:{width}px;max-width:{width}px;
   height:{height}px;min-height:{height}px;max-height:{height}px;
   display:block;position:relative;box-sizing:border-box;overflow:hidden;margin:0;padding:0;background-color:#181a24
+ }}
+"""
+
+# Resume is a wide video card, not a vertical storefront poster. Keep the
+# literal width and ratio on legacy engines without aspect-ratio or variables.
+def tv_continue_css(width, height):
+    return f"""
+ #catalog #content .wvHomeView .continueRail .continueCard{{
+  display:block;box-sizing:border-box;width:{width}px;min-width:{width}px;
+  max-width:{width}px;flex:0 0 {width}px;margin:0 16px 0 0;padding:0
+ }}
+ #catalog #content .wvHomeView .continueRail .continueArt{{
+  display:block;position:relative;box-sizing:border-box;overflow:hidden;
+  width:{width}px!important;max-width:100%;height:{height}px;min-height:{height}px;max-height:{height}px;
+  margin:0;padding:0;background-color:#181a24
  }}
 """
 
@@ -12051,6 +12158,31 @@ body:not(.entry-mode) .stage>.top>.topTools{margin-left:auto!important}
  display:block;width:100%;height:100%;object-fit:cover;opacity:1;visibility:visible
 }
 #catalog #content .poster .rank{position:absolute;top:8px;left:8px;right:auto;bottom:auto}
+#catalog #content .wvHomeView .continueRail .continueTile{
+ display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;overflow:hidden;padding:0
+}
+#catalog #content .wvHomeView .continueRail .continueArt img{
+ display:block;position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center 20%
+}
+#catalog #content .wvHomeView .continueRail .continueTrack{
+ display:block;position:absolute;left:0;right:0;bottom:0;top:auto;height:5px;
+ width:auto;margin:0;z-index:2;overflow:hidden;background:#594268
+}
+#catalog #content .wvHomeView .continueRail .continueFill{
+ display:block;height:100%;background:#af74ff
+}
+#catalog #content .wvHomeView .continueRail .continueTile small{
+ display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+#catalog #content .wvHomeView .continueRail .continueCard{position:relative}
+#catalog #content .wvHomeView .continueRail .continueCard>.resumeRemove{
+ position:absolute;left:auto;right:8px;top:8px;bottom:auto;z-index:8;
+ width:34px;min-width:34px;height:34px;min-height:34px;padding:0;line-height:30px;
+ display:block;text-align:center;border-radius:50%;background:#241932;color:#fff
+}
+body.wv-screen-touch #catalog #content .wvHomeView .continueRail .continueCard>.resumeRemove{
+ width:44px;min-width:44px;height:44px;min-height:44px;line-height:40px
+}
 @media (orientation:landscape){
  #catalog #content .grid:not(.livegrid){display:flex;flex-wrap:wrap;align-items:flex-start}
 
@@ -12074,27 +12206,34 @@ body:not(.entry-mode) .stage>.top>.topTools{margin-left:auto!important}
  }
  #catalog #content .wvVodCardYear{display:block}
  #catalog #content .wvPivotTrack .continuePlay{position:absolute;left:50%;top:50%;-webkit-transform:translate3d(-50%,-50%,0);transform:translate3d(-50%,-50%,0)}
- """ + tv_poster_css(132,26) + """
+ """ + tv_poster_css(132,26) + tv_continue_css(224,126) + """
 }
 @media (orientation:landscape) and (max-height:680px){
- """ + tv_poster_css(92,24) + """
+ """ + tv_poster_css(92,24) + tv_continue_css(192,108) + """
 }
 @media (orientation:landscape) and (min-height:760px){
- """ + tv_poster_css(142,27) + """
+ """ + tv_poster_css(142,27) + tv_continue_css(240,135) + """
 }
 @media (orientation:landscape) and (min-height:900px){
- """ + tv_poster_css(176,29) + """
+ """ + tv_poster_css(176,29) + tv_continue_css(256,144) + """
 }
 @media (orientation:landscape) and (min-height:1060px){
  body.wvHome.wvHomeTrack .wvHomeView{--wv-heading-space:48px}
  body.wvHome.wvHomeTrack #content .wvPivotShelf h2{font-size:26px}
  body.wvHome.wvHomeTrack #content [data-wv-pivot] .name,
  body.wvHome.wvHomeTrack #content [data-wv-pivot] .continueName{font-size:19px}
- """ + tv_poster_css(210,31) + """
+ """ + tv_poster_css(210,31) + tv_continue_css(272,153) + """
 }
 @media (orientation:portrait){
  body.wv-mobile-portrait #content .homeSection .tile .poster:not(.live){height:calc((100vw - 72px) * .56604)}
  body.wv-mobile-portrait #content .continueArt{height:calc((100vw - 54px) * .4275)}
+ body.wv-mobile-portrait #catalog #content .wvHomeView .continueRail .continueArt{
+  display:block;position:relative;box-sizing:border-box;width:100%!important;max-width:100%;
+  min-height:0;height:auto;margin:0;padding:0
+ }
+ body.wv-mobile-portrait #catalog #content .wvHomeView .continueRail .continueArt:before{
+  display:block;content:'';padding-top:56.25%
+ }
  body.wv-mobile-portrait #content .grid .tile .poster,
  body.wv-mobile-portrait[data-wv-mobile-tab="sport"] #content .liveChannels .channelArt{height:calc((100vw - 50px) / 2)}
  body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .livePreview .wvPreviewStage{height:calc((100vw - 24px) * .5625)}

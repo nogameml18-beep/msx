@@ -39,7 +39,18 @@ class SyncEntryIntegrationTests(unittest.TestCase):
                 page.add_init_script('Object.entries('+json.dumps(seed)+
                                      ').forEach(function(p){localStorage.setItem(p[0],p[1])})')
                 page.goto(self.origin + route)
-                expect(page.get_by_role('heading', name='Sincronizando lista')).to_be_visible()
+                heading = page.get_by_role('heading', name='Sincronizando lista')
+                expect(heading).to_be_visible()
+                self.assertTrue(heading.evaluate('''el=>{
+                  const panel=el.closest('.wvCatalogSyncPanel');
+                  const box=panel.getBoundingClientRect();
+                  const inside=node=>{
+                    const r=node.getBoundingClientRect();
+                    return r.top>=box.top+12&&r.left>=box.left+12&&
+                           r.right<=box.right-12&&r.bottom<=box.bottom-12;
+                  };
+                  return inside(el)&&inside(panel.querySelector('.wvCatalogSyncBrand'));
+                }'''))
                 expect(page.locator('.homeHero')).to_have_count(0)
                 self.assertEqual(catalog.android_playlist_snapshot(device)[3], first_revision)
                 self.assertTrue(catalog.process_one())

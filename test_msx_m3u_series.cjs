@@ -58,3 +58,27 @@ assert.equal(parse('24 - Legacy S01E01').title, '24 - Legacy');
 assert.equal(parse('9-1-1 S01E01').title, '9-1-1');
 assert.equal(parse('#02 | Contra Todos S01E02').key, parse('#01 | Contra Todos S01E01').key);
 assert.equal(parse('002. Contra Todos S01E02').title, parse('001. Contra Todos S01E01').title);
+
+(async function(){
+  const parity=execFileSync('python',['-c','from tv_parity_series import JS; print(JS)'],{encoding:'utf8'});
+  vm.runInContext(parity,ctx);
+  ctx.token='device';
+  ctx.homeApplySavedArt=()=>{};
+  const i={seq:1,version:'next',name:'Amelia',category:'Original'};
+  const row={seq:42,version:'next',kind:'series',season:'0',episode:'2',category:'Outra',
+             name:'A Fuga',episode_title:'A Fuga',series_title:'Amelia'};
+  const requests=[];
+  ctx.boundedCheck=(route,args)=>{requests.push([route,args]);return Promise.resolve({version:'next',items:[row,{...row,seq:43},{...row,version:'old'}]})};
+  const results=await ctx.wvIndexedSeriesEpisodes(i);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0][0],'catalog/episodes');
+  assert.equal(requests[0][1].seq,1);
+  assert.equal(results.length,1);
+  assert.equal(results[0].seq,42,'keep the exact canonical playback id');
+  assert.equal(results[0].group,'Outra','keep actual selected stream membership');
+  assert.equal(results[0].seriesName,'Amelia');
+  assert.equal(ctx.wvIndexedSeriesLabel(results[0]),'E02 · A Fuga');
+  ctx.boundedCheck=()=>Promise.reject(Object.assign(new Error('Sessão expirada'),{code:403}));
+  await assert.rejects(ctx.wvIndexedSeriesEpisodes(i),e=>e.code===403);
+  assert.equal(ctx.wvIndexedSeries({_wvLegacyIndex:1,version:'legacy'}),false);
+})().catch(error=>{console.error(error);process.exitCode=1});

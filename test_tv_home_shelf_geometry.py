@@ -28,7 +28,10 @@ class TvHomeShelfGeometryTests(unittest.TestCase):
                       const rect=n=>{if(!n)return null;const b=n.getBoundingClientRect();return [b.top,b.bottom]};
                       const shelves=[...root.querySelectorAll('.wvPivotShelf')],hero=root.querySelector('.homeHero');
                       const artwork=root.querySelector('.wvHeroBackdrop.wvHeroOn')||root.querySelector('.wvHeroBackdrop');
-                      return {bar:rect(h)[1], actions:rect(root.querySelector('.heroActions'))[1],
+                      const dots=hero.querySelector('.dots'), actions=rect(root.querySelector('.heroActions'));
+                      return {bar:rect(h)[1], actions:actions[1],
+                              dots:dots&&!dots.hidden?rect(dots):null,
+                              controls:rect(root.querySelector('.wvHeroCommand'))[1],
                               viewport:innerHeight, clip:getComputedStyle(document.getElementById('catalog')).clipPath,
                               art:rect(artwork),artVisible:!!artwork&&getComputedStyle(artwork).visibility==='visible',
                               heroHeight:hero.offsetHeight,artHeight:artwork&&artwork.offsetHeight,
@@ -38,7 +41,10 @@ class TvHomeShelfGeometryTests(unittest.TestCase):
                 page.wait_for_function("document.querySelectorAll('.wvPivotShelf').length >= 2")
                 normal=measure()
                 self.assertEqual(normal['clip'],'none')
-                gap=normal['shelves'][0][2]-normal['actions']
+                # Keep the same gap below the final control row, now the dots.
+                self.assertIsNotNone(normal['dots'],normal)
+                self.assertGreater(normal['dots'][0],normal['actions'],normal)
+                gap=normal['shelves'][0][2]-normal['controls']
                 self.assertGreaterEqual(gap,16,normal)
                 self.assertLessEqual(gap,28,normal)
                 self.assertLessEqual(normal['shelves'][0][1],height+.6,normal)

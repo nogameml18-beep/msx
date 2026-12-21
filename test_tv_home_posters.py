@@ -41,6 +41,100 @@ class HomePosterTests(unittest.TestCase):
                 self.assertTrue(held)
                 page.close()
 
+    def test_continue_uses_granted_provider_art_then_tmdb_on_image_failure(self):
+        for client,status in (('aftm','provider'),('aftm','tmdb'),('aftm','none'),('android','none')):
+            with self.subTest(client=client,art=status):
+                # Hold the Home feed so legacy checkpoints must hydrate their
+                # own art via the authorized route, not a racing Hero cover.
+                if client=='aftm':
+                    page=self.open_page(user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM Build/LMY47O) AppleWebKit/537.36 Chrome/59.0.3071.125 Safari/537.36 MSX')
+                    page.set_viewport_size({'width':960,'height':540})
+                    session=page.context.new_cdp_session(page)
+                    session.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                    entry='/msx/cinema?from=msx'
+                else:
+                    from test_tv_mobile_portrait import MobilePortraitTests
+                    page=MobilePortraitTests.phone(self,(390,844))
+                    entry='/tv'
+                self.prior_record(page,'')
+                held=[]; requests=[]
+                page.route('**/api/device/catalog/home',lambda route:held.append(route))
+                provider='/api/device/artwork-thumb/'+'A'*32
+                def resolve(route):
+                    req=route.request.post_data_json
+                    if req.get('id')!='1':
+                        route.continue_()
+                        return
+                    requests.append('resolve')
+                    self.assertTrue(req.get('artwork_thumbs'))
+                    self.assertEqual(req.get('version'),self.revision)
+                    route.fulfill(json={'id':'1','kind':'movie','name':'Aurora',
+                                        'poster_url':provider})
+                page.route('**/api/device/xtream/resolve',resolve)
+                def proxy(route):
+                    requests.append('provider')
+                    if status!='provider':
+                        route.fulfill(status=502,body='')
+                    else:
+                        route.fulfill(content_type='image/svg+xml',body=(
+                            '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">'
+                            '<rect width="100%" height="100%" fill="#5868a7"/></svg>'))
+                page.route('**'+provider,proxy)
+                fallback='https://image.tmdb.org/t/p/w500/fallback-fixture.jpg'
+                def details(route):
+                    req=route.request.post_data_json
+                    if not req.get('artwork_only'):
+                        route.continue_()
+                        return
+                    requests.append('tmdb')
+                    self.assertEqual(req.get('id'),'1')
+                    route.fulfill(json={'poster':fallback} if status=='tmdb' else {})
+                page.route('**/api/device/movie/details',details)
+                if status=='none':
+                    with page.expect_response(lambda response: '/api/device/movie/details' in response.url
+                                              and response.request.post_data_json.get('artwork_only')):
+                        page.goto(self.origin+entry)
+                else:
+                    page.goto(self.origin+entry)
+                tile=page.locator('.continueTile')
+                artwork=tile.locator('.continueArt')
+                poster=artwork.locator('img')
+                if status=='none':
+                    expect(poster).to_have_count(0)
+                    expect(tile).to_contain_text('Aurora')
+                    expect(tile.get_by_role('progressbar')).to_have_attribute('aria-valuenow','20')
+                    card=page.locator('.continueCard')
+                    closer=card.get_by_role('button',name='Remover Aurora de Continue assistindo')
+                    expect(closer).to_be_visible()
+                    # Read the final attached card in one frame: the Cinema
+                    # startup can replace a card between Playwright RPCs.
+                    bounds=page.wait_for_function("""()=>{
+                     const card=document.querySelector('.continueCard');
+                     if(!card)return null;
+                     const title=card.querySelector('.continueName').getBoundingClientRect(),
+                           remove=card.querySelector('.resumeRemove').getBoundingClientRect();
+                     return title.height&&remove.height?{titleTop:title.top,
+                       removeBottom:remove.bottom,removeWidth:remove.width}:null;
+                    }""").json_value()
+                    self.assertLessEqual(bounds['removeBottom'],bounds['titleTop'])
+                    if client=='android':self.assertGreaterEqual(bounds['removeWidth'],44)
+                else:
+                    selected='https://image.tmdb.org/t/p/w185/fallback-fixture.jpg' if status=='tmdb' else provider
+                    expect(poster).to_have_attribute('src',selected)
+                    self.assertGreater(poster.evaluate('img=>img.decode().then(()=>img.naturalWidth)'),0)
+                width=page.wait_for_function("""()=>{
+                 const art=document.querySelector('.continueTile .continueArt');
+                 return art&&art.getBoundingClientRect().width||null;
+                }""").json_value()
+                self.assertGreater(width,180)
+                self.assertEqual(requests[:2],['resolve','provider'])
+                if status=='provider':self.assertNotIn('tmdb',requests)
+                else:
+                    self.assertEqual(requests.count('tmdb'),1)
+                    self.assertLess(requests.index('provider'),requests.index('tmdb'))
+                for route in held:route.abort()
+                page.close()
+
     def test_warm_catalog_supplies_first_cover_by_id_or_title_before_revalidation(self):
         from urllib.parse import quote
         for width,ident in ((1280,1),(1920,4242)):
