@@ -4741,7 +4741,7 @@ function validVodCheckpointScope(scope){return !!(scope&&active&&playing&&chosen
 function saveConfirmedVodCheckpoint(scope,row){if(!validVodCheckpointScope(scope)||!row||!Number.isFinite(row.position)||!Number.isFinite(row.duration)||row.position<0||row.duration<=0||row.position>row.duration||typeof row.completed!=='boolean'||(row.completed&&row.position<row.duration-.5))return false;return persistVodCheckpoint(scope.item,row.position,row.duration,row.completed,true)}
 function saveResume(force){if(!playing||!chosen||!resumeReady)return;var v=$('video'),pos=wvWebVodPosition(v),dur=wvWebVodDuration(v);if(v.seeking||v.classList&&v.classList.contains&&v.classList.contains('hidden'))return false;if(v._wvMetric&&(v._wvMetric.linearOnly||v._wvMetric.format==='TS nativo'&&(!v.seekable||!v.seekable.length)))return;return persistVodCheckpoint(chosen,pos,dur,(!v._wvWebVod&&v.ended)||pos>=dur-5,force)}
 var pendingEpisodeResume=null;
-function resumeItem(i){if(!active||!v3||i.version!==v3.version)return;var openStarted=Date.now(),copy=Object.assign({},i,{resumeAt:i.position});if(i.direct&&i.kind==='episode'){var key=resumeKey(i),previous=pendingEpisodeResume;if(key&&previous&&previous.key===key&&previous.serial===playSerial&&previous.token===token&&previous.profile===profileId&&previous.device===profileDevice&&previous.version===v3.version)return;var serial=++playSerial,deviceToken=token,version=v3.version,profile=profileId,device=profileDevice,opening={key:key,serial:serial,token:deviceToken,profile:profile,device:device,version:version};pendingEpisodeResume=opening;function clearOpening(){if(pendingEpisodeResume===opening)pendingEpisodeResume=null}function valid(){return active&&v3&&v3.version===version&&serial===playSerial&&token===deviceToken&&profileId===profile&&profileDevice===device}function request(action,args){if(!valid())return Promise.reject(Error('Reprodução alterada'));return boundedCheck('xtream/'+action,Object.assign({token:deviceToken,version:version},args),30000)}request('resolve',{kind:'series',category:i.category,id:i.series_id}).then(function(d){if(!valid())return null;return request('episodes',{item_token:d.token})}).then(function(rows){if(!rows||!valid())return;var ep=rows.find(function(e){return String(e.id)===String(i.id)});if(!ep)throw Error('Episódio indisponível nesta lista.');clearOpening();play(Object.assign(copy,ep,{direct:true,category:i.category,version:i.version,seriesName:i.seriesName}),openStarted)}).catch(function(e){clearOpening();if(valid()){details(copy);detailPlaybackStatus(playbackOpenMessage(e));if(!wvMovieRestoreFocus('detailPlay'))$('detailPlay').focus()}});return}play(copy,openStarted)}
+function resumeItem(i){if(!active||!v3||i.version!==v3.version)return;var openStarted=Date.now(),copy=Object.assign({},i,{resumeAt:i.position});if(i.direct&&i.kind==='episode'){var key=resumeKey(i),previous=pendingEpisodeResume;if(key&&previous&&previous.key===key&&previous.serial===playSerial&&previous.token===token&&previous.profile===profileId&&previous.device===profileDevice&&previous.version===v3.version)return;var serial=++playSerial,deviceToken=token,version=v3.version,profile=profileId,device=profileDevice,opening={key:key,serial:serial,token:deviceToken,profile:profile,device:device,version:version};pendingEpisodeResume=opening;function clearOpening(){if(pendingEpisodeResume===opening)pendingEpisodeResume=null}function valid(){return active&&v3&&v3.version===version&&serial===playSerial&&token===deviceToken&&profileId===profile&&profileDevice===device}function request(action,args){if(!valid())return Promise.reject(Error('Reprodução alterada'));return boundedCheck('xtream/'+action,Object.assign({token:deviceToken,version:version},args),30000)}request('resolve',{kind:'series',category:i.category,id:i.series_id}).then(function(d){if(!valid())return null;return request('episodes',{item_token:d.token,episode_id:i.id})}).then(function(rows){if(!rows||!valid())return;var ep=rows.find(function(e){return String(e.id)===String(i.id)});if(!ep)throw Error('Episódio indisponível nesta lista.');clearOpening();play(Object.assign(copy,ep,{direct:true,category:i.category,version:i.version,seriesName:i.seriesName}),openStarted)}).catch(function(e){clearOpening();if(valid()){details(copy);detailPlaybackStatus(playbackOpenMessage(e));if(!wvMovieRestoreFocus('detailPlay'))$('detailPlay').focus()}});return}play(copy,openStarted)}
 function historyReturnTarget(target,item){return !!(target&&item&&target.isConnected&&target.classList&&(target.classList.contains('continueTile')||target.classList.contains('recentHistoryTile'))&&target.dataset.personalKey&&target.dataset.personalKey===resumeKey(item))}
 // Recover authorized artwork only as needed, using the shared bounded cover queue.
 function bindRecentCover(item,button,art,valid,eager){
@@ -4990,7 +4990,7 @@ function startFullMedia(url,forceLibrary,preferredUrl){var v=$('video');if(chose
 function retryPlayback(){if(!active||!playing||!chosen||retryBusy||wvWebVodRetryLocked(chosen,true))return;clearMarathon();clearTimeout(playbackRetryTimer);playbackRetryTimer=null;retryBusy=true;$('playRetry').disabled=true;var item=chosen,serial=++playSerial,v=$('video'),deviceToken=token,revision=rev,preferredUrl=item.kind!=='live'&&v._wvMetric&&v._wvMetric.openMs!==undefined&&!v._wvMetric.linearOnly?item.url:null;if(item.kind!=='live'){var cause=lastMedia&&lastMedia.failure,known=['UPSTREAM_RATE','COMPAT_BUSY','NETWORK','TIMEOUT','STALL','DECODE','FORMAT','HTTP','ADDRESS','ENGINE','AUTOPLAY','AUTH','REVISION','SERVICE','START','TS_TRANSPORT'];var previous=item._wvRetryAudit,code=known.indexOf(cause)>=0?cause:'UNKNOWN',recent=previous&&Array.isArray(previous.recent)?previous.recent.filter(function(c){return known.indexOf(c)>=0||c==='UNKNOWN'}).slice(-4):[];item._wvRetryAudit={count:Math.min(9999,((previous&&previous.count)||0)+1),cause:code,recent:recent.concat(code)};item._wvOpenStarted=Date.now();if(lastMedia){lastMedia.retryCount=item._wvRetryAudit.count;lastMedia.retryCause=item._wvRetryAudit.cause;lastMedia.retryCauses=item._wvRetryAudit.recent.slice()}}if(item.kind!=='live'&&resumeReady&&!v.seeking&&!(v.classList&&v.classList.contains&&v.classList.contains('hidden'))&&isFinite(v.currentTime)&&v.currentTime>=0)retryPosition=wvWebVodPosition(v);saveResume(true);resumeReady=false;if(item.kind==='live'&&cinemaOnly){beginFullLoading(v,item.name);mediaLoadingState(v,'opening','Reconectando transmissão…');show('playRetry',false)}detachMedia(v);$('playMsg').textContent=item.kind==='live'&&cinemaOnly?'':'Verificando licença e reabrindo transmissão…';
  function valid(){return active&&playing&&chosen===item&&serial===playSerial&&token===deviceToken&&rev===revision}
  function requestDirect(action,args){if(!valid())return Promise.reject(Error('Reprodução alterada'));return boundedCheck('xtream/'+action,Object.assign({token:deviceToken,version:revision},args),30000)}
- function directToken(){if(item.kind==='episode'&&item.series_id)return requestDirect('resolve',{kind:'series',category:item.category,id:item.series_id}).then(function(d){return requestDirect('episodes',{item_token:d.token})}).then(function(rows){var ep=rows.find(function(e){return String(e.id)===String(item.id)});if(!ep)throw Error('Episódio indisponível.');return ep.token});if(item.kind==='episode')return Promise.resolve(item.token);return requestDirect('resolve',{kind:item.kind,category:item.category,id:item.id}).then(function(d){return d.token})}
+ function directToken(){if(item.kind==='episode'&&item.series_id)return requestDirect('resolve',{kind:'series',category:item.category,id:item.series_id}).then(function(d){return requestDirect('episodes',{item_token:d.token,episode_id:item.id})}).then(function(rows){var ep=rows.find(function(e){return String(e.id)===String(item.id)});if(!ep)throw Error('Episódio indisponível.');return ep.token});if(item.kind==='episode')return Promise.resolve(item.token);return requestDirect('resolve',{kind:item.kind,category:item.category,id:item.id}).then(function(d){return d.token})}
  boundedCheck('status',{token:deviceToken,catalog:false,supports_v3:true,supports_xtream:true},8000).then(function(d){if(!valid())return null;if(d.status!=='active'||d.revision!==revision){stop();lastMedia={};sync(true);return null}if(item.direct)return directToken().then(function(t){if(!valid())return null;return requestDirect('play',Object.assign({item_token:t,category:item.category,vod_auto:!cinemaOnly&&item.kind!=='live',relay_ts:cinemaOnly&&item.kind!=='live',relay_hls:cinemaOnly},wvNativeVodParams(item)))});if(item.seq&&item.version)return boundedCheck('catalog/play',Object.assign({token:deviceToken,version:item.version,seq:item.seq,relay_ts:cinemaOnly&&item.kind!=='live',relay_hls:cinemaOnly},wvNativeVodParams(item)),30000);if(wvNativeVodSupported(item)&&wvNativeVodLegacy(item))return boundedCheck('catalog/play',
  {token:deviceToken,version:revision,msx_native:true,legacy_index:item._wvLegacyIndex},30000);
  return {url:item.url}}).then(function(d){if(!d||!valid())return;wvNativeVodRemember(item,d);retryBusy=false;$('playRetry').disabled=false;if(wvNativeVodPrefer(item)&&wvNativeVodLaunch(item,true))return;if(typeof d.url!=='string'||!/^https?:\/\//i.test(d.url))throw Error('Transmissão indisponível');item.url=d.url;item.relayTicket=d.relay_ticket;if(item.kind!=='live'){item.alternatives=d.alternatives;item.vodPrimary=d.url;item.vodTried=[]}if(item.viewTicket&&d.view_ticket)item.viewTicket=d.view_ticket;resumeSeek=item.kind==='live'?0:retryPosition;resumeReady=false;startFullMedia(d.url,undefined,preferredUrl)}).catch(function(e){if(!valid())return;retryBusy=false;lastMedia.failure=e.code===401||e.code===403?'AUTH':e.code===409?'REVISION':'SERVICE';$('playRetry').disabled=false;show('playRetry',true);$('playMsg').textContent='Não foi possível reabrir a transmissão. Tente novamente ou volte ao catálogo.';if(item.kind==='live'&&cinemaOnly)mediaLoadingState(v,'failed','Não foi possível reconectar.');if(e.code===401||e.code===403){sync(true);return}
@@ -12531,7 +12531,7 @@ def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, pare
     groups=[g['category'] for g in summary['groups'] if g['kind']==kind and not g.get('adult')]
     priority=[name for name in groups if re.search(r'lan[cç]amento|popular|em alta|top\b',name,re.I)]
     for category in priority[:5]:
-        candidates.extend(store.page(owner,kind=kind,category=category,limit=100,version=revision,home_metadata=not tokenize,has_art=True)['items'])
+        candidates.extend(store.page(owner,kind=kind,category=category,limit=100,version=revision,home_metadata=not tokenize,has_art=True,include_relay_art=provider_artwork)['items'])
     cursor=0
     for _ in range(12):
         batch=store.page(owner,kind=kind,after=cursor,limit=100,version=revision,home_metadata=not tokenize,parental_filter=parental_filter,has_art=True)
@@ -12545,16 +12545,19 @@ def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, pare
     cursor=0
     for _ in range(6):
         batch=store.page(owner,kind=kind,after=cursor,limit=100,version=revision,home_metadata=not tokenize,
-                         parental_filter=parental_filter,relay_art=True)
+                         parental_filter=parental_filter,relay_art=True,include_relay_art=provider_artwork)
         candidates.extend(batch['items']);cursor=batch['next']
         if cursor is None:break
     proxyable=lambda url:(provider_artwork_url(url) if provider_artwork else static_artwork_url(url)) is not None
+    if provider_artwork:
+        for row in candidates:
+            if not row.get('logo') and row.get('_relay_logo'):row['logo']=row['_relay_logo']
     ranked=rank(candidates,kind,popularity(kind),relay_art=proxyable)
     if not provider_artwork or len(ranked)>=16:return ranked
     # The modern UI can request an exact TMDB poster only where no provider
     # image exists. Keep a bounded pool of real titles even on a bare playlist.
     candidates.extend(store.page(owner,kind=kind,limit=72,version=revision,
-        parental_filter=parental_filter,home_metadata=not tokenize)['items'])
+        parental_filter=parental_filter,home_metadata=not tokenize,include_relay_art=provider_artwork)['items'])
     return rank(candidates,kind,popularity(kind),relay_art=proxyable,include_without_art=True)
 
 
@@ -12998,12 +13001,15 @@ class Handler(BaseHTTPRequestHandler):
         legacy='legacy_index' in d
         artwork_only=d.get('artwork_only') is True
         provider_artwork=d.get('provider_artwork') is True
+        hero_artwork=d.get('hero_artwork') is True
+        if 'hero_artwork' in d and not (hero_artwork and artwork_only and not provider_artwork):
+            return self.send(400,{'error':'Referência de imagem inválida'})
         if 'provider_artwork' in d and not (provider_artwork and artwork_only):
             return self.send(400,{'error':'Referência de imagem inválida'})
         has_actor='actor' in d or 'actor_name' in d
         if 'artwork_only' in d and (not artwork_only or has_actor):
             return self.send(400,{'error':'Referência de imagem inválida'})
-        series_fields={'token','version','category','id','seq','actor','actor_name','artwork_only','provider_artwork','parental_filter'}
+        series_fields={'token','version','category','id','seq','actor','actor_name','artwork_only','provider_artwork','hero_artwork','parental_filter'}
         if artwork_only:series_fields.add('legacy_index')
         if series and (legacy and not artwork_only or set(d)-series_fields):
             return self.send(400,{'error':'Referência de série inválida'})
@@ -13016,8 +13022,8 @@ class Handler(BaseHTTPRequestHandler):
         if ('actor' in d and (type(actor) is not int or not 1<=actor<=10**12) or
             'actor_name' in d and not movie_meta.actor_name(actor_name)):
             return self.send(400,{'error':'Referência de elenco inválida'})
-        feature='provider-artwork' if provider_artwork else 'catalog-poster' if artwork_only else 'movie-actor' if actor_requested else 'movie-details'
-        if not self.rate((feature,code),96 if artwork_only else 12 if actor_requested else 32,60):
+        feature='home-artwork' if hero_artwork else 'provider-artwork' if provider_artwork else 'catalog-poster' if artwork_only else 'movie-actor' if actor_requested else 'movie-details'
+        if not self.rate((feature,code),24 if hero_artwork else 96 if artwork_only else 12 if actor_requested else 32,60):
             return self.send(429,{'error':'Aguarde para consultar mais detalhes'})
         owner=catalog.selected_owner(code)
         if not owner:return self.send(409,{'error':messages[409]})
@@ -13141,7 +13147,12 @@ class Handler(BaseHTTPRequestHandler):
         scope=(code,owner,'legacy:'+str(current['legacy_counter'])+':'+str(current['force_logout_at']) if legacy else revision)
         if artwork_only:
             response={}
-            if provider_artwork:
+            if hero_artwork:
+                for field,raw in (MOVIE_METADATA.hero_art(use_name,known['year'],series=series) or {}).items():
+                    if field not in ('backdrop','poster'):continue
+                    fixed=movie_meta.public_tmdb_art(raw,field=='backdrop')
+                    if fixed and static_url(fixed,private,tmdb=True):response[field]=fixed
+            elif provider_artwork:
                 props=item.get('_provider_metadata') or {}
                 for field in ('_relay_logo','poster','cover','stream_icon','logo','cover_big','movie_image'):
                     raw=item.get(field) or props.get(field)
@@ -15178,7 +15189,7 @@ class Handler(BaseHTTPRequestHandler):
                     CATALOG_V3.detach_playlist(row['code'])
                 TV_MEDIA.release_device(row['code'])
                 return self.send(200,{'ok':True},headers={'Cache-Control':'no-store'})
-            if path in ('/api/device/catalog/summary','/api/device/catalog/vod-browse','/api/device/catalog/page','/api/device/catalog/play','/api/device/playlists','/api/device/playlists/select','/api/device/playlists/refresh','/api/device/playlists/refresh-status','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top','/api/device/catalog/home'):
+            if path in ('/api/device/catalog/summary','/api/device/catalog/vod-browse','/api/device/catalog/page','/api/device/catalog/play','/api/device/catalog/episodes','/api/device/playlists','/api/device/playlists/select','/api/device/playlists/refresh','/api/device/playlists/refresh-status','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top','/api/device/catalog/home'):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
                 token=str(d.get('token',''))
                 with connect() as c:
@@ -15283,10 +15294,16 @@ class Handler(BaseHTTPRequestHandler):
                     if d.get('artwork_thumbs') is True:
                         selected=CATALOG_V3.direct_source(owner) if mode=='xtream' else None
                         issue_page_artwork(result,revision,selected[1] if selected else None)
+                        for item in result:
+                            poster=item.get('thumb') or item.get('logo')
+                            backdrop=item.get('backdrop_thumb') or item.get('backdrop')
+                            if poster:item['poster_url']=poster
+                            if backdrop:item['backdrop_url']=backdrop
                     elif fast:
                         # The RAM snapshot also serves the opaque-thumb variant.
                         # Never return proxy-only artwork to old fast clients.
                         for item in result:
+                            item.pop('_relay_logo',None);item.pop('_relay_backdrop',None)
                             public=static_artwork_url(item.get('logo'),tmdb=True)
                             if not public or public.scheme!='https':item.pop('logo',None)
                     payload={'version':revision,'items':result}
@@ -15341,7 +15358,7 @@ class Handler(BaseHTTPRequestHandler):
                         result=direct.page(owner,revision,config,kind,category,offset=d.get('after',0),limit=d.get('limit',60),
                             query=d.get('query') or '',order=d.get('order','provider'),parental_filter=parental_filter,
                             relay_art=d.get('artwork_thumbs') is True)
-                    elif path.endswith('/episodes'):result=direct.episodes(owner,revision,config,d.get('item_token'))
+                    elif path.endswith('/episodes'):result=direct.episodes(owner,revision,config,d.get('item_token'),episode_id=d.get('episode_id'))
                     elif path.endswith('/search'):result=direct.search(owner,revision,config,d.get('query',''),d.get('cursor'),d.get('limit',60),parental_filter=parental_filter,relay_art=d.get('artwork_thumbs') is True)
                     elif path.endswith('/resolve'):
                         native_requested=d.get('msx_native') is True and d.get('kind') in ('movie','series')
@@ -15351,7 +15368,9 @@ class Handler(BaseHTTPRequestHandler):
                             native_hints=result.pop('_native_hints',{})
                             if d.get('kind')=='movie':native_hints['vod_item']={'kind':'movie','id':str(result['id']),'category':str(result['category']),'name':result['name'],'group':result.get('group','')}
                             if d.get('kind')=='movie':resolved_url=direct.playback(owner,revision,config,result['token'])
-                    elif path.endswith('/details'):result=direct.details(owner,revision,config,d.get('kind'),d.get('category'),d.get('id'))
+                    elif path.endswith('/details'):
+                        art_args={'relay_art':True} if d.get('artwork_thumbs') is True else {}
+                        result=direct.details(owner,revision,config,d.get('kind'),d.get('category'),d.get('id'),**art_args)
                     elif path.endswith('/epg'):
                         if d.get('day') is True:result=direct.day_epg(owner,revision,config,d.get('category'),d.get('id'),timezone_name=d.get('timezone'),offset_minutes=d.get('offset_minutes'),day_count=d.get('days',1))
                         else:result=direct.epg(owner,revision,config,d.get('category'),d.get('id'))
@@ -15382,6 +15401,21 @@ class Handler(BaseHTTPRequestHandler):
                         issue_page_artwork(result if isinstance(result,list) else [result],revision,config)
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
+                if path.endswith('/episodes'):
+                    version,seq=d.get('version'),d.get('seq')
+                    if not isinstance(version,str) or type(seq) is not int:
+                        return self.send(400,{'error':'Referência de série inválida'})
+                    if not self.rate(('catalog-episodes',device['code']),60,60):
+                        return self.send(429,{'error':'Aguarde antes de consultar mais episódios'})
+                    episodes=store.series_episodes(owner,version,seq)
+                    if episodes is None:return self.send(404,{'error':'Série indisponível nesta lista'})
+                    with store.connect() as catalog_db:
+                        current=store._active(catalog_db,owner)
+                    if not current or current['id']!=version or CATALOG_V3.selected_owner(device['code'])!=owner:
+                        return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                    denied=recheck_license()
+                    if denied:return self.send(*denied)
+                    return self.send(200,{'version':version,'items':episodes})
                 if path.endswith('/summary'):
                     result=store.summary(owner,parental_filter=parental_filter,category_keys=d.get('category_keys') is True);version=result['version']
                 elif path.endswith('/page'):

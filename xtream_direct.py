@@ -1,5 +1,6 @@
 from parental_categories import adult_category
 from catalog_store import channel_group
+from movie_details import episode_metadata, episode_variant_priority, text as safe_metadata_text
 """On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
 
 Provider credentials remain server-side. The caller must authorize the selected
@@ -635,6 +636,11 @@ class XtreamDirect:
                 for field,cap in (('genre',120),('duration',32),('plot',350)):
                     value=row.get(field)
                     if isinstance(value,str) and value.strip():item[field]=value.strip()[:cap]
+                if provider_artwork:
+                    # Keep source-only URL in a field stripped by the Home endpoint.
+                    # A JPEG grant is emitted only for the current authenticated revision.
+                    art=_with_provider_artwork({},row,source)
+                    if art.get('_relay_backdrop'):item['_relay_backdrop']=art['_relay_backdrop']
                 records[(category,ident)]=(item,ext)
         try:collect(self._cached(owner,revision,source,action))
         except (ValueError,OSError):pass
@@ -813,7 +819,7 @@ class XtreamDirect:
             return [],False
         return result if done.wait(timeout) else ([],False)
 
-    def details(self,owner,revision,source,kind,category,ident,*,provider_metadata=False):
+    def details(self,owner,revision,source,kind,category,ident,*,provider_metadata=False,relay_art=False):
         item=self.resolve_item(owner,revision,source,kind,category,ident)
         if kind not in ('movie','series'):return {}
         action='get_vod_info' if kind=='movie' else 'get_series_info'
@@ -831,6 +837,10 @@ class XtreamDirect:
             elif isinstance(data.get('seasons'),list):
                 result['seasons']=len(data['seasons'])
         if provider_metadata:return dict(info,**result)
+        if relay_art:
+            art=_with_provider_artwork({},info,source)
+            if art.get('_relay_backdrop') and not urlsplit(art['_relay_backdrop']).path.lower().endswith('.svg'):
+                result['_relay_backdrop']=art['_relay_backdrop']
         for key,aliases in {'plot':('plot','description'),'genre':('genre',),'cast':('cast','actors'),'director':('director',),'year':('releasedate','releaseDate','year'),'duration':('duration',),'rating':('rating',)}.items():
             for alias in aliases:
                 value=info.get(alias)
@@ -1065,22 +1075,44 @@ class XtreamDirect:
         result['timezone']=str(zone)
         return result
 
-    def episodes(self,owner,revision,source,token):
+    def episodes(self,owner,revision,source,token,*,episode_id=None):
         kind,ident,_=self._verify(owner,revision,token)
         if kind!='series':raise ValueError('Item não é uma série')
+        selected=identifier(episode_id) if episode_id is not None else None
         result=self._cached(owner,revision,source,'get_series_info',series_id=ident)
         episodes=result.get('episodes') if isinstance(result,dict) else None
         if not isinstance(episodes,dict):raise ValueError('Episódios indisponíveis')
-        items=[]
+        provider_info=result.get('info')
+        series_title=(provider_info.get('name') or provider_info.get('title')) if isinstance(provider_info,dict) else ''
+        private=tuple(source.get('auth',{}).values())
+        picks={};seen=set()
         for season,rows in episodes.items():
             if not isinstance(rows,list):raise ValueError('Temporada inválida')
             for row in rows:
-                episode=identifier(row['id']);ext=str(row.get('container_extension') or 'mp4')
-                if not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
-                items.append({'id':episode,'series_id':ident,'season':str(season),'episode':str(row.get('episode_num','')),
-                    'name':str(row.get('title') or 'Episódio'),'kind':'episode',
-                    'token':self._token(owner,revision,'episode',episode,ext,parent=ident)})
-        return items
+                if not isinstance(row,dict):continue
+                try: episode=identifier(row.get('id'))
+                except ValueError:continue
+                if selected is not None and selected!=episode:continue
+                ext=str(row.get('container_extension') or 'mp4')
+                if not SAFE_EXT.fullmatch(ext):continue
+                if episode in seen:continue
+                seen.add(episode)
+                raw_name=str(row.get('title') or 'Episódio')
+                _,season_no,num,name=episode_metadata(raw_name,{'season_number':season,'episode_number':row.get('episode_num'),'series_title':series_title})
+                item={'id':episode,'series_id':ident,'season':str(season_no if season_no is not None else season),
+                    'episode':str(num) if num is not None else '', 'name':safe_metadata_text(name,private=private),'kind':'episode',
+                    'token':self._token(owner,revision,'episode',episode,ext,parent=ident)}
+                if selected is not None:return [item]
+                # Keep unnumbered specials; their position is not episode identity.
+                slot=(season_no,num) if season_no is not None and num is not None else ('id',episode)
+                info=row.get('info')
+                quality=episode_variant_priority(raw_name,height=info.get('height') if isinstance(info,dict) else row.get('height'),extension=ext)
+                score=(*quality,int(episode),episode)
+                if slot not in picks or score<picks[slot][0]:
+                    picks[slot]=(score,item)
+        return [item for _,item in sorted(picks.values(),key=lambda pair:(
+            int(pair[1]['season']) if pair[1]['season'].isdigit() else 1000,
+            int(pair[1]['episode']) if pair[1]['episode'] else 1000, pair[0]))]
 
     @staticmethod
     def native_hints(row, group='', ext=''):
