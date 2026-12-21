@@ -2336,6 +2336,93 @@ body.wv-mobile-portrait .wvAndroidForm button:focus:not(:focus-visible){outline:
  #wvCompactLink #check{min-height:36px;display:block;width:100%;margin:0;font-size:14px;padding:6px 10px}
  #wvCompactLink footer{font-size:10px;color:#ddd0eb;line-height:1.2}
 }
+
+/* Shared cinema identity at the activation boundary only. No media effects. */
+body.entry-mode.wv-premium-entry{
+ background:#0a0911 radial-gradient(ellipse at 50% 6%,#2b1844 0%,#130e20 49%,#0a0911 83%);
+}
+#activation .wvCinemaEntryBar{
+ display:flex;align-items:center;justify-content:space-between;
+ margin:0 0 12px;text-align:left;width:100%;min-height:38px;
+}
+#activation .wvCinemaEntryBar h1.brand{
+ margin:0;font-size:29px;line-height:1.06;white-space:nowrap;
+}
+#activation .wvCinemaEntryClock{
+ color:#e3d2fa;font-weight:700;font-size:17px;font-variant-numeric:tabular-nums;
+ white-space:nowrap;flex:none;margin-left:16px;
+}
+#activation .wvCinemaEntryHeading{width:100%;max-width:880px;flex:none}
+#activation .wvCinemaEntryIntro{width:100%;max-width:660px;margin:0 auto}
+#activation .wvCinemaEntryIntro h2{
+ color:#fff;font-weight:800;font-size:22px;margin:0 0 8px;line-height:1.12;
+}
+#activation .wvCinemaQrRow{display:flex;align-items:center;min-width:0;text-align:left}
+#activation .wvCinemaEntryQr{
+ display:block;width:96px;height:96px;flex:none;object-fit:contain;
+ background:#fff;border:0;border-radius:5px;
+}
+#activation .wvCinemaQrRow .wvCinemaSteps{margin:0 0 0 12px;min-width:0;padding:0;list-style:none}
+#activation .wvCinemaQrRow .wvCinemaSteps li{display:flex;align-items:center}
+#activation .wvCinemaQrRow .wvCinemaSteps li > * + *{margin-left:7px}
+#activation .wvCinemaQrRow .wvCinemaSteps b{display:block;text-align:center;line-height:20px;border-radius:50%;border:1px solid #8f65b2;color:#ebd7ff}
+#activation .wvCinemaQrRow .wvCinemaSteps li{font-size:15px;line-height:1.25;margin:4px 0}
+#activation .wvCinemaQrRow .wvCinemaSteps b{flex:0 0 22px;width:22px;height:22px;font-size:12px}
+#activation .wvCinemaEntryActions{display:flex;align-items:center;flex-wrap:wrap;text-align:left;margin:4px 0}
+#activation .wvCinemaEntryActions button{
+ margin:3px 8px 3px 0;padding:7px 11px;min-height:40px;
+ color:#f6eaff;background:#21182f;border:1px solid #775599;border-radius:9px;
+}
+#activation .wvCinemaEntryActions button:focus{outline:3px solid #f5eaff;outline-offset:2px}
+/* The new help action is adjacent to Verificar, not in the form's vertical rail. */
+#activation .wvCinemaLegacyActions{display:flex;align-items:center;flex-wrap:nowrap;margin:0}
+#activation .wvCinemaLegacyActions > #check,
+#activation .wvCinemaLegacyActions > #wvDirectEntryActions{flex:1 1 0;min-width:0;order:0}
+#activation .wvCinemaLegacyActions > #wvCinemaMacHelp{
+ flex:0 0 auto;order:1;margin:0 0 0 8px;white-space:nowrap;
+}
+#activation .wvCinemaEntryMac .wvAndroidMacFooter{height:auto;min-height:36px;flex:none;margin:0}
+#activation .wvCinemaEntryMac .wvAndroidMacFooter button{
+ height:38px;width:250px;max-width:100%;color:#eee4ff;font-size:16px;font-weight:700;font-family:monospace;
+}
+#activation .wvCinemaEntryMac{width:100%;max-width:660px;flex:none;text-align:center}
+#activation .wvCinemaEntryMac .wvCinemaEntryActions{justify-content:center}
+#activation .wvCinemaEntryMac .wvCinemaEntryActions button{min-height:44px}
+#activation.wv-android-minimal .wvAndroidEntry{
+ justify-content:space-between;background:#0a0911 radial-gradient(ellipse at 50% 6%,#2b1844 0%,#130e20 49%,#0a0911 83%);
+}
+#activation.wv-android-minimal .wvAndroidForm{margin:12px auto}
+body.wv-entry-context-missing #activation .wvCinemaEntryQr{display:none}
+@media(max-width:720px) and (orientation:portrait){
+ #activation .wvCinemaEntryQr{width:74px;height:74px}
+ #activation .wvCinemaQrRow .wvCinemaSteps li{font-size:12px}
+ #activation .wvCinemaEntryHeading{max-width:440px}
+ #activation .wvCinemaEntryIntro h2{font-size:19px}
+}
+#activation.wv-android-minimal .wvAndroidEntry.wvCinemaEntryShort{padding:9px 16px 7px}
+#activation .wvCinemaEntryShort .wvCinemaEntryIntro h2{font-size:17px;margin-bottom:3px}
+#activation .wvCinemaEntryShort .wvCinemaEntryQr{width:56px;height:56px}
+#activation .wvCinemaEntryShort .wvCinemaEntryBar{min-height:28px;margin-bottom:5px}
+#activation .wvCinemaEntryShort .wvCinemaEntryBar h1.brand{font-size:23px}
+#activation .wvCinemaEntryShort .wvAndroidForm{margin:6px auto}
+@media(max-height:530px) and (orientation:landscape){
+ #activation .wvCinemaEntryBar{min-height:30px;margin-bottom:5px}
+ #activation .wvCinemaEntryBar h1.brand{font-size:24px}
+ #activation .wvCinemaEntryIntro h2{font-size:17px;margin-bottom:2px}
+ #activation .wvCinemaEntryQr{width:64px;height:64px}
+ #activation #wvCompactLink .entryQrRow{display:flex}
+ #activation #wvCompactLink .entrySteps li{line-height:1.1;font-size:12px;margin:3px 0}
+ #activation .wvCinemaLegacyActions > #wvCinemaMacHelp{font-size:12px;min-height:32px;padding:4px 7px}
+ #activation #wvCompactLink .wvCinemaEntryActions{margin:1px 0}
+ #activation #wvCompactLink .wvCinemaEntryActions button{min-height:30px;padding:4px 8px}
+}
+@media(max-height:400px) and (orientation:landscape){
+ #activation .wvEntryInstructions .wvCinemaEntryQr{width:48px;height:48px}
+ #activation .wvEntryInstructions .entryQrRow > * + *{margin-left:6px}
+ #activation .wvEntryInstructions .entrySteps li{font-size:10px;line-height:1.06;margin:2px 0}
+ #activation .wvEntryInstructions .entrySteps b{width:14px;height:14px;flex:0 0 14px;font-size:9px}
+ #activation .wvCinemaLegacyActions > #wvDirectEntryActions{margin-top:0}
+}
 </style></head><body class="entry-mode wv-entry-checking">
 <script>
 /* Run synchronously before parsing the activation markup. No network probe
@@ -2707,6 +2794,38 @@ function androidCopyMac(output){
  }catch(ignore){}
  copyLegacy()
 }
+function wvCinemaEntryQr(){
+ var image=el('img','wvCinemaEntryQr');
+ image.alt='QR Code para o portal de gerenciamento do WhoVision';
+ image.src='data:image/svg+xml;base64,WV_ENTRY_PORTAL_QR';
+ image.width=96;image.height=96;return image
+}
+function wvCinemaEntryClock(){
+ var node=el('time','wvCinemaEntryClock');node.setAttribute('aria-label','Hora local');return node
+}
+function wvCinemaEntrySecret(){
+ var opener=btn('Senha do MAC',function(){
+  settingsModal('Senha do MAC',function(body){
+   body.appendChild(el('p','caption','Esta senha protege alterações no painel. Ela não é necessária para abrir o aparelho.'));
+   body.appendChild(el('p','caption','Para trocar a senha, entre no portal com uma conta autorizada e abra as opções deste aparelho. A senha atual não pode ser exibida.'));
+  });
+  $('settingsModal').setAttribute('aria-label','Senha do MAC');modalReturn=opener
+ });
+ opener.setAttribute('aria-haspopup','dialog');return opener
+}
+function wvCinemaAndroidHeading(brand){
+ var header=el('div','wvCinemaEntryHeading'),bar=el('header','wvCinemaEntryBar');
+ var clock=wvCinemaEntryClock();clock.id='wvAndroidEntryClock';
+ bar.appendChild(brand);bar.appendChild(clock);header.appendChild(bar);
+ var intro=el('section','wvCinemaEntryIntro'),row=el('div','wvCinemaQrRow');
+ intro.appendChild(el('h2','','Vincule sua lista'));
+ row.appendChild(wvCinemaEntryQr());
+ var steps=el('ol','wvCinemaSteps');
+ ['Confira o MAC exibido abaixo.','No portal, vincule uma lista a esse MAC.','Volte aqui para verificar o acesso.'].forEach(function(line,i){
+  var item=el('li');item.appendChild(el('b','',String(i+1)));item.appendChild(el('span','',line));steps.appendChild(item)
+ });
+ row.appendChild(steps);intro.appendChild(row);header.appendChild(intro);return header
+}
 function androidEntryInit(){
  if(!androidMinimal)return;
  var activation=$('activation'),shell=el('section','wvAndroidEntry'),brand=el('h1','brand','Who');
@@ -2715,11 +2834,17 @@ function androidEntryInit(){
  var legacy=document.createDocumentFragment(),ids=activation.querySelectorAll('[id]');
  for(var i=0;i<ids.length;i++)androidLegacyNodes[ids[i].id]=ids[i];
  while(activation.firstChild)legacy.appendChild(activation.firstChild);
- shell.id='wvAndroidEntry';brand.appendChild(el('b','','Vision'));shell.appendChild(brand);
+ shell.id='wvAndroidEntry';brand.appendChild(el('b','','Vision'));shell.appendChild(wvCinemaAndroidHeading(brand));
  var form=providerLoginForm(true);shell.appendChild(form);
  var footer=el('div','wvAndroidMacFooter'),mac=el('button','','MAC: '+androidNativeMac);
  mac.type='button';mac.id='wvAndroidEntryMac';mac.setAttribute('aria-live','polite');mac.onclick=function(){if(wvIsMobile())androidCopyMac(mac)};
- footer.appendChild(mac);shell.appendChild(footer);activation.appendChild(shell);
+ footer.appendChild(mac);
+ var bottom=el('div','wvCinemaEntryMac'),actions=el('div','wvCinemaEntryActions');
+ actions.appendChild(wvCinemaEntrySecret());
+ actions.appendChild(btn('Tentar novamente',function(){
+  if(token)sync(true,'manual');else androidEntryStart()
+ }));
+ bottom.appendChild(footer);bottom.appendChild(actions);shell.appendChild(bottom);activation.appendChild(shell);
  activation.classList.add('wv-android-minimal');androidEntryResize();
  if(window.visualViewport){
   window.visualViewport.addEventListener('resize',androidEntryResize);
@@ -2730,6 +2855,7 @@ function androidEntryResize(){
  var shell=$('wvAndroidEntry');
  if(!shell)return;
  var viewport=window.visualViewport,touch=wvIsMobile();
+ shell.classList.toggle('wvCinemaEntryShort',!!(touch&&(viewport?viewport.height:window.innerHeight)<520));
  $('wvAndroidEntryMac').tabIndex=-1;
  if(viewport&&touch&&viewport.scale===1){
   shell.style.setProperty('--wv-entry-height',Math.round(viewport.height)+'px');
@@ -3231,6 +3357,106 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'){
 }
 /* END PROFILE CLOUD */
 var profileDevice='',profileId='principal',profiles=[],avatarColors=['#7442ba','#286f9b','#ad4279','#258678','#aa6a28','#5a58b6'],avatarIcons=['✦','●','◆','▲','♥','★'];
+var wvPresenceSession='',wvPresenceLease=null,wvPresenceTimer=0,wvPresenceChoice=0,wvWelcomeTimer=0,wvVerifiedEntry=null,wvPresenceAccepted=null;
+function wvSessionLabel(d){
+ return d&&d.status==='active'&&!d.playlist_detached?'Sessão ativa':''
+}
+function wvPresenceId(){
+ if(wvPresenceSession)return wvPresenceSession;
+ var c=window.crypto||window.msCrypto;
+ if(!c||typeof c.getRandomValues!=='function'||typeof Uint8Array!=='function')return '';
+ try{var bytes=new Uint8Array(16);c.getRandomValues(bytes);
+  for(var i=0;i<bytes.length;i++)wvPresenceSession+=('0'+bytes[i].toString(16)).slice(-2)
+ }catch(ignore){wvPresenceSession=''}
+ return wvPresenceSession
+}
+function wvPresenceScope(id){
+ var session=wvPresenceId();
+ return session&&wvCloudCatalog()&&wvCloudProfileId(id)?
+  {auth:token,version:rev,device:profileDevice,profile:id,session:session}:null
+}
+function wvPresenceMatches(s){
+ return s&&wvCloudCatalog()&&s.auth===token&&s.device===profileDevice&&s.version===rev
+}
+function wvPresenceRequest(s,action){
+ if(!s||typeof fetch!=='function')return Promise.resolve(null);
+ return fetch('/api/device/profile-cloud/presence',{method:'POST',cache:'no-store',credentials:'same-origin',
+  headers:{Authorization:'Bearer '+s.auth,'Content-Type':'application/json'},keepalive:action==='release',
+  body:JSON.stringify({version:s.version,profile:s.profile,session:s.session,action:action})
+ }).then(function(r){return r.ok?r.json():null}).catch(function(){return null})
+}
+function wvPresenceRelease(){
+ clearTimeout(wvPresenceTimer);wvPresenceTimer=0;
+ var old=wvPresenceLease;wvPresenceLease=null;
+ if(old)wvPresenceRequest(old,'release')
+}
+function wvPresenceBeat(s,first){
+ if(wvPresenceLease!==s||!wvPresenceMatches(s)||s.profile!==profileId||document.hidden)return;
+ wvPresenceRequest(s,first?'claim':'heartbeat').then(function(r){
+  if(wvPresenceLease!==s||!wvPresenceMatches(s)||!r)return;
+  if(!first&&r.active===false){wvPresenceRequest(s,'claim');return}
+  // An atomic claim may discover a peer after the advisory pre-check.
+  if(first&&r.in_use===true&&homeView()&&!playing&&!wvPresenceAgreed(s)){
+   WvHomePreload.confirmUse(function(){wvPresenceAllow(s.profile);wvWelcomeProfile()},function(){
+    if(wvPresenceLease===s){wvPresenceRelease();go('profiles')}
+   })
+  }
+ });
+ clearTimeout(wvPresenceTimer);
+ wvPresenceTimer=setTimeout(function(){wvPresenceBeat(s,false)},40000)
+}
+function wvPresenceAdopt(){
+ var s=wvPresenceScope(profileId);
+ if(!s){wvPresenceRelease();return}
+ var old=wvPresenceLease;
+ if(old&&old.device===s.device&&old.version===s.version&&old.profile===s.profile&&old.auth===s.auth){
+  if(!wvPresenceTimer)wvPresenceBeat(old,false);return
+ }
+ wvPresenceRelease();wvPresenceLease=s;wvPresenceBeat(s,true)
+}
+function wvPresenceAllow(id){
+ wvPresenceAccepted=wvPresenceScope(id)
+}
+function wvPresenceAgreed(s){
+ var accepted=wvPresenceAccepted;
+ return accepted&&accepted.auth===s.auth&&accepted.device===s.device&&accepted.version===s.version&&accepted.profile===s.profile
+}
+function wvProfileConflicts(id){
+ var scope=wvPresenceScope(id);
+ return new Promise(function(resolve){
+  var done=false,t=setTimeout(function(){finish(false)},1400);
+  function finish(result){if(done)return;done=true;clearTimeout(t);resolve(result)}
+  if(!scope){finish(false);return}
+  wvPresenceRequest(scope,'check').then(function(result){
+   finish(!!(wvPresenceMatches(scope)&&result&&result.in_use===true))
+  },function(){finish(false)})
+ })
+}
+function wvProfilePick(id){
+ var serial=++wvPresenceChoice,device=profileDevice,auth=token;
+ function valid(){return serial===wvPresenceChoice&&active&&auth===token&&device===profileDevice&&current==='profiles'}
+ function use(){if(valid()){switchProfile(id);wvPresenceAdopt();wvWelcomeProfile()}}
+ wvProfileConflicts(id).then(function(conflict){
+  if(!valid())return;
+  if(conflict)WvHomePreload.confirmUse(function(){if(valid())wvPresenceAllow(id);use()},function(){});
+  else use()
+ })
+}
+function wvWelcomeProfile(){
+ if(!active||!homeView()||playing||cinemaExitCommitted)return;
+ var p=currentProfile(),toast=$('wvProfileWelcome');
+ if(!p||typeof p.name!=='string'||!p.name)return;
+ if(!toast){toast=el('p','wvProfileWelcome');toast.id='wvProfileWelcome';
+  toast.setAttribute('role','status');toast.setAttribute('aria-live','polite');document.body.appendChild(toast)}
+ clearTimeout(wvWelcomeTimer);toast.textContent='Olá, '+p.name+'!';toast.hidden=false;
+ wvWelcomeTimer=setTimeout(function(){toast.hidden=true},2700)
+}
+document.addEventListener('visibilitychange',function(){
+ if(document.hidden){clearTimeout(wvPresenceTimer);wvPresenceTimer=0}
+ else if(wvPresenceLease&&wvPresenceMatches(wvPresenceLease))wvPresenceBeat(wvPresenceLease,false)
+});
+window.addEventListener('pagehide',wvPresenceRelease);
+
 function localRead(key,fallback){try{var value=wvStorageRead('local',key);return value===null?fallback:JSON.parse(value)}catch(e){return fallback}}
 function localWrite(key,value){try{return wvStorageSave('local',key,JSON.stringify(value))}catch(e){return false}}
 function profileKey(base){return profileDevice?base+':'+profileDevice+':'+profileId:base}
@@ -3244,7 +3470,7 @@ function updateProfileShortcut(){var p=currentProfile(),b=$('profileShortcut');b
 function initProfiles(device){if(!device||profileDevice===device)return;lastMedia={};profileDevice=device;var key=profileRegistryKey(),saved=localRead(key,null);profiles=normalizeProfiles(saved&&saved.profiles);profileId=profiles.some(function(p){return saved&&p.id===saved.selected})?saved.selected:profiles[0].id;
 if(!saved){var oldFav=localRead('wv_favs',{}),oldResume=localRead('wv_resume_v1',{});var favOK=localWrite(profileKey('wv_favs'),oldFav),resumeOK=localWrite(profileKey('wv_resume_v1'),oldResume);if(favOK&&resumeOK&&persistProfiles()){try{localStorage.removeItem('wv_favs');localStorage.removeItem('wv_resume_v1')}catch(e){}}}loadProfileFavorites();updateProfileShortcut()}
 function switchProfile(id){if(!active||!profiles.some(function(p){return p.id===id}))return;homeCoverCancel();stop();chosen=null;lastMedia={};profileId=id;persistProfiles();loadProfileFavorites();updateProfileShortcut();var cloud=wvCloudState();if(cloud)cloud.last=0;wvCloudWake(0);go('home')}
-function profileScreen(){var c=$('content');++requestSerial;c.textContent='';var shell=el('section','profileScreen');shell.appendChild(el('span','brand','WhoVision'));shell.appendChild(el('h1','','Quem vai assistir?'));shell.appendChild(el('p','caption',msxCinema&&!cinemaOnly?'Cada perfil tem favoritos e progresso próprios neste modo Cinema. Os dados do modo nativo ainda são separados.':'Cada perfil tem seus favoritos e seu progresso neste aparelho.'));var grid=el('div','profileGrid');profiles.forEach(function(p){var card=el('div','profileCard'),b=btn('',function(){switchProfile(p.id)},'profileChoice'+(p.id===profileId?' selected':'')),av=el('span','profileAvatar',avatarIcons[p.avatar]);av.style.background=avatarColors[p.avatar];b.appendChild(av);b.appendChild(el('strong','',p.name));if(p.id===profileId)b.appendChild(el('small','caption','Perfil atual'));card.appendChild(b);card.appendChild(btn('Editar',function(){profileForm(p)},'seeAll'));grid.appendChild(card)});if(profiles.length<5){var card=el('div','profileCard'),add=btn('',function(){profileForm(null)},'profileChoice');add.appendChild(el('span','profileAvatar addAvatar','+'));add.appendChild(el('strong','','Adicionar perfil'));card.appendChild(add);grid.appendChild(card)}shell.appendChild(grid);shell.appendChild(entryLayoutPreference());var personal=el('div','profilePersonal');personal.appendChild(el('h2','','Minha área · '+currentProfile().name));personal.appendChild(btn('♡ Favoritos',function(){go('fav')}));personal.appendChild(btn('◷ Vistos por último',function(){go('recent')}));if(wvIsMobile())personal.appendChild(btn('Configurações',function(){homeOpenShortcut('provider','profileShortcut')}));shell.appendChild(personal);shell.appendChild(btn('Voltar ao início',function(){go('home')},'seeAll'));c.appendChild(shell)}
+function profileScreen(){var c=$('content');++requestSerial;c.textContent='';var shell=el('section','profileScreen');shell.appendChild(el('span','brand','WhoVision'));shell.appendChild(el('h1','','Quem vai assistir?'));shell.appendChild(el('p','caption',msxCinema&&!cinemaOnly?'Cada perfil tem favoritos e progresso próprios neste modo Cinema. Os dados do modo nativo ainda são separados.':'Cada perfil tem seus favoritos e seu progresso neste aparelho.'));var grid=el('div','profileGrid');profiles.forEach(function(p){var card=el('div','profileCard'),b=btn('',function(){wvProfilePick(p.id)},'profileChoice'+(p.id===profileId?' selected':'')),av=el('span','profileAvatar',avatarIcons[p.avatar]);av.style.background=avatarColors[p.avatar];b.appendChild(av);b.appendChild(el('strong','',p.name));if(p.id===profileId)b.appendChild(el('small','caption','Perfil atual'));card.appendChild(b);card.appendChild(btn('Editar',function(){profileForm(p)},'seeAll'));grid.appendChild(card)});if(profiles.length<5){var card=el('div','profileCard'),add=btn('',function(){profileForm(null)},'profileChoice');add.appendChild(el('span','profileAvatar addAvatar','+'));add.appendChild(el('strong','','Adicionar perfil'));card.appendChild(add);grid.appendChild(card)}shell.appendChild(grid);shell.appendChild(entryLayoutPreference());var personal=el('div','profilePersonal');personal.appendChild(el('h2','','Minha área · '+currentProfile().name));personal.appendChild(btn('♡ Favoritos',function(){go('fav')}));personal.appendChild(btn('◷ Vistos por último',function(){go('recent')}));if(wvIsMobile())personal.appendChild(btn('Configurações',function(){homeOpenShortcut('provider','profileShortcut')}));shell.appendChild(personal);shell.appendChild(btn('Voltar ao início',function(){go('home')},'seeAll'));c.appendChild(shell)}
 function entryLayoutPreference(){
  var manager=window.layoutManager,shell=el('section','wvLayoutPreference'),labels=el('div'),
  title=el('h2','','Estilo da Tela'),hint=el('p','caption'),row=el('div','wvLayoutChoices'),warning=false;
@@ -4174,7 +4400,8 @@ function refreshPlaylist(){
     sync(true,'sync-ready')
    }else{
     listRefreshState('','');
-    if(result.outcome==='back')wvCatalogSyncBack();
+    if(result.outcome==='back'&&result.status&&result.status.error_code==='storage')
+     listRefreshState('A lista anterior continua disponível. Não houve espaço para atualizar.','error');
    }
   });
   return
@@ -4245,7 +4472,7 @@ function wvCompactLinkLayout(){
   shell=el('div');shell.id='wvCompactLink';
   var header=el('header','wvCompactBrand'),brand=el('div','brand','Who'),cols=el('div','wvCompactColumns'),
    left=el('section'),right=el('section'),foot=el('footer','','WhoVision · Vínculo do dispositivo · V3');
-  brand.appendChild(el('b','','Vision'));header.appendChild(brand);header.appendChild(el('small','','SMART TV PLAYER'));
+  brand.appendChild(el('b','','Vision'));header.appendChild(brand);var compactClock=wvCinemaEntryClock();compactClock.id='wvCompactEntryClock';header.appendChild(compactClock);refreshTopClock();
   cols.appendChild(left);cols.appendChild(right);shell.appendChild(header);shell.appendChild(cols);shell.appendChild(foot);
   view.appendChild(shell);
   function move(node,parent){
@@ -4254,7 +4481,7 @@ function wvCompactLinkLayout(){
    compactLinkNodes.push({node:node,spot:spot})
   }
   [$('wvActivationTitle'),$('wvActivationHelp'),view.querySelector('.entryInfo')].forEach(function(n){move(n,left)});
-  [$('state'),view.querySelector('.entryQrRow'),$('wvEntryDiagnostic'),$('wvDirectEntryActions')||check].forEach(function(n){move(n,right)});
+  [$('state'),view.querySelector('.entryQrRow'),$('wvEntryDiagnostic'),view.querySelector('.wvCinemaLegacyActions')||$('wvDirectEntryActions')||check].forEach(function(n){move(n,right)});
   view.classList.add('wvCompactLinkActive')
  }else{
   compactLinkNodes.forEach(function(row){if(row.spot.parentNode)row.spot.parentNode.replaceChild(row.node,row.spot)});
@@ -4321,8 +4548,12 @@ function initPremiumEntry(){
  var title=right.querySelector('h1'),help=right.querySelector('p');
  title.id='wvActivationTitle';
  help.id='wvActivationHelp';
- var mac=right.querySelector('.macPanel'),pair=$('pairing'),info=el('div','entryInfo'),key=el('div','macPanel');mac.querySelector('small').textContent='MAC DO APARELHO';key.appendChild(el('small','','CÓDIGO DE VÍNCULO'));pair.className='macValue';key.appendChild(pair);mac.parentNode.insertBefore(info,mac);info.appendChild(mac);info.appendChild(key);right.insertBefore(right.querySelector('.entrySteps'),info);var steps=right.querySelector('.entrySteps'),qrRow=el('div','entryQrRow');right.insertBefore(qrRow,steps);qrRow.appendChild(steps);
- var clock=document.querySelector('.entryBrand small');clock.id='entryClock';
+ var mac=right.querySelector('.macPanel'),pair=$('pairing'),info=el('div','entryInfo'),key=el('div','macPanel');mac.querySelector('small').textContent='MAC DO APARELHO';key.appendChild(el('small','','CÓDIGO DE VÍNCULO'));pair.className='macValue';key.appendChild(pair);mac.parentNode.insertBefore(info,mac);info.appendChild(mac);info.appendChild(key);right.insertBefore(right.querySelector('.entrySteps'),info);var steps=right.querySelector('.entrySteps'),qrRow=el('div','entryQrRow');right.insertBefore(qrRow,steps);qrRow.appendChild(wvCinemaEntryQr());qrRow.appendChild(steps);
+ var verify=$('check'),keyActions=el('div','wvCinemaEntryActions wvCinemaLegacyActions'),macHelp=wvCinemaEntrySecret();
+ macHelp.id='wvCinemaMacHelp';right.insertBefore(keyActions,verify);
+ keyActions.appendChild(macHelp);keyActions.appendChild(verify);
+ var oldClock=document.querySelector('.entryBrand small'),clock=wvCinemaEntryClock();
+ clock.id='entryClock';oldClock.parentNode.replaceChild(clock,oldClock);
  var brand=el('div','wvActivationBrand brand','Who');brand.appendChild(el('b','','Vision'));
  var edition=el('div','wvEntryEdition'),intro=el('div','wvEntryInstructions');
  var entryTag=right.querySelector('.entryTag'),infoAnchor=right.querySelector('.entryInfo');
@@ -8152,7 +8383,7 @@ function bootLogout(d){
   record.session_started_at=0;localWrite(key,record);return false
  }
  if(bootRemoteExit)return true;
- bootRemoteExit=true;bootEpoch++;androidPauseAutoLogin();
+ bootRemoteExit=true;bootEpoch++;androidPauseAutoLogin();wvPresenceRelease();wvVerifiedEntry=null;
  var credential=token,device=bootDevice;
  wvLinkedClear();WvHomePreload.abort(true);bootCloseNative();stopCinemaSessionWork();
  // The MAC V3 installation credential is shared with MSX. Never delete it
@@ -8273,17 +8504,15 @@ function bootRequest(force){
 function licenseCheck(data,signal,timeout){if(androidNativeMac)data.native_mac=androidNativeMac;return boundedCheck('status',data,timeout||8000,signal).catch(function(e){if(e.code===401&&e.message==='Dispositivo não registrado')e.invalidDevice=true;throw e})}
 var wvSyncDismissed=null;
 var wvCatalogSync=window.WvSyncScreen?window.WvSyncScreen.create({
+ presentation:function(){
+  var profile=active&&profileDevice&&profiles.length?currentProfile():null;
+  return {profileName:profile?profile.name:'',profileAvatar:profile?profile.avatar:null,
+   sessionLabel:wvSessionLabel(wvVerifiedEntry||licenseInfo)}
+ },
  request:function(kind,fields){
   return boundedCheck('sync/'+kind,fields,6500)
  }
 }):null;
-function wvCatalogSyncBack(){
- entryAwaiting=true;
- WvHomePreload.abort(true);if(liveUnifiedView)liveUnifiedView.dispose();
- show('detail',false);show('catalog',false);show('activation',true);
- if(androidMinimal)androidEntryFeedback('Toque em Entrar ou verifique a configuração da lista.');
- else $('state').textContent='Volte à conexão ou verifique novamente a lista.';
-}
 function wvInvalidatePlaylistView(next){
  if(!next||!rev||next===rev)return;
  requestSerial++;homeCurations={scope:'',results:Object.create(null)};wvHomeRefreshRequest++;
@@ -8310,15 +8539,20 @@ function startMsxHomePreload(){
  var returning=wvReturnItem();
  WvHomePreload.begin($('catalog'),function(){
   return active&&homeView()&&!playing&&!cinemaExitCommitted&&owner===profileDevice&&auth===token
- },function(){
+ },function(action){
   WvHomePreload.readyFocus($('content'),$('topNav').querySelector('[data-nav=home]'),homeFocus);
+  wvPresenceAdopt();
+  if(action)return;
   if(returning){details(returning);return}
-  maybeExpiryNotice()
- // The APK opens the Home with its selected profile; MSX continues to
- // offer its own profile chooser and all profile settings remain available.
- },returning||androidMinimal||wvIsMobile()?[]:profiles,profileId,function(id){
+  wvWelcomeProfile();maybeExpiryNotice()
+ // A single profile keeps the existing Android/mobile fast path. The
+ // same chooser is available on every supported screen with multiple profiles.
+ },returning||((androidMinimal||wvIsMobile())&&profiles.length===1)?[]:profiles,profileId,function(id){
   if(id!==profileId)switchProfile(id)
- },wvCatalogBootStarted?Math.max(0,3500-(Date.now()-wvCatalogBootStarted)):3500);
+ },wvCatalogBootStarted?Math.max(0,3500-(Date.now()-wvCatalogBootStarted)):3500,{
+  sessionLabel:wvSessionLabel(licenseInfo),
+  selectedProfile:currentProfile(), check:wvProfileConflicts, accept:wvPresenceAllow
+ });
  wvCatalogBootStarted=0
 }
 function wvLinkedClear(){
@@ -8382,15 +8616,30 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
   token=d.token;bootBind(d);bootRequest(false);wvSaveDeviceToken(token);
  });
  registration.then(function(){if(cinemaExitCommitted)return;var data={token:token,catalog:false,supports_v3:true,supports_xtream:true,home_warmup:msxCinema,parental_filter:msxCinema,playlist_expiry:true,entry_diagnostics:true};return licenseCheck(data,signal).catch(function(e){if(cinemaExitCommitted||!active||full||e.invalidDevice||e.code&&[502,503,504].indexOf(e.code)<0)throw e;return licenseCheck(data,signal)})}).then(function(d){return full?d:tvIdleStatus(d)}).then(function(d){
+ if(d&&d.status!=='active'){wvVerifiedEntry=null;wvPresenceRelease();if(wvCatalogSync&&wvCatalogSync.active())wvCatalogSync.cancel()}
  if(!d||d.status!=='active'||d.sync_supported!==true||d.playlist_detached||!wvCatalogSync||
     refreshHasPlayback()||cinemaExitCommitted||signal&&signal.aborted)return d;
- var gateToken=token;
+ var gateToken=token;wvVerifiedEntry=d;confirmedLink=true;
+ if(d.force_logout_at&&bootLogout(d)){wvCatalogSync.cancel();return {wvSyncCancelled:true}}
+ if(wvCatalogSync.active())return {wvSyncCancelled:true};
  if(wvSyncDismissed&&wvSyncDismissed.token===gateToken&&wvSyncDismissed.revision===d.revision&&cause!=='manual')
   return {wvSyncCancelled:true};
  wvSyncDismissed=null;
+ if(opening){finishEntryCheck();WvHomePreload.abort(true);show('activation',false)}
  return wvCatalogSync.start({token:gateToken}).then(function(result){
   if(gateToken!==token||cinemaExitCommitted||signal&&signal.aborted)return {wvSyncCancelled:true};
-  if(result.outcome==='back'){wvSyncDismissed={token:gateToken,revision:d.revision};wvCatalogSyncBack();return {wvSyncCancelled:true}}
+  if(result.outcome==='back'){
+   // Reuse only the currently authorized and still-published index.
+   return licenseCheck({token:gateToken,catalog:false,supports_v3:true,supports_xtream:true,playlist_expiry:true},signal).then(function(next){
+    if(token!==gateToken||cinemaExitCommitted||signal&&signal.aborted)return {wvSyncCancelled:true};
+    if(next.status!=='active'||next.playlist_detached||next.catalog_v3)return next;
+    bootBind(next);if(bootLogout(next))return {wvSyncCancelled:true};
+    active=true;licenseInfo=next;initProfiles(next.code);entryAwaiting=true;refreshExpiry(next);
+    wvSyncDismissed={token:gateToken,revision:next.revision};
+    wvLinkedWaiting('Dispositivo ativo. A lista ainda não está disponível.','Verifique novamente quando a sincronização terminar.');
+    return {wvSyncCancelled:true}
+   })
+  }
   if(result.outcome==='superseded')return {wvSyncCancelled:true};
   if(result.outcome!=='ready')return d;
   var revision=result.status.sync_revision;
@@ -9416,11 +9665,15 @@ function showDetachedEntry(d){
  var remoteMessage=session.exit_message;if(remoteMessage&&wvMsxHost){session.exit_message=false;localWrite(bootKey(d.code),session)}active=false;document.body.classList.add('wv-entry-list-detached');
  show('catalog',false);show('activation',true);premiumEntryLogin(!!d.provider_login);
  if(androidMinimal){androidEntryFeedback(remoteMessage?'Sessão encerrada remotamente.':'Você saiu da lista. Entre com outra.');return}
- var check=$('check'),msg=$('wvDetachedEntry');
- if(!msg){msg=el('p','',remoteMessage?'Sessão encerrada remotamente.':'Você saiu da lista. Entre com outra.');msg.id='wvDetachedEntry';msg.setAttribute('role','status');check.parentNode.insertBefore(msg,check)}
+ var check=$('check'),msg=$('wvDetachedEntry'),anchor=check,parent=check.parentNode;
+ // The notice and list choices are rows, not part of the horizontal actions.
+ for(var current=parent;current&&current!==$('activation');current=current.parentNode){
+  if(current.classList&&current.classList.contains('wvCinemaLegacyActions')){anchor=current;parent=current.parentNode;break}
+ }
+ if(!msg){msg=el('p','',remoteMessage?'Sessão encerrada remotamente.':'Você saiu da lista. Entre com outra.');msg.id='wvDetachedEntry';msg.setAttribute('role','status');parent.insertBefore(msg,anchor)}
  $('state').textContent='Escolha uma lista vinculada ou entre com os dados da sua lista Xtream.';
  if(first){
-  var box=el('div');box.id='wvEntryListChoices';$('check').parentNode.insertBefore(box,$('check'));
+  var box=el('div');box.id='wvEntryListChoices';parent.insertBefore(box,anchor);
   post('playlists',{token:token}).then(function(rows){
    if(!detachedEntry)return;
    rows.forEach(function(row){box.appendChild(btn('Ativar '+row.name,function(){
@@ -9515,7 +9768,7 @@ function setSearchOpen(open){
  if(open)$('search').focus();
  if(mobile){wvPhoneSearchOpen(open);wvMobileQueueBackUpdate()}
 }
-function refreshTopClock(){if(liveUnifiedView&&liveUnifiedView.valid())liveUnifiedView.clock();var d=new Date();$('topClock').textContent=d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});if($('entryClock'))$('entryClock').textContent=$('topClock').textContent;paintPlaylistExpiry(licenseInfo)}
+function refreshTopClock(){if(liveUnifiedView&&liveUnifiedView.valid())liveUnifiedView.clock();var d=new Date();$('topClock').textContent=d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});['entryClock','wvAndroidEntryClock','wvCompactEntryClock'].forEach(function(id){var clock=$(id);if(clock&&clock.textContent!==$('topClock').textContent)clock.textContent=$('topClock').textContent});paintPlaylistExpiry(licenseInfo)}
 function expiryText(value){var n=Number(value||0);return n>0&&isFinite(n)?new Date(n*1000).toLocaleDateString('pt-BR'):'Não informada'}
 function expiryWarning(d,now){var rows=[];function add(label,value){var n=Number(value||0),days=Math.ceil((n*1000-now)/86400000);if(n>0&&isFinite(n)&&days<=3)rows.push({label:label,value:n,text:days<=0?'Vencimento atingido':days===1?'Vence em 1 dia':'Vence em '+days+' dias'})}if(d&&d.status==='active'){add('Licença WhoVision',d.expires)}return rows}
 function expiryNoticeKey(d,rows){return String(d.code)+'|'+String(d.playlist_id||'')+'|'+rows.map(function(r){return r.label+':'+r.value+':'+r.text}).join('|')}
@@ -9794,6 +10047,7 @@ function wvBackRestore(origin){
  if(usableFocus(origin.opener))homeFocus(origin.opener)
 }
 function wvBackHandle(){
+ if(WvHomePreload.dismissConflict())return 'handled';
  if(wvCatalogSync&&wvCatalogSync.back())return 'handled';
  if(!wvBackEnabled())return 'handled';
  // Activity-owned native video is dismissed by Android before it consults
@@ -9848,6 +10102,7 @@ function wvBackHandle(){
 }
 window.WhoVisionHandleBack=wvBackHandle;
 window.WhoVisionCanHandleBack=function(){
+ if(WvHomePreload.conflictOpen())return true;
  if(wvCatalogSync&&wvCatalogSync.active())return true;
  return wvBackEnabled()&&!!(playing||
   !$('settingsModal').classList.contains('hidden')||
@@ -9858,6 +10113,7 @@ window.WhoVisionCanHandleBack=function(){
 };
 
 function cinemaBack(){
+ if(WvHomePreload.dismissConflict())return;
  if(wvCatalogSync&&wvCatalogSync.back())return;
  if(cinemaBackLeaving)return;
  if(!$('settingsModal').classList.contains('hidden')){closeSettings();return}
@@ -10781,9 +11037,17 @@ document.addEventListener('keydown',function(e){
   e.preventDefault();if(!e.repeat&&homeVirtualNode.tagName==='BUTTON')homeVirtualNode.click();return
  }
  if(key==='Enter'&&homeNavPending){homeNavCommit();if(!e.repeat&&homeNavAlive()&&document.activeElement.tagName==='BUTTON'){e.preventDefault();document.activeElement.click();return}}if((direction||key==='Enter')&&!document.body.classList.contains('wv-remote'))document.body.classList.add('wv-remote');if(msxVodSearchRemote(e,key)||liveRemoteKey(e)||liveCatalogRemote(e,key)||vodRemoteKey(e,key)){e.preventDefault();e.stopPropagation();return}
- var root=remoteRoot(),a=homeLogicalFocus(),typing=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable;if(root===document&&!typing&&key==='Enter'&&msxVodScheduleKey(e,key,a)){e.preventDefault();e.stopPropagation();return}if((cinemaOnly||root===$('activation'))&&!typing&&key==='Enter'&&e.key!=='Enter'&&!e.repeat&&a&&a.tagName==='BUTTON'&&usableFocus(a)&&root.contains(a)){e.preventDefault();a.click();return}if((cinemaOnly||root===$('activation'))&&!typing&&key==='Enter'&&e.repeat){e.preventDefault();return}if(root===$('activation')&&(key==='ArrowUp'||key==='ArrowDown')){
-  var list=focusTargets(root),index=list.indexOf(a),next=index<0?list[0]:list[index+(key==='ArrowDown'?1:-1)];
-  e.preventDefault();if(next)next.focus();return
+ var root=remoteRoot(),a=homeLogicalFocus(),typing=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable;if(root===document&&!typing&&key==='Enter'&&msxVodScheduleKey(e,key,a)){e.preventDefault();e.stopPropagation();return}if((cinemaOnly||root===$('activation'))&&!typing&&key==='Enter'&&e.key!=='Enter'&&!e.repeat&&a&&a.tagName==='BUTTON'&&usableFocus(a)&&root.contains(a)){e.preventDefault();a.click();return}if((cinemaOnly||root===$('activation'))&&!typing&&key==='Enter'&&e.repeat){e.preventDefault();return}if(root===$('activation')&&direction){
+  var macHelp=$('wvCinemaMacHelp'),verify=$('check');
+  if(macHelp&&((a===verify&&key==='ArrowRight')||
+     (a===macHelp&&(key==='ArrowLeft'||key==='ArrowUp'||key==='ArrowDown')))){
+   e.preventDefault();(a===verify?macHelp:verify).focus();return
+  }
+  if(key==='ArrowUp'||key==='ArrowDown'){
+   var list=focusTargets(root).filter(function(node){return node!==macHelp}),index=list.indexOf(a);
+   var next=index<0?list[0]:list[index+(key==='ArrowDown'?1:-1)];
+   e.preventDefault();if(next)next.focus();return
+  }
  }
  if(current==='profiles'&&root===document&&(key==='ArrowLeft'||key==='ArrowRight')&&a.parentNode===$('wvLayoutChoices')){
   e.preventDefault();var option=key==='ArrowLeft'?a.previousElementSibling:a.nextElementSibling;if(option)remoteFocus(option);return
@@ -10907,7 +11171,16 @@ TV_HOME_PRELOAD = r'''
 .wvHomePreloadBrand{display:block;font-size:62px;font-weight:900;font-style:italic;
   line-height:1.15;letter-spacing:-.055em;margin:0 0 22px}
 .wvHomePreloadBrand span{color:#c396ff}
-.wvHomePreloadTitle{font-size:28px;font-weight:700;margin:0 0 6px}
+.wvHomePreloadTitle{font-size:28px;font-weight:700;margin:0 0 8px}
+.wvHomePreload .wvEntryCrest{display:block;width:66px;height:66px;margin:0 auto 18px;
+ line-height:66px;text-align:center;background:#3e2459;color:#fff;border-radius:17px;font-size:32px;font-weight:bold}
+.wvEntrySessionPill{display:inline-block;margin:22px auto 0;padding:5px 12px;border-radius:18px;
+ background:#23182f;border:1px solid #54396a;color:#eadffa;font:600 13px/1.4 Arial,sans-serif}
+.wvProfileWelcome{position:fixed;z-index:10012;left:50%;bottom:32px;max-width:85vw;
+ transform:translateX(-50%);margin:0;padding:9px 17px;color:#fff;background:#211530;
+ border:1px solid #59406f;border-radius:22px;pointer-events:none;text-align:center;font:600 15px/1.4 Arial,sans-serif}
+.wvProfileWelcome[hidden]{display:none!important}
+@media(max-width:720px){.wvProfileWelcome{bottom:82px}}
 .wvHomePreloadStage{color:#d4bfea;margin:0 0 16px}
 #wvLinkedRetry{min-height:44px;border:2px solid #8546cb;background:#442176;color:#fff}
 #wvLinkedRetry:focus,body.perf-lite #wvLinkedRetry:focus{outline:3px solid #fff;outline-offset:2px;background:#fff;color:#0b0f1a}
@@ -10921,8 +11194,23 @@ body.perf-lite .wvHomePreloadFill,body.wv-light-motion .wvHomePreloadFill{animat
 @media(prefers-reduced-motion:reduce){.wvHomePreloadFill{animation:none;transition:none}}
 .wvEntryProfiles{position:fixed;top:0;right:0;bottom:0;left:0;z-index:10021;display:flex;align-items:center;justify-content:center;display:grid;justify-items:center;
  background:#0b0811 radial-gradient(ellipse at 50% 30%,#25143a 0%,#0b0811 65%);padding:20px;text-align:center}
-.wvEntryProfileBody{width:94vw;max-width:950px;width:950px;max-width:94vw}
-.wvEntryProfileBody h1{margin:0 0 29px;font-size:52px}
+.wvEntryProfileBody{width:94vw;max-width:950px;width:950px;max-width:94vw;display:flex;flex-direction:column;align-items:center}
+.wvEntryProfileBody .wvEntrySessionPill{order:9}
+.wvEntryProfileBody h1{margin:0 0 22px;font-size:42px}
+.wvProfileConflict button:focus{outline:3px solid #fff;outline-offset:3px}
+.wvEntryProfiles{overflow:auto;box-sizing:border-box}
+.wvProfileConflict{position:fixed;z-index:10025;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;
+ justify-content:center;padding:18px;background:#0b0811;box-sizing:border-box;text-align:center;color:#fff}
+.wvProfileConflictCard{width:460px;max-width:100%;padding:22px;box-sizing:border-box;background:#1d1429;
+ border:1px solid #5d4278;border-radius:14px}
+.wvProfileConflictCard h2{position:static;margin:0 0 10px;font-size:25px}
+.wvProfileConflictCard p{margin:0 0 15px;color:#dbcaec}
+.wvProfileConflict button{min-height:44px;margin:4px;padding:8px 14px;border:1px solid #6d5387;
+ background:#30203e;color:#fff;border-radius:8px}
+.wvProfileConflict button:last-child{background:#58358d}
+@media(max-width:720px){.wvEntryProfileBody h1{font-size:28px;margin-bottom:14px}
+ .wvEntryProfileBody .wvHomePreloadBrand{font-size:36px;margin-bottom:16px}
+ .wvEntryProfileChoices .wvEntryProfileChoice{width:100px;margin:6px}.wvEntryProfileChoice .profileAvatar{font-size:30px}}
 .wvEntryProfileChoices{display:flex;flex-wrap:wrap;justify-content:center}
 .wvEntryProfileChoices > * + *{margin-left:22px}
 .wvEntryProfileChoice{display:flex;flex-direction:column;align-items:center;
@@ -10939,13 +11227,37 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
 <script>
 (function(){
  'use strict';
- var run=null, once=false, enterHeld=false;
+ var run=null, once=false, enterHeld=false, conflict=null;
  // Count only actual decode promises and never wait on artwork outside the first viewport.
  // Existing image requests/layout remain owned by the Home renderer.
  function node(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e}
+ function pill(label){
+  return typeof label==='string'&&label?node('span','wvEntrySessionPill',label):null
+ }
+ function confirmUse(yes,no){
+  if(conflict)return;
+  var root=node('section','wvProfileConflict'),box=node('div','wvProfileConflictCard'),
+      h=node('h2','','Este perfil está em uso em outra TV'),previous=document.activeElement;
+  h.id='wvProfileConflictTitle';root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
+  root.setAttribute('aria-labelledby',h.id);
+  box.appendChild(h);box.appendChild(node('p','','O progresso e os favoritos são compartilhados se vocês usarem este perfil ao mesmo tempo.'));
+  var other=node('button','','Escolher outro'),use=node('button','','Usar mesmo assim');
+  other.type=use.type='button';box.appendChild(other);box.appendChild(use);root.appendChild(box);
+  var background=run&&run.picker;if(background)background.setAttribute('aria-hidden','true');
+  conflict={root:root,buttons:[other,use],choose:function(ok){
+   if(!conflict||conflict.root!==root)return;
+   conflict=null;root.parentNode.removeChild(root);
+   if(background)background.removeAttribute('aria-hidden');
+   if(previous&&document.documentElement.contains(previous))previous.focus();
+   if(ok)yes();else if(no)no()
+  }};
+  other.onclick=function(){conflict.choose(false)};use.onclick=function(){conflict.choose(true)};
+  document.body.appendChild(root);other.focus()
+ }
+ function dismissConflict(){if(!conflict)return false;conflict.choose(false);return true}
  function remove(job){
   if(run!==job)return;
-  run=null;clearTimeout(job.deadline);if(job.frame)cancelAnimationFrame(job.frame);
+  run=null;if(conflict&&job.picker)dismissConflict();clearTimeout(job.deadline);if(job.frame)cancelAnimationFrame(job.frame);
   if(job.pickerFrame)cancelAnimationFrame(job.pickerFrame);
   if(job.observer)job.observer.disconnect();
   job.root.removeAttribute('aria-busy');job.root.removeAttribute('inert');
@@ -10962,24 +11274,33 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
   boot.querySelector('.wvHomePreloadStage').textContent=message||'Carregando perfis e catálogo...';
   boot.classList.remove('hidden')
  }
- function begin(root,valid,focus,profiles,last,choose,budget){
+ function begin(root,valid,focus,profiles,last,choose,budget,ux){
   if(once||!root||!document.body)return;
-  once=true;
+  once=true;ux=ux||{};
   var overlay=node('div','wvHomePreload'),card=node('section','wvHomePreloadCard'),
-      brand=node('div','wvHomePreloadBrand','Who'),
-      title=node('p','wvHomePreloadTitle','Carregando conteúdos...'),
-      state=node('p','wvHomePreloadStage','Carregando catálogo'),
+      brand=node('div','wvHomePreloadBrand','Who'),crest=node('div','wvEntryCrest','W'),
+      title=node('p','wvHomePreloadTitle',profiles.length||!ux.selectedProfile?'WhoVision':ux.selectedProfile.name),
+      state=node('p','wvHomePreloadStage','Preparando sua experiência...'),
       bar=node('div','wvHomePreloadBar'),fill=node('span','wvHomePreloadFill');
   overlay.id='wvHomePreload';overlay.setAttribute('role','status');
   overlay.setAttribute('aria-live','polite');overlay.setAttribute('aria-atomic','true');
-  brand.appendChild(node('span','','Vision'));card.appendChild(brand);card.appendChild(title);card.appendChild(state);
-  bar.setAttribute('aria-hidden','true');bar.appendChild(fill);card.appendChild(bar);overlay.appendChild(card);
+  if(!profiles.length&&ux.selectedProfile){
+   var icon=['✦','●','◆','▲','♥','★'][ux.selectedProfile.avatar];
+   if(icon){crest.textContent=icon;crest.style.background=['#7442ba','#286f9b','#ad4279','#258678','#aa6a28','#5a58b6'][ux.selectedProfile.avatar]}
+  }
+  brand.appendChild(node('span','','Vision'));crest.setAttribute('aria-hidden','true');card.appendChild(crest);card.appendChild(title);card.appendChild(state);
+  bar.setAttribute('aria-hidden','true');bar.appendChild(fill);card.appendChild(bar);
+  var loadingPill=pill(ux.sessionLabel);if(loadingPill)card.appendChild(loadingPill);
+  overlay.appendChild(card);
   var picker=node('section','wvEntryProfiles'),panel=node('div','wvEntryProfileBody'),
       profileBrand=brand.cloneNode(true),heading=node('h1','','Quem está assistindo?'),
       choices=node('div','wvEntryProfileChoices'), buttons=[], preferred=0;
   picker.id='wvEntryProfiles';heading.id='wvEntryProfileTitle';
   picker.setAttribute('role','dialog');picker.setAttribute('aria-modal','true');picker.setAttribute('aria-labelledby',heading.id);
-  panel.appendChild(profileBrand);panel.appendChild(heading);panel.appendChild(choices);picker.appendChild(panel);
+  heading.style.position='static';
+  panel.appendChild(profileBrand);panel.appendChild(heading);panel.appendChild(choices);
+  var profilePill=pill(ux.sessionLabel);if(profilePill)panel.appendChild(profilePill);
+  picker.appendChild(panel);
   var current=run={root:root,valid:valid,focus:focus,overlay:overlay,picker:picker,buttons:buttons,label:state,
    fill:fill,stageHost:root.closest('.stage'),stage:1,deadline:0,frame:0,pickerFrame:0,pending:0,total:0,done:0,queued:[],
    seen:[],observer:null,selected:!profiles.length,expired:false,ready:false};
@@ -10994,14 +11315,23 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
    if(profile.id===(activeId||last))preferred=index;
    buttons.push(b);choices.appendChild(b);
    b.onclick=function(){
-    if(run!==current||current.selected||!current.valid())return;
-    current.selected=true;
-    choose(profile.id);
-    current.picker.remove();current.picker=null;
-    if(current.expired||current.ready&&profile.id===last){finish(current);return}
-    // The shared hero and rails are already mounted. A different profile can
-    // add a local Continue rail; give its visible art only the remaining budget.
-    overlay.hidden=false;current.ready=false;schedule(current)
+    if(run!==current||current.selected||current.checking||!current.valid())return;
+    current.checking=true;
+    function use(){
+     current.checking=false;
+     if(run!==current||current.selected||!current.valid())return;
+     current.selected=true;title.textContent=profile.name;crest.textContent=avatar.textContent;
+     crest.style.background=avatar.style.background;
+     choose(profile.id);
+     current.picker.remove();current.picker=null;
+     if(current.expired||current.ready&&profile.id===last){finish(current);return}
+     overlay.hidden=false;current.ready=false;schedule(current)
+    }
+    if(!ux.check){use();return}
+    ux.check(profile.id).then(function(inUse){
+     if(run!==current||!current.valid())return;
+     if(inUse)confirmUse(function(){if(ux.accept)ux.accept(profile.id);use()},function(){current.checking=false});else use()
+    },use)
    }
    });
    current.profilePreferred=preferred;
@@ -11045,7 +11375,7 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
  }
  function stage(next){
   var job=run;if(!job||next<=job.stage)return;job.stage=next;
-  job.label.textContent=next===1?'Carregando catálogo':'Preparando capas';
+  job.label.textContent=next===1?'Carregando catálogo...':'Preparando a Home...';
   job.fill.style.transform='scaleX('+(next===1 ? 0.45 : 0.78)+')'
  }
  function schedule(job){
@@ -11112,6 +11442,14 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
   var e=event.key||'',code=event.keyCode,enter=/^(Enter|OK|Select|Accept|Return)$/.test(e)||code===13;
   var back=/^(Escape|BrowserBack|GoBack|Back|ReturnBack|Backspace)$/.test(e)||[4,8,27,166,461,10009].indexOf(code)!==-1;
   var arrow=/^(Arrow|Left|Right|Up|Down)/.test(e)||[37,38,39,40].indexOf(code)!==-1;
+  if(conflict&&(enter||back||arrow||e==='Tab'||e===' ')){
+   event.preventDefault();event.stopImmediatePropagation();
+   if(event.type!=='keydown'||event.repeat)return;
+   var buttons=conflict.buttons,index=buttons.indexOf(document.activeElement);
+   if(back){dismissConflict();return}
+   if(enter||e===' '){if(index>=0)buttons[index].click();return}
+   buttons[index===0?1:0].focus();return
+  }
   if(enter&&event.type==='keyup'&&enterHeld){enterHeld=false;event.preventDefault();event.stopImmediatePropagation();return}
   if(!run){
    var boot=document.getElementById('entryChecking');
@@ -11125,12 +11463,13 @@ body.wv-cinema-closed .wvHomePreload{display:none!important}
   else if(arrow||e==='Tab'){
    var prev=e==='ArrowLeft'||e==='Left'||code===37||e==='Tab'&&event.shiftKey;
    var supported=e==='Tab'||/^(ArrowLeft|ArrowRight|Left|Right)$/.test(e)||code===37||code===39;
-   if(supported)buttons[(Math.max(pos,0)+(prev?buttons.length-1:1))%buttons.length].focus();
+   if(supported&&buttons.length)buttons[(Math.max(pos,0)+(prev?buttons.length-1:1))%buttons.length].focus();
   }
  }
  window.addEventListener('keydown',block,true);window.addEventListener('keyup',block,true);
  window.addEventListener('pagehide',function(){abort(false)});
  window.WvHomePreload={begin:begin,connecting:connecting,abort:abort,readyFocus:safeFocus,active:function(){return !!run},
+  confirmUse:confirmUse,dismissConflict:dismissConflict,conflictOpen:function(){return !!conflict},
   refreshProfiles:function(profiles,last){if(run&&run.picker&&!run.selected&&run.profileRefresh)run.profileRefresh(profiles,last)}};
 
 })();
@@ -11636,6 +11975,10 @@ body:not(.entry-mode) .stage>.top>.topTools{margin-left:auto!important}
 """
 
 ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace('</head>',TV_WEBOS_LEGACY_CSS+'</head>',1)
+# The public portal QR contains a constant first-party address only; no ID,
+# MAC, pairing PIN, session token, or password is embedded in the TV HTML.
+ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace(
+    'WV_ENTRY_PORTAL_QR', pix_payload.qr_svg_base64('https://tv.whovision.online/admin'))
 ASSETS['msx-tv.html'] = with_sync_screen(with_android_ota(with_movie_details(ASSETS['msx-tv.html'])))
 ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace('</head>', '<script>'+ARTWORK_QUEUE_SCRIPT+'</script></head>',1)
 ASSETS['tv-layout-legacy.html'] = ASSETS['msx-tv.html']
@@ -12120,13 +12463,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)))
         entry_path=urlsplit(self.path).path
         private_entry=(entry_path=='/tv' or entry_path.startswith('/api/device/msx/') or entry_path.startswith('/msx/') or entry_path.startswith('/api/device/profiles')
-            or entry_path.startswith('/api/android/device/') or entry_path==profile_cloud.PATH or entry_path in (
+            or entry_path.startswith('/api/android/device/') or entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH) or entry_path in (
                 '/api/device/register','/api/device/status','/api/device/bootstrap',
                 '/api/device/catalog/summary','/api/device/provider/connect','/api/device/provider/status',
                 '/api/device/playlists','/api/device/playlists/select','/api/device/playlists/detach'))
         if private_entry:
             control='no-store, no-cache, must-revalidate, max-age=0'
-            self.send_header('Cache-Control','private, '+control if entry_path==profile_cloud.PATH else control)
+            self.send_header('Cache-Control','private, '+control if entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH) else control)
             self.send_header('Pragma','no-cache');self.send_header('Expires','0')
             vary=dict.fromkeys(('origin','user-agent'))
             for k,v in (headers or {}).items():
@@ -13468,7 +13811,10 @@ class Handler(BaseHTTPRequestHandler):
                 if version is not None and version!=body.get('version'):
                     raise profile_cloud.Problem(400,'Referência de lista inválida')
                 version=body.get('version')
-            result=profile_cloud.execute(connect,CATALOG_V3,token,version,self.rate,body)
+            if urlsplit(self.path).path==profile_cloud.PRESENCE_PATH:
+                result=profile_cloud.execute_presence(connect,CATALOG_V3,token,version,self.rate,body)
+            else:
+                result=profile_cloud.execute(connect,CATALOG_V3,token,version,self.rate,body)
             return self.send(200,result,headers={'Vary':'Authorization'})
         except profile_cloud.Problem as err:
             return self.send(err.status,{'error':str(err)},headers={'Vary':'Authorization'})
@@ -13480,6 +13826,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(TV_MEDIA_PREFIX):return self.serve_tv_media(path)
             if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
             if PUBLIC_ORIGINS and path!='/health':self.origin()
+            if path==profile_cloud.PRESENCE_PATH:return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'POST'})
             if path==profile_cloud.PATH:return self.profile_cloud_request()
             if path=='/api/android/version':
                 query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
@@ -14059,6 +14406,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.android_device_recovery(self.read_json(4096))
             if path=='/api/android/device/session':
                 return self.android_device_session(self.read_json(4096))
+            if path==profile_cloud.PRESENCE_PATH:
+                if self.command!='POST':return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'POST'})
+                return self.profile_cloud_request(self.read_json(2048))
             if path==profile_cloud.PATH:
                 if self.command not in ('PUT','PATCH'):
                     self.close_connection=True

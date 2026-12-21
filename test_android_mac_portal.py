@@ -152,6 +152,12 @@ class AndroidMacPortalUiTests(unittest.TestCase):
             status,body,_=self.post('/api/admin/update',dict(action='activate',code=MAC,
                 name='Android',days=30,category='monthly',m3u_url=SOURCE),self.admin())
             self.assertEqual(status,200,body)
+            # With multiple known profiles, the shared Cinema chooser opens
+            # directly after activation and keeps the saved profile focused.
+            picker=page.get_by_role('dialog',name='Quem está assistindo?')
+            selected=picker.get_by_role('button',name='Infantil',exact=True)
+            expect(selected).to_be_focused(timeout=12000)
+            page.keyboard.press('Enter')
             self.home(page)
             expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Infantil')
             expect(page.locator('#settingsModal')).to_be_hidden()

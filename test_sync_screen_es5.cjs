@@ -66,7 +66,7 @@ const find=(node,cls)=>node.className===cls?node:node.children.map(n=>find(n,cls
   const status=find(doc.body,'wvCatalogSyncStatus');
   const retry=find(doc.body,'wvCatalogSyncRetry');
   const meter=find(doc.body,'wvCatalogSyncMeter');
-  const live=find(doc.body,'wvCatalogSyncCount').children[0];
+  const live=find(doc.body,'wvCatalogSyncCount').children[1];
   await advance(400);
   await respond(1,'waiting_rate_limit',{retry_after_seconds:4});
   assert.match(status.textContent,/Retomando automaticamente em 4 s/);

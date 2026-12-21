@@ -3,34 +3,56 @@
 CSS = r"""
 .wvCatalogSync{position:fixed;z-index:2147483000;top:0;right:0;bottom:0;left:0;
  display:flex;align-items:center;justify-content:center;overflow:auto;
- box-sizing:border-box;padding:12px 0;background:#080a12;color:#f5f2ff;font-family:Arial,sans-serif}
+ box-sizing:border-box;padding:16px 0;background:#080a12;
+ background:#080a12 radial-gradient(ellipse at 50% 45%,#241636 0%,#110c1c 48%,#080a12 78%);
+ color:#f7f2ff;font-family:Arial,sans-serif}
 .wvCatalogSync[hidden],.wvCatalogSync [hidden]{display:none!important}
+.wvCatalogSync:focus{outline:none}
 .wvCatalogSyncPanel{position:relative;display:block;flex:0 0 auto;box-sizing:border-box;
- width:560px;max-width:92%;margin:auto;padding:28px 24px;
- background:#151121;border:1px solid #3f2d59;border-radius:16px}
-.wvCatalogSyncBrand{font-weight:bold;font-size:23px;color:#ede4ff;margin:0 0 18px}
+ width:460px;max-width:92%;margin:auto;padding:22px 24px;text-align:center}
+.wvCatalogSyncAvatar{display:block;box-sizing:border-box;width:88px;height:88px;
+ margin:0 auto 16px;border-radius:22px;border:2px solid #b882ff;
+ background:#302046;box-shadow:0 0 22px rgba(146,82,238,.26);
+ font:bold 34px/84px Arial,sans-serif;color:#fff;text-align:center}
+.wvCatalogSyncBrand{font-weight:bold;font-size:23px;line-height:1.2;color:#f5eeff;
+ margin:0 0 16px;word-wrap:break-word}
 .wvCatalogSyncPanel .wvCatalogSyncTitle{position:static;display:block;box-sizing:border-box;
- padding:0;margin:0 0 12px;line-height:1.23;font-size:26px;font-weight:bold;
- word-wrap:break-word}
-.wvCatalogSyncStatus{font-size:16px;line-height:1.4;min-height:1.4em;margin:0 0 16px;color:#e4d9fb;word-wrap:break-word}
-.wvCatalogSyncMeter{height:10px;border-radius:10px;overflow:hidden;background:#34284a}
-.wvCatalogSyncBar{width:0;height:100%;background:#ae8aff}
-.wvCatalogSyncPercent{display:block;height:20px;line-height:20px;margin:4px 0 14px;color:#dfcbff;text-align:right}
-.wvCatalogSyncCounts{display:flex;margin:0 -4px 18px}
-.wvCatalogSyncCount{flex:1 1 0;min-width:0;margin:0 4px;padding:10px 3px;
- font-size:14px;text-align:center;background:#221a34;border-radius:6px}
-.wvCatalogSyncCount strong{display:block;font-size:20px;margin-bottom:4px;color:#f7efff}
-.wvCatalogSyncActions{display:flex;flex-wrap:wrap;margin:-4px}
-.wvCatalogSyncActions button{min-width:110px;min-height:48px;margin:4px;padding:8px 14px;
+ padding:0;margin:0 0 8px;font-size:21px;line-height:1.25;font-weight:bold;word-wrap:break-word}
+.wvCatalogSyncSpinner{display:block;width:18px;height:18px;box-sizing:border-box;margin:0 auto 8px;
+ border:2px solid #51406a;border-top-color:#d0a9ff;border-radius:50%;animation:wvCatalogSpin 1s linear infinite}
+@keyframes wvCatalogSpin{to{transform:rotate(360deg)}}
+.wvCatalogSyncError .wvCatalogSyncSpinner{display:none}
+body.perf-lite .wvCatalogSyncSpinner,body.wv-light-motion .wvCatalogSyncSpinner{animation:none}
+.wvCatalogSyncStatus{font-size:15px;line-height:1.4;min-height:1.4em;margin:0 0 12px;
+ color:#e2d5f6;word-wrap:break-word}
+.wvCatalogSyncMeter{position:relative;width:260px;max-width:100%;height:3px;margin:auto;
+ border-radius:3px;overflow:hidden;background:#3b2f52;text-align:left}
+.wvCatalogSyncBar{height:100%;background:#b88cff}
+.wvCatalogSyncIndeterminate .wvCatalogSyncBar{width:28%;transform:translateX(0);
+ animation:wvCatalogSweep 1.5s ease-in-out infinite alternate}
+.wvCatalogSyncMeter:not(.wvCatalogSyncIndeterminate) .wvCatalogSyncBar{transition:width .18s ease}
+@keyframes wvCatalogSweep{from{transform:translateX(0)}to{transform:translateX(257%)}}
+.wvCatalogSyncPercent{display:block;min-height:16px;margin:6px 0 0;
+ color:#cfb7f0;font-size:12px;line-height:16px;font-variant-numeric:tabular-nums}
+.wvCatalogSyncSession{display:inline-block;max-width:100%;box-sizing:border-box;
+ margin:8px auto 0;padding:5px 10px;border:1px solid #51406b;border-radius:24px;
+ background:#241831;color:#eadcfb;font-size:12px;line-height:1.25;word-wrap:break-word}
+.wvCatalogSyncCounts{position:absolute;overflow:hidden;width:1px;height:1px;
+ margin:-1px;padding:0;border:0;clip:rect(0,0,0,0);white-space:nowrap}
+.wvCatalogSyncActions{display:flex;justify-content:center;flex-wrap:wrap;margin:12px -4px -4px}
+.wvCatalogSyncActions button{min-width:110px;min-height:44px;margin:4px;padding:8px 14px;
  border:1px solid #685487;border-radius:7px;background:#241a38;color:#fff;
  font:600 15px Arial,sans-serif;cursor:pointer}
 .wvCatalogSyncActions button.wvCatalogSyncRetry{background:#6845ad;border-color:#9f7de7}
 .wvCatalogSyncActions button:disabled{opacity:.55;cursor:default}
 .wvCatalogSyncActions button:focus{outline:3px solid #fff;outline-offset:2px}
-@media(max-width:420px){.wvCatalogSyncPanel{padding:20px 15px}.wvCatalogSyncPanel .wvCatalogSyncTitle{font-size:22px}
- .wvCatalogSyncCount{font-size:13px}.wvCatalogSyncCount strong{font-size:18px}}
-@media(max-height:500px){.wvCatalogSyncPanel{padding-top:14px;padding-bottom:14px}
- .wvCatalogSyncBrand,.wvCatalogSyncStatus,.wvCatalogSyncCounts{margin-bottom:10px}}
+.wvCatalogSyncError .wvCatalogSyncIndeterminate .wvCatalogSyncBar{display:none}
+@media(max-width:420px),(max-height:500px){.wvCatalogSyncPanel{padding:16px 14px}
+ .wvCatalogSyncAvatar{width:70px;height:70px;font-size:27px;line-height:66px;margin-bottom:12px}
+ .wvCatalogSyncBrand{font-size:21px;margin-bottom:12px}}
+@media(prefers-reduced-motion:reduce){
+ .wvCatalogSyncSpinner,.wvCatalogSyncIndeterminate .wvCatalogSyncBar{animation:none}
+ .wvCatalogSyncMeter:not(.wvCatalogSyncIndeterminate) .wvCatalogSyncBar{transition:none}}
 """
 
 JS = r"""
@@ -52,31 +74,34 @@ function node(tag,cls,value){
 }
 function finite(value){return typeof value==='number'&&isFinite(value)}
 function create(opts){
- var root,panel,status,meter,bar,percent,retry,back,counters=[],previous,
+ var root,panel,avatar,brand,status,meter,bar,percent,session,actions,retry,back,counters=[],previous,
    generation=0,run=null,delay=Math.max(400,Number(opts.pollMs)||1000);
  var later=opts.setTimer||win.setTimeout.bind(win),clear=opts.clearTimer||win.clearTimeout.bind(win);
  var now=opts.now||Date.now;
  function build(){
   if(root)return;
   root=node('section','wvCatalogSync');root.id='wvCatalogSync';root.hidden=true;
-  root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
+  root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');root.tabIndex=-1;
   root.setAttribute('aria-labelledby','wvCatalogSyncTitle');
   panel=node('div','wvCatalogSyncPanel');root.appendChild(panel);
-  panel.appendChild(node('p','wvCatalogSyncBrand','WhoVision'));
+  avatar=node('span','wvCatalogSyncAvatar','W');avatar.setAttribute('aria-hidden','true');panel.appendChild(avatar);
+  brand=node('p','wvCatalogSyncBrand','WhoVision');panel.appendChild(brand);
   // Keep the title in normal flow, independent of the route's heading styles.
   var title=node('div','wvCatalogSyncTitle','Sincronizando lista');title.id='wvCatalogSyncTitle';
   title.setAttribute('role','heading');title.setAttribute('aria-level','1');panel.appendChild(title);
+  var spinner=node('span','wvCatalogSyncSpinner');spinner.setAttribute('aria-hidden','true');panel.appendChild(spinner);
   status=node('p','wvCatalogSyncStatus');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
   panel.appendChild(status);meter=node('div','wvCatalogSyncMeter');meter.setAttribute('role','progressbar');
   meter.setAttribute('aria-label','Progresso da sincronização');meter.setAttribute('aria-valuemin','0');meter.setAttribute('aria-valuemax','100');
   bar=node('div','wvCatalogSyncBar');meter.appendChild(bar);panel.appendChild(meter);
   percent=node('span','wvCatalogSyncPercent');percent.setAttribute('aria-hidden','true');panel.appendChild(percent);
-  var counts=node('div','wvCatalogSyncCounts');panel.appendChild(counts);
+  session=node('p','wvCatalogSyncSession');session.hidden=true;panel.appendChild(session);
+  var counts=node('div','wvCatalogSyncCounts');counts.setAttribute('aria-label','Itens da lista');panel.appendChild(counts);
   ['Ao vivo','Filmes','Séries','Categorias'].forEach(function(label){
-   var group=node('div','wvCatalogSyncCount'),number=node('strong','', '—');group.appendChild(number);
-   group.appendChild(node('span','',label));counts.appendChild(group);counters.push(number)
+   var group=node('div','wvCatalogSyncCount'),number=node('strong','', '—');
+   group.appendChild(node('span','',label+': '));group.appendChild(number);counts.appendChild(group);counters.push(number)
   });
-  var actions=node('div','wvCatalogSyncActions');panel.appendChild(actions);
+  actions=node('div','wvCatalogSyncActions');actions.hidden=true;panel.appendChild(actions);
   retry=node('button','wvCatalogSyncRetry','Tentar novamente');retry.type='button';retry.hidden=true;
   retry.onclick=function(){if(run&&run.failed&&!retry.disabled&&remaining(run)===0){
    var current=run;current.failed=false;current.failures=0;
@@ -89,7 +114,7 @@ function create(opts){
  }
  function focus(target){try{target.focus({preventScroll:true})}catch(e){target.focus()}}
  function key(e){
-  if(!run)return;
+  if(!run||!root||root.hidden)return;
   var k=e.key,code=e.keyCode||e.which,controls=root.contains(doc.activeElement);
   var goBack=backCodes[code]||k==='Escape'||k==='BrowserBack'||k==='GoBack'||k==='Backspace';
   var change=/^Arrow(Up|Down|Left|Right)$/.test(k||'')||code>=37&&code<=40||k==='Tab'||code===9;
@@ -97,6 +122,7 @@ function create(opts){
   if(goBack||change||accept||!controls){
    e.preventDefault();e.stopImmediatePropagation();
    if(goBack){if(!e.repeat)onBack();return}
+   if(actions.hidden){focus(root);return}
    if(change){focus(!retry.hidden&&!retry.disabled&&doc.activeElement!==retry?retry:back);return}
    if(accept&&!e.repeat){if(!retry.hidden&&doc.activeElement===retry){if(!retry.disabled)retry.click()}else back.click()}
   }
@@ -122,12 +148,36 @@ function create(opts){
   }
   refresh()
  }
+ function updatePresentation(){
+  var info={};
+  try{if(typeof opts.presentation==='function')info=opts.presentation()||{}}catch(ignore){}
+  var profile=text(info.profileName).trim().slice(0,48),label=text(info.sessionLabel).trim().slice(0,64);
+  var mark=profile?profile.split(/\s+/).slice(0,2).map(function(word){
+   // Avoid drawing half of a UTF-16 surrogate pair as a profile monogram.
+   return /^[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(word)?word.slice(0,2):word.charAt(0)
+  }).join('').toUpperCase():'W';
+  var index=info.profileAvatar,icon=profile&&typeof index==='number'&&index%1===0&&index>=0&&index<6;
+  if(icon)mark=['✦','●','◆','▲','♥','★'][index];
+  if(avatar.textContent!==mark)avatar.textContent=mark;
+  avatar.style.backgroundColor=icon?['#7442ba','#286f9b','#ad4279','#258678','#aa6a28','#5a58b6'][index]:'';
+  if(brand.textContent!==(profile||'WhoVision'))brand.textContent=profile||'WhoVision';
+  if(session.textContent!==label)session.textContent=label;
+  session.hidden=!label
+ }
  function show(current,result){
   var first=!root||root.hidden;build();
   if(first){previous=doc.activeElement;root.hidden=false}
+  updatePresentation();
   var stage=result&&result.stage||'connecting',counts=result&&result.counts||{};
   var error=stage==='error'||stage==='failed',waiting=stage==='waiting_rate_limit';
   var label=error?(text(result.error_message)||stages.error):(text(result&&result.stage_label)||stages[stage]||stages.connecting);
+  if(error&&/\(429\)/.test(label))label=label.replace(/\s*Tente novamente em \d+\s*s\.?$/,'');
+  var fallback=error&&text(result.fallback_revision)&&(result.error_code==='storage'||result.error_code==='catalog_capacity');
+  if(fallback){
+   counts=result.fallback_counts||{};
+   label=(result.error_code==='storage'?'Não houve espaço para atualizar.':'A lista excedeu o limite de sincronização.')+
+     ' A lista anterior continua disponível.'
+  }
   var seconds=result&&result.retry_after_seconds;
   if(error||waiting){
    if(finite(seconds))current.deadline=now()+Math.max(0,Math.ceil(seconds))*1000;
@@ -138,16 +188,20 @@ function create(opts){
   var shown=finite(current.progress)?current.progress:null;
   if(shown===null){meter.removeAttribute('aria-valuenow');meter.setAttribute('aria-valuetext','Em andamento')}
   else {meter.setAttribute('aria-valuenow',String(shown));meter.removeAttribute('aria-valuetext')}
-  bar.style.width=(shown===null?0:shown)+'%';percent.textContent=shown===null?'':shown+'%';
+  meter.className='wvCatalogSyncMeter'+(shown===null?' wvCatalogSyncIndeterminate':'');
+  root.className='wvCatalogSync'+(error?' wvCatalogSyncError':'');
+  bar.style.width=shown===null?'':shown+'%';percent.textContent=shown===null?'':shown+'%';
   ['live','movies','series','categories'].forEach(function(key,index){
    var value=counts[key];
-   if(!finite(value)&&finite(result&&result[key]))value=result[key];
+   if(!fallback&&!finite(value)&&finite(result&&result[key]))value=result[key];
    if(finite(value)&&value>=0)current.counts[key]=value;
+   else if(fallback)delete current.counts[key];
    counters[index].textContent=finite(current.counts[key])?String(Math.floor(current.counts[key])):'—'
   });
-  var hadRetry=!retry.hidden;
-  retry.hidden=!error;updateCountdown(current,stage,label);
-  if(error&&!hadRetry&&!retry.disabled)focus(retry);else if(first||hadRetry&&!error)focus(back)
+  var hadActions=!actions.hidden;
+  actions.hidden=!error;retry.hidden=!error;updateCountdown(current,stage,label);
+  if(error&&(!hadActions||first))focus(retry.disabled?back:retry);
+  else if(first||hadActions&&!error)focus(root)
  }
  function settle(current,outcome,result){
   clearCountdown(current);

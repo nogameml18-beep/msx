@@ -63,8 +63,8 @@ class TvHomePreloadTests(unittest.TestCase):
         page.keyboard.press('Enter')
         loader=page.locator('#wvHomePreload')
         expect(loader).to_be_visible()
-        expect(loader.locator('.wvHomePreloadTitle')).to_have_text('Carregando conteúdos...')
-        expect(loader.locator('.wvHomePreloadStage')).to_have_text('Carregando catálogo')
+        expect(loader.locator('.wvHomePreloadTitle')).to_have_text('Principal')
+        expect(loader.locator('.wvHomePreloadStage')).to_have_text('Preparando sua experiência...')
         page.keyboard.press('ArrowRight')
         page.keyboard.press('Enter')
         expect(loader).to_be_visible()
@@ -85,7 +85,7 @@ class TvHomePreloadTests(unittest.TestCase):
         self.assertEqual(errors,[])
         if not stalled:
             expect(page.locator('.homeHero h1')).to_be_visible()
-            self.assertIn('Preparando capas',page.evaluate('preloadSamples'))
+            self.assertIn('Preparando a Home...',page.evaluate('preloadSamples'))
             expect(page.locator('.homeHero img[fetchpriority=high]')).to_have_count(1)
         else:
             elapsed=page.evaluate('performance.now()')-phase

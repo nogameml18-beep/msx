@@ -32,7 +32,7 @@ function wvParityProfileScope(){
 }
 if(wvParityProfileScope())window.WvParityProfileLaunch=function(action){
  if(!active||playing||action!=='add'&&action!=='manage')return;
- profileScreen();
+ go('profiles');
  if(action==='add'){if(profiles.length<5)profileForm(null);return}
  var control=$('content').querySelector('.wvProfileManage');if(control){control.click();control.focus()}
 };
@@ -97,7 +97,7 @@ def with_tv_parity_home(html):
         ("  root.setAttribute('aria-busy','true');root.setAttribute('inert','');",
          STARTUP+"  root.setAttribute('aria-busy','true');root.setAttribute('inert','');"),
         ("  remove(job);if(job.valid())job.focus()",
-         "  remove(job);if(job.valid()){job.focus();if(job.profileAction&&window.WvParityProfileLaunch)window.WvParityProfileLaunch(job.profileAction)}"),
+         "  remove(job);if(job.valid()){job.focus(job.profileAction);if(job.profileAction&&window.WvParityProfileLaunch)window.WvParityProfileLaunch(job.profileAction)}"),
         ("  var buttons=run.buttons,pos=buttons.indexOf(document.activeElement);",
          r"""
   var actions=run.profileActions||[],isAction=actions.indexOf(document.activeElement),vertical=/^(?:Arrow)?(?:Up|Down)$/.test(e)||code===38||code===40;
