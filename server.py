@@ -12712,6 +12712,7 @@ class Handler(BaseHTTPRequestHandler):
                         'id':index,'kind':kind,'name':movie_meta.text(movie_meta.series_title(name) if series else name),
                         'category':group,'group':group,'category_name':group,'logo':record.get('logo',''),
                         'poster':record.get('poster'),'cover':record.get('cover'),'stream_icon':record.get('stream_icon'),
+                        '_provider_posters':record.get('_provider_posters'),
                         'year':record.get('year'),'cast':record.get('cast') or record.get('actors'),
                         'original_title':record.get('original_title'), '_provider_metadata':record}
             item=legacy_row(raw[ix],ix)
@@ -12750,7 +12751,7 @@ class Handler(BaseHTTPRequestHandler):
             if artwork_only:
                 item=catalog.store.item_metadata(owner,revision,seq,kind='movie')
             else:
-                item,candidates=catalog.store.movie_metadata(owner,revision,seq,parental_filter=parental)
+                item,candidates=catalog.store.movie_metadata(owner,revision,seq,parental_filter=parental,actor_artwork=actor_requested)
             if not item:return self.send(404,{'error':'Filme não encontrado'})
         name_group=item.get('category_name') or item.get('category')
         if parental and adult_category(name_group):return self.send(403,{'error':'Categoria protegida'})
@@ -12915,9 +12916,31 @@ class Handler(BaseHTTPRequestHandler):
                     key=movie_meta.title_key(name)
                 if not key or key in shown or not when(row,key,year):continue
                 cover=thumb=''
-                for field in ('_relay_logo','poster','cover','logo','stream_icon'):
-                    cover,thumb=artwork(row.get(field))
-                    if cover or thumb:break
+                alternatives=[]
+                artworks=[row.get(field) for field in ('_relay_logo','poster','cover','logo','stream_icon')]
+                if is_actor and isinstance(row.get('_provider_posters'),list):
+                    extra=row['_provider_posters'][:6]
+                    # Xtream's canonical provider order; M3U retains its
+                    # primary separately and stores only subsequent aliases.
+                    if row.get('direct'):artworks=extra+artworks
+                    else:artworks+=extra
+                visited=set()
+                for raw_art in artworks:
+                    if not isinstance(raw_art,str) or raw_art in visited:continue
+                    visited.add(raw_art)
+                    picture,grant=artwork(raw_art)
+                    # Always use a scoped JPEG for provider-origin art in
+                    # actor results. Only the public TMDB CDN may be direct.
+                    if is_actor:picture=movie_meta.public_tmdb_art(picture)
+                    if not (picture or grant):continue
+                    if not (cover or thumb):
+                        cover,thumb=picture,grant
+                        if not is_actor:break
+                    else:
+                        source_art=grant or picture
+                        if source_art not in alternatives and source_art not in (cover,thumb):
+                            alternatives.append(source_art)
+                            if len(alternatives)==3:break
                 tmdb_poster=match.poster(row) if is_actor else ''
                 if tmdb_poster and not static_url(tmdb_poster,private,tmdb=True):tmdb_poster=''
                 episode_name=movie_meta.text(row.get('name'),240,private) if series and not is_actor and row.get('seq') else ''
@@ -12927,6 +12950,7 @@ class Handler(BaseHTTPRequestHandler):
                 label=movie_meta.text(group,160,private)
                 row.update(name=name,kind='movie' if is_actor or not series else 'series',version=revision,year=year,logo=cover,
                            thumb=thumb,category_name=label,group=label)
+                if alternatives:row['poster_alternates']=alternatives
                 if tmdb_poster:row['tmdb_poster']=tmdb_poster
                 if not row.get('direct'):row['category']=label
                 shown.add(key)
@@ -15099,6 +15123,10 @@ class Handler(BaseHTTPRequestHandler):
                         if not d.get('supports_v3'):return self.send(409,{'error':'Atualize o player para o catálogo V3'})
                     else:
                         result['items']=json.loads(legacy_playlist)
+                        # Raw provider alternatives are for the authorized
+                        # movie-details relay; never include them in the TV catalog.
+                        for item in result['items']:
+                            if isinstance(item,dict):item.pop('_provider_posters',None)
                         if catalog is not None and d.get('artwork_thumbs') is True:
                             scope=(r['code'],owner,'legacy:'+str(legacy_revision)+':'+str(r['force_logout_at']))
                             legacy_artwork_fields=(

@@ -77,13 +77,15 @@ def parse_extinf(line, source_url=None):
     name=clean_provider_text(line[delim+1:]) if delim>=0 else ''
     name=name or attrs.get('tvg-name') or 'Sem título'
     group=attrs.get('group-title') or 'Sem categoria'
-    logo=''
+    posters=[]
     for key in ('tvg-logo','logo','poster','cover','stream_icon','stream-icon'):
         if attrs.get(key):
-            logo=provider_url(attrs[key],source_url,limit=2048)
-            if logo:
-                break
+            url=provider_url(attrs[key],source_url,limit=2048)
+            if url and url not in posters:posters.append(url)
+            if len(posters)==4:break
+    logo=posters[0] if posters else ''
     fields={}
+    if len(posters)>1:fields['_provider_posters']=posters[1:]
     for key,aliases in _PROVIDER_FIELDS.items():
         value=next((attrs[a] for a in aliases if attrs.get(a)),None)
         if value:fields[key]=value[:4000 if key=='plot' else 400]
@@ -610,7 +612,7 @@ class CatalogStore:
             if not row or (kind and row['kind']!=kind):return None
             return dict(row,_provider_metadata=self._provider_metadata(db,storage,seq))
 
-    def movie_metadata(self,owner,revision,seq,*,parental_filter=False):
+    def movie_metadata(self,owner,revision,seq,*,parental_filter=False,actor_artwork=False):
         """A bounded local candidate window, without playback URLs or credentials."""
         with self.connect() as db:
             db.execute('BEGIN')
@@ -629,6 +631,17 @@ class CatalogStore:
             for filter,args,limit in ((' AND i.category=?',(item['category'],),180),('',(),660)):
                 for row in db.execute(sql+scope+filter+' ORDER BY i.seq LIMIT ?', (storage,*args,limit)):
                     known.setdefault(row['seq'],dict(row))
+            if actor_artwork and known:
+                # Attach private artwork once, without walking private media URLs
+                # or loading all provider metadata into the short related window.
+                for start in range(0,len(known),400):
+                    sequences=list(known)[start:start+400]
+                    marks=','.join('?' for _ in sequences)
+                    for value in db.execute("SELECT seq,json_extract(info,'$._provider_posters') AS posters "
+                            "FROM catalog_provider_metadata WHERE version=? AND seq IN ("+marks+")",
+                            (storage,*sequences)):
+                        if value['posters']:
+                            known[value['seq']]['_provider_posters']=json.loads(value['posters'])
             return item,list(known.values())
 
     def movie_actor_candidates(self,owner,revision,match,*,timeout=.75,limit=72):
@@ -649,6 +662,8 @@ class CatalogStore:
                 for raw in db.execute(sql,(active['storage_id'],)):
                     row=dict(raw)
                     if match(row):
+                        posters=self._provider_metadata(db,active['storage_id'],row['seq']).get('_provider_posters')
+                        if posters:row['_provider_posters']=posters
                         found.append(row)
                         if len(found)>=limit:return found,False
                 return found,True

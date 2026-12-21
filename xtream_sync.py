@@ -305,7 +305,7 @@ def _rows(kind,raw,names,*,category=None,strict=True):
         if not SAFE_ID.fullmatch(ident) or not isinstance(row.get('name'),str) or not row['name'].strip():
             return None
         if kind=='movie' and not SAFE_EXT.fullmatch(str(row.get('container_extension') or 'mp4')):return None
-        fields=('name','title','original_title','stream_icon','cover','poster','logo','num','channel_number',
+        fields=('name','title','original_title','stream_icon','cover','cover_big','movie_image','poster','logo','num','channel_number',
                 'added','last_modified','year','releaseDate','releasedate','rating','rating_5based','genre',
                 'duration','plot','backdrop_path','backdrop','backdrops','seasons_count','season_count','seasons',
                 'container_extension','tmdb_id','cast','actors','director','resolution','width','height',
