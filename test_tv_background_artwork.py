@@ -10,13 +10,14 @@ import server
 class TvBackgroundArtworkTests(unittest.TestCase):
     def test_remote_idle_gates_and_shares_two_offscreen_slots(self):
         html = server.ASSETS['msx-tv.html']
-        art = html[html.index('function activateDeferredPoster('):html.index('function homeDeferCover(')]
+        art = html[html.index('function wvSchedulePoster('):html.index('function homeDeferCover(')]
         state = html[html.index('var tvArrowAt='):html.index('function homeQuietFlush(')]
         polling = html[html.index('function tvBackgroundPaused('):html.index('cinemaClockPoll=setInterval(')]
         probe = """
 const {strict:assert}=require('assert');
 let now=100,homeCameraQuiet=550,tv=true,playing=false,cinemaExitCommitted=false;
 let document={activeElement:null},performance={now:()=>now};
+let rev='r1',profileDevice='p1',token='session',window={};
 const tvEnabled=()=>tv,homeLogicalFocus=()=>document.activeElement;
 let releaseStatus;
 const homeWhenQuiet=()=>new Promise(resolve=>{releaseStatus=resolve});
@@ -61,6 +62,23 @@ function mockImg(){
  go(690);assert.equal(seen,1);
  go(4550);await b;await c;
  assert.equal(second.src,undefined);assert.equal(third.src,undefined);
+ assert.equal(tvPosterPrefetch.length,0);
+ // An image with no src reports complete=true in Chromium. The real
+ // offscreen lane must await the bounded scheduler, not that DOM flag.
+ let flights=[];
+ window.WvArtworkQueue={shared:{image:(img,src,valid)=>new Promise(resolve=>{
+     flights.push({resolve,valid});assert(valid());img.src=src;
+ })}};
+ const fourth=mockImg(),fifth=mockImg(),sixth=mockImg();
+ fourth.complete=fifth.complete=sixth.complete=true;
+ const d=tvWarmOffscreenPoster(fourth),e=tvWarmOffscreenPoster(fifth);
+ await Promise.resolve();
+ assert.equal(flights.length,2);
+ assert.equal(tvWarmOffscreenPoster(sixth),null);
+ assert.equal(tvPosterPrefetch.length,2);
+ flights[0].resolve(true);await d;
+ assert.equal(tvPosterPrefetch.length,1);
+ flights[1].resolve(true);await e;
  assert.equal(tvPosterPrefetch.length,0);
 })().catch(error=>{console.error(error);process.exitCode=1});
 """

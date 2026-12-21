@@ -42,6 +42,8 @@ async function exerciseGrid() {
     cats,data,catButtons:buttons,byKey:Object.create(null),totalUnified:0,
     shell:{querySelector:()=>null},session:{extras:{},choices:{}},
     token:'local',version:'v',direct:false,valid:()=>true,itemKey:i=>i.seq,
+    categoryTimer:0,categoryRunning:false,categoryCoolingUntil:0,categoryQueue:[],mode:'all',
+    catalogRows:()=>Object.values(data).flat(),clearTimeout:()=>{},
     setTimeout:fn=>fn(),
     boundedCheck: async (path,args)=>{
       assert.equal(path,'catalog/page');
@@ -60,7 +62,7 @@ async function exerciseGrid() {
     section('function liveUnifiedGroupKey(i)','function liveUnifiedScoped(')+
     section('function forceKey(r)','function liveFavs()')+
     section('function updateCounts(){\n  Object.keys(catButtons)','function catButton(key,name)')+
-    section('function load(cat){\n  if(data[cat.key])','function populateAll()'),grid);
+    section('function pumpCategories(){','function populateAll()'),grid);
   for(const cat of cats){
     const rows=await grid.load(cat);
     assert.equal(rows.length,2);
@@ -85,7 +87,7 @@ async function exerciseGrid() {
 exerciseGrid().catch(e=>{console.error(e);process.exitCode=1});
 
 const vod = vm.createContext({auth:'local',version:'v',kind:'movie',sortKeys:['az'],
-  effectiveSort:()=>0,byCategory:{},term:''});
+  effectiveSort:()=>0,byCategory:{},categoryIndex:new Map(),term:''});
 vm.runInContext(source.slice(source.indexOf('function pageParams(offset){'),
   source.indexOf('function loadPage(offset){',source.indexOf('function pageParams(offset){'))),vod);
 for (const kind of ['movie','series']) {
@@ -93,5 +95,8 @@ for (const kind of ['movie','series']) {
   const name='| Cinema / Ação + Sci-Fi & Drama | 4K';
   vod.selected='group:'+name;
   assert.equal(context.wvCategoryLabel(name),'Cinema / Ação + Sci-Fi & Drama | 4K');
-  assert.equal(JSON.parse(JSON.stringify(vod.pageParams(0))).category,name);
+  vod.categoryIndex.set(name,{cat_key:'cat:'+kind});
+  const request=JSON.parse(JSON.stringify(vod.pageParams(0)));
+  assert.equal(request.category,name);
+  assert.equal(request.cat_key,'cat:'+kind);
 }

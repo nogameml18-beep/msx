@@ -91,22 +91,22 @@ https://example.invalid/live/source/5.m3u8
                 expect(trigger).to_have_text('Todos')
                 trigger.tap()
                 modal=page.get_by_role('dialog',name='Categorias de canais')
-                hbo_before=modal.get_by_role('button',name='HBO / + &',exact=True)
+                hbo_before=modal.get_by_role('button',name='| HBO / + & 3',exact=True)
                 expect(hbo_before).to_be_visible()
                 hbo_identity=hbo_before.element_handle()
                 self.assertEqual(len(pending),1)
                 pending.pop().continue_()
                 expect(trigger).to_have_text('Todos 5')
-                hbo=modal.get_by_role('button',name='HBO / + & 2',exact=True)
+                hbo=modal.get_by_role('button',name='| HBO / + & 2',exact=True)
                 self.assertTrue(hbo.evaluate('(button, original)=>button===original',hbo_identity))
                 event=modal.get_by_role('button',name='CANAIS | 4K UHD 2',exact=True)
                 expect(hbo.locator('small')).to_have_text('2')
                 expect(event.locator('small')).to_have_text('2')
                 hbo.tap()
                 expect(page.locator('.liveChannels .channelButton')).to_have_count(2)
-                expect(trigger).to_have_text('HBO / + & 2')
+                expect(trigger).to_have_text('| HBO / + & 2')
                 trigger.tap()
-                modal.get_by_role('button',name='Filmes Legendados 1',exact=True).tap()
+                modal.get_by_role('button',name='| Filmes Legendados 1',exact=True).tap()
                 expect(page.locator('.liveChannels .channelButton')).to_have_count(1)
                 expect(page.locator('.liveChannels .channelButton')).to_have_text(
                     re.compile(r'Canal Clássicos'))
@@ -140,7 +140,7 @@ https://example.invalid/series/user/pass/2.mp4
             self.assertEqual(result['total'],1)
             self.assertEqual(result['items'][0]['category'],name)
 
-    def test_category_that_became_empty_goes_back_to_all(self):
+    def test_empty_live_category_shows_retry_and_all_remains_available(self):
         owner=self.device['code']
         store=server.CATALOG_V3.store
         with store.connect() as db:
@@ -166,7 +166,12 @@ https://example.invalid/live/source/8.m3u8
         trigger=page.locator('.wvLivePhoneFilters button').first
         expect(trigger).to_have_text('Todos 1')
         trigger.tap()
-        page.get_by_role('dialog',name='Categorias de canais').get_by_role('button',name='HBO 0',exact=True).tap()
+        modal=page.get_by_role('dialog',name='Categorias de canais')
+        modal.get_by_role('button',name='| HBO 0',exact=True).tap()
+        expect(page.get_by_text('Nenhum canal nesta categoria.',exact=True)).to_be_visible()
+        expect(page.get_by_role('button',name='Tentar novamente',exact=True)).to_be_visible()
+        trigger.tap()
+        modal.get_by_role('button',name='Todos 1',exact=True).tap()
         expect(trigger).to_have_text('Todos 1')
         expect(page.locator('.liveChannels .channelButton')).to_have_count(1)
         expect(page.get_by_text('Não foi possível carregar os canais.')).to_have_count(0)

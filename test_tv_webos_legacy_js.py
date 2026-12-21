@@ -183,7 +183,11 @@ class WebOsBrowserFallbackTests(unittest.TestCase):
                 let r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.top<innerHeight&&r.bottom>0
             }).some(node=>!!node.getAttribute('src')&&node.complete&&node.naturalWidth>0)""")
             failed=catalog.locator('.wvVodCard').filter(has_text='Aurora 2').first
-            expect(failed.locator('.wvVodPosterFallback')).to_be_visible()
-            expect(failed.locator('img')).to_have_count(0)
+            # A failed slot keeps its geometry but must not paint a broken
+            # image or invent a title/label when neither source has artwork.
+            expect(failed).to_be_visible()
+            expect(failed.locator('img[src]')).to_have_count(0)
+            expect(failed.locator('img')).to_have_css('visibility','hidden')
+            expect(failed.locator('.wvVodCardTitle')).to_contain_text('Aurora 2')
 
         self.assertEqual(errors, [])

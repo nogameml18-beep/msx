@@ -156,7 +156,16 @@ class KindIsolationTests(unittest.TestCase):
             folder=Path(tmp)
             jobs=CatalogJobs(folder/'catalog.sqlite3')
             stack.callback(jobs.close)
+            # Cover requests are fetched by the authorized backend proxy in
+            # this branch. A browser route alone cannot stub its origin.
+            from PIL import Image
+            from artwork_thumbs import ArtworkThumbs
+            cover=io.BytesIO()
+            Image.new('RGB',(160,240),'purple').save(cover,'PNG')
+            def fetch_cover(origin):
+                return (cover.getvalue(),'image/png') if origin.hostname=='covers.example' else None
             stack.enter_context(patch.multiple(server,DB=folder/'devices.sqlite3',CATALOG_V3=jobs,
+                                ARTWORK_THUMBS=ArtworkThumbs(fetch=fetch_cover),
                                 PUBLIC='',RAILWAY=False,SESSIONS={},ATTEMPTS={}))
             server.init()
             http=stack.enter_context(server.BoundedHTTPServer(('127.0.0.1',0),server.Handler))
