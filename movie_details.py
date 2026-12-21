@@ -70,13 +70,21 @@ def known_year(item):
     value=str(item.get('year') or '')
     name=item.get('name')
     match=_YEAR.match(value) or _TITLE_YEAR.search(name if isinstance(name,str) else '')
-    return (match[1] if match.re is _TITLE_YEAR else match[0]) if match else ''
+    if match:return match[1] if match.re is _TITLE_YEAR else match[0]
+    value=_lookup_tags(name)
+    previous=None
+    while previous!=value:
+        previous=value
+        value=_TRAILING_DECORATION.sub('',value).strip()
+    end=_YEAR_DECORATION.search(value)
+    return (end[1] or end[2]) if end else ''
 
 
 _QUALITY=r'(?:4k|uhd|2160p|fhd|full[ -]?hd|1080p|hd|720p|sd|480p|dub(?:lado)?|leg(?:endado)?|h[.]?26[45]|hevc|hdr(?:10\+?)?|dolby vision|lancamento)'
 _TAG_GROUP=re.compile(r'[\[(]\s*'+_QUALITY+r'(?:\s*[\/|,+]\s*'+_QUALITY+r')*\s*[\])]')
 _TRAILING_DECORATION=re.compile(r'(?:\s*[-|:·]\s*|\s+)'+_QUALITY+r'$')
-_YEAR_DECORATION=re.compile(r'\s*[\[(](?:18|19|20|21)\d{2}[\])]$')
+_YEAR_DECORATION=re.compile(r'(?:\s*[\[(]((?:18|19|20|21)\d{2})[\])]|'
+                            r'(?:\s+-\s+|\s*\|\s*)((?:18|19|20|21)\d{2}))$')
 
 
 def folded(value):
@@ -89,22 +97,30 @@ def actor_name(value):
     return ' '.join(re.findall(r'[^\W_]+',folded(value)))
 
 
-_LOOKUP_TAGS=re.compile(r'\[\s*(?:l|(?:id|vod|tmdb)\s*[:#-]\s*\d{1,12})\s*\]')
+_LOOKUP_TAGS=re.compile(r'\[\s*(?:l\.?|dub\.|leg\.|cine[^\]\r\n]{0,40}|'
+                        r'(?:id|vod|tmdb)\s*[:#-]\s*\d{1,12})\s*\]|\(\s*b\s*\)')
 _LOOKUP_PREFIX=re.compile(r'^'+_QUALITY+r'(?:\s+|[|:·-]\s*)')
 _LOOKUP_CODE=re.compile(r'^#\d{1,12}\s*(?:[|:·-]\s*)')
 
 
-def lookup_title(value):
-    # Keep real numerals (1917, 2001, Blade Runner 2049) and only strip
-    # explicitly marked provider codes, presentation symbols and quality tags.
+def _lookup_tags(value):
     value=folded(value)
     value=''.join(' ' if unicodedata.category(ch) in ('So','Sk','Cf') or ch=='\ufe0f' else ch for ch in value)
-    value=_TAG_GROUP.sub(' ',_LOOKUP_TAGS.sub(' ',value)).strip()
+    return _TAG_GROUP.sub(' ',_LOOKUP_TAGS.sub(' ',value)).strip()
+
+
+def lookup_title(value,year=''):
+    # Remove explicitly marked provider codes and suffixes. A plain numeric
+    # token remains part of the actual title unless actual metadata confirms it
+    # is the release year; never strip the entire title "1917" or "2001".
+    value=_lookup_tags(value)
     previous=None
     while previous!=value:
         previous=value
         value=_LOOKUP_CODE.sub('',_LOOKUP_PREFIX.sub('',value))
         value=_YEAR_DECORATION.sub('',_TRAILING_DECORATION.sub('',value)).strip(' -|:·')
+    if isinstance(year,str) and _YEAR.fullmatch(year) and value.endswith(' '+year):
+        value=value[:-len(year)].rstrip()
     return ' '.join(re.findall(r'[^\W_]+',value))
 
 
@@ -249,6 +265,9 @@ def normalize(item,info=None,tmdb=None,*,private=()):
         secs=source('duration_secs',validate=lambda v:number(v,60,36000,True))
         rt=round(secs/60) if secs else duration(movie.get('runtime'))
     rating=source('rating','vote_average',validate=lambda v:number(v,0.1,10))
+    if rating is None:
+        five=source('rating_5based',validate=lambda v:number(v,0.1,5))
+        if five is not None:rating=round(five*2,1)
     votes=source('vote_count',validate=lambda v:number(v,0,10**9,True))
     return dict(title=title,original_title=fields('original_title','o_name') or clean(movie.get('original_title')),
         release_date=released,year=yr,genres=names('genre','genres') or string_list(movie.get('genres'),private),
@@ -332,7 +351,8 @@ class Metadata:
         return next(iter(exact.items())) if len(exact)==1 else (None,None)
 
     def movie(self,title,year):
-        query=lookup_title(title)
+        year=known_year({'name':title,'year':year})
+        query=lookup_title(title,year)
         if not query:return None
         def fetch(deadline):
             ident,candidate=self._exact_movie(query,year,deadline)
@@ -343,7 +363,8 @@ class Metadata:
         return self._query(('movie',query,year),fetch)
 
     def series(self,title,year):
-        query=lookup_title(title)
+        year=known_year({'name':title,'year':year})
+        query=lookup_title(title,year)
         if not query:return None
         def fetch(deadline):
             doc=self._request('search/tv',{'query':query,'include_adult':'false',
@@ -368,7 +389,8 @@ class Metadata:
         The caller resolves the current authorized catalogue item; this cache
         stores no raw titles, URLs from any provider, or device identifiers.
         """
-        query=lookup_title(title)
+        year=known_year({'name':title,'year':year})
+        query=lookup_title(title,year)
         if not query:return None
         kind='series-poster' if series else 'poster'
         cache_key=hashlib.sha256(json.dumps((kind,query,year),ensure_ascii=False).encode()).hexdigest()
@@ -408,7 +430,7 @@ class Metadata:
         """At most one public artwork batch, two workers, no N+1 detail calls."""
         if not related or not any(os.environ.get(key) for key in ('TMDB_API_KEY','TMDB_READ_ACCESS_TOKEN','TMDB_ACCESS_TOKEN')):
             return {}
-        work=list(dict.fromkeys((lookup_title(row['name']),row['year']) for row in related[:8]))
+        work=list(dict.fromkeys((lookup_title(row['name'],row['year']),row['year']) for row in related[:8]))
         if not self.poster_batch.acquire(blocking=False):
             return {}
         expires=self.clock()+.85

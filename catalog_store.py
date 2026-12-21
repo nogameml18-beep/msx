@@ -99,6 +99,15 @@ def parse_extinf(line, source_url=None):
     return name,group,logo,attrs.get('tvg-id',''),fields
 
 HLS = re.compile(r'^#EXT-X-(?:TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE|ENDLIST)')
+def playlist_revision_hash(owner,revision):
+    if not revision:return None
+    kinds=('whovision/catalog/v1',owner,revision)
+    return hashlib.sha256(json.dumps(kinds,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+def catalog_category_key(owner,revision,kind,raw):
+    identity=('whovision/category/v1',owner,revision,kind,raw)
+    return 'cat:'+hashlib.sha256(json.dumps(identity,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
 def normalize(s):
     return ''.join(c for c in unicodedata.normalize('NFKD',s.casefold()) if not unicodedata.combining(c))
 
@@ -309,25 +318,32 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None):
         """Write batches to staging. Switch active version only after success."""
-        ver=uuid.uuid4().hex
+        ver=revision or uuid.uuid4().hex
+        if not isinstance(ver,str) or not re.fullmatch(r'[0-9a-f]{32}',ver):raise ValueError('Revisão inválida')
         scope_name=scope or 'private:'+owner
         with self.connect() as db:
             db.execute('INSERT OR IGNORE INTO metadata_scopes(name) VALUES (?)',(scope_name,))
             scope_id=db.execute('SELECT id FROM metadata_scopes WHERE name=?',(scope_name,)).fetchone()[0]
             key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state,kind_epoch) VALUES (?,?,?,?,0,'loading',?)",(ver,owner,int(time.time()),scope_id,KIND_EPOCH)).lastrowid
         count=0; batch=[]
+        collected={'live':0,'movies':0,'series':0,'categories':0,'total':0}
+        def persist(db):
+            if detail_progress:
+                delta=self._batch(db,batch,scope_id,scope_name,True)
+                for name,amount in delta.items():collected[name]+=amount
+                detail_progress(count,dict(collected))
+            else:self._batch(db,batch,scope_id,scope_name)
+            if progress:progress(count)
         try:
             with self.connect() as db:
                 for item in iter_m3u(stream,source_url=source_url,provider_metadata=True):
                     batch.append((key,*item)); count+=1
                     if len(batch)>=BATCH:
-                        self._batch(db,batch,scope_id,scope_name); batch=[]
-                        if progress: progress(count)
-                if batch:
-                    self._batch(db,batch,scope_id,scope_name)
-                    if progress:progress(count)
+                        persist(db);batch=[]
+                if batch:persist(db)
+                if before_validate:before_validate()
                 with db:
                     saved=db.execute('SELECT count(*) FROM catalog_items WHERE version=?',(key,)).fetchone()[0]
                     grouped=db.execute('SELECT COALESCE(sum(count),0) FROM catalog_groups WHERE version=?',(key,)).fetchone()[0]
@@ -347,7 +363,7 @@ class CatalogStore:
                 db.execute("UPDATE catalog_versions SET state='failed' WHERE id=?",(ver,))
             raise
     @staticmethod
-    def _batch(db,batch,scope_id,scope_name):
+    def _batch(db,batch,scope_id,scope_name,measure=False):
         groups={}; values={}; pending=[]; prefixes={}; extras=[]
         origin=urlsplit(scope_name)
         for v,seq,kind,cat,name,search,logo,tvg,url,fields in batch:
@@ -391,11 +407,22 @@ class CatalogStore:
                 prefix_ids.update((row['prefix'],row['id']) for row in db.execute('SELECT id,prefix FROM private_url_prefixes WHERE version=? AND prefix IN ('+q+')',(version,*part)))
             db.executemany('INSERT INTO catalog_items VALUES (?,?,?,?,?,?,?,?)',[(v,seq,ids[f],kind,cat,logo,tail if prefix in prefix_ids else url,prefix_ids.get(prefix)) for v,seq,f,kind,cat,logo,url,prefix,tail in pending])
             if extras:db.executemany('INSERT INTO catalog_provider_metadata VALUES (?,?,?)',extras)
-            db.executemany("INSERT INTO catalog_groups VALUES (?,?,?,?) ON CONFLICT(version,kind,category) DO UPDATE SET count=count+excluded.count",[(*k,n) for k,n in groups.items()])
+            if measure:
+                # Count newly inserted distinct groups once per batch. This
+                # requires no per-import in-memory set or full table rescans.
+                inserted=db.executemany("INSERT OR IGNORE INTO catalog_groups VALUES (?,?,?,0)",groups).rowcount
+                db.executemany("UPDATE catalog_groups SET count=count+? WHERE version=? AND kind=? AND category=?",
+                               [(n,*k) for k,n in groups.items()])
+            else:
+                db.executemany("INSERT INTO catalog_groups VALUES (?,?,?,?) ON CONFLICT(version,kind,category) DO UPDATE SET count=count+excluded.count",[(*k,n) for k,n in groups.items()])
+        if measure:
+            detail={'live':0,'movies':0,'series':0,'categories':inserted,'total':len(batch)}
+            for (_,kind,_),amount in groups.items():detail['movies' if kind=='movie' else kind]+=amount
+            return detail
     @staticmethod
     def _active(db,owner):
         return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version WHERE a.owner=?",(owner,)).fetchone()
-    def summary(self,owner,*,parental_filter=False):
+    def summary(self,owner,*,parental_filter=False,category_keys=False):
         with self.connect() as db:
             self._reindex_if_needed(db,owner)
             db.execute('BEGIN')
@@ -406,8 +433,28 @@ class CatalogStore:
                 for group in groups:group['adult']=adult_category(group['category'])
                 count=sum(row['count'] for row in groups if not row['adult'])
             else:count=a['count']
-            return {'version':a['id'],'count':count,'groups':groups}
-    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False,include_relay_art=False):
+            result={'version':a['id'],'count':count,'groups':groups}
+            if category_keys:
+                for row in groups:row['cat_key']=catalog_category_key(owner,a['id'],row['kind'],row['category'])
+                result['playlist_revision_hash']=playlist_revision_hash(owner,a['id'])
+            return result
+    @staticmethod
+    def _category_key(db,owner,revision,storage_id,kind,raw,key):
+        if key is None:return raw
+        if kind not in ('live','movie','series') or not isinstance(key,str) or not re.fullmatch(r'cat:[0-9a-f]{64}',key):
+            raise ValueError('Categoria inválida')
+        if raw is not None:
+            if not isinstance(raw,str) or catalog_category_key(owner,revision,kind,raw)!=key:
+                raise ValueError('Categoria não autorizada')
+            exists=db.execute('SELECT 1 FROM catalog_groups WHERE version=? AND kind=? AND category=?',
+                              (storage_id,kind,raw)).fetchone()
+            if exists:return raw
+        else:
+            for row in db.execute('SELECT category FROM catalog_groups WHERE version=? AND kind=?',(storage_id,kind)):
+                if catalog_category_key(owner,revision,kind,row['category'])==key:return row['category']
+        raise ValueError('Categoria não autorizada')
+
+    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False,include_relay_art=False,cat_key=None):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
@@ -426,6 +473,7 @@ class CatalogStore:
             art_expr="(CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END)"
             if has_art:where.append(art_expr+" LIKE 'https://%'")
             elif relay_art:where.append(art_expr+" LIKE 'http://%'")
+            category=self._category_key(db,owner,v,a['storage_id'],kind,category,cat_key)
             if category is not None:where.append('i.category=?');args.append(category)
             if parental_filter and not category:where.append('NOT wv_adult_category(i.category)')
             if query:
@@ -444,7 +492,7 @@ class CatalogStore:
                 for row in rows:row['adult']=adult_category(row['category'])
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
     def vod_browse(self,owner,version,kind,category=None,*,order='az',query='',offset=0,
-                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,relay_art=False):
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,relay_art=False,cat_key=None,category_keys=False):
         """Read one VOD window without changing the stored playlist schema."""
         sorts={'az':'m.search_name ASC,i.seq','za':'m.search_name DESC,i.seq',
                'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
@@ -462,6 +510,7 @@ class CatalogStore:
             current=self._active(db,owner)
             if not current or current['id']!=version:raise ValueError('Lista alterada; atualize o catálogo')
             storage=current['storage_id']
+            category=self._category_key(db,owner,version,storage,kind,category,cat_key)
             groups=[dict(r) for r in db.execute(
                 'SELECT category AS id,category AS name,count FROM catalog_groups WHERE version=? AND kind=? ORDER BY category',
                 (storage,kind))]
@@ -495,7 +544,11 @@ class CatalogStore:
             if parental_filter:
                 for row in rows:row['adult']=adult_category(row['category'])
             catalog_total=sum(g['count'] for g in groups if not g.get('adult'))
-            return {'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
+            category_props={}
+            if category_keys:
+                for row in groups:row['cat_key']=catalog_category_key(owner,version,kind,row['id'])
+                category_props['playlist_revision_hash']=playlist_revision_hash(owner,version)
+            return {**category_props,'version':version,'categories':groups,'catalog_total':catalog_total,'recent_total':min(catalog_total,96),
                     'total':total,'items':rows,'next':offset+window if window and offset+window<total else None}
 
     @staticmethod

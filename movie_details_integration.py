@@ -158,7 +158,11 @@ function wvMovieUnshiftIds(){
 function wvMovieEnsureUi(){
  if(wvMovieUi)return wvMovieUi;
  wvMovieUi=window.WvMovieDetails.create($('wvMovieDetails'),{
-  image:wvMoviePoster,posters:wvMoviePosters,posterFallback:wvCatalogPosterFallback,
+  image:wvMoviePoster,posters:wvMoviePosters,
+  posterFallback:function(row,img){
+   return typeof wvCatalogPosterFallback==='function'?wvCatalogPosterFallback(row,img):Promise.resolve('')
+  },
+  artworkValid:function(row){return !!(active&&row&&(!row.version||row.version===rev))},
   back:wvMovieBack,
   play:function(i){
    var f=wvMovieFrame(),r=wvMovieResume(i);

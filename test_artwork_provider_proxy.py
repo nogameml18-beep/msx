@@ -103,7 +103,8 @@ class ProviderArtworkProxyTests(unittest.TestCase):
         download.assert_called_once()
 
     def test_real_origin_failure_status_and_no_old_revision_cache(self):
-        cache = thumbs.ArtworkThumbs()
+        now=[5]
+        cache = thumbs.ArtworkThumbs(clock=lambda:now[0])
         conn = MagicMock()
         conn.getresponse.side_effect = [response(404), response(200, chunks=(image_bytes(), b'')), response(500)]
         url = 'https://covers.example.org:8443/images/c.webp'
@@ -113,6 +114,9 @@ class ProviderArtworkProxyTests(unittest.TestCase):
         with patch.object(thumbs, 'public_addresses', return_value='93.184.216.34'), \
                 patch.object(thumbs.http.client, 'HTTPSConnection', return_value=conn):
             self.assertEqual(get('r1'), (404, None))
+            self.assertEqual(get('r1'), (404, None))
+            self.assertEqual(conn.getresponse.call_count,1)
+            now[0]+=thumbs.FAILURE_AGE[404]+1
             self.assertEqual(get('r1')[0], 200)
             self.assertEqual(get('r2'), (502, None))
 
@@ -207,13 +211,18 @@ https://streams.example.org/movie/1.mp4
                 resp=conn.getresponse()
                 return resp.status,resp.getheader('Content-Type'),resp.read()
             finally:conn.close()
-        with patch.object(server.ARTWORK_THUMBS,'fetch', side_effect=thumbs.ArtworkFailure(404)):
-            self.assertEqual(request(),(404,'text/plain',b''))
-        with patch.object(server.ARTWORK_THUMBS,'fetch',return_value=(image_bytes(),'image/webp')) as fetch:
-            status,mime,data=request()
-            self.assertEqual((status,mime),(200,'image/jpeg'))
-            self.assertTrue(data.startswith(b'\xff\xd8\xff'))
-            catalog.import_stream(device,io.BytesIO(source.replace(b'First film',b'New film')))
-            self.assertNotEqual(catalog.summary(device)['version'],revision)
-            self.assertEqual(request(),(404,'text/plain',b''))
-            fetch.assert_called_once()
+        now=[server.ARTWORK_THUMBS.clock()]
+        with patch.object(server.ARTWORK_THUMBS,'clock',side_effect=lambda:now[0]):
+            with patch.object(server.ARTWORK_THUMBS,'fetch',side_effect=thumbs.ArtworkFailure(404)) as fetch:
+                self.assertEqual(request(),(404,'text/plain',b''))
+                self.assertEqual(request(),(404,'text/plain',b''))
+                fetch.assert_called_once()
+            now[0]+=thumbs.FAILURE_AGE[404]+1
+            with patch.object(server.ARTWORK_THUMBS,'fetch',return_value=(image_bytes(),'image/webp')) as fetch:
+                status,mime,data=request()
+                self.assertEqual((status,mime),(200,'image/jpeg'))
+                self.assertTrue(data.startswith(b'\xff\xd8\xff'))
+                catalog.import_stream(device,io.BytesIO(source.replace(b'First film',b'New film')))
+                self.assertNotEqual(catalog.summary(device)['version'],revision)
+                self.assertEqual(request(),(404,'text/plain',b''))
+                fetch.assert_called_once()

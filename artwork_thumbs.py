@@ -10,7 +10,7 @@ import socket
 import ssl
 import threading
 import time
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from home_snapshot import public_art
 from tv_media_relay import public_addresses
@@ -22,6 +22,7 @@ MAX_PIXELS=6_000_000
 MAX_RESULT=360*1024
 TICKET_AGE=900
 CACHE_AGE=86400
+FAILURE_AGE={404:12,502:4}
 FORMATS={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP','image/avif':'AVIF'}
 
 
@@ -74,7 +75,7 @@ def provider_url(value,credentials=(),*,tmdb=False):
         path=unquote(u.path)
         query=unquote(u.query)
         if re.search(r'[\x00-\x1f\x7f-\x9f\\]',path+query):return None
-        parts=re.split(r'[/&=?;+]',path+'?'+query)
+        parts=path.split('/')+[value for pair in parse_qsl(u.query,keep_blank_values=True) for value in pair]
         if any(isinstance(x,str) and x and (x in parts or len(x)>=6 and x in path+'?'+query)
                for x in credentials):
             return None
@@ -222,8 +223,8 @@ class ArtworkThumbs:
             if item:
                 if item[0]>self.clock():
                     self.cache.move_to_end(key)
-                    return 200,item[1]
-                self.used-=len(self.cache.pop(key)[1])
+                    return item[1],item[2]
+                self.used-=len(self.cache.pop(key)[2] or b'')
             if not self.admitted.acquire(blocking=False):return 503,None
             flight=self.pending.get(key)
             leader=flight is None
@@ -239,14 +240,19 @@ class ArtworkThumbs:
         try:
             acquired=self.slots.acquire(timeout=0.8)
             if acquired:
-                response=self._convert(url,size,credentials)
-                _,result=response
-                if result and len(result)<=self.bytes_limit:
+                try:response=self._convert(url,size,credentials)
+                except ImportError:
+                    # Missing codec dependency is not a property of the origin.
+                    response=(502,None)
+                    return response
+                status,result=response
+                ttl=CACHE_AGE if result and len(result)<=self.bytes_limit else FAILURE_AGE.get(status)
+                if ttl:
                     with self.lock:
-                        self.cache[key]=(self.clock()+CACHE_AGE,result)
-                        self.used+=len(result)
+                        self.cache[key]=(self.clock()+ttl,status,result)
+                        self.used+=len(result or b'')
                         while self.used>self.bytes_limit or len(self.cache)>96:
-                            self.used-=len(self.cache.popitem(last=False)[1][1])
+                            self.used-=len(self.cache.popitem(last=False)[1][2] or b'')
             return response
         finally:
             with self.lock:
@@ -266,6 +272,7 @@ class ArtworkThumbs:
             return (200,result) if result else (502,None)
         except ArtworkFailure as error:
             return error.status,None
+        except ImportError:raise
         except Exception:
             # URLs and network details never leave this boundary.
             return 502,None

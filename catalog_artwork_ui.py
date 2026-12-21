@@ -1,0 +1,142 @@
+"""Shared bounded scheduler for authorized artwork in legacy and modern WebViews."""
+
+ARTWORK_QUEUE_SCRIPT = r"""
+(function(global){
+ 'use strict';
+ function create(limit){
+  limit=Math.max(4,Math.min(6,Math.floor(Number(limit)||5)));
+  var waiting=[],active=0,scheduled=false,maxPending=72;
+  function valid(task){
+   try{return !task.valid||!!task.valid();}catch(error){return false;}
+  }
+  function priority(task){
+   try{return Number(typeof task.priority==='function'?task.priority():task.priority)||0;}
+   catch(error){return 0;}
+  }
+  function choose(high){
+   var selected=-1,score=high?-Infinity:Infinity;
+   for(var i=0;i<waiting.length;i++){
+    var rank=priority(waiting[i].task);
+    if((high&&rank>score)||(!high&&rank<=score)){selected=i;score=rank;}
+   }
+   return selected;
+  }
+  function prune(){
+   for(var i=waiting.length-1;i>=0;i--)if(!valid(waiting[i].task))waiting.splice(i,1)[0].done(null);
+  }
+  function complete(entry,result){
+   active--;entry.done(valid(entry.task)?result:null);schedule();
+  }
+  function begin(entry){
+   active++;
+   Promise.resolve().then(function(){
+    return valid(entry.task)?entry.task.load():null;
+   }).then(function(result){complete(entry,result);},function(){complete(entry,null);});
+  }
+  function schedule(){
+   if(scheduled)return;scheduled=true;
+   Promise.resolve().then(function(){
+    scheduled=false;prune();
+    while(active<limit&&waiting.length)begin(waiting.splice(choose(true),1)[0]);
+   });
+  }
+  function offer(task){
+   if(!task||typeof task.load!=='function'||!valid(task))return Promise.resolve(null);
+   return new Promise(function(done){
+    prune();
+    if(waiting.length>=maxPending){
+     var last=choose(false);
+     if(last<0||priority(waiting[last].task)>=priority(task)){done(null);return;}
+     waiting.splice(last,1)[0].done(null);
+    }
+    waiting.push({task:task,done:done});schedule();
+   });
+  }
+  // Release one slot per actual image after load/error/timeout (not merely
+  // after assigning src). Callers supply cached index/focus priority only.
+  function image(img,src,isCurrent,rank,timeout,onTimeout){
+   return offer({priority:rank,valid:isCurrent,load:function(){
+    return new Promise(function(done){
+     var settled=false,timer;
+     if(typeof img._wvArtworkCancel==='function')img._wvArtworkCancel();
+     function finish(ok){
+      if(settled)return;settled=true;clearTimeout(timer);
+      img.removeEventListener('load',loaded);img.removeEventListener('error',failed);
+      if(img._wvArtworkCancel===cancel)img._wvArtworkCancel=null;
+      done(ok);
+     }
+     function loaded(){finish(img.naturalWidth>0);}
+     function failed(){finish(false);}
+     function cancel(){finish(false);}
+     img._wvArtworkCancel=cancel;
+     img.addEventListener('load',loaded);img.addEventListener('error',failed);
+     timer=setTimeout(function(){
+      if(img.getAttribute('src')!==src){finish(false);return;}
+      if(img.complete&&img.naturalWidth>0){loaded();return;}
+      // A canceled request is not a source failure for a different
+      // revision or a recycled poster. Free the slot without notifying it.
+      finish(false);img.removeAttribute('src');
+      if(valid({valid:isCurrent})&&typeof onTimeout==='function')onTimeout();
+     },timeout||4000);
+     img.src=src;
+     if(img.complete&&img.naturalWidth>0)loaded();
+    });
+   }});
+  }
+  return {offer:offer,image:image};
+ }
+ global.WvArtworkQueue={create:create,shared:create(5)};
+})(window);
+"""
+
+
+# Installed inside the established catalogue presentation script after the
+# shared scheduler asset. Item IDs, auth and list revision come exclusively
+# from an already-authorized UI catalogue item.
+CATALOG_POSTER_FALLBACK_SCRIPT = r"""
+/* BEGIN CATALOG POSTER FALLBACK */
+var wvCatalogPosterScope=null;
+function wvCatalogPosterFallback(i,node,providerOnly,rank){
+ var version=rev,sourceToken=token,device=profileDevice,profile=profileId;
+ function current(){
+  return !!(active&&version&&rev===version&&token===sourceToken&&profileDevice===device&&
+        profileId===profile&&(!v3||v3.version===version));
+ }
+ function connected(n){return !!(n&&(n.isConnected||document.documentElement.contains(n)));}
+ var queue=window.WvArtworkQueue&&window.WvArtworkQueue.shared;
+ if(!queue||!current()||!i||!connected(node)||['movie','series'].indexOf(i.kind)<0||
+    (i.version&&i.version!==version))return Promise.resolve('');
+ var req={token:sourceToken,version:version,parental_filter:true,artwork_only:true};
+ if(providerOnly)req.provider_artwork=true;
+ if(i.direct&&i.id!=null){req.id=String(i.id);req.category=String(i.category==null?'':i.category);}
+ else if(i.seq&&i.version===version)req.seq=i.seq;
+ else if(wvNativeVodLegacy(i))req.legacy_index=i._wvLegacyIndex;
+ else return Promise.resolve('');
+ var scope=wvCatalogPosterScope;
+ if(!scope||!scope.current())scope=wvCatalogPosterScope={current:current,cache:Object.create(null),keys:[]};
+ var path=i.kind==='series'?'msx/series/details':'movie/details',
+     key=[i.kind,req.category,req.id,req.seq,req.legacy_index,!!providerOnly].join('|'),
+     row=scope.cache[key],now=Date.now();
+ if(!row||row.until<=now){
+  if(row){var at=scope.keys.indexOf(key);if(at>=0)scope.keys.splice(at,1);}
+  while(scope.keys.length>=180)delete scope.cache[scope.keys.shift()];
+  row=scope.cache[key]={until:Infinity,nodes:[node],rank:Number(rank)||2};
+  scope.keys.push(key);
+  (function(entry){
+   function eligible(){return current()&&entry.nodes.some(connected);}
+   entry.promise=queue.offer({valid:eligible,priority:function(){return entry.rank;},load:function(){
+    return boundedCheck(path,req,6000);
+   }}).then(function(data){
+    var src=current()&&data?homeArtSize(data.poster,'poster'):'';
+    entry.until=Date.now()+(src?360000:data?30000:4000);
+    entry.nodes=[];return src;
+   });
+  })(row);
+ }else if(row.until===Infinity){
+  if(row.nodes.indexOf(node)<0&&row.nodes.length<24)row.nodes.push(node);
+  row.rank=Math.max(row.rank,Number(rank)||2);
+ }
+ return row.promise.then(function(src){return current()&&connected(node)?src:'';});
+}
+/* END CATALOG POSTER FALLBACK */
+"""

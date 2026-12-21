@@ -335,7 +335,10 @@ function create(root, cb) {
   }
   function cancelImages() {
     images=[];
-    each(imageJobs,function(job){clearTimeout(job.timer);job.img.onload=job.img.onerror=null;job.img.removeAttribute('src');});
+    each(imageJobs,function(job){
+      if(typeof job.img._wvArtworkCancel==='function')job.img._wvArtworkCancel();
+      clearTimeout(job.timer);job.img.onload=job.img.onerror=null;job.img.removeAttribute('src');
+    });
     imageJobs=[];
   }
   function pumpImages(preferred) {
@@ -354,36 +357,45 @@ function create(root, cb) {
     }
   }
   function startImage(job) {
-    var img=job.img;
+    var img=job.img,owner=item,shared=global.WvArtworkQueue&&global.WvArtworkQueue.shared;
     imageJobs.push(job);
+    function current(){
+      return visible&&imageJobs.indexOf(job)>=0&&callback('artworkValid',[owner])!==false;
+    }
+    function load(src){
+      if(!current())return;
+      if(shared){
+        shared.image(img,src,current,function(){
+          return active&&active.row===job.row&&active.index===job.card?5:job.near?4:1;
+        },4000).then(function(ok){finish(ok===true);});
+      }else{
+        img.onload=function(){finish(true);};img.onerror=function(){finish(false);};
+        job.timer=setTimeout(function(){finish(false);},4000);
+        img.src=src;
+      }
+    }
     function finish(ok){
       var pos=imageJobs.indexOf(job);
       if(pos<0)return;
-      if(!ok&&job.at+1<job.src.length){
-        clearTimeout(job.timer);job.timer=setTimeout(function(){finish(false);},4000);
-        img.src=job.src[++job.at];return;
-      }
-      if(!ok&&job.fallback){
+      clearTimeout(job.timer);img.onload=img.onerror=null;
+      if(!current())ok=false;
+      else if(!ok&&job.at+1<job.src.length){load(job.src[++job.at]);return;}
+      else if(!ok&&job.fallback){
         var resolve=job.fallback;job.fallback=null;
-        clearTimeout(job.timer);
-        img.onload=img.onerror=null;img.removeAttribute('src');
+        img.removeAttribute('src');
         resolve(img).then(function(url){
-          if(imageJobs.indexOf(job)<0)return;
+          if(!current()){finish(false);return;}
           var src=safe(url);
           if(!src||job.src.indexOf(src)>=0){finish(false);return;}
-          img.onload=function(){finish(true);};img.onerror=function(){finish(false);};
-          job.timer=setTimeout(function(){finish(false);},4000);
-          img.src=src;
+          load(src);
         },function(){finish(false);});return;
       }
-      imageJobs.splice(pos,1);clearTimeout(job.timer);img.onload=img.onerror=null;
+      imageJobs.splice(pos,1);
       if(ok)img.classList.add('wvmdLoaded');
       else if(img.parentNode)img.parentNode.removeChild(img);
       pumpImages(active&&active.row);
     }
-    img.onload=function(){finish(true);};img.onerror=function(){finish(false);};
-    job.timer=setTimeout(function(){finish(false);},4000);
-    if(job.src.length)img.src=job.src[0];else finish(false);
+    if(job.src.length)load(job.src[0]);else finish(false);
   }
   function image(p, url, kind, row, fallback) {
     var prepared=Array.isArray(url),urls=prepared?url:[url], result=[];
@@ -471,7 +483,7 @@ function create(root, cb) {
       var visual=add(card,node('span',(actor?'wvmdPortrait':'wvmdPoster')+tone(title),initials(title,!actor)));
       visual.setAttribute('aria-hidden','true');
       var posters=actor?entry.photo:callback('posters',[entry])||
-          [entry.thumb,entry.poster,entry.cover,entry.logo,entry.stream_icon,entry.backdrop];
+          [entry.thumb,entry.poster,entry.cover,entry.logo,entry.stream_icon,entry.tmdb_poster];
       image(visual,posters,actor?'portrait':'poster',r,!actor&&typeof cb.posterFallback==='function'?
         function(img){return callback('posterFallback',[entry,img]);}:null);
       add(card,node('strong','wvmdCardName',title));
@@ -507,7 +519,7 @@ function create(root, cb) {
     var year=text(String(details.year||item.year||'')), genres=words(details.genres||item.genre);
     if(!/^(18|19|20|21)\d\d$/.test(year))year='';
     var run=knownRuntime(details,item), cert=classInd(details.certification||item.certification), rate=rating(details.rating);
-    var title=text(details.title)||text(item.name||item.title)||'Filme', category=text(details.category_name)||text(item.category_name||item.group)||text(details.category);
+    var title=text(details.title)||text(item.name||item.title), category=text(details.category_name)||text(item.category_name||item.group)||text(details.category);
     title=filmTitle(title,year);
     var overview=text(details.overview)||text(item.synopsis||item.plot);
     meta(m,'FILME','wvmdKind');meta(m,year);meta(m,genres,'wvmdGenres');meta(m,run);

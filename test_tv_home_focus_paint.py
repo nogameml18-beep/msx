@@ -2,6 +2,7 @@
 import unittest
 
 from playwright.sync_api import expect
+from tv_focus_fixture import register_focus_device
 from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_profile_cache as fixture
@@ -13,7 +14,7 @@ class HomeFocusPaintTests(unittest.TestCase):
     open_page = fixture.HomeTvProfileCacheTests.open_page
     home = fixture.HomeTvProfileCacheTests.home
     seed = fixture.HomeTvProfileCacheTests.seed
-    register_fixture_device = fixture.HomeTvProfileCacheTests.register_fixture_device
+    register_fixture_device = register_focus_device
     checkpoint = fixture.HomeTvProfileCacheTests.checkpoint
     settings = settings_fixture.TvPerformanceModeTests.settings
 

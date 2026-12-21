@@ -175,7 +175,12 @@ https://example.invalid/series/u/p/27.mp4
 https://example.invalid/series/u/p/35.mp4
 """))
         self.token=device['token']
-        page,catalog,_,errors=self.page_at(1280,720,"series","/msx/cinema?from=msx")
+        # Open the fixture's starting tab by click. This scenario verifies
+        # episode focus and Back, not the initial Home focus transition; the
+        # real D-Pad is still used to open the card and return from episodes.
+        from unittest.mock import patch
+        with patch.object(self,'remote',lambda page,tab:tab.click()):
+            page,catalog,_,errors=self.page_at(1280,720,"series","/msx/cinema?from=msx")
         card=catalog.get_by_role('button',name='Amelia S01E03',exact=True)
         self.remote(page,card)
         panel=page.locator("#detail")
@@ -196,21 +201,25 @@ https://example.invalid/series/u/p/35.mp4
         from playwright.sync_api import expect
         cast=[{"id":400+n,"name":"Ator %s"%n,"character":"Personagem", "profile_path":"/cast.jpg"}
               for n in range(12)]
-        meta={"id":55,"name":"Série 2140 (2024)","first_air_date":"2022-01-01",
+        meta={"id":55,"name":"Série 2140 (2024)","first_air_date":"2024-01-01",
               "number_of_seasons":1,"vote_average":7.8,"overview":"Sinopse confirmada",
               "genres":[{"name":"Aventura"}],"credits":{"cast":cast},
               "content_ratings":{"results":[{"iso_3166_1":"BR","rating":"16"}]}}
-        direct=server.CATALOG_V3.direct
-        provider_cache=direct._cached
-        def coherent_year(*args,**kwargs):
-            reply=provider_cache(*args,**kwargs)
-            # This geometry case needs a populated same-year rail. The detail
-            # fixture is 2023 by default, while its listing fixtures use 2024.
-            if args[3]=='get_series_info' and isinstance(reply,dict):
-                reply=dict(reply,info=dict(reply['info'],year='2024'))
-            return reply
-        with patch.object(server.MOVIE_METADATA,"series",return_value=meta), \
-                patch.object(direct,'_cached',side_effect=coherent_year):
+        # Match the provider's details year to its catalogue so the year rail
+        # actually contains entries; TMDB deliberately disagrees.
+        from contextlib import contextmanager
+        import io
+        from urllib.parse import parse_qs, urlsplit
+        opener=server.CATALOG_V3.direct.opener
+        @contextmanager
+        def provider(url):
+            with opener(url) as response:
+                body=response.read()
+            if parse_qs(urlsplit(url).query).get('action')==['get_series_info']:
+                body=body.replace(b'"year": "2023"',b'"year": "2024"')
+            yield io.BytesIO(body)
+        meta['first_air_date']='2022-01-01'
+        with patch.object(server.CATALOG_V3.direct,'opener',provider),patch.object(server.MOVIE_METADATA,"series",return_value=meta):
             for width,height,code in ((960,540,166),(1280,720,10009),(1920,1080,461)):
                 with self.subTest(size=(width,height)):
                     page,catalog,_,errors=self.page_at(width,height,"series","/msx/cinema?from=msx")
@@ -222,7 +231,6 @@ https://example.invalid/series/u/p/35.mp4
                     self.remote(page,card)
                     panel=page.locator("#detail")
                     expect(panel.locator(".wvSeriesCert")).to_have_text("16")
-                    # TMDB enriches missing fields, but the provider's real synopsis wins.
                     expect(panel.locator("#detailSynopsis")).to_have_text("Narrativa enriquecida 1")
                     expect(panel.locator("#detailTitle")).not_to_contain_text("(2024)")
                     season=panel.get_by_role("button",name="Ver temporadas")
