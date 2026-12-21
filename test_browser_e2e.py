@@ -569,8 +569,10 @@ class BrowserTests(unittest.TestCase):
                     select_startup_profile(page)
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.goto(url+'/admin/resellers')
+                    delegate=page.locator('#funds article').filter(has_text='Delegated fixture').locator('button[data-delegate]')
+                    expect(delegate).to_be_visible()
                     page.once('dialog',lambda d:d.accept())
-                    page.get_by_role('button',name='Entrar',exact=True).click()
+                    delegate.click()
                     expect(page.locator('#delegatedBanner')).to_be_visible()
                     expect(page.locator('#app')).to_be_visible()
                     self.assertTrue(context.request.get(url+'/api/admin/account').json()['delegated'])
@@ -892,9 +894,9 @@ class BrowserTests(unittest.TestCase):
                     expect(page.locator('.continueSection')).to_have_count(0)
                     page.locator('#settingsShortcut').click()
                     old_version=jobs.store.summary(playlists['Local'])['version']
-                    with page.expect_response(lambda response: response.url.endswith('/api/device/playlists/refresh')) as refresh_response:
+                    with page.expect_response(lambda response: response.url.endswith('/api/device/sync/start')) as refresh_response:
                         page.get_by_role('button',name=re.compile('Atualizar lista')).click()
-                    self.assertEqual(refresh_response.value.json()['state'],'queued')
+                    self.assertEqual(refresh_response.value.json()['state'],'connecting')
                     expect(page.locator('.settingsNotice')).to_contain_text('Atualizando lista')
                     self.assertTrue(jobs.process_one())
                     expect(page.locator('.settingsNotice')).to_have_text('Lista atualizada com sucesso',timeout=10000)
@@ -908,13 +910,20 @@ class BrowserTests(unittest.TestCase):
                         yield io.BytesIO(b'invalid catalog')
                     jobs.opener=broken
                     try:
-                        with page.expect_response(lambda response: response.url.endswith('/api/device/playlists/refresh')) as refresh_response:
+                        with page.expect_response(lambda response: response.url.endswith('/api/device/sync/start')) as refresh_response:
                             page.get_by_role('button',name=re.compile('Atualizar lista')).click()
-                        self.assertEqual(refresh_response.value.json()['state'],'queued')
+                        self.assertEqual(refresh_response.value.json()['state'],'connecting')
                         expect(page.locator('.settingsNotice')).to_contain_text('Atualizando lista')
                         self.assertTrue(jobs.process_one())
-                        expect(page.locator('.settingsNotice')).to_contain_text('catálogo anterior foi preservado',timeout=10000)
+                        retry=page.get_by_role('button',name='Tentar novamente',exact=True)
+                        expect(retry).to_be_visible(timeout=10000)
                         self.assertEqual(jobs.store.summary(playlists['Local']),old)
+                        jobs.opener=old_opener
+                        with page.expect_response('**/api/device/sync/start') as retried:
+                            retry.click()
+                        self.assertEqual(retried.value.json()['state'],'connecting')
+                        self.assertTrue(jobs.process_one())
+                        expect(retry).to_be_hidden(timeout=10000)
                     finally:jobs.opener=old_opener
                     # Actual M3U media transfer and forced stop when an administrator changes selection.
                     page.locator('#topNav button').filter(has_text='Filmes').click()

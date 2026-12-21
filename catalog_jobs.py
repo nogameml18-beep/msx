@@ -1,5 +1,6 @@
 """Experimental persistent import queue for authorized M3U catalogs."""
 import contextlib
+import hashlib
 import json
 import os
 from provider_registry import ProviderRegistry, resolve, base_url
@@ -12,17 +13,21 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit, urlencode
+from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
 
 import android_device_cloud as android_cloud
-from catalog_store import CatalogStore, CatalogIntegrityError
+from catalog_store import CatalogStore, CatalogIntegrityError, playlist_revision_hash, MAX_BYTES, MAX_LINE
 from xtream_direct import XtreamDirect, source_from_m3u
+from xtream_sync import (CatalogSyncError, XtreamPreparer, delete_snapshot, lookup_live_window,
+                         lookup_snapshot, lookup_summary, migrate_snapshot, queued_refresh_source, save_snapshot)
 from source_vault import SourceVault, PREFIX
+from catalog_stream_encoding import CatalogEncodingReader
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
 MIN_FREE_BYTES = 64 * 1024 * 1024
 DEFAULT_RAILWAY_BUDGET_MB = 400
+M3U_RETRY_SECONDS = 900
 
 def validate_url(url):
     if not isinstance(url,str) or len(url)>4000 or any(c.isspace() or ord(c)<32 for c in url):
@@ -36,6 +41,12 @@ def validate_url(url):
         raise ValueError('URL de catálogo inválida ou porta não permitida')
     return u,port
 
+class CatalogHTTPStatus(ValueError):
+    """Expose only the numeric upstream status, not the URL or response body."""
+    def __init__(self,status):
+        super().__init__('Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos')
+        self.status=status
+
 class TemporaryCatalogError(ValueError):
     """Keep transport status without exposing the source URL or response body."""
     def __init__(self, message, status=503, retry_after=None):
@@ -46,11 +57,12 @@ class TemporaryCatalogError(ValueError):
 
 
 class TimedReader:
-    def __init__(self,response,seconds=600):
+    def __init__(self,response,seconds=600,source_url=None):
         self.response=response
         self.deadline=time.monotonic()+seconds
         self.received=0
         self.expected=response.length
+        self.source_url=source_url
     def readline(self,limit):
         if time.monotonic()>self.deadline:
             raise ValueError('Tempo limite de importação atingido')
@@ -60,33 +72,102 @@ class TimedReader:
         return data
 
 @contextlib.contextmanager
-def open_catalog(url, *, timeout=15, seconds=600):
-    u,port=validate_url(url)
+def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_redirects=False):
+    deadline=time.monotonic()+seconds
     conn=None
     try:
-        addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
-        if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
-            raise ValueError('Endereço de origem não público')
-        ip=addresses[0][4][0]
-        conn=(http.client.HTTPSConnection(u.hostname,port,timeout=timeout,context=ssl.create_default_context()) if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=timeout))
-        conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),timeout,source_address)
-        conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'identity'})
-        response=conn.getresponse()
-        if response.status!=200:
-            message='Origem não retornou catálogo HTTP 200; redirecionamentos não aceitos'
-            if response.status in (408,429) or 500<=response.status<600:
-                raise TemporaryCatalogError(message,response.status,response.getheader('Retry-After'))
-            raise ValueError(message)
-        if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):
-            raise ValueError('Codificação de catálogo não suportada')
-        yield TimedReader(response,seconds=seconds)
+        for hop in range(5):
+            u,port=validate_url(url)
+            remaining=deadline-time.monotonic()
+            if remaining<=0:raise ValueError('Tempo limite de importação atingido')
+            addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
+            def public_address(raw):
+                ip=ipaddress.ip_address(raw)
+                return ip.is_global and not (ip.is_multicast or ip.is_reserved or
+                    ip.is_unspecified or ip.is_loopback or ip.is_link_local or
+                    ip.version==6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo or
+                        ip in ipaddress.ip_network('64:ff9b::/96') or
+                        ip in ipaddress.ip_network('64:ff9b:1::/48')))
+            if not addresses or any(not public_address(a[4][0]) for a in addresses):
+                raise ValueError('Endereço de origem não público')
+            ip=addresses[0][4][0]
+            dial=min(timeout,remaining)
+            conn=(http.client.HTTPSConnection(u.hostname,port,timeout=dial,context=ssl.create_default_context())
+                  if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=dial))
+            conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),timeout,source_address)
+            conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/3.0','Accept-Encoding':'gzip, deflate' if follow_m3u_redirects else 'identity'})
+            response=conn.getresponse()
+            if follow_m3u_redirects and response.status in (301,302,303,307,308):
+                location=response.getheader('Location')
+                if (hop==4 or not isinstance(location,str) or not location or len(location)>4000 or
+                    any(c.isspace() or ord(c)<32 or c=='\\' for c in location)):
+                    raise ValueError('Redirecionamento de catálogo inválido')
+                target=urljoin(url,location)
+                destination,target_port=validate_url(target)
+                # The generic importer does not have a reseller authorization
+                # envelope for another endpoint. Revalidate and pin DNS each time,
+                # but never leave the authorized scheme, host or effective port.
+                if (destination.scheme,destination.hostname.rstrip('.').lower(),target_port)!=(
+                        u.scheme,u.hostname.rstrip('.').lower(),port):
+                    raise ValueError('Redirecionamento de catálogo inseguro')
+                conn.close()
+                conn=None
+                url=target
+                continue
+            if response.status!=200:
+                if on_status is not None:on_status(response.status,response.getheader('Retry-After'))
+                if response.status in (408,429) or 500<=response.status<600:
+                    raise TemporaryCatalogError('Origem do catálogo indisponível',response.status,response.getheader('Retry-After'))
+                raise CatalogHTTPStatus(response.status)
+            encoding=response.getheader('Content-Encoding','identity').strip().lower()
+            remaining=deadline-time.monotonic()
+            if remaining<=0:raise TemporaryCatalogError('Tempo limite de importação atingido',408)
+            if encoding in ('','identity'):
+                yield TimedReader(response,seconds=remaining,source_url=url)
+            elif follow_m3u_redirects and encoding in ('gzip','deflate'):
+                reader=CatalogEncodingReader(response,encoding,expected=response.length,max_bytes=MAX_BYTES,
+                                             max_line=MAX_LINE,seconds=remaining)
+                reader.source_url=url
+                yield reader
+            else:raise ValueError('Codificação de catálogo não suportada')
+            return
+    except TimeoutError:
+        raise TemporaryCatalogError('Tempo limite de importação atingido',408) from None
     except (OSError,http.client.HTTPException):
         raise TemporaryCatalogError('Falha de conexão com a origem do catálogo') from None
     finally:
         if conn:conn.close()
 
+class ImportProgressReader:
+    """Observe bounded reads without keeping extra copy of the catalogue."""
+    def __init__(self, stream, report):
+        self.stream=stream
+        self.report=report
+        expected=getattr(stream,'expected',None)
+        self.total=expected if type(expected) is int and expected>0 else None
+        self.received=0
+        self.last_report=time.monotonic()
+
+    def readline(self,limit):
+        data=self.stream.readline(limit)
+        self.received=getattr(self.stream,'received',self.received+len(data))
+        now=time.monotonic()
+        if data and now-self.last_report>=.75:
+            self.last_report=now
+            self.report()
+        return data
+
+
+def import_revision(owner, source, nonce):
+    """Stable for the authorized source and one explicit publication request."""
+    parsed,port=validate_url(source)
+    identity=[owner,parsed.scheme,parsed.hostname.rstrip('.').lower(),port,parsed.path or '/',parsed.query,nonce]
+    # The random import nonce is private and is never reused across refreshes.
+    return hashlib.sha256(json.dumps(identity,separators=(',',':')).encode()).hexdigest()[:32]
+
+
 class CatalogJobs:
-    def __init__(self,path,opener=open_catalog):
+    def __init__(self,path,opener=open_catalog,*,complete_xtream=False):
         self.store=CatalogStore(path)
         self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)
@@ -95,6 +176,11 @@ class CatalogJobs:
         self.opener=opener
         self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
                                  if opener is open_catalog else opener)
+        self.complete_xtream=complete_xtream
+        self.xtream_preparer=XtreamPreparer()
+        self.direct.snapshot_lookup=lambda owner,revision,action,params:lookup_snapshot(self.store.connect,owner,revision,action,params)
+        self.direct.snapshot_summary=lambda owner,revision:lookup_summary(self.store.connect,owner,revision)
+        self.direct.snapshot_live_page=lambda owner,revision,c,start,limit:lookup_live_window(self.store.connect,owner,revision,c,start,limit)
         self.wake=threading.Event()
         self.stop=threading.Event()
         self.worker=None
@@ -107,6 +193,21 @@ class CatalogJobs:
                     message TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL,
                     updated INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS catalog_import_progress (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    phase TEXT NOT NULL, received INTEGER NOT NULL, expected INTEGER,
+                    published_revision TEXT, counts TEXT
+                );
+                CREATE TABLE IF NOT EXISTS catalog_import_errors (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    code TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS catalog_import_retry (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    source TEXT NOT NULL, expected_revision TEXT NOT NULL, expires INTEGER NOT NULL,
+                    not_before INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS catalog_import_retry_expiry ON catalog_import_retry(expires);
                 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_owner ON import_jobs(owner)
                   WHERE state IN ('queued','running');
                 CREATE INDEX IF NOT EXISTS import_job_queue ON import_jobs(state,created);
@@ -130,6 +231,9 @@ class CatalogJobs:
             """)
             db.execute('BEGIN IMMEDIATE')
             android_cloud.migrate_catalog(db)
+            migrate_snapshot(db)
+            if 'not_before' not in {r['name'] for r in db.execute('PRAGMA table_info(catalog_import_retry)')}:
+                db.execute('ALTER TABLE catalog_import_retry ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0')
         self._protect_existing_sources()
     def _protect_existing_sources(self):
         # Validate the key for existing encrypted rows and upgrade older plaintext
@@ -505,6 +609,15 @@ class CatalogJobs:
         with self.store.connect() as db:
             active=self._active(db,owner)
             if not active or active['id']!=request['revision']:raise ValueError('Lista alterada')
+    def enqueue_xtream_sync(self,device,owner,revision):
+        if not self.complete_xtream or self.selected_owner(device)!=owner:
+            raise ValueError('Lista alterada; tente novamente')
+        current=self.direct_source(owner)
+        if not current or current[0]!=revision:
+            raise ValueError('Lista alterada; tente novamente')
+        request={'type':'xtream-refresh','revision':revision,'url':queued_refresh_source(current[1])}
+        return dict(self._enqueue(owner,json.dumps(request),expected_revision=revision),mode='xtream')
+
     def refresh_selected(self,device,*,expected_owner=None,expected_revision=None):
         owner=self.selected_owner(device)
         if expected_owner is not None and expected_owner!=owner:
@@ -514,6 +627,8 @@ class CatalogJobs:
             revision,config=direct
             if expected_revision is not None and expected_revision!=revision:
                 raise ValueError('Lista alterada; tente novamente')
+            if self.complete_xtream:
+                return self.enqueue_xtream_sync(device,owner,revision)
             self.direct.refresh(owner,revision,config)
             if self.selected_owner(device)!=owner or self.direct_source(owner)!=direct:raise ValueError('Lista alterada; tente novamente')
             return {'state':'ready','mode':'xtream','playlist':owner,'revision':revision}
@@ -526,13 +641,107 @@ class CatalogJobs:
             raise ValueError('Lista alterada; tente novamente')
         source=self.vault.open(row['source'],'m3u:'+owner+':'+row['revision'])
         return dict(self._enqueue(owner,source,expected_revision=row['revision']),mode='m3u')
-    def status(self,owner,job):
+    @staticmethod
+    def _import_error_code(error):
+        status=getattr(error,'status',None)
+        if status not in (401,403,404,408,429):status=getattr(error,'status_code',None)
+        if status==408:return 'timeout'
+        if status in (401,403,404,429):return 'upstream_'+str(status)
+        if isinstance(error,TimeoutError):return 'timeout'
+        if isinstance(error,CatalogIntegrityError):return 'incomplete'
+        if isinstance(error,ValueError):
+            msg=str(error)
+            if msg=='Transferência HTTP incompleta':return 'incomplete'
+            if msg=='Tempo limite de importação atingido':return 'timeout'
+            if msg=='Espaço de armazenamento insuficiente para importar':return 'storage'
+        return 'import_failed'
+
+    @staticmethod
+    def _write_import_progress(db,job,phase,bytes_received=0,bytes_total=None,published_revision=None,counts=None):
+        db.execute("""INSERT INTO catalog_import_progress(job,phase,received,expected,published_revision,counts)
+            VALUES (?,?,?,?,?,?) ON CONFLICT(job) DO UPDATE SET phase=excluded.phase,received=excluded.received,
+            expected=excluded.expected,published_revision=excluded.published_revision,counts=excluded.counts""",
+            (job,phase,bytes_received,bytes_total,published_revision,json.dumps(counts) if counts is not None else None))
+
+    @staticmethod
+    def _latest_job(db,owner):
+        return db.execute("""SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE owner=?
+            ORDER BY created DESC,rowid DESC LIMIT 1""",(owner,)).fetchone()
+
+    def status(self,owner,job,*,progress_detail=False):
         with self.store.connect() as db:
-            if job:
-                r=db.execute('SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE id=? AND owner=?',(job,owner)).fetchone()
-            else:
-                r=db.execute('SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE owner=? ORDER BY created DESC,rowid DESC LIMIT 1',(owner,)).fetchone()
-            return dict(r) if r else None
+            if progress_detail:db.execute('BEGIN')
+            r=(db.execute('SELECT id,owner,state,count,message,created,updated FROM import_jobs WHERE id=? AND owner=?',
+                          (job,owner)).fetchone() if job else self._latest_job(db,owner))
+            if not r:return None
+            result=dict(r)
+            if not progress_detail:return result
+            active=self._active(db,owner)
+            progress=db.execute('SELECT * FROM catalog_import_progress WHERE job=?',(r['id'],)).fetchone()
+            revision=active['id'] if active else None
+            published=progress['published_revision'] if progress else None
+            ready=r['state']=='ready' and published is not None and published==revision
+            phase=r['state']
+            if phase=='running':phase=progress['phase'] if progress else 'connecting'
+            elif phase=='ready' and not ready:phase='superseded' if published else 'untracked'
+            received=progress['received'] if progress else 0
+            expected=progress['expected'] if progress else None
+            job_counts=json.loads(progress['counts']) if progress and progress['counts'] else None
+            counts=job_counts if ready else None
+            if ready and counts is None and active['mode']=='m3u':
+                counts={'live':0,'movies':0,'series':0,'categories':0,'total':active['count']}
+                for row in db.execute("""SELECT kind,SUM(count) AS count,COUNT(*) AS categories
+                        FROM catalog_groups WHERE version=? GROUP BY kind""",(active['storage_id'],)):
+                    counts['movies' if row['kind']=='movie' else row['kind']]=row['count']
+                    counts['categories']+=row['categories']
+            retry=self._retry_target(db,owner,r['id'],revision or '',allow_cooldown=True) if phase=='failed' else None
+            delay=max(0,retry['not_before']-int(time.time())) if retry else None
+            error=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(r['id'],)).fetchone() if phase=='failed' else None
+            return dict(result,phase=phase,processed_items=r['count'],bytes_received=received,bytes_total=expected,
+                progress_percent=(100 if ready else min(99,received*100//expected) if r['state']=='running' and expected else None),
+                active_revision=revision,published_revision=published,ready=ready,counts=counts,
+                processed_counts=job_counts,error_code=error['code'] if error else None,
+                playlist_revision_hash=playlist_revision_hash(owner,revision),retry_available=bool(retry and not delay),retry_after_seconds=delay or None)
+
+    def _retry_target(self,db,owner,job,expected_revision,*,allow_cooldown=False):
+        latest=self._latest_job(db,owner)
+        if not latest or latest['id']!=job or latest['state']!='failed':return None
+        now=int(time.time())
+        row=db.execute("""SELECT source,not_before FROM catalog_import_retry
+            WHERE job=? AND expected_revision=? AND expires>?""",(job,expected_revision,now)).fetchone()
+        return row if row and (allow_cooldown or row['not_before']<=now) else None
+
+    def retry_m3u_import(self,owner,job,*,authorize_source=None):
+        """Re-enqueue only the owner's latest recent failed explicit M3U import.
+
+        The caller still authorizes the owner/license. Administrative callers
+        may additionally reapply their current provider-origin policy to the
+        private URL before retrying. The URL is never returned to the client.
+        """
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            active=self._active(db,owner); revision=active['id'] if active else ''
+            remembered=self._retry_target(db,owner,job,revision)
+        if not remembered:raise ValueError('Importação não disponível para tentar novamente')
+        source=self.vault.open(remembered['source'],'retry:'+owner+':'+job)
+        validate_url(source)
+        if authorize_source:authorize_source(source)
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            active=self._active(db,owner)
+            current=self._retry_target(db,owner,job,revision)
+            if (active['id'] if active else '')!=revision or not current or current['source']!=remembered['source']:
+                raise ValueError('Lista alterada; tente novamente')
+            if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
+                raise ValueError('Fila cheia; aguarde as importações atuais')
+            ident=uuid.uuid4().hex;now=int(time.time())
+            db.execute("""INSERT INTO import_jobs(id,owner,source,state,created,updated)
+                          VALUES (?,?,?,'queued',?,?)""",
+                       (ident,owner,self.vault.seal(source,'job:'+owner+':'+ident),now,now))
+            db.execute('DELETE FROM catalog_import_retry WHERE job=?',(job,))
+        self.wake.set()
+        return {'id':ident,'owner':owner,'state':'queued'}
+
     def process_one(self):
         # One import at a time per service. Single-process worker is required.
         if not self.guard.acquire(blocking=False):return False
@@ -542,16 +751,37 @@ class CatalogJobs:
                 job=db.execute("SELECT * FROM import_jobs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
                 if not job:return False
                 db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
-            def progress(count):
+                self._write_import_progress(db,job['id'],'connecting')
+                previous=self._active(db,job['owner'])
+                previous_revision=previous['id'] if previous else ''
+                db.execute('DELETE FROM catalog_import_retry WHERE expires<=?',(int(time.time()),))
+                db.execute('''DELETE FROM catalog_import_retry
+                    WHERE job IN (SELECT id FROM import_jobs WHERE owner=?)''',(job['owner'],))
+            observed=None
+            retry_source=None
+            counters=None
+            def report(phase='ingesting'):
+                with self.store.connect() as db:
+                    self._write_import_progress(db,job['id'],phase,
+                        observed.received if observed else 0,observed.total if observed else None,counts=counters)
+            def progress(count,staged_counts):
+                nonlocal counters
                 self.check_space()
+                counters=staged_counts
                 with self.store.connect() as db:
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
+                    self._write_import_progress(db,job['id'],'ingesting',observed.received,observed.total,counts=counters)
             try:
                 self.store.collect_inactive()
-                source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched='';migration=None
-                if source.startswith('{'):
+                source=self.vault.open(job['source'],'job:'+job['owner']+':'+job['id']); matched='';migration=None;refresh_base=None
+                explicit_m3u=not source.startswith('{')
+                if not explicit_m3u:
                     request=json.loads(source)
-                    if request.get('type')=='migration':
+                    if request.get('type')=='xtream-refresh':
+                        refresh_base=request['revision']
+                        if refresh_base!=previous_revision:raise ValueError('Lista alterada')
+                        source=request['url']
+                    elif request.get('type')=='migration':
                         migration=request
                         self.verify_migration(job['owner'],migration)
                         source=migration['url']
@@ -564,51 +794,97 @@ class CatalogJobs:
                     else:
                         enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
                         request['urls']=[u for u in request['urls'] if u in enabled]
-                    if migration is None:source,matched=resolve(request,self.opener)
-                origin,port=validate_url(source)
+                    if migration is None and refresh_base is None:source,matched=resolve(request,self.opener)
+                validate_url(source)
                 direct=source_from_m3u(source)
                 if direct is not None:
-                    self.direct.probe(direct)
-                    revision=uuid.uuid4().hex
-                    for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
+                    revision=import_revision(job['owner'],source,job['id'])
+                    staged=None
+                    if self.complete_xtream:
+                        self.check_space()
+                        stages=('indexing_live','indexing_movies','indexing_series')
+                        phase_index=[0]
+                        report(stages[0])
+                        def xtream_progress(count):
+                            self.check_space()
+                            phase_index[0]+=1
+                            with self.store.connect() as db:
+                                db.execute('UPDATE import_jobs SET count=?,updated=? WHERE id=?',(count,int(time.time()),job['id']))
+                                self._write_import_progress(db,job['id'],stages[phase_index[0]] if phase_index[0]<len(stages) else 'finalizing')
+                        staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress)
+                    else:
+                        self.direct.probe(direct)
+                        for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
                     if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group']):
                         raise ValueError('Autorização do provedor alterada')
                     if migration:self.verify_migration(job['owner'],migration)
                     with self.store.connect() as db:
                         db.execute('BEGIN IMMEDIATE')
+                        if refresh_base is not None:
+                            current=self._active(db,job['owner'])
+                            if not current or current['id']!=refresh_base:raise ValueError('Lista alterada')
                         db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(job['owner'],))
                         db.execute('DELETE FROM catalog_active WHERE owner=?',(job['owner'],))
                         db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(job['owner'],))
                         db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))
                         db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
                         self._apply_published_playlist(db,job)
-                        db.execute("UPDATE import_jobs SET state='ready',source='',count=0,message='Xtream conectado; catálogo sob demanda',updated=? WHERE id=?",(int(time.time()),job['id']))
+                        counts=None
+                        if staged is not None:
+                            save_snapshot(db,job['owner'],revision,staged)
+                            counts={'live':staged.counts['live'],'movies':staged.counts['movie'],
+                                    'series':staged.counts['series'],
+                                    'categories':sum(map(len,staged.category_counts.values()))}
+                        else:delete_snapshot(db,job['owner'])
+                        db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
+                                   (staged.total if staged else 0,'Catálogo Xtream pronto' if staged else 'Xtream conectado; catálogo sob demanda',int(time.time()),job['id']))
+                        self._write_import_progress(db,job['id'],'ready',published_revision=revision,counts=counts)
                     self.direct.invalidate(job['owner'])
                     try:self.store.collect_inactive()
                     except Exception:pass  # Published revision is already committed; maintenance cannot mark it failed.
                     return True
+                if explicit_m3u:retry_source=source
                 self.check_space()
-                # Scope is derived only from the actual validated import origin, never a client-supplied ID.
-                scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
                 def publish_local(db):
-                    owner=job['owner'];revision=self.store._active(db,owner)['id']
+                    owner=job['owner'];published=self.store._active(db,owner);revision=published['id']
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
+                    delete_snapshot(db,owner)
                     db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(owner,revision,self.vault.seal(source,'m3u:'+owner+':'+revision)))
                     self._apply_published_playlist(db,job)
+                    self._write_import_progress(db,job['id'],'ready',observed.received,observed.total,revision,counts=counters)
+                    db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
+                               (published['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
                 if migration:self.verify_migration(job['owner'],migration)
-                with self.opener(source) as stream:
-                    result=self.store.import_stream(job['owner'],stream,progress,scope=scope,publish_hook=publish_local)
+                with (self.opener(source,follow_m3u_redirects=True) if self.opener is open_catalog else self.opener(source)) as stream:
+                    actual=getattr(stream,'source_url',None) or source
+                    media_origin,media_port=validate_url(actual)
+                    # Same-origin artwork is private, including the final origin
+                    # after redirects. Keep refresh anchored at the original URL.
+                    scope=media_origin.scheme+'://'+media_origin.hostname.lower()+':'+str(media_port)
+                    observed=ImportProgressReader(stream,report);report()
+                    self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
+                        source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
+                        revision=import_revision(job['owner'],source,job['id']))
                 self.direct.invalidate(job['owner'])
-                with self.store.connect() as db:
-                    db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",(result['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
             except Exception as error:
                 # Never persist raw exceptions, source URLs or credentials in public status.
                 message='Limite de armazenamento atingido; catálogo anterior preservado.' if isinstance(error,ValueError) and str(error)=='Espaço de armazenamento insuficiente para importar' else 'Falha na importação. Confira catálogo, limites, conexão e espaço.'
                 if isinstance(error,CatalogIntegrityError):message=str(error)
                 elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
                 with self.store.connect() as db:
-                    db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=? AND state='running'",(message,int(time.time()),job['id']))
+                    now=int(time.time())
+                    changed=db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=? AND state='running'",(message,now,job['id'])).rowcount
+                    code=self._import_error_code(error)
+                    if isinstance(error,CatalogSyncError):
+                        code={'rate_limited':'upstream_429','unauthorized':'unauthorized','capacity':'storage'}.get(error.code,error.code)
+                    if changed:db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(job['id'],code))
+                    if changed and retry_source:
+                        wait=getattr(error,'retry_after',0)
+                        wait=max(5,wait if type(wait) is int else 0) if code=='upstream_429' else 0
+                        db.execute("INSERT OR REPLACE INTO catalog_import_retry VALUES (?,?,?,?,?)",
+                            (job['id'],self.vault.seal(retry_source,'retry:'+job['owner']+':'+job['id']),previous_revision,
+                             now+M3U_RETRY_SECONDS,now+min(wait,86_400)))
                     db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
             try:self.store.collect_inactive()
             except Exception:pass  # Retry maintenance on the next import/startup.

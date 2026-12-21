@@ -2,6 +2,7 @@
 import unittest
 
 from playwright.sync_api import expect
+from tv_focus_fixture import register_focus_device
 from tv_browser_test_setup import expect_home_focus
 
 import test_tv_home_pivot as pivot
@@ -12,6 +13,7 @@ class HomeShelfTitlesTests(unittest.TestCase):
     open_page = pivot.CinemaPivotTests.open_page
     checkpoint = pivot.CinemaPivotTests.checkpoint
     seed = pivot.CinemaPivotTests.seed
+    register_fixture_device = register_focus_device
     home = pivot.CinemaPivotTests.home
     settled = pivot.CinemaPivotTests.settled
 
@@ -45,6 +47,9 @@ class HomeShelfTitlesTests(unittest.TestCase):
                 page=self.open_page()
                 page.set_viewport_size({'width':width,'height':height})
                 self.page=page
+                # A fresh browser context alone still shares the server-side
+                # deletion of Continue assistindo with the previous viewport.
+                self.register_fixture_device()
                 self.seed()
                 page.goto(self.origin+'/tv?from=msx')
                 self.home(page)
