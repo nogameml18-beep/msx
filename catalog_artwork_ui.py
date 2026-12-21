@@ -54,7 +54,7 @@ ARTWORK_QUEUE_SCRIPT = r"""
   }
   // Release one slot per actual image after load/error/timeout (not merely
   // after assigning src). Callers supply cached index/focus priority only.
-  function image(img,src,isCurrent,rank,timeout){
+  function image(img,src,isCurrent,rank,timeout,onTimeout){
    return offer({priority:rank,valid:isCurrent,load:function(){
     return new Promise(function(done){
      var settled=false,timer;
@@ -71,8 +71,12 @@ ARTWORK_QUEUE_SCRIPT = r"""
      img._wvArtworkCancel=cancel;
      img.addEventListener('load',loaded);img.addEventListener('error',failed);
      timer=setTimeout(function(){
-      finish(false);
-      if(img.getAttribute('src')===src&&!img.complete)img.removeAttribute('src');
+      if(img.getAttribute('src')!==src){finish(false);return;}
+      if(img.complete&&img.naturalWidth>0){loaded();return;}
+      // A canceled request is not a source failure for a different
+      // revision or a recycled poster. Free the slot without notifying it.
+      finish(false);img.removeAttribute('src');
+      if(valid({valid:isCurrent})&&typeof onTimeout==='function')onTimeout();
      },timeout||4000);
      img.src=src;
      if(img.complete&&img.naturalWidth>0)loaded();

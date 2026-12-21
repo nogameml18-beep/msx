@@ -3924,8 +3924,13 @@ function wvSchedulePoster(img,src,priority){
  function valid(){return version===rev&&owner===profileDevice&&scopeToken===token&&stamp===img._wvPosterStamp&&
   (img.isConnected||document.documentElement.contains(img))}
  if(!window.WvArtworkQueue){img.src=src;return}
+ // The authorized proxy allows an upstream retry and up to eight seconds
+ // for a shared in-flight rendering. Do not declare failure halfway through.
+ var wait=/^\/api\/device\/artwork-thumb\/[A-Za-z0-9_-]{32}$/.test(src)?8500:4000;
  var flight=Promise.resolve().then(function(){
-  return valid()?window.WvArtworkQueue.shared.image(img,src,valid,priority||2):null
+  return valid()?window.WvArtworkQueue.shared.image(img,src,valid,priority||2,wait,function(){
+   if(valid()&&typeof img.onerror==='function')img.onerror()
+  }):null
  }).then(function(loaded){
   if(loaded===null&&valid()&&!img.getAttribute('src'))img._wvPosterSrc=src;
   if(img._wvPosterFlight===flight)img._wvPosterFlight=null;

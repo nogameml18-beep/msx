@@ -10,6 +10,7 @@ import test_tv_home_profile_cache as fixture
 PIXEL = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX9sAAAAASUVORK5CYII=')
 ORIGIN_ART = '/api/device/artwork-thumb/' + 'a'*32
 BROKEN_ART = '/api/device/artwork-thumb/' + 'b'*32
+STALLED_ART = '/api/device/artwork-thumb/' + 'c'*32
 FALLBACK = 'https://image.tmdb.org/t/p/w185/verified.jpg'
 
 
@@ -42,13 +43,24 @@ class CatalogSourceBrowserTests(unittest.TestCase):
                     page.add_init_script(f'window.WhoVisionNative={{getPlatform:function(){{return "{platform}"}}}};')
                 page.route('**'+ORIGIN_ART, lambda rt: rt.fulfill(content_type='image/png', body=PIXEL))
                 page.route('**'+BROKEN_ART, lambda rt: rt.fulfill(status=404))
+                # Accelerate only application image deadlines; leave real browser
+                # requests open so this exercises the timeout, not HTTP 404.
+                page.add_init_script("""(function(){
+                  var original=window.setTimeout;
+                  window.setTimeout=function(fn,ms){
+                    return original.apply(window,[fn,ms===8500?600:ms].concat([].slice.call(arguments,2)))
+                  }
+                })();""")
+                held=[]
+                page.route('**'+STALLED_ART,lambda rt:held.append(rt))
+
                 page.route(FALLBACK, lambda rt: rt.fulfill(content_type='image/png', body=PIXEL))
                 seen = []
                 def artwork(rt):
                     args = rt.request.post_data_json
                     if args.get('artwork_only'):
                         seen.append(args['id'])
-                        rt.fulfill(json={'poster':FALLBACK} if args['id'] in ('402','403') else {})
+                        rt.fulfill(json={'poster':FALLBACK} if args['id'] in ('402','403','405') else {})
                     else:
                         rt.fulfill(json={})
                 page.route('**/api/device/movie/details', artwork)
@@ -56,7 +68,8 @@ class CatalogSourceBrowserTests(unittest.TestCase):
                              category='801', **({'thumb':thumb} if thumb else {}))
                         for n, (name, thumb) in enumerate([
                             ('A Capa do provedor',ORIGIN_ART), ('B Capa quebrada',BROKEN_ART),
-                            ('C Sem capa no provedor',''), ('D Sem arte em nenhuma fonte','')])]
+                            ('C Sem capa no provedor',''), ('D Sem arte em nenhuma fonte',''),
+                            ('E Capa sem resposta',STALLED_ART)])]
                 def browse(rt):
                     args = rt.request.post_data_json
                     table = rows if args.get('category') == '801' else []
@@ -79,7 +92,7 @@ class CatalogSourceBrowserTests(unittest.TestCase):
                     category.click()
                 def image(title):
                     return page.get_by_role('button',name=title,exact=True).locator('img.wvVodPoster, .poster img')
-                for title, src in [(rows[0]['name'],ORIGIN_ART), (rows[1]['name'],FALLBACK), (rows[2]['name'],FALLBACK)]:
+                for title, src in [(rows[0]['name'],ORIGIN_ART), (rows[1]['name'],FALLBACK), (rows[2]['name'],FALLBACK),(rows[4]['name'],FALLBACK)]:
                     img = image(title)
                     expect(img).to_have_attribute('src',src,timeout=9000)
                     expect(img).to_be_visible()
@@ -88,6 +101,10 @@ class CatalogSourceBrowserTests(unittest.TestCase):
                     if not mobile:
                         self.assertAlmostEqual(geom[2]/geom[1],1.5,delta=.04)
                 self.assertNotIn('401',seen)
+                self.assertEqual(seen.count('405'),1)
+                self.assertEqual(len(held),1)
+                held.pop().fulfill(content_type='image/png',body=PIXEL)
+                expect(image(rows[4]['name'])).to_have_attribute('src',FALLBACK)
                 expect(page.get_by_text('Lista geral indisponível. Escolha uma categoria.')).not_to_be_visible()
                 expect(page.get_by_text('O provedor não fornece a lista completa.',exact=False)).not_to_be_visible()
                 self.assertFalse(image(rows[3]['name']).is_visible())
