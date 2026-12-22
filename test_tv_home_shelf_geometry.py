@@ -36,7 +36,8 @@ class TvHomeShelfGeometryTests(unittest.TestCase):
                               art:rect(artwork),artVisible:!!artwork&&getComputedStyle(artwork).visibility==='visible',
                               heroHeight:hero.offsetHeight,artHeight:artwork&&artwork.offsetHeight,
                               shelves:shelves.map(n=>[...rect(n),...rect(n.querySelector('h2'))]),
-                              utility:rect(root.querySelector('.homeUtilities'))};
+                              utility:rect(root.querySelector('.homeUtilities')),
+                              tailTitle:rect(shelves[shelves.length-1].querySelector('h2'))};
                     }""")
                 page.wait_for_function("document.querySelectorAll('.wvPivotShelf').length >= 2")
                 normal=measure()
@@ -67,16 +68,19 @@ class TvHomeShelfGeometryTests(unittest.TestCase):
                                  (normal['heroHeight'],normal['artHeight']),pair)
                 self.assertAlmostEqual(pair['shelves'][1][1],height,delta=2)
                 self.assertGreaterEqual(pair['shelves'][0][0],pair['bar']-1,pair)
-                for _ in range(6):
-                    if page.locator('.homeUtilities button.tv-focused').count():
+                expect(page.locator('.homeUtilities')).to_have_count(0)
+                last_shelf=page.locator('.wvPivotShelf').last
+                for _ in range(page.locator('.wvPivotShelf').count()+2):
+                    if last_shelf.locator('.tile.tv-focused').count():
                         break
                     page.keyboard.press('ArrowDown')
                     page.wait_for_timeout(50)
-                expect(page.locator('.homeUtilities button.tv-focused')).to_have_count(1)
+                expect(last_shelf.locator('.tile.tv-focused')).to_have_count(1)
                 page.wait_for_function("""()=>!document.querySelector('.wvHomeView').getAnimations()
                     .some(a=>a.playState==='running')""")
                 tail=measure()
                 self.assertGreaterEqual(tail['shelves'][-1][0],tail['bar']-1,tail)
-                self.assertLessEqual(tail['shelves'][-1][1],height-1,tail)
-                self.assertAlmostEqual(tail['shelves'][-1][1],tail['utility'][0],delta=1)
+                self.assertLessEqual(tail['shelves'][-1][1],height+1,tail)
+                self.assertGreaterEqual(tail['tailTitle'][0],tail['bar']+8,tail)
+                self.assertIsNone(tail['utility'],tail)
                 page.close()

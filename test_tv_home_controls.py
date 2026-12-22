@@ -21,7 +21,7 @@ from tv_browser_test_setup import select_startup_profile
 
 import server
 from catalog_jobs import CatalogJobs
-from test_tv_home import provider
+from test_tv_home import provider, fixture_artwork
 
 
 @contextlib.contextmanager
@@ -51,7 +51,7 @@ class HomeTvControlsTests(unittest.TestCase):
         stack.callback(jobs.close)
         stack.enter_context(patch.multiple(
             server, DB=folder/'db.sqlite3', CATALOG_V3=jobs,
-            PUBLIC='', RAILWAY=False, SESSIONS={}, ATTEMPTS={}
+            PUBLIC='', RAILWAY=False, SESSIONS={}, ATTEMPTS={}, ARTWORK_THUMBS=fixture_artwork()
         ))
         server.init()
         http = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), server.Handler))
@@ -75,21 +75,39 @@ class HomeTvControlsTests(unittest.TestCase):
                        (int(time.time())+30*86400, device['code']))
         jobs.enqueue(device['code'], 'http://example.invalid/get.php?username=test&password=fake&type=m3u_plus')
         self.assertTrue(jobs.process_one())
+        revision,_=jobs.direct_source(device['code'])
+        for kind in ('movie','series'):
+            # Deterministic real-image validation for control tests, independent
+            # of the timing of the background worker during Chromium startup.
+            req={'token':device['token'],'version':revision,'kind':kind,
+                 'home_fast':True,'artwork_thumbs':True,'parental_filter':True}
+            for attempt in range(30):
+                response=page.request.post(self.origin+'/api/device/catalog/home',data=req)
+                self.assertEqual(response.status,200)
+                if response.json().get('shelves',{}).get('hero_candidates'):break
+                time.sleep(.1)
+            else:self.fail('Fixture artwork was not verified: '+kind)
         page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(device['token'])+');')
         def artwork(route):
             name = urlsplit(route.request.url).path.rsplit('/', 1)[-1]
-            if name == 'broken.svg':
+            if name == 'broken.jpg':
                 route.fulfill(status=404)
                 return
-            width, height = (1280, 720) if name == 'landscape.svg' else (340, 500)
+            width, height = (1280, 720) if name == 'landscape.jpg' else (340, 500)
             route.fulfill(content_type='image/svg+xml', body=(
                 f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
                 '<rect width="100%" height="100%" fill="#5868a7"/></svg>'
             ))
         page.route('https://art.example.org/fixtures/**', artwork)
         page.goto(self.origin+'/tv?from=msx')
-        expect(page.locator('.homeHero h1')).to_have_text('Aurora')
+        expect(page.locator('.homeHero h1')).to_be_visible(timeout=15000)
         expect(page.locator('#wvHomePreload')).to_have_count(0)
+        if page.locator('.homeHero h1').inner_text()!='Aurora':
+            # Either validated film or series may finish the asynchronous warmup
+            # first; these control fixtures deliberately exercise the movie.
+            page.locator('.homeRankings .rankRail').first.get_by_role('button',name='Aurora',exact=True).focus()
+            expect(page.locator('.homeHero h1')).to_have_text('Aurora',timeout=10000)
+            page.locator('#topNav [data-nav=home]').focus()
 
     def remote(self, target):
         target.focus()
@@ -186,7 +204,7 @@ class HomeTvControlsTests(unittest.TestCase):
 
         prior_hero=hero.element_handle()
         shown=hero.locator('h1').text_content()
-        self.remote(page.get_by_role('button', name='Abrir minha lista', exact=True))
+        self.remote(page.locator('#wvLaterShortcut'))
         expect(page.get_by_role('heading', name='Assistir mais tarde')).to_be_visible()
         expect(page.locator('.laterCard')).to_have_count(1)
         expect(page.locator('.laterCard')).to_contain_text('Aurora')
@@ -209,23 +227,11 @@ class HomeTvControlsTests(unittest.TestCase):
         expect(favorite).to_have_attribute('aria-pressed', 'false')
         expect(favorites).to_have_count(0)
 
-        self.remote(page.get_by_role('button', name='🎲 Escolher por mim', exact=True))
-        expect(page.get_by_role('heading', name='Sessão Surpresa')).to_be_visible()
-        self.remote(page.get_by_role('button', name='Escolher um filme', exact=True))
-        suggestion = page.locator('.surprisePick h2')
-        expect(suggestion).to_be_visible()
-        previous = suggestion.inner_text()
-        self.remote(page.get_by_role('button', name='Outra sugestão', exact=True))
-        expect(suggestion).not_to_have_text(previous)
-        expect(page.locator('#play')).to_be_hidden()
-        self.remote(page.get_by_role('button',name='▶ Assistir agora'))
-        page.wait_for_function("v=>v.videoWidth>0 && v.currentTime>0.1",
-                               arg=page.locator('#video').element_handle())
-        page.keyboard.press('Escape')
-        expect(page.locator('#play')).to_be_hidden()
-        if not page.locator('.homeHero').is_visible():
-            page.keyboard.press('Escape')
-        self.assert_home()
+        # No generic giant blocks on Premium Home. Playback, favorites,
+        # series episodes and saved-list removal were exercised above.
+        expect(page.locator('.homeUtilities')).to_have_count(0)
+        expect(page.locator('#wvSurpriseShortcut')).to_have_count(0)
+        expect(page.get_by_role('heading',name='Minha Lista')).to_have_count(1)
         self.assertEqual(self.errors, [])
 
     def test_top_controls_navigate_refresh_search_and_return(self):

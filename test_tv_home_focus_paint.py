@@ -108,13 +108,15 @@ class HomeFocusPaintTests(unittest.TestCase):
                     expect_home_focus(trending)
                     self.settle(page)
                     self.assert_ring(page, trending, trending.locator('.poster'))
-                    page.keyboard.press('ArrowDown')
-                    surprise = page.locator('#wvSurpriseShortcut')
-                    expect_home_focus(surprise)
-                    self.settle(page)
-                    self.assert_ring(page,surprise)
-                    page.keyboard.press('ArrowRight')
-                    self.assert_ring(page,page.locator('#wvLaterShortcut'))
+                    # Real category shelves replace the generic utility cards.
+                    for section in page.locator('.homeCategories .homeSection').all():
+                        page.keyboard.press('ArrowDown')
+                        category = section.locator('.tile').first
+                        expect_home_focus(category)
+                        self.settle(page)
+                        self.assert_ring(page, category, category.locator('.poster'))
+                    expect(page.locator('#wvSurpriseShortcut')).to_have_count(0)
+                    expect(page.locator('.homeUtilities')).to_have_count(0)
                     page.close()
 
     def test_both_next_shelves_load_without_first_descent(self):

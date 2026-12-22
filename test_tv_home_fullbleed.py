@@ -52,7 +52,7 @@ class HomeFullbleedTests(unittest.TestCase):
                 expect_home_focus(hero.locator('.heroActions .primary'))
                 page.keyboard.press('ArrowDown')
                 expect_home_focus(page.locator('.rankRail').first.locator('.tile').first)
-                expect(header).to_have_css('background-color','rgb(17, 22, 43)')
+                expect(header).to_have_css('background-color','rgb(11, 14, 23)')
                 covers=page.evaluate("""()=>{
                     const viewport=document.getElementById('catalog'),bar=document.querySelector('.stage>.top').getBoundingClientRect();
                     const artwork=document.querySelector('.wvHeroBackdrop.wvHeroOn').getBoundingClientRect();

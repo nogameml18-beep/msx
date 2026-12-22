@@ -12,7 +12,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from home_curator import valid_art
+from home_curator import HOME_MAX_ROWS, valid_art
 
 _LOG = logging.getLogger(__name__)
 _CAP = 96
@@ -44,7 +44,7 @@ _TEXT = {'name':240,'category':240,'category_name':240,'year':10,'genre':120,'du
 # artwork, and no playback tokens, request credentials, or raw provider blobs.
 def snapshot(rows, kind, disk=False):
     out=[]
-    for row in rows[:72]:
+    for row in rows[:HOME_MAX_ROWS]:
         if not isinstance(row,dict) or row.get('kind')!=kind:continue
         item={'kind':kind}
         for field,limit in _TEXT.items():
@@ -70,6 +70,10 @@ def snapshot(rows, kind, disk=False):
                 source=row.get(field)
                 if isinstance(source,str) and len(source)<=2048 and source.startswith(('http://','https://')):
                     item[field]=source
+            alternatives=row.get('_provider_posters')
+            if isinstance(alternatives,(list,tuple)):
+                item['_provider_posters']=[value for value in alternatives[:4]
+                    if isinstance(value,str) and len(value)<=2048 and value.startswith(('http://','https://'))]
         if not disk and not row.get('_public_logo',True):item['_public_logo']=False
         if not disk and row.get('_private_fields'):item['_private_fields']=row['_private_fields']
         if item.get('name') and ('id' in item or 'seq' in item):out.append(item)
@@ -185,7 +189,7 @@ class HomeCache:
             elapsed=self.clock()-value['at']
             if not 0<=elapsed<=self.stale:return None
             rows=snapshot(value['rows'],key[-1],disk=True)
-            return (value['at'],rows,self.fresh if all(r.get('logo') for r in rows) else 0) if rows else None
+            return (value['at'],rows,self.fresh if value.get('home_policy')==2 and all(r.get('logo') for r in rows) else 0) if rows else None
         except (OSError,ValueError,TypeError,KeyError,OverflowError):return None
 
     def _save(self,key,row,job=None):
@@ -195,7 +199,7 @@ class HomeCache:
         # An artless disk snapshot is still useful
         # as text; refresh immediately after loading it to recover richer artwork.
         tag=self._owner_tag(key[0])
-        payload=json.dumps({'purge_tag':tag,'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
+        payload=json.dumps({'purge_tag':tag,'home_policy':2,'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
                            ensure_ascii=False,separators=(',',':')).encode()
         if len(payload)>_MAX_BYTES:return
         temp=None

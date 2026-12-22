@@ -35,6 +35,7 @@ from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, S
 from source_vault import SourceVault, PREFIX
 from catalog_stream_encoding import CatalogEncodingReader
 from parental_categories import adult_category
+from xmltv_guide import XmltvGuide, viewer_zone, day_bounds, day_schedule, labels
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
@@ -329,8 +330,11 @@ class CatalogJobs:
         self.scoped_provider_urls=None
         self.migration_allowed=None
         self.opener=opener
+        self.xmltv=XmltvGuide(self._open_xmltv)
         self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
                                  if opener is open_catalog else opener)
+        self.direct.xmltv=self.xmltv
+        self.direct.guide_opener=self._open_xmltv
         self.complete_xtream=complete_xtream
         if complete_xtream:self.direct.catalog_opener=self._open_xtream_catalog_page
         self.xtream_preparer=XtreamPreparer()
@@ -352,6 +356,10 @@ class CatalogJobs:
         self._next_bootstrap_prune=0.0
         with self.store.connect() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS catalog_epg_sources (
+                    version INTEGER PRIMARY KEY REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
+                    source TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS import_jobs (
                     id TEXT PRIMARY KEY, owner TEXT NOT NULL, source TEXT NOT NULL,
                     state TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
@@ -453,6 +461,36 @@ class CatalogJobs:
             if db.execute('SELECT 1 FROM catalog_playlist_tombstones LIMIT 1').fetchone():
                 self._compact_deleted.set()
         self._protect_existing_sources()
+    @contextlib.contextmanager
+    def _open_xmltv(self,url):
+        # The guide URL is private configuration captured from the registered
+        # list; validate DNS and port and share provider cooldown/host pacing.
+        validate_url(url)
+        if self.opener is open_catalog:
+            transport=SyncTransport(self.store.connect,self.opener,max_wait=10)
+            with transport.open(url,route='m3u',background=False,timeout=6,seconds=18,follow_m3u_redirects=True) as stream:
+                yield stream
+        else:
+            with self.opener(url) as stream:yield stream
+
+    def m3u_epg(self,owner,revision,seq,*,day=False,timezone_name=None,offset_minutes=None,day_count=1,now=None):
+        if type(seq) is not int or seq<1:raise ValueError('Canal inválido')
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            channel=self.store.epg_channel(db,owner,revision,seq)
+            if not channel:raise ValueError('Canal indisponível nesta lista')
+            storage,tvg_id,names=channel
+            record=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
+            sources=json.loads(self.vault.open(record[0],'epg:'+owner+':'+revision)) if record else []
+        now=int(time.time() if now is None else now)
+        zone=viewer_zone(timezone_name,offset_minutes)
+        # Cache a fixed UTC week-shaped window even when consecutive requests
+        # have different seconds; slice the real rows to viewer-local days.
+        start=(now//86400-1)*86400;end=start+10*86400
+        rows=self.xmltv.get(owner,revision,sources,tvg_id,names,start,end) if sources else []
+        if day:return day_schedule(rows,now,zone,day_count)
+        return [labels(row,zone) for row in rows if row['end']>now][:8]
+
     def _protect_existing_sources(self):
         # Validate the key for existing encrypted rows and upgrade older plaintext
         # source records atomically. No active catalog is removed or reimported.
@@ -1628,6 +1666,13 @@ class CatalogJobs:
                 db.execute("""INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner)
                     DO UPDATE SET revision=excluded.revision,source=excluded.source""",
                     (owner,revision,self.vault.seal(source,'m3u:'+owner+':'+revision)))
+                # Re-seal the donor guide with the new owner and revision.
+                guide=db.execute('SELECT e.source FROM catalog_epg_sources e JOIN catalog_versions v ON v.storage_id=e.version WHERE v.owner=? AND v.id=?',
+                    (donor['owner'],donor['revision'])).fetchone()
+                if guide:
+                    raw=self.vault.open(guide[0],'epg:'+donor['owner']+':'+donor['revision'])
+                    target=self.store._active(db,owner)
+                    db.execute('INSERT INTO catalog_epg_sources VALUES (?,?)',(target['storage_id'],self.vault.seal(raw,'epg:'+owner+':'+revision)))
                 ready(db,count)
             try:
                 self.store.clone_published(donor['owner'],donor['revision'],owner,revision,
@@ -1921,10 +1966,19 @@ class CatalogJobs:
                     except Exception:pass  # Published revision is already committed; maintenance cannot mark it failed.
                     return True
                 self.check_space()
+                guide_sources=[]
                 def publish_local(db):
                     self._require_running_import(db,job)
                     self.check_space(db=db)
                     owner=job['owner'];published=self.store._active(db,owner);revision=published['id']
+                    if guide_sources:
+                        valid=[]
+                        for url in guide_sources:
+                            try:validate_url(url)
+                            except ValueError:continue
+                            valid.append(url)
+                        if valid:db.execute('INSERT INTO catalog_epg_sources VALUES (?,?)',
+                            (published['storage_id'],self.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
                     delete_snapshot(db,owner)
@@ -1953,7 +2007,8 @@ class CatalogJobs:
                         source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
                         revision=revision,stage_guard=lambda db:self._require_running_import(db,job),
                         before_publish=lambda db:self._attach_activation(db,job),
-                        preview=lambda item:preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]))
+                        preview=lambda item:preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
+                        epg_sources=guide_sources.extend)
                 self.direct.invalidate(job['owner'])
             except Exception as error:
                 if indexed_revision:

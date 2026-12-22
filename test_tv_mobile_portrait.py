@@ -263,7 +263,7 @@ class MobilePortraitTests(unittest.TestCase):
                     self.assertAlmostEqual(control.bounding_box()['height'],46,delta=1)
                 self.assertEqual(sorted([main,info,heart],key=lambda x:x.bounding_box()['x']),[main,info,heart])
                 self.assertAlmostEqual(heart.bounding_box()['width'],46,delta=1)
-                expect(hero.locator('.wvMobileHeroRank')).to_have_text('TOP 1 DA SEMANA')
+                expect(hero.locator('.wvMobileHeroRank')).to_have_text('DESTAQUE DO CATÁLOGO')
                 hero_dots=hero.locator('.dots button[aria-pressed="true"]')
                 self.assertAlmostEqual(hero_dots.bounding_box()['width'],23,delta=1)
                 continue_card=page.locator('.continueRail .continueArt').first

@@ -57,8 +57,8 @@ class CinematicScrollTests(unittest.TestCase):
           return [bg.backgroundImage,plane.content,plane.position,plane.animationName,
             getComputedStyle(refresh,'::after').animationName,refresh.getAnimations({subtree:true}).length];
         }""")
-        self.assertIn('linear-gradient', styles[0])
-        self.assertEqual(styles[0].count('gradient('), 1)
+        self.assertEqual(styles[0], 'none')
+        expect(page.locator('body')).to_have_css('background-color','rgb(7, 9, 16)')
         self.assertEqual(styles[1:], ['none', 'static', 'none', 'none', 0])
         page.locator('#topNav [data-nav=home]').focus()
         page.keyboard.press('ArrowDown')
@@ -67,13 +67,13 @@ class CinematicScrollTests(unittest.TestCase):
         # alone. The white focus border is checked frame by frame below.
         contrast = page.evaluate(r'''()=>{
           const b=document.querySelector('.homeHero .heroActions .primary');
-          const card=document.querySelector('.homeUtilities>section');
+          const title=document.querySelector('.wvPivotShelf h2');
           function rgb(value){return value.match(/[\d.]+/g).slice(0,3).map(Number)}
           function lum(value){
             return rgb(value).map(x=>x/255).map(x=>x<=.04045?x/12.92:Math.pow((x+.055)/1.055,2.4))
               .reduce((n,x,i)=>n+x*[.2126,.7152,.0722][i],0);
           }
-          return [[b,b],[card.querySelector('h2'),card],[card.querySelector('p'),card]].map(([text,back])=>{
+          return [[b,b],[title,document.body]].map(([text,back])=>{
             const values=[lum(getComputedStyle(text).color),lum(getComputedStyle(back).backgroundColor)].sort((a,b)=>b-a);
             return (values[0]+.05)/(values[1]+.05);
           });
@@ -84,7 +84,7 @@ class CinematicScrollTests(unittest.TestCase):
             expect(row.locator('.tv-focused')).to_have_count(1)
             self.settled(track)
             header = page.locator('.stage>.top')
-            expect(header).to_have_css('background-color','rgb(17, 22, 43)')
+            expect(header).to_have_css('background-color','rgb(11, 14, 23)')
             expect(header).to_have_css('backdrop-filter','none')
             self.assertTrue(row.locator('h2').evaluate("""n=>n.getBoundingClientRect().top>=
                 document.querySelector('.stage>.top').getBoundingClientRect().bottom+2"""))

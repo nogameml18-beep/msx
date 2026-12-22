@@ -32,28 +32,47 @@ def provider(url):
     elif action.endswith('_categories'):
         result = [{'category_id': '1', 'category_name': 'Lançamentos' if 'vod' in action else 'Geral'}]
     elif action == 'get_vod_streams':
-        movies=[(1,'[Lançamento] Aurora [DUB] FHD','portrait.svg',10),
-                (2,'Aurora [4K] [LEG]','portrait.svg',9), (3,'Aurora 2 [HD]','broken.svg',9.9),
-                (4,'O Viajante','portrait.svg',9.7)]
-        movies.extend((n,'Filme '+str(n),'portrait.svg',5) for n in range(20,34))
+        movies=[(1,'[Lançamento] Aurora [DUB] FHD','portrait.jpg',10),
+                (2,'Aurora [4K] [LEG]','portrait.jpg',9), (3,'Aurora 2 [HD]','broken.jpg',9.9),
+                (4,'O Viajante','portrait.jpg',9.7)]
+        movies.extend((n,'Filme '+str(n),'portrait.jpg',5) for n in range(20,34))
         result = [{'stream_id': n, 'category_id': '1', 'name': name, 'stream_icon': image+art,'rating':score}
                   for n,name,art,score in movies]
     elif action == 'get_series':
         result = [{'series_id': n, 'category_id': '1', 'name': 'Horizonte [L]' if n==8 else 'Série '+str(n),
-                   'cover': image+'portrait.svg','rating':10 if n==8 else 5} for n in range(8,21)]
+                   'cover': image+'portrait.jpg','rating':10 if n==8 else 5} for n in range(8,21)]
     elif action == 'get_live_streams':
-        result = [{'stream_id': n, 'category_id': '1', 'name': name, 'stream_icon': image+'white.svg'}
+        result = [{'stream_id': n, 'category_id': '1', 'name': name, 'stream_icon': image+'white.jpg'}
                   for n, name in [(11, 'COMBATE FHD'), (12, 'Combate [HD]'), (13, 'COMBATE 2 HD')]]
     elif action == 'get_vod_info':
         result = {'info': {'releasedate': '2025-09-05', 'duration': '01:42:00',
                            'plot': 'Uma viagem sob o céu do norte.',
-                           'backdrop_path': [image+'test/fake/white.svg', image+'white.svg?signature=secret',
-                                             image+('landscape.svg' if query['vod_id'][0]=='1' else 'portrait.svg')]}}
+                           'backdrop_path': [image+'test/fake/white.jpg', image+'white.jpg?signature=secret',
+                                             image+('landscape.jpg' if query['vod_id'][0]=='1' else 'portrait.jpg')]}}
     elif action == 'get_series_info':
         result = {'info': {'year': '2025-09-05', 'duration': '00:16:00'}}
     else:
         raise AssertionError('Unexpected provider action '+action)
     yield io.BytesIO(json.dumps(result).encode())
+
+
+def fixture_artwork():
+    """Server-side validation sees real fixture image bytes, never the internet."""
+    from artwork_thumbs import ArtworkThumbs, ArtworkFailure
+    from PIL import Image
+
+    def fetch(target):
+        name=target.path.rsplit('/',1)[-1]
+        if name.startswith('broken'):
+            raise ArtworkFailure(404)
+        if target.hostname not in ('art.example.org','image.tmdb.org'):
+            raise ArtworkFailure(404)
+        dims=(1280,720) if name.startswith('landscape') else (340,500)
+        out=io.BytesIO()
+        Image.new('RGB',dims,'#5868a7').save(out,'JPEG')
+        return out.getvalue(),'image/jpeg'
+
+    return ArtworkThumbs(fetch=fetch)
 
 
 class HomeTvTests(unittest.TestCase):
@@ -64,7 +83,7 @@ class HomeTvTests(unittest.TestCase):
             jobs = CatalogJobs(folder/'catalog.db', opener=provider)
             stack.callback(jobs.close)
             stack.enter_context(patch.multiple(server, DB=folder/'db.sqlite3', CATALOG_V3=jobs,
-                             PUBLIC='', RAILWAY=False, SESSIONS={}, ATTEMPTS={}))
+                             PUBLIC='', RAILWAY=False, SESSIONS={}, ATTEMPTS={}, ARTWORK_THUMBS=fixture_artwork()))
             server.init()
             http = stack.enter_context(ThreadingHTTPServer(('127.0.0.1',0),server.Handler))
             threading.Thread(target=http.serve_forever,daemon=True).start()
@@ -82,10 +101,10 @@ class HomeTvTests(unittest.TestCase):
 
             def artwork(route):
                 name=urlsplit(route.request.url).path.rsplit('/',1)[-1]
-                if name=='broken.svg':
+                if name=='broken.jpg':
                     route.fulfill(status=404,body='Not found');return
-                width,height={'landscape.svg':(1280,720),'portrait.svg':(340,500),'white.svg':(340,180)}[name]
-                fill='#ffffff' if name=='white.svg' else '#5868a7'
+                width,height={'landscape.jpg':(1280,720),'portrait.jpg':(340,500),'white.jpg':(340,180)}[name]
+                fill='#ffffff' if name=='white.jpg' else '#5868a7'
                 route.fulfill(content_type='image/svg+xml',body=f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="100%" height="100%" fill="{fill}"/></svg>')
 
             for width,height,ua in ((1280,720,'SMART-TV Tizen MSX'),(1920,1080,'webOS SmartTV')):
@@ -104,7 +123,7 @@ class HomeTvTests(unittest.TestCase):
                     expect(hero.locator('.heroMeta')).to_contain_text('2025')
                     expect(hero.locator('.heroMeta')).to_contain_text('1h 42min')
                     expect(hero.locator('.wvHeroBackdrop')).to_be_visible()
-                    expect(hero.locator('.wvHeroBackdrop')).to_have_attribute('src','https://art.example.org/fixtures/landscape.svg')
+                    expect(hero.locator('.wvHeroBackdrop')).to_have_attribute('src','https://art.example.org/fixtures/landscape.jpg')
                     self.assertIn('linear-gradient',page.locator('.top').evaluate('e=>getComputedStyle(e).backgroundImage'))
                     self.assertEqual(hero.bounding_box()['x'],0)
                     self.assertEqual(hero.bounding_box()['width'],width)
@@ -112,10 +131,19 @@ class HomeTvTests(unittest.TestCase):
                     self.assertLess(hero.bounding_box()['height'],height*.60)
                     self.assertLessEqual(hero.bounding_box()['y'],page.locator('.top').bounding_box()['y']+2)
                     backdrop = page.locator('body').evaluate(
-                        "e=>[getComputedStyle(e).backgroundImage,getComputedStyle(e,'::before').position]")
-                    self.assertIn('linear-gradient',backdrop[0])
-                    self.assertIn('rgb(7, 9, 19)',backdrop[0])
-                    self.assertNotEqual(backdrop[1],'fixed')
+                        "e=>[getComputedStyle(e).backgroundColor,getComputedStyle(e).backgroundImage,getComputedStyle(e,'::before').position]")
+                    self.assertEqual(backdrop[0], 'rgb(7, 9, 16)')
+                    self.assertEqual(backdrop[1], 'none')
+                    self.assertNotEqual(backdrop[2],'fixed')
+                    # The premium palette deliberately moves the vignette from
+                    # the document to the Hero overlay, leaving a solid dark body.
+                    vignette = hero.evaluate("e=>getComputedStyle(e,'::after').backgroundImage")
+                    self.assertIn('linear-gradient(90deg',vignette)
+                    self.assertIn('linear-gradient(0deg',vignette)
+                    self.assertIn('rgb(7, 9, 16)',vignette)
+                    self.assertIn('rgba(7, 9, 16, 0.97)',vignette)
+                    expect(hero.locator('.wvHeroBackdrop')).to_have_js_property('complete', True)
+                    self.assertGreater(hero.locator('.wvHeroBackdrop').evaluate('img=>img.naturalWidth'), 0)
                     rank=page.locator('.homeRankings .rankRail')
                     expect(rank).to_have_count(2)
                     expect(rank.first.locator('.tile')).to_have_count(10)
@@ -128,12 +156,12 @@ class HomeTvTests(unittest.TestCase):
                       return [...rail.querySelectorAll('.tile')].filter(b=>{const r=b.getBoundingClientRect();return r.left>=edge.left&&r.right<=edge.right}).length}""")
                     self.assertIn(visible,(7,8))
                     expect(rank.first.locator('.rank')).to_have_text([str(i) for i in range(1,11)])
-                    expect(page.locator('#content .homeSection h2').nth(2)).to_have_text('Em alta')
+                    expect(page.locator('#content .homeSection h2').nth(2)).to_have_text('Lançamentos')
                     expect(page.locator('.continueSection')).to_have_count(0)
-                    expect(page.get_by_role('button',name='Aurora',exact=True)).to_have_count(1)
-                    expect(page.get_by_role('button',name='Aurora 2',exact=True)).to_have_count(0)
-                    second=page.get_by_role('button',name='O Viajante',exact=True)
-                    first=page.get_by_role('button',name='Aurora',exact=True)
+                    expect(rank.first.get_by_role('button',name='Aurora',exact=True)).to_have_count(1)
+                    expect(page.locator('.homeCategories .homeSection').first.locator('.tile')).to_have_count(15)
+                    second=rank.first.get_by_role('button',name='O Viajante',exact=True)
+                    first=rank.first.get_by_role('button',name='Aurora',exact=True)
                     page.locator('#topNav [data-nav=home]').focus()
                     page.keyboard.press('ArrowDown')
                     expect_home_focus(hero.locator('.heroActions .primary'))
@@ -158,7 +186,7 @@ class HomeTvTests(unittest.TestCase):
                     expect(page.locator('#content')).not_to_contain_text('TV ao vivo')
                     expect(hero.locator('.wvHeroEmblem')).to_have_count(0)
                     self.assertFalse(any(r.get('kind')=='live' for r in home_requests))
-                    series=page.get_by_role('button',name='Horizonte',exact=True)
+                    series=rank.last.get_by_role('button',name='Horizonte',exact=True)
                     series.focus()
                     page.keyboard.press('Enter')
                     expect(page.locator('#detailFacts')).to_contain_text('16 min')
@@ -199,12 +227,12 @@ class HomeTvTests(unittest.TestCase):
     def test_m3u_home_candidates_are_scoped_unique_and_not_live(self):
         m3u = ['#EXTM3U']
         for n,group,name,logo in [
-            (1,'Filmes','[4K] Duna','https://art.example.org/fixtures/portrait.svg'),
-            (2,'Filmes','Duna HD','https://art.example.org/fixtures/portrait.svg'),
-            (3,'Filmes','Duna 2','https://art.example.org/fixtures/portrait.svg'),
-            (4,'Séries','Horizonte [L]','https://art.example.org/fixtures/portrait.svg'),
+            (1,'Filmes','[4K] Duna','https://art.example.org/fixtures/portrait.jpg'),
+            (2,'Filmes','Duna HD','https://art.example.org/fixtures/portrait.jpg'),
+            (3,'Filmes','Duna 2','https://art.example.org/fixtures/portrait.jpg'),
+            (4,'Séries','Horizonte [L]','https://art.example.org/fixtures/portrait.jpg'),
             (5,'Filmes','Sem arte',''),
-            (6,'Ao vivo','Canal 1','https://art.example.org/fixtures/white.svg')]:
+            (6,'Ao vivo','Canal 1','https://art.example.org/fixtures/white.jpg')]:
             uri=f'https://media.example.invalid/{"live" if n==6 else "series" if n==4 else "movie"}/file{n}.{"ts" if n==6 else "mp4"}'
             m3u.extend((f'#EXTINF:-1 group-title="{group}" tvg-logo="{logo}",{name}',uri))
 

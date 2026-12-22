@@ -93,6 +93,38 @@ class PlaylistSyncRouteTests(unittest.TestCase):
         self.assertNotEqual(first['id'], second['id'])
 
 
+    def test_ready_publication_between_status_reads_reconciles_selection(self):
+        from unittest.mock import patch
+        import server
+        d = self.device()
+        catalog = server.CATALOG_V3
+        catalog.enqueue(d['code'], 'https://example.invalid/old.m3u')
+        self.assertTrue(catalog.process_one())
+        old = self.post('/api/sync/start', {'token':d['token'],'cache_first':True})[1]
+        for named in (False, True):
+            pending = (catalog.add_playlist(d['code'],'Lista nova','https://example.invalid/named.m3u',apply=True)
+                       if named else catalog.enqueue(d['code'],'https://example.invalid/new.m3u'))
+            warm = self.post('/api/sync/start', {'token':d['token'],'cache_first':True})[1]
+            self.assertEqual(warm['sync_revision'],old['sync_revision'])
+            self.assertTrue(warm['previous_catalog_in_use'])
+            original = catalog.status
+            complete = []
+            def finish_before_status(*args,**kwargs):
+                if not complete:
+                    complete.append(catalog.process_one())
+                return original(*args,**kwargs)
+            with patch.object(catalog,'status',side_effect=finish_before_status):
+                status, published, _ = self.post('/api/sync/status', {'token':d['token']})
+            self.assertEqual(complete,[True])
+            self.assertEqual((status,published['state']),(200,'ready'))
+            self.assertNotEqual(published['sync_revision'], old['sync_revision'])
+            self.assertEqual(published['sync_id'],pending['id'])
+            self.assertFalse(published.get('previous_catalog_in_use',False))
+            current = self.post('/api/sync/start',{'token':d['token'],'cache_first':True})[1]
+            self.assertEqual(current['sync_revision'],published['sync_revision'])
+            self.assertFalse(current.get('previous_catalog_in_use',False))
+            old = current
+
     def test_activation_and_sync_track_first_named_list_without_apply_job(self):
         import time
         import server
