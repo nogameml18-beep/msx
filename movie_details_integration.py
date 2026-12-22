@@ -3,13 +3,12 @@ from movie_details_ui import HTML, SCRIPT, STYLE
 
 ACTOR_CSS = r"""
 #detail.wv-movie-mode{position:fixed;z-index:9100;padding:0;display:block;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#080a12}
-#detail.wv-movie-mode,#detail.wv-movie-mode #wvMovieDetails,#detail.wv-movie-mode #wvMovieActorSearch{
+#detail.wv-movie-mode,#detail.wv-movie-mode #wvMovieDetails{
  background:#080a12!important;opacity:1!important;transition:none!important;animation:none!important}
-#detail.wvMovieActorOpen #wvMovieDetails{display:none!important}
 body.wvMovieDetailOpen .stage>.top,body.wvMovieDetailOpen #mobileNav{display:none!important}
 body.wvMovieDetailOpen #catalog #content,body.wvMovieDetailOpen .side{visibility:hidden!important}
 body.wvMovieDetailOpen{overflow:hidden}
-#detail.wv-movie-mode.hidden,#detail.wv-movie-mode>.detailCinema,#wvMovieActorSearch[hidden]{display:none!important}
+#detail.wv-movie-mode.hidden,#detail.wv-movie-mode>.detailCinema{display:none!important}
 #detail.wv-movie-mode #wvMovieDetails{position:absolute}
 body.wvMovieDetailOpen #wvMobileBack{display:none!important}
 body.wv-mobile-portrait #wvMovieDetails .wvmdAction{min-height:48px}
@@ -39,35 +38,11 @@ body.wvSeriesDetailOpen #wvMobileBack{display:none!important}
  body.wv-mobile-portrait #detail.wvSeriesDetail .wvSeriesDetailPort{display:block}
  body.wv-mobile-portrait #detail.wvSeriesDetail .wvSeriesDetailPort .detailArt{height:34vh;max-height:220px}
 }
-#wvMovieActorSearch{position:absolute;z-index:110;top:0;right:0;bottom:0;left:0;box-sizing:border-box;
- display:flex;flex-direction:column;align-items:flex-start;overflow:auto;padding:22px 5vw 6vh;color:#fff;outline:none}
-#wvMovieActorSearch h2{margin:14px 0}
-#wvMovieActorSearch input{width:100%;max-width:480px;min-height:44px;box-sizing:border-box;margin-bottom:12px}
-#wvMovieActorSearch button{min-height:44px}
-#wvMovieActorSearch button.wvActorFocused{outline:3px solid white;outline-offset:2px;border-radius:7px}
-#wvMovieActorSearch button:focus-visible{outline:3px solid white;outline-offset:2px;border-radius:7px}
-#wvMovieActorSearch .wvActorViewport{width:100%;flex:1 0 auto}
-#wvMovieActorSearch.wvActorVirtual,.wvActorVirtual .wvActorViewport{overflow:hidden}
-#wvMovieActorSearch.wvActorVirtual .wvActorViewport{flex:1 1 auto;min-height:0}
-#wvMovieActorSearch .wvMovieActorGrid{display:flex;flex-wrap:wrap;align-items:flex-start;position:relative;padding:6px;box-sizing:border-box}
-#wvMovieActorSearch .wvActorStatus{width:100%;margin:3px 0 10px}
-#wvMovieActorSearch .wvMovieActorGrid .tile{flex:0 0 140px;width:140px;min-width:0;margin:0 12px 12px 0}
-#wvMovieActorSearch .wvActorPoster{display:flex;align-items:center;justify-content:center;position:relative;
- flex:none;width:100%;height:210px;overflow:hidden;background:#252139;color:#ece2ff;font-size:28px;font-weight:800}
-#wvMovieActorSearch .wvActorPoster img{display:block;position:absolute;top:0;left:0;width:100%;height:100%;
- object-fit:cover;visibility:visible;opacity:1;transition:none;animation:none}
-#wvMovieActorSearch .wvActorInitials[hidden]{display:none}
-#wvMovieActorSearch .tile strong{display:block;max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;padding:7px}
-@media(max-width:900px) and (orientation:portrait){
- #wvMovieActorSearch{padding:16px 16px 24px}
- #wvMovieActorSearch .wvMovieActorGrid .tile{flex:0 0 29%;width:29%;margin:0 3% 12px 0}
- #wvMovieActorSearch .wvActorPoster{height:145px}
-}
 """
 
 BRIDGE = r"""
 /* BEGIN MOVIE DETAILS BRIDGE */
-var wvMovieDeck=[],wvMovieUi=null,wvMovieInitial=null,wvMovieOldIds=[],wvMovieActorPanel=null;
+var wvMovieDeck=[],wvMovieUi=null,wvMovieInitial=null,wvMovieOldIds=[];
 var wvMovieCategoryPending=null,wvMovieFavoriteScope='',wvMovieFavoriteReadAt=0,
     wvMovieFavoriteEpoch=0,wvMovieFavoriteTouched=Object.create(null),wvMovieFavoriteQueue=Object.create(null);
 function wvMovieEnabled(){
@@ -142,7 +117,7 @@ function wvMovieResume(i){
 function wvMovieViewOpts(f,focus){
  var resume=wvMovieResume(f.item);
  return {progress:resume,favorite:favorite(f.item),canLater:laterAllowed(f.item),
-      later:laterHas(f.item),focusTarget:focus,mobile:wvIsMobile(),synopsisState:f.synopsisState,actorPosition:f.actorPosition,
+      later:laterHas(f.item),focusTarget:focus,mobile:wvIsMobile(),synopsisState:f.synopsisState,
       performance:document.body.classList.contains('perf-lite')}
 }
 function wvMovieShiftIds(){
@@ -187,7 +162,6 @@ function wvMovieEnsureUi(){
    if(!row||!f||itemKey(row)===itemKey(f.item))return;
    f.focus=wvMovieUi.captureFocus();wvMovieOpen(row,true)
   },
-  actor:function(p){wvMovieOpenActor(p)},
   category:function(i){wvMovieOpenCategory(i)}
  });
  return wvMovieUi
@@ -198,23 +172,13 @@ function wvMovieStatus(message){
  return false
 }
 function wvMovieRestoreFocus(control){
- if(!wvMovieScreen()||!wvMovieUi||wvMovieFrame().actor)return false;
+ if(!wvMovieScreen()||!wvMovieUi)return false;
  var root=$('wvMovieDetails');if(!wvIsMobile()&&document.activeElement!==root)tvFocusNoScroll(root);
  wvMovieUi.focusControl(control||'detailPlay');return true
 }
-function wvMovieHideActor(){
- if(wvMovieActorPanel){
-  var frame=wvMovieActorPanel._wvActorFrame;
-  if(frame&&frame.actorRequest&&wvMovieDeck.indexOf(frame)<0){frame.actorEpoch++;frame.actorRequest.abort();frame.actorRequest=null}
-  wvMovieActorCancelImages(wvMovieActorPanel);
-  window.removeEventListener('resize',wvMovieActorPanel._wvResizeActor);
-  wvMovieActorPanel.remove();wvMovieActorPanel=null
- }
- $('detail').classList.remove('wvMovieActorOpen')
-}
 function wvMovieSuspend(){
  if(!wvMovieDeck||!wvMovieDeck.length)return;
- if(wvMovieUi)wvMovieUi.hide();wvMovieHideActor();wvMovieUnshiftIds();
+ if(wvMovieUi)wvMovieUi.hide();wvMovieUnshiftIds();
  document.body.classList.remove('wvMovieDetailOpen');$('detail').classList.remove('wv-movie-mode');$('detail').setAttribute('aria-labelledby','detailTitle')
 }
 function wvMovieReset(){
@@ -223,15 +187,14 @@ function wvMovieReset(){
 }
 function wvMoviePresent(f,focus){
  if(!f||f.scope!==wvMovieScope()||!active)return false;
- wvMovieHideActor();wvMovieShiftIds();document.body.classList.add('wvMovieDetailOpen');$('detail').classList.add('wv-movie-mode');show('detail',true);
- if(f.actor){$('detail').setAttribute('aria-labelledby','wvMovieActorTitle');if(wvMovieUi)wvMovieUi.hide(true);wvMovieRenderActor(f);return true}
+ wvMovieShiftIds();document.body.classList.add('wvMovieDetailOpen');$('detail').classList.add('wv-movie-mode');show('detail',true);
  $('detail').setAttribute('aria-labelledby','detailTitle');chosen=f.item;
  wvMovieEnsureUi().show(f.item,f.details,wvMovieViewOpts(f,focus||f.focus||'detailPlay'));
  return true
 }
 function wvMovieOpen(i,nested){
  if(!wvMovieAllowed(i))return false;
- var currentFrame=wvMovieFrame(),same=wvMovieScreen()&&currentFrame&&!currentFrame.actor&&itemKey(currentFrame.item)===itemKey(i);
+ var currentFrame=wvMovieFrame(),same=wvMovieScreen()&&currentFrame&&itemKey(currentFrame.item)===itemKey(i);
  if(same){chosen=currentFrame.item;return true}
  if(!nested){
   wvMovieReset();var opener=homeLogicalFocus();
@@ -278,200 +241,15 @@ function wvMovieBack(){
 function wvMoviePlayerHome(){
  var f=wvMovieFrame();
  // The usual first-level playback exit remains on its original catalog
- // card. A related-film/actor path still returns to that film's details.
- if(!f||f.actor||f.scope!==wvMovieScope()||wvMovieDeck.length<2){wvMovieReset();return false}
+ // card. A related-film path still returns to that film's details.
+ if(!f||f.scope!==wvMovieScope()||wvMovieDeck.length<2){wvMovieReset();return false}
  return wvMoviePresent(f)
-}
-function wvMovieOpenActor(person){
- var parent=wvMovieFrame();
- if(!parent||parent.actor||!person||typeof person.name!=='string'||!person.name.trim())return;
- parent.focus=wvMovieUi.captureFocus();
- if(wvIsMobile()){
-  var root=$('wvMovieDetails'),rail=root.querySelector('.wvmdCast .wvmdRailViewport'),port=root.querySelector('.wvmdPort');
-  parent.actorPosition={top:port?port.scrollTop:0,left:rail?rail.scrollLeft:0};
- }
- if(wvMovieDeck.length>=24)wvMovieDeck.splice(1,1);
- var f={actor:person,source:parent.item,scope:parent.scope,rows:null,searchState:'loading',actorIndex:0};
- wvMovieDeck.push(f);wvMoviePresent(f);wvMovieFetchActor(f)
-}
-function wvMovieFetchActor(f){
- var r=wvMovieLookup(f.source),id=Number(f.actor.tmdb_person_id||f.actor.id);
- if(f.actorRequest)f.actorRequest.abort();
- f.actorRequest=typeof AbortController==='function'?new AbortController():null;
- var request=(f.actorEpoch||0)+1;f.actorEpoch=request;
- f.rows=null;f.searchState='loading';wvMovieDrawActor(f);
- function valid(){return f.actorEpoch===request&&f.scope===wvMovieScope()&&wvMovieDeck.indexOf(f)>=0}
- function finish(rows,state){
-  if(!valid())return;
-  f.actorRequest=null;f.rows=rows;f.searchState=state;
-  if(wvMovieFrame()===f)wvMovieDrawActor(f)
- }
- if(!r){finish([],'unavailable');return}
- r.actor_name=f.actor.name.trim().slice(0,160);
- if(isFinite(id)&&id>=1&&id<=2147483647&&Math.floor(id)===id)r.actor=id;
- boundedCheck('movie/details',r,6700,f.actorRequest&&f.actorRequest.signal).then(function(d){
-  if(!valid())return;
-  var rows=(d&&Array.isArray(d.actor_results)?d.actor_results:[]).map(function(data){
-   var row=wvMovieResolveCard(data);
-   return row&&row!==data?Object.assign({},row,{thumb:data.thumb||row.thumb,
-    logo:data.logo||row.logo,tmdb_poster:data.tmdb_poster}):row
-  }).filter(function(row){return row&&itemKey(row)!==itemKey(f.source)});
-  var state=d&&d.actor_search_state;
-  finish(rows,state==='complete'||state==='partial'||state==='unavailable'?state:'unavailable')
- }).catch(function(){finish([],'unavailable')})
-}
-function wvMovieRenderActor(f){
- var panel=el('section');panel.id='wvMovieActorSearch';panel.setAttribute('aria-labelledby','wvMovieActorTitle');
- panel.tabIndex=-1;
- var back=btn('‹ Voltar',wvMovieBack),title=el('h2','','Buscar filmes por elenco'),input=el('input');
- var touch=wvIsMobile();
- if(!touch){panel.setAttribute('role','application');panel.classList.add('wvActorVirtual')}
- back.id='wvActorBack';back.tabIndex=touch?0:-1;
- title.id='wvMovieActorTitle';input.id='wvMovieActorName';input.value=f.actor.name;input.readOnly=true;input.setAttribute('aria-label','Nome do ator');
- if(!touch)input.tabIndex=-1;
- var windowBox=el('div','wvActorViewport'),result=el('div','wvMovieActorGrid');result.id='wvMovieActorGrid';
- panel.appendChild(back);panel.appendChild(title);panel.appendChild(input);windowBox.appendChild(result);panel.appendChild(windowBox);
- $('detail').classList.add('wvMovieActorOpen');$('detail').appendChild(panel);
- wvMovieActorPanel=panel;panel._wvActorFrame=f;
- panel._wvResizeActor=function(){wvMovieActorMeasure(f)};
- window.addEventListener('resize',panel._wvResizeActor);
- wvMovieDrawActor(f);
- if(!touch)tvFocusNoScroll(panel)
-}
-function wvMovieDrawActor(f){
- var result=$('wvMovieActorGrid');if(!result||!wvMovieActorPanel||wvMovieActorPanel._wvActorFrame!==f)return;
- wvMovieActorCancelImages(wvMovieActorPanel);result.textContent='';
- var focus=f.actorIndex||0,touch=!wvMovieActorPanel.classList.contains('wvActorVirtual');
- f.actorNodes=[$('wvActorBack')];f.actorRects=[];
- var incomplete=f.searchState==='partial'||f.searchState==='unavailable';
- if(f.searchState==='loading'||incomplete||!f.rows||!f.rows.length){
-  var msg=f.searchState==='loading'?'Procurando na sua lista…':incomplete?
-    'Não foi possível confirmar toda a filmografia agora.':'Nenhum outro título deste ator encontrado na lista.';
-  var note=el('p','caption wvActorStatus',msg);
-  note.setAttribute('role','status');result.appendChild(note);
- }
- if(incomplete&&(!f.rows||!f.rows.length)){
-  var retry=btn('Tentar novamente',function(){f.actorIndex=0;wvMovieFetchActor(f)});
-  retry.id='wvActorRetry';retry.tabIndex=touch?0:-1;
-  f.actorNodes.push(retry);result.appendChild(retry)
- }
- (f.rows||[]).forEach(function(i,n){
-  var index=f.actorNodes.length,b=btn('',function(){f.actorIndex=index;wvMovieOpen(i,true)},'tile'),
-      name=homeTitle(i.name),poster=el('span','wvActorPoster');
-  poster.setAttribute('aria-hidden','true');
-  wvMovieActorPoster(wvMovieActorPanel,poster,i,name);
-  b.id='wvActorResult'+n;b.tabIndex=touch?0:-1;
-  b.setAttribute('aria-label',name);b.appendChild(poster);b.appendChild(el('strong','',name));
-  f.actorNodes.push(b);result.appendChild(b)
- });
- wvMovieActorPump(wvMovieActorPanel);
- if(!touch){wvMovieActorSelect(f,Math.min(focus,f.actorNodes.length-1));wvMovieActorMeasure(f)}
-}
-function wvMovieActorPosters(row){
- var urls=[],primary=Object.assign({},row,{tmdb_poster:''});
- function add(src){if(src&&urls.indexOf(src)<0)urls.push(src)}
- // Catalog sources, including opaque JPEG alternatives, precede the
- // filmography image. Leave other rows and the shared home cache unchanged.
- [primary.thumb,primary.logo].concat(Array.isArray(row.poster_alternates)?row.poster_alternates.slice(0,3):[]).forEach(function(src){
-  add(wvMoviePoster(src,'poster'))
- });
- wvMoviePosters(primary).forEach(add);
- add(wvMoviePoster(row.tmdb_poster,'poster'));
- return urls
-}
-function wvMovieActorPoster(panel,box,row,name){
- var urls=wvMovieActorPosters(row),fallback=el('span','wvActorInitials',wvMovieUi.initials(name));
- fallback.hidden=!!urls.length;box.appendChild(fallback);
- if(!urls.length)return;
- var img=el('img');img.alt='';img.width=140;img.height=210;
- img.setAttribute('loading','eager');img.setAttribute('referrerpolicy','no-referrer');
- box.appendChild(img);panel._wvActorImages.push({img:img,urls:urls,fallback:fallback})
-}
-function wvMovieActorCancelImages(panel){
- var pending=panel._wvActorLoading||[];
- panel._wvActorLoading=[];panel._wvActorImages=[];
- pending.forEach(function(job){
-  clearTimeout(job.timer);job.img.onload=job.img.onerror=null;job.img.removeAttribute('src')
- })
-}
-function wvMovieActorStart(panel,job){
- var img=job.img,index=0;
- function next(){
-  clearTimeout(job.timer);
-  if(index>=job.urls.length){finish(false);return}
-  job.timer=setTimeout(next,5000);img.src=job.urls[index++]
- }
- function finish(ok){
-  var i=panel._wvActorLoading.indexOf(job);if(i<0)return;
-  panel._wvActorLoading.splice(i,1);clearTimeout(job.timer);img.onload=img.onerror=null;
-  if(!ok){img.parentNode.removeChild(img);job.fallback.hidden=false}
-  wvMovieActorPump(panel)
- }
- img.onload=function(){finish(true)};img.onerror=next;
- panel._wvActorLoading.push(job);next()
-}
-function wvMovieActorPump(panel){
- // The JPEG relay has three download slots. Load the first cards immediately,
- // then drain the rest without IntersectionObserver, scroll or decoding hooks.
- while(panel===wvMovieActorPanel&&panel._wvActorImages.length&&panel._wvActorLoading.length<3)
-  wvMovieActorStart(panel,panel._wvActorImages.shift())
-}
-function wvMovieActorMeasure(f){
- var panel=wvMovieActorPanel,grid=$('wvMovieActorGrid');
- if(!panel||panel._wvActorFrame!==f||!grid||!panel.classList.contains('wvActorVirtual')||panel._wvActorMeasure)return;
- panel._wvActorMeasure=(window.requestAnimationFrame||function(fn){return setTimeout(fn,16)})(function(){
-  panel._wvActorMeasure=0;
-  if(wvMovieActorPanel!==panel||!f.actorNodes)return;
-  f.actorHeight=grid.parentNode.clientHeight;
-  f.actorMax=Math.max(0,grid.offsetHeight-f.actorHeight);
-  f.actorRects=f.actorNodes.map(function(b,i){return i?{x:b.offsetLeft,y:b.offsetTop,bottom:b.offsetTop+b.offsetHeight}:null});
-  wvMovieActorSelect(f,f.actorIndex||0)
- })
-}
-function wvMovieActorSelect(f,index){
- var panel=wvMovieActorPanel,grid=$('wvMovieActorGrid'),nodes=f.actorNodes;
- if(!panel||!grid||!nodes||!nodes[index])return;
- var old=panel.querySelector('.wvActorFocused');
- if(old&&old!==nodes[index])old.classList.remove('wvActorFocused');
- f.actorIndex=index;nodes[index].classList.add('wvActorFocused');
- panel.setAttribute('aria-activedescendant',nodes[index].id);
- var r=f.actorRects[index], y=Number(f.actorScroll)||0;
- if(!index)y=0;
- else if(r){
-  if(r.y<y+6)y=r.y-6;
-  else if(r.bottom>y+f.actorHeight-7)y=r.bottom-f.actorHeight+7
- }
- y=Math.max(0,Math.min(f.actorMax||0,y));f.actorScroll=y;
- grid.style.transform='translate3d(0,'+(-y)+'px,0)'
-}
-function wvMovieActorKey(f,e,key){
- if(!wvMovieActorPanel||!wvMovieActorPanel.classList.contains('wvActorVirtual')||e.ctrlKey||e.altKey||e.metaKey)return false;
- var nodes=f.actorNodes||[], i=f.actorIndex||0, next=i;
- if(key==='Enter'){if(!e.repeat&&nodes[i])nodes[i].click();return true}
- if(key==='Tab')next=(i+(e.shiftKey?nodes.length-1:1))%nodes.length;
- else if(key==='ArrowLeft'||key==='ArrowRight'){
-  var side=i+(key==='ArrowLeft'?-1:1),a=f.actorRects[i],b=f.actorRects[side];
-  if(nodes[side]&&(!a||!b||a.y===b.y))next=side
- }else if(key==='ArrowDown'||key==='ArrowUp'){
-  if(!i&&key==='ArrowDown'&&nodes.length>1)next=1;
-  else if(i){
-   var origin=f.actorRects[i],best=Infinity,direction=key==='ArrowDown'?1:-1;
-   if(origin)f.actorRects.forEach(function(rect,index){
-    if(!rect||(rect.y-origin.y)*direction<=0)return;
-    var score=Math.abs(rect.y-origin.y)*10000+Math.abs(rect.x-origin.x);
-    if(score<best){best=score;next=index}
-   });
-   if(next===i&&direction<0)next=0;
-  }
- }else return false;
- if(next!==i)wvMovieActorSelect(f,next);
- return true
 }
 function wvMovieKey(e){
  var f=wvMovieFrame();if(!f||!wvMovieScreen()||!wvMovieUi)return false;
  var key=normalizedRemoteKey(e);
  if(!wvIsMobile()&&/^Arrow/.test(key))homeCameraQuiet=performance.now()+230;
- return f.actor?wvMovieActorKey(f,e,key):wvMovieUi.handleKey(e)
+ return wvMovieUi.handleKey(e)
 }
 function wvMovieOpenCategory(i){
  var f=wvMovieFrame();if(!i||!f)return;
@@ -565,7 +343,7 @@ function wvMovieFavoriteSync(){
   localWrite(profileKey('wv_favs'),favs);
   if(homeView()&&v3&&$('content').querySelector('.hero'))homePersonalRows($('content').querySelector('.wvHomePersonal')||$('content'),true);
   if(msxVodView&&msxVodView.valid())msxVodView.refreshPersonal();
-  var f=wvMovieFrame();if(f&&!f.actor&&wvMovieScreen())wvMovieUi.patch(f.details,wvMovieViewOpts(f))
+  var f=wvMovieFrame();if(f&&wvMovieScreen())wvMovieUi.patch(f.details,wvMovieViewOpts(f))
  }).catch(function(){})
 }
 /* END MOVIE DETAILS BRIDGE */

@@ -12,7 +12,7 @@ const item={kind:'movie',name:'Teste',resumeAt:130};
 const delay=()=>new Promise(resolve=>setImmediate(resolve));
 function runtime({bundle=source[1],meta=base,can=()=>'',mse=()=>false,pending=false,reply=null,ticket=native,status={state:'ready',package:'validated'},probeError=null,startError=null,providerError=null,ua='SMART-TV Tizen',timeoutNow=false,busyFirst=false}={}){
  const playMsg={textContent:''};
- const requests=[],messages=[],starts=[],stops=[],v={currentTime:0,duration:50,canPlayType:can,
+ const requests=[],messages=[],starts=[],stops=[],warm=[],v={currentTime:0,duration:50,canPlayType:can,
   seekable:{length:0},classList:{add(){}}};
  const grant={url:ticket};
  let release; const result={url:origin+'/api/device/vod/remux/'+id+'/index.m3u8',duration:meta.duration,offset:130,session:id};
@@ -26,6 +26,7 @@ function runtime({bundle=source[1],meta=base,can=()=>'',mse=()=>false,pending=fa
   detachMedia:(video)=>ctx.wvWebVodDetach(video),saveResume(){},wakeCinema(){},play:(arg)=>starts.push(arg),
   startFullMedia:(...args)=>starts.push(args),
   fetch:(url,opts)=>{stops.push([url,JSON.parse(opts.body)]);return Promise.resolve({})},
+  loadMediaLibrary:name=>{warm.push(name);return Promise.resolve()},
   boundedCheck:(url,data)=>{requests.push([url,data]);
    if(url.endsWith('probe')&&busyFirst){busyFirst=false;return Promise.reject({code:429,diagnostic:'busy'})}
    if(url.endsWith('probe'))return probeError?Promise.reject(probeError):Promise.resolve(meta);
@@ -37,7 +38,7 @@ function runtime({bundle=source[1],meta=base,can=()=>'',mse=()=>false,pending=fa
   }
  };
  vm.createContext(ctx);vm.runInContext(bundle,ctx);
- return {ctx,requests,starts,stops,messages,v,result,release:x=>release(x)};
+ return {ctx,requests,starts,stops,messages,warm,v,result,release:x=>release(x)};
 }
 (async()=>{
  let r=runtime();
@@ -60,6 +61,7 @@ function runtime({bundle=source[1],meta=base,can=()=>'',mse=()=>false,pending=fa
  r.ctx.wvWebVodLaunch(item,false);
  await delay();
  assert.equal(r.starts[0]._wvWebVod.forceLibrary,true);
+ assert.deepEqual(r.warm,['hls'],'warm only first selected compatible VOD');
  r.v._wvWebVod=r.starts[0]._wvWebVod;r.v.currentTime=18;
  assert.equal(r.ctx.wvWebVodPosition(r.v),148);
  assert.equal(r.ctx.wvWebVodDuration(r.v),1500);
@@ -69,8 +71,13 @@ function runtime({bundle=source[1],meta=base,can=()=>'',mse=()=>false,pending=fa
  r.ctx.wvWebVodSeek(r.v,300);
  await delay();
  assert.equal(r.requests.filter(x=>x[0].endsWith('/start')).at(-1)[1].offset,300);
+ assert.equal(r.requests.filter(x=>x[0].endsWith('/probe')).length,1,'recent same-item seek should avoid a redundant probe HTTP roundtrip');
  r.ctx.wvWebVodDetach(r.v);
  assert.equal(r.stops[0][1].session,id);
+
+ r=runtime({mse:()=>true,reply:{url:origin+'/api/device/vod/remux/'+id+'/index.m3u8',session:id,offset:130,duration:1500,state:'ready',package:'validated'}});
+ r.ctx.wvWebVodLaunch(item,false);await delay();
+ assert.equal(r.starts.length,1);assert.ok(!r.requests.some(x=>x[0].endsWith('/status')),'validated ready response skips redundant status request');
 
  r=runtime({meta:{video_codec:'h264',video_codec_string:'avc1.640028',audio_codec:'aac',needs_remux:false},
   ticket:native.replace(/mkv$/,'mp4'),can:type=>type.includes('avc1')?'probably':''});

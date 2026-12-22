@@ -635,8 +635,14 @@ class RemuxHttp:
                 else:sid=None
             if action=='probe':return self.probe_response(h,row,info)
             if sid is None:return h.send(400,{'error':'Posição inválida'})
+            # A reused package can already be validated: return that fact
+            # so the client avoids a second status round-trip. No additional
+            # upstream connection and no speculative ready state.
+            ready=self.engine.result(sid,owner=owner)[0]=='ready'
             return h.send(200,{'url':origin+PREFIX+sid+'/index.m3u8','session':sid,
-                               'offset':offset,'duration':info.duration,**({'transport':'mpegts'} if legacy else {}),
+                               'offset':offset,'duration':info.duration,
+                               **({'state':'ready','package':'validated'} if ready else {}),
+                               **({'transport':'mpegts'} if legacy else {}),
                                **({'catalog_match':catalog_match} if catalog_match else {})})
         except PermissionError:return h.send(403,{'error':'Sessão de vídeo inválida'})
         except ProviderLimited as error:

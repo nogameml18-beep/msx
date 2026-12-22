@@ -34,9 +34,9 @@ STYLE = r'''
 .wvmd .wvmdBackdrop:after{content:'';pointer-events:none;
   background:linear-gradient(180deg,transparent 26%,rgba(7,8,11,.45) 58%,#07080B 100%),
     linear-gradient(90deg,rgba(7,8,11,.97) 0%,rgba(7,8,11,.82) 44%,rgba(7,8,11,.28) 74%,rgba(7,8,11,.05) 100%)}
-.wvmd .wvmdEditorial{position:relative;z-index:1;width:60%}
+.wvmd .wvmdEditorial{position:relative;z-index:1;width:66%}
 .wvmd .wvmdMetadata{display:flex;flex-wrap:nowrap;align-items:center;color:#ece6f2;
-  font-size:15px;margin-bottom:9px;white-space:nowrap}
+  font-size:15px;margin-bottom:6px;white-space:nowrap}
 .wvmd .wvmdMetadata>*{margin-right:10px;flex:0 0 auto}
 .wvmd .wvmdMetadata>*:last-child{margin-right:0}
 .wvmd .wvmdMetadata>*+*:not(.wvmdCertificate):not(.wvmdRating):before{content:'•';margin-right:8px;color:#aaa4b5}
@@ -63,9 +63,9 @@ STYLE = r'''
 .wvmd .wvmdSynopsis{margin-top:.55em;color:#f5f1f8;font-size:17px;line-height:1.5;max-height:4.5em;text-shadow:0 1px 8px rgba(0,0,0,.7);
   overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}
 .wvmd .wvmdCredits{margin-top:.55em;color:#e1d8eb;font-size:14px}
-.wvmd .wvmdActions{position:relative;display:flex;flex-wrap:wrap;align-items:center;margin:16px 0 0;gap:10px}
+.wvmd .wvmdActions{position:relative;display:flex;flex-wrap:nowrap;align-items:center;margin:10px 0 0;gap:10px}
 .wvmd .wvmdAction{position:relative;display:inline-flex;align-items:center;justify-content:center;
-  height:48px;margin-right:0;padding:0 20px;border-radius:999px;border:1px solid rgba(255,255,255,.28);border-radius:8px;
+  height:42px;margin-right:0;padding:0 20px;border-radius:999px;border:1px solid rgba(255,255,255,.28);border-radius:8px;
   background:rgba(255,255,255,.08);font-size:16px;font-weight:700;white-space:nowrap;box-shadow:none}
 .wvmd .wvmdAction:last-child{margin-right:0}
 #wvMovieDetails #detailPlay{background:#e50914;border-color:#e50914;color:#fff}
@@ -80,9 +80,11 @@ STYLE = r'''
 .wvmd .wvmdProgressFill{height:100%;display:block;background:#ff5861}
 .wvmd .wvmdStatus{color:#ffe5e5;max-width:65ch;font-size:14px}
 .wvmd .wvmdStatus:not(:empty){margin-top:11px}
-.wvmd .wvmdBelow{position:relative;z-index:1;padding:4px 5vw 42px}
-.wvmd .wvmdSection{position:relative;margin-bottom:24px;padding:0}
-.wvmd .wvmdCast{min-height:24.5vh;margin-bottom:0}
+.wvmd .wvmdBelow{position:relative;z-index:1;padding:2px 5vw 32px}
+.wvmd .wvmdSection{position:relative;margin-bottom:16px;padding:0}
+.wvmd .wvmdCast{margin-bottom:12px}
+.wvmd .wvmdCast .wvmdRailViewport.wvmdFocused{outline:3px solid #b87aff;outline-offset:-3px;border-radius:8px}
+.wvmd .wvmdCast .wvmdActor{cursor:default}
 .wvmd h2{font-size:24px;line-height:1.2;margin-bottom:6px;font-weight:750}
 .wvmd .wvmdCategoryMarker{display:inline-block;margin:0 .2em;color:#d0a9ff;font-size:.65em;vertical-align:middle}
 .wvmd .wvmdRailViewport{overflow:hidden;padding:5px 4px 7px;position:relative;outline:none}
@@ -114,9 +116,9 @@ STYLE = r'''
 .wvmd .wvmdActor .wvmdCardName,.wvmd .wvmdActor .wvmdCardDetail{white-space:normal;overflow-wrap:break-word;
   font-size:13px;line-height:1.16;max-height:2.32em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .wvmd .wvmdActor .wvmdCardDetail{font-size:12px;margin-top:2px}
-.wvmd .wvmdAbout{background:#17141e;border:1px solid #3b3247;border-radius:12px;padding:20px 23px;margin-top:10px}
+.wvmd .wvmdAbout{background:#17141e;border:1px solid #3b3247;border-radius:12px;padding:14px 18px;margin-top:8px}
 .wvmd .wvmdFactsGrid{display:flex;flex-wrap:wrap;margin:3px 0 0}
-.wvmd .wvmdFact{width:25%;min-width:0;padding:6px 14px 8px 0;overflow-wrap:break-word;word-wrap:break-word}
+.wvmd .wvmdFact{width:25%;min-width:0;padding:4px 12px 5px 0;overflow-wrap:break-word;word-wrap:break-word}
 .wvmd .wvmdFact dt{font-weight:700;color:#d9cee2;margin-bottom:3px}
 .wvmd .wvmdFact dd{color:#fff}
 .wvmd .wvmdCategory{min-height:40px;max-width:100%;white-space:normal;overflow-wrap:break-word;font-weight:bold;margin-top:12px;padding:6px 13px;border-radius:7px;background:#2e243a;
@@ -149,7 +151,10 @@ body.perf-lite .wvmd .wvmdTrack,body.perf-lite .wvmd .wvmdRail{transition:none!i
   .wvmd .wvmdActor .wvmdCardName{font-size:11px}.wvmd .wvmdActor .wvmdCardDetail{font-size:10px}
   .wvmd button.wvmdBack{width:35px;height:35px}
   .wvmd .wvmdTop{height:55px}.wvmd .wvmdPort{top:55px}
-  .wvmd .wvmdHero{min-height:calc(55.5vh - 55px)}
+  .wvmd .wvmdHero{min-height:calc(55.5vh - 55px);padding-bottom:1vh}
+  .wvmd .wvmdCast{margin-bottom:5px}
+  .wvmd .wvmdCredits{margin-top:.25em}
+  .wvmd .wvmdActions{margin-top:5px}
   .wvmd .wvmdActions{margin-top:8px}
   .wvmd .wvmdAbout{padding:16px 20px}.wvmd .wvmdFact{padding-top:4px;padding-bottom:5px}
 }
@@ -159,19 +164,19 @@ body.perf-lite .wvmd .wvmdTrack,body.perf-lite .wvmd .wvmdRail{transition:none!i
 .wvmd.wvmdTouch .wvmdRailViewport::-webkit-scrollbar{display:none}
 .wvmd.wvmdTouch .wvmdLater.wvmdFocused:after{display:none}
 @media(max-width:900px) and (orientation:portrait){
-  .wvmd.wvmdTouch .wvmdHero{min-height:0;align-items:flex-end;padding:18vh 16px 24px}
+  .wvmd.wvmdTouch .wvmdHero{min-height:0;align-items:flex-end;padding:14vh 16px 16px}
   .wvmd.wvmdTouch .wvmdTop{height:58px;height:calc(58px + env(safe-area-inset-top,0px));padding-top:env(safe-area-inset-top,0px)}
   .wvmd.wvmdTouch .wvmdPort{top:58px;top:calc(58px + env(safe-area-inset-top,0px))}
   .wvmd.wvmdTouch .wvmdEditorial{width:100%}
-  .wvmd.wvmdTouch h1,.wvmd.wvmdTouch h1.wvmdLongTitle{font-size:37px}.wvmd.wvmdTouch h2{font-size:20px}
+  .wvmd.wvmdTouch h1,.wvmd.wvmdTouch h1.wvmdLongTitle{font-size:32px}.wvmd.wvmdTouch h2{font-size:20px}
   .wvmd.wvmdTouch .wvmdMetadata{font-size:13px;flex-wrap:wrap}
   .wvmd.wvmdTouch .wvmdMetadata>*{margin-bottom:4px}
-  .wvmd.wvmdTouch .wvmdSynopsis{font-size:16px;display:block;max-height:none}
+  .wvmd.wvmdTouch .wvmdSynopsis{font-size:15px;display:block;max-height:none}
   .wvmd.wvmdTouch .wvmdCredits{white-space:normal}
   .wvmd.wvmdTouch .wvmdActions{flex-wrap:wrap;margin-top:8px}
   .wvmd.wvmdTouch .wvmdAction{font-size:15px;min-height:48px;margin-top:5px;padding:0 9px}
   .wvmd.wvmdTouch .wvmdLater{width:48px;padding:0}
-  .wvmd.wvmdTouch .wvmdBackdrop{height:47vh}
+  .wvmd.wvmdTouch .wvmdBackdrop{height:43vh}
   .wvmd.wvmdTouch .wvmdBackdrop img{object-position:65% 20%}
   .wvmd.wvmdTouch button.wvmdBack{position:absolute;left:16px;top:auto;bottom:7px;transform:none;width:44px;height:44px}
   .wvmd.wvmdTouch .wvmdBelow{padding:0 16px 28px;padding-bottom:calc(28px + env(safe-area-inset-bottom,0px))}
@@ -256,6 +261,8 @@ function date(value) {
 function initials(value,poster) {
   var clean=text(value).replace(/\([^)]*\)|\[[^\]]*\]/g,' ');
   if(poster){
+    // Strip only explicitly delimited technical prefixes; keep numeric film titles.
+    clean=clean.replace(/^\s*(?:(?:4K|UHD|2160P|FHD|FULL[ -]?HD|1080P|HD|720P|SD|480P|HDR(?:10\+?)?|DUB(?:LADO)?|LEG(?:ENDADO)?)\s*)+(?:[|:·–—-]+\s*)(?:(?:18|19|20|21)\d{2}\s*[|:·–—-]+\s*)?/i,'');
     var badge=/(?:^|[\s|:·-]+)(?:4K|UHD|2160P|FHD|FULL[ -]?HD|1080P|HD|720P|SD|480P|HDR(?:10\+?)?|DUB(?:LADO)?|LEG(?:ENDADO)?)[\s|:·-]*$/i,previous;
     do{previous=clean;clean=clean.replace(badge,'');}while(clean!==previous);
   }
@@ -471,6 +478,17 @@ function create(root, cb) {
     var viewport=add(section,node('div','wvmdRailViewport'));
     var rail=add(viewport,node('div','wvmdRail'));
     var r=row(key,section,rail,viewport);
+    if(actor){
+      // A single remote focus stop scrolls the informational cast list. No
+      // person is an action, link or individual focus target on any device.
+      r.cast=true;viewport.id='wvmdCastRail';viewport.setAttribute('role','region');
+      viewport.setAttribute('aria-label','Elenco');viewport.tabIndex=touch?0:-1;
+      rail.setAttribute('role','list');
+      if(!touch){
+        var control={button:viewport,row:r,index:0,key:viewport.id,fn:function(){},x:0,right:0};
+        r.items.push(control);viewport.addEventListener('focus',function(){set(control)});
+      }
+    }
     if(touch&&!actor)viewport.addEventListener('scroll',function(){
       if(r.scrollFrame)return;
       r.scrollFrame=frame(function(){
@@ -484,8 +502,10 @@ function create(root, cb) {
     });
     each(good.slice(0,20),function(entry){
       var title=text(entry.name||entry.title);
-      var card=button(rail,r,'','wvmdCard '+(actor?'wvmdActor':'wvmdRelated'),function(){callback(actor?'actor':'related',[entry]);});
-      var visual=add(card,node('span',(actor?'wvmdPortrait':'wvmdPoster')+tone(title),actor?initials(title,false):title));
+      var card=actor?add(rail,node('div','wvmdCard wvmdActor')):
+        button(rail,r,'','wvmdCard wvmdRelated',function(){callback('related',[entry]);});
+      if(actor){card.setAttribute('role','listitem');card.id='wvmd-cast-'+rail.children.length;card.setAttribute('title',title+(text(entry.character)?' — '+text(entry.character):''));}
+      var visual=add(card,node('span',(actor?'wvmdPortrait':'wvmdPoster')+tone(title),initials(title,!actor)));
       visual.setAttribute('aria-hidden','true');
       var posters=actor?entry.photo:callback('posters',[entry])||
           [entry.thumb,entry.poster,entry.cover,entry.logo,entry.stream_icon,entry.tmdb_poster];
@@ -508,7 +528,11 @@ function create(root, cb) {
   }
   function draw(focusKey, keepTouch) {
     var scroll=keepTouch&&touch&&port?port.scrollTop:0, prior=statusNode?statusNode.textContent:'',
-        position=keepTouch&&!touch&&track?track.style.transform:'translate3d(0,0,0)';
+        position=keepTouch&&!touch&&track?track.style.transform:'translate3d(0,0,0)',
+        oldCast=root.querySelector('.wvmdCast .wvmdRailViewport'),castPos=0;
+    if(keepTouch&&oldCast){
+      if(touch)castPos=oldCast.scrollLeft;else each(rows,function(r){if(r.cast)castPos=r.last});
+    }
     keepPortraits();cancelImages();empty(root);rows=[];active=null;loaded=false;limitY=0;
     var chrome=add(root,node('div','wvmdTop'));
     port=add(root,node('div','wvmdPort'));
@@ -535,9 +559,9 @@ function create(root, cb) {
       badge.setAttribute('aria-label',cert.label);
     }
     meta(m,rate&&'★ '+rate,'wvmdRating');
-    var h=add(editorial,node('h1',title.length>24?'wvmdLongTitle':'',title));h.id='detailTitle';
+    var h=add(editorial,node('h1',title.length>24?'wvmdLongTitle':'',title));h.id='detailTitle';h.setAttribute('title',title);
     if(text(details.tagline))add(editorial,node('p','wvmdTagline',text(details.tagline)));
-    var syn=add(editorial,node('p','wvmdSynopsis',overview));syn.id='detailSynopsis';syn.hidden=!overview;
+    var syn=add(editorial,node('p','wvmdSynopsis',overview));syn.id='detailSynopsis';syn.hidden=!overview;if(overview)syn.setAttribute('title',overview);
     var credits=[],dir=words(details.directors),writers=words(details.writers);
     if(dir)credits.push('Direção: '+dir);if(writers)credits.push('Roteiro: '+writers);
     if(credits.length)add(editorial,node('p','wvmdCredits',credits.join(' · ')));
@@ -575,6 +599,7 @@ function create(root, cb) {
     if(details.metadata_source==='tmdb')add(below,node('p','wvmdCredits',
       'Metadados complementares: TMDB. O WhoVision não é endossado nem certificado pelo TMDB.'));
     if(touch)port.scrollTop=scroll;
+    if(keepTouch&&castPos)each(rows,function(r){if(r.cast){if(touch)r.viewport.scrollLeft=castPos;else{r.last=castPos;r.rail.style.transform='translate3d('+(-castPos)+'px,0,0)'}}});
     focusControl(focusKey||'detailPlay');
     scheduleMeasure();pumpImages(active&&active.row);
   }
@@ -599,6 +624,11 @@ function create(root, cb) {
           Math.max(0,Math.min(limitY,y-Math.min(reserve,Math.max(16,room))));
         if(r.rail){
           r.w=r.viewport.clientWidth;
+          if(r.cast){
+            var tail=r.rail.lastElementChild;
+            r.max=tail?Math.max(0,tail.offsetLeft+tail.offsetWidth-r.w+16):0;
+            r.last=Math.min(r.last,r.max);return;
+          }
           each(r.items,function(o){o.x=o.button.offsetLeft;o.right=o.x+o.button.offsetWidth;});
           r.max=Math.max(0,r.items.length?r.items[r.items.length-1].right-r.w+20:0);
         }
@@ -612,6 +642,7 @@ function create(root, cb) {
     if(r.key!=='back')track.style.transform='translate3d(0,'+(-r.y)+'px,0)';
     pumpImages(r);
     if(r.rail){
+      if(r.cast){r.rail.style.transform='translate3d('+(-r.last)+'px,0,0)';return;}
       // Retain the current window when the focused card already fits.
       var left=r.last;
       if(active.x<left+5)left=active.x-5;
@@ -660,6 +691,11 @@ function create(root, cb) {
     lastKey=key;lastArrow=t;
     var r=active.row;
     if(key==='ArrowLeft'||key==='ArrowRight'){
+      if(r.cast){
+        r.last=Math.max(0,Math.min(r.max,r.last+(key==='ArrowRight'?1:-1)*Math.max(1,Math.floor(r.w*.7))));
+        if(!paintFrame)paintFrame=frame(function(){paintFrame=0;paint()});
+        return true;
+      }
       var x=active.index+(key==='ArrowLeft'?-1:1);
       if(r.items[x])set(r.items[x]);
     }else{
@@ -682,11 +718,6 @@ function create(root, cb) {
     item=next||{};details=assign({},data);opt=assign({},options);
     visible=true;root.hidden=false;touch=mobile();root.classList.toggle('wvmdTouch',touch);
     statusNode=null;draw(opt.focusTarget,false);
-    if(touch&&opt.actorPosition){
-      var rail=root.querySelector('.wvmdCast .wvmdRailViewport');
-      port.scrollTop=opt.actorPosition.top;
-      if(rail)rail.scrollLeft=opt.actorPosition.left;
-    }
     if(!touch){try{root.focus({preventScroll:true});}catch(ignore){root.focus();}}
   }
   function patch(data,options) {

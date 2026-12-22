@@ -133,7 +133,7 @@ class LgFireStickParityTests(unittest.TestCase):
         expect(failed.locator('img[src]')).to_have_count(0)
         expect(failed.locator('img:visible')).to_have_count(0)
         expect(failed.locator('.wvCoverPlaceholder')).to_be_visible()
-        expect(failed.locator('.wvCoverPlaceholder')).to_have_text('')
+        expect(failed.locator('.wvCoverPlaceholder.wvCoverMissing .wvMissingBrand')).to_have_text('WhoVision', timeout=12000)
         expect(failed).to_have_css('height','198px')
 
     def test_hardware_key_mapping_and_transport_do_not_require_newer_apis(self):
