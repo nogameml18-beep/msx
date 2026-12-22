@@ -129,6 +129,24 @@ class SyncOriginTests(unittest.TestCase):
         self.assertEqual(waiting,[requests[0][1]+7,None])
         self.assertEqual(requests,[('/player_api.php',requests[0][1]),('/get.php',requests[0][1]+7)])
 
+    def test_repeated_headerless_scoped_429_can_use_m3u_only_after_backoff(self):
+        clock=Clock();calls=[]
+        @contextmanager
+        def provider(target):
+            calls.append((urlsplit(target).path,clock.mono()))
+            if urlsplit(target).path=='/player_api.php':raise ProviderCatalogHTTP(429)
+            yield io.BytesIO(b'#EXTM3U')
+        transport=self.transport(provider,clock,interval=0)
+        with self.assertLogs('whovision.catalog',level='WARNING'):
+            with self.assertRaises(SyncRateLimit) as error:
+                with transport.open('https://scoped.example.test/player_api.php',fallback=True,route='xtream_category'):pass
+        self.assertTrue(error.exception.allow_m3u)
+        self.assertEqual(calls,[('/player_api.php',50),('/player_api.php',55)])
+        self.assertEqual(transport.cooldown('https://scoped.example.test/get.php'),15)
+        with transport.open('https://scoped.example.test/get.php',route='m3u_fallback') as response:
+            self.assertEqual(response.read(),b'#EXTM3U')
+        self.assertEqual(calls[-1],('/get.php',70))
+
     def test_exponential_budget_when_header_missing_and_long_header_never_bypassed(self):
         clock=Clock()
         times=[]

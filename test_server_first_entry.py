@@ -20,7 +20,7 @@ class ServerFirstEntryTests(unittest.TestCase):
         return response.json()
 
     def prepare(self, viewport, status, sync=None):
-        page = self.open_page()
+        page = self.open_page(user_agent='Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',has_touch=True) if viewport[0]<600 else self.open_page()
         page.set_viewport_size({'width':viewport[0],'height':viewport[1]})
         token = json.dumps(self.device['token'])
         page.add_init_script(f"""
@@ -117,16 +117,55 @@ class ServerFirstEntryTests(unittest.TestCase):
         preview=page.locator('#wvEntryPreview')
         expect(preview).to_contain_text('Filme real',timeout=2000)
         expect(preview).not_to_contain_text('Canal real')
-        page.locator('#wvPartialNavlive').click()
+        expect(preview.locator('.wvEntryPreviewNav')).to_have_count(0)
+        expect(preview.locator('.wvPreviewHero')).to_be_visible()
+        expect(preview.locator('.wvPreviewRail').first).to_be_visible()
+        self.assertEqual(preview.evaluate("e=>getComputedStyle(e).borderTopWidth"),'0px')
+        page.locator('#mobileNav [data-nav=live]').click()
         expect(preview).to_contain_text('Canal real')
         expect(preview).not_to_contain_text('Filme real')
-        page.locator('#wvPartialNavmovie').click();expect(preview).to_contain_text('Filme real')
+        page.locator('#mobileNav [data-nav=movie]').click();expect(preview).to_contain_text('Filme real')
+        page.evaluate("window.firstPreviewCard=document.querySelector('.wvPreviewRail li')")
+        from copy import deepcopy
+        more=deepcopy(pending);more['items_count']=4
+        more['bootstrap_snapshot']['items']['movie'].append({'kind':'movie','name':'Outro filme real'})
+        live['value']=more
+        expect(preview).to_contain_text('Outro filme real',timeout=5000)
+        self.assertTrue(page.evaluate("window.firstPreviewCard===document.querySelector('.wvPreviewRail li')"))
         # A real change in lightweight status causes existing authorized sync,
         # without a manual reload or any playback from an incomplete stage.
-        page.wait_for_timeout(2700);live['value']=ready
+        live['value']=ready
         expect(preview).to_have_count(0,timeout=7000)
         self.assertTrue(requests and requests[0].startswith('Bearer '))
         page.close()
+
+    def test_partial_cinema_uses_real_ticket_posters_and_no_duplicate_navigation(self):
+        import io
+        from PIL import Image
+        picture=io.BytesIO()
+        Image.new('RGB',(140,210),(50,30,80)).save(picture,format='JPEG')
+        ref='/api/device/artwork-thumb/'+'a'*32
+        pending=dict(self.status(),catalog_v3=False,catalog_mode='',catalog_state='loading',
+            revision='',sync_supported=True,playlist_status='ready_partial',playlist_rev='b'*32,
+            bootstrap_snapshot={'sync_id':'a'*32,'sync_revision':'b'*32,'items':{
+            'movie':[{'kind':'movie','name':'Filme da lista','logo':ref}],
+            'series':[{'kind':'series','name':'Série da lista','logo':ref}],
+            'live':[{'kind':'live','name':'Canal fora da Home'}]}})
+        for width,height in ((360,800),(1280,720),(1920,1080)):
+            with self.subTest(viewport=(width,height)):
+                page=self.prepare((width,height),pending)
+                page.route('**'+ref,lambda route:route.fulfill(body=picture.getvalue(),content_type='image/jpeg'))
+                page.goto(self.origin+('/tv' if width<600 else '/msx/cinema'),wait_until='domcontentloaded')
+                preview=page.locator('#wvEntryPreview')
+                expect(preview.locator('.wvPreviewHeroArt')).to_be_visible(timeout=2500)
+                face=preview.locator('.wvPreviewPosterFace').first
+                expect(face.locator('img')).to_be_visible(timeout=2500)
+                page.wait_for_function("document.querySelector('.wvPreviewPosterFace img').naturalWidth>0")
+                self.assertAlmostEqual(face.bounding_box()['width']/face.bounding_box()['height'],2/3,places=2)
+                expect(preview).not_to_contain_text('Canal fora da Home')
+                expect(preview.locator('.wvEntryPreviewNav')).to_have_count(0)
+                expect(preview.locator('a,[data-seq],.tile')).to_have_count(0)
+                page.close()
 
     def test_first_profile_picker_follows_real_publication_after_preview(self):
         ready=self.status()
