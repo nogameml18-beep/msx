@@ -77,7 +77,7 @@ class SyncRateLimitJobsTests(unittest.TestCase):
 
     def test_xtream_429_on_explicit_playlist_waits_then_streams_m3u_once(self):
         jobs = self.make_jobs()
-        self.fail_action = 'get_live_streams'
+        self.fail_action = 'get_vod_streams'
         self.fail_count = 1
         self.retry_after = format_datetime(datetime.now(timezone.utc)+timedelta(seconds=3), usegmt=True)
         source = queued_refresh_source(self.provider.source)
@@ -98,7 +98,7 @@ class SyncRateLimitJobsTests(unittest.TestCase):
         self.assertEqual(len([path for _, path, _ in self.calls if path=='/get.php']), 1)
         self.assertIsNone(jobs.direct_source('owner'))
         self.assertEqual([action for _, path, action in self.calls if path=='/player_api.php'],
-                         ['', 'get_live_categories', 'get_live_streams'])
+                         ['', 'get_vod_categories', 'get_vod_streams'])
         before = list(self.calls)
         self.assertEqual(catalog_sync(jobs, 'owner', start=True)['sync_revision'], ready['sync_revision'])
         self.assertEqual(self.calls, before)

@@ -25,7 +25,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
 
 import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, CatalogReuseUnavailable, catalog_storage_error,
-                           playlist_revision_hash)
+                           playlist_revision_hash, channel_group)
 from catalog_limits import CatalogStoragePressure, budget, log_limit
 from xtream_index import copy_index, discard_unpublished
 from xtream_direct import XtreamDirect, source_from_m3u
@@ -40,7 +40,7 @@ from xmltv_guide import XmltvGuide, viewer_zone, day_bounds, day_schedule, label
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
-BOOTSTRAP_FOLD = 12
+BOOTSTRAP_FOLD = 24
 BOOTSTRAP_GROUPS = 24
 SOURCE_REUSE_SECONDS = 90
 MIN_FREE_BYTES = 64 * 1024 * 1024
@@ -68,6 +68,7 @@ PANEL_FAILURE_MESSAGES = {
     'connection':'Não foi possível conectar ao provedor',
     'unauthorized':'Credenciais inválidas ou conta inativa',
     'temporary':'Provedor temporariamente indisponível',
+    'superseded':'Substituída por uma lista mais recente',
     'api_unsupported':'API Xtream não disponível para esta lista',
     'invalid_source':'Credencial ou URL M3U inválida',
     'incomplete':'Download da lista incompleto',
@@ -283,8 +284,9 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
 
 class ImportProgressReader:
     """Observe bounded reads without keeping extra copy of the catalogue."""
-    def __init__(self, stream, report):
+    def __init__(self, stream, report, cancelled=lambda:False):
         self.stream=stream
+        self.cancelled=cancelled
         self.report=report
         expected=getattr(stream,'expected',None)
         self.total=expected if type(expected) is int and expected>0 else None
@@ -292,7 +294,9 @@ class ImportProgressReader:
         self.last_report=time.monotonic()
 
     def readline(self,limit):
+        if self.cancelled():raise ValueError('Lista alterada; importação cancelada')
         data=self.stream.readline(limit)
+        if self.cancelled():raise ValueError('Lista alterada; importação cancelada')
         self.received=getattr(self.stream,'received',self.received+len(data))
         now=time.monotonic()
         if data and now-self.last_report>=.75:
@@ -329,7 +333,7 @@ class _BootstrapFold:
         self.reset()
 
     def reset(self):
-        self.items={kind:[] for kind in ('movie','series')}
+        self.items={kind:[] for kind in ('movie','series','live')}
         self.labels={kind:{} for kind in self.items}
         self.counts=dict.fromkeys(('live','movies','series','categories'),0)
 
@@ -337,21 +341,23 @@ class _BootstrapFold:
         key={'movie':'movies','series':'series','live':'live'}[kind]
         self.counts[key]+=1
         # Before profile/PIN resolution, no restricted title may appear.
-        if kind not in self.items or adult_category(group):return
+        if kind not in self.items or adult_category(group) or kind!='live' and channel_group(group):return False
+        if len(self.items[kind])>=BOOTSTRAP_FOLD:return 'full'
         title,group=_preview_text(name,self.forbidden),_preview_text(group,self.forbidden)
         labels=self.labels[kind]
         if group and group not in labels and len(labels)<BOOTSTRAP_GROUPS:labels[group]=len(labels)+1
         self.counts['categories']=sum(map(len,self.labels.values()))
         rows=self.items[kind]
-        if not title or len(rows)>=BOOTSTRAP_FOLD or any(x['name']==title for x in rows):return
+        if not title or len(rows)>=BOOTSTRAP_FOLD or any(x['name']==title for x in rows):return False
         item={'kind':kind,'name':title,'category':group}
         # A provider's private artwork goes through the normal authorized
         # image proxy only after publication. Public TMDB artwork can already
         # be drawn; never expose a provider path with the preview.
         if isinstance(logo,str) and re.fullmatch(
-            r'https://image\.tmdb\.org/t/p/(?:original|[wh][0-9]{2,4})/[a-zA-Z0-9_.-]+',logo):
+            r'https://image\.tmdb\.org/t/p/(?:original|[wh][0-9]{2,4})/[a-zA-Z0-9_.-]+',logo) and not any(secret in logo for secret in self.forbidden):
             item['logo']=logo
         rows.append(item)
+        return True
 
     def payload(self):
         return dict(partial=True,counts=self.counts,items=self.items,
@@ -666,6 +672,8 @@ class CatalogJobs:
         selected=None if choice and choice[0]=='!tv-detached' else choice[0] if choice and choice[0] in available else available[0] if available else None
         if include_pending_primary:
             for row in rows:
+                phase=self.first_fold_state(db,row['id'])
+                row.update(phase_status=phase['status'],playlist_rev=phase['playlist_rev'],processed=phase['items_count'])
                 row.update(self._panel_failure(db,row['id']))
         return [dict(r,selected=r['id']==selected) for r in rows]
     def android_playlist_snapshot(self,device,*,active=True,ready_only=False):
@@ -797,6 +805,23 @@ class CatalogJobs:
                 ON v.storage_id=a.version WHERE a.owner=o.id AND v.count>0 AND v.state='ready') LIMIT 1""",
             (device,device)).fetchone())
 
+    def supersede_activation(self,db,device,job):
+        """Cancel a not-yet-committed paid intent inside its license transaction."""
+        if not db.in_transaction:raise RuntimeError('Ativação exige transação')
+        changed=db.execute("UPDATE media.import_jobs SET state='failed',source='',message='Substituída por uma lista mais recente',updated=? WHERE owner=? AND id=? AND state IN ('queued','running')",(int(time.time()),device,job)).rowcount
+        if not changed:raise ValueError('Lista alterada; tente novamente')
+        db.execute('INSERT OR REPLACE INTO media.catalog_import_errors VALUES (?,?)',(job,'superseded'))
+        for table in ('catalog_import_bootstrap','android_pending_playlist_apply','catalog_import_retry','catalog_import_wait','catalog_activation_jobs','catalog_activation_intents'):
+            db.execute('DELETE FROM media.'+table+' WHERE job=?',(job,))
+        db.execute('DELETE FROM media.catalog_panel_retry WHERE owner=?',(device,))
+        # The license DB receipt remains, so the canceled request cannot be
+        # replayed. No ledger operation or expiry mutation has taken place.
+
+    def signal_superseded(self,owner,job):
+        if job is None:return
+        with self._storage_lock:
+            if self._active_import and self._active_import[0]==owner and self._active_import[2]==job:self._active_import[1].set()
+
     def queue_activation(self,db,device,url,*,deletion_revision=None):
         """Queue a panel-authorized origin atomically with its pending intent."""
         if not db.in_transaction:raise RuntimeError('Ativação exige transação')
@@ -863,6 +888,51 @@ class CatalogJobs:
             data=self._bootstrap_manifests.read(wanted['owner'],wanted['id'],row['revision'],row['payload'])
             if not any(data['items'].values()):return None
             return dict(data if _for_serialization else copy.deepcopy(data),sync_id=wanted['id'],sync_revision=row['revision'])
+
+    def first_fold_state(self,db,owner,active=None,*,job=None):
+        """Small, read-only projection; never authorizes unpublished playback."""
+        active=active if active is not None else self._active(db,owner)
+        job=job if job is not None else self._latest_job(db,owner)
+        if job and job['state'] in ('queued','running'):
+            row=db.execute('SELECT revision,payload FROM catalog_import_bootstrap WHERE job=?',(job['id'],)).fetchone()
+            if row and not self._removed_owner(db,owner):
+                data=self._bootstrap_manifests.read(owner,job['id'],row['revision'],row['payload'])
+                count=sum(len(rows) for rows in data['items'].values())
+                if count:return {'status':'ready_partial','playlist_rev':row['revision'],'items_count':max(count,job['count'])}
+            result={'status':'validating','playlist_rev':job['id'],'items_count':job['count']}
+            wait=db.execute('SELECT cooldown_until FROM catalog_import_wait WHERE job=?',(job['id'],)).fetchone()
+            if wait and wait[0]>time.time():result['error_code']='http_429'
+            return result
+        if active:
+            count=active['count']
+            if count is None:
+                saved=db.execute("""SELECT j.count FROM import_jobs j JOIN catalog_import_progress p ON p.job=j.id
+                    WHERE j.owner=? AND j.state='ready' AND p.published_revision=? ORDER BY j.rowid DESC LIMIT 1""",(owner,active['id'])).fetchone()
+                count=saved[0] if saved else 0
+            return {'status':'ready_complete','playlist_rev':active['id'],'items_count':count}
+        if job and job['state']=='failed':
+            failure=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(job['id'],)).fetchone()
+            return {'status':'error','playlist_rev':job['id'],'items_count':0,'error_code':failure[0] if failure else 'import_failed'}
+        return {'status':'empty','playlist_rev':'','items_count':0}
+
+    def entry_fast_status(self,device,*,db=None):
+        if db is None:
+            with self.store.connect() as reader:
+                reader.execute('BEGIN')
+                return self.entry_fast_status(device,db=reader)
+        owner=self._selected_owner(db,device)
+        if owner is None:return {'status':'empty','playlist_rev':'','items_count':0}
+        active=self._active(db,owner)
+        if active:
+            # A complete revision remains playable while a replacement is
+            # prepared. Report it until the atomic switch; never mix sources.
+            return self.first_fold_state(db,owner,active,job={'state':'ready'})
+        wanted=self._entry_job(db,device)
+        if wanted and wanted['owner']!=owner:
+            # Same ownership checks as bootstrap_snapshot; no cross-device data.
+            if not db.execute('SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,wanted['owner'])).fetchone():wanted=None
+            elif not self._removed_owner(db,wanted['owner']):owner=wanted['owner']
+        return self.first_fold_state(db,owner,job=self._latest_job(db,owner)) if not self._removed_owner(db,owner) else {'status':'empty','playlist_rev':'','items_count':0}
 
     def _write_bootstrap(self,job,revision,fold):
         with self.store.connect() as db:
@@ -1216,9 +1286,9 @@ class CatalogJobs:
             else:
                 with self._storage_lock:self._volatile_storage.pop(job['id'],None)
 
-    def enqueue(self,owner,url,*,apply_device=None):
+    def enqueue(self,owner,url,*,apply_device=None,replace_pending=False):
         validate_url(url)
-        return self._enqueue(owner,url,apply_device=apply_device)
+        return self._enqueue(owner,url,apply_device=apply_device,replace_pending=replace_pending)
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
@@ -1237,7 +1307,7 @@ class CatalogJobs:
             target=owner+':'+uuid.uuid4().hex
             return self._enqueue(target,json.dumps(request,ensure_ascii=False),new_playlist=(owner,'Lista conectada pela TV'),detached=True)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
-    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None,detached=False,apply_device=None):
+    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None,detached=False,apply_device=None,replace_pending=False):
         # Direct sources do not need a full catalog on disk.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -1250,8 +1320,23 @@ class CatalogJobs:
                 removed=db.execute('SELECT 1 FROM removed_primary WHERE device=?',(owner,)).fetchone()
                 additional=db.execute('SELECT 1 FROM device_playlists WHERE device=? LIMIT 1',(owner,)).fetchone()
                 if existing or removed or additional:raise ValueError('Lista protegida; alterações somente pelo administrador')
-            if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone():
-                raise ValueError('Já existe uma importação para este dispositivo')
+            pending=db.execute("SELECT id,source FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchall()
+            if pending:
+                if not replace_pending or initial_only or new_playlist is not None or expected_revision is not None:
+                    raise ValueError('Já existe uma importação para este dispositivo')
+                if any(self.vault.open(p['source'],'job:'+owner+':'+p['id'])==url for p in pending):
+                    raise ValueError('Já existe uma importação para este dispositivo')
+                # A paid activation has a separate license/ledger intent; only
+                # its dedicated panel flow may cancel it.
+                if db.execute("SELECT 1 FROM catalog_activation_jobs a JOIN import_jobs j ON j.id=a.job WHERE j.owner=? AND j.state IN ('queued','running')",(owner,)).fetchone():
+                    raise ValueError('Já existe uma ativação mensal em andamento')
+                for old in pending:
+                    ident=old['id'];now=int(time.time())
+                    db.execute("UPDATE import_jobs SET state='failed',source='',message='Substituída por uma lista mais recente',updated=? WHERE id=?",(now,ident))
+                    db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(ident,'superseded'))
+                    for table in ('catalog_import_bootstrap','android_pending_playlist_apply','catalog_import_retry','catalog_import_wait'):
+                        db.execute('DELETE FROM '+table+' WHERE job=?',(ident,))
+                db.execute('DELETE FROM catalog_panel_retry WHERE owner=?',(owner,))
             if _queue_full(db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]):
                 raise ValueError('Fila de importação cheia')
             now=int(time.time()); job=uuid.uuid4().hex
@@ -1278,6 +1363,9 @@ class CatalogJobs:
                 choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(apply_device,)).fetchone()
                 db.execute('INSERT INTO android_pending_playlist_apply VALUES (?,?,?)',
                            (job,apply_device,choice[0] if choice else None))
+        if pending:
+            with self._storage_lock:
+                if self._active_import and self._active_import[0]==owner and self._active_import[2] in {p['id'] for p in pending}:self._active_import[1].set()
         self.wake.set()
         return {'id':job,'state':'queued','playlist':owner}
     @staticmethod
@@ -1838,7 +1926,7 @@ class CatalogJobs:
                     if deferred:sql+=' AND id NOT IN ('+','.join('?' for _ in deferred)+')'
                     job=db.execute(sql+" ORDER BY created,id LIMIT 1",deferred).fetchone()
                     if not job:return False
-                    with self._storage_lock:self._active_import=(job['owner'],cancelled)
+                    with self._storage_lock:self._active_import=(job['owner'],cancelled,job['id'])
                     previous=self._active(db,job['owner'])
                     previous_revision=previous['id'] if previous else ''
                     db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
@@ -1963,12 +2051,13 @@ class CatalogJobs:
                 revision=import_revision(job['owner'],source,job['id'])
                 last_emit=[0.0,False]
                 def preview(kind,name,group,logo):
-                    fold.add(kind,name,group,logo)
+                    accepted=fold.add(kind,name,group,logo)
                     now=time.monotonic()
                     visible=any(fold.items.values())
                     if visible and (not last_emit[1] or now-last_emit[0]>=.75):
                         self._write_bootstrap(job,revision,fold)
                         last_emit[:]=[now,visible]
+                    return 'full' if len(fold.items.get(kind,[]))>=BOOTSTRAP_FOLD else accepted
                 if explicit_m3u and (direct is None or self.complete_xtream):retry_source=source
                 configured_m3u_fallback=explicit_m3u and direct is not None
                 if direct is not None:
@@ -1976,7 +2065,8 @@ class CatalogJobs:
                     staged=None
                     if self.complete_xtream:
                         self.check_space()
-                        stages=('indexing_live','indexing_movies','indexing_series')
+                        prioritize_home=not previous_revision
+                        stages=('indexing_movies','indexing_series','indexing_live') if prioritize_home else ('indexing_live','indexing_movies','indexing_series')
                         phase_index=[0]
                         report(stages[0])
                         def xtream_progress(count):
@@ -1987,6 +2077,16 @@ class CatalogJobs:
                                 self._require_running_import(db,job)
                                 db.execute('UPDATE import_jobs SET count=?,updated=? WHERE id=?',(count,int(time.time()),job['id']))
                                 self._write_import_progress(db,job['id'],stages[phase_index[0]] if phase_index[0]<len(stages) else 'finalizing',counts=counters)
+                        last_batch=[0.0]
+                        def xtream_batch(count):
+                            now=time.monotonic()
+                            if now-last_batch[0]<.75:return
+                            last_batch[0]=now
+                            with self.store.connect() as db:
+                                db.execute('BEGIN IMMEDIATE')
+                                self._require_running_import(db,job)
+                                db.execute('UPDATE import_jobs SET count=?,updated=? WHERE id=?',(count,int(time.time()),job['id']))
+                                self._write_import_progress(db,job['id'],stages[min(phase_index[0],len(stages)-1)],counts=counters)
                         def xtream_counts(new_counts):
                             nonlocal counters
                             counters=new_counts
@@ -2000,12 +2100,14 @@ class CatalogJobs:
                         try:
                             with self.store.connect() as db:
                                 staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress,
-                                    detail_progress=xtream_counts,transport=xtream_transport,
+                                    detail_progress=xtream_counts,batch_progress=xtream_batch,transport=xtream_transport,
                                     fallback_on_rate_limit=explicit_m3u,auth_verified=bool(matched),preview_progress=preview,
-                                    db=db,owner=job['owner'],revision=revision,guard=guard_index)
+                                    db=db,owner=job['owner'],revision=revision,guard=guard_index,prioritize_home=prioritize_home,allow_m3u_fast_path=explicit_m3u)
                         except CatalogSyncError as limited:
-                            if not explicit_m3u or not (isinstance(limited,SyncRateLimit) and limited.allow_m3u or getattr(limited,'diagnostic',None)=='api_unsupported'):raise
-                            log_import_failure('fetch',limited,getattr(limited,'diagnostic',None) or 'upstream_429')
+                            if not explicit_m3u or not (isinstance(limited,SyncRateLimit) and limited.allow_m3u or getattr(limited,'diagnostic',None) in ('api_unsupported','m3u_stream_preferred')):raise
+                            if getattr(limited,'diagnostic',None)!='m3u_stream_preferred':
+                                log_import_failure('fetch',limited,getattr(limited,'diagnostic',None) or 'upstream_429')
+                            else:_LOG.info('catalog_sync route=m3u strategy=single_stream_uncounted_categories')
                             # Only the originally authorized playlist URL can
                             # replace Xtream here, using the same host budget.
                             with self.store.connect() as db:
@@ -2088,7 +2190,7 @@ class CatalogJobs:
                     # Same-origin artwork is private, including the final origin
                     # after redirects. Keep refresh anchored at the original URL.
                     scope=media_origin.scheme+'://'+media_origin.hostname.lower()+':'+str(media_port)
-                    observed=ImportProgressReader(stream,report);report()
+                    observed=ImportProgressReader(stream,report,lambda:cancelled.is_set() or self.stop.is_set());report()
                     revision=import_revision(job['owner'],source,job['id'])
                     failed_stage=(job['owner'],revision)
                     self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
@@ -2104,6 +2206,10 @@ class CatalogJobs:
                     # job was canceled while publishing. Preflight retries cleanup.
                     with contextlib.suppress(sqlite3.Error,OSError), self.store.connect() as db:
                         discard_unpublished(db,job['owner'],indexed_revision)
+                canceled=False
+                with contextlib.suppress(sqlite3.Error,OSError),self.store.connect() as cancel_db:
+                    canceled=cancel_db.execute("SELECT 1 FROM catalog_import_errors e JOIN import_jobs j ON j.id=e.job WHERE e.job=? AND j.state='failed' AND e.code='superseded'",(job['id'],)).fetchone()
+                if canceled:return True
                 reason=self._import_error_code(error)
                 if is_catalog_storage_pressure(error) or isinstance(error,sqlite3.Error):diagnostic_stage='staging'
                 log_import_failure(diagnostic_stage,error,reason)

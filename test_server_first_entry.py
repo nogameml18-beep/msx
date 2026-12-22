@@ -97,6 +97,37 @@ class ServerFirstEntryTests(unittest.TestCase):
         expect(page.get_by_text('Filme da lista')).to_have_count(0)
         page.close()
 
+    def test_new_partial_preview_is_browsable_and_final_catalog_arrives_automatically(self):
+        ready=dict(self.status(),sync_supported=True)
+        ready.update(bootstrap_ready_revision=ready['revision'],playlist_rev=ready['revision'],playlist_status='ready_complete',items_count=10)
+        pending=dict(ready,catalog_v3=False,catalog_state='loading',catalog_mode='',revision='',
+                     bootstrap_ready_revision=None,playlist_status='ready_partial',playlist_rev='b'*32,items_count=3,
+                     bootstrap_snapshot={'sync_id':'a'*32,'sync_revision':'b'*32,'items':{
+                     'movie':[{'kind':'movie','name':'Filme real','category':'Cinema'}],
+                     'series':[{'kind':'series','name':'Série real'}],
+                     'live':[{'kind':'live','name':'Canal real'}]}})
+        live={'value':pending}; requests=[]
+        page=self.prepare((360,800),pending)
+        page.route('**/api/device/status*',lambda route:route.fulfill(json=live['value']))
+        def fast(route):
+            requests.append(route.request.headers.get('authorization',''))
+            d=live['value'];route.fulfill(json={'active':True,'status':d['playlist_status'],'playlist_rev':d['playlist_rev'],'items_count':d['items_count']})
+        page.route('**/api/msx/status*',fast)
+        page.goto(self.origin+'/tv',wait_until='domcontentloaded')
+        preview=page.locator('#wvEntryPreview')
+        expect(preview).to_contain_text('Filme real',timeout=2000)
+        expect(preview).not_to_contain_text('Canal real')
+        page.locator('#wvPartialNavlive').click()
+        expect(preview).to_contain_text('Canal real')
+        expect(preview).not_to_contain_text('Filme real')
+        page.locator('#wvPartialNavmovie').click();expect(preview).to_contain_text('Filme real')
+        # A real change in lightweight status causes existing authorized sync,
+        # without a manual reload or any playback from an incomplete stage.
+        page.wait_for_timeout(2700);live['value']=ready
+        expect(preview).to_have_count(0,timeout=7000)
+        self.assertTrue(requests and requests[0].startswith('Bearer '))
+        page.close()
+
     def test_first_profile_picker_follows_real_publication_after_preview(self):
         ready=self.status()
         ready.update(sync_supported=True,bootstrap_ready_revision=ready['revision'])

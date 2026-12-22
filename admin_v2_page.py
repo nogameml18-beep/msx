@@ -301,9 +301,10 @@ function updateM3u(d){
   'Salvar lista',async()=>{
    const url=normalizeUrl($('newListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
    const rows=await api('playlists',{action:'list',code:d.code}),active=rows.find(r=>r.selected);
-   if(active?.id)await api('playlists',{action:'refresh',code:d.code,playlist:active.id,url,apply_on_device:true});
-   else await api('playlists',{action:'add',code:d.code,name:'Lista M3U',url,apply_on_device:true});
-   tell('Lista enviada para validação.');
+   const pending=!active&&rows.find(r=>!r.ready&&['queued','running'].includes(r.state));
+   const target=active||pending;
+   const result=target?.id?await api('playlists',{action:'refresh',code:d.code,playlist:target.id,url,apply_on_device:true}):await api('playlists',{action:'add',code:d.code,name:'Lista M3U',url,apply_on_device:true});
+   tell('Lista enviada para validação.');if(result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
   });
  $('newListUrl').oninput=()=>$('newListUrl').setCustomValidity('');
  $('manageM3uPlaylists').onclick=()=>managePlaylists(d);
@@ -315,6 +316,7 @@ function managePlaylists(d){
  const list=$('clientPlaylists');
  $('addClientPlaylist').onclick=()=>addClientPlaylist(d);
  const alive=()=>list.isConnected&&dialog.open;
+ let readTimer=0,inFlight=false,lastRows='';
  function countdown(){
   if(!alive())return;
   let waiting=false;
@@ -327,12 +329,17 @@ function managePlaylists(d){
   if(waiting)setTimeout(countdown,1000);
  }
  function read(){
+  clearTimeout(readTimer);if(!alive()||inFlight)return;inFlight=true;
+  let pending=false;
   api('playlists',{action:'list',code:d.code}).then(rows=>{
   if(!list.isConnected||!dialog.open)return;
-  const states={queued:'Na fila',running:'Importando',failed:'Falha na importação',ready:'Pronta'};
+  pending=rows.some(r=>['queued','running'].includes(r.state)||['validating','ready_partial'].includes(r.phase_status));
+  const signature=JSON.stringify(rows);if(signature===lastRows)return;lastRows=signature;
+  const states={queued:'Validando lista',running:'Indexando em segundo plano',failed:'Falha na importação',ready:'Concluído'};
   list.innerHTML=rows.length?rows.map((r,i)=>'<div class="entry"><strong>'+esc(r.name||'Lista')+'</strong>'+
-   '<small>'+esc(r.state==='failed'?states.failed:r.selected?'Em uso':r.ready?'Pronta':states[r.state]||'Cadastrada')+
-   (Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
+   '<small>'+esc(r.state==='failed'?states.failed:r.phase_status==='ready_partial'?'Prévia disponível · indexando em segundo plano':r.phase_status==='validating'?'Validando lista':r.selected?'Concluído · em uso':r.ready?'Concluído':states[r.state]||'Cadastrada')+
+   (Number.isSafeInteger(r.processed)&&r.processed>0?' · '+num(r.processed)+' itens':Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
+   (r.playlist_rev?'<p><small>Revisão: '+esc(r.playlist_rev)+'</small></p>':'')+
    (r.state==='failed'?'<p><small>'+esc(r.failure_reason||'Não foi possível validar a lista')+'<span data-wait></span></small></p>':'')+
    '<div class="inline">'+
    (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
@@ -351,7 +358,7 @@ function managePlaylists(d){
    if(alive())read();
   };
   countdown();
-  }).catch(err=>{if(alive())list.textContent=err.message}).finally(()=>list.removeAttribute('aria-busy'));
+  }).catch(err=>{if(alive()&&!lastRows)list.textContent=err.message;if(lastRows)pending=true}).finally(()=>{inFlight=false;list.removeAttribute('aria-busy');if(alive()&&pending)readTimer=setTimeout(read,2200)});
  }
  read();
 }
@@ -363,7 +370,7 @@ function addClientPlaylist(d){
    const name=$('addedListName').value.trim();
    if(!name)throw Error('Informe um nome para a lista.');
    const url=normalizeUrl($('addedListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
-   await api('playlists',{action:'add',code:d.code,name,url});tell('Lista adicionada. A validação foi iniciada.');
+   const result=await api('playlists',{action:'add',code:d.code,name,url});tell('Lista adicionada. A validação foi iniciada.');if(result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
   });
  $('addedListUrl').oninput=()=>$('addedListUrl').setCustomValidity('');
 }

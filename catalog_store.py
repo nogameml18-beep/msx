@@ -255,7 +255,7 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
     total=len(first)
     check_line(total)
     header=clean_provider_text(first.decode('utf-8'))
-    if not header.startswith('#EXTM3U'):
+    if not re.match(r'^#EXTM3U(?:\s|$)',header):
         raise ValueError('Catálogo M3U inválido')
     if epg_sources is not None:epg_sources(m3u_epg_sources(header,source_url))
     while True:

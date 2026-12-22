@@ -6,11 +6,11 @@ CSS = r"""
 .wvEntryPreview h1{position:static;margin:0 0 12px;font-size:1.6rem}
 .wvEntryPreview h2{font-size:1.05rem;margin:14px 0 8px}
 .wvEntryPreviewStatus{max-width:48em;color:#e2d5f6;margin:0 0 14px}
-.wvEntryPreviewTitles{display:flex;flex-wrap:wrap;max-height:9rem;overflow:hidden;
+.wvEntryPreviewNav{display:flex;flex-wrap:wrap;margin:0 0 12px}.wvEntryPreviewNav button{margin:0 8px 8px 0;padding:8px 14px}.wvEntryPreviewTitles{display:flex;flex-wrap:wrap;max-height:none;overflow:visible;
  list-style:none;margin:0;padding:0}
 .wvEntryPreviewTitles li{width:134px;max-width:calc(50% - 8px);box-sizing:border-box;
  padding:7px 10px;margin:0 8px 7px 0;background:#291d3e;border-radius:6px;
- overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ overflow:hidden}.wvEntryPreviewTitles span,.wvEntryPreviewTitles small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.wvEntryPreviewTitles small{color:#c7b6da}.wvEntryPreviewTitles img{width:80px;height:120px;display:block;object-fit:cover;margin:0 auto 6px}
 body.wv-entry-preview #searchShortcut,body.wv-entry-preview #profileShortcut{display:none}
 body.wv-entry-preview #topNav button:not([data-nav="home"]),body.wv-entry-preview #mobileNav button:not([data-nav="home"]){
  opacity:.5;pointer-events:none}

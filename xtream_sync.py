@@ -479,7 +479,7 @@ class XtreamPreparer:
 
     def prepare(self,adapter,source,*,progress=None,max_items=None,seconds=None,
                 transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False,
-                preview_progress=None,db=None,owner='',revision='',guard=None):
+                preview_progress=None,db=None,owner='',revision='',guard=None,prioritize_home=False,batch_progress=None,allow_m3u_fast_path=False):
         account=(source.get('base'),source.get('auth'))
         scope=hashlib.sha256(json.dumps(account,sort_keys=True).encode()).digest()
         if not self.slot.acquire(blocking=False):raise CatalogSyncError('temporary',2)
@@ -487,7 +487,7 @@ class XtreamPreparer:
             stage=Stage(db,owner,revision,guard,budget('MAX_ITEMS') if max_items is None else max_items)
             try:
                 return self._prepare(adapter,source,scope,progress,stage,seconds,transport,
-                                     fallback_on_rate_limit,detail_progress,auth_verified,preview_progress)
+                                     fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path)
             except BaseException:
                 stage.close()
                 raise
@@ -497,7 +497,7 @@ class XtreamPreparer:
             raise CatalogSyncError('incomplete',stage='parse') from None
         finally:self.slot.release()
 
-    def _prepare(self,adapter,source,scope,progress,stage,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress):
+    def _prepare(self,adapter,source,scope,progress,stage,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path):
         seconds=budget('SYNC_SECONDS') if seconds is None else max(1,min(seconds,budget('SYNC_SECONDS')))
         deadline=self.clock()+seconds
         opener=self._endpoint(adapter,deadline)
@@ -552,7 +552,11 @@ class XtreamPreparer:
                     else:
                         url=adapter.request_url(source,action,params)
                         with selected(url) as stream:
-                            value=consume(iter_objects(stream,max_response,max_record))
+                            def checked_rows():
+                                for row in iter_objects(stream,max_response,max_record):
+                                    if transport and transport.cancelled():raise CatalogSyncError('temporary')
+                                    yield row
+                            value=consume(checked_rows())
                     check_time(self.clock())
                     return value
                 except ProviderCatalogHTTP as error:
@@ -570,7 +574,7 @@ class XtreamPreparer:
                         raise CatalogSyncError('rate_limited',delay) from None
                     if error.status in (401,403):raise CatalogSyncError('unauthorized',status=error.status) from None
                     if optional_bulk and error.status in _BULK_UNSUPPORTED:raise _UnsupportedBulk() from None
-                    if action in (None,'get_live_categories') and error.status in (404,405,501):
+                    if action in (None,'get_live_categories','get_vod_categories') and not counts and error.status in (404,405,501):
                         raise CatalogSyncError('incomplete',diagnostic='api_unsupported',status=error.status) from None
                     if error.status not in _TEMPORARY:raise CatalogSyncError('incomplete',status=error.status) from None
                     if retry and retry>2:
@@ -612,34 +616,50 @@ class XtreamPreparer:
             if not isinstance(user,dict):raise CatalogSyncError('incomplete',diagnostic='api_unsupported',stage='parse')
             if str(user.get('auth'))!='1' or str(user.get('status','')).lower()!='active':
                 raise CatalogSyncError('unauthorized')
-        for kind,(category_action,item_action,id_key) in KINDS.items():
+        for kind in (('movie','series','live') if prioritize_home else tuple(KINDS)):
+            category_action,item_action,id_key=KINDS[kind]
             previous=sum(map(len,category_counts.values()))
             categories=query(category_action,consume=lambda rows:_categories(kind,rows,previous,category_limit))
             expected={key:_expected(row) for key,row in categories.items()}
+            # Standard Xtream category APIs often omit counts. Hundreds of
+            # individually scoped requests would otherwise be required to
+            # prove completeness. Only on an explicitly supplied get.php,
+            # before indexing any kind, prefer its authoritative M3U stream.
+            # Do not trust an unverified bulk JSON response or bypass 429.
+            if allow_m3u_fast_path and prioritize_home and not counts:
+                try:threshold=max(4,min(500,int(os.getenv('WV_CATALOG_XTREAM_SCOPED_THRESHOLD','24'))))
+                except ValueError:threshold=24
+                if sum(n is None for n in expected.values())>=threshold:
+                    raise CatalogSyncError('incomplete',diagnostic='m3u_stream_preferred')
             adults=frozenset(key for key,row in categories.items() if adult_category(row['category_name']))
             visibility={key:(0 if kind!='live' and channel_group(row['category_name'])
                              else 2 if key in adults else 1) for key,row in categories.items()}
             sizes=dict.fromkeys(categories,0)
             checkpoint=stage.checkpoint()
-            seen_preview=set()
+            seen_preview=set();preview_done=False
 
             def ingest(rows,category=None):
+                nonlocal preview_done
                 batch=[]
                 batch_bytes=0
                 for raw in rows:
                     for key,ident,row in _normalized(kind,raw,categories,adults,category):
-                        if preview_progress and len(seen_preview)<40 and ident not in seen_preview:
-                            seen_preview.add(ident)
-                            preview_progress(kind,row['name'],categories[key]['category_name'],
+                        if preview_progress and not preview_done and visibility[key]==1 and len(seen_preview)<40 and ident not in seen_preview:
+                            accepted=preview_progress(kind,row['name'],categories[key]['category_name'],
                                              row.get('stream_icon') or row.get('cover'))
+                            if accepted is not False:seen_preview.add(ident)
+                            if accepted=='full':preview_done=True
                         payload=pack(row)
                         batch.append((key,ident,index_fields(row),visibility[key],payload))
                         batch_bytes+=len(payload)
                         if len(batch)>=BATCH or batch_bytes>=BATCH_BYTES:
                             stage.write(kind,sizes,batch)
+                            if batch_progress:batch_progress(stage.total)
                             check_time(self.clock())
                             batch=[];batch_bytes=0
-                if batch:stage.write(kind,sizes,batch)
+                if batch:
+                    stage.write(kind,sizes,batch)
+                    if batch_progress:batch_progress(stage.total)
 
             if not categories:
                 def empty(rows):
@@ -659,7 +679,7 @@ class XtreamPreparer:
                         pass
                     if not verified:reset_bulk()
                 if not verified:
-                    for key in categories:
+                    for key in (sorted(categories,key=lambda k: visibility[k]!=1) if prioritize_home else categories):
                         before_page=stage.checkpoint()
                         def reset_page():
                             stage.reset(kind,before_page,category=key)
