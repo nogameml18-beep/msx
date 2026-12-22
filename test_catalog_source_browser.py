@@ -54,7 +54,10 @@ class CatalogSourceBrowserTests(unittest.TestCase):
                 held=[]
                 page.route('**'+STALLED_ART,lambda rt:held.append(rt))
 
-                page.route(FALLBACK, lambda rt: rt.fulfill(content_type='image/png', body=PIXEL))
+                # Modern Android uses the sharper bounded TMDB rendition;
+                # legacy AFTM/Tizen retains the smaller JPEG-compatible one.
+                expected_fallback=FALLBACK.replace('/w185/','/w342/') if path=='/tv' else FALLBACK
+                page.route(expected_fallback, lambda rt: rt.fulfill(content_type='image/png', body=PIXEL))
                 seen = []
                 def artwork(rt):
                     args = rt.request.post_data_json
@@ -92,7 +95,7 @@ class CatalogSourceBrowserTests(unittest.TestCase):
                     category.click()
                 def image(title):
                     return page.get_by_role('button',name=title,exact=True).locator('img.wvVodPoster, .poster img')
-                for title, src in [(rows[0]['name'],ORIGIN_ART), (rows[1]['name'],FALLBACK), (rows[2]['name'],FALLBACK),(rows[4]['name'],FALLBACK)]:
+                for title, src in [(rows[0]['name'],ORIGIN_ART), (rows[1]['name'],expected_fallback), (rows[2]['name'],expected_fallback),(rows[4]['name'],expected_fallback)]:
                     img = image(title)
                     expect(img).to_have_attribute('src',src,timeout=9000)
                     expect(img).to_be_visible()
@@ -104,7 +107,7 @@ class CatalogSourceBrowserTests(unittest.TestCase):
                 self.assertEqual(seen.count('405'),1)
                 self.assertEqual(len(held),1)
                 held.pop().fulfill(content_type='image/png',body=PIXEL)
-                expect(image(rows[4]['name'])).to_have_attribute('src',FALLBACK)
+                expect(image(rows[4]['name'])).to_have_attribute('src',expected_fallback)
                 expect(page.get_by_text('Lista geral indisponível. Escolha uma categoria.')).not_to_be_visible()
                 expect(page.get_by_text('O provedor não fornece a lista completa.',exact=False)).not_to_be_visible()
                 self.assertFalse(image(rows[3]['name']).is_visible())

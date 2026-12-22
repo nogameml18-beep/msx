@@ -163,12 +163,19 @@ class HomeTvProfileCacheTests(unittest.TestCase):
     def test_profile_switch_preserves_shared_home_and_does_not_refetch(self):
         page = self.page
         self.seed()
+        home_request_at=[time.monotonic()]
+        page.on('request',lambda r:home_request_at.__setitem__(0,time.monotonic())
+                if '/api/device/catalog/home' in r.url else None)
         page.goto(self.origin+'/tv?from=msx')
         self.home(page)
         expect(page.locator('.continueName')).to_have_text(['Aurora'])
         # Wait for both catalog shelves, not unrelated third-party requests.
         page.wait_for_function('''key=>{const snap=JSON.parse(localStorage.getItem(key)||'null');
           return snap&&snap.movie.length>=10&&snap.series.length>=10}''', arg=self.snapshot_key)
+        # Allow any existing curation/hero retry (max spacing 2800 ms) to
+        # settle before checking whether profile selection causes new work.
+        deadline=time.monotonic()+10
+        while time.monotonic()-home_request_at[0]<3 and time.monotonic()<deadline:page.wait_for_timeout(100)
         page.evaluate("""() => {
           window.previousHome=[document.querySelector('.homeHero'),...document.querySelectorAll('.homeRankings .rankRail')];
         }""")
@@ -207,8 +214,8 @@ class HomeTvProfileCacheTests(unittest.TestCase):
         page.wait_for_function('key=>!!localStorage.getItem(key)', arg=self.snapshot_key, timeout=8000)
         snapshot = page.evaluate('key=>localStorage.getItem(key)', self.snapshot_key)
         decoded = json.loads(snapshot)
-        self.assertEqual(decoded['schema'], 1)
-        self.assertTrue(any(row.get('logo','').startswith('https://image.tmdb.org/')
+        self.assertEqual(decoded['schema'], 2)
+        self.assertTrue(any(row.get('logo','').startswith(('https://image.tmdb.org/','/api/device/artwork-thumb/'))
                             for row in decoded['movie']))
         self.assertFalse(self.device['token'] in snapshot, 'device token leaked into the visual snapshot')
         self.assertNotIn('username=', snapshot)
@@ -235,6 +242,199 @@ class HomeTvProfileCacheTests(unittest.TestCase):
             route.continue_()
         self.assertLess(first_paint, 2.0, f'cached Home only appeared after {first_paint:.3f}s')
         print(f' cached Home + decoded poster after {first_paint:.3f}s with curation held 2s', flush=True)
+
+    def test_reopen_keeps_aged_authorized_projection_and_revocation_hides_it(self):
+        self.seed()
+        original = self.page
+        original.goto(self.origin+'/tv?from=msx')
+        self.home(original)
+        original.wait_for_function(
+            """key=>{const d=JSON.parse(localStorage.getItem(key)||'null');
+                    return d&&d.schema===2&&d.movie.length>=10&&d.series.length>=10}""",
+            arg=self.snapshot_key)
+        # Actual close/reopen after a long interval: metadata survives the old
+        # 24-hour TTL, but never displays before fresh authorization.
+        stored = original.context.storage_state()
+        categories=[]
+        for origin in stored['origins']:
+            origin['localStorage'].append({'name':'wv_device_token','value':self.device['token']})
+            for item in origin['localStorage']:
+                if item['name']==self.snapshot_key:
+                    d=json.loads(item['value'])
+                    for kind,plan in d.get('plans',{}).items():
+                        for group in plan.get('categories',[]):
+                            if group.get('items'):categories.append(('Filmes' if kind=='movie' else 'Séries')+' · '+group['name'])
+                    d['at']-=10*86400*1000
+                    item['value']=json.dumps(d)
+        original.close()
+        for path,ua,viewport in (
+            ('/tv','Android Mobile Chrome/120',{'width':360,'height':800}),
+            ('/msx/cinema','SMART-TV Tizen MSX',{'width':1280,'height':720}),
+            ('/msx/cinema','Mozilla/5.0 (Linux; Android 5.1.1; AFTM) AppleWebKit/537.36 Chrome/59.0',{'width':1920,'height':1080})):
+            with self.subTest(path=path,ua=ua):
+                page=self.open_page(storage_state=stored,user_agent=ua)
+                page.set_viewport_size(viewport)
+                status=[]; homes=[]
+                page.route('**/api/device/status*',lambda r:status.append(r))
+                page.route('**/api/device/catalog/home*',lambda r:homes.append(r))
+                page.goto(self.origin+path,wait_until='domcontentloaded')
+                page.wait_for_timeout(150)
+                self.assertTrue(status)
+                expect(page.locator('#catalog')).to_be_hidden()
+                expect(page.locator('.homeHero h1')).to_have_count(0)
+                started=time.monotonic()
+                for r in status[:]:r.continue_()
+                expect(page.locator('.homeRankings .rankRail')).to_have_count(2,timeout=3000)
+                expect(page.locator('.homeRankings .rankRail .tile').first).to_be_visible(timeout=3000)
+                expect(page.locator('.homeHero h1')).to_be_visible(timeout=3000)
+                for name in categories:
+                    expect(page.locator('.homeCategories h2').filter(has_text=name)).to_have_count(1)
+                print(f' {path} authorized warm re-open mounted in {time.monotonic()-started:.3f}s with Home API held',flush=True)
+                if not homes:page.wait_for_timeout(100)
+                self.assertTrue(homes)
+                for route in homes[:]:
+                    try:route.abort()
+                    except Exception:pass
+                page.unroute_all(behavior='ignoreErrors')
+                page.close()
+        # Persisted stale rows must not leak on a reopened blocked session,
+        # even when the local profile/session storage is otherwise unchanged.
+        with server.connect() as db:
+            db.execute('UPDATE devices SET blocked=1 WHERE code=?',(self.device['code'],))
+        denied=self.open_page(storage_state=stored)
+        denied.goto(self.origin+'/msx/cinema',wait_until='domcontentloaded')
+        expect(denied.locator('#activation')).to_be_visible()
+        expect(denied.locator('#catalog')).to_be_hidden()
+        expect(denied.locator('.homeHero h1')).to_have_count(0)
+        self.assertIsNone(denied.evaluate('key=>localStorage.getItem(key)',self.snapshot_key))
+        denied.close()
+        # The same stale snapshot must also be removed following permanent
+        # list deletion; fixed session and profile data stay intact.
+        with server.connect() as db:
+            db.execute('UPDATE devices SET blocked=0 WHERE code=?',(self.device['code'],))
+        server.CATALOG_V3.remove_playlist(self.device['code'],self.device['code'])
+        deleted=self.open_page(storage_state=stored)
+        deleted.goto(self.origin+'/tv?from=msx',wait_until='domcontentloaded')
+        deleted.wait_for_function('key=>localStorage.getItem(key)===null',arg=self.snapshot_key)
+        expect(deleted.locator('.homeHero h1')).to_have_count(0)
+        self.assertEqual(deleted.evaluate("localStorage.getItem('wv_native_token')"),self.device['token'])
+        deleted.close()
+
+    def test_confirmed_replacement_discards_snapshot_before_new_summary(self):
+        self.seed()
+        original=self.page
+        original.goto(self.origin+'/tv?from=msx')
+        self.home(original)
+        original.wait_for_function('key=>!!localStorage.getItem(key)',arg=self.snapshot_key)
+        stored=original.context.storage_state()
+        original.close()
+        import test_catalog_api
+        jobs=server.CATALOG_V3
+        jobs.opener=test_catalog_api.fake_open
+        jobs.enqueue(self.device['code'],'https://example.invalid/replacement.m3u')
+        self.assertTrue(jobs.process_one())
+        replacement=jobs.android_playlist_snapshot(self.device['code'])[3]
+        self.assertNotEqual(replacement,self.revision)
+        reopened=self.open_page(storage_state=stored)
+        held=[]
+        reopened.route('**/api/device/catalog/summary*',lambda route:held.append(route))
+        reopened.goto(self.origin+'/msx/cinema',wait_until='domcontentloaded')
+        reopened.wait_for_function('key=>localStorage.getItem(key)===null',arg=self.snapshot_key)
+        expect(reopened.locator('#catalog')).to_be_hidden()
+        expect(reopened.locator('.homeHero h1')).to_have_count(0)
+        until=time.monotonic()+3
+        while not held and time.monotonic()<until:reopened.wait_for_timeout(25)
+        self.assertTrue(held)
+        for route in held[:]:
+            response=route.fetch()
+            self.assertEqual(response.json()['version'],replacement)
+            route.fulfill(response=response)
+        reopened.unroute_all(behavior='ignoreErrors')
+        expect(reopened.locator('#catalog')).to_be_visible(timeout=5000)
+        self.assertIsNone(reopened.evaluate('key=>localStorage.getItem(key)',self.snapshot_key))
+        reopened.close()
+
+    def test_same_origin_first_fold_jpeg_survives_page_close_without_network(self):
+        self.seed();first=self.page
+        direct=server.CATALOG_V3.direct  # real provider artwork grants instead of public TMDB
+        direct.opener=provider;direct.snapshot_lookup=None;direct.invalidate(self.device['code'])
+        first.goto(self.origin+'/tv?from=msx')
+        self.home(first)
+        first.wait_for_function(
+            r"""key=>{const d=JSON.parse(localStorage.getItem(key)||'null');return d&&
+            d.movie.concat(d.series).some(i=>/^\/api\/device\/artwork-thumb\//.test(i.poster_url||''))}""",
+            arg=self.snapshot_key)
+        # Select an image actually decoded on the Home, not a cache entry
+        # populated by a test-only prefetch. Wait for its queued durable write.
+        grant=first.wait_for_function(r"""async()=>{
+            const images=Array.from(document.querySelectorAll('.homeRankings .rankRail .poster img'));
+            const names=(await caches.keys()).filter(n=>n.startsWith('wv-home-art-v1-'));
+            for(const image of images){
+              const src=image._wvOriginalArtworkSrc;
+              if(!image.naturalWidth||!src||!src.startsWith('/api/device/artwork-thumb/'))continue;
+              for(const n of names){const cache=await caches.open(n);if(await cache.match(src))return src}
+            }
+            return false
+        }""",timeout=8000).json_value()
+        budget=first.evaluate("""async()=>{let bytes=0,count=0;for(const n of await caches.keys()){
+          if(!n.startsWith('wv-home-art-v1-'))continue;const c=await caches.open(n);
+          for(const k of await c.keys()){const r=await c.match(k);bytes+=Number(r.headers.get('Content-Length'));count++}}
+          return {bytes,count}}""")
+        self.assertLessEqual(budget['bytes'],2097152);self.assertLessEqual(budget['count'],24)
+        old_caches=first.evaluate("async()=> (await caches.keys()).filter(n=>n.startsWith('wv-home-art-v1-'))")
+        self.assertTrue(old_caches)
+        self.assertFalse(any(self.device['token'] in n for n in old_caches))
+        print(f" first-fold artwork cache: {budget['bytes']} bytes, {budget['count']} JPEG entries",flush=True)
+        context=first.context;first.close()
+        reopened=context.new_page()
+        select_startup_profile(reopened)
+        attempts=[];held=[]
+        reopened.route('**/api/device/catalog/home*',lambda r:held.append(r))
+        reopened.route('**'+grant,lambda r:(attempts.append(r.request.url),r.abort()))
+        reopened.goto(self.origin+'/tv?from=msx',wait_until='domcontentloaded')
+        expect(reopened.locator('.homeRankings .rankRail')).to_have_count(2)
+        started=time.monotonic()
+        reopened.wait_for_function("""src=>Array.from(document.querySelectorAll('.homeRankings .rankRail .poster img')).some(
+            image=>image._wvOriginalArtworkSrc===src&&image.naturalWidth>0&&image.getAttribute('src').startsWith('blob:'))
+        """,arg=grant,timeout=4000)
+        self.assertEqual(attempts,[])
+        print(f' first-fold JPEG decoded after {time.monotonic()-started:.3f}s using local bytes, no network',flush=True)
+        for route in held[:]:
+            try:route.abort()
+            except Exception:pass
+        reopened.close()
+        # Replacing the list at the server invalidates old grant bytes even
+        # when the actual web browser context and CacheStorage survive.
+        import test_catalog_api
+        jobs=server.CATALOG_V3;jobs.opener=test_catalog_api.fake_open
+        jobs.enqueue(self.device['code'],'https://example.invalid/cache-replacement.m3u')
+        self.assertTrue(jobs.process_one())
+        replaced=context.new_page()
+        replaced.goto(self.origin+'/msx/cinema',wait_until='domcontentloaded')
+        replaced.wait_for_function("async names=>{const keys=await caches.keys();return names.every(n=>!keys.includes(n))}",arg=old_caches)
+        replaced.close()
+        with server.connect() as db:
+            db.execute('UPDATE devices SET blocked=1 WHERE code=?',(self.device['code'],))
+        revoked=context.new_page();revoked.goto(self.origin+'/msx/cinema',wait_until='domcontentloaded')
+        expect(revoked.locator('#activation')).to_be_visible()
+        revoked.wait_for_function("async()=>!(await caches.keys()).some(n=>n.startsWith('wv-home-art-v1-'))")
+        expect(revoked.locator('.homeHero h1')).to_have_count(0)
+        revoked.close()
+
+    def test_slow_or_unavailable_cache_keeps_direct_grant_rendering(self):
+        self.seed();page=self.page
+        direct=server.CATALOG_V3.direct
+        direct.opener=provider;direct.snapshot_lookup=None;direct.invalidate(self.device['code'])
+        page.add_init_script("""Object.defineProperty(window,'caches',{value:{
+          open:()=>new Promise(()=>{}),keys:()=>Promise.resolve([])
+        }})""")
+        page.goto(self.origin+'/tv?from=msx')
+        self.home(page)
+        first=page.locator('.homeRankings .rankRail img').first
+        expect(first).to_be_visible(timeout=4000)
+        first.evaluate('img=>img.decode()')
+        self.assertRegex(first.get_attribute('src'),r'^/api/device/artwork-thumb/')
+        page.close()
 
     def test_swr_restores_cursor_within_the_updated_shelf(self):
         self.seed()

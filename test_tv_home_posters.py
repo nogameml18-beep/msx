@@ -142,7 +142,7 @@ class HomePosterTests(unittest.TestCase):
                 page=self.open_page()
                 page.set_viewport_size({'width':width,'height':720 if width==1280 else 1080})
                 self.prior_record(page,'',ident)
-                snapshot=dict(schema=1,at=int(time.time()*1000),series=[],movie=[
+                snapshot=dict(schema=2,owner=self.device['code'],catalogKinds=1,at=int(time.time()*1000),series=[],movie=[
                     dict(kind='movie',id='1',name='[Lançamento] Aurora [DUB] FHD',category='1',
                          logo='https://image.tmdb.org/t/p/w500/warm-fixture.jpg')])
                 key='wv_home_snapshot_v1:'+quote(self.device['code'],safe='')+':'+quote(self.revision,safe='')

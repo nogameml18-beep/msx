@@ -96,7 +96,7 @@ class SyncEntryIntegrationTests(unittest.TestCase):
         key = 'wv_device_token' if android else 'wv_native_token'
         active_snapshot = 'wv_home_snapshot_v1:' + device + ':' + self.revision
         old_snapshot = 'wv_home_snapshot_v1:' + device + ':stale'
-        seed = {key: self.device['token'], old_snapshot: '{}', active_snapshot: '{}',
+        seed = {key: self.device['token'], old_snapshot: '{}', active_snapshot: json.dumps({'schema':2,'owner':device,'catalogKinds':1,'at':int(time.time()*1000),'movie':[],'series':[]}),
                 profile: json.dumps({'selected': 'principal', 'profiles': [
                     {'id': 'principal', 'name': 'Perfil preservado', 'avatar': 0}]}),
                 'wv_cloud_outbox:preserve': 'outbox', 'wv_android_mac_v1': '06:D5:D4:BB:50:70'}
@@ -141,7 +141,10 @@ class SyncEntryIntegrationTests(unittest.TestCase):
                 expect(page.locator('#activation')).to_be_hidden()
                 self.assertEqual(page.evaluate('(k)=>localStorage.getItem(k)', key), self.device['token'])
                 self.assertIn('Perfil preservado', page.evaluate('(k)=>localStorage.getItem(k)', profile))
-                # A quota error only removes the allowlisted catalog snapshot.
+                # The old revision is already purged by authoritative status;
+                # exercise the quota recovery again with an expendable stale key.
+                self.assertIsNone(page.evaluate('(k)=>localStorage.getItem(k)', old_snapshot))
+                page.evaluate('(k)=>localStorage.setItem(k,"{}")',old_snapshot)
                 self.assertTrue(page.evaluate("wvStorageSave('local','quota-test','value')"))
                 self.assertIsNone(page.evaluate('(k)=>localStorage.getItem(k)', old_snapshot))
                 self.assertIsNotNone(page.evaluate('(k)=>localStorage.getItem(k)', active_snapshot))

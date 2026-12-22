@@ -2,6 +2,13 @@
 from collections import OrderedDict
 from dataclasses import dataclass,field
 from io import BytesIO
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
 import http.client
 import ipaddress
 import re
@@ -18,9 +25,17 @@ from media_delivery import EGRESS, thumbnail_enabled, direct_artwork
 
 PREFIX='/api/device/artwork-thumb/'
 TOKEN=re.compile(r'[A-Za-z0-9_-]{32}')
-MAX_INPUT=3*1024*1024
-MAX_PIXELS=6_000_000
-MAX_RESULT=360*1024
+MAX_INPUT=5*1024*1024
+MAX_PIXELS=12_000_000
+MAX_RESULT=480*1024
+POSTER_SIZE=(320,480)
+BACKDROP_SIZE=(1280,720)
+
+def artwork_disk_limit():
+    raw=os.environ.get('WV_ARTWORK_CACHE_MB','64')
+    try:mb=int(raw)
+    except ValueError:mb=64
+    return min(256,max(8,mb))*1024*1024
 TICKET_AGE=900
 CACHE_AGE=86400
 FAILURE_AGE={404:12,502:4,429:15}
@@ -34,7 +49,7 @@ def static_url(value,credentials=(),*,tmdb=False):
         if u.scheme not in ('http','https') or not u.hostname or u.username or u.password:return None
         if not public_art(u._replace(scheme='https').geturl()):return None
         if u.hostname=='image.tmdb.org' and not (tmdb and u.scheme=='https' and
-                re.fullmatch(r'/t/p/w(?:185|780)/[A-Za-z0-9_-]{1,100}\.(?:jpe?g|png|webp|avif)',u.path,re.I)):
+                re.fullmatch(r'/t/p/w(?:185|342|500|780|1280)/[A-Za-z0-9_-]{1,100}\.(?:jpe?g|png|webp|avif)',u.path,re.I)):
             return None  # Ordinary callers still use client-side CDN resizing.
         # Prevent forwarding known provider credentials even without query strings.
         parts=u.path.split('/')
@@ -171,8 +186,17 @@ def resize(data,mime,size):
         image.thumbnail(size,Image.Resampling.LANCZOS,reducing_gap=2)
         output=BytesIO()
         # JPEG travels more reliably across older TVs and strips source metadata.
-        image.convert('RGB').save(output,'JPEG',quality=78,optimize=False)
-        return output.getvalue() if 0<output.tell()<=MAX_RESULT else None
+        rgb=image.convert('RGB')
+        # Higher definition for normal photos; pathological noisy images still
+        # fit the hard wire cap without converting them into a missing cover.
+        for factor in (1,.8,.6):
+            if factor!=1:
+                rgb.thumbnail((max(1,int(size[0]*factor)),max(1,int(size[1]*factor))),Image.Resampling.LANCZOS,reducing_gap=2)
+            for quality in (86,80,72,64):
+                output.seek(0);output.truncate()
+                rgb.save(output,'JPEG',quality=quality,optimize=False,progressive=False)
+                if 0<output.tell()<=MAX_RESULT:return output.getvalue()
+        return None
 
 
 @dataclass
@@ -181,8 +205,109 @@ class ArtworkFlight:
     result: tuple=(503,None)
 
 
+class ArtworkDisk:
+    """Private, bounded cache. The capability mapping is encrypted at rest."""
+    def __init__(self,path,stamp,max_bytes):
+        from source_vault import SourceVault
+        self.path=Path(path);self.stamp=stamp;self.max_bytes=max_bytes
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        self.vault=SourceVault(self.path)
+        self.lock=threading.RLock()
+        with self.connect() as db:
+            db.execute('PRAGMA auto_vacuum=INCREMENTAL')
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA secure_delete=FAST')
+            db.execute("""CREATE TABLE IF NOT EXISTS artwork(
+                ticket TEXT PRIMARY KEY, lookup TEXT NOT NULL UNIQUE,
+                owner TEXT NOT NULL, revision TEXT NOT NULL,
+                protected TEXT NOT NULL, jpeg BLOB, touched INTEGER NOT NULL)""")
+            db.execute('CREATE INDEX IF NOT EXISTS artwork_owner ON artwork(owner,revision)')
+            db.execute('CREATE INDEX IF NOT EXISTS artwork_age ON artwork(touched,ticket)')
+        os.chmod(self.path,0o600)
+
+    @contextlib.contextmanager
+    def connect(self):
+        db=sqlite3.connect(self.path,timeout=.3)
+        try:
+            db.execute('PRAGMA wal_autocheckpoint=128')
+            db.execute('PRAGMA secure_delete=FAST')
+            db.execute('PRAGMA max_page_count='+str(max(128,(self.max_bytes+max(4*1024*1024,self.max_bytes//8))//4096)))
+            with db:yield db
+        finally:db.close()
+
+    @staticmethod
+    def key(url,size,scope,stamp):
+        # Session stamp has cryptographic entropy (token hash), preventing
+        # offline dictionary lookup of URL-bearing inputs from this cache.
+        return hashlib.sha256(json.dumps((url,size,scope,stamp),separators=(',',':')).encode()).hexdigest()
+
+    def trim(self,db,keep=None):
+        count,total=db.execute('SELECT COUNT(*),COALESCE(SUM(COALESCE(length(jpeg),0)+length(protected)),0) FROM artwork').fetchone()
+        if count<=4096 and total<=self.max_bytes:return
+        victims=[]
+        for ticket,weight in db.execute('SELECT ticket,COALESCE(length(jpeg),0)+length(protected) FROM artwork WHERE ticket<>? ORDER BY touched,ticket',(keep or '',)):
+            victims.append((ticket,));count-=1;total-=weight
+            if count<=4000 and total<=self.max_bytes*9//10:break
+        db.executemany('DELETE FROM artwork WHERE ticket=?',victims)
+
+    def issue(self,url,size,scope,credentials):
+        # Partial/legacy grants remain short-lived and are never persisted.
+        if scope[2].startswith(('preview:','legacy:')):return ''
+        stamp=self.stamp(scope)
+        if not stamp:return ''
+        key=self.key(url,size,scope,stamp)
+        with self.lock,self.connect() as db:
+            row=db.execute('SELECT ticket,touched FROM artwork WHERE lookup=?',(key,)).fetchone()
+            now=int(time.time())
+            if row:
+                if row[1]<now-60:db.execute('UPDATE artwork SET touched=? WHERE ticket=?',(now,row[0]))
+                return PREFIX+row[0]
+            if shutil.disk_usage(self.path.parent).free<128*1024*1024:return ''
+            ticket=secrets.token_urlsafe(24)
+            sealed=self.vault.seal(json.dumps((url,size,scope,tuple(credentials),stamp),separators=(',',':')),'artwork:'+ticket)
+            db.execute('INSERT INTO artwork VALUES (?,?,?,?,?,NULL,?)',(ticket,key,scope[1],scope[2],sealed,now))
+            self.trim(db,ticket)
+            return PREFIX+ticket
+
+    def grant(self,ticket):
+        with self.lock,self.connect() as db:
+            row=db.execute('SELECT protected,touched FROM artwork WHERE ticket=?',(ticket,)).fetchone()
+            if not row:return None
+            try:url,size,scope,credentials,stamp=json.loads(self.vault.open(row[0],'artwork:'+ticket))
+            except (ValueError,TypeError):return None
+            # The endpoint additionally verifies the selected published
+            # revision, license and tombstones before/after image rendering.
+            if stamp!=self.stamp(tuple(scope)):return None
+            if row[1]<int(time.time())-60:db.execute('UPDATE artwork SET touched=? WHERE ticket=?',(int(time.time()),ticket))
+            return url,tuple(size),tuple(scope),tuple(credentials)
+
+    def status(self,url,size,scope,*,payload=False):
+        stamp=self.stamp(scope)
+        if not stamp:return None
+        key=self.key(url,size,scope,stamp)
+        with self.lock,self.connect() as db:
+            row=db.execute('SELECT '+('jpeg' if payload else 'jpeg IS NOT NULL')+' FROM artwork WHERE lookup=?',(key,)).fetchone()
+            return row[0] if row and row[0] else None
+
+    def store(self,url,size,scope,result):
+        if shutil.disk_usage(self.path.parent).free<128*1024*1024:return
+        stamp=self.stamp(scope)
+        if not stamp:return
+        key=self.key(url,size,scope,stamp)
+        with self.lock,self.connect() as db:
+            # A deletion/replacement during a fetch cannot recreate a grant.
+            row=db.execute('UPDATE artwork SET jpeg=?,touched=? WHERE lookup=? RETURNING ticket',(result,int(time.time()),key)).fetchone()
+            if row:self.trim(db,row[0])
+
+    def invalidate(self,owner,keep_revision=None):
+        with self.lock,self.connect() as db:
+            if keep_revision is None:db.execute('DELETE FROM artwork WHERE owner=?',(owner,))
+            else:db.execute('DELETE FROM artwork WHERE owner=? AND revision<>?',(owner,keep_revision))
+            db.execute('PRAGMA incremental_vacuum(128)')
+
+
 class ArtworkThumbs:
-    def __init__(self, *, capacity=1024, bytes_limit=8*1024*1024, fetch=None, clock=time.monotonic):
+    def __init__(self, *, capacity=1024, bytes_limit=8*1024*1024, fetch=None, clock=time.monotonic, persistent_path=None, stamp=None, disk_bytes=None):
         self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(3)
         self.admitted=threading.BoundedSemaphore(12)
@@ -192,30 +317,63 @@ class ArtworkThumbs:
         self.used=0
         self.pending={}
         self.capacity,self.bytes_limit,self.fetch,self.clock=capacity,bytes_limit,fetch,clock
+        self.session_stamp=stamp
+        self.disk=None
+        if persistent_path and stamp:
+            try:self.disk=ArtworkDisk(persistent_path,stamp,disk_bytes if disk_bytes is not None else artwork_disk_limit())
+            except (OSError,sqlite3.Error,ValueError,RuntimeError):pass
+
+    def disk_call(self,method,*args,**kwargs):
+        if self.disk:
+            try:return getattr(self.disk,method)(*args,**kwargs)
+            except (OSError,sqlite3.Error,ValueError,RuntimeError):pass
+        return None
+
+    def invalidate(self,owner,keep_revision=None):
+        def stale(key):return key[2][1]==owner and (keep_revision is None or key[2][2]!=keep_revision)
+        with self.lock:
+            for ticket,(_,key,_,_) in list(self.tickets.items()):
+                if stale(key):
+                    self.tickets.pop(ticket,None);self.by_content.pop(key,None)
+            for key,(_,_,payload) in list(self.cache.items()):
+                if stale(key):
+                    self.used-=len(payload or b'');self.cache.pop(key,None)
+        self.disk_call('invalidate',owner,keep_revision)
 
     def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False):
         if not thumbnail_enabled() or not EGRESS.allows(1):return ''
         target=provider_url(url,credentials,tmdb=tmdb)
         if target is None:return ''
-        key=(target.geturl(),(960,540) if backdrop else (185,278),scope)
+        key=(target.geturl(),BACKDROP_SIZE if backdrop else POSTER_SIZE,scope)
+        stable=self.disk_call('issue',*key,credentials)
+        if stable:return stable
+        try:stamp=self.session_stamp(scope) if self.session_stamp else None
+        except (OSError,sqlite3.Error,ValueError,RuntimeError):return ''
+        if self.session_stamp and not stamp:return ''
         with self.lock:
             now=self.clock()
             known=self.by_content.get(key)
-            if known and self.tickets[known][0]>now:return PREFIX+known
+            if known and self.tickets[known][0]>now and self.tickets[known][3]==stamp:return PREFIX+known
             if known:self.tickets.pop(known,None)
             ticket=secrets.token_urlsafe(24)
-            self.tickets[ticket]=(now+TICKET_AGE,key,tuple(credentials))
+            self.tickets[ticket]=(now+TICKET_AGE,key,tuple(credentials),stamp)
             self.by_content[key]=ticket
             while len(self.tickets)>self.capacity:
-                outdated,(_,old,_)=self.tickets.popitem(last=False)
+                outdated,(_,old,_,_)=self.tickets.popitem(last=False)
                 if self.by_content.get(old)==outdated:self.by_content.pop(old)
             return PREFIX+ticket
 
     def grant(self,ticket):
         if not TOKEN.fullmatch(ticket):return None
-        with self.lock:
-            row=self.tickets.get(ticket)
-            return (*row[1],row[2]) if row and row[0]>self.clock() else None
+        stable=self.disk_call('grant',ticket)
+        if stable:return stable
+        with self.lock:row=self.tickets.get(ticket)
+        if not row or row[0]<=self.clock():return None
+        if self.session_stamp:
+            try:stamp=self.session_stamp(row[1][2])
+            except (OSError,sqlite3.Error,ValueError,RuntimeError):return None
+            if not stamp or stamp!=row[3]:return None
+        return (*row[1],row[2])
 
     def render(self,grant):
         return self.render_status(grant)[1]
@@ -230,6 +388,19 @@ class ArtworkThumbs:
                     self.cache.move_to_end(key)
                     return item[1],item[2]
                 self.used-=len(self.cache.pop(key)[2] or b'')
+        disk_result=self.disk_call('status',url,size,scope,payload=True)
+        if disk_result:
+            # Retain a tiny hot set in memory; no repeated disk read on
+            # subsequent Home renders. Disk remains authoritative on restart.
+            with self.lock:
+                previous=self.cache.pop(key,None)
+                if previous:self.used-=len(previous[2] or b'')
+                self.cache[key]=(self.clock()+CACHE_AGE,200,disk_result)
+                self.used+=len(disk_result)
+                while self.used>self.bytes_limit or len(self.cache)>96:
+                    self.used-=len(self.cache.popitem(last=False)[1][2] or b'')
+            return 200,disk_result
+        with self.lock:
             if not self.admitted.acquire(blocking=False):return 503,None
             flight=self.pending.get(key)
             leader=flight is None
@@ -251,6 +422,7 @@ class ArtworkThumbs:
                     response=(502,None)
                     return response
                 status,result=response
+                if status==200 and result:self.disk_call('store',url,size,scope,result)
                 ttl=CACHE_AGE if result and len(result)<=self.bytes_limit else FAILURE_AGE.get(status)
                 if ttl:
                     with self.lock:
@@ -274,14 +446,16 @@ class ArtworkThumbs:
         url,size,scope,_=grant
         with self.lock:
             row=self.cache.get((url,size,scope))
-            return row[1] if row and row[0]>self.clock() else None
+            if row and row[0]>self.clock():return row[1]
+        return 200 if self.disk_call('status',url,size,scope) else None
 
     def source_status(self,target,scope,*,backdrop=False):
         if not target:return None
-        key=(target.geturl(),(960,540) if backdrop else (185,278),scope)
+        key=(target.geturl(),BACKDROP_SIZE if backdrop else POSTER_SIZE,scope)
         with self.lock:
             row=self.cache.get(key)
-            return row[1] if row and row[0]>self.clock() else None
+            if row and row[0]>self.clock():return row[1]
+        return 200 if self.disk_call('status',*key) else None
 
     def _convert(self,url,size,credentials):
         target=provider_url(url,credentials,tmdb=True)
@@ -372,7 +546,11 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
         # not an allowed raster decoder input. Don't declare it broken merely
         # because the optional proxy intentionally does not process SVG.
         raster=not (direct and extension.endswith('.svg'))
-        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True) if target and raster and (verify or not direct or modern) else ''
+        # On a persistent server, prefer the same-origin opaque capability
+        # for real provider JPEG/PNG too. Explicit direct-only operation and
+        # public TMDB remain direct; SVG cannot be safely decoded here.
+        durable=bool(getattr(cache,'disk',None) and target and target.hostname!='image.tmdb.org' and thumbnail_enabled())
+        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True) if target and raster and (verify or not direct or modern or durable) else ''
         ref=ticket or direct
         if not ref:
             incomplete=True
@@ -386,7 +564,7 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
         grant=cache.grant(ticket.removeprefix(PREFIX))
         status=cache.render_status(grant)[0] if grant else 503
         if status==200:
-            return ((direct if direct and not modern else ticket) or ticket),'playlist'
+            return ((direct if direct and not modern and not durable else ticket) or ticket),'playlist'
         if status not in (404,502):
             incomplete=True
             pending=pending or ref
