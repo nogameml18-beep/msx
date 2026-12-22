@@ -29,6 +29,8 @@ MAX_INPUT=5*1024*1024
 MAX_PIXELS=12_000_000
 MAX_RESULT=480*1024
 POSTER_SIZE=(320,480)
+# A distinct cache key prevents legacy accepted stills from being reused as series posters.
+SERIES_POSTER_SIZE=(400,600)
 BACKDROP_SIZE=(1280,720)
 
 def artwork_disk_limit():
@@ -183,6 +185,8 @@ def resize(data,mime,size):
     formats=(FORMATS[mime],) if mime in FORMATS else tuple(FORMATS.values())
     with Image.open(BytesIO(data),formats=formats) as image:
         if image.width<1 or image.height<1 or image.width*image.height>MAX_PIXELS or getattr(image,'is_animated',False):return None
+        if size==SERIES_POSTER_SIZE and image.width>image.height:
+            return None  # landscape episode still/backdrop is not a series poster
         image.thumbnail(size,Image.Resampling.LANCZOS,reducing_gap=2)
         output=BytesIO()
         # JPEG travels more reliably across older TVs and strips source metadata.
@@ -340,11 +344,11 @@ class ArtworkThumbs:
                     self.used-=len(payload or b'');self.cache.pop(key,None)
         self.disk_call('invalidate',owner,keep_revision)
 
-    def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False):
+    def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False,series_poster=False):
         if not thumbnail_enabled() or not EGRESS.allows(1):return ''
         target=provider_url(url,credentials,tmdb=tmdb)
         if target is None:return ''
-        key=(target.geturl(),BACKDROP_SIZE if backdrop else POSTER_SIZE,scope)
+        key=(target.geturl(),BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster else POSTER_SIZE,scope)
         stable=self.disk_call('issue',*key,credentials)
         if stable:return stable
         try:stamp=self.session_stamp(scope) if self.session_stamp else None
@@ -449,9 +453,9 @@ class ArtworkThumbs:
             if row and row[0]>self.clock():return row[1]
         return 200 if self.disk_call('status',url,size,scope) else None
 
-    def source_status(self,target,scope,*,backdrop=False):
+    def source_status(self,target,scope,*,backdrop=False,series_poster=False):
         if not target:return None
-        key=(target.geturl(),BACKDROP_SIZE if backdrop else POSTER_SIZE,scope)
+        key=(target.geturl(),BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster else POSTER_SIZE,scope)
         with self.lock:
             row=self.cache.get(key)
             if row and row[0]>self.clock():return row[1]
@@ -492,9 +496,16 @@ def playlist_candidates(item,info=None,*,backdrop=False):
     if not backdrop and item.get('kind')=='series':
         fields=('_relay_logo','cover','poster','cover_big','tvg-logo','stream_icon','logo')
     props=item.get('_provider_metadata') or {}
-    for row in (item,props,info or {}):
+    parent_series=item.get('kind')=='series'
+    ordered=[]
+    if parent_series:
+        # Explicit show-level art must win over ambiguous aliases.
+        dedicated='series_backdrop' if backdrop else 'series_poster'
+        ordered.extend((row,(dedicated,)) for row in (item,props,info or {}))
+    ordered.extend((row,(*fields,*(() if backdrop else ('_provider_posters',)))) for row in (item,props,info or {}))
+    for row,aliases in ordered:
         if not isinstance(row,dict):continue
-        for field in (*fields,*(() if backdrop else ('_provider_posters',))):
+        for field in aliases:
             values=row.get(field)
             for value in values[:4] if isinstance(values,list) else [values]:
                 if not isinstance(value,str) or not value.strip() or value in out:continue
@@ -506,15 +517,15 @@ def playlist_candidates(item,info=None,*,backdrop=False):
     return out
 
 
-def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=False):
+def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=False,series_poster=False):
     for raw in candidates[:4]:
         direct=direct_artwork(raw,credentials,backdrop=backdrop)
         target=provider_url(raw,credentials,tmdb=True) or (provider_url(direct,credentials,tmdb=True) if direct else None)
-        if cache.source_status(target,scope,backdrop=backdrop)==200:return True
+        if cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster)==200:return True
     return False
 
 
-def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False):
+def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False,series_poster=False):
     """Prefer list images; distinguish definitive absence from pending transport.
 
     A regular catalog page only creates an opaque grant. On an explicit artwork
@@ -531,7 +542,7 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
         target=provider_url(raw,credentials,tmdb=True)
         if not target and direct:target=provider_url(direct,credentials,tmdb=True)
         if not target and not direct:continue
-        cached=cache.source_status(target,scope,backdrop=backdrop)
+        cached=cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster)
         if cached in (404,502):continue
         choices.append((raw,direct,target,cached))
     # A confirmed real alternate must beat a currently unverified/temporarily
@@ -550,7 +561,7 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
         # for real provider JPEG/PNG too. Explicit direct-only operation and
         # public TMDB remain direct; SVG cannot be safely decoded here.
         durable=bool(getattr(cache,'disk',None) and target and target.hostname!='image.tmdb.org' and thumbnail_enabled())
-        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True) if target and raster and (verify or not direct or modern or durable) else ''
+        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True,series_poster=series_poster) if target and raster and (verify or not direct or modern or durable) else ''
         ref=ticket or direct
         if not ref:
             incomplete=True

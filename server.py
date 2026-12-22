@@ -1281,10 +1281,16 @@ body.wvVodBrowse.wvVodMenu .stage>.top .topTools{margin-left:auto}
 .wvVodBackdrop{opacity:0;transition:opacity 150ms ease}
 .wvVodBackdrop.wvVodBackdropOn{opacity:1}
 .wvVodBackdrop[hidden]{display:none}
+/* Nonnegative layers also work in older WebViews which ignore isolation.
+   The portrait fallback is deliberately not stretched into a wide image. */
+.wvVodEditorial .wvVodBackdrop{z-index:0;margin:0}
+.wvVodEditorial .wvVodBackdrop.wvVodEditorialPortrait{left:auto;right:12px;width:auto;height:100%;object-fit:contain;object-position:right center}
+.wvVodEditorial:after{z-index:1}
+.wvVodEditorial > :not(.wvVodBackdrop){position:relative;z-index:2}
 .wvVodTrack.wvVodJump{transition:none}
 @media(prefers-reduced-motion:reduce){.wvVodBackdrop,.wvVodTrack{transition:none}}
 .wvVodEditorial:after{
- content:'';position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;pointer-events:none;
+ content:'';position:absolute;top:0;right:0;bottom:0;left:0;z-index:1;pointer-events:none;
  background:linear-gradient(90deg,#0a0712 2%,rgba(10,7,18,.82) 39%,rgba(10,7,18,.20) 75%),
             linear-gradient(0deg,#0a0712 0%,rgba(10,7,18,0) 68%);
 }
@@ -4158,7 +4164,7 @@ function homeCover(slot,i,eager,onFailure){
   else wvSchedulePoster(img,first,img._wvPosterPriority||2)
  };
  if(deferred&&candidates.length)img._wvPosterSrc=candidates[0].url;
- img.onload=function(){if(!img._wvFireSuspended){placeholder.hidden=true;img.style.visibility='visible'}};
+ img.onload=function(){if(!img._wvFireSuspended){if(i.kind==='series'&&img.naturalWidth>img.naturalHeight){img.onerror();return}placeholder.hidden=true;img.style.visibility='visible'}};
  img.onerror=function(){
   if(img._wvFireSuspended)return;
   if(++n<candidates.length){wvSchedulePoster(img,candidates[n].url,eager?5:2);return}
@@ -4178,7 +4184,7 @@ function homeArtSize(value,role,keepFormat){
  try{
   var u=new URL(safe);
   if(u.hostname==='image.tmdb.org'&&!u.port&&/^\/t\/p\/(?:original|[wh][0-9]+)\/.+/.test(u.pathname)){
-   var legacy=homeArtLegacy(),size=role==='backdrop'?(legacy||Number(window.innerWidth)<1000?'w780':'w1280'):(legacy?'w185':'w342');
+   var legacy=homeArtLegacy(),size=role==='backdrop'?(legacy||Number(window.innerWidth)<1000?'w780':'w1280'):(role==='catalog-poster'&&Number(window.innerWidth)>=900?'w342':legacy?'w185':'w342');
    // Never request TMDB originals or rewrite the path of a signed asset.
    // If an oversized address cannot be resized safely, use the dark fallback.
    var path=u.pathname.replace(/^\/t\/p\/(?:original|[wh][0-9]+)\//,'/t/p/'+size+'/');
@@ -4188,7 +4194,7 @@ function homeArtSize(value,role,keepFormat){
     var width=/^\/t\/p\/w([0-9]+)\//.exec(u.pathname);
     return width&&Number(width[1])<=Number(size.slice(1))?safe:''
    }
-   if(!keepFormat&&(role==='poster'||legacy)&&/^\/t\/p\/[a-z0-9]+\/[A-Za-z0-9_-]+\.(?:webp|avif)$/i.test(path))
+   if(!keepFormat&&(role!=='backdrop'||legacy)&&/^\/t\/p\/[a-z0-9]+\/[A-Za-z0-9_-]+\.(?:webp|avif)$/i.test(path))
     path=path.replace(/\.(?:webp|avif)$/i,'.jpg');
    u.pathname=path;return u.href
   }
@@ -6134,7 +6140,7 @@ function mountMsxVod(c,kind){
    return row&&row.version===version&&row.position>=10&&!row.completed&&row.position<row.duration-5&&
     (row.kind===kind||(kind==='series'&&row.kind==='episode'&&row.series_id))
   }).sort(function(a,b){return Number(b.updated)-Number(a.updated)}).forEach(function(row){
-   var i=Object.assign({},row,{_wvContinueRecord:row});if(kind==='series'&&row.kind==='episode'){i.id=row.series_id;i.name=row.seriesName||row.name}
+   var i=Object.assign({},row,{_wvContinueRecord:row});if(kind==='series'&&row.kind==='episode'){i.kind='series';i.id=row.series_id;i.name=row.seriesName||row.name;['thumb','poster','poster_url','poster_source','logo','cover','stream_icon','backdrop','backdrop_url','backdrop_thumb','backdrop_source','snapshot','snapshot_logo','snapshot_backdrop','tmdb_poster'].forEach(function(field){delete i[field]})}
    var k=[i.category,i.id||i.seq].join('|');var item=normalize(i);if(seen[k]||!msxFamilyItem(item))return;seen[k]=true;result.push(item)
   });
   return result
@@ -6149,7 +6155,7 @@ function mountMsxVod(c,kind){
  }
  function loadFirst(reveal){
   generation++;if(dataController)dataController.abort();dataController=typeof AbortController==='function'?new AbortController():null;
-  cancelDetails();activeKey='';flight=Object.create(null);pages=Object.create(null);
+  cancelDetails();activeKey='';setBackdrop(null);flight=Object.create(null);pages=Object.create(null);
   positioned=false;indexError=false;staging=true;partialAll=false;count=0;requested=reveal?last:-1;
   if(displayedRestricted){replaceTrack();pages=Object.create(null);rows=Object.create(null);cards=Object.create(null);detailCache.clear();memories=Object.create(null)}
   displayedRestricted=false;
@@ -6175,7 +6181,7 @@ function mountMsxVod(c,kind){
   if(total)status.textContent='';
   else if(selected==='all'&&partialAll)status.textContent='Lista geral indisponível. Escolha uma categoria.';
   else status.textContent=selected==='search'?'Nenhum título encontrado.':selected==='favorite'?'Nenhum título em Favoritos ainda.':selected==='continue'?'Nenhum título em Continuar ainda.':'Nenhum título nesta categoria.';
-  renderWindow(!positioned);showMemory(rowAt(last));setBackdrop(rowAt(last)&&(rowAt(last).backdrop_thumb||rowAt(last).backdrop));
+  renderWindow(!positioned);var initial=rowAt(last);if(initial)showItem(initial);else{showMemory(null);setBackdrop(null)}
   if(pendingFocus&&total){pendingFocus=false;requested=-1;focusCard(last)}focusCategoryResult()
  }
  function pageParams(offset){
@@ -6261,21 +6267,21 @@ function mountMsxVod(c,kind){
   rowPx=px;viewport.style.setProperty('--wv-vod-row-px',px+'px');renderWindow(true);focusCategoryResult()
  }
  function cardFor(i,n){
-  var b=btn('',function(){activate(i,b)},'wvVodCard'),candidates=homePosterOptions(i).map(function(row){return row.url}),
+  var b=btn('',function(){activate(i,b)},'wvVodCard'),candidates=homePosterOptions(i,null,'catalog-poster').map(function(row){return row.url}),
       src=candidates.shift()||'',poster=el('img','wvVodPoster'),fallback=false,
       frame=el('span','wvVodPosterFrame'),placeholder=homeCoverPlaceholder(frame,i);
   frame.appendChild(poster);
   b.dataset.vodIndex=String(n);b.dataset.itemKey=itemKey(i);
   b.setAttribute('aria-label',i.name||'');
   poster.alt='';poster.style.visibility='hidden';poster.loading='eager';poster.referrerPolicy='no-referrer';poster.width=185;poster.height=278;poster._wvPosterPriority=6;
-  poster.onload=function(){if(poster.naturalWidth){placeholder.hidden=true;frame.classList.remove('wvCoverFrameMissing');poster.style.visibility='visible'}};
+  poster.onload=function(){if(poster.naturalWidth){if(i.kind==='series'&&poster.naturalWidth>poster.naturalHeight){poster.onerror();return}placeholder.hidden=true;frame.classList.remove('wvCoverFrameMissing');poster.style.visibility='visible'}};
   b._wvPosterImage=poster;poster._wvPosterSrc=src;poster._wvPosterPlaceholder=placeholder;
   function recover(){
    function missing(){if(wvPosterAttached(poster)&&valid()&&!poster.naturalWidth){wvMarkMissingCover(placeholder);frame.classList.add('wvCoverFrameMissing')}}
    if(fallback){missing();return}fallback=true;
    wvCatalogPosterFallback(i,b).then(function(url){
     if(!b.isConnected||!valid())return;
-    if(url&&url!==src){src=url;wvSchedulePoster(poster,url,6)}else missing()
+    if(url){url=homeArtSize(url,'catalog-poster')}if(url&&url!==src){src=url;wvSchedulePoster(poster,url,6)}else missing()
    },missing)
   }
   b._wvPosterVisible=function(){
@@ -6400,25 +6406,55 @@ function mountMsxVod(c,kind){
   if(rating>0)facts.appendChild(el('span','wvVodRating',(meta.length?' · ':'')+'★ '+rating.toLocaleString('pt-BR',{maximumFractionDigits:1})));
   synopsis.textContent=v.plot||v.synopsis||''
  }
- function setBackdrop(value){
-  value=homeArtSize(value,'backdrop');if(value===activeBackdrop)return;
-  activeBackdrop=value;
-  var id=++imageGeneration,old=editorial.querySelector('.wvVodBackdrop.wvVodBackdropOn');
+ function setBackdrop(i,extra){
+  var choices=wvVodEditorialCandidates(i,extra),signature=i?detailKey(i)+'|'+choices.map(function(c){return c.url}).join('|'):'';
+  if(signature===activeBackdrop)return;
+  activeBackdrop=signature;
+  var id=++imageGeneration,old=editorial.querySelector('.wvVodBackdrop.wvVodBackdropOn'),fallbackTried=false;
   if(editorial._wvBackdropPending){wvReleasePoster(editorial._wvBackdropPending);editorial._wvBackdropPending=null}
+  function current(){return id===imageGeneration&&valid()}
   function retire(layer){if(!layer)return;layer.classList.remove('wvVodBackdropOn');setTimeout(function(){if(!layer.classList.contains('wvVodBackdropOn'))layer.remove()},190)}
-  if(!value){retire(old);return}
-  var img=el('img','wvVodBackdrop');img.alt='';
-  editorial._wvBackdropPending=img;
-  img.onload=function(){
-   if(id!==imageGeneration||!valid()||img.naturalWidth<480||img.naturalWidth/img.naturalHeight<1.45)return;
-   editorial._wvBackdropPending=null;
-   editorial.insertBefore(img,editorial.firstChild);requestAnimationFrame(function(){if(id===imageGeneration&&valid()){img.classList.add('wvVodBackdropOn');retire(old)}else img.remove()})
-  };
-  var queue=window.WvArtworkQueue&&window.WvArtworkQueue.shared;
-  if(queue)queue.image(img,value,function(){return id===imageGeneration&&valid()},6,4500).then(function(){
-   if(editorial._wvBackdropPending===img){editorial._wvBackdropPending=null;wvReleasePoster(img)}
-  });
-  else img.src=value
+  // A previous title's artwork must not remain under a new title.
+  if(old&&(!i||old._wvEditorialKey!==detailKey(i))){retire(old);old=null}
+  if(!i){retire(old);return}
+  function next(){
+   if(!current())return;
+   var candidate=choices.shift();
+   if(!candidate){
+    if(!fallbackTried){
+     fallbackTried=true;
+     wvCatalogPosterFallback(i,editorial,false,8,true).then(function(info){
+      if(!current())return;
+      choices=wvVodEditorialCandidates(i,info).filter(function(c){return attempted.indexOf(c.url)<0});
+      next()
+     },function(){if(current())retire(old)});
+    }else{retire(old);activeBackdrop=''}
+    return
+   }
+   attempted.push(candidate.url);
+   var img=el('img','wvVodBackdrop'),done=false,timer;img.alt='';img._wvEditorialKey=detailKey(i);
+   if(candidate.portrait)img.classList.add('wvVodEditorialPortrait');
+   editorial._wvBackdropPending=img;
+   function complete(ok){
+    if(done)return;done=true;clearTimeout(timer);img.onload=img.onerror=null;
+    if(editorial._wvBackdropPending===img)editorial._wvBackdropPending=null;
+    if(!current()){wvReleasePoster(img);return}
+    if(!ok){wvReleasePoster(img);next();return}
+    editorial.insertBefore(img,editorial.firstChild);requestAnimationFrame(function(){
+     if(current()){img.classList.add('wvVodBackdropOn');retire(old)}else img.remove()
+    })
+   }
+   img.onload=function(){
+    var width=img.naturalWidth,height=img.naturalHeight,ratio=width/height;
+    if(candidate.portrait&&ratio>1&&i.kind!=='series')img.classList.remove('wvVodEditorialPortrait');
+    complete(candidate.portrait?width>=100&&height>=100&&(i.kind!=='series'||ratio<=1):width>=320&&height>=180&&ratio>=1.35)
+   };
+   img.onerror=function(){complete(false)};
+   var queue=window.WvArtworkQueue&&window.WvArtworkQueue.shared,wait=candidate.url.indexOf('/api/device/artwork-thumb/')===0?8500:4000;
+   if(queue)queue.image(img,candidate.url,current,8,wait,function(){complete(false)}).then(function(loaded){if(loaded===null||loaded===false)complete(false)});
+   else{img.src=candidate.url;timer=setTimeout(function(){complete(false)},wait)}
+  }
+  var attempted=[];next()
  }
  function showItem(i){
   var key=detailKey(i);if(key===activeKey)return;
@@ -6426,7 +6462,7 @@ function mountMsxVod(c,kind){
   var seq=paintGeneration,cached=detailCache.get(key);
   if(cached){detailCache.delete(key);detailCache.set(key,cached)}
   showMemory(i,cached);
-  if(cached){setBackdrop(cached.backdrop_thumb||i.backdrop_thumb||cached.backdrop||i.backdrop);return}
+  setBackdrop(i,cached);if(cached)return
   focusTimer=setTimeout(function(){
    if(!valid()||seq!==paintGeneration)return;
    if(homeRemoteBusy()){
@@ -6436,13 +6472,12 @@ function mountMsxVod(c,kind){
   },Math.max(0,275-(performance.now()-tvArrowAt)));
   function requestDetails(){
    if(!valid()||seq!==paintGeneration)return;
-   setBackdrop(i.backdrop_thumb||i.backdrop);
    if(!i.direct||!i.id)return;
    var controller=typeof AbortController==='function'?new AbortController():null;detailController=controller;
    boundedCheck('xtream/details',{token:auth,version:version,kind:kind,category:i.category,id:i.id},8000,controller&&controller.signal).then(function(info){
     if(!valid()||seq!==paintGeneration||!info)return;detailController=null;detailCache.set(key,info);
     while(detailCache.size>40)detailCache.delete(detailCache.keys().next().value);
-    return homeWhenQuiet().then(function(ok){if(ok&&valid()&&seq===paintGeneration){showMemory(i,info);setBackdrop(info.backdrop_thumb||i.backdrop_thumb||info.backdrop||i.backdrop)}})
+    return homeWhenQuiet().then(function(ok){if(ok&&valid()&&seq===paintGeneration){showMemory(i,info);setBackdrop(i,info)}})
    }).catch(function(){if(detailController===controller)detailController=null})
   }
  }
@@ -6488,13 +6523,14 @@ function mountMsxVod(c,kind){
   var reload=selected!=='all'||sort!==0||last!==0||staging||indexError;
   selected='all';sort=0;term='';searchOrigin=null;
   syncSidebar();drawOrder();measure();msxVodCategoryFocus(view,byCategory.all);
-  if(reload){forgetPosition();loadFirst(false)}else revalidate(false)
+  if(reload){forgetPosition();loadFirst(false)}else{var row=rowAt(last);if(row&&!editorial.querySelector('.wvVodBackdrop.wvVodBackdropOn')){activeKey='';activeBackdrop='';showItem(row)}revalidate(false)}
  }
  function suspend(){
   tabSuspended=true;stopWatching();cancelDetails();clearTimeout(vodRevalidation);categoryEntry=null;
+  if(editorial._wvBackdropPending){++imageGeneration;wvReleasePoster(editorial._wvBackdropPending);editorial._wvBackdropPending=null;activeBackdrop=''}
   var panel=msxVodView===view&&$('wvVodSearchDialog');if(panel)panel.remove();
   // A restricted category must not be visible while another selection loads.
-  if(displayedRestricted){replaceTrack();pages=Object.create(null);rows=Object.create(null);cards=Object.create(null);detailCache.clear();memories=Object.create(null)}
+  if(displayedRestricted){setBackdrop(null);replaceTrack();pages=Object.create(null);rows=Object.create(null);cards=Object.create(null);detailCache.clear();memories=Object.create(null)}
   clearDescendant();if(root.parentNode)root.remove();
   if(msxVodView===view){document.body.classList.remove('wvVodBrowse','wvVodMenu');msxVodView=null}
  }
@@ -8824,6 +8860,7 @@ function homeResumeProviderArt(item){
  return results
 }
 function homeArtIndex(view,item){
+ if(item.kind==='episode')return; // episode stills are not parent-series cover art
  var name=homeArtworkTitle(item),year=homeYear(item.year||item.releaseDate||item.releasedate),key=homeArtworkId(item);
  var row={logo:homeArtUrl(item.logo),poster:homeArtStorageUrl(homeSnapshotSafeArt(item,'logo')),
   backdrop:homeArtStorageUrl(homeSnapshotSafeArt(item,'backdrop')),resume:homeResumeProviderArt(item),year:year};
@@ -8840,15 +8877,27 @@ function homeArtMatch(i){
  return view.art[homeArtworkId(i)]||view.art['title|'+title+'|'+year]||
   (fallback&&(!year||!fallback.year||year===fallback.year)?fallback:null)
 }
-function homePosterOptions(i,fetched){
+function wvVodEditorialCandidates(i,extra){
+ if(!i)return [];
+ var out=[],seen=Object.create(null),info=extra||{};
+ function add(value,portrait){
+  var url=homeArtSize(value,portrait?'catalog-poster':'backdrop');
+  if(url&&!seen[url]){seen[url]=true;out.push({url:url,portrait:portrait})}
+ }
+ [i.backdrop_thumb,i.backdrop_url,i.backdrop,info.backdrop_thumb,info.backdrop_url,info.backdrop].forEach(function(v){add(v,false)});
+ homePosterOptions(i,null,'catalog-poster').forEach(function(row){add(row.url,true)});
+ [info.poster,info.poster_url,info.thumb].forEach(function(v){add(v,true)});
+ return out
+}
+function homePosterOptions(i,fetched,artRole){
  var result=[],seen=Object.create(null),known=homeArtMatch(i);
  function add(value,publicUrl){
   function addUrl(url){
    if(!url||seen[url])return;seen[url]=true;
    result.push({url:url,publicUrl:publicUrl?homeArtStorageUrl(publicUrl):''})
   }
-  addUrl(homeArtSize(value,'poster'));
-  addUrl(homeArtSize(value,'poster',true))
+  addUrl(homeArtSize(value,artRole||'poster'));
+  addUrl(homeArtSize(value,artRole||'poster',true))
  }
  var stored=homeArtStorageUrl(i.poster),catalog=homeArtStorageUrl(homeSnapshotSafeArt(i,'logo'));
  if(i.poster_source==='playlist'||i.poster_source==='tmdb_fallback'||i.poster_source==='none'){
@@ -15277,7 +15326,7 @@ class Handler(BaseHTTPRequestHandler):
         backdrop_candidates=playlist_candidates(item,info,backdrop=True)
         def select(candidates,wide=False,verify=False):
             return select_playlist_art(ARTWORK_THUMBS,candidates,scope,
-                credentials=private,backdrop=wide,verify=verify)
+                credentials=private,backdrop=wide,verify=verify,series_poster=series and not wide)
         if artwork_only:
             # The provider-only route remains a lightweight grant issuer.
             # Explicit fallback routes prove failure from the scoped provider
@@ -15346,9 +15395,9 @@ class Handler(BaseHTTPRequestHandler):
                         candidates=[dict(row,direct=True) for row in same+all_year]
                     else:
                         same=catalog.store.page(owner,kind='series',category=item['category'],version=revision,
-                            parental_filter=True,limit=96,include_relay_art=True)['items']
+                            parental_filter=True,limit=96,include_relay_art=True,group_series=True)['items']
                         all_year=catalog.store.page(owner,kind='series',query=result['year'],version=revision,
-                            parental_filter=True,limit=96,include_relay_art=True)['items'] if result['year'] else []
+                            parental_filter=True,limit=96,include_relay_art=True,group_series=True)['items'] if result['year'] else []
                         candidates=same+all_year
                 except (ValueError,OSError,KeyError):
                     candidates=[]
@@ -15356,13 +15405,14 @@ class Handler(BaseHTTPRequestHandler):
         pending_backdrop=result.pop('backdrop_source')
         result['category_name']=movie_meta.text(name_group,160,private)
         result['category']=item['category'] if item.get('direct') else result['category_name']
-        def artwork(raw,backdrop=False):
+        def artwork(raw,backdrop=False,series_poster=False):
             direct=media_delivery.direct_artwork(raw,private,backdrop=backdrop)
             if direct:return direct,''
             if not isinstance(raw,str):return '', ''
             fixed=movie_meta.public_tmdb_art(raw,backdrop)
             if fixed and not static_url(fixed,private,tmdb=True):return '', ''
-            return '',ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,backdrop=backdrop,tmdb=bool(fixed))
+            grant=ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,backdrop=backdrop,tmdb=bool(fixed),series_poster=series_poster)
+            return (('',grant) if grant else (direct or '','')) if series_poster else ('',grant)
         result['poster']=selected_poster
         result['poster_source']='playlist' if selected_poster else 'none'
         if poster_state==backdrop_state=='none' and tmdb and not actor_requested:
@@ -15449,7 +15499,7 @@ class Handler(BaseHTTPRequestHandler):
                 for raw_art in artworks:
                     if not isinstance(raw_art,str) or raw_art in visited:continue
                     visited.add(raw_art)
-                    picture,grant=artwork(raw_art)
+                    picture,grant=artwork(raw_art,series_poster=series and not is_actor)
                     # Always use a scoped JPEG for provider-origin art in
                     # actor results. Only the public TMDB CDN may be direct.
                     if is_actor:picture=movie_meta.public_tmdb_art(picture)
@@ -15466,7 +15516,7 @@ class Handler(BaseHTTPRequestHandler):
                 # not proof that a list image is absent or broken. Preserve
                 # that distinction before stripping the private candidate.
                 _,art_state=select_playlist_art(ARTWORK_THUMBS,playlist_candidates(row),scope,
-                    credentials=private,verify=False)
+                    credentials=private,verify=False,series_poster=series and not is_actor)
                 tmdb_poster=match.poster(row) if is_actor and art_state=='none' else ''
                 if tmdb_poster and not static_url(tmdb_poster,private,tmdb=True):tmdb_poster=''
                 episode_name=movie_meta.text(row.get('name'),240,private) if series and not is_actor and row.get('seq') else ''
@@ -17731,12 +17781,12 @@ class Handler(BaseHTTPRequestHandler):
                             original=item.pop(direct_key,None)
                             item.pop(private_key,None)
                             ref,state=select_playlist_art(ARTWORK_THUMBS,candidates,scope,
-                                credentials=secrets,backdrop=wide)
+                                credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide)
                             item.pop(thumb_key,None)
                             if ref:item[thumb_key if ref.startswith(ARTWORK_PREFIX) else direct_key]=ref
                             label='backdrop' if wide else 'poster'
                             item[label+'_source']='playlist' if ref else 'none'
-                            item[label+'_available']=playlist_art_available(ARTWORK_THUMBS,candidates,scope,credentials=secrets,backdrop=wide)
+                            item[label+'_available']=playlist_art_available(ARTWORK_THUMBS,candidates,scope,credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide)
                             if state=='pending':item['artwork_pending']=True
                         for alias in ('_provider_posters','_provider_metadata','poster','cover','stream_icon','cover_big','movie_image','tvg-logo','backdrop_path','backdrops','fanart'):
                             item.pop(alias,None)
