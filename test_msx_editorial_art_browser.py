@@ -12,7 +12,7 @@ class EditorialArtBrowserTests(unittest.TestCase):
     home=fixture.HomeTvProfileCacheTests.home
 
     def test_current_title_has_real_art_in_both_catalog_headers(self):
-        for width,height in ((960,540),(1280,720)):
+        for width,height in ((960,540),(1280,720),(1920,1080)):
             with self.subTest(size=(width,height)):
                 page=self.open_page(user_agent='Mozilla/5.0 (Linux; Android 5.1.1; AFTM) Chrome/59 Safari/537.36 MSX')
                 errors=[]
@@ -23,6 +23,10 @@ class EditorialArtBrowserTests(unittest.TestCase):
                 page.goto(self.origin+'/msx/cinema?from=msx')
                 self.home(page)
                 for kind in ('movie','series'):
+                    if kind=='series':
+                        # TV catalog hides the top navigation until the remote Back action.
+                        page.keyboard.press('Escape')
+                        expect(page.locator('#topNav [data-nav=movie]')).to_be_focused()
                     page.locator(f'#topNav [data-nav={kind}]').click()
                     root=page.locator('.wvVodCatalog')
                     root.locator('[data-vod-category=all]').focus()
