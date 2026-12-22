@@ -128,9 +128,9 @@ body.wvHome #content .tile .poster .wvCoverPlaceholder{
  line-height:1.35;text-align:center;overflow:hidden;overflow-wrap:break-word}
 body.wvHome #content .tile .poster .wvCoverPlaceholder[hidden]{display:none!important}
 /* Cabeçalho fixo opaco: conteúdo não vaza por trás ao rolar (sem blur). */
-body.wvHome .stage>.top,body .stage>.top{
+body.wvHome .stage>.top{
  background:#07080B!important;backdrop-filter:none!important;
- -webkit-backdrop-filter:none!important;z-index:40!important}
+ -webkit-backdrop-filter:none!important;z-index:40!important;animation:none!important}
 /* Hero: backdrop/capa real visível (cover) e ações sem sobreposição. */
 body.wvHome #content .homeHero>.wvHeroBackdrop{
  position:absolute!important;top:0!important;right:0!important;bottom:0!important;
@@ -189,7 +189,18 @@ body.wvHome #content .homeUtilities{display:none!important}
  body.wvHome #content .homeSection{padding-left:16px!important;padding-right:16px!important}
  body.wvHome #content .homeSection .rail{
   scroll-padding-left:22px!important;scroll-padding-right:22px!important}
+ /* Vinheta vertical no retrato: a horizontal cobria a capa inteira. */
+ body.wvHome #content .homeHero::after{background:
+  linear-gradient(180deg,rgba(7,8,11,.45) 0%,transparent 30%,rgba(7,8,11,.35) 55%,#07080B 100%)!important}
 }
+/* Modo câmera TV/MSX: safe-area e geometria do card sem fatiar. */
+body.wvHome #content .wvPivotShelf{padding-left:0!important;padding-right:0!important}
+body.wvHome #content .wvPivotTrack{padding:10px var(--wvSafe,48px) 7px!important}
+body.wvHome #content .homeRankings .rankRail .tile{margin:0!important}
+body.wvHome #content .homeRankings .rankRail .tile .poster{
+ height:calc(var(--wvCardW,184px)*1.5)!important;
+ min-height:calc(var(--wvCardW,184px)*1.5)!important;
+ max-height:calc(var(--wvCardW,184px)*1.5)!important}
 </style>
 """
 
@@ -211,10 +222,14 @@ function wvEtapa1Cards(){
  else{safe=20;gap=10;cols=4}
  /* O container principal já tem padding lateral em TV; a conta usa a
     largura útil real para nunca fatiar o último card da linha. */
- var main=document.querySelector('.stage>.main'),pad=0;
- if(main&&window.getComputedStyle){
-  var style=window.getComputedStyle(main);
-  pad=(parseFloat(style.paddingLeft)||0)+(parseFloat(style.paddingRight)||0);
+ var pad=0;
+ if(window.getComputedStyle){
+  ['.stage>.main','#catalog'].forEach(function(selector){
+   var node=document.querySelector(selector);
+   if(!node)return;
+   var style=window.getComputedStyle(node);
+   pad+=(parseFloat(style.paddingLeft)||0)+(parseFloat(style.paddingRight)||0);
+  });
  }
  var card=Math.floor((w-pad-2*safe-(cols-1)*gap)/cols);
  if(card<64)card=64;
@@ -362,6 +377,32 @@ def apply(html):
         'img.naturalWidth<320||img.naturalHeight<160||'
         'img.naturalWidth/img.naturalHeight<1.05||'
         'img.naturalWidth/img.naturalHeight>3.5)',
+    )
+
+    # Hero nunca fica blocão vazio: sem candidatos verificados, usa o
+    # próprio Top 10 (capa real da lista); sem imagem aprovada, mostra
+    # título/botões e continua tentando a arte de forma assíncrona.
+    html = _once(
+        html,
+        'var source=premium&&plan?plan.hero:items;',
+        'var source=premium&&plan?(plan.hero.length?plan.hero:plan.top):items;',
+    )
+    html = _once(
+        html,
+        'if(!premium)return showOpening(slides[0],null);',
+        'return showOpening(slides[0],null);',
+    )
+    # Capas do Top 10 inteiro (9/10 inclusive) são prioridade: sem isso
+    # ficavam pretas até o foco em TV/MSX.
+    html = _once(
+        html,
+        'var priority=lane===movieLane||lane===seriesLane&&!c.querySelector(\'.continueRail\');',
+        'var priority=true;',
+    )
+    html = _once(
+        html,
+        'node=tile(record,state.rank?n+1:0,{eager:state.priority&&n<8,onPosterError:state.onPosterError});',
+        'node=tile(record,state.rank?n+1:0,{eager:state.priority&&n<10,onPosterError:state.onPosterError});',
     )
 
     # Hero: selo verdadeiro, Favoritar com estrela e botão ⓘ limpo.

@@ -14,7 +14,7 @@ from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
 from parental_categories import adult_category
 from catalog_limits import MAX_SEQUENCE, budget, check_limit
-from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, text as safe_metadata_text
+from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, series_group_identity, text as safe_metadata_text
 
 MAX_ITEMS = budget('MAX_ITEMS')
 MAX_BYTES = budget('M3U_MAX_BYTES')
@@ -504,7 +504,8 @@ class CatalogStore:
         if declared:
             identity='id:'+str(declared)
         elif episode is not None and title:
-            identity='title:'+actor_name(title)+'|'+(year or '')
+            grouped=series_group_identity(name,fields)
+            identity='title:'+(grouped[0] if grouped else actor_name(title)+'|'+(year or ''))
         else:
             # A series URL with no explicit episode is not evidence that
             # two similar-looking records are the same programme.
