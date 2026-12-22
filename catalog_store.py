@@ -584,7 +584,14 @@ class CatalogStore:
             )
             INSERT INTO catalog_series_cards(version,seq,category,identity,title,year,poster,backdrop)
             SELECT ?,g.seq,g.category,g.identity,m.title,m.year,
-                COALESCE(g.explicit_logo,r.logo,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.logo END,''),
+                COALESCE(g.explicit_logo,r.logo,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.logo END,
+                    (SELECT NULLIF(mm.logo,'') FROM members mm
+                     WHERE mm.category=g.category AND mm.identity=g.identity AND mm.logo<>''
+                       AND (SELECT COUNT(DISTINCT mm2.season||':'||mm2.episode)
+                            FROM members mm2
+                            WHERE mm2.category=g.category AND mm2.identity=g.identity
+                              AND mm2.season IS NOT NULL AND mm2.episode IS NOT NULL)>1
+                     ORDER BY mm.seq LIMIT 1),''),
                 COALESCE(g.explicit_backdrop,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.backdrop END,'')
             FROM groups g JOIN members m ON m.seq=g.seq
             LEFT JOIN repeated r ON r.category=g.category AND r.identity=g.identity
@@ -966,7 +973,7 @@ class CatalogStore:
             extra=(","+private_expr+" AS _relay_logo" if include_relay_art else "")+(","+metadata_expr+" AS _art_metadata" if enriched else "")
             membership=" LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq" if enriched else ""
             logo_expr="CASE WHEN i.private_logo='' THEN m.logo ELSE '' END" if include_relay_art else art_expr
-            if grouped:logo_expr="CASE WHEN sc.seq IS NOT NULL THEN CASE WHEN sc.poster=m.logo THEN m.logo ELSE '' END ELSE "+logo_expr+" END"
+            if grouped:logo_expr=("CASE WHEN sc.seq IS NOT NULL THEN CASE WHEN sc.poster=m.logo OR EXISTS(SELECT 1 FROM shared_metadata pm WHERE pm.logo=sc.poster) THEN sc.poster ELSE '' END ELSE "+logo_expr+" END")
             series_field=",wv_series_public_key(sc.version,sc.identity) AS series_key" if grouped else ""
             sql="SELECT i.seq,i.kind,i.category,"+name_expr+" AS name,"+logo_expr+" AS logo,m.tvg_id,CASE WHEN i.kind='live' THEN wv_live_media_format(i.url) ELSE NULL END AS media_format"+series_field+(",i.private_logo='' AS _public_logo" if home_metadata else "")+extra+from_items+membership+card_join+" WHERE "+' AND '.join(where)+(' ORDER BY sc.seq LIMIT ?' if grouped and kind=='series' else ' ORDER BY i.seq LIMIT ?')
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
@@ -1106,7 +1113,7 @@ class CatalogStore:
             # Ordinary playlists do not declare date added or rating. Keep the newest listed
             # entries first for Recém adicionados and report the missing metadata honestly.
             window=max(0,min(limit,total-offset))
-            logo_expr="CASE WHEN sc.poster=m.logo THEN m.logo ELSE '' END" if grouped else "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END"
+            logo_expr=("CASE WHEN sc.poster=m.logo OR EXISTS(SELECT 1 FROM shared_metadata pm WHERE pm.logo=sc.poster) THEN sc.poster ELSE '' END" if grouped else "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END")
             private_expr="sc.poster" if grouped else "i.private_logo"
             metadata_expr="json_object('year',sc.year,'series_title',sc.title,'backdrop',sc.backdrop)" if grouped else "(SELECT info FROM catalog_provider_metadata p WHERE p.version=i.version AND p.seq=i.seq)"
             year_expr="NULLIF(sc.year,'')" if grouped else "wv_vod_year(m.name)"

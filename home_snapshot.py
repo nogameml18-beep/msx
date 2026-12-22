@@ -237,8 +237,11 @@ class HomeCache:
             with self.lock:
                 if self.flights.get(key) is not job:return
                 previous=self.rows.get(key)
-                # An empty upstream scan isn't allowed to replace useful stale data.
-                if not rows and previous and previous[1]:raise ValueError('empty refresh')
+                # An empty upstream scan isn't allowed to replace useful stale data,
+                # and is never cached as warm: a cold/partial curation (new list)
+                # must be recalculated on the next request, not hide the lane
+                # for the whole fresh window.
+                if not rows:raise ValueError('empty refresh')
                 row=(self.clock(),rows,self.fresh if ttl is None else min(self.fresh,ttl))
                 self._remember(key,row)
                 self.failed.pop(key,None)

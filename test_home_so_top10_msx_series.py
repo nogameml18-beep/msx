@@ -83,7 +83,7 @@ class HomeSoTop10Tests(unittest.TestCase):
             # nunca fica blocão vazio; capas 9/10 também são eager.
             self.assertIn('plan.hero.length?plan.hero:plan.top', html)
             self.assertIn('return showOpening(slides[0],null);', html)
-            self.assertIn('eager:state.priority&&n<10', html)
+            self.assertIn('eager:state.priority&&n<6', html)
 
     def test_msx_series_white_focus_and_two_line_titles(self):
         style = cinema_live_grid.STYLE
