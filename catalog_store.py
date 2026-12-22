@@ -22,7 +22,7 @@ MAX_LINE = budget('M3U_MAX_LINE_BYTES')
 BATCH = 5000
 BATCH_TEXT_LIMIT = 8 * 1024 * 1024
 PAGE_MAX = 100
-KIND_EPOCH = 1
+KIND_EPOCH = 2
 ATTR = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
 _DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?')
 _BAD_URL_CHAR = re.compile(r"[\s\x00-\x1f\\]")
@@ -334,14 +334,15 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
                         kind='series'
                 if provider_metadata and kind=='series':
                     series,season,episode,label=episode_metadata(name,fields)
-                    if season is not None and episode is not None:
+                    if episode is not None:
                         title=series or name
                         if len(title)<=512:
                             series,year,key=series_identity(title,fields.get('year',''))
                         else:
                             series,year=_episode_title_year(title,fields);key=actor_name(series)
-                        fields=dict(fields,series_title=series,season_number=season,episode_number=episode,
+                        fields=dict(fields,series_title=series,episode_number=episode,
                                     episode_title=label,series_key=key)
+                        if season is not None:fields['season_number']=season
                         if year:fields['year']=year
                 item=(count,kind,group,name,search,logo,tvg,url)
                 yield (*item,fields) if provider_metadata else item
@@ -479,6 +480,11 @@ class CatalogStore:
                   LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version
                   WHERE i.version=?) WHERE new_kind<>kind""",(key,))
             changed=db.execute('SELECT changes()').fetchone()[0]
+            # Epoch 2: agrupamento de séries reconhece episódio explícito
+            # sem temporada declarada; cards antigos (episódios soltos no
+            # MSX) são reconstruídos uma vez, sem mudar revisão/IDs.
+            db.execute('DELETE FROM catalog_series_cards WHERE version=?',(key,))
+            db.execute('DELETE FROM catalog_series_ready WHERE version=?',(key,))
             if changed:
                 db.execute("""UPDATE catalog_items SET kind=(SELECT kind FROM wv_kind_changes WHERE seq=catalog_items.seq)
                     WHERE version=? AND seq IN (SELECT seq FROM wv_kind_changes)""",(key,))
@@ -497,10 +503,10 @@ class CatalogStore:
         declared=fields.get('series_id')
         if declared:
             identity='id:'+str(declared)
-        elif season is not None and episode is not None and title:
+        elif episode is not None and title:
             identity='title:'+actor_name(title)+'|'+(year or '')
         else:
-            # A series URL with no episode coordinates is not evidence that
+            # A series URL with no explicit episode is not evidence that
             # two similar-looking records are the same programme.
             identity='seq:'+str(seq)
         return _COMPACT_JSON([identity,title or name,year or '',season,episode])
@@ -1150,7 +1156,8 @@ class CatalogStore:
                 if parental_filter and adult_category(row['category']):continue
                 other_fields=fields_for(row)
                 key,other_year,season,number,label=_episode_identity(row['name'],other_fields)
-                if season is None or number is None:continue
+                if number is None:continue
+                if season is None:season=1
                 if anchor_id or other_fields.get('series_id'):
                     if not anchor_id or anchor_id!=other_fields.get('series_id'):continue
                 elif actor_name(key)!=series or (year or '')!=(other_year or ''):continue

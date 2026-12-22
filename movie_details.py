@@ -191,7 +191,13 @@ def series_title(value):
                     str(value or ''),maxsplit=1)[0].strip()
 
 
-_EPISODE_CODE = re.compile(r'(?:^|[\s._·:|\-]+)(?:[ST]([0-9]{1,3})[ ._-]*[EX]([0-9]{1,3})|([0-9]{1,3})x([0-9]{1,3})|(?:temporada|season)\s*([0-9]{1,3})[ ._:\-]+(?:epis[oó]dio|episode)\s*([0-9]{1,3}))(?=$|[\s._·:|\-])', re.I)
+# Coordenadas explícitas de episódio nas grafias reais das listas:
+# S01E03 / T01E03 / S01 EP03 / [S01E03] / (S01E03) / 1x03 /
+# Temporada 1 Episódio 3. O grupo 7 é episódio sem temporada declarada
+# ("Série - Episódio 3", "Série Ep 03", "Série E03"): temporada fica
+# None (nunca inventada), mas episódio explícito + título identifica a
+# série para agrupar 1 card por série igual no Android e no MSX.
+_EPISODE_CODE = re.compile(r'(?:^|[\s._·:|\-\[(])(?:[ST]([0-9]{1,3})[ ._-]*(?:[EX]|EP\.?|EPIS[OÓ]DIO|EPISODE)\s*([0-9]{1,3})|([0-9]{1,3})x([0-9]{1,3})|(?:temporada|season)\s*([0-9]{1,3})[ ._:\-]+(?:epis[oó]dio|episode|ep\.?)\s*([0-9]{1,3})|(?:epis[oó]dio|episode|ep\.?|e)\s*([0-9]{1,3}))(?=$|[\s._·:|\-\])])', re.I)
 _EPISODE_LEAD = re.compile(r'^(?:(?:[ST][0-9]{1,3}[ ._-]*[EX][0-9]{1,3}|[0-9]{1,3}x[0-9]{1,3}|(?:epis[oó]dio\s*|E)[0-9]{1,3})(?=$|[\s._·:|\-])[\s._·:|\-]*)+', re.I)
 _EPISODE_QUALITY = re.compile(r'(?:\s*[\[(]\s*(?:4k|uhd|2160p|fhd|1080p|720p|hd|hdr10|hdr|dv)\s*[)\]]|\s+(?:2160p|1080p|720p))$', re.I)
 
@@ -225,13 +231,33 @@ def episode_metadata(name, fields=None):
     episode = episode_number(fields.get('episode_number'), 1)
     subtitle = str(fields.get('episode_title') or '').strip()
     if hit:
-        title = title or source[:hit.start()].strip(' ._·:|-')
+        title = title or source[:hit.start()].strip(' ._·:|-').rstrip('([ ').strip(' ._·:|-')
         if season is None: season = episode_number(hit[1] or hit[3] or hit[5])
-        if episode is None: episode = episode_number(hit[2] or hit[4] or hit[6], 1)
-        subtitle = subtitle or source[hit.end():].strip(' ._·:|-') or (raw if source==tvg_name else '')
+        if episode is None: episode = episode_number(hit[2] or hit[4] or hit[6] or hit[7], 1)
+        subtitle = subtitle or source[hit.end():].strip(' ._·:|-')
+        if subtitle in (']',')'):subtitle='' or (raw if source==tvg_name else '')
     subtitle = _EPISODE_LEAD.sub('', subtitle).strip()
     subtitle = _EPISODE_QUALITY.sub('', subtitle).strip()
     return title, season, episode, subtitle or raw
+
+
+def series_group_identity(name, fields=None):
+    """(key, title, season, episode) for explicit episode rows, else None.
+
+    Shared by M3U/Xtream browsing so Android and MSX group identically:
+    one card per series when the provider lists episodes as series rows.
+    No explicit episode coordinate -> no grouping guess.
+    """
+    title, season, episode, _label = episode_metadata(name, fields)
+    if episode is None or not title:
+        return None
+    year = known_year(dict(fields or {}, name=title)) or ''
+    if year:
+        title = re.sub(r'(?:\s*[\[(]' + year + r'[\])]|\s+[-|]\s*' + year + r')$', '', title).strip()
+    key = actor_name(title)
+    if not key:
+        return None
+    return key + '|' + year, title, season, episode
 
 
 def episode_variant_priority(name, *, height=None, extension=''):

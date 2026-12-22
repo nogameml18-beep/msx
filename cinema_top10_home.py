@@ -94,6 +94,96 @@ body.wvHome #content .rankRail .tile .rank{position:absolute;top:8px;left:8px;z-
  .wvHomePreloadBrand{font-size:42px}
  .wvEtapa1Welcome{font-size:12px;letter-spacing:.3em}
 }
+/* ===== Correção pós-teste real: Home só Top 10 + layout sem vazamentos =====
+   O CSS antigo do ranking (.homeRankings .rankRail, especificidade maior)
+   vencia a Etapa 1: padding-left:24% deslocava a capa e o número gigante
+   (105px; 44px no 10º) cobria o card sem capa. As regras abaixo usam
+   seletores mais fortes + !important cirúrgico só nessas propriedades. */
+body.wvHome #content .homeRankings .rankRail .tile,
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail .tile{
+ padding:0!important;width:var(--wvCardW,184px)!important;box-sizing:border-box!important}
+body.wvHome #content .homeRankings .rankRail .tile .poster,
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail .tile .poster{
+ width:100%!important;margin:0!important;transform:none!important}
+body.wvHome #content .homeRankings .rankRail .tile .rank,
+body.wvHome #content .homeRankings .rankRail .tile:nth-child(10) .rank,
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail .tile .rank{
+ position:absolute!important;top:8px!important;left:8px!important;right:auto!important;
+ z-index:3!important;padding:3px 8px!important;border-radius:5px!important;
+ background:rgba(7,8,11,.85)!important;color:#fff!important;
+ font-size:12px!important;font-weight:800!important;letter-spacing:.06em!important;
+ line-height:1.3!important;-webkit-text-stroke:0!important;
+ -webkit-text-fill-color:#fff!important;pointer-events:none!important}
+/* Placeholder limpo e discreto: fundo neutro + título real, sem número
+   gigante e sem capa fictícia (a capa da lista/TMDB cobre quando existe). */
+body.wvHome #content .tile .poster .wvCoverPlaceholder{
+ display:flex;align-items:center;justify-content:center;box-sizing:border-box;
+ padding:14px;background:#14161f;color:#cfd3e0;font-size:14px;font-weight:700;
+ line-height:1.35;text-align:center;overflow:hidden;overflow-wrap:break-word}
+body.wvHome #content .tile .poster .wvCoverPlaceholder[hidden]{display:none!important}
+/* Cabeçalho fixo opaco: conteúdo não vaza por trás ao rolar (sem blur). */
+body.wvHome .stage>.top,body .stage>.top{
+ background:#07080B!important;backdrop-filter:none!important;
+ -webkit-backdrop-filter:none!important;z-index:40!important}
+/* Hero: backdrop/capa real visível (cover) e ações sem sobreposição. */
+body.wvHome #content .homeHero>.wvHeroBackdrop{
+ position:absolute!important;top:0!important;right:0!important;bottom:0!important;
+ left:0!important;width:100%!important;height:100%!important;
+ object-fit:cover!important;object-position:center 20%!important}
+body.wvHome #content .homeHero .wvHeroCommand{
+ display:flex!important;flex-wrap:wrap!important;align-items:center!important;
+ min-width:0!important;max-width:100%!important;box-sizing:border-box!important}
+body.wvHome #content .homeHero .heroActions{
+ display:flex!important;flex-wrap:nowrap!important;align-items:center!important;
+ min-width:0!important;max-width:100%!important;margin:0!important}
+body.wvHome #content .homeHero .heroActions>button{
+ box-sizing:border-box!important;white-space:nowrap!important;overflow:hidden!important}
+body.wvHome #content .homeHero .heroActions>.primary{
+ flex:0 1 auto!important;min-width:118px!important;padding:0 18px!important;
+ text-overflow:clip!important}
+body.wvHome #content .homeHero .heroActions>.heroFavorite{
+ flex:0 1 auto!important;min-width:0!important}
+body.wvHome #content .homeHero .heroActions>.heroInfoButton{
+ flex:0 0 44px!important;width:44px!important;min-width:44px!important;
+ max-width:44px!important;height:44px!important;border-radius:50%!important;
+ padding:0!important}
+body.wvHome #content .homeHero .wvHeroCommand .dots{
+ flex:0 1 auto!important;min-width:0!important;max-width:100%!important;
+ overflow:hidden!important;margin:0 0 0 auto!important}
+/* Prateleiras: safe-area + snap, título em até 2 linhas sem corte. */
+body.wvHome #content .homeSection .rail{
+ scroll-padding-left:calc(var(--wvSafe,48px) + 6px)!important;
+ scroll-padding-right:calc(var(--wvSafe,48px) + 6px)!important;
+ scroll-snap-type:x proximity!important}
+body.wvHome #content .homeSection .rail>.tile{scroll-snap-align:start!important}
+body.wvHome #content .homeSection .tile .name,
+body.wvHome #catalog #content .wvHomeView .tile .name{
+ white-space:normal!important;text-overflow:ellipsis!important;
+ display:-webkit-box!important;-webkit-box-orient:vertical!important;
+ -webkit-line-clamp:2!important;overflow:hidden!important;
+ height:calc(2*1.3em + 14px)!important;min-height:calc(2*1.3em + 14px)!important}
+/* Home só Top 10: nenhuma outra prateleira/categoria/pessoal é exibida. */
+body.wvHome #content .homeCategories,
+body.wvHome #content .wvHomePersonal,
+body.wvHome #content .homePersonalSection,
+body.wvHome #content .homeRecommendations,
+body.wvHome #content .homeUtilities{display:none!important}
+@media(max-width:900px) and (orientation:portrait){
+ /* Hero proporcional no retrato: sem blocão preto empurrando o Top 10. */
+ body.wvHome #content .homeHero,body.wv-mobile-portrait #content .homeHero{
+  height:54vh!important;min-height:330px!important;max-height:540px!important;
+  padding:0 16px 14px!important;box-sizing:border-box!important}
+ body.wvHome #content .homeHero .wvHeroCommand .dots{
+  order:2!important;flex:1 1 100%!important;justify-content:center!important;
+  margin:6px 0 0!important}
+ body.wvHome #content .homeHero .heroActions{flex:1 1 auto!important;width:100%!important}
+ body.wvHome #content .homeHero .heroActions>.primary{flex:1 1 auto!important}
+ body.wvHome #content .homeHero .heroActions>.heroFavorite{
+  flex:0 0 46px!important;width:46px!important;min-width:46px!important;padding:0!important}
+ body.wvHome #content .homeSection{padding-left:16px!important;padding-right:16px!important}
+ body.wvHome #content .homeSection .rail{
+  scroll-padding-left:22px!important;scroll-padding-right:22px!important}
+}
 </style>
 """
 
@@ -208,6 +298,64 @@ def apply(html):
  }
 """,
         '',
+    )
+
+    # Home só Top 10 (pedido explícito pós-teste): não montar a terceira
+    # prateleira (Lançamentos/Adicionados/Em alta), as categorias nem as
+    # prateleiras pessoais (Meus favoritos/Minha Lista) na Home. Hero,
+    # Continue assistindo (só com itens reais, via continueRow) e
+    # Top 10 Filmes/Séries permanecem. As abas próprias não mudam.
+    html = _once(
+        html,
+        'c.appendChild(top);top.appendChild(movieLane);top.appendChild(seriesLane);top.appendChild(third);',
+        'c.appendChild(top);top.appendChild(movieLane);top.appendChild(seriesLane);',
+    )
+    html = _once(
+        html,
+        ' if(premium)c.appendChild(categoryRoot);c.appendChild(personal);\n'
+        ' homePersonalRows(personal);',
+        '',
+    )
+    html = _once(
+        html,
+        'thirdRows();categoryRows();if(visible())homeRestoreCard(false)',
+        'if(visible())homeRestoreCard(false)',
+    )
+    # Chamadas tardias (favoritar/Minha Lista/detalhes) não recriam
+    # prateleiras pessoais na Home; fora da Home o comportamento fica.
+    html = _once(
+        html,
+        'function homePersonalRows(parent,onlyFavorites,onlyLater){\nif(!v3)return;',
+        'function homePersonalRows(parent,onlyFavorites,onlyLater){\n'
+        "if(homeView()){if(parent&&parent.classList&&parent.classList.contains('wvHomePersonal'))parent.textContent='';return;}\n"
+        'if(!v3)return;',
+    )
+
+    # Placeholder discreto com o título real do item (sem capa fictícia e
+    # sem número gigante); some assim que a capa real carrega.
+    html = _once(
+        html,
+        "function homeCoverPlaceholder(slot,i){\n"
+        " var placeholder=el('span','wvCoverPlaceholder');",
+        "function homeCoverPlaceholder(slot,i){\n"
+        " var placeholder=el('span','wvCoverPlaceholder',homeTitle(i&&i.name||''));",
+    )
+
+    # Hero sem blocão preto: a capa real do próprio item (thumb da lista,
+    # ex.: 120x180) não pode ser rejeitada pelo limiar antigo de 120px, e
+    # um backdrop real um pouco menor/mais alto que o ideal continua sendo
+    # a arte real do destaque — melhor que fundo vazio. Sem arte real,
+    # nada é inventado (o fallback TMDB existente segue as mesmas regras).
+    html = _once(
+        html,
+        'if(poster ? img.naturalWidth<120||img.naturalHeight<120 : '
+        'img.naturalWidth<480||img.naturalHeight<250||'
+        'img.naturalWidth/img.naturalHeight<1.35||'
+        'img.naturalWidth/img.naturalHeight>3)',
+        'if(poster ? img.naturalWidth<60||img.naturalHeight<60 : '
+        'img.naturalWidth<320||img.naturalHeight<160||'
+        'img.naturalWidth/img.naturalHeight<1.05||'
+        'img.naturalWidth/img.naturalHeight>3.5)',
     )
 
     # Hero: selo verdadeiro, Favoritar com estrela e botão ⓘ limpo.

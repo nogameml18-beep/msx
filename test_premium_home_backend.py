@@ -39,7 +39,8 @@ class PremiumHomeBackendTests(unittest.TestCase):
             row['poster_available']=row['id'] in ('1','92')
         layout=home_layout(ranked,'series',now=1_800_000_000)
         self.assertEqual(len(layout['top']),10)
-        self.assertEqual(len(layout['releases']),15)
+        self.assertEqual(layout['releases'],[])  # Home só Top 10
+        self.assertEqual(layout['categories'],[])
         self.assertEqual(layout['hero_candidates'],['1'])
         self.assertTrue(all(isinstance(key,str) for key in layout['top']))
 
@@ -169,7 +170,8 @@ class PremiumHomeHttpTests(unittest.TestCase):
             for kind in ('movie','series'):
                 body=self.home(params,kind)
                 self.assertEqual(len(body['shelves']['top']),10)
-                self.assertEqual(len(body['shelves']['releases']),15)
+                self.assertEqual(body['shelves']['releases'],[])  # Home só Top 10
+                self.assertEqual(body['shelves']['categories'],[])
                 self.assertTrue(body['shelves']['hero_candidates'])
                 by_id={str(item.get('id',item.get('seq'))):item for item in body['items']}
                 for ident in body['shelves']['hero_candidates']:

@@ -223,11 +223,14 @@ def home_layout(rows,kind,now=None):
         if category:groups.setdefault(category,[]).append(row)
     recent=sorted((r for r in ordered if 0<=now-number(r.get('added_at'))<=30*86400),
                   key=lambda r:number(r.get('added_at')),reverse=True)
+    # Home só Top 10 (pedido explícito): sem Lançamentos, sem categorias
+    # e sem prateleiras pessoais. As chaves vazias mantêm o contrato do
+    # cliente; as abas Filmes/Séries/Ao vivo/Futebol não usam este layout.
     return {'hero_candidates':references(clean or verified,6),
             'top':references(top10(rows,kind,now=now),10),
-            'releases':references([r for r in ordered if release_category(r)],15),
-            'recently_added':references(recent,15),
-            'categories':[{'name':label,'items':references(items,15)} for label,items in list(groups.items())[:8]]}
+            'releases':[],
+            'recently_added':[],
+            'categories':[]}
 
 
 class HomeHeroWarmup:
