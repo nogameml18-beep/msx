@@ -12,7 +12,7 @@ import unicodedata
 from contextlib import contextmanager, suppress
 from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
-from parental_categories import adult_category
+from parental_categories import adult_category, adult_metadata
 from catalog_limits import MAX_SEQUENCE, budget, check_limit
 from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, series_group_identity, text as safe_metadata_text
 
@@ -38,7 +38,11 @@ _PROVIDER_FIELDS = {
     'year': ('year', 'tvg-year', 'release-year'),
     'duration': ('duration-minutes', 'runtime', 'duration', 'tvg-duration'),
     'duration_secs': ('duration-secs', 'duration_secs'),
-    'rating': ('rating', 'tvg-rating', 'vote-average', 'imdb-rating'),
+    'rating': ('rating', 'vote-average', 'imdb-rating'),
+    'tvg-rating': ('tvg-rating',),
+    'is_adult': ('is-adult','is_adult','adult','tvg-adult','adult-content'),
+    'age_rating': ('age-rating','age_rating','minimum-age','minimum_age'),
+    'content_rating': ('content-rating','content_rating','classificacao'),
     'genre': ('genre', 'genres', 'tvg-genre'),
     'cast': ('cast', 'actors', 'tvg-cast'),
     'director': ('director',), 'writer': ('writer', 'screenplay'),
@@ -128,6 +132,9 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
             if rank<priorities.get(key,100):
                 priorities[key]=rank
                 fields[key]=value[:4000 if key=='plot' else 400]
+    # Keep legacy numeric score display while treating explicit TV ratings separately.
+    if 'rating' not in fields and re.fullmatch(r'(?:[0-9]|10)(?:\.\d+)?',fields.get('tvg-rating','')):
+        fields['rating']=fields['tvg-rating']
     if start and 'duration' not in fields and 'duration_secs' not in fields:
         seconds=start.group(0)[len('#EXTINF:'):]
         if _DURATION_SECONDS.fullmatch(seconds):
@@ -368,6 +375,20 @@ def catalog_storage_error(error):
     return isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
 
 
+# Sparse provider-declared classification index: only rows carrying a known
+# certificate or explicit adult field are considered. Generic star ratings
+# never qualify. The SQL predicate is shared verbatim with the partial index.
+_ADULT_META_COLUMNS=('is_adult','age_rating','content_rating','tvg-rating','certification')
+_ADULT_META_CANDIDATE=' OR '.join("json_type(info,'$."+('"' + field + '"' if '-' in field else field)+"') IS NOT NULL" for field in _ADULT_META_COLUMNS)
+
+def _adult_meta_json(info):
+    try:return int(adult_metadata(json.loads(info)))
+    except (TypeError,ValueError):return 0
+
+def _family_metadata(alias):
+    return ("NOT EXISTS (SELECT 1 FROM catalog_provider_metadata INDEXED BY cat_provider_age "
+            "WHERE version="+alias+".version AND seq="+alias+".seq AND ("+_ADULT_META_CANDIDATE+") AND wv_adult_metadata(info))")
+
 class CatalogStore:
     def __init__(self, path):
         self.path=str(path)
@@ -445,6 +466,8 @@ class CatalogStore:
                     PRIMARY KEY(version,kind,category)
                 ) WITHOUT ROWID;
             """)
+        with self.connect() as db:
+            db.execute('CREATE INDEX IF NOT EXISTS cat_provider_age ON catalog_provider_metadata(version,seq) WHERE '+_ADULT_META_CANDIDATE)
         if 'kind_epoch' not in cols:
             # The bootstrap schema handles new databases. Serialize upgrades of
             # an existing database in case two container starts overlap.
@@ -602,6 +625,7 @@ class CatalogStore:
             db.create_function('wv_normalize',1,normalize,deterministic=True)
             db.create_function('wv_live_media_format',1,self._live_media_format,deterministic=True)
             db.create_function('wv_adult_category',1,adult_category,deterministic=True)
+            db.create_function('wv_adult_metadata',1,_adult_meta_json,deterministic=True)
             db.create_function('wv_series_public_key',2,lambda version,identity: hashlib.sha256((str(version)+'|'+identity).encode()).hexdigest() if identity else None,deterministic=True)
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA cache_size=-8192')
@@ -829,6 +853,16 @@ class CatalogStore:
     @staticmethod
     def _active(db,owner):
         return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version AND v.owner=a.owner AND v.state='ready' WHERE a.owner=?",(owner,)).fetchone()
+    @staticmethod
+    def _metadata_adult_counts(db,storage,*,group_series=False):
+        result={}
+        card_filter=" AND (i.kind<>'series' OR EXISTS (SELECT 1 FROM catalog_series_cards c WHERE c.version=i.version AND c.seq=i.seq))" if group_series else ""
+        for row in db.execute("SELECT i.kind,i.category,COUNT(*) AS n FROM catalog_provider_metadata p INDEXED BY cat_provider_age "
+                "CROSS JOIN catalog_items i ON i.version=p.version AND i.seq=p.seq WHERE p.version=? AND ("+_ADULT_META_CANDIDATE+") "
+                "AND wv_adult_metadata(p.info)"+card_filter+" GROUP BY i.kind,i.category",(storage,)):
+            result[(row['kind'],row['category'])]=row['n']
+        return result
+
     def summary(self,owner,*,parental_filter=False,category_keys=False,group_series=False):
         with self.connect() as db:
             self._reindex_if_needed(db,owner)
@@ -841,13 +875,18 @@ class CatalogStore:
                     (SELECT i.seq FROM catalog_items i WHERE i.version=g.version AND i.kind=g.kind
                      AND i.category=g.category ORDER BY i.seq LIMIT 1)""",(a['storage_id'],))]
             if parental_filter:
+                adults=self._metadata_adult_counts(db,a['storage_id'])
                 for group in groups:group['adult']=adult_category(group['category'])
-                count=sum(row['count'] for row in groups if not row['adult'])
+                count=sum(row['count']-adults.get((row['kind'],row['category']),0) for row in groups if not row['adult'])
             else:count=a['count']
             if group_series:
                 counts=dict(db.execute('SELECT category,COUNT(*) FROM catalog_series_cards WHERE version=? GROUP BY category',(a['storage_id'],)))
                 for row in groups:
                     if row['kind']=='series':row['count']=counts.get(row['category'],0)
+            if parental_filter:
+                adults=self._metadata_adult_counts(db,a['storage_id'],group_series=group_series) if group_series else adults
+                for row in groups:
+                    if not row['adult']:row['count']=max(0,row['count']-adults.get((row['kind'],row['category']),0))
             result={'version':a['id'],'count':count,'groups':groups}
             if group_series:
                 result['raw_count']=count
@@ -907,13 +946,14 @@ class CatalogStore:
             category=self._category_key(db,owner,v,a['storage_id'],kind,category,cat_key)
             if category is not None:where.append('i.category=?');args.append(category)
             if parental_filter and not category:where.append('NOT wv_adult_category(i.category)')
+            if parental_filter and not adult_category(category or ''):where.append(_family_metadata('i'))
             if query:
                 terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
                 for term in terms:
                     where.append('(instr('+('wv_normalize('+name_expr+')' if grouped else 'm.search_name')+',?)>0 OR instr(wv_normalize(i.category),?)>0)');args.extend([term,term])
             if grouped and category is None:
                 eligible=['c.version=sc.version','c.identity=sc.identity']
-                if parental_filter:eligible.append('NOT wv_adult_category(c.category)')
+                if parental_filter:eligible.extend(('NOT wv_adult_category(c.category)',_family_metadata('c')))
                 if has_art:eligible.append("c.poster LIKE 'https://%'")
                 elif relay_art:eligible.append("c.poster LIKE 'http://%'")
                 if query:
@@ -933,9 +973,42 @@ class CatalogStore:
             for row in rows:
                 if row['media_format'] is None:row.pop('media_format')
             if enriched:self._relay_backdrops(rows,include_art=include_relay_art)
-            if parental_filter:
-                for row in rows:row['adult']=adult_category(row['category'])
+            for row in rows:
+                adult=adult_category(row['category']) or adult_metadata(self._provider_metadata(db,a['storage_id'],row['seq']))
+                if adult or parental_filter:row['adult']=adult
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
+    def live_station_page(self,owner,version,*,category=None,cat_key=None,after=0,limit=36,
+                          parental_filter=False,include_relay_art=False):
+        from live_station_index import station_window
+        with self.connect() as db:
+            self._reindex_if_needed(db,owner)
+            db.execute('BEGIN')
+            active=self._active(db,owner)
+            if not active or active['id']!=version:raise ValueError('Lista alterada; atualize o catálogo')
+            storage=active['storage_id']
+            category=self._category_key(db,owner,version,storage,'live',category,cat_key)
+            filters=["i.version=?","i.kind='live'"];args=[storage]
+            if category is not None:filters.append('i.category=?');args.append(category)
+            db.create_function('wv_station_adult',1,lambda info:int(adult_metadata(json.loads(info))) if info else 0,deterministic=True)
+            membership=" LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq"
+            if parental_filter:filters.append('NOT wv_adult_category(i.category) AND NOT wv_station_adult(p.info)')
+            raw="SELECT i.seq AS ord,i.seq AS locator,i.category,i.category AS label,m.name FROM catalog_items i JOIN shared_metadata m ON i.meta_id=m.id"+membership+" WHERE "+' AND '.join(filters)
+            records,count,sources,nxt=station_window(db,raw,args,after,limit)
+            if not records:return {'version':version,'items':[],'next':None,'count':count,'source_count':sources,'live_index':True}
+            meta=dict()
+            ids=tuple(row[2] for row in records)
+            extra=",i.private_logo AS _relay_logo,p.info AS _art_metadata" if include_relay_art else ''
+            sql="SELECT i.seq,i.kind,i.category,m.name,m.tvg_id,CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_live_media_format(i.url) AS media_format,wv_station_adult(p.info) AS adult"+extra+" FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id"+membership+" WHERE i.version=? AND i.kind='live' AND i.seq IN ("+','.join('?' for _ in ids)+')'
+            for item in db.execute(sql,(storage,*ids)):meta[item['seq']]=dict(item)
+            rows=[]
+            for record in records:
+                item=meta[record[2]]
+                item['station_key']=record[5];item['category_name']=record[4]
+                item['adult']=bool(item['adult']) or adult_category(item['category'])
+                if item['media_format'] is None:item.pop('media_format')
+                rows.append(item)
+            if include_relay_art:self._relay_backdrops(rows)
+            return {'version':version,'items':rows,'next':nxt,'count':count,'source_count':sources,'live_index':True}
     def vod_browse(self,owner,version,kind,category=None,*,order='az',query='',offset=0,
                    limit=60,recent_only=False,parental_filter=False,adult_category_open=False,relay_art=False,cat_key=None,category_keys=False):
         """Read one VOD window without changing the stored playlist schema."""
@@ -967,6 +1040,7 @@ class CatalogStore:
                 cardinalities=dict(db.execute('SELECT category,COUNT(*) FROM catalog_series_cards WHERE version=? GROUP BY category',(storage,)))
                 for group in groups:group['count']=cardinalities.get(group['id'],0)
             if parental_filter:
+                adult_counts=self._metadata_adult_counts(db,storage,group_series=kind=='series')
                 for group in groups:group['adult']=adult_category(group['name'])
             args=[storage,kind]
             clauses=['i.version=?','i.kind=?']
@@ -979,13 +1053,13 @@ class CatalogStore:
                 sorts['za']='wv_normalize(sc.title) DESC,i.seq'
                 sorts['year']='year DESC,wv_normalize(sc.title),i.seq'
                 sorts['rating']='wv_normalize(sc.title),i.seq'
-            catalog_total=sum(g['count'] for g in groups if not g.get('adult'))
+            catalog_total=sum(g['count']-(adult_counts.get((kind,g['id']),0) if parental_filter else 0) for g in groups if not g.get('adult'))
             if grouped:
-                allowed=" AND NOT wv_adult_category(category)" if parental_filter else ""
-                catalog_total=db.execute('SELECT COUNT(DISTINCT identity) FROM catalog_series_cards WHERE version=?'+allowed,(storage,)).fetchone()[0]
+                allowed=" AND NOT wv_adult_category(category) AND "+_family_metadata('sc') if parental_filter else ""
+                catalog_total=db.execute('SELECT COUNT(DISTINCT identity) FROM catalog_series_cards sc WHERE version=?'+allowed,(storage,)).fetchone()[0]
             selected=None
             restricted=parental_filter and (category in (None,'') or not adult_category_open or bool(query) or recent_only)
-            if restricted:clauses.append('NOT wv_adult_category(i.category)')
+            if restricted:clauses.extend(('NOT wv_adult_category(i.category)',_family_metadata('i')))
             if category not in (None,''):
                 selected=next((g for g in groups if g['id']==category),None)
                 if selected is None:raise ValueError('Categoria não autorizada')
@@ -993,19 +1067,19 @@ class CatalogStore:
             terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
             if recent_only:
                 recent_category=' AND category=?' if parental_filter and category not in (None,'') else ''
-                safe_recent=' AND NOT wv_adult_category(category)' if restricted else ''
+                safe_recent=' AND NOT wv_adult_category(category) AND '+_family_metadata('recent') if restricted else ''
                 if grouped:
                     # The limit applies to *series*, not to late duplicate
                     # memberships whose canonical representative is earlier.
                     if category in (None,''):
                         term_filter=''.join(' AND instr(wv_normalize(title),?)>0' for _ in terms)
-                        clauses.append('i.seq IN (SELECT MIN(seq) FROM catalog_series_cards WHERE version=?'+safe_recent+term_filter+' GROUP BY identity ORDER BY MAX(seq) DESC LIMIT 96)')
+                        clauses.append('i.seq IN (SELECT MIN(seq) FROM catalog_series_cards recent WHERE version=?'+safe_recent+term_filter+' GROUP BY identity ORDER BY MAX(seq) DESC LIMIT 96)')
                         args.extend((storage,*terms))
                     else:
-                        clauses.append('i.seq IN (SELECT seq FROM catalog_series_cards WHERE version=? AND category=?'+safe_recent+' ORDER BY seq DESC LIMIT 96)')
+                        clauses.append('i.seq IN (SELECT seq FROM catalog_series_cards recent WHERE version=? AND category=?'+safe_recent+' ORDER BY seq DESC LIMIT 96)')
                         args.extend((storage,category))
                 else:
-                    clauses.append('i.seq IN (SELECT seq FROM catalog_items WHERE version=? AND kind=?'+recent_category+safe_recent+' ORDER BY seq DESC LIMIT 96)')
+                    clauses.append('i.seq IN (SELECT seq FROM catalog_items recent WHERE version=? AND kind=?'+recent_category+safe_recent+' ORDER BY seq DESC LIMIT 96)')
                     args.extend((storage,kind))
                 if recent_category and not grouped:args.append(category)
             for term in terms:
@@ -1013,7 +1087,7 @@ class CatalogStore:
             if grouped:
                 if category in (None,''):
                     eligible=['c.version=sc.version','c.identity=sc.identity']
-                    if restricted:eligible.append('NOT wv_adult_category(c.category)')
+                    if restricted:eligible.extend(('NOT wv_adult_category(c.category)',_family_metadata('c')))
                     for term in terms:
                         eligible.append('instr(wv_normalize(c.title),?)>0');args.append(term)
                     clauses.append("sc.seq=(SELECT c.seq FROM catalog_series_cards c WHERE "+' AND '.join(eligible)+" ORDER BY c.seq LIMIT 1)")
@@ -1025,7 +1099,7 @@ class CatalogStore:
             if terms or recent_only:
                 total=db.execute('SELECT COUNT(*)'+source,args).fetchone()[0]
             elif selected is not None:
-                total=0 if restricted and selected.get('adult') else selected['count']
+                total=0 if restricted and selected.get('adult') else selected['count']-(adult_counts.get((kind,selected['id']),0) if restricted else 0)
             else:
                 # Aggregates and memberships are published atomically.
                 total=catalog_total
@@ -1041,8 +1115,12 @@ class CatalogStore:
                  +(","+private_expr+" AS _relay_logo,"+metadata_expr+" AS _art_metadata" if relay_art else ""))
             rows=[dict(r) for r in db.execute(sql+source+' ORDER BY '+sorts[order]+' LIMIT ? OFFSET ?',(*args,window,offset))] if window else []
             if relay_art:self._relay_backdrops(rows)
+            for row in rows:
+                adult=adult_category(row['category']) or adult_metadata(self._provider_metadata(db,storage,row['seq']))
+                if adult or parental_filter:row['adult']=adult
             if parental_filter:
-                for row in rows:row['adult']=adult_category(row['category'])
+                for group in groups:
+                    if not group.get('adult') and (restricted or group['id']!=category):group['count']=max(0,group['count']-adult_counts.get((kind,group['id']),0))
             category_props={}
             if category_keys:
                 for row in groups:row['cat_key']=catalog_category_key(owner,version,kind,row['id'])
@@ -1169,8 +1247,8 @@ class CatalogStore:
                 candidates=db.execute(base+' AND (p.info IS NOT NULL OR m.search_name LIKE ?) ORDER BY i.seq',
                                       (storage,'%'+series.split()[0]+'%'))
             for row in candidates:
-                if parental_filter and adult_category(row['category']):continue
                 other_fields=fields_for(row)
+                if parental_filter and (adult_category(row['category']) or adult_metadata(other_fields)):continue
                 key,other_year,season,number,label=_episode_identity(row['name'],other_fields)
                 if number is None:continue
                 if season is None:season=1
@@ -1185,6 +1263,7 @@ class CatalogStore:
                     episode={'id':row['seq'],'seq':row['seq'],'kind':'series','version':revision,
                         'category':row['category'],'name':label,'season':str(season),'episode':str(number),
                         'series_title':title,'episode_title':label}
+                    if adult_category(row['category']) or adult_metadata(other_fields):episode['adult']=True
                     if relay_art:
                         episode['_relay_logo']=row['private_logo'] or row['logo']
                         episode['_provider_metadata']=fields_for(row)
@@ -1251,6 +1330,11 @@ class CatalogStore:
                 return found,False
             finally:
                 db.set_progress_handler(None,0)
+
+    def parental_item(self,owner,version,seq):
+        item=self.item_metadata(owner,version,seq)
+        if not item:raise ValueError('Conteúdo não encontrado')
+        return adult_category(item['category']) or adult_metadata(item.get('_provider_metadata',{}))
 
     def playback_item(self,owner,version,seq):
         with self.connect() as db:

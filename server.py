@@ -12,7 +12,8 @@ from catalog_store import MAX_SEQUENCE
 from playlist_sync_http import describe_xtream_categories, status_payload, sync_post, xtream_category
 from sync_screen import apply as with_sync_screen
 from catalog_artwork_ui import ARTWORK_QUEUE_SCRIPT, CATALOG_POSTER_FALLBACK_SCRIPT
-from parental_categories import adult_category
+from parental_categories import adult_category, adult_metadata
+import parental_control as parental
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
@@ -65,7 +66,8 @@ def artwork_session_stamp(scope):
     # rotation, in addition to the route's existing license/revision checks.
     with connect() as db:
         row=db.execute('SELECT tokenhash,force_logout_at FROM devices WHERE code=?',(scope[0],)).fetchone()
-    return digest(str(row['tokenhash'])+'|'+str(row['force_logout_at'])) if row else ''
+        generation=parental.marker(db,scope[0])[1]
+    return digest(str(row['tokenhash'])+'|'+str(row['force_logout_at'])+(('|'+str(generation)) if generation else '')) if row else ''
 ARTWORK_THUMBS=ArtworkThumbs(
     persistent_path=Path(VOLUME)/'artwork-cache-v1.sqlite3' if VOLUME else None,
     stamp=artwork_session_stamp)
@@ -250,7 +252,7 @@ body.entry-mode{background:radial-gradient(ellipse at 0 0,#35104e,transparent 46
 .profileChoice > * + *{margin-top:10px}.profileChoice strong{max-width:100%;overflow-wrap:anywhere}.profileAvatar{width:100%;display:grid;place-items:center;border-radius:12px;font-size:70px;color:white}.profileChoice.selected .profileAvatar{outline:2px solid #c69aff;outline-offset:3px}.addAvatar{background:#1c1525;border:1px dashed #6b4b8c;color:#c69aff}.profileForm{max-width:560px;margin:4vh auto;padding:25px;border:1px solid #39294c;background:#15101f;border-radius:18px}.profileForm label{display:block}.profileForm label input{display:block;width:100%;margin:6px 0 18px}.avatarPicker{display:flex;flex-wrap:wrap;}
 .avatarPicker > * + *{margin-left:12px}.avatarOption{width:58px;height:58px;border-radius:10px;font-size:28px;padding:0}.avatarOption.selected{outline:3px solid #d6aaff;outline-offset:3px}.profileDelete{padding:12px;background:#271c34;border-radius:9px;margin-top:10px}.accountProfile{display:flex;align-items:center;padding:12px;border:1px solid #38284c;border-radius:10px;background:#171120}
 .accountProfile > * + *{margin-left:12px}.accountAvatar{display:grid;place-items:center;width:42px;height:42px;border-radius:8px;font-size:24px}.accountProfile strong{flex:1;overflow-wrap:anywhere}@media(max-width:720px) and (orientation:portrait){.profileGrid{grid-gap:10px}.profileCard{width:110px}.profileShortcut{display:block;width:30px;height:30px;font-size:17px}.profileForm{padding:18px}}@media(max-height:450px) and (orientation:landscape){.profileGrid{margin:12px 0;grid-gap:10px}.profileCard{width:90px}.profileAvatar{font-size:36px}.profileScreen h1{font-size:25px;margin:10px 0}.profileShortcut{width:30px;height:30px;font-size:17px}}.settingsScreen{max-width:1440px;margin:auto;padding:8px 0 30px}.settingsHeading{display:flex;align-items:baseline;flex-wrap:wrap}
-.settingsHeading > * + *{margin-left:14px}.settingsHeading h1{margin:10px 0 18px}.settingsLayout{display:grid;grid-template-columns:minmax(230px,31%) minmax(0,1fr);grid-gap:24px}.subscriptionCard{background:#191420;border:1px solid #322442;padding:22px;border-radius:14px;align-self:start}.subscriptionCard h2{font-size:32px;margin:12px 0;color:#8af0ae}.subscriptionCard dl{margin:16px 0 0}.subscriptionCard dt{color:#a99ab7;font-size:13px}.subscriptionCard dd{margin:4px 0 12px;overflow-wrap:anywhere}.settingsSection h3{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#b09abe;margin:8px 0}.settingsOptions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:8px;margin-bottom:14px}.settingsButton{display:flex;align-items:center;min-height:58px;width:100%;text-align:left;background:#20172a;border:1px solid #342542;border-radius:9px;padding:10px 13px;color:#f6edff}
+.wvPinKeys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-gap:8px}.wvPinKeys button{min-height:44px;min-width:0;width:100%;white-space:normal;padding:8px 4px}.wvPinDots{text-align:center;letter-spacing:12px;font-size:24px;color:#c593ff}.wvPinDot.filled{color:#e9d3ff}.wvPinPrompt,.wvParentalState{font-weight:bold;color:#e9d3ff}.wvPinKeys button:disabled{opacity:.5}.settingsHeading > * + *{margin-left:14px}.settingsHeading h1{margin:10px 0 18px}.settingsLayout{display:grid;grid-template-columns:minmax(230px,31%) minmax(0,1fr);grid-gap:24px}.subscriptionCard{background:#191420;border:1px solid #322442;padding:22px;border-radius:14px;align-self:start}.subscriptionCard h2{font-size:32px;margin:12px 0;color:#8af0ae}.subscriptionCard dl{margin:16px 0 0}.subscriptionCard dt{color:#a99ab7;font-size:13px}.subscriptionCard dd{margin:4px 0 12px;overflow-wrap:anywhere}.settingsSection h3{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#b09abe;margin:8px 0}.settingsOptions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:8px;margin-bottom:14px}.settingsButton{display:flex;align-items:center;min-height:58px;width:100%;text-align:left;background:#20172a;border:1px solid #342542;border-radius:9px;padding:10px 13px;color:#f6edff}
 .settingsButton > * + *{margin-left:12px}.settingsButton:focus-visible{outline:3px solid #c593ff;background:#392451;outline-offset:2px}.settingsIcon{display:grid;place-items:center;width:34px;height:34px;flex-shrink:0;background:#342343;border-radius:8px;color:#dac2ff}.settingsText{min-width:0;flex:1}.settingsText strong,.settingsText small{display:block;overflow-wrap:anywhere}.settingsText small{color:#bbaac9;margin-top:4px;font-size:12px}.settingsArrow{color:#b89ad0}.settingsNotice{min-height:1.3em;color:#cbb0f4}.settingsDialog{width:600px;max-width:90vw;max-height:85vh;overflow:auto;background:#1b1425;border:1px solid #49345e;padding:24px;border-radius:16px;box-shadow:none}.settingsDialog h2{margin:0 0 14px}.settingsDialog .settingsButton{margin-bottom:8px}.settingsDialog .settingsText small{font-size:13px}.settingsDialog p{line-height:1.5}.settingsList{max-width:780px;margin:auto}.settingsList .settingsButton{margin:10px 0}.settingsList .selected{border-color:#ba8aff}.settingsDialog button:focus-visible{outline:3px solid #d2b0ff}.wv-live-cover{object-fit:cover!important}.wv-screen-touch .settingsOptions{grid-template-columns:1fr}.wv-screen-touch .settingsLayout{grid-template-columns:1fr}.wv-screen-tv .settingsOptions{grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:720px) and (orientation:portrait){.settingsLayout{grid-template-columns:1fr;grid-gap:12px}.settingsOptions,.wv-screen-tv .settingsOptions{grid-template-columns:1fr}.settingsDialog{padding:18px}.subscriptionCard{padding:16px}}@media(max-height:450px) and (orientation:landscape){.settingsLayout{grid-gap:12px}.subscriptionCard{padding:12px}.settingsButton{min-height:42px;padding:6px 9px}.settingsIcon{width:26px;height:26px}.settingsHeading h1{font-size:24px;margin:4px 0 10px}.settingsDialog{padding:14px}}.vodCinema{grid-template-columns:minmax(180px,22%) minmax(0,1fr);grid-gap:20px;align-items:start}.vodCategories{min-width:0;padding:14px;background:#15101d;border:1px solid #32283f;border-radius:12px}.vodCategories .liveScroll{max-height:58vh;min-width:0;padding:3px;scrollbar-color:#704ca0 transparent}.vodCategories .categoryButton{width:100%;justify-content:space-between;min-height:40px;white-space:normal}.vodCategoryName{min-width:0;overflow-wrap:anywhere}.vodCategoryMark{flex:none;color:#e2c8ff;font-weight:bold}.vodCategories .selected{background:#42275e;border-left:3px solid #c69aff}.vodHeader{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px}
 .vodHeader > * + *{margin-left:12px}.vodHeading{min-width:0;flex:1}.vodEyebrow{font-size:11px;letter-spacing:.15em;color:#c8a8ef}.vodHeader h1{overflow-wrap:anywhere}.vodHeader select{max-width:100%;min-height:40px;background:#21192d;color:#f5efff;border:1px solid #49365d;border-radius:8px;padding:7px 10px}.vodCount{margin:0 0 14px;min-height:1.4em}.vodGrid{grid-template-columns:repeat(auto-fill,minmax(125px,1fr));}.vodGrid .tile{min-width:0}.vodGrid .tile:focus-visible,.vodCategories .categoryButton:focus-visible{outline:3px solid #dfc5ff;outline-offset:2px}.vodPagination{padding:15px 0;justify-content:flex-end;flex-wrap:wrap}.vodPagination button{min-height:42px}@media(max-width:720px) and (orientation:portrait){.vodCinema{grid-template-columns:minmax(0,1fr);grid-gap:10px}.vodCategories{padding:9px}.vodCategories .liveScroll{max-height:none;flex-direction:row;overflow-x:auto}.vodCategories .categoryButton{width:auto;white-space:nowrap;flex:none}.vodGrid{grid-template-columns:repeat(3,minmax(0,1fr));}.vodHeader select{min-height:36px}
 .vodHeader > * + *{margin-left:8px}}@media(max-height:450px) and (orientation:landscape){.vodCinema{grid-template-columns:minmax(130px,23%) minmax(0,1fr);grid-gap:10px}.vodCategories{padding:8px}.vodCategories .liveScroll{max-height:49vh}.vodCategories .categoryButton{min-height:32px}.vodGrid{grid-template-columns:repeat(auto-fill,minmax(85px,1fr));}.vodHeader select{min-height:32px}.vodPagination button{min-height:34px}}.surpriseEntry{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;background:linear-gradient(110deg,#32204a,#181322);border:1px solid #62448a;border-radius:12px;padding:16px;margin:16px 0}
@@ -2217,7 +2219,7 @@ body.wv-mobile-portrait #mobileNav .nav > * + *{margin-top:2px}
   padding:calc(var(--wv-phone-top) + 8px) 12px calc(88px + env(safe-area-inset-bottom,0px));
  }
  body.wv-mobile-portrait:not(.wvMobileWatch) #settingsModalBody{
-  max-height:100%;width:600px;max-width:100%;min-height:0;overflow:auto;overscroll-behavior:contain;
+  max-height:100%;width:calc(100vw - 24px);max-width:600px;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;
  }
  body.wv-mobile-portrait:not(.wvMobileWatch) #settingsModalBody button{min-height:48px}
  body.wv-mobile-portrait .detailCinema{display:block!important;width:460px!important;max-width:96vw!important;max-height:85vh;overflow:auto!important}
@@ -2281,7 +2283,7 @@ body.wv-mobile-portrait #activation #entryLoginMount button{min-height:44px}
   padding:calc(58px + env(safe-area-inset-top,0px)) 12px calc(12px + env(safe-area-inset-bottom,0px))
  }
  body.wv-mobile-portrait.wvMobileWatch #settingsModalBody{
-  max-width:100%;max-height:100%;overflow:auto;overscroll-behavior:contain
+  width:calc(100vw - 24px);max-width:600px;min-width:0;max-height:100%;overflow:auto;overscroll-behavior:contain
  }
  body.wv-mobile-portrait.entry-mode #activation.wvEntryHasMobileBack{
   padding-top:calc(58px + env(safe-area-inset-top,0px))
@@ -3055,6 +3057,9 @@ function wvFreshUrl(url){
  return url+(url.indexOf('?')===-1?'?':'&')+'_ts='+Date.now()+'&_n='+(++wvEntrySeq)
 }
 function post(path,data,signal){
+ var parentalScope=wvParentalScope();
+ var parentalGrant=/^(?:catalog|xtream|movie|vod|live)\//.test(path)&&!/^(?:catalog|xtream)\/(?:home|summary)$/.test(path)?wvParentalGrantFor(data):'';
+ if(parentalGrant)data=Object.assign({},data,{parental_grant:parentalGrant});
  if(cinemaOnly&&/^(?:catalog\/page|xtream\/(?:page|search|resolve|episodes))$/.test(path))data=Object.assign({},data,{artwork_thumbs:true});
  var options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)};
  if(/^(register|status|catalog\/summary|provider\/connect|playlists(?:\/select)?)$/.test(path)){
@@ -3065,7 +3070,8 @@ function post(path,data,signal){
  if(path==='status'||path==='provider/status')url=wvFreshUrl(url);
  return fetch(url,options).then(function(r){
   return r.json().catch(function(){var error=new Error('Resposta inválida');error.code=r.status;error.invalidJson=true;throw error})
-   .then(function(j){if(!r.ok){var error=new Error(j&&j.error||'Falha na consulta');error.code=r.status;
+   .then(function(j){if(!r.ok){var error=new Error(j&&j.error||'Falha na consulta');error.code=r.status;error.errorCode=j&&j.error_code;
+    if(error.errorCode==='parental_locked'&&parentalScope===wvParentalScope())wvParentalClear(true);
     if((path==='xtream/page'||path==='xtream/categories')&&data.kind==='live'&&j&&typeof j.retry_after_ms==='number')error.liveWait=j.retry_after_ms;
     if(r.status===429&&(/^(xtream|catalog)\/play$/.test(path)||path==='xtream/resolve'&&data.kind==='live'))
      error.liveWait=wvRelayRetryMs(r.headers&&r.headers.get('Retry-After'),j&&j.retry_after_seconds);
@@ -3570,7 +3576,7 @@ function persistProfiles(){return localWrite(profileRegistryKey(),{profiles:prof
 function updateProfileShortcut(){var p=currentProfile(),b=$('profileShortcut');b.textContent=avatarIcons[p.avatar];if(p.avatar===0)b.innerHTML='<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3z"/></svg>';b.style.background=avatarColors[p.avatar];b.setAttribute('aria-label','Trocar perfil: '+p.name);b.title=p.name}
 function initProfiles(device){if(!device||profileDevice===device)return;lastMedia={};profileDevice=device;var key=profileRegistryKey(),saved=localRead(key,null);profiles=normalizeProfiles(saved&&saved.profiles);profileId=profiles.some(function(p){return saved&&p.id===saved.selected})?saved.selected:profiles[0].id;
 if(!saved){var oldFav=localRead('wv_favs',{}),oldResume=localRead('wv_resume_v1',{});var favOK=localWrite(profileKey('wv_favs'),oldFav),resumeOK=localWrite(profileKey('wv_resume_v1'),oldResume);if(favOK&&resumeOK&&persistProfiles()){try{localStorage.removeItem('wv_favs');localStorage.removeItem('wv_resume_v1')}catch(e){}}}loadProfileFavorites();updateProfileShortcut()}
-function switchProfile(id){if(!active||!profiles.some(function(p){return p.id===id}))return;homeCoverCancel();stop();chosen=null;lastMedia={};profileId=id;persistProfiles();loadProfileFavorites();updateProfileShortcut();var cloud=wvCloudState();if(cloud)cloud.last=0;wvCloudWake(0);go('home')}
+function switchProfile(id){if(!active||!profiles.some(function(p){return p.id===id}))return;wvParentalClear(false);homeCoverCancel();stop();chosen=null;lastMedia={};profileId=id;persistProfiles();loadProfileFavorites();updateProfileShortcut();var cloud=wvCloudState();if(cloud)cloud.last=0;wvCloudWake(0);go('home')}
 function profileScreen(){var c=$('content');++requestSerial;c.textContent='';var shell=el('section','profileScreen');shell.appendChild(el('span','brand','WhoVision'));shell.appendChild(el('h1','','Quem vai assistir?'));shell.appendChild(el('p','caption',msxCinema&&!cinemaOnly?'Cada perfil tem favoritos e progresso próprios neste modo Cinema. Os dados do modo nativo ainda são separados.':'Cada perfil tem seus favoritos e seu progresso neste aparelho.'));var grid=el('div','profileGrid');profiles.forEach(function(p){var card=el('div','profileCard'),b=btn('',function(){wvProfilePick(p.id)},'profileChoice'+(p.id===profileId?' selected':'')),av=el('span','profileAvatar',avatarIcons[p.avatar]);av.style.background=avatarColors[p.avatar];b.appendChild(av);b.appendChild(el('strong','',p.name));if(p.id===profileId)b.appendChild(el('small','caption','Perfil atual'));card.appendChild(b);card.appendChild(btn('Editar',function(){profileForm(p)},'seeAll'));grid.appendChild(card)});if(profiles.length<5){var card=el('div','profileCard'),add=btn('',function(){profileForm(null)},'profileChoice');add.appendChild(el('span','profileAvatar addAvatar','+'));add.appendChild(el('strong','','Adicionar perfil'));card.appendChild(add);grid.appendChild(card)}shell.appendChild(grid);shell.appendChild(entryLayoutPreference());var personal=el('div','profilePersonal');personal.appendChild(el('h2','','Minha área · '+currentProfile().name));personal.appendChild(btn('♡ Favoritos',function(){go('fav')}));personal.appendChild(btn('◷ Vistos por último',function(){go('recent')}));if(wvIsMobile())personal.appendChild(btn('Configurações',function(){homeOpenShortcut('provider','profileShortcut')}));shell.appendChild(personal);shell.appendChild(btn('Voltar ao início',function(){go('home')},'seeAll'));c.appendChild(shell)}
 function entryLayoutPreference(){
  var manager=window.layoutManager,shell=el('section','wvLayoutPreference'),labels=el('div'),
@@ -3659,7 +3665,7 @@ function laterScreen(restore){
  var back=btn('Voltar ao início',homeBackShortcut);back.id='wvLaterBack';c.appendChild(back);
  if(typeof restore==='number')homeUtilityFocus(ordered[Math.min(restore,ordered.length-1)]||back)
 }
-function toggleFav(i){var keys=cinemaOnly&&i.kind==='live'&&i.version?liveFavoriteKeys(i):[itemKey(i)],strict=!playing&&i.kind!=='live'&&(homeView()||current==='surprise'||current==='later'),previous=strict?favs[keys[0]]:null;var wasFavorite=favorite(i),oldLive=i.kind==='live'&&keys.map(function(k){return favs[k]}).find(function(row){return row&&row.kind==='live'});if(wasFavorite)keys.forEach(function(k){delete favs[k]});else favs[keys[0]]=i.direct?{direct:true,id:i.id,category:i.category,version:i.version,name:i.name,group:i.group,kind:i.kind,logo:'',_wvUnifiedKey:i._wvUnifiedKey}:i.seq&&i.version?{seq:i.seq,version:i.version,name:i.name,category:i.category,group:i.group,kind:i.kind,logo:'',_wvUnifiedKey:i._wvUnifiedKey}:true;if(favs[keys[0]]&&favs[keys[0]]!==true)homeApplySavedArt(favs[keys[0]],i);try{localStorage.setItem(profileKey('wv_favs'),JSON.stringify(favs))}catch(e){if(strict){if(previous)favs[keys[0]]=previous;else delete favs[keys[0]];return false}}if(current==='fav'&&!playing)render();else if(current==='home'&&!query&&!playing&&active&&v3&&$('content').querySelector('.hero')){homePersonalRows($('content').querySelector('.wvHomePersonal')||$('content'),true);var hero=homeNavHero;if(hero&&hero._wvParts&&hero._wvHeroItem&&itemKey(hero._wvHeroItem)===itemKey(i))hero._wvParts.showFavorite()}if(typeof msxVodView!=='undefined'&&msxVodView&&msxVodView.valid())msxVodView.refreshPersonal();wvMovieFavoriteWrite(i);wvCloudAdd('favorite',profileId,oldLive||i,wasFavorite?false:true);if(i.kind==='live')wvLiveCloudFavoriteWrite(oldLive||i,!wasFavorite)}
+function toggleFav(i){if(wvParentalItem(i))return;var keys=cinemaOnly&&i.kind==='live'&&i.version?liveFavoriteKeys(i):[itemKey(i)],strict=!playing&&i.kind!=='live'&&(homeView()||current==='surprise'||current==='later'),previous=strict?favs[keys[0]]:null;var wasFavorite=favorite(i),oldLive=i.kind==='live'&&keys.map(function(k){return favs[k]}).find(function(row){return row&&row.kind==='live'});if(wasFavorite)keys.forEach(function(k){delete favs[k]});else favs[keys[0]]=i.direct?{direct:true,id:i.id,category:i.category,version:i.version,name:i.name,group:i.group,kind:i.kind,logo:'',_wvUnifiedKey:i._wvUnifiedKey}:i.seq&&i.version?{seq:i.seq,version:i.version,name:i.name,category:i.category,group:i.group,kind:i.kind,logo:'',_wvUnifiedKey:i._wvUnifiedKey}:true;if(favs[keys[0]]&&favs[keys[0]]!==true)homeApplySavedArt(favs[keys[0]],i);try{localStorage.setItem(profileKey('wv_favs'),JSON.stringify(favs))}catch(e){if(strict){if(previous)favs[keys[0]]=previous;else delete favs[keys[0]];return false}}if(current==='fav'&&!playing)render();else if(current==='home'&&!query&&!playing&&active&&v3&&$('content').querySelector('.hero')){homePersonalRows($('content').querySelector('.wvHomePersonal')||$('content'),true);var hero=homeNavHero;if(hero&&hero._wvParts&&hero._wvHeroItem&&itemKey(hero._wvHeroItem)===itemKey(i))hero._wvParts.showFavorite()}if(typeof msxVodView!=='undefined'&&msxVodView&&msxVodView.valid())msxVodView.refreshPersonal();wvMovieFavoriteWrite(i);wvCloudAdd('favorite',profileId,oldLive||i,wasFavorite?false:true);if(i.kind==='live')wvLiveCloudFavoriteWrite(oldLive||i,!wasFavorite)}
 /* A UI capability, not a device identity; never runs on an MSX launch. */
 var wvPhoneQuery=!wvMsxHost&&typeof matchMedia==='function'&&
  !/(?:Smart[ -]?TV|Android TV|Google TV|Tizen|Web0S|WebOS|NetCast|HbbTV|\bAFT\w*)/i.test(navigator.userAgent||'')&&
@@ -3908,7 +3914,7 @@ function wvMeasureHomePosters(){
   wvHomePosterStats='Capa: '+Math.round(rect.width)+'x'+Math.round(rect.height)+'px · Carregadas: '+loaded
  }catch(e){wvRuntimeIssue('poster-measure')}
 }
-function go(p,restoreBack){if(!active)return;
+function go(p,restoreBack){if(!active)return;wvParentalViewing=false;
  if(wvEntryGate)return;
  if(current==='home')wvMeasureHomePosters();
  wvMovieReset();if(p!=='movie')wvMovieCategoryPending=null;
@@ -4673,9 +4679,166 @@ function preferences(){var d=localRead(profileKey('wv_settings_v1'),{});return {
 function applyScreen(){var p=preferences(),phone=wvIsMobile();document.body.classList.toggle('wv-screen-touch',phone||p.screen==='touch');document.body.classList.toggle('wv-screen-tv',!phone&&p.screen==='tv')}
 function setPreference(k,v){var p=preferences();p[k]=v;if(!localWrite(profileKey('wv_settings_v1'),p))return false;var cloud=wvCloudPrefs(p);if(wvCloudOwn(cloud,k))wvCloudAdd('settings',profileId,null,cloud);applyScreen();return true}
 function settingsButton(icon,title,subtitle,action){var b=btn('',action,'settingsButton'),t=el('span','settingsText');b.appendChild(el('span','settingsIcon',icon));t.appendChild(el('strong','',title));t.appendChild(el('small','',subtitle));b.appendChild(t);b.appendChild(el('span','settingsArrow','›'));return b}
-var leaveListBusy=false;var modalReturn=null;function dismissSettings(){$('settingsModal').removeAttribute('data-wv-expiry');show('settingsModal',false);$('settingsModal').setAttribute('aria-label','Configurações');$('settingsModalBody').textContent='';modalReturn=null}
+var leaveListBusy=false;var modalReturn=null;function dismissSettings(){wvParentalCleanup();$('settingsModal').removeAttribute('data-wv-expiry');show('settingsModal',false);$('settingsModal').setAttribute('aria-label','Configurações');$('settingsModalBody').textContent='';modalReturn=null}
 function closeSettings(){if(leaveListBusy&&$('wvLeaveConfirm'))return;var target=modalReturn;dismissSettings();if(usableFocus(target))target.focus();else focusFirst(playing?$('play'):active?$('catalog'):$('activation'));if(playing)wakeCinema()}
 function settingsModal(title,build,closeLabel){$('settingsModal').removeAttribute('data-wv-expiry');if($('settingsModal').classList.contains('hidden'))modalReturn=homeLogicalFocus();var c=$('settingsModalBody');c.textContent='';c.appendChild(el('h2','',title));build(c);c.appendChild(btn(closeLabel||'Fechar',closeSettings));show('settingsModal',true);var first=c.querySelector('button');if(first)first.focus()}
+/* BEGIN REAL PARENTAL CONTROL */
+var wvParentalLease=null,wvParentalState=null,wvParentalTimer=0,wvParentalViewing=false,wvParentalDialogCleanup=null;
+function wvParentalScope(){return JSON.stringify([token,rev,profileDevice,profileId])}
+function wvParentalPurgeHome(device){
+ if(!device||typeof homeSnapshotRevoke!=='function')return;
+ homeSnapshotRevoke(device,'','');homeCoverCancel();homeTourCancel();wvHomeView=null;
+ homeCurations={scope:'',results:Object.create(null)};wvHomeRefreshRequest++
+}
+function wvParentalSyncCache(data){
+ if(!data||!data.code||!Number.isFinite(Number(data.parental_generation))||Number(data.parental_generation)<=0)return;
+ var key='wv_parental_generation_v1:'+encodeURIComponent(data.code),generation=Number(data.parental_generation);
+ if(Number(localRead(key,0))!==generation){
+  wvParentalPurgeHome(data.code);wvParentalClear(false);localWrite(key,generation)
+ }
+}
+
+function wvParentalItem(item){return !!(item&&(item.adult===true||[item.category_name,item.category,item.group].some(msxRestrictedLabel)))}
+function wvParentalClear(leave){
+ clearTimeout(wvParentalTimer);wvParentalTimer=0;
+ wvParentalLease=null;wvParentalState=null;
+ var viewing=wvParentalViewing;wvParentalViewing=false;
+ if(leave&&viewing&&active&&!playing)setTimeout(function(){if(active&&!playing){show('detail',false);go('home')}},0)
+}
+function wvParentalGrantFor(data){
+ if(!wvParentalLease)return '';
+ if(wvParentalLease.scope!==wvParentalScope()||Date.now()>=wvParentalLease.until){wvParentalClear(true);return ''}
+ return data&&data.token===token&&data.version===rev?wvParentalLease.grant:''
+}
+function wvParentalCanOpen(){
+ return !!wvParentalGrantFor({token:token,version:rev})||
+  !!(wvParentalState&&wvParentalState.scope===wvParentalScope()&&!wvParentalState.enabled&&Date.now()<wvParentalState.until)
+}
+function wvParentalRemember(data){
+ if(!data||typeof data.configured!=='boolean'||typeof data.enabled!=='boolean')throw Error('O servidor não confirmou o controle dos pais.');
+ wvParentalSyncCache({code:profileDevice||bootDevice,parental_generation:data.parental_generation});
+ wvParentalState={scope:wvParentalScope(),configured:data.configured,enabled:data.enabled,until:Date.now()+30000};
+ return data
+}
+function wvParentalRequest(action,fields){
+ var scope=wvParentalScope(),request=Object.assign({token:token,action:action},fields||{});
+ return boundedCheck('parental',request,8000).then(function(result){
+  if(!active||scope!==wvParentalScope())throw Error('A sessão ou lista foi alterada.');
+  return wvParentalRemember(result)
+ })
+}
+function wvParentalError(error){
+ if(error&&error.errorCode==='parental_pin_invalid')return 'Senha incorreta. Confira os quatro números.';
+ if(error&&error.code===429)return 'Muitas tentativas. Aguarde antes de tentar novamente.';
+ return 'Não foi possível confirmar a proteção. Tente novamente.'
+}
+function wvParentalCleanup(){
+ var cleanup=wvParentalDialogCleanup;wvParentalDialogCleanup=null;if(cleanup)cleanup()
+}
+function wvParentalPinDialog(title,stages,send,success){
+ wvParentalCleanup();
+ var live=true,busy=false,step=0,buffer='',values=[],modal=null,paint=null,keyHandler=null;
+ function cleanup(){live=false;buffer='';values=[];if(keyHandler)document.removeEventListener('keydown',keyHandler,true)}
+ wvParentalDialogCleanup=cleanup;
+ settingsModal(title,function(c){
+  modal=c;
+  var prompt=el('p','wvPinPrompt',stages[0]),dots=el('p','wvPinDots',''),note=el('p','caption',''),keypad=el('div','wvPinKeys');
+  dots.setAttribute('aria-live','polite');note.setAttribute('role','status');keypad.setAttribute('role','group');keypad.setAttribute('aria-label','Teclado numérico');
+  c.appendChild(el('p','caption','Use o teclado numérico ou as setas e OK do controle remoto.'));c.appendChild(prompt);c.appendChild(dots);c.appendChild(keypad);c.appendChild(note);
+  var submit=btn('Continuar',advance,'primary wvPinSubmit');
+  function digit(value){if(!live||busy||buffer.length>=4)return;buffer+=value;note.textContent='';paint()}
+  function erase(){if(!live||busy)return;buffer=buffer.slice(0,-1);paint()}
+  function advance(){
+   if(!live||busy||buffer.length!==4)return;
+   values.push(buffer);buffer='';step++;
+   if(step<stages.length){note.textContent='';paint();return}
+   if(stages.length>1&&values[values.length-1]!==values[values.length-2]){
+    step=0;values=[];note.textContent='As senhas novas não coincidem. Tente novamente.';paint();return
+   }
+   busy=true;note.textContent='Confirmando com o servidor…';paint();
+   var result;try{result=send(values)}catch(error){result=Promise.reject(error)}
+   values=[];
+   result.then(function(data){
+    if(!live)return;busy=false;cleanup();wvParentalDialogCleanup=null;closeSettings();success(data)
+   },function(error){
+    if(!live)return;busy=false;step=0;values=[];note.textContent=wvParentalError(error);paint()
+   })
+  }
+  ['1','2','3','4','5','6','7','8','9'].forEach(function(n){var b=btn(n,function(){digit(n)});b.setAttribute('aria-label','Número '+n);keypad.appendChild(b)});
+  var clear=btn('Apagar',erase);clear.setAttribute('aria-label','Apagar último número');keypad.appendChild(clear);
+  var zero=btn('0',function(){digit('0')});zero.setAttribute('aria-label','Número 0');keypad.appendChild(zero);
+  keypad.appendChild(submit);
+  paint=function(){
+   prompt.textContent=stages[Math.min(step,stages.length-1)];
+   dots.textContent='';for(var n=0;n<4;n++)dots.appendChild(el('span','wvPinDot'+(n<buffer.length?' filled':''),n<buffer.length?'●':'○'));
+   dots.setAttribute('aria-label',buffer.length+' de quatro números preenchidos');
+   submit.disabled=busy||buffer.length!==4;submit.textContent=step===stages.length-1?'Confirmar':'Continuar';
+   Array.prototype.forEach.call(keypad.querySelectorAll('button'),function(b){if(b!==submit)b.disabled=busy})
+  };
+  keyHandler=function(event){
+   if(!live||$('settingsModal').classList.contains('hidden')||!modal.contains(document.activeElement))return;
+   var key=event.key||'',code=event.keyCode||0,digitValue=/^\d$/.test(key)?key:code>=48&&code<=57?String(code-48):code>=96&&code<=105?String(code-96):'';
+   if(digitValue!==''){event.preventDefault();event.stopImmediatePropagation();if(!event.repeat)digit(digitValue)}
+   else if(key==='Backspace'||code===8){event.preventDefault();event.stopImmediatePropagation();erase()}
+  };
+  document.addEventListener('keydown',keyHandler,true);paint()
+ },'Cancelar')
+}
+function wvParentalRequire(action,valid){
+ if(!active||valid&&!valid())return;
+ var scope=wvParentalScope();
+ function current(){return active&&scope===wvParentalScope()&&(!valid||valid())}
+ function open(){if(current()){wvParentalViewing=true;action()}}
+ if(wvParentalCanOpen()){open();return}
+ wvParentalRequest('status').then(function(status){
+  if(!current())return;
+  if(!status.enabled){open();return}
+  wvParentalPinDialog('Conteúdo protegido',['Digite a senha de quatro números'],function(values){return wvParentalRequest('unlock',{pin:values[0],version:rev})},function(result){
+   if(!current()||typeof result.grant!=='string'||!result.grant||!Number(result.expires_in))return;
+   var expires=Math.max(1,Math.min(300,Number(result.expires_in)))*1000;
+   wvParentalLease={scope:scope,grant:result.grant,until:Date.now()+expires};clearTimeout(wvParentalTimer);
+   wvParentalTimer=setTimeout(function(){wvParentalClear(true)},expires);open()
+  })
+ },function(error){
+  if(!current())return;settingsModal('Conteúdo protegido',function(c){c.appendChild(el('p','caption',wvParentalError(error)));c.appendChild(btn('Tentar novamente',function(){closeSettings();wvParentalRequire(action,valid)},'primary'))})
+ })
+}
+function wvParentalSettings(){
+ wvParentalCleanup();
+ var scope=wvParentalScope(),alive=true,holder=null;
+ settingsModal('Controle dos pais',function(c){
+  holder=el('div','wvParentalSettings');holder.appendChild(el('p','caption','Consultando a proteção…'));c.appendChild(holder)
+ });
+ function current(){return alive&&active&&scope===wvParentalScope()&&holder&&document.documentElement.contains(holder)}
+ function refresh(){if(current()){holder.textContent='';holder.appendChild(el('p','caption','Consultando a proteção…'));wvParentalRequest('status').then(draw,failed)}}
+ function failed(error){if(!current())return;holder.textContent='';holder.appendChild(el('p','caption',wvParentalError(error)));holder.appendChild(btn('Tentar novamente',refresh,'primary'))}
+ function command(action,stages,make){
+  alive=false;
+  wvParentalPinDialog('Controle dos pais',stages,function(values){return wvParentalRequest(action,make(values))},function(){
+   wvParentalClear(false);wvParentalSettings()
+  })
+ }
+ function draw(data){
+  if(!current())return;holder.textContent='';
+  var state=el('p','wvParentalState',data.enabled?'🔒 Proteção ativada':'Proteção desativada');state.setAttribute('role','status');holder.appendChild(state);
+  holder.appendChild(el('p','caption','Protege canais, filmes e séries identificados como adultos pela lista e pelos metadados disponíveis. O desbloqueio para novas escolhas dura até cinco minutos.'));
+  if(!data.configured){
+   holder.appendChild(settingsButton('🔒','Criar senha e ativar proteção','Quatro números',function(){command('setup',['Crie uma senha','Repita a senha'],function(values){return {pin:values[0]}})}))
+  }else{
+   holder.appendChild(settingsButton('🔒',data.enabled?'Desativar proteção':'Ativar proteção','Exige a senha atual',function(){command(data.enabled?'disable':'enable',['Digite a senha atual'],function(values){return {pin:values[0]}})}));
+   holder.appendChild(settingsButton('✎','Alterar senha','Exige a senha atual',function(){command('change',['Digite a senha atual','Digite a nova senha','Repita a nova senha'],function(values){return {pin:values[0],new_pin:values[1]}})}));
+   if(data.enabled&&!wvParentalCanOpen())holder.appendChild(settingsButton('🔓','Desbloquear temporariamente','Exige a senha atual',function(){wvParentalRequire(function(){wvParentalViewing=false;wvParentalSettings()},function(){return active&&scope===wvParentalScope()})}));
+   if(data.enabled)holder.appendChild(settingsButton('🔒','Bloquear agora','Encerra o desbloqueio temporário',function(){
+    wvParentalRequest('lock').then(function(result){if(playing&&wvParentalItem(chosen))stop();wvParentalClear(false);if(current())draw(wvParentalRemember(result))},failed)
+   }))
+  }
+  var first=holder.querySelector('button');if(first)first.focus()
+ }
+ refresh()
+}
+window.addEventListener('pagehide',function(){wvParentalClear(false);wvParentalCleanup()});
+/* END REAL PARENTAL CONTROL */
+
 function clearHistory(){settingsModal('Limpar histórico',function(c){c.appendChild(el('p','','Apagar Continuar assistindo do perfil atual, em todas as suas listas? Os favoritos e as listas serão preservados.'));c.appendChild(btn('Limpar histórico',function(){writeResume({});wvCloudRemoveHistory();closeSettings();refreshNote='Histórico do perfil limpo.';settingsScreen()},'primary'))})}
 var wvPlayerPrefsKey='wv_player_controls_v1',wvPlayerPrefs=localRead(wvPlayerPrefsKey,{})||{};
 function livePlayerFormat(){return ['auto','m3u8','ts'].indexOf(wvPlayerPrefs.format)>=0?wvPlayerPrefs.format:'auto'}
@@ -4805,6 +4968,7 @@ section('Perfil',[settingsButton('♙','Trocar de perfil',currentProfile().name,
 var playerOption=settingsButton('▷','Player e buffer',livePlayerSummary(),playerSettings);playerOption.id='wvPlayerSettings';
 var screenOption=settingsButton('▣','Modo da tela',({auto:'Automático',touch:'Celular',tv:'TV'}[p.screen]),screenSettings);
 screenOption.classList.add('wvMobileTvOnly');
+section('Segurança',[settingsButton('🔒','Controle dos pais','Senha para conteúdo adulto',wvParentalSettings)]);
 section('Reprodução',[playerOption,settingsButton('◷','Modo de buffer',liveBufferProfile().label,liveBufferSettings),screenOption]);
 var performanceOption=performanceSetting();
 section('Desempenho',[performanceOption.button]);options.lastElementChild.appendChild(performanceOption.description);
@@ -5003,7 +5167,7 @@ function wvRelayRateMessage(wait){
  return 'O provedor limitou os pedidos (429). Tente em '+Math.ceil((wait||2000)/1000)+' s.'
 }
 function playbackOpenMessage(e){return e&&e.code===429?wvRelayRateMessage(e.liveWait):e&&[401,403].indexOf(e.code)>=0?'Acesso não autorizado. Verifique sua licença.':e&&e.code===409?'Catálogo atualizado. Abra o conteúdo novamente.':'Não foi possível abrir a reprodução. Tente novamente.'}
-function details(i){if(wvMovieOpen(i,false))return;wvMovieReset();wvSeriesDetailLayout(i);msxVodRememberDetail(homeLogicalFocus());var fromHome=homeView()||msxCinema&&(current==='surprise'||current==='later');clearTimeout(focusDelay);var detailSerial=++playSerial,detailDevice=profileDevice,detailProfile=profileId,detailToken=token,detailVersion=rev;function detailCurrent(){return active&&chosen===i&&detailSerial===playSerial&&detailDevice===profileDevice&&detailProfile===profileId&&detailToken===token&&detailVersion===rev&&!$('detail').classList.contains('hidden')}detailPlaybackStatus('');if($('detail').classList.contains('hidden'))detailReturn=homeLogicalFocus();chosen=i;var art=$('detailArt'),images=i.kind==='live'?[]:homePosterOptions(i),picture=i.kind==='live'?wvGrantedArtwork(i):images[0]&&images[0].url;art.classList.toggle('wvDetailEmblem',fromHome&&i.kind==='live');art.style.backgroundImage=picture?'linear-gradient(0deg,#15101f,transparent 45%),url('+JSON.stringify(picture)+')':'';$('detailSynopsis').textContent=i.kind==='live'?'Selecione Assistir para abrir o canal.':i.plot||i.synopsis||'';$('detailFacts').textContent='';
+function details(i){if(wvParentalItem(i)&&!wvParentalCanOpen()){wvParentalRequire(function(){details(i)});return}if(wvParentalItem(i))wvParentalViewing=true;if(wvMovieOpen(i,false))return;wvMovieReset();wvSeriesDetailLayout(i);msxVodRememberDetail(homeLogicalFocus());var fromHome=homeView()||msxCinema&&(current==='surprise'||current==='later');clearTimeout(focusDelay);var detailSerial=++playSerial,detailDevice=profileDevice,detailProfile=profileId,detailToken=token,detailVersion=rev;function detailCurrent(){return active&&chosen===i&&detailSerial===playSerial&&detailDevice===profileDevice&&detailProfile===profileId&&detailToken===token&&detailVersion===rev&&!$('detail').classList.contains('hidden')}detailPlaybackStatus('');if($('detail').classList.contains('hidden'))detailReturn=homeLogicalFocus();chosen=i;var art=$('detailArt'),images=i.kind==='live'?[]:homePosterOptions(i),picture=i.kind==='live'?wvGrantedArtwork(i):images[0]&&images[0].url;art.classList.toggle('wvDetailEmblem',fromHome&&i.kind==='live');art.style.backgroundImage=picture?'linear-gradient(0deg,#15101f,transparent 45%),url('+JSON.stringify(picture)+')':'';$('detailSynopsis').textContent=i.kind==='live'?'Selecione Assistir para abrir o canal.':i.plot||i.synopsis||'';$('detailFacts').textContent='';
  var format=/\b(4K|UHD|2160P|HDR10?\+?|FHD|FULL HD|1080P|720P|HD|SD)\b/i.exec(i.name+' '+(i.group||''));
  var badge=$('detailQuality');
  if(!badge){badge=el('span','qualityBadge');badge.id='detailQuality';$('detailType').parentNode.appendChild(badge)}
@@ -5052,7 +5216,7 @@ function checkpointWriteResult(saved){if(typeof lastMedia!=='undefined'&&lastMed
 function captureVodCheckpointScope(){if(!playing||!active||!chosen||chosen.kind==='live'||!v3||chosen.version!==v3.version||!profileDevice||!resumeKey(chosen))return null;return {item:chosen,device:profileDevice,profile:profileId,token:token,version:v3.version,serial:playSerial}}
 function validVodCheckpointScope(scope){return !!(scope&&active&&playing&&chosen===scope.item&&profileDevice===scope.device&&profileId===scope.profile&&token===scope.token&&v3&&v3.version===scope.version&&playSerial===scope.serial)}
 function saveConfirmedVodCheckpoint(scope,row){if(!validVodCheckpointScope(scope)||!row||!Number.isFinite(row.position)||!Number.isFinite(row.duration)||row.position<0||row.duration<=0||row.position>row.duration||typeof row.completed!=='boolean'||(row.completed&&row.position<row.duration-.5))return false;return persistVodCheckpoint(scope.item,row.position,row.duration,row.completed,true)}
-function saveResume(force){if(!playing||!chosen||!resumeReady)return;var v=$('video'),pos=wvWebVodPosition(v),dur=wvWebVodDuration(v);if(v.seeking||v.classList&&v.classList.contains&&v.classList.contains('hidden'))return false;if(v._wvMetric&&(v._wvMetric.linearOnly||v._wvMetric.format==='TS nativo'&&(!v.seekable||!v.seekable.length)))return;return persistVodCheckpoint(chosen,pos,dur,(!v._wvWebVod&&v.ended)||pos>=dur-5,force)}
+function saveResume(force){if(!playing||!chosen||!resumeReady||wvParentalItem(chosen))return;var v=$('video'),pos=wvWebVodPosition(v),dur=wvWebVodDuration(v);if(v.seeking||v.classList&&v.classList.contains&&v.classList.contains('hidden'))return false;if(v._wvMetric&&(v._wvMetric.linearOnly||v._wvMetric.format==='TS nativo'&&(!v.seekable||!v.seekable.length)))return;return persistVodCheckpoint(chosen,pos,dur,(!v._wvWebVod&&v.ended)||pos>=dur-5,force)}
 var pendingEpisodeResume=null;
 function resumeItem(i){if(!active||!v3||i.version!==v3.version)return;var openStarted=Date.now(),copy=Object.assign({},i,{resumeAt:i.position});if(i.direct&&i.kind==='episode'){var key=resumeKey(i),previous=pendingEpisodeResume;if(key&&previous&&previous.key===key&&previous.serial===playSerial&&previous.token===token&&previous.profile===profileId&&previous.device===profileDevice&&previous.version===v3.version)return;var serial=++playSerial,deviceToken=token,version=v3.version,profile=profileId,device=profileDevice,opening={key:key,serial:serial,token:deviceToken,profile:profile,device:device,version:version};pendingEpisodeResume=opening;function clearOpening(){if(pendingEpisodeResume===opening)pendingEpisodeResume=null}function valid(){return active&&v3&&v3.version===version&&serial===playSerial&&token===deviceToken&&profileId===profile&&profileDevice===device}function request(action,args){if(!valid())return Promise.reject(Error('Reprodução alterada'));return boundedCheck('xtream/'+action,Object.assign({token:deviceToken,version:version},args),30000)}request('resolve',{kind:'series',category:i.category,id:i.series_id}).then(function(d){if(!valid())return null;return request('episodes',{item_token:d.token,episode_id:i.id})}).then(function(rows){if(!rows||!valid())return;var ep=rows.find(function(e){return String(e.id)===String(i.id)});if(!ep)throw Error('Episódio indisponível nesta lista.');clearOpening();play(Object.assign(copy,ep,{direct:true,category:i.category,version:i.version,seriesName:i.seriesName}),openStarted)}).catch(function(e){clearOpening();if(valid()){details(copy);detailPlaybackStatus(playbackOpenMessage(e));if(!wvMovieRestoreFocus('detailPlay'))$('detailPlay').focus()}});return}play(copy,openStarted)}
 function historyReturnTarget(target,item){return !!(target&&item&&target.isConnected&&target.classList&&(target.classList.contains('continueTile')||target.classList.contains('recentHistoryTile'))&&target.dataset.personalKey&&target.dataset.personalKey===resumeKey(item))}
@@ -5353,12 +5517,39 @@ function screenHighDynamicRange(){try{return typeof matchMedia==='function'&&mat
 var wvLiveOpenTimer=null;
 function clearLiveOpenToast(){clearTimeout(wvLiveOpenTimer);var n=$('wvLiveOpenTime');if(n)n.remove()}
 function showLiveOpenTime(ms){clearLiveOpenToast();var n=el('div','','Canal aberto em '+(ms/1000).toFixed(1).replace('.',',')+'s');n.id='wvLiveOpenTime';n.setAttribute('role','status');$('play').appendChild(n);wvLiveOpenTimer=setTimeout(clearLiveOpenToast,3000)}
+// A playing event can arrive from audio before the video has a frame. On
+// recent engines wait for a presented frame; older TV WebViews expose only
+// media readiness and decoded dimensions. Neither proves the provider is
+// showing the requested programme (it may send its own holding slate).
+function wvWaitLiveFrame(v,valid,ready){
+ var done=false,frame=null,modern=typeof v.requestVideoFrameCallback==='function',events=['loadeddata','canplay','playing','timeupdate'];
+ function clean(){
+  events.forEach(function(event){v.removeEventListener(event,check)});
+  if(frame!==null&&typeof v.cancelVideoFrameCallback==='function'){try{v.cancelVideoFrameCallback(frame)}catch(e){}}
+  frame=null
+ }
+ function confirmed(){
+  if(done)return false;
+  if(!valid()){done=true;clean();return false}
+  if(v.readyState<2||!(v.videoWidth>0)||!(v.videoHeight>0))return false;
+  done=true;clean();ready();return true
+ }
+ function check(){if(!modern)confirmed()}
+ function arm(){
+  if(done||!valid())return;
+  try{frame=v.requestVideoFrameCallback(function(){frame=null;if(!confirmed()&&!done)arm()})}
+  catch(e){modern=false;check()}
+ }
+ events.forEach(function(event){v.addEventListener(event,check)});
+ if(modern)arm();
+ return function(){done=true;clean()}
+}
 function attachMedia(v,url,isLive,onMessage,onFailure,forceLibrary,opening){detachMedia(v,url);if(!isLive&&chosen&&chosen._wvWebVod&&chosen._wvWebVod.url===url)v._wvWebVod=chosen._wvWebVod;var liveStarted=opening&&opening.liveStarted!=null?opening.liveStarted:performance.now();var tvTicket=tvRelayTicket(url);if(tvTicket)v._wvTvRelay={ticket:tvTicket,token:token};var epoch=v._wvMediaEpoch,prefs=preferences(),started=Date.now(),profile=bufferProfile(bootVodBuffer(prefs.buffer),isLive),effective=opening&&opening.liveProfile||isLive&&liveBufferProfile(),metric={format:'HTML5',waits:0,mode:effective?effective.id:bootVodBuffer(prefs.buffer),live:!!isLive,bufferAhead:null,maxBufferAhead:null,stallMs:0};if(!isLive&&chosen&&chosen._wvWebVodRoute&&wvWebVodContext&&wvNativeVodFor(chosen)===wvWebVodContext.g)metric.wvVod=wvWebVodDiagnosticText(wvWebVodContext);if(!isLive&&opening&&opening.audit){metric.retryCount=opening.audit.count;metric.retryCause=opening.audit.cause;metric.retryCauses=Array.isArray(opening.audit.recent)?opening.audit.recent.slice(-5):[]}if(v!==livePreview)lastMedia=metric;v._wvMetric=metric;
  var compatStartup=!isLive&&v._wvWebVod&&chosen._wvWebVodRoute==='Compatível / H.264'?
   {started:started,last:started,bytes:0,segments:0,limit:50000,idle:14000}:null;
  if(compatStartup)wvWebVodCompatPause(chosen,v._wvWebVod);
- v.classList.toggle('wv-live-cover',!!isLive&&prefs.fit==='cover');v._wvOpened=function(){v._wvOpened=null;if(!metric.wvVod||frameRequest===null){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null}if(v._wvMediaEpoch===epoch&&!failed){mediaLoadingState(v,'ready');metric.failure=null;metric.openMs=Date.now()-started;sampleResolution();if(metric.wvVod&&frameRequest===null&&typeof v.requestVideoFrameCallback!=='function'&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0){metric.firstFrameMs=metric.openMs;wvWebVodCatalogFrame(v,metric,chosen)}if(isLive&&wvPlayerPrefs.timing===true&&!(opening&&opening.managedLive&&opening.liveStarted==null))showLiveOpenTime(Math.max(0,performance.now()-liveStarted));if(!isLive&&prefs.timing)onMessage('Abertura: '+(metric.openMs/1000).toFixed(2)+' s')}};v.addEventListener('playing',v._wvOpened,{once:true});if(v===livePreview){v._wvPreviewFrame=function(){if(valid()&&!failed&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0)mediaLoadingState(v,'ready')};v.addEventListener('loadeddata',v._wvPreviewFrame);v.addEventListener('canplay',v._wvPreviewFrame)}var waitingSince=null,stallTimer=null,stallPosition=0,mediaRecoveryTimer=null,mediaRecovered=false,frameRequest=null;if(!isLive&&typeof v.requestVideoFrameCallback==='function'){try{frameRequest=v.requestVideoFrameCallback(function(){frameRequest=null;if(valid()&&!failed){var now=Date.now();metric.firstFrameMs=Math.max(0,now-started);if(metric.wvVod){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;wvWebVodCatalogFrame(v,metric,chosen)}if(opening&&Number.isFinite(opening.started))metric.actionFirstFrameMs=Math.max(metric.firstFrameMs,now-opening.started)}})}catch(e){}}function clearMediaRecovery(){clearTimeout(mediaRecoveryTimer);mediaRecoveryTimer=null}function sampleResolution(){if(!valid()||failed)return;var w=Number(v.videoWidth),h=Number(v.videoHeight);if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return;if(!metric.initialWidth){metric.initialWidth=w;metric.initialHeight=h}metric.width=w;metric.height=h}function sampleBuffer(){if(!valid())return;try{var t=v.currentTime,r=v.buffered,ahead=0;for(var n=0;n<r.length;n++){if(r.start(n)<=t&&r.end(n)>=t){ahead=Math.max(0,r.end(n)-t);break}}metric.bufferAhead=ahead;metric.maxBufferAhead=Math.max(metric.maxBufferAhead||0,ahead);
- if(compatStartup&&r.length)wvWebVodProgress(compatStartup,r.end(r.length-1)*1000,0,Date.now())}catch(e){}}function finishWaiting(){clearTimeout(stallTimer);stallTimer=null;if(waitingSince!==null){metric.stallMs+=Math.max(0,Date.now()-waitingSince);waitingSince=null}}function resumed(){clearMediaRecovery();finishWaiting();sampleBuffer();if(!isLive)sampleResolution()}v.onwaiting=function(){if(valid()&&!failed&&!v.paused&&!v.ended&&!v.seeking){metric.waits++;if(!(opening&&opening.managedLive)&&metric.openMs!==undefined&&waitingSince===null){waitingSince=Date.now();stallPosition=Number(v.currentTime);stallTimer=setTimeout(function(){stallTimer=null;if(!valid()||failed||v.paused||v.ended||v.seeking||v.readyState>=3||Math.abs(Number(v.currentTime)-stallPosition)>0.25){finishWaiting();return}fail('A reprodução ficou sem dados por muito tempo.',true,'STALL')},isLive&&cinemaOnly&&v!==livePreview?7000:20000)}sampleBuffer()}};if(!isLive)v.addEventListener('resize',sampleResolution);v.addEventListener('progress',sampleBuffer);v.addEventListener('playing',resumed);v.addEventListener('pause',finishWaiting);v.addEventListener('seeking',finishWaiting);v.addEventListener('ended',finishWaiting);v._wvBufferCleanup=function(){if(frameRequest!==null&&typeof v.cancelVideoFrameCallback==='function'){try{v.cancelVideoFrameCallback(frameRequest)}catch(e){}frameRequest=null}clearMediaRecovery();finishWaiting();if(!isLive)v.removeEventListener('resize',sampleResolution);v.removeEventListener('progress',sampleBuffer);v.removeEventListener('playing',resumed);v.removeEventListener('pause',finishWaiting);v.removeEventListener('seeking',finishWaiting);v.removeEventListener('ended',finishWaiting)};function valid(){return v._wvMediaEpoch===epoch}function msg(t){if(valid())onMessage(t)}var failed=false,remuxTried=false,remuxPending=false;function fail(t,transient,code){
+ v.classList.toggle('wv-live-cover',!!isLive&&prefs.fit==='cover');var liveFrameStop=null;v._wvOpened=function(){v._wvOpened=null;if(isLive)return;if(!metric.wvVod||frameRequest===null){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null}if(v._wvMediaEpoch===epoch&&!failed){mediaLoadingState(v,'ready');metric.failure=null;metric.openMs=Date.now()-started;sampleResolution();if(metric.wvVod&&frameRequest===null&&typeof v.requestVideoFrameCallback!=='function'&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0){metric.firstFrameMs=metric.openMs;wvWebVodCatalogFrame(v,metric,chosen)}if(!isLive&&prefs.timing)onMessage('Abertura: '+(metric.openMs/1000).toFixed(2)+' s')}};v.addEventListener('playing',v._wvOpened,{once:true});if(!isLive&&v===livePreview){v._wvPreviewFrame=function(){if(valid()&&!failed&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0)mediaLoadingState(v,'ready')};v.addEventListener('loadeddata',v._wvPreviewFrame);v.addEventListener('canplay',v._wvPreviewFrame)}var waitingSince=null,stallTimer=null,stallPosition=0,mediaRecoveryTimer=null,mediaRecovered=false,frameRequest=null;if(!isLive&&typeof v.requestVideoFrameCallback==='function'){try{frameRequest=v.requestVideoFrameCallback(function(){frameRequest=null;if(valid()&&!failed){var now=Date.now();metric.firstFrameMs=Math.max(0,now-started);if(metric.wvVod){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;wvWebVodCatalogFrame(v,metric,chosen)}if(opening&&Number.isFinite(opening.started))metric.actionFirstFrameMs=Math.max(metric.firstFrameMs,now-opening.started)}})}catch(e){}}function clearMediaRecovery(){clearTimeout(mediaRecoveryTimer);mediaRecoveryTimer=null}function sampleResolution(){if(!valid()||failed)return;var w=Number(v.videoWidth),h=Number(v.videoHeight);if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return;if(!metric.initialWidth){metric.initialWidth=w;metric.initialHeight=h}metric.width=w;metric.height=h}function sampleBuffer(){if(!valid())return;try{var t=v.currentTime,r=v.buffered,ahead=0;for(var n=0;n<r.length;n++){if(r.start(n)<=t&&r.end(n)>=t){ahead=Math.max(0,r.end(n)-t);break}}metric.bufferAhead=ahead;metric.maxBufferAhead=Math.max(metric.maxBufferAhead||0,ahead);
+ if(compatStartup&&r.length)wvWebVodProgress(compatStartup,r.end(r.length-1)*1000,0,Date.now())}catch(e){}}function finishWaiting(){clearTimeout(stallTimer);stallTimer=null;if(waitingSince!==null){metric.stallMs+=Math.max(0,Date.now()-waitingSince);waitingSince=null}}function resumed(){clearMediaRecovery();finishWaiting();sampleBuffer();if(!isLive)sampleResolution()}v.onwaiting=function(){if(valid()&&!failed&&!v.paused&&!v.ended&&!v.seeking){metric.waits++;if(!(opening&&opening.managedLive)&&metric.openMs!==undefined&&waitingSince===null){waitingSince=Date.now();stallPosition=Number(v.currentTime);stallTimer=setTimeout(function(){stallTimer=null;if(!valid()||failed||v.paused||v.ended||v.seeking||v.readyState>=3||Math.abs(Number(v.currentTime)-stallPosition)>0.25){finishWaiting();return}fail('A reprodução ficou sem dados por muito tempo.',true,'STALL')},isLive&&cinemaOnly&&v!==livePreview?7000:20000)}sampleBuffer()}};if(!isLive)v.addEventListener('resize',sampleResolution);v.addEventListener('progress',sampleBuffer);v.addEventListener('playing',resumed);v.addEventListener('pause',finishWaiting);v.addEventListener('seeking',finishWaiting);v.addEventListener('ended',finishWaiting);v._wvBufferCleanup=function(){if(liveFrameStop){liveFrameStop();liveFrameStop=null}if(frameRequest!==null&&typeof v.cancelVideoFrameCallback==='function'){try{v.cancelVideoFrameCallback(frameRequest)}catch(e){}frameRequest=null}clearMediaRecovery();finishWaiting();if(!isLive)v.removeEventListener('resize',sampleResolution);v.removeEventListener('progress',sampleBuffer);v.removeEventListener('playing',resumed);v.removeEventListener('pause',finishWaiting);v.removeEventListener('seeking',finishWaiting);v.removeEventListener('ended',finishWaiting)};function valid(){return v._wvMediaEpoch===epoch}function msg(t){if(valid())onMessage(t)}var failed=false,remuxTried=false,remuxPending=false;function fail(t,transient,code){
  if(!valid()||failed||remuxPending)return;
  if(isLive&&ts&&tvTicket&&!remuxTried&&['FORMAT','DECODE','ENGINE'].indexOf(code)>=0&&
     (forceLibrary||metric.format==='mpegts.js'||metric.format==='HTML5')){
@@ -5381,6 +5572,12 @@ function attachMedia(v,url,isLive,onMessage,onFailure,forceLibrary,opening){deta
  }
  fail('A transmissão demorou para abrir.',true,'TIMEOUT')
 }
+if(isLive)liveFrameStop=wvWaitLiveFrame(v,function(){return valid()&&!failed&&!remuxPending},function(){
+ clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;
+ mediaLoadingState(v,'ready');metric.failure=null;metric.openMs=Date.now()-started;metric.firstFrameMs=metric.openMs;sampleResolution();
+ if(wvPlayerPrefs.timing===true&&!(opening&&opening.managedLive&&opening.liveStarted==null))showLiveOpenTime(Math.max(0,performance.now()-liveStarted));
+ if(opening&&typeof opening.onLiveFrame==='function')opening.onLiveFrame()
+});
 v._wvStartupTimer=setTimeout(checkStartup,compatStartup?compatStartup.idle:opening&&opening.startupLimit||25000);function start(){if(!valid()||failed)return;var promise=v.play();if(promise&&promise.catch)promise.catch(function(e){if(valid()&&e.name!=='AbortError'){if(e.name==='NotAllowedError'){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;metric.failure='AUTOPLAY';mediaLoadingState(v,'ready');msg('Pressione reproduzir para iniciar.')}else fail('Não foi possível iniciar a reprodução.',false)}})}
 var parsed;try{parsed=new URL(url);if(!/^https?:$/.test(parsed.protocol))throw Error()}catch(e){fail('Endereço de mídia inválido.',false,'ADDRESS');return}var path=parsed.pathname.toLowerCase(),hls=/\.m3u8$/.test(path),ts=/\.ts$/.test(path);
 if(location.protocol==='https:'&&parsed.protocol==='http:'){fail(cinemaOnly?'Não foi possível preparar o transporte seguro desta transmissão.':'Origem HTTP: utilize o player nativo MSX.',false,'HTTP');return}
@@ -5574,7 +5771,7 @@ function nativeTvPlayback(url,title,item){
   return false
  }catch(e){return false}
 }
-function play(i,openStarted){if(!active||!i)return;
+function play(i,openStarted){if(!active||!i)return;if(wvParentalItem(i)&&!wvParentalCanOpen()){wvParentalRequire(function(){play(i,openStarted)});return}if(wvParentalItem(i))wvParentalViewing=true;
  var firstOpen=typeof openStarted!=='number';
  if(firstOpen&&wvWebVodHasOpening(i))return;
  if(playing&&i.kind==='live'&&i.url&&liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.adopt(i))return;
@@ -5639,7 +5836,7 @@ function wvLegacyRender(c){
   buttons.appendChild(btn('Tentar novamente',function(){if(valid())render()}))
  }})
 }
-function pageV3(kind,category,q,cursor,lim){var args={token:token,version:v3.version,after:cursor||0,limit:Math.min(WV_CLIENT_PAGE,lim||WV_CLIENT_PAGE)};if(kind)args.kind=kind;if(category)args.category=category;if(q)args.query=q;if(msxCinema)args.parental_filter=true;return post('catalog/page',args).then(function(d){d.items=d.items.map(function(i){i.group=i.category;i.version=d.version;return i});return d})}
+function pageV3(kind,category,q,cursor,lim){var args={token:token,version:v3.version,after:cursor||0,limit:Math.min(WV_CLIENT_PAGE,lim||WV_CLIENT_PAGE)};if(kind)args.kind=kind;if(category)args.category=category;if(q)args.query=q;if(msxCinema){args.parental_filter=true;if(msxRestrictedLabel(category))args.adult_category=true}return post('catalog/page',args).then(function(d){d.items=d.items.map(function(i){i.group=i.category;i.version=d.version;return i});return d})}
 function resetPage(){after=0;history=[]}
 function directPost(action,args){return post('xtream/'+action,Object.assign({token:token,version:v3.version},args))}
 function renderDirect(returnLive){if(!active||playing||!v3||!v3.direct)return;var serial=++requestSerial,c=$('content');homeTourCancel();c.textContent='';function valid(){return serial===requestSerial&&active&&v3&&v3.direct&&!playing}
@@ -5841,6 +6038,8 @@ function mountMsxVod(c,kind){
  function enterCategory(button){
   if(!valid()||!button)return;
   var id=button.dataset.vodCategory;
+  if(button._wvAdult&&!wvParentalCanOpen()){wvParentalRequire(function(){enterCategory(button)},valid);return}
+  if(button._wvAdult)wvParentalViewing=true;
   if(activeControl()!==button)msxVodCategoryFocus(view,button);
   if(id==='search'){openSearch(button);return}
   categoryEntry={node:button,id:id};
@@ -5932,7 +6131,8 @@ function mountMsxVod(c,kind){
   generation++;if(dataController)dataController.abort();dataController=typeof AbortController==='function'?new AbortController():null;
   cancelDetails();activeKey='';flight=Object.create(null);pages=Object.create(null);
   positioned=false;indexError=false;staging=true;partialAll=false;count=0;requested=reveal?last:-1;
-  if(displayedRestricted)replaceTrack();
+  if(displayedRestricted){replaceTrack();pages=Object.create(null);rows=Object.create(null);cards=Object.create(null);detailCache.clear();memories=Object.create(null)}
+  displayedRestricted=false;
   viewport.setAttribute('aria-busy','true');track.setAttribute('aria-hidden','true');track.inert=true;
   Object.keys(cards).forEach(function(k){cards[k].tabIndex=-1});
   status.removeAttribute('data-partial');
@@ -5950,7 +6150,7 @@ function mountMsxVod(c,kind){
   staging=false;track.inert=false;track.removeAttribute('aria-hidden');
   count=total;last=Math.max(0,Math.min(last,count-1));
   rowFirst=Math.min(Math.max(0,Math.ceil(count/6)-2),rowFirst,Math.floor(last/6));
-  displayedRestricted=!!(byCategory[selected]&&byCategory[selected]._wvAdult);
+  displayedRestricted=displayedRestricted||!!(byCategory[selected]&&byCategory[selected]._wvAdult);
   viewport.removeAttribute('aria-busy');status.hidden=!!total;status.removeAttribute('data-partial');
   if(total)status.textContent='';
   else if(selected==='all'&&partialAll)status.textContent='Lista geral indisponível. Escolha uma categoria.';
@@ -5990,9 +6190,10 @@ function mountMsxVod(c,kind){
    partialAll=d.partial_all===true;syncSidebar();
    if(wvMovieUseCategory(view))return;
    pages[offset]=d.normalized||(d.items||[]).map(normalize);count=Math.max(0,Number(d.total)||0);
+   var adultPage=pages[offset].some(wvParentalItem);if(adultPage){displayedRestricted=true;wvParentalViewing=true}
    // Only bounded windows, already family-filtered by the server. Never keep
    // a restricted category or arbitrary searches in the cross-tab page cache.
-   if(!request.adult_category&&!request.query){
+   if(!request.adult_category&&!request.query&&!adultPage){
     queryPages.delete(cacheKey);
     queryPages.set(cacheKey,{version:version,normalized:pages[offset],total:count,partial_all:partialAll,cachedAt:catalogLoadedAt});
     if(queryPages.size>5){
@@ -6269,7 +6470,7 @@ function mountMsxVod(c,kind){
   tabSuspended=true;stopWatching();cancelDetails();clearTimeout(vodRevalidation);categoryEntry=null;
   var panel=msxVodView===view&&$('wvVodSearchDialog');if(panel)panel.remove();
   // A restricted category must not be visible while another selection loads.
-  if(displayedRestricted)replaceTrack();
+  if(displayedRestricted){replaceTrack();pages=Object.create(null);rows=Object.create(null);cards=Object.create(null);detailCache.clear();memories=Object.create(null)}
   clearDescendant();if(root.parentNode)root.remove();
   if(msxVodView===view){document.body.classList.remove('wvVodBrowse','wvVodMenu');msxVodView=null}
  }
@@ -6347,9 +6548,9 @@ var header=el('div','vodHeader'),headingBox=el('div','vodHeading');headingBox.ap
 var msg=el('p','caption vodCount','Carregando categorias…');msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');main.appendChild(msg);var grid=el('div','grid vodGrid');grid.setAttribute('aria-label','Títulos da categoria');main.appendChild(grid);var controls=el('div','toolbar vodPagination');main.appendChild(controls);shell.appendChild(sidebar);shell.appendChild(main);c.appendChild(shell);
 function restore(target){if(!valid()||!target)return;var focused=document.activeElement;if(focused===document.body||focused===c||!focused||!focused.isConnected)target.focus()}
 if(focus==='order')restore(order);
-directPost('categories',{kind:kind}).then(function(cats){if(!valid())return;if(!cats.length){msg.textContent='Nenhuma categoria disponível.';categoryCount.textContent='0 categorias';clearFilter.hidden=true;filter.disabled=true;return}if(!cats.some(function(x){return x.id===group}))group=cats[0].id;
-function drawCats(){catList.textContent='';var visible=cats.filter(function(x){return titleMatches(x.name,filter.value)});clearFilter.hidden=!filter.value;categoryCount.textContent=visible.length===cats.length?cats.length.toLocaleString('pt-BR')+' '+(cats.length===1?'categoria':'categorias'):visible.length.toLocaleString('pt-BR')+' de '+cats.length.toLocaleString('pt-BR')+' categorias';categoryWindow(catList,visible,function(cat){var selected=group===cat.id,b=btn('',function(){if(wvBackEnabled())wvBackFilter=current;group=cat.id;vodFocus='category';resetPage();render()},'categoryButton'+(selected?' selected':''));b.setAttribute('aria-pressed',selected?'true':'false');b.appendChild(el('span','vodCategoryName',cat.name));if(selected)b.appendChild(el('span','vodCategoryMark','›'));catList.appendChild(b)});if(!visible.length){catList.appendChild(el('p','caption','Nenhuma categoria encontrada.'))}}
-filter.disabled=false;clearFilter.disabled=false;clearFilter.onclick=function(){if(!valid())return;filter.value='';vodFilter='';drawCats();filter.focus()};function updateCategoryFilter(){if(!valid()||vodFilter===filter.value)return;vodFilter=filter.value;drawCats()}filter.oninput=updateCategoryFilter;filter.onchange=updateCategoryFilter;filter.addEventListener('compositionend',updateCategoryFilter);filter.addEventListener('keyup',function(e){if(!e.isComposing&&e.keyCode!==229)updateCategoryFilter()});filter.addEventListener('keydown',function(e){if(e.isComposing||e.keyCode===229)return;var key=normalizedRemoteKey(e);if(key==='Enter'||key==='ArrowDown'){e.preventDefault();e.stopPropagation();if(!e.repeat&&valid()){updateCategoryFilter();var target=catList.querySelector('.categoryButton');if(usableFocus(target))remoteFocus(target)}}});drawCats();if(focus==='category')restore(catList.querySelector('.selected'));var cat=cats.find(function(x){return x.id===group});heading.textContent=(vodOrder==='recent'?'Recém-adicionados · ':'')+cat.name;msg.textContent='Carregando conteúdos…';return directPost('page',{kind:kind,category:group,after:after,limit:60,order:vodOrder}).then(function(d){if(!valid())return;msg.textContent=d.items.length?(after+1).toLocaleString('pt-BR')+'–'+(after+d.items.length).toLocaleString('pt-BR')+' de '+d.count.toLocaleString('pt-BR')+' títulos':(vodOrder==='recent'?'Nenhum título com data de inclusão válida nos últimos 30 dias nesta categoria.':'Nenhum título nesta categoria.');d.items.forEach(function(i){i.direct=true;i.version=d.version;i.group=cat.name;grid.appendChild(tile(i))});if(history.length)controls.appendChild(btn('← Anterior',function(){after=history.pop();vodFocus='grid';render()}));if(d.next!==null)controls.appendChild(btn('Próxima página →',function(){history.push(after);after=d.next;vodFocus='grid';render()},'primary'));if(focus==='grid')restore(grid.querySelector('.tile')||order);else if(focus.indexOf('item:')===0){var key=focus.slice(5),target=Array.prototype.find.call(grid.querySelectorAll('.tile'),function(b){return b.dataset.itemKey===key});restore(target||grid.querySelector('.tile')||order)}})}).catch(function(e){if(valid()){msg.textContent='Não foi possível carregar: '+e.message;controls.appendChild(btn('Tentar novamente',function(){vodFocus='grid';render()},'primary'))}})
+directPost('categories',{kind:kind}).then(function(cats){if(!valid())return;if(!cats.length){msg.textContent='Nenhuma categoria disponível.';categoryCount.textContent='0 categorias';clearFilter.hidden=true;filter.disabled=true;return}if(!cats.some(function(x){return x.id===group&&(!wvParentalItem(x)&&!msxRestrictedLabel(x.name)||wvParentalCanOpen())})){var family=cats.find(function(x){return !wvParentalItem(x)&&!msxRestrictedLabel(x.name)});group=family?family.id:''}
+function drawCats(){catList.textContent='';var visible=cats.filter(function(x){return titleMatches(x.name,filter.value)});clearFilter.hidden=!filter.value;categoryCount.textContent=visible.length===cats.length?cats.length.toLocaleString('pt-BR')+' '+(cats.length===1?'categoria':'categorias'):visible.length.toLocaleString('pt-BR')+' de '+cats.length.toLocaleString('pt-BR')+' categorias';categoryWindow(catList,visible,function(cat){var selected=group===cat.id,b=btn('',function(){function select(){if(wvBackEnabled())wvBackFilter=current;group=cat.id;vodFocus='category';resetPage();render()}if(wvParentalItem(cat)||msxRestrictedLabel(cat.name))wvParentalRequire(select,valid);else select()},'categoryButton'+(selected?' selected':''));b.setAttribute('aria-pressed',selected?'true':'false');b.appendChild(el('span','vodCategoryName',(wvParentalItem(cat)||msxRestrictedLabel(cat.name)?'🔒 ':'')+cat.name));if(selected)b.appendChild(el('span','vodCategoryMark','›'));catList.appendChild(b)});if(!visible.length){catList.appendChild(el('p','caption','Nenhuma categoria encontrada.'))}}
+filter.disabled=false;clearFilter.disabled=false;clearFilter.onclick=function(){if(!valid())return;filter.value='';vodFilter='';drawCats();filter.focus()};function updateCategoryFilter(){if(!valid()||vodFilter===filter.value)return;vodFilter=filter.value;drawCats()}filter.oninput=updateCategoryFilter;filter.onchange=updateCategoryFilter;filter.addEventListener('compositionend',updateCategoryFilter);filter.addEventListener('keyup',function(e){if(!e.isComposing&&e.keyCode!==229)updateCategoryFilter()});filter.addEventListener('keydown',function(e){if(e.isComposing||e.keyCode===229)return;var key=normalizedRemoteKey(e);if(key==='Enter'||key==='ArrowDown'){e.preventDefault();e.stopPropagation();if(!e.repeat&&valid()){updateCategoryFilter();var target=catList.querySelector('.categoryButton');if(usableFocus(target))remoteFocus(target)}}});drawCats();if(focus==='category')restore(catList.querySelector('.selected'));var cat=cats.find(function(x){return x.id===group});if(!cat){msg.textContent='Escolha uma categoria.';return}heading.textContent=(vodOrder==='recent'?'Recém-adicionados · ':'')+cat.name;msg.textContent='Carregando conteúdos…';return directPost('page',{kind:kind,category:group,after:after,limit:60,order:vodOrder,parental_filter:true,adult_category:wvParentalItem(cat)||msxRestrictedLabel(cat.name)}).then(function(d){if(!valid())return;msg.textContent=d.items.length?(after+1).toLocaleString('pt-BR')+'–'+(after+d.items.length).toLocaleString('pt-BR')+' de '+d.count.toLocaleString('pt-BR')+' títulos':(vodOrder==='recent'?'Nenhum título com data de inclusão válida nos últimos 30 dias nesta categoria.':'Nenhum título nesta categoria.');d.items.forEach(function(i){i.direct=true;i.adult=wvParentalItem(cat)||msxRestrictedLabel(cat.name)||i.adult===true;i.version=d.version;i.group=cat.name;grid.appendChild(tile(i))});if(history.length)controls.appendChild(btn('← Anterior',function(){after=history.pop();vodFocus='grid';render()}));if(d.next!==null)controls.appendChild(btn('Próxima página →',function(){history.push(after);after=d.next;vodFocus='grid';render()},'primary'));if(focus==='grid')restore(grid.querySelector('.tile')||order);else if(focus.indexOf('item:')===0){var key=focus.slice(5),target=Array.prototype.find.call(grid.querySelectorAll('.tile'),function(b){return b.dataset.itemKey===key});restore(target||grid.querySelector('.tile')||order)}})}).catch(function(e){if(valid()){msg.textContent='Não foi possível carregar: '+e.message;controls.appendChild(btn('Tentar novamente',function(){vodFocus='grid';render()},'primary'))}})
 }
 var livePreview=null,livePreviewSerial=0,livePreviewTimer=null,liveEpgTimer=null;
 var liveInfoTimer=null,liveInfoSerial=0,liveInfoRows=[],liveInfoSnapshot=null;
@@ -6476,7 +6677,7 @@ function liveUnifiedGroups(rows,remembered,identityFn){
  var id=identityFn||function(r){return r.id!==undefined?'id:'+r.id:r.seq!==undefined?'seq:'+r.seq:r};
  (rows||[]).forEach(function(row){
   if(!row||row.kind&&row.kind!=='live')return;
-  var info=liveUnifiedMeta(row.name,liveUnifiedCategory(row)),key=info.key;
+  var info=liveUnifiedMeta(row.name,liveUnifiedCategory(row)),key=row.station_key||info.key;
   if(!key)return;
   var group=map[key];
   if(!group){group={key:key,name:info.name,variants:[],_items:[]};map[key]=group;out.push(group)}
@@ -6502,7 +6703,7 @@ function liveUnifiedGroups(rows,remembered,identityFn){
 // Device, selected list and profile scope are captured by the view. Fullscreen
 // hides this DOM rather than reconstructing it; the video is always #video.
 var liveUnifiedView=null, liveUnifiedMemory={scope:'',choices:Object.create(null),extras:Object.create(null),levels:Object.create(null),recent:[]};
-function liveUnifiedGroupKey(i){return i._wvUnifiedKey||liveUnifiedKey(i.name,i.group||i.category)}
+function liveUnifiedGroupKey(i){return i.station_key||i._wvUnifiedKey||liveUnifiedKey(i.name,i.group||i.category)}
 function liveUnifiedScoped(item){return !!(item&&item.kind==='live'&&item._wvUnifiedKey&&liveUnifiedView&&liveUnifiedView.valid())}
 function liveUnifiedItem(group,raw,seen,manual){
  return Object.assign({},raw,{_wvUnifiedKey:group.key,_wvUnifiedVariants:group.variants,_wvUnifiedStable:itemKey(group.primary),
@@ -6624,7 +6825,7 @@ function liveWatchdog(v,valid,threshold,fault,ready){
 }
 function wvLiveCategoryEntry(row){
  var id=String(row.id),raw=String(row.name==null?id:row.name);
- return {id:id,rawName:raw,name:row.display_name||wvCategoryLabel(raw),key:'cat:'+id,catKey:row.cat_key||null,providerCount:row.count}
+ var adult=row.adult===true||msxRestrictedLabel(raw);return {id:id,rawName:raw,name:(adult?'🔒 ':'')+(row.display_name||wvCategoryLabel(raw)),adult:adult,key:'cat:'+id,catKey:row.cat_key||null,providerCount:row.count}
 }
 function wvCategoryLabel(value){
  var raw=String(value==null?'':value);
@@ -6680,7 +6881,8 @@ function liveUnifiedGrid(c){
  }
  var session=liveUnifiedMemory,data=Object.create(null),byKey=Object.create(null),totalUnified=0,cats=[],catButtons=Object.create(null),currentGroups=[],mode='',mobileFilter=false,term='',displayStart=0,selected=null,selectedRaw=null,navReturn=null,categoryFocus=null,backgroundIndex=0,backgroundBusy=false,redrawTimer=null,focusTimer=null,queued=null,activeRow=null,channelFocus=null,lastVertical=-Infinity,verticalKey='',menuOpen=false,disposed=false,previewIntent=0;
  var categoryEpoch=0,categoryTimer=0,categoryBackgroundTimer=0,categoryCoolingUntil=0,categoryQueue=[],categoryRunning=false,categoryDeferred=[],categoryNotice=null,categoryRetryPage=null;
- var loadedCategoryKeys=[],autoCategoryPages=3,liveRemoteSearch=[],liveRemoteSearchCursor=null,liveRemoteSearchBusy=false,liveRemoteSearchTimer=0;
+ var allCat={id:null,key:"all",rawName:"Todos",name:"Todos",synthetic:true},pageAdvance=null;
+ var loadedCategoryKeys=[],autoCategoryPages=1,liveRemoteSearch=[],liveRemoteSearchCursor=null,liveRemoteSearchBusy=false,liveRemoteSearchTimer=0;
  var managed=false,playbackGeneration=0,channelStamp=0,unwatch=null,reconnectTimer=null,healthTimer=null,
   failureCount=0,faultStreak=Object.create(null),forceAttempt=Object.create(null),externalPending=false,recentHealthy=0,healthText='',liveUnavailable=false,liveRetryNotBefore=0,liveRetryReason='',resizeObserver=null,formatOverride=null,liveStarted=null;
  var shell=el('section','wvUnifiedShell'),bar=el('header','wvLiveContext'),brand=el('span','brand','Who'),headline=el('h1','','Ao vivo'),catTitle=el('span','','Ao vivo'),catTotal=el('small','',''),aside=el('div','wvLiveContextAside'),clock=el('time','');
@@ -6768,7 +6970,7 @@ function liveUnifiedGrid(c){
    active={groups:order.rows,category:id,name:catTitle.textContent,total:order.rows.length,providerNumbers:order.provider}
   }
   return Object.assign(active,{
-  categories:[{id:'all',name:'Todos',count:Object.keys(data).length===cats.length?totalUnified:null}].concat(cats.map(function(cat){return {id:cat.id,name:cat.name,count:data[cat.key]?groups(data[cat.key]).length:typeof cat.providerCount==='number'?cat.providerCount:null}})),
+  categories:[{id:'all',name:'Todos',count:typeof allCat.total==='number'?allCat.total:null}].concat(cats.map(function(cat){return {id:cat.id,name:cat.name,count:typeof cat.total==='number'?cat.total:typeof cat.providerCount==='number'?cat.providerCount:null}})),
   load:function(id){if(!valid())return Promise.reject(Error('Grade alterada'));var cat=cats.find(function(c){return String(c.id)===String(id)});if(cat)return load(cat).then(function(rows){return categoryInfo(cat,rows)});if(id!=='all')return Promise.reject(Error('Categoria não encontrada'));return Promise.resolve(categoryInfo(null,catalogRows()))}
  })}
  function valid(){return !disposed&&liveUnifiedView===view&&shell.isConnected&&active&&current==='live'&&!query&&token===deviceToken&&v3&&v3.version===version&&[profileDevice,profileId,rev].join('|')===scope}
@@ -6783,15 +6985,15 @@ function liveUnifiedGrid(c){
   rows.forEach(function(r){var key=forceKey(r);if(!extras[key]&&session.extras[key]){extras[key]=true;all=all.concat(session.extras[key])}});
   return liveUnifiedGroups(all,function(key){return session.choices[key]},itemKey)
  }
- function catalogRows(){return cats.reduce(function(out,cat){return out.concat(data[cat.key]||[])},[])}
- function liveFavs(){return Object.keys(favs).map(function(k){return favs[k]}).filter(function(r){return r&&r.kind==='live'&&r.version===version})}
+ function catalogRows(){return cats.reduce(function(out,cat){return out.concat(data[cat.key]||[])},(data.all||[]).slice())}
+ function liveFavs(){return Object.keys(favs).map(function(k){return favs[k]}).filter(function(r){return r&&r.kind==='live'&&r.version===version&&!wvParentalItem(r)})}
  function listFor(){
   if(mode==='recent'||mode==='fav'){
    var personal=mode==='recent'?session.recent:liveFavs(),found=Object.create(null),all=catalogRows();
    all.forEach(function(r){var key=forceKey(r);(found[key]||(found[key]=[])).push(r)});
    return personal.reduce(function(out,r){return out.concat(found[forceKey(r)]||[r])},[])
   }
-  if(mode==='all')return catalogRows();
+  if(mode==='all')return data.all||[];
   if(mode==='search'){
    var terms=term.toUpperCase().split(/\s+/).filter(Boolean);if(!terms.length)return [];
    var rows=catalogRows().concat(liveRemoteSearch),ordinal=Object.create(null);groups(rows).forEach(function(g,n){ordinal[g.key]=String(n+1)});
@@ -6806,16 +7008,16 @@ function liveUnifiedGrid(c){
  function updateCounts(){
   Object.keys(catButtons).forEach(function(key){
    var b=catButtons[key];
-   if(key==='all')b._wvCount.textContent=Object.keys(data).length===cats.length?String(totalUnified):'';
+   if(key==='all')b._wvCount.textContent=typeof allCat.total==='number'?String(allCat.total):'';
    else if(key==='recent')b._wvCount.textContent=String(groups(session.recent).length);
    else if(key==='fav')b._wvCount.textContent=String(groups(liveFavs()).length);
    else if(key==='search')b._wvCount.textContent=mode==='search'?String(groups(listFor()).length):'0';
    else if(data[key]){
     var page=cats.find(function(cat){return cat.key===key});
-    b._wvCount.textContent=page&&(page.next!=null||page.cursor>0)&&typeof page.providerCount==='number'?
+    b._wvCount.textContent=page&&typeof page.total==='number'?String(page.total):page&&(page.next!=null||page.cursor>0)&&typeof page.providerCount==='number'?
      String(page.providerCount):String(groups(data[key]).length)
    }
-   else {var cat=cats.find(function(c){return c.key===key});if(cat&&typeof cat.providerCount==='number')b._wvCount.textContent=String(cat.providerCount)}
+   else {var cat=cats.find(function(c){return c.key===key});if(cat&&typeof cat.total==='number')b._wvCount.textContent=String(cat.total);else if(cat&&typeof cat.providerCount==='number')b._wvCount.textContent=String(cat.providerCount)}
   });
   var picker=shell.querySelector('.wvLiveCategorySheet'),counts=picker&&picker._wvCategoryCounts;
   if(counts)Object.keys(counts).forEach(function(key){
@@ -6831,6 +7033,7 @@ function liveUnifiedGrid(c){
  [['recent','Recentes'],['fav','Favoritos'],['search','Pesquisar']].forEach(function(p){catButton(p[0],p[1])});
  categories.appendChild(el('hr','wvUnifiedDivider'));catButton('all','Todos');
  function remember(item){
+  if(wvParentalItem(item))return;
   var key=forceKey(item);
   var raw={kind:'live',direct:!!item.direct,id:item.id,seq:item.seq,category:item.category,group:item.group,version:item.version,name:item.name,_wvUnifiedKey:key};
   session.recent=[raw].concat(session.recent.filter(function(r){return forceKey(r)!==key})).slice(0,40);
@@ -6864,8 +7067,10 @@ function liveUnifiedGrid(c){
    if(!valid())return Promise.reject(Error('Grade alterada'));
    return new Promise(function(resolve,reject){
     cat.job={resolve:resolve,reject:reject,run:function(){
-     var args={token:token,version:version,kind:'live',category:cat.id,after:cursor||0,limit:WV_CLIENT_PAGE,
-      live_index:true,artwork_thumbs:true};
+     var args={token:token,version:version,kind:'live',after:cursor||0,limit:WV_CLIENT_PAGE,
+      live_index:true,artwork_thumbs:true,parental_filter:!cat.adult};
+     if(!cat.synthetic)args.category=cat.id;
+     if(cat.adult)args.adult_category=true;
      if(cat.catKey)args.cat_key=cat.catKey;
      return wvLiveCatalogRequest(direct?'xtream/page':'catalog/page',args,12000,valid)
     }};
@@ -6874,7 +7079,8 @@ function liveUnifiedGrid(c){
    }).then(function(d){
     if(!valid()||d.version!==version)throw Error('Lista alterada');
     if(!Array.isArray(d.items)||d.next!=null&&(!isFinite(Number(d.next))||Number(d.next)<=Number(cursor)))throw Error('Resposta inválida');
-    d.items.slice(0,WV_CLIENT_PAGE).forEach(function(r){rows.push(Object.assign({},r,{version:version,direct:direct,group:cat.rawName}))});
+    d.items.slice(0,d.live_index===true?WV_CLIENT_PAGE*8:WV_CLIENT_PAGE).forEach(function(r){rows.push(Object.assign({},r,{version:version,direct:direct,group:cat.synthetic?(r.category_name||r.category):cat.rawName,adult:r.adult===true||cat.adult===true}))});
+    if(d.live_index===true&&typeof d.count==='number'){cat.total=d.count;cat.sourceCount=d.source_count;cat.indexed=true}
     cat.cursor=cursor;cat.next=d.next==null?null:Number(d.next);
     if(direction===1){cat.history=cat.history||[];cat.history.push(previousCursor)}
     else if(direction===-1&&cat.history)cat.history.pop();
@@ -6898,7 +7104,7 @@ function liveUnifiedGrid(c){
    data[cat.key]=rows;var index=Object.create(null);
    rows.forEach(function(row){var key=forceKey(row);(index[key]||(index[key]=[])).push(row)});
    byKey[cat.key]=index;
-   if(Object.keys(data).length===cats.length)totalUnified=groups(catalogRows()).length;
+   if(cat.synthetic&&typeof cat.total==='number')totalUnified=cat.total;
    updateCounts();return rows
   },function(error){
    cat.flight=null;cat.job=null;cat.tries=(cat.tries||0)+1;
@@ -6910,32 +7116,12 @@ function liveUnifiedGrid(c){
   pumpCategories();return cat.flight
  }
  function populateAll(){
-  if(!valid()||playing||backgroundBusy||autoCategoryPages<=0)return;
-  var cat=cats[backgroundIndex],wait=0;
-  if(cat)backgroundIndex++;
-  else{
-   categoryDeferred=categoryDeferred.filter(function(row){return !Array.isArray(data[row.key])&&row.tries<3});
-   categoryDeferred.sort(function(a,b){return a.retryAt-b.retryAt});
-   if(!categoryDeferred.length)return;
-   wait=categoryDeferred[0].retryAt-Date.now();
-   if(wait>0){categoryBackgroundTimer=setTimeout(populateAll,wait);return}
-   cat=categoryDeferred.shift()
-  }
-  backgroundBusy=true;autoCategoryPages--;
-  load(cat).then(function(rows){
-   if(valid()&&!playing&&mode===cat.key&&categoryNotice===cat){
-    if(!rows.length){mobileFilter=false;setMode('all','Todos');showCategoryNotice(cat,'Nenhum canal nesta categoria.');return}
-    categoryNotice=null;categoryRetry.hidden=true;display(false)
-   }
-   if(valid()&&!playing&&(mode==='all'||mode==='search')){
-    clearTimeout(redrawTimer);redrawTimer=setTimeout(function(){if(valid()&&!playing&&(mode==='all'||mode==='search'))display(false)},100)
-   }
-  }).catch(function(){
-   if(cat.retryAt&&cat.tries<3&&categoryDeferred.indexOf(cat)<0)categoryDeferred.push(cat)
-  }).then(function(){
-   backgroundBusy=false;
-   if(valid()&&!playing&&autoCategoryPages>0)categoryBackgroundTimer=setTimeout(populateAll,direct?240:25)
-  })
+  if(!valid()||playing||backgroundBusy||Array.isArray(data.all)||allCat.tries>=3)return;
+  if(allCat.retryAt>Date.now()){categoryBackgroundTimer=setTimeout(populateAll,allCat.retryAt-Date.now());return}
+  backgroundBusy=true;
+  load(allCat).then(function(){if(valid()&&!playing&&mode==='all')display(false)}).catch(function(){
+   if(valid()&&!playing&&allCat.tries<3&&allCat.retryAt)categoryBackgroundTimer=setTimeout(populateAll,Math.max(0,allCat.retryAt-Date.now()))
+  }).then(function(){backgroundBusy=false})
  }
  function showCategoryNotice(cat,copy){
   categoryNotice=cat;status.hidden=false;status.textContent=copy;categoryRetry.hidden=false;
@@ -6958,13 +7144,17 @@ function liveUnifiedGrid(c){
   })
  }
  function setMode(key,name,restoring){
+  var protectedCat=cats.find(function(x){return x.key===key&&x.adult});
+  if(protectedCat&&restoring&&!wvParentalCanOpen()){setMode('all','Todos');return}
+  if(protectedCat&&!wvParentalCanOpen()){wvParentalRequire(function(){setMode(key,name,false)},valid);return}
+  if(protectedCat)wvParentalViewing=true;
   var epoch=++categoryEpoch;categoryNotice=null;categoryRetryPage=null;categoryRetry.hidden=true;
   clearTimeout(liveRemoteSearchTimer);liveRemoteSearch=[];liveRemoteSearchCursor=null;liveRemoteSearchBusy=false;
   show('detail',false);mode=key;displayStart=0;
   catTitle.textContent=name;
   Object.keys(catButtons).forEach(function(k){catButtons[k].classList.toggle('selected',key===k);catButtons[k].setAttribute('aria-pressed',String(key===k))});
-  var cat=cats.find(function(x){return x.key===key});
-  if(cat&&Array.isArray(data[key])&&!data[key].length){
+  var cat=key==='all'?allCat:cats.find(function(x){return x.key===key});
+  if(cat&&!cat.synthetic&&Array.isArray(data[key])&&!data[key].length){
    mobileFilter=false;setMode('all','Todos');showCategoryNotice(cat,'Nenhum canal nesta categoria.');return
   }
   display(false);
@@ -6973,7 +7163,7 @@ function liveUnifiedGrid(c){
    var savedPage=restoring&&session.lastCategoryPage&&session.lastCategoryPage.key===cat.key?session.lastCategoryPage:null;
    load(cat,true,0,savedPage).then(function(rows){
     if(!valid()||epoch!==categoryEpoch)return;
-    if(!rows.length||restoring&&!wvLiveInitialChannel(rows,session.lastChannel)){
+    if(!cat.synthetic&&(!rows.length||restoring&&!wvLiveInitialChannel(rows,session.lastChannel))){
      mobileFilter=false;setMode('all','Todos');
      if(!rows.length)showCategoryNotice(cat,'Nenhum canal nesta categoria.');
      return
@@ -6995,20 +7185,15 @@ function liveUnifiedGrid(c){
   var prior=document.activeElement,inChannels=channels.contains(prior),priorKey=inChannels&&prior.dataset.liveKey,currentKey=selected&&selected.key,
    priorIndex=inChannels?Array.prototype.indexOf.call(channels.children,prior):-1;
   activeRow=null;
-  var pageCat=cats.find(function(cat){return cat.key===mode}),
-      partialPage=!!(pageCat&&(pageCat.next!=null||pageCat.cursor>0)),
-      aggregateMissing=mode==='all'&&(Object.keys(data).length<cats.length||cats.some(function(cat){return cat.next!=null||cat.cursor>0}));
-  var pending=aggregateMissing&&(backgroundBusy||autoCategoryPages>0&&(backgroundIndex<cats.length||categoryDeferred.some(function(cat){
-    return !Array.isArray(data[cat.key])&&cat.tries<3
-   })))||liveRemoteSearchBusy||cats.some(function(cat){return cat.key===mode&&!Array.isArray(data[cat.key])});
+  var pageCat=mode==='all'?allCat:cats.find(function(cat){return cat.key===mode}),
+      pending=liveRemoteSearchBusy||!!(pageCat&&!Array.isArray(data[pageCat.key]));
   var ordered=wvLiveNumbers(groups(listFor()),channelNumber,mode.indexOf('cat:')===0);
   currentGroups=ordered.rows;
-  categoryTrigger.textContent=catTitle.textContent+(pending||aggregateMissing||partialPage?'':' '+currentGroups.length);
-  catTotal.textContent=pending?'':partialPage?' · '+currentGroups.length+' canais nesta página':
-   aggregateMissing?(currentGroups.length?' · '+currentGroups.length+' canais carregados':''):' · '+currentGroups.length+' canais';
+  var total=pageCat&&typeof pageCat.total==='number'?pageCat.total:currentGroups.length;
+  categoryTrigger.textContent=catTitle.textContent+(pending||pageCat&&(pageCat.next!=null||pageCat.cursor>0)?'':' '+total);
+  catTotal.textContent=pending?'':' · '+total+' canais';
   if(!categoryNotice)status.hidden=!!currentGroups.length;
   if(!currentGroups.length&&!categoryNotice)status.textContent=pending?'Carregando canais…':
-    mode==='all'&&Object.keys(data).length<cats.length?'Consulta incompleta. Selecione uma categoria para tentar novamente.':
     (mode==='search'&&!term)?'Digite o nome de um canal.':'Nenhum canal encontrado.';
   var pool=Object.create(null),keep=[],focus=null;
   Array.prototype.forEach.call(channels.querySelectorAll('.channelButton'),function(b){pool[b.dataset.liveKey]=b});
@@ -7028,16 +7213,16 @@ function liveUnifiedGrid(c){
     if(logo)b._wvLogo.appendChild(coverImage(logo))
    }
    b.setAttribute('aria-label',g.name);b.setAttribute('aria-pressed',String(currentKey===g.key));b.classList.toggle('selected',currentKey===g.key);if(currentKey===g.key)activeRow=b;
-   b._wvNumber.textContent=ordered.provider?String(Number(channelNumber(g.selected))):String(displayStart+index+1);b._wvName.textContent=g.name;paintRow(b);
+   b._wvNumber.textContent=ordered.provider?String(Number(channelNumber(g.selected))):String((pageCat&&pageCat.cursor||0)+displayStart+index+1);b._wvName.textContent=g.name;paintRow(b);
    b._wvQuality.textContent=currentKey===g.key&&selectedRaw?liveUnifiedMeta(selectedRaw.name,selectedRaw.group||selectedRaw.category).label||g.quality:g.quality||'';
    keep.push(b);if(channels.children[index]!==b)channels.insertBefore(b,channels.children[index]||null);
    if(priorKey===g.key||refocus&&currentKey===g.key)focus=b
   });
   Array.prototype.slice.call(channels.children).forEach(function(b){if(keep.indexOf(b)<0)b.remove()});
-  var allNext=mode==='all'&&cats.find(function(cat){return Array.isArray(data[cat.key])&&cat.next!=null});
+  pageAdvance=null;
   function loadVisible(cat,step){
    var epoch=categoryEpoch;
-   load(cat,true,step).then(function(){if(valid()&&!playing&&epoch===categoryEpoch){categoryNotice=null;categoryRetryPage=null;categoryRetry.hidden=true;displayStart=0;display(false);var first=channels.querySelector('.channelButton');if(first)liveGridFocus(first,channels)}},function(){
+   load(cat,true,step).then(function(){if(valid()&&!playing&&epoch===categoryEpoch){categoryNotice=null;categoryRetryPage=null;categoryRetry.hidden=true;displayStart=0;display(false);var first=step<0?Array.prototype.slice.call(channels.querySelectorAll('.channelButton')).pop():channels.querySelector('.channelButton');if(first)liveGridFocus(first,channels)}},function(){
     if(valid()&&!playing&&epoch===categoryEpoch){categoryRetryPage=function(){loadVisible(cat,step)};showCategoryNotice(cat,'Não foi possível carregar a página de canais.')}
    })
   }
@@ -7050,14 +7235,12 @@ function liveUnifiedGrid(c){
   if(currentGroups.length>displayStart+WV_CLIENT_PAGE)channels.appendChild(btn('Mais canais',function(){
    displayStart+=WV_CLIENT_PAGE;display(false);var first=channels.querySelector('.channelButton');if(first)liveGridFocus(first,channels)
   }));
-  else if(pageCat&&pageCat.next!=null||allNext||mode==='all'&&backgroundIndex<cats.length||
-          mode==='search'&&liveRemoteSearchCursor!=null){
-   channels.appendChild(btn('Mais canais',function(){
+  else if(pageCat&&pageCat.next!=null||mode==='search'&&liveRemoteSearchCursor!=null){
+   pageAdvance=btn('Mais canais',function(){
     if(mode==='search'){searchLivePage(liveRemoteSearchCursor,categoryEpoch);return}
-    if(pageCat){loadVisible(pageCat,1);return}
-    if(backgroundIndex<cats.length&&!backgroundBusy){autoCategoryPages=1;populateAll();return}
-    if(allNext)loadVisible(allNext,1)
-   }))
+    if(pageCat&&!pageCat.flight)loadVisible(pageCat,1)
+   });
+   pageAdvance.classList.add('wvMoreChannels');channels.appendChild(pageAdvance)
   }
   if(!menuOpen&&inChannels){
    if(!focus&&priorIndex>=0)focus=keep[Math.min(priorIndex,keep.length-1)];
@@ -7067,7 +7250,7 @@ function liveUnifiedGrid(c){
   if(zap.length)rememberLiveChannels(zap,{category:categoryOf(zap[0]),name:catTitle.textContent,cursor:0,stack:[],next:null});
   updateCounts();scheduleRows();
   if(!selected&&currentGroups.length){
-   var first=wvLiveInitialChannel(currentGroups,session.lastChannel);
+   var first=wvLiveInitialChannel(mode==='all'?currentGroups.filter(function(g){return !g.variants.some(wvParentalItem)}):currentGroups,session.lastChannel);
    if(!first)return;
    var button=Array.prototype.find.call(channels.querySelectorAll('.channelButton'),function(b){return b.dataset.liveKey===first.key});
    openConfirmed(first,button,false);
@@ -7278,6 +7461,8 @@ function liveUnifiedGrid(c){
  }
  function openConfirmed(g,button,asFull){
   if(!valid()||!g||playing&&!asFull)return;
+  if(variantOrder(g).some(wvParentalItem)&&!wvParentalCanOpen()){wvParentalRequire(function(){openConfirmed(g,button,asFull)},valid);return}
+  if(variantOrder(g).some(wvParentalItem))wvParentalViewing=true;
   if(selected&&selected.key===g.key&&selectedRaw&&!playing&&!asFull){
    if(liveUnavailable){retryManaged();return}
    var video=$('video');if(video.paused&&video._wvMetric&&video._wvMetric.failure==='AUTOPLAY'){var promise=video.play();if(promise&&promise.catch)promise.catch(function(){});return}
@@ -7321,7 +7506,7 @@ function liveUnifiedGrid(c){
   if(!current())return;
   if(typeof liveOsdAttempt==='function')liveOsdAttempt(raw);
   beginFullLoading($('video'),selected&&selected.name||raw.name);
-  mediaLoadingState($('video'),'opening',failureCount?'Reconectando ('+failureCount+'/3)…':'Conectando transmissão…');
+  mediaLoadingState($('video'),'opening',failureCount?'Reconectando ('+failureCount+'/3)…':'Aguardando sinal de vídeo…');
   // Warm only the selected format, concurrently with authorization. No extra upstream probes.
   warmLiveMediaEngine(raw,formatOverride||livePlayerFormat(),!!forceAttempt[itemKey(raw)]);
   liveUnifiedAuthorize(raw,current,formatOverride).then(function(d){
@@ -7355,8 +7540,8 @@ function liveUnifiedGrid(c){
    if(current()&&v._wvMetric&&v._wvMetric.failure==='AUTOPLAY'){healthText=text;renderHealth()}
   },function(){
    if(current())recover(item,gen,v._wvMetric&&v._wvMetric.failure||'NETWORK',v._wvMetric&&v._wvMetric.relayWait)
-  },force,{managedLive:true,liveProfile:profile,liveStarted:liveStarted,startupLimit:profile.timeoutMs,hlsChoice:liveUnifiedHlsChoice(item)});
-  if(current())unwatch=liveWatchdog(v,current,profile.stallMs,function(reason){recover(item,gen,reason)},ready);
+  },force,{managedLive:true,liveProfile:profile,liveStarted:liveStarted,startupLimit:profile.timeoutMs,hlsChoice:liveUnifiedHlsChoice(item),onLiveFrame:ready});
+  if(current())unwatch=liveWatchdog(v,current,profile.stallMs,function(reason){recover(item,gen,reason)},function(){});
  }
  function recover(raw,gen,reason,rateDelay){
   if(!valid()||!managed||gen!==playbackGeneration)return;
@@ -7592,6 +7777,7 @@ function liveUnifiedGrid(c){
    if(!verticalStep(e,key))return true;
    var job=liveFocusJob,from=job&&job.from===a?job.to:a,
        next=neighbor(from,key==='ArrowDown'?1:-1);
+   if(col===middle&&key==='ArrowDown'&&next===pageAdvance&&!e.repeat){pageAdvance.click();return true}
    if(next){
     liveFocusJob={from:a,to:next,port:col===middle?channels:categories};
     if(!liveFocusFrame)liveFocusFrame=requestAnimationFrame(flushLiveFocus)
@@ -7614,7 +7800,7 @@ function liveUnifiedGrid(c){
   cats.forEach(function(cat){catButton(cat.key,cat.name)});
   var initial=session.lastCategory!=null&&cats.find(function(cat){return cat.id===String(session.lastCategory)});
   if(initial)setMode(initial.key,initial.name,true);else setMode('all','Todos');
-  if(cats.length)categoryBackgroundTimer=setTimeout(populateAll,25);
+  if(cats.length&&mode!=='all')categoryBackgroundTimer=setTimeout(populateAll,25);
   if(!menuOpen&&!shell.contains(document.activeElement))liveGridFocus(catButtons.recent,categories)
  }).catch(function(){if(valid())status.textContent='Não foi possível listar os canais.'})
 }
@@ -8972,8 +9158,8 @@ function homeRequest(kind,again){
  return entry.result
 }
 function msxRestrictedLabel(value){
- var text=typeof value==='string'?value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/_/g,' ').toLowerCase():'';
- return /\b(?:adult[oa]s?|adults?|xxx+|only\s*fans|brasileirinh[ao]s?|eroti(?:c|co|ca|cs|cos|cas)|porn(?:o|os|ografia|ography|ographic)?|sex)\b|(?:^|[^a-z0-9])\+\s*18(?!\d)|(?:^|[^0-9])18\s*\+(?![a-z0-9])/.test(text)
+ var text=typeof value==='string'?(value.normalize?value.normalize('NFKD'):value).replace(/[\u0300-\u036f]/g,'').replace(/_/g,' ').toLowerCase():'';
+ return /(?:^|\s)\[18\](?:$|\s)|\b(?:classificacao 18|18 anos)\b|\b(?:adult[oa]s?|adults?|xxx+|only\s*fans|brasileirinh[ao]s?|eroti(?:c|co|ca|cs|cos|cas)|porn(?:o|os|ografia|ography|ographic)?|sex)\b|(?:^|[^a-z0-9])\+\s*18(?!\d)|(?:^|[^0-9])18\s*\+(?![a-z0-9])/.test(text)
 }
 function msxFamilyItem(i){
  return !!i&&i.adult!==true&&![i.category_name,i.category,i.group].some(msxRestrictedLabel)&&
@@ -9359,7 +9545,7 @@ var msg=el('p','caption episodeStatus','Carregando temporadas…');msg.setAttrib
 function valid(){return serial===requestSerial&&!playing&&sameEpisodeScope(scope)}
 boundedCheck('xtream/episodes',{token:scope.token,version:scope.version,item_token:i.token},30000).then(function(rows){
 if(!valid())return;var seasons=Object.create(null);
-rows.forEach(function(e){e.direct=true;e.group='Temporada '+e.season;e.version=i.version;e.category=i.category;e.seriesName=i.name;homeApplySavedArt(e,i);if(e.backdrop)e.snapshot_backdrop=e.backdrop;(seasons[e.season]||(seasons[e.season]=[])).push(e)});
+rows.forEach(function(e){e.direct=true;e.adult=wvParentalItem(i)||e.adult===true;e.group='Temporada '+e.season;e.version=i.version;e.category=i.category;e.seriesName=i.name;homeApplySavedArt(e,i);if(e.backdrop)e.snapshot_backdrop=e.backdrop;(seasons[e.season]||(seasons[e.season]=[])).push(e)});
 var keys=Object.keys(seasons).sort(function(a,b){return Number(a)-Number(b)});
 if(!keys.length){msg.textContent='Nenhum episódio disponível.';return}
 var left=el('aside','seasonColumn'),tabs=el('div','seasonTabs'),right=el('section','episodeColumn'),heading=el('h2','episodeHeading'),eps=el('div','episodeList');
@@ -9397,7 +9583,7 @@ drawOptions('',Math.floor(Math.max(0,categoryNames.indexOf(group))/40)*40);
 sel.onchange=function(){
  var step=Number(sel.options[sel.selectedIndex].dataset.step);
  if(step){drawOptions(field?field.value.trim():'',categoryOffset+step);sel.focus();return}
- if(wvBackEnabled())wvBackFilter=sel.value?current:'';group=sel.value;resetPage();render()
+ var wanted=sel.value;function select(){if(wvBackEnabled())wvBackFilter=wanted?current:'';group=wanted;resetPage();render()}if(msxRestrictedLabel(wanted)){sel.value=group;wvParentalRequire(select,valid)}else select()
 };
 bar.appendChild(sel);if(cinemaOnly&&!query&&(kind==='movie'||kind==='series')){
 var field=el('input','search categoryFilter');field.placeholder='Filtrar categorias';field.setAttribute('aria-label','Filtrar categorias');field.title='Filtre categorias. Para pesquisar títulos, use a lupa.';
@@ -9994,7 +10180,7 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
  });
  registration.then(function(){if(cinemaExitCommitted)return;var data={token:token,catalog:false,supports_v3:true,supports_xtream:true,home_warmup:msxCinema&&!wvEntryGate,parental_filter:msxCinema,playlist_expiry:true,entry_diagnostics:true,catalog_gate:true};return licenseCheck(data,signal,entryLimit(8000)).catch(function(e){if(cinemaExitCommitted||!active||full||e.invalidDevice||e.code&&[502,503,504].indexOf(e.code)<0)throw e;return licenseCheck(data,signal)})}).then(function(d){return full?d:tvIdleStatus(d)}).then(function(d){
  entryLookup=d;
- if(d&&d.code)homeSnapshotRevoke(d.code,d.status==='active'&&!d.playlist_detached&&d.catalog_v3?d.revision:'',String(d.playlist_id||''),d.force_logout_at);
+ if(d&&d.code){wvParentalSyncCache(d);homeSnapshotRevoke(d.code,d.status==='active'&&!d.playlist_detached&&d.catalog_v3?d.revision:'',String(d.playlist_id||''),d.force_logout_at)}
  if(wvEntryGate&&(!d||d.status!=='active'||d.playlist_detached)){
   wvLinkedClear();$('content').textContent=''
  }
@@ -10093,7 +10279,7 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
   if(d.catalog_v3)androidEntryFeedback('Lista encontrada! Carregando...');
   if(wvEntryStorageFault)wvEntryReport('Armazenamento indisponível; sessão temporária neste aparelho.')
  }
- updateEntryTitle(d);$('device').textContent='TV '+(androidNativeMac||d.mac||d.code);refreshExpiry(d);if(!active){homeCoverCancel();homeTourCancel();wvHomeView=null;$('content').textContent='';wvCatalogBootStarted=0;wvLinkedClear();if(was){bootEpoch++;bootCloseNative()}WvHomePreload.abort(true);premiumEntryLogin(false);stop();lastMedia={};show('detail',false);show('activation',true);show('catalog',false);chosen=null;$('state').textContent=({pending:d.pairing_state==='awaiting_activation'?'Vínculo recebido. Aguardando ativação no painel.':'Aguardando configuração de lista.',expired:'A configuração do dispositivo precisa ser atualizada.',blocked:'Dispositivo bloqueado.'}[d.status]||'Aguardando');if(androidMinimal){androidEntryFeedback(d.status==='pending'?'':$('state').textContent);if(d.status==='pending')androidOfferRecovery()}items=[];v3=null;rev='';return}licenseInfo=d;entryStage='home';initProfiles(d.code);applyScreen();
+ if(!active||rev&&d.revision&&rev!==d.revision)wvParentalClear(false);updateEntryTitle(d);$('device').textContent='TV '+(androidNativeMac||d.mac||d.code);refreshExpiry(d);if(!active){homeCoverCancel();homeTourCancel();wvHomeView=null;$('content').textContent='';wvCatalogBootStarted=0;wvLinkedClear();if(was){bootEpoch++;bootCloseNative()}WvHomePreload.abort(true);premiumEntryLogin(false);stop();lastMedia={};show('detail',false);show('activation',true);show('catalog',false);chosen=null;$('state').textContent=({pending:d.pairing_state==='awaiting_activation'?'Vínculo recebido. Aguardando ativação no painel.':'Aguardando configuração de lista.',expired:'A configuração do dispositivo precisa ser atualizada.',blocked:'Dispositivo bloqueado.'}[d.status]||'Aguardando');if(androidMinimal){androidEntryFeedback(d.status==='pending'?'':$('state').textContent);if(d.status==='pending')androidOfferRecovery()}items=[];v3=null;rev='';return}licenseInfo=d;entryStage='home';initProfiles(d.code);applyScreen();
  // Temporary verification closed the visible session, not its profile.
  // After an authenticated check of the same revision, resume navigation
  // without reopening the first-launch picker or marking the catalogue inert.
@@ -12287,6 +12473,11 @@ function tvPick(){
  return targets[0]||null
 }
 function tvPaint(n,poster){
+ // The video, canvas and virtual focus hosts still own keyboard input;
+ // only interactive controls receive a painted cursor. In particular never
+ // mark a fullscreen media surface (perf-lite paints every marked element).
+ if(n&&!/^(BUTTON|INPUT|SELECT|TEXTAREA|A)$/.test(n.tagName||'')&&
+    !/^(button|option|menuitem|tab|slider|checkbox|switch|radio)$/.test(n.getAttribute&&n.getAttribute('role')||''))n=null;
  if(n===tvPainted)return;
  if(tvPainted){tvPainted.classList.remove('tv-focused','tv-poster-focused');tvPainted.removeAttribute('data-tv-focus')}
  tvPainted=n||null;
@@ -13756,6 +13947,7 @@ def init():
     with connect() as c:
         c.execute('CREATE TABLE IF NOT EXISTS devices(code TEXT PRIMARY KEY, tokenhash TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT "", expires INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, playlist TEXT NOT NULL DEFAULT "[]", seen INTEGER NOT NULL)')
         multi.migrate(c)
+        parental.migrate(c)
         mac_password.migrate(c)
         movie_favorites.migrate(c)
         c.execute("""CREATE TABLE IF NOT EXISTS android_device_recovery (
@@ -14043,6 +14235,7 @@ def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, pare
         batch=store.page(owner,kind=kind,limit=100,version=revision,home_metadata=not tokenize or provider_artwork,
                          parental_filter=parental_filter,include_relay_art=provider_artwork,group_series=True,**options)
         for row in batch['items']:
+            if parental_filter and row.get('adult'):continue
             if provider_artwork and not row.get('logo') and row.get('_relay_logo'):
                 row['logo']=row['_relay_logo']
             candidates[row['seq']]=row
@@ -14705,7 +14898,8 @@ class Handler(BaseHTTPRequestHandler):
             now=int(time.time())
             if not device or device['archived'] or device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,row.device,now):
                 return False
-            if (row.native or row.mode=='legacy') and row.force_logout_at!=device['force_logout_at']:return False
+            if hasattr(row,'parental_generation') and not parental.media_permitted(c,row.device,row.parental_generation,row.parental_adult,row.parental_expires,now):return False
+            if (row.native or row.mode=='legacy' or getattr(row,'parental_adult',False)) and row.force_logout_at!=device['force_logout_at']:return False
             if row.mode=='legacy':
                 counter=c.execute('SELECT legacy_playlist_revision FROM android_device_cloud WHERE device=?',(row.device,)).fetchone()
                 if str(counter[0] if counter else 0)!=row.revision:return False
@@ -14720,6 +14914,63 @@ class Handler(BaseHTTPRequestHandler):
                 return row.owner==row.device and not current and not db.execute(
                     'SELECT 1 FROM removed_primary WHERE device=?',(row.device,)).fetchone()
         return bool(current and current['mode']=='m3u' and current['id']==row.revision)
+
+    def parental_binding(self,device,owner,revision=None):
+        if not CATALOG_V3 or not owner:return None
+        with CATALOG_V3.store.connect() as db:
+            current=CATALOG_V3._active(db,owner)
+        if current:
+            actual=current['id']
+        elif owner==device['code'] and not CATALOG_V3.primary_removed(owner):
+            with connect() as db:
+                row=db.execute('SELECT playlist FROM devices WHERE code=?',(owner,)).fetchone()
+            actual=digest(row['playlist']) if row and row['playlist']!='[]' else None
+        else:actual=None
+        if not actual or revision is not None and revision!=actual:return None
+        return (owner,actual,str(device['force_logout_at']))
+
+    def parental_access(self,device,owner,token,request):
+        with connect() as db:
+            enabled,generation=parental.marker(db,device['code'])
+            if not enabled or not request.get('parental_grant'):
+                return parental.access(db,device['code'],None,None,int(time.time()))
+        binding=self.parental_binding(device,owner,request.get('version')) if enabled and request.get('parental_grant') else None
+        with connect() as db:
+            return parental.access(db,device['code'],request.get('parental_grant'),
+                (digest(token),*binding) if binding else None,int(time.time()))
+
+    def parental_resource(self,d):
+        token=d.get('token')
+        if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):
+            return self.send(401,{'error':'Dispositivo não registrado'})
+        hashed=digest(token)
+        with connect() as db:
+            row=db.execute("""SELECT d.code,d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE tokenhash=?""",(hashed,)).fetchone()
+        if not row:return self.send(401,{'error':'Dispositivo não registrado'})
+        owner=CATALOG_V3.selected_owner(row['code']) if CATALOG_V3 else None
+        binding=self.parental_binding(row,owner,d.get('version')) if d.get('action')=='unlock' else None
+        now=int(time.time())
+        failure=None
+        changed=False
+        with connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            current=db.execute("""SELECT d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND tokenhash=?""",(row['code'],hashed)).fetchone()
+            if not current or current['archived'] or current['blocked'] or current['expires']<=now or current['force_logout_at']!=row['force_logout_at'] or credits.device_financial_blocked(db,row['code'],now):
+                return self.send(403,{'error':'Dispositivo sem licença ativa'})
+            try:
+                result,changed=parental.action(db,row['code'],d,(hashed,*binding) if binding else None,now)
+                result['parental_generation']=parental.marker(db,row['code'])[1]
+            except parental.InvalidPin:failure=(403,{'error':'PIN incorreto','error_code':'parental_pin_invalid'})
+            except parental.RateLimited as exc:failure=(429,{'error':'Muitas tentativas. Aguarde.','error_code':'parental_rate_limited','retry_after_seconds':exc.wait})
+        if failure:return self.send(*failure,headers={'Cache-Control':'no-store'})
+        if changed:TV_MEDIA.release_device(row['code'])
+        return self.send(200,result,headers={'Cache-Control':'no-store'})
+
+    @staticmethod
+    def parental_require(policy,adult):
+        if adult and policy.enabled and not policy.allowed:raise parental.Locked()
 
     def movie_detail_resource(self,d,*,series=False):
         from catalog_store import classify
@@ -14757,7 +15008,7 @@ class Handler(BaseHTTPRequestHandler):
         has_actor='actor' in d or 'actor_name' in d
         if 'artwork_only' in d and (not artwork_only or has_actor):
             return self.send(400,{'error':'Referência de imagem inválida'})
-        series_fields={'token','version','category','id','seq','actor','actor_name','artwork_only','provider_artwork','hero_artwork','parental_filter'}
+        series_fields={'token','version','category','id','seq','actor','actor_name','artwork_only','provider_artwork','hero_artwork','parental_filter','parental_grant','adult_category'}
         if artwork_only:series_fields.add('legacy_index')
         if series and (legacy and not artwork_only or set(d)-series_fields):
             return self.send(400,{'error':'Referência de série inválida'})
@@ -14790,7 +15041,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(409,{'error':messages[409]})
         # The extended endpoint has no server-side PIN proof. Do not let its
         # caller turn off filtering or broaden a related/actor search.
-        parental=True
+        policy=self.parental_access(current,owner,token,d)
+        family=not (policy.configured and policy.allowed)
         info={};private=();candidates=[]
         if series and not legacy:
             if not published:return self.send(404,{'error':'Série indisponível nesta lista'})
@@ -14803,9 +15055,10 @@ class Handler(BaseHTTPRequestHandler):
                 category,ident=d.get('category'),d.get('id')
                 if not all(isinstance(v,str) and re.fullmatch(r'[0-9]{1,18}',v) for v in (category,ident)):
                     return self.send(400,{'error':'Referência de série inválida'})
+                if policy.configured:self.parental_require(policy,catalog.direct.parental_item(owner,revision,source,'series',ident))
                 try:
                     categories={c['id']:c['name'] for c in catalog.direct.categories(owner,revision,source,'series')}
-                    if category not in categories or adult_category(categories[category]):
+                    if category not in categories or family and adult_category(categories[category]):
                         return self.send(403,{'error':'Categoria protegida'})
                     item=catalog.direct.resolve_item(owner,revision,source,'series',category,ident,provider_metadata=True)
                     if not artwork_only:info=catalog.direct.details(owner,revision,source,'series',category,ident,provider_metadata=True)
@@ -14818,6 +15071,7 @@ class Handler(BaseHTTPRequestHandler):
                 seq=d.get('seq')
                 if type(seq) is not int or not 1<=seq<=MAX_SEQUENCE:
                     return self.send(400,{'error':'Referência de série inválida'})
+                if policy.configured:self.parental_require(policy,catalog.store.parental_item(owner,revision,seq))
                 item=catalog.store.item_metadata(owner,revision,seq,kind='series')
                 if not item:return self.send(404,{'error':'Série indisponível nesta lista'})
             provider_series=item.get('_provider_metadata') or {}
@@ -14850,17 +15104,18 @@ class Handler(BaseHTTPRequestHandler):
             if not picked or picked[0]!=revision:return self.send(409,{'error':messages[409]})
             source=picked[1]
             private=tuple(source.get('auth',{}).values())
+            if policy.configured:self.parental_require(policy,catalog.direct.parental_item(owner,revision,source,'movie',d.get('id')))
             try:
                 if artwork_only:
                     category,ident=d.get('category'),d.get('id')
                     category_names={c['id']:c['name'] for c in catalog.direct.categories(owner,revision,source,'movie')}
-                    if isinstance(category,str) and adult_category(category_names.get(category,'')):
+                    if family and isinstance(category,str) and adult_category(category_names.get(category,'')):
                         raise PermissionError
                     item=catalog.direct.resolve_item(owner,revision,source,'movie',category,ident,provider_metadata=True)
                     item=dict(item,category_name=category_names.get(category,''))
                 else:
                     item,info,candidates=catalog.direct.movie_metadata(
-                        owner,revision,source,d.get('category'),d.get('id'),parental_filter=parental)
+                        owner,revision,source,d.get('category'),d.get('id'),parental_filter=family)
             except PermissionError:
                 return self.send(403,{'error':'Categoria protegida'})
             except ValueError:
@@ -14875,13 +15130,18 @@ class Handler(BaseHTTPRequestHandler):
             if artwork_only:
                 item=catalog.store.item_metadata(owner,revision,seq,kind='movie')
             else:
-                item,candidates=catalog.store.movie_metadata(owner,revision,seq,parental_filter=parental,actor_artwork=actor_requested)
+                item,candidates=catalog.store.movie_metadata(owner,revision,seq,parental_filter=family,actor_artwork=actor_requested)
             if not item:return self.send(404,{'error':'Filme não encontrado'})
+        candidates=[candidate for candidate in candidates if not (adult_category(candidate.get('category_name') or candidate.get('category','')) or adult_metadata(candidate) or adult_metadata(candidate.get('_provider_metadata')))]
         name_group=item.get('category_name') or item.get('category')
-        if parental and adult_category(name_group):return self.send(403,{'error':'Categoria protegida'})
+        adult=adult_category(name_group or '') or adult_metadata(item) or adult_metadata(item.get('_provider_metadata')) or adult_metadata(info)
+        if policy.configured:self.parental_require(policy,adult)
+        if family and adult:return self.send(403,{'error':'Categoria protegida'})
         def verify_current():
             checked,status=device(legacy)
             if not checked:return status
+            with connect() as db:
+                if parental.marker(db,code)[1]!=policy.generation:return 409
             next_catalog=active_catalog()
             if (checked['force_logout_at']!=current['force_logout_at'] or catalog.selected_owner(code)!=owner or
                 (legacy and (next_catalog or catalog.primary_removed(code) or digest(checked['playlist'])!=revision
@@ -14891,6 +15151,18 @@ class Handler(BaseHTTPRequestHandler):
             return 200
 
         known=movie_meta.normalize(item,info,private=private)
+        if adult and policy.enabled:
+            status=verify_current()
+            if status!=200:return self.send(status,{'error':messages[status]})
+            if policy.expires<=int(time.time()):raise parental.Locked()
+            if artwork_only:return self.send(200,{'poster_source':'none'},headers={'Cache-Control':'no-store'})
+            # Return ordinary normalized metadata shape without cacheable adult art
+            # or unverified recommendations/actor artwork.
+            known.update(poster='',backdrop='',backdrop_source='',poster_source='none',
+                         related_category=[],related_year=[],actor_results=[])
+            for cast in known.get('cast',[]):cast.pop('photo',None)
+            if series:known['seasons']=movie_meta.number(info.get('seasons'),1,999,True)
+            return self.send(200,known,headers={'Cache-Control':'no-store'})
         use_name=known['title']
         scope=(code,owner,'legacy:'+str(current['legacy_counter'])+':'+str(current['force_logout_at']) if legacy else revision)
         poster_candidates=playlist_candidates(item,info)
@@ -15044,7 +15316,7 @@ class Handler(BaseHTTPRequestHandler):
             found=[];shown=set() if is_actor else {selected_title}
             for row in source_rows if is_actor else candidates:
                 group=row.get('category_name') or row.get('category') or ''
-                if parental and adult_category(group):continue
+                if adult_category(group):continue
                 name=movie_meta.text(row.get('name'),240,private)
                 year=movie_meta.known_year(row)
                 if is_actor:
@@ -15159,6 +15431,8 @@ class Handler(BaseHTTPRequestHandler):
                     or any(not isinstance(k,str) or len(k)>481 for k in favorite_keys)):
                 return self.send(400,{'error':'Favoritos inválidos'})
             favorite_keys=set(favorite_keys)
+        policy=self.parental_access(device,owner,token,request)
+        self.parental_require(policy,adult_category(group))
         result=[]
         categories={}
         next_page=None
@@ -15181,7 +15455,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not all(isinstance(s,str) for s in (name,category,url)):continue
                 ctype=classify(category,name,url)
                 if ctype=='episode':ctype='series'
-                if kind and ctype!=kind or request.get('parental_filter') is True and adult_category(category):
+                adult=adult_category(category) or adult_metadata(item)
+                if kind and ctype!=kind or (request.get('parental_filter') is True or policy.enabled and not policy.allowed) and adult:
                     continue
                 if favorite_keys is not None and category+'|'+name not in favorite_keys:continue
                 if request.get('sport') is True and not re.search(r'futebol|esport|sport|premiere|jogos|nba|espn|soccer',
@@ -15198,9 +15473,11 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 index=row['position']
                 safe={'name':name[:240],'group':category[:240],'kind':ctype,'legacy_index':index}
+                if adult:safe['adult']=True
                 for direct_key,thumb_key,fields,wide in (
                     ('logo','thumb',('poster','cover','logo','tvg-logo','stream_icon'),False),
                     ('backdrop','backdrop_thumb',('backdrop','backdrop_path'),True)):
+                    if adult and policy.enabled:continue
                     for field in fields:
                         raw=item.get(field)
                         candidates=raw[:4] if isinstance(raw,list) else [raw]
@@ -15229,7 +15506,7 @@ class Handler(BaseHTTPRequestHandler):
         index=request.get('legacy_index')
         web=request.get('legacy_paged') is True
         if (not web and request.get('msx_native') is not True or type(index) is not int or not 0<=index<MAX_CATALOG_ITEMS
-                or set(request)-{'msx_native','legacy_paged','legacy_index','version','token','tv_relay','tv_protected'}):
+                or set(request)-{'msx_native','legacy_paged','legacy_index','version','token','tv_relay','tv_protected','parental_grant','adult_category'}):
             return self.send(400,{'error':'Referência VOD inválida'})
         if owner!=device['code']:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
         hashed=digest(token)
@@ -15257,15 +15534,18 @@ class Handler(BaseHTTPRequestHandler):
             revision=revision,native=True,force_logout_at=row['force_logout_at'])
         if not self.authorized_tv_media(grant):
             return self.send(409,{'error':'Lista ou sessão alterada'})
+        policy=self.parental_access(device,owner,token,request)
+        adult=adult_category(group) or adult_metadata(item)
+        self.parental_require(policy,adult)
         return self.tv_play_result({'url':url},request,{**dict(device),'force_logout_at':row['force_logout_at']},
-            owner,revision,'legacy',token,native_hints={'labels':(name,group),'vod_item':{'kind':kind,'name':name,'group':group,'legacy_index':index}})
+            owner,revision,'legacy',token,policy=policy,adult=adult,native_hints={'labels':(name,group),'vod_item':{'kind':kind,'name':name,'group':group,'legacy_index':index}})
 
     def vod_compat_alternative(self,row,original_url):
         """Search only the currently authorized copy of the signed movie."""
         from catalog_store import classify
         from parental_categories import adult_category
         original=row.vod_item
-        if not original or original.get('kind')!='movie' or CATALOG_V3 is None:
+        if getattr(row,'parental_adult',False) or not original or original.get('kind')!='movie' or CATALOG_V3 is None:
             return None
         if not self.authorized_tv_media(row):raise PermissionError
         if row.mode=='m3u':
@@ -15314,34 +15594,46 @@ class Handler(BaseHTTPRequestHandler):
             if not ext:continue
             if not self.authorized_tv_media(row):raise PermissionError
             path=TV_MEDIA.issue(row.device,row.tokenhash,row.owner,row.revision,row.mode,url,
-                                native_ext=ext,force_logout_at=row.force_logout_at)
+                                native_ext=ext,force_logout_at=row.force_logout_at,
+                                parental_generation=getattr(row,"parental_generation",0))
             return {'alternative_url':self.origin()+path,'quality':found['quality']}
         return None
 
-    def native_play_fields(self,url,hints,device,owner,revision,mode,token):
+    def native_play_fields(self,url,hints,device,owner,revision,mode,token,*,policy=None,adult=False):
         if hints is None:return {}
+        if policy is None:policy=self.parental_access(device,owner,token,{})
+        self.parental_require(policy,adult)
+        fields=dict(parental_generation=policy.generation,parental_adult=adult,parental_expires=policy.expires)
         result=native_vod_metadata(url,*hints.get('labels',()),width=hints.get('width'),height=hints.get('height'),
                                    extension=hints.get('extension',''))
         origin=self.origin()
         if media_delivery.relay_enabled() and media_delivery.EGRESS.allows(1) and origin.startswith('https://') and result['container_extension']:
             try:
                 path=TV_MEDIA.issue(device['code'],digest(token),owner,revision,mode,url,
-                    native_ext=result['container_extension'],force_logout_at=device['force_logout_at'],vod_item=hints.get('vod_item'))
+                    native_ext=result['container_extension'],force_logout_at=device['force_logout_at'],vod_item=hints.get('vod_item'),**fields)
                 result['native_video_url']=origin+path
             except (ValueError,RuntimeError):
                 pass
         return result
 
-    def tv_play_result(self,result,request,device,owner,revision,mode,token,*,native_hints=None):
-        secure=(request.get('tv_relay') is True or request.get('tv_protected') is True) and self.origin().startswith('https://')
+    def tv_play_result(self,result,request,device,owner,revision,mode,token,*,native_hints=None,policy=None,adult=False):
+        if policy is None:policy=self.parental_access(device,owner,token,request)
+        self.parental_require(policy,adult)
+        protected=policy.enabled and adult
+        fields=dict(parental_generation=policy.generation,parental_adult=adult,parental_expires=policy.expires)
+        with connect() as db:
+            if not parental.media_permitted(db,device['code'],policy.generation,adult,policy.expires,int(time.time())) or protected and policy.expires<=int(time.time()):raise parental.Locked()
+        if protected and (not self.origin().startswith('https://') or not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1)):
+            return self.send(503,{'error':'Reprodução protegida temporariamente indisponível','error_code':'parental_transport_unavailable'})
+        secure=protected or (request.get('tv_relay') is True or request.get('tv_protected') is True) and self.origin().startswith('https://')
         url=result.get('url','')
         if secure:
             direct=media_delivery.direct_media(url)
-            if direct:return self.send(200,{**result,'url':direct})
+            if direct and not protected:return self.send(200,{**result,'url':direct})
             if not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1):
                 return self.send(503,media_delivery.direct_only_error())
         if request.get('msx_native') is True:
-            result={**result,**self.native_play_fields(result.get('url',''),native_hints,device,owner,revision,mode,token)}
+            result={**result,**self.native_play_fields(result.get('url',''),native_hints,device,owner,revision,mode,token,policy=policy,adult=adult)}
             if result.get('prefer_native_player'):
                 # Do not allocate (or depend on capacity for) a second WebView
                 # session for media that the app must route straight to MSX.
@@ -15359,7 +15651,7 @@ class Handler(BaseHTTPRequestHandler):
                 if result.get('native_video_url'):
                     return self.send(200,{**result,'url':result['native_video_url']})
                 path=TV_MEDIA.issue(device['code'],digest(token),owner,revision,mode,url,
-                                    native_ext=ext,force_logout_at=device['force_logout_at'])
+                                    native_ext=ext,force_logout_at=device['force_logout_at'],**fields)
                 return self.send(200,{**result,'url':self.origin()+path})
             detected=False
             if not fmt and not urlsplit(url).path.lower().endswith('/get.php'):
@@ -15376,12 +15668,12 @@ class Handler(BaseHTTPRequestHandler):
                 if result.get('native_video_url'):
                     return self.send(200,{**result,'url':result['native_video_url']})
                 return self.send(422,{'error':'Formato indisponível para reprodução segura'})
-            force_logout=device['force_logout_at'] if mode=='legacy' else None
+            force_logout=device['force_logout_at'] if mode=='legacy' or adult else None
             if detected and not self.authorized_tv_media(SimpleNamespace(device=device['code'],owner=owner,
                     revision=revision,tokenhash=digest(token),mode=mode,native=False,force_logout_at=force_logout)):
                 return self.send(409,{'error':'Lista ou sessão alterada'})
             path=TV_MEDIA.issue(device['code'],digest(token),owner,revision,mode,url,kind=kind,
-                                 force_logout_at=force_logout,detected=detected)
+                                 force_logout_at=force_logout,detected=detected,**fields)
         except vod_remux_http.ProviderLimited as error:return vod_remux_http.provider_reply(self,error)
         except OriginFailure:return self.send(502,{'error':'Origem de mídia indisponível'})
         except ValueError:return self.send(422,{'error':'Origem inválida para reprodução segura'})
@@ -16577,6 +16869,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
             if path in ('/api/sync/start','/api/sync/status','/api/device/sync/start','/api/device/sync/status'):
                 return sync_post(self,path,self.read_json(2048),connect,CATALOG_V3,credits.device_financial_blocked,digest)
+            if path=='/api/device/parental':return self.parental_resource(self.read_json(4096))
             if path=='/api/android/device/recovery':
                 return self.android_device_recovery(self.read_json(4096))
             if path=='/api/android/device/session':
@@ -17276,7 +17569,20 @@ class Handler(BaseHTTPRequestHandler):
                     job=CATALOG_V3.status(owner,str(d.get('id','')))
                     return self.send(200,{'state':job['state'],'count':job['count']} if job else {'state':'none','count':0})
                 store=CATALOG_V3.store
-                parental_filter=d.get('parental_filter') is True
+                policy=self.parental_access(device,owner,token,d)
+                parental_filter=d.get('parental_filter') is True or policy.enabled and not policy.allowed
+                protected_adult=False
+                def m3u_category_guard():
+                    if not policy.enabled or policy.allowed:return
+                    with store.connect() as db:
+                        active=store._active(db,owner)
+                        if active:
+                            group=store._category_key(db,owner,active['id'],active['storage_id'],d.get('kind'),d.get('category'),d.get('cat_key'))
+                            self.parental_require(policy,adult_category(group or ''))
+                def xtream_category_guard(kind,category,revision,config):
+                    if not policy.enabled or policy.allowed or not category:return
+                    names={str(c['id']):c['name'] for c in CATALOG_V3.direct.categories(owner,revision,config,kind)}
+                    self.parental_require(policy,adult_category(names.get(str(category),'')))
                 def recheck_license():
                     # Provider calls can outlast an administrative change. Never
                     # return newly resolved media after a known revocation.
@@ -17285,10 +17591,21 @@ class Handler(BaseHTTPRequestHandler):
                         current=c.execute('SELECT code,expires,blocked FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
                         if not current or current['code']!=device['code']:
                             return 401,{'error':'Dispositivo não registrado'}
+                        if not parental.media_permitted(c,device['code'],policy.generation,protected_adult,policy.expires,checked) or policy.enabled and protected_adult and policy.expires<=checked:raise parental.Locked()
                         if current['blocked'] or current['expires']<=checked or credits.device_financial_blocked(c,current['code'],checked):
                             return 403,{'error':'Dispositivo sem licença ativa'}
                     return None
                 def issue_page_artwork(rows,revision,source=None):
+                    if policy.enabled:
+                        # Avoid artwork grants/raw URLs for adult entries that would
+                        # remain in browser caches beyond a PIN unlock window.
+                        for item in rows:
+                            if not (protected_adult or item.get('adult') or adult_category(item.get('category_name') or item.get('category','')) or adult_metadata(item)):continue
+                            item['adult']=True
+                            for field in ('logo','backdrop','thumb','backdrop_thumb','snapshot_logo','snapshot_backdrop','snapshot','poster','cover','stream_icon','poster_url','backdrop_url','_relay_logo','_relay_backdrop','_provider_posters','_provider_metadata'):
+                                item.pop(field,None)
+                        if not policy.allowed:
+                            rows[:]=[item for item in rows if not item.get('adult')]
                     if d.get('artwork_thumbs') is not True:
                         for item in rows:
                             if item.get('kind') in ('movie','series','episode'):
@@ -17324,6 +17641,7 @@ class Handler(BaseHTTPRequestHandler):
                             if public:cached['logo']=public
                             item['snapshot']=cached
                 if path=='/api/device/catalog/home':
+                    parental_filter=True
                     kind=d.get('kind')
                     if kind not in ('movie','series'):return self.send(400,{'error':'Tipo inválido'})
                     revision=str(d.get('version',''))
@@ -17357,6 +17675,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     denied=recheck_license()
                     if denied:return self.send(*denied)
+                    result=[item for item in result if not (item.get('adult') or adult_category(item.get('category_name') or item.get('category','')) or adult_metadata(item))]
                     hero_refreshing=False
                     if d.get('artwork_thumbs') is True:
                         from home_curator import HOME_HERO_WARMUP
@@ -17398,18 +17717,21 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(429,{'error':'Aguarde antes de consultar mais títulos'})
                     args=dict(order=d.get('order','az'),query=d.get('query') or '',offset=d.get('offset',0),
                               limit=d.get('limit',60),recent_only=d.get('recent_only') is True,parental_filter=parental_filter,
-                              adult_category_open=d.get('adult_category') is True)
+                              adult_category_open=(d.get('adult_category') is True or bool(category or d.get('cat_key'))) and (not policy.enabled or policy.allowed))
                     if source:
                         if source[0]!=revision:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                         direct=CATALOG_V3.direct
                         snapshot=direct.snapshot_summary(owner,revision) if d.get('category_keys') is True or d.get('cat_key') else None
                         category=xtream_category(owner,revision,kind,category,d.get('cat_key'),snapshot)
+                        xtream_category_guard(kind,category,revision,source[1])
                         result=direct.vod_browse(owner,revision,source[1],kind,category,
                             relay_art=d.get('artwork_thumbs') is True,**args)
                         if snapshot:
                             result['categories']=describe_xtream_categories(result['categories'],owner,revision,kind,snapshot)
                             result['partial_all']=False
-                    else:result=store.vod_browse(owner,revision,kind,category,relay_art=d.get('artwork_thumbs') is True,
+                    else:
+                        m3u_category_guard()
+                        result=store.vod_browse(owner,revision,kind,category,relay_art=d.get('artwork_thumbs') is True,
                         cat_key=d.get('cat_key'),category_keys=d.get('category_keys') is True,**args)
                     with store.connect() as catalog_db:
                         current=CATALOG_V3._active(catalog_db,owner)
@@ -17418,6 +17740,8 @@ class Handler(BaseHTTPRequestHandler):
                     denied=recheck_license()
                     if denied:return self.send(*denied)
                     issue_page_artwork(result['items'],revision,source[1] if source else None)
+                    denied=recheck_license()
+                    if denied:return self.send(*denied)
                     return self.send(200,result)
                 if path.startswith('/api/device/xtream/'):
                     if not source:return self.send(409,{'error':'Lista Xtream não selecionada'})
@@ -17427,6 +17751,13 @@ class Handler(BaseHTTPRequestHandler):
                     native_hints=None
                     resolved_url=None
                     kind=d.get('kind')
+                    if policy.configured and path.endswith(('/play','/episodes','/resolve','/details','/epg')):
+                        if path.endswith(('/play','/episodes')):
+                            target,ident,_,series_id=direct._verify(owner,revision,d.get('item_token'),with_parent=True)
+                        else:
+                            target,ident,series_id=('live' if path.endswith('/epg') else kind),d.get('id'),None
+                        protected_adult=direct.parental_item(owner,revision,config,target,ident,series_id=series_id)
+                        self.parental_require(policy,protected_adult)
                     if path.endswith('/categories'):
                         result=direct.categories(owner,revision,config,kind,parental_filter=parental_filter)
                         if d.get('category_keys') is True:
@@ -17435,9 +17766,12 @@ class Handler(BaseHTTPRequestHandler):
                         key=d.get('cat_key')
                         snapshot=direct.snapshot_summary(owner,revision) if key else None
                         category=xtream_category(owner,revision,kind,d.get('category'),key,snapshot)
+                        xtream_category_guard(kind,category,revision,config)
+                        live_index=kind=='live' and d.get('live_index') is True and not d.get('query')
+                        if live_index:parental_filter=policy.enabled and (category is None or not policy.allowed)
                         result=direct.page(owner,revision,config,kind,category,offset=d.get('after',0),limit=d.get('limit',60),
                             query=d.get('query') or '',order=d.get('order','provider'),parental_filter=parental_filter,
-                            relay_art=d.get('artwork_thumbs') is True)
+                            relay_art=d.get('artwork_thumbs') is True,**({'live_index':True} if live_index else {}))
                     elif path.endswith('/episodes'):result=direct.episodes(owner,revision,config,d.get('item_token'),episode_id=d.get('episode_id'),**({'relay_art':True} if d.get('artwork_thumbs') is True else {}))
                     elif path.endswith('/search'):result=direct.search(owner,revision,config,d.get('query',''),d.get('cursor'),d.get('limit',60),parental_filter=parental_filter,relay_art=d.get('artwork_thumbs') is True,**({'kind':kind} if kind is not None else {}))
                     elif path.endswith('/resolve'):
@@ -17470,15 +17804,17 @@ class Handler(BaseHTTPRequestHandler):
                     denied=recheck_license()
                     if denied:return self.send(*denied)
                     if path.endswith('/play'):
-                        return self.tv_play_result(result,d,device,owner,revision,'xtream',token,native_hints=native_hints)
+                        return self.tv_play_result(result,d,device,owner,revision,'xtream',token,native_hints=native_hints,policy=policy,adult=protected_adult)
                     if path.endswith('/resolve') and native_hints is not None:
-                        result.update(self.native_play_fields(resolved_url,native_hints,device,owner,revision,'xtream',token))
+                        result.update(self.native_play_fields(resolved_url,native_hints,device,owner,revision,'xtream',token,policy=policy,adult=protected_adult))
                     if path.endswith('/details'):
                         issue_page_artwork([result],revision,config)
                     elif path.endswith(('/page','/search')):
                         issue_page_artwork(result['items'],revision,config)
                     elif path.endswith(('/resolve','/episodes')):
                         issue_page_artwork(result if isinstance(result,list) else [result],revision,config)
+                    denied=recheck_license()
+                    if denied:return self.send(*denied)
                     if path.endswith('/episodes'):return self.send_episode_response(result)
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
@@ -17486,6 +17822,9 @@ class Handler(BaseHTTPRequestHandler):
                     version,seq=d.get('version'),d.get('seq')
                     if not isinstance(version,str) or type(seq) is not int:return self.send(400,{'error':'Canal inválido'})
                     if not self.rate(('catalog-epg',device['code']),60,60):return self.send(429,{'error':'Aguarde para consultar a programação'})
+                    if policy.configured:
+                        protected_adult=store.parental_item(owner,version,seq)
+                        self.parental_require(policy,protected_adult)
                     result=CATALOG_V3.m3u_epg(owner,version,seq,day=d.get('day') is True,
                         timezone_name=d.get('timezone'),offset_minutes=d.get('offset_minutes'),day_count=d.get('days',1),
                         **({'cached_only':True} if d.get('cached_only') is True else {}))
@@ -17501,7 +17840,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(400,{'error':'Referência de série inválida'})
                     if not self.rate(('catalog-episodes',device['code']),60,60):
                         return self.send(429,{'error':'Aguarde antes de consultar mais episódios'})
-                    episodes=store.series_episodes(owner,version,seq,relay_art=d.get('artwork_thumbs') is True)
+                    if policy.configured:
+                        protected_adult=store.parental_item(owner,version,seq)
+                        self.parental_require(policy,protected_adult)
+                    episodes=store.series_episodes(owner,version,seq,parental_filter=not (policy.configured and policy.allowed),relay_art=d.get('artwork_thumbs') is True)
                     if episodes is None:return self.send(404,{'error':'Série indisponível nesta lista'})
                     with store.connect() as catalog_db:
                         current=store._active(catalog_db,owner)
@@ -17514,13 +17856,23 @@ class Handler(BaseHTTPRequestHandler):
                 if path.endswith('/summary'):
                     result=store.summary(owner,parental_filter=parental_filter,category_keys=d.get('category_keys') is True,group_series=True);version=result['version']
                 elif path.endswith('/page'):
-                    result=store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),
-                        after=d.get('after',0),limit=d.get('limit',60),version=d.get('version'),parental_filter=parental_filter,
-                        include_relay_art=d.get('artwork_thumbs') is True,cat_key=d.get('cat_key'),group_series=True)
+                    m3u_category_guard()
+                    if d.get('kind')=='live' and d.get('live_index') is True and not d.get('query'):
+                        parental_filter=policy.enabled and (not(d.get('category') or d.get('cat_key')) or not policy.allowed)
+                        result=store.live_station_page(owner,d.get('version'),category=d.get('category'),cat_key=d.get('cat_key'),
+                            after=d.get('after',0),limit=d.get('limit',60),parental_filter=parental_filter,
+                            include_relay_art=d.get('artwork_thumbs') is True)
+                    else:
+                        result=store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),
+                            after=d.get('after',0),limit=d.get('limit',60),version=d.get('version'),parental_filter=parental_filter,
+                            include_relay_art=d.get('artwork_thumbs') is True,cat_key=d.get('cat_key'),group_series=True)
                     version=result['version']
                 else:
                     version=str(d.get('version',''))
                     media=None
+                    if policy.configured:
+                        protected_adult=store.parental_item(owner,version,d.get('seq',0))
+                        self.parental_require(policy,protected_adult)
                     if d.get('msx_native') is True:
                         media=store.playback_item(owner,version,d.get('seq',0))
                         url=media['url'] if media else None
@@ -17538,8 +17890,10 @@ class Handler(BaseHTTPRequestHandler):
                 if denied:return self.send(*denied)
                 if path.endswith('/play'):
                     hints={'labels':(media['name'],media['category']),'vod_item':{'kind':media['kind'],'name':media['name'],'group':media['category'],'seq':d['seq']}} if media and media['kind'] in ('movie','series','episode') else None
-                    return self.tv_play_result(result,d,device,owner,version,'m3u',token,native_hints=hints)
+                    return self.tv_play_result(result,d,device,owner,version,'m3u',token,native_hints=hints,policy=policy,adult=protected_adult)
                 if path.endswith('/page'):issue_page_artwork(result['items'],version)
+                denied=recheck_license()
+                if denied:return self.send(*denied)
                 return self.send(200,result)
             if path=='/api/device/register':
                 android_mac=android_cloud.normalize_native_mac(d['native_mac']) if 'native_mac' in d else None
@@ -17588,6 +17942,7 @@ class Handler(BaseHTTPRequestHandler):
                     allowed=c.execute("""SELECT 1 FROM provider_login_allowed a LEFT JOIN client_meta m ON m.code=a.code
                         WHERE a.code=? AND a.group_id=COALESCE(m.group_id,0) AND COALESCE(m.archived,0)=0""",(r['code'],)).fetchone()
                     stored=c.execute('SELECT config_revision,legacy_playlist_revision,native_mac FROM android_device_cloud WHERE device=?',(r['code'],)).fetchone()
+                    parental_enabled,parental_generation=parental.marker(c,r['code'])
                     config_revision,legacy_revision,trusted_mac=tuple(stored) if stored else (0,0,None)
                     if android_mac and trusted_mac and android_mac!=trusted_mac:
                         return self.send(403,{'error':'Identificador Android não vinculado a esta sessão'})
@@ -17636,6 +17991,7 @@ class Handler(BaseHTTPRequestHandler):
                         if row:media_revision=row[0]
                 result={'code':r['code'],'mac':android_mac or device_mac(r['code']),'status':status,'expires':r['expires'],
                         'revision':digest(legacy_playlist) if status=='active' else ''}
+                if status=='active' and parental_generation:result['parental_generation']=parental_generation
                 pin_available=not android_mac and status=='pending' and claimable and not r['name'] and r['playlist']=='[]'
                 if diagnostics:
                     if (status=='active' and catalog is not None and owner is not None and
@@ -17669,6 +18025,8 @@ class Handler(BaseHTTPRequestHandler):
                                     except (ValueError,TypeError):pass
                                 if direct:item['logo']=direct
                     result['bootstrap_snapshot']=bootstrap_preview
+                if parental_enabled and result.get('bootstrap_snapshot'):
+                    result.pop('bootstrap_snapshot',None)
                 if bootstrap_ready_revision is not None:
                     result['bootstrap_ready_revision']=bootstrap_ready_revision
                     if bootstrap_previous_in_use:result['bootstrap_previous_in_use']=True
@@ -17687,7 +18045,7 @@ class Handler(BaseHTTPRequestHandler):
                             result['playlist_exp_date']=PLAYLIST_EXPIRY.lookup(catalog,owner,a['id'])
                         if d.get('home_warmup') is True and d.get('supports_v3') is True and (a['mode']!='xtream' or d.get('supports_xtream') is True):
                             revision,mode=a['id'],a['mode']
-                            parental_filter=d.get('parental_filter') is True
+                            parental_filter=True
                             for kind in ('movie','series'):
                                 HOME_CACHE.request((owner,revision,mode+':family' if parental_filter else mode,kind),
                                                    lambda kind=kind:home_background(catalog,owner,revision,mode,kind,parental_filter=parental_filter))
@@ -17699,6 +18057,8 @@ class Handler(BaseHTTPRequestHandler):
                         if not d.get('supports_v3'):return self.send(409,{'error':'Atualize o player para o catálogo V3'})
                     else:
                         result['items']=json.loads(legacy_playlist)
+                        if parental_enabled:
+                            result['items']=[item for item in result['items'] if isinstance(item,dict) and not (adult_category(item.get('group','')) or adult_metadata(item))]
                         # Raw provider alternatives are for the authorized
                         # movie-details relay; never include them in the TV catalog.
                         for item in result['items']:
@@ -17993,6 +18353,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403,{'error':str(e),'error_code':'mac_password_required','device':getattr(e,'device','')})
         except mac_password.TooManyAttempts as e:
             return self.send(429,{'error':str(e)},headers={'Retry-After':'900'})
+        except parental.Locked:return self.send(403,{'error':'Conteúdo protegido por PIN','error_code':'parental_locked'},headers={'Cache-Control':'no-store'})
         except PermissionError as e:return self.send(403,{'error':str(e)[:150]})
         except ApiRateLimited as e:return self.reply_api_rate(e)
         except TemporaryCatalogError as e:

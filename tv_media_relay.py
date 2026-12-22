@@ -169,6 +169,9 @@ class Session:
     vod_playback_attempted:bool=False
     vod_uhd_probed:bool=False
     start_by:float|None=None
+    parental_generation:int=0
+    parental_adult:bool=False
+    parental_expires:int=0
 
 class MediaLimit(RuntimeError):
     def __init__(self,code):
@@ -243,7 +246,7 @@ class HlsSessions:
             raise PermissionError('Sessão inválida')
         return hashlib.sha256(raw).hexdigest()
 
-    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls',native_ext=None,force_logout_at=None,vod_item=None,detected=False):
+    def issue(self,device,tokenhash,owner,revision,mode,url,*,kind='hls',native_ext=None,force_logout_at=None,vod_item=None,detected=False,parental_generation=0,parental_adult=False,parental_expires=0):
         u,_=validate_url(url)
         if mode not in ('xtream','m3u','legacy'):
             raise ValueError('Fonte de mídia inválida')
@@ -263,6 +266,7 @@ class HlsSessions:
         now=self.clock()
         row=Session(device,tokenhash,owner,revision,mode,now+SESSION_SECONDS,key=self.key(ticket),
                     native=native,force_logout_at=force_logout_at,vod_item=vod_item,
+                    parental_generation=parental_generation,parental_adult=parental_adult,parental_expires=parental_expires,
                     start_by=now+START_SECONDS if not native and kind in ('hls','live_ts') else None)
         with self.lock:
             self._sweep()
@@ -298,7 +302,8 @@ class HlsSessions:
             if self.sessions.get(key) is not row:raise PermissionError('Sessão inválida')
             # Preserve the accounting and lifetime; reload must not bypass limits.
             fresh=Session(row.device,row.tokenhash,row.owner,row.revision,row.mode,row.deadline,
-                          used=row.used,key=self.key(new_ticket),root=root,start_by=row.start_by)
+                          used=row.used,key=self.key(new_ticket),root=root,start_by=row.start_by,
+                          force_logout_at=row.force_logout_at,parental_generation=row.parental_generation,parental_adult=row.parental_adult,parental_expires=row.parental_expires)
             for ref in (root,ident):
                 fresh.refs[ref]=row.refs[ref]
                 fresh.reverse[row.refs[ref]]=ref

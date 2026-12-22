@@ -91,6 +91,46 @@ class LiveCategoryLoadingTests(unittest.TestCase):
                 expect(page.get_by_role('button',name='Canal da Copa')).to_be_visible()
                 page.close()
 
+    def test_total_counts_stations_and_pages_all_grouped_channels(self):
+        rows=[('Pacote Grande','Canal %03d %s'%(i,q)) for i in range(1,42)
+              for q in ('HD1 *','FHD','SD')]
+        rows += [('Outros','Canal Independente HD'),('Outros','Canal Independente SD')]
+        self.publish(rows)
+        for mobile in (True,False):
+            with self.subTest(mobile=mobile):
+                if mobile:
+                    page=self.phone((390,844));address='/tv'
+                else:
+                    import json
+                    page=self.open_page(user_agent='SMART-TV Tizen MSX')
+                    token=json.dumps(self.device['token'])
+                    page.add_init_script(f"localStorage.setItem('wv_native_token',{token});localStorage.setItem('wv_device_token',{token})")
+                    address='/msx/cinema'
+                self.block_external_play(page)
+                page.goto(self.origin+address)
+                page.locator(('#mobileNav' if mobile else '#topNav')+' [data-nav=live]').click()
+                expect(page.locator('.channelButton')).to_have_count(36)
+                expect(page.locator('.liveCategories button[data-category=all]')).to_have_text(re.compile(r'Todos\s*42'))
+                expect(page.get_by_role('button',name='Canal 001',exact=True)).to_have_count(1)
+                if mobile:
+                    trigger=page.locator('.wvLivePhoneFilters button').first
+                    trigger.tap()
+                    picker=page.get_by_role('dialog',name='Categorias de canais')
+                    picker.get_by_role('button',name=re.compile('^Pacote Grande')).tap()
+                else:
+                    page.locator('.liveCategories button').filter(has_text='Pacote Grande').click()
+                expect(page.locator('.channelButton')).to_have_count(36)
+                expect(page.locator('.liveCategories .categoryButton').filter(has_text='Pacote Grande')).to_have_text(re.compile(r'Pacote Grande\s*41'))
+                if mobile:
+                    page.get_by_role('button',name='Mais canais',exact=True).tap()
+                else:
+                    page.get_by_role('button',name='Canal 036',exact=True).focus()
+                    page.keyboard.press('ArrowDown')
+                expect(page.locator('.channelButton')).to_have_count(5)
+                expect(page.get_by_role('button',name='Canal 041',exact=True)).to_be_visible()
+                expect(page.get_by_role('button',name='Mais canais',exact=True)).to_have_count(0)
+                page.close()
+
     def test_rapid_switch_ignores_old_error_and_empty_is_retryable(self):
         self.publish([('0 Notícias','Canal Abertura'),('A | Notícias','Canal Antigo'),
                       ('B Copa Nordeste/Verde','Canal Atual')])

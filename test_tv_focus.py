@@ -28,7 +28,7 @@ class TvFocusTests(unittest.TestCase):
             (!box||b.left>=box.left-1&&b.right<=box.right+1&&b.top>=box.top-1&&b.bottom<=box.bottom+1)};
         }""")
         self.assertGreaterEqual(state['width'],3)
-        self.assertEqual(state['color'],'rgb(255, 255, 255)')
+        self.assertEqual(state['color'], 'rgb(203, 154, 255)' if target.evaluate("node=>!!node.closest('.stage>.top')") else 'rgb(255, 255, 255)')
         self.assertTrue(state['visible'],state)
 
     def test_cursor_across_tv_areas_and_stable_navigation(self):

@@ -30,12 +30,12 @@ from catalog_limits import CatalogStoragePressure, budget, log_limit
 from xtream_index import copy_index, discard_unpublished
 from xtream_direct import XtreamDirect, source_from_m3u
 from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, SyncTransport, SyncHostBusy,
-                         XtreamPreparer, delete_snapshot, lookup_live_window, lookup_snapshot,
+                         XtreamPreparer, delete_snapshot, lookup_live_window, lookup_live_station_window, lookup_snapshot, lookup_legacy_live_identity,
                          lookup_summary, migrate_snapshot, queued_refresh_source, save_snapshot,
                          sync_request_gap)
 from source_vault import SourceVault, PREFIX
 from catalog_stream_encoding import CatalogEncodingReader
-from parental_categories import adult_category
+from parental_categories import adult_category, adult_metadata
 from xmltv_guide import XmltvGuide, viewer_zone, day_bounds, day_schedule, labels
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
@@ -441,8 +441,10 @@ class CatalogJobs:
         if complete_xtream:self.direct.catalog_opener=self._open_xtream_catalog_page
         self.xtream_preparer=XtreamPreparer()
         self.direct.snapshot_lookup=lambda owner,revision,action,params:lookup_snapshot(self.store.connect,owner,revision,action,params)
+        self.direct.snapshot_legacy_identity=lambda owner,revision,ident:lookup_legacy_live_identity(self.store.connect,owner,revision,ident)
         self.direct.snapshot_summary=lambda owner,revision:lookup_summary(self.store.connect,owner,revision)
         self.direct.snapshot_live_page=lambda owner,revision,c,start,limit:lookup_live_window(self.store.connect,owner,revision,c,start,limit)
+        self.direct.snapshot_live_index=lambda owner,revision,c,start,limit,parental:lookup_live_station_window(self.store.connect,owner,revision,c,start,limit,parental)
         self.direct.cache_allowed=self._direct_cache_allowed
         self.wake=threading.Event()
         self.stop=threading.Event()
@@ -2358,7 +2360,7 @@ class CatalogJobs:
                         source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
                         revision=revision,stage_guard=lambda db:self._require_running_import(db,job),
                         before_publish=lambda db:self._attach_activation(db,job),
-                        preview=lambda item:preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
+                        preview=lambda item:False if adult_metadata(item[-1]) else preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
                         epg_sources=guide_sources.extend,timings=import_timings)
                 self.direct.invalidate(job['owner'])
                 self.xmltv.invalidate(job['owner'],revision)

@@ -66,14 +66,6 @@ https://example.invalid/live/source/5.m3u8
             with self.subTest(viewport=(width,height)):
                 page=self.phone((width,height))
                 requested=[]
-                pending=[]
-                def wait_for_second_category(route):
-                    body=route.request.post_data_json or {}
-                    if body.get('kind')=='live' and body.get('category')==secondary:
-                        pending.append(route)
-                    else:
-                        route.continue_()
-                page.route('**/api/device/catalog/page',wait_for_second_category)
                 def record(request):
                     if request.url.endswith('/api/device/catalog/page') and request.method=='POST':
                         data=request.post_data_json or {}
@@ -88,10 +80,10 @@ https://example.invalid/live/source/5.m3u8
                 preview=page.locator('.wvPreviewIdentity h2')
                 expect(preview).to_have_text('Canal Horizonte') # First real channel in playlist order.
                 trigger=page.locator('.wvLivePhoneFilters button').first
-                expect(trigger).to_have_text('Todos')
+                expect(trigger).to_have_text('Todos 5')
                 trigger.tap()
                 modal=page.get_by_role('dialog',name='Categorias de canais')
-                hbo_before=modal.get_by_role('button',name='| HBO / + & 2',exact=True)
+                hbo_before=modal.get_by_role('button',name='| HBO / + & 3',exact=True)
                 expect(hbo_before).to_be_visible()
                 labels = modal.locator('button').all_text_contents()
                 provider_labels = [next(name for name in (raw, 'CANAIS | 4K UHD', secondary) if name in label)
@@ -99,13 +91,12 @@ https://example.invalid/live/source/5.m3u8
                 self.assertEqual(provider_labels,[raw,'CANAIS | 4K UHD',secondary])
 
                 hbo_identity=hbo_before.element_handle()
-                self.assertEqual(len(pending),1)
-                pending.pop().continue_()
+                self.assertEqual(requested,[None])
                 expect(trigger).to_have_text('Todos 5')
-                hbo=modal.get_by_role('button',name='| HBO / + & 2',exact=True)
+                hbo=modal.get_by_role('button',name='| HBO / + & 3',exact=True)
                 self.assertTrue(hbo.evaluate('(button, original)=>button===original',hbo_identity))
                 event=modal.get_by_role('button',name='CANAIS | 4K UHD 2',exact=True)
-                expect(hbo.locator('small')).to_have_text('2')
+                expect(hbo.locator('small')).to_have_text('3')
                 expect(event.locator('small')).to_have_text('2')
                 hbo.tap()
                 expect(page.locator('.liveChannels .channelButton')).to_have_count(2)
@@ -117,7 +108,7 @@ https://example.invalid/live/source/5.m3u8
                     re.compile(r'Canal Clássicos'))
                 self.assertIn('| Filmes Legendados',requested)
                 self.assertIn(raw,requested)
-                self.assertIn('CANAIS | 4K UHD',requested)
+                self.assertNotIn('CANAIS | 4K UHD',requested)
                 self.assertNotIn('HBO / + &',requested)
                 page.close()
 
@@ -204,7 +195,7 @@ https://example.invalid/live/source/8.m3u8
             # A successful but empty category is different from a network error.
             request=route.request.post_data_json or {}
             if request.get('kind')=='live' and request.get('category')=='| HBO':
-                route.fulfill(json={'version':request['version'],'items':[],'next':None})
+                route.fulfill(json={'version':request['version'],'items':[],'next':None,'live_index':True,'count':0,'source_count':0})
             else:
                 route.continue_()
         page.route('**/api/device/catalog/page',stale_index)
@@ -212,16 +203,16 @@ https://example.invalid/live/source/8.m3u8
         page.goto(self.origin+'/tv')
         page.locator('#mobileNav [data-nav=live]').tap()
         trigger=page.locator('.wvLivePhoneFilters button').first
-        expect(trigger).to_have_text('Todos 1')
+        expect(trigger).to_have_text('Todos 2')
         trigger.tap()
         modal=page.get_by_role('dialog',name='Categorias de canais')
-        modal.get_by_role('button',name='| HBO 0',exact=True).tap()
+        modal.get_by_role('button',name='| HBO 1',exact=True).tap()
         expect(page.get_by_text('Nenhum canal nesta categoria.',exact=True)).to_be_visible()
         expect(page.get_by_role('button',name='Tentar novamente',exact=True)).to_be_visible()
         trigger.tap()
-        modal.get_by_role('button',name='Todos 1',exact=True).tap()
-        expect(trigger).to_have_text('Todos 1')
-        expect(page.locator('.liveChannels .channelButton')).to_have_count(1)
+        modal.get_by_role('button',name='Todos 2',exact=True).tap()
+        expect(trigger).to_have_text('Todos 2')
+        expect(page.locator('.liveChannels .channelButton')).to_have_count(2)
         expect(page.get_by_text('Não foi possível carregar os canais.')).to_have_count(0)
 
 
@@ -246,8 +237,8 @@ class LiveXtreamPipeTests(unittest.TestCase):
             if action == 'get_live_categories':
                 rows = [dict(category_id=' '+key+' ', category_name=name) for key,name in labels.items()]
             elif action == 'get_live_streams':
-                calls.append(params['category_id'][0])
-                if calls[-1]=='8':
+                calls.append(params.get('category_id',['all'])[0])
+                if calls[-1]=='all':
                     attempts.append(time.monotonic())
                     if len(attempts)==1:
                         raise catalog_jobs.TemporaryCatalogError('private provider details',429,'1')
@@ -288,7 +279,7 @@ class LiveXtreamPipeTests(unittest.TestCase):
                 expect(channels).to_have_count(count)
                 expect(channels.filter(has_text=title)).to_have_count(1)
                 expect(category.locator('small')).to_have_text(str(count))
-            self.assertEqual(set(calls),set(labels))
+            self.assertIn('all',calls)
             self.assertEqual(len(attempts),2)
             self.assertGreaterEqual(attempts[1]-attempts[0],0.95)
             expect(page.locator('.liveCategories [data-category="all"] small')).to_have_text('5')
