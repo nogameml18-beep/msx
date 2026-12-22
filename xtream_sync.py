@@ -37,10 +37,13 @@ class CatalogSyncError(ValueError):
           'capacity':'O catálogo excede os limites de sincronização. Catálogo anterior preservado.',
           'unauthorized':'O acesso ao provedor não está autorizado. Catálogo anterior preservado.'}
 
-    def __init__(self,code,retry_after=None):
+    def __init__(self,code,retry_after=None,*,diagnostic=None,status=None,stage=None):
         super().__init__(self.TEXT[code])
         self.code=code
         self.retry_after=retry_after
+        self.diagnostic=diagnostic
+        if status is not None:self.status=status
+        if stage is not None:self.stage=stage
 
 
 class ProviderCatalogHTTP(ValueError):
@@ -275,6 +278,27 @@ class SyncTransport:
         self.paced += gap
 
     @contextlib.contextmanager
+    def redirect_guard(self,url):
+        host=self._host(url)
+        with _SYNC_SLOTS_LOCK:
+            slot=_SYNC_SLOTS.get(host)
+            if slot is None:
+                slot=_SyncHost()
+                _SYNC_SLOTS[host]=slot
+        # Never wait while holding an unrelated host lock: a simultaneous
+        # opposite redirect could deadlock. A pending target is retryable.
+        with slot.turn(self.cancelled,background=False):
+            until=self._until(host)
+            if until>self.wall_time():raise SyncRateLimit(until,self.wall_time)
+            self._wait_for_host(host)
+            try:yield
+            finally:
+                with _SYNC_SLOTS_LOCK:
+                    _SYNC_NEXT[host]=self.clock()+self.interval
+                    _SYNC_NEXT.move_to_end(host)
+                    while len(_SYNC_NEXT)>_SYNC_NEXT_LIMIT:_SYNC_NEXT.popitem(last=False)
+
+    @contextlib.contextmanager
     def open(self, url, *, fallback=False, route='m3u', background=True, **kwargs):
         host = self._host(url)
         route = route if route in _SYNC_ROUTES else 'm3u'
@@ -292,18 +316,21 @@ class SyncTransport:
                 self._wait_for_host(host)
                 exposed = False
                 try:
+                    if getattr(self.opener,'supports_redirect_guard',False):kwargs.setdefault('redirect_guard',self.redirect_guard)
                     with self.opener(url, **kwargs) as stream:
                         exposed = True
                         yield stream
                         return
                 except Exception as error:
-                    if exposed or getattr(error,'status',None) != 429:
+                    if isinstance(error,SyncRateLimit) or exposed or getattr(error,'status',None) != 429:
                         raise
                     retry = _retry_after(getattr(error,'raw_retry_after',getattr(error,'retry_after',None)),self.wall_time)
                     if retry is None and not background:
                         base_delay = self._foreground_backoff(host)
                     delay = max(1,retry) if retry is not None else base_delay+self.jitter(0,base_delay/5)
                     until = self._remember(host,delay)
+                    target=getattr(error,'catalog_host',host)
+                    if target!=host:until=max(until,self._remember(target,delay))
                     can_fallback = fallback and retry is not None
                     strategy = 'm3u_after_cooldown' if can_fallback else 'retry_after_cooldown'
                     if not can_fallback and (not background or attempt==3 or self.waited+delay > self.max_wait):
@@ -438,7 +465,7 @@ class XtreamPreparer:
         self.slot=threading.BoundedSemaphore(1)
 
     def _endpoint(self,adapter,deadline):
-        from catalog_jobs import open_catalog
+        from catalog_jobs import open_catalog, catalog_timeout
         if adapter.opener is not open_catalog:return adapter.opener
         def report(status,value):
             raise ProviderCatalogHTTP(status,value)
@@ -446,7 +473,7 @@ class XtreamPreparer:
         def source(url):
             remaining=deadline-self.clock()
             if remaining<=0:raise CatalogSyncError('temporary')
-            with open_catalog(url,timeout=min(7,remaining),seconds=remaining,on_status=report) as stream:
+            with open_catalog(url,timeout=min(catalog_timeout(),remaining),seconds=remaining,on_status=report) as stream:
                 yield stream
         return source
 
@@ -467,7 +494,7 @@ class XtreamPreparer:
         except CatalogLimitError:
             raise CatalogSyncError('capacity') from None
         except (InvalidArray,UnicodeError):
-            raise CatalogSyncError('incomplete') from None
+            raise CatalogSyncError('incomplete',stage='parse') from None
         finally:self.slot.release()
 
     def _prepare(self,adapter,source,scope,progress,stage,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress):
@@ -510,6 +537,7 @@ class XtreamPreparer:
                 while len(self.cooldowns)>128:self.cooldowns.popitem(last=False)
 
         def query(action=None,*,consume=None,optional_bulk=False,reset=None,**params):
+            last_status=None
             for attempt in range(2):
                 consume_budget()
                 try:
@@ -528,6 +556,7 @@ class XtreamPreparer:
                     check_time(self.clock())
                     return value
                 except ProviderCatalogHTTP as error:
+                    last_status=error.status
                     retry=_retry_after(error.retry_after,self.wall_time)
                     if error.status==429:
                         delay=max(1,retry if retry is not None else 60)
@@ -539,12 +568,14 @@ class XtreamPreparer:
                             self.sleep(delay)
                             raise _UnsupportedBulk() from None
                         raise CatalogSyncError('rate_limited',delay) from None
-                    if error.status in (401,403):raise CatalogSyncError('unauthorized') from None
+                    if error.status in (401,403):raise CatalogSyncError('unauthorized',status=error.status) from None
                     if optional_bulk and error.status in _BULK_UNSUPPORTED:raise _UnsupportedBulk() from None
-                    if error.status not in _TEMPORARY:raise CatalogSyncError('incomplete') from None
+                    if action in (None,'get_live_categories') and error.status in (404,405,501):
+                        raise CatalogSyncError('incomplete',diagnostic='api_unsupported',status=error.status) from None
+                    if error.status not in _TEMPORARY:raise CatalogSyncError('incomplete',status=error.status) from None
                     if retry and retry>2:
                         remember('temporary',retry)
-                        raise CatalogSyncError('temporary',retry) from None
+                        raise CatalogSyncError('temporary',retry,status=error.status) from None
                     delay=max(1,retry or 0)
                 except (CatalogSyncError,CatalogStoragePressure):
                     raise
@@ -559,10 +590,16 @@ class XtreamPreparer:
                     if catalog_storage_error(error):raise
                     delay=1
                 except ValueError as error:
+                    diagnostic=getattr(error,'code',None)
+                    if diagnostic in ('dns','ssl','redirect_blocked','connection','invalid_source'):
+                        raise CatalogSyncError('temporary',diagnostic=diagnostic,status=getattr(error,'status',None),stage='fetch') from None
+                    if action is None and str(error)=='Resposta Xtream inválida':
+                        raise CatalogSyncError('incomplete',diagnostic='api_unsupported',stage='parse') from None
                     if str(error) not in ('Falha de conexão com a origem do catálogo','Tempo limite de importação atingido'):
                         raise CatalogSyncError('incomplete') from None
+                    if getattr(error,'status',None):last_status=error.status
                     delay=1
-                if attempt:raise CatalogSyncError('temporary',delay) from None
+                if attempt:raise CatalogSyncError('temporary',delay,status=last_status) from None
                 check_time(self.clock()+delay)
                 # A broken socket may have delivered complete batches. Never
                 # merge a partial first answer with its replacement.
@@ -572,7 +609,8 @@ class XtreamPreparer:
         if not auth_verified:
             auth=query()
             user=auth.get('user_info') if isinstance(auth,dict) else None
-            if not isinstance(user,dict) or str(user.get('auth'))!='1' or str(user.get('status','')).lower()!='active':
+            if not isinstance(user,dict):raise CatalogSyncError('incomplete',diagnostic='api_unsupported',stage='parse')
+            if str(user.get('auth'))!='1' or str(user.get('status','')).lower()!='active':
                 raise CatalogSyncError('unauthorized')
         for kind,(category_action,item_action,id_key) in KINDS.items():
             previous=sum(map(len,category_counts.values()))
@@ -628,7 +666,7 @@ class XtreamPreparer:
                             sizes[key]=0
                         query(item_action,category_id=key,consume=lambda rows:ingest(rows,key),reset=reset_page)
                         if expected[key] is not None and sizes[key]!=expected[key]:
-                            raise CatalogSyncError('incomplete')
+                            raise CatalogSyncError('incomplete',stage='parse')
             counts[kind]=stage.total-checkpoint[1]
             category_counts[kind]=sizes
             for key,row in categories.items():row['stream_count']=sizes[key]

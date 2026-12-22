@@ -6,7 +6,8 @@ from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs, unquote, quote
 from http.cookies import CookieError, SimpleCookie
-from catalog_jobs import CatalogJobs, TemporaryCatalogError, validate_url
+from catalog_jobs import (CatalogJobs, TemporaryCatalogError, validate_url, open_catalog,
+                          PANEL_FAILURE_MESSAGES, log_import_failure)
 from catalog_store import MAX_SEQUENCE
 from playlist_sync_http import describe_xtream_categories, status_payload, sync_post, xtream_category
 from sync_screen import apply as with_sync_screen
@@ -14159,19 +14160,28 @@ class Handler(BaseHTTPRequestHandler):
                     IMPORT_LOCK.release()
                     raise ValueError('Outra importação em andamento. Tente novamente.')
                 try:
+                    diagnostic_stage='fetch'
                     delay=catalog.import_host_cooldown(url)
                     if delay:raise TemporaryCatalogError('Provedor temporariamente indisponível',429,delay)
+                    diagnostic_stage='staging'
                     catalog.check_space()
-                    scope=origin.scheme+'://'+origin.hostname.lower()+':'+str(port)
-                    with catalog.opener(url) as stream:
+                    diagnostic_stage='fetch'
+                    incoming=(catalog.opener(url,follow_m3u_redirects=True)
+                              if catalog.opener is open_catalog else catalog.opener(url))
+                    with incoming as stream:
+                        diagnostic_stage='parse'
+                        actual=getattr(stream,'source_url',None) or url
+                        final,final_port=validate_url(actual)
+                        scope=final.scheme+'://'+final.hostname.lower()+':'+str(final_port)
                         staged=catalog.store.import_stream(code,stream,lambda _:catalog.check_space(),
-                            scope=scope,stage_only=True,source_url=url,
+                            scope=scope,stage_only=True,source_url=actual,
                             stage_guard=lambda db:catalog.require_primary_deletion_revision(db,code,deletion_revision))
-                except TemporaryCatalogError as e:
-                    if e.status==429:raise TemporaryCatalogError('Provedor temporariamente indisponível',429,e.retry_after) from None
-                    raise ValueError('Não foi possível importar a lista M3U. Confira o link e o conteúdo.') from None
-                except Exception:
-                    raise ValueError('Não foi possível importar a lista M3U. Confira o link e o conteúdo.') from None
+                except Exception as e:
+                    failure=catalog._import_error_code(e)
+                    log_import_failure(diagnostic_stage,e,failure)
+                    if isinstance(e,TemporaryCatalogError) and e.status==429:
+                        raise TemporaryCatalogError('Provedor temporariamente indisponível',429,e.retry_after) from None
+                    raise ValueError(PANEL_FAILURE_MESSAGES.get(failure,'Falha interna na importação; consulte os logs do servidor')) from None
                 finally:
                     catalog.guard.release()
                     catalog.wake.set()
