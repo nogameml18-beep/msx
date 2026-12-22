@@ -24,7 +24,9 @@ from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
 
 import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, CatalogReuseUnavailable, catalog_storage_error,
-                           playlist_revision_hash, MAX_BYTES, MAX_LINE)
+                           playlist_revision_hash)
+from catalog_limits import CatalogStoragePressure, budget, log_limit
+from xtream_index import copy_index, discard_unpublished
 from xtream_direct import XtreamDirect, source_from_m3u
 from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, SyncTransport, SyncHostBusy,
                          XtreamPreparer, delete_snapshot, lookup_live_window, lookup_snapshot,
@@ -64,10 +66,11 @@ PANEL_FAILURE_MESSAGES = {
 }
 
 
-class CatalogStoragePressure(ValueError):
-    def __init__(self, cause='storage_pressure'):
-        super().__init__('Espaço de armazenamento insuficiente para importar')
-        self.cause=cause
+def _queue_full(count, additional=1):
+    if count+additional>MAX_QUEUED:
+        log_limit('catalog_queue',count+additional,MAX_QUEUED,'jobs',stage='queue')
+        return True
+    return False
 
 
 def is_catalog_storage_pressure(error):
@@ -106,12 +109,14 @@ class TemporaryCatalogError(ValueError):
 class TimedReader:
     def __init__(self,response,seconds=600,source_url=None):
         self.response=response
+        self.seconds=seconds
         self.deadline=time.monotonic()+seconds
         self.received=0
         self.expected=response.length
         self.source_url=source_url
     def readline(self,limit):
-        if time.monotonic()>self.deadline:
+        if (now:=time.monotonic())>self.deadline:
+            log_limit('response_seconds',now-self.deadline+self.seconds,self.seconds,'seconds',stage='download')
             raise ValueError('Tempo limite de importação atingido')
         data=self.response.readline(limit)
         self.received+=len(data)
@@ -119,8 +124,9 @@ class TimedReader:
         return data
 
 @contextlib.contextmanager
-def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_redirects=False,
+def open_catalog(url, *, timeout=15, seconds=None, on_status=None, follow_m3u_redirects=False,
                  accept_compression=False, sync_redirect_pause=0):
+    if seconds is None:seconds=budget('SYNC_SECONDS')
     deadline=time.monotonic()+seconds
     conn=None
     accept_compression=accept_compression or follow_m3u_redirects
@@ -128,7 +134,9 @@ def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_red
         for hop in range(5):
             u,port=validate_url(url)
             remaining=deadline-time.monotonic()
-            if remaining<=0:raise ValueError('Tempo limite de importação atingido')
+            if remaining<=0:
+                log_limit('response_seconds',seconds-remaining,seconds,'seconds',stage='download')
+                raise ValueError('Tempo limite de importação atingido')
             addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
             def public_address(raw):
                 ip=ipaddress.ip_address(raw)
@@ -163,7 +171,8 @@ def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_red
                 conn=None
                 url=target
                 if sync_redirect_pause:
-                    if time.monotonic()+sync_redirect_pause>=deadline:
+                    if (next_hop:=time.monotonic()+sync_redirect_pause)>=deadline:
+                        log_limit('response_seconds',seconds+next_hop-deadline,seconds,'seconds',stage='redirect')
                         raise TemporaryCatalogError('Tempo limite de importação atingido',408)
                     time.sleep(sync_redirect_pause)
                 continue
@@ -174,12 +183,17 @@ def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_red
                 raise CatalogHTTPStatus(response.status)
             encoding=response.getheader('Content-Encoding','identity').strip().lower()
             remaining=deadline-time.monotonic()
-            if remaining<=0:raise TemporaryCatalogError('Tempo limite de importação atingido',408)
+            if remaining<=0:
+                log_limit('response_seconds',seconds-remaining,seconds,'seconds',stage='download')
+                raise TemporaryCatalogError('Tempo limite de importação atingido',408)
             if encoding in ('','identity'):
                 yield TimedReader(response,seconds=remaining,source_url=url)
             elif accept_compression and encoding in ('gzip','deflate'):
-                reader=CatalogEncodingReader(response,encoding,expected=response.length,max_bytes=MAX_BYTES,
-                                             max_line=MAX_LINE,seconds=remaining)
+                xtream=u.path=='/player_api.php' and not follow_m3u_redirects
+                reader=CatalogEncodingReader(response,encoding,expected=response.length,
+                    max_bytes=budget('XTREAM_MAX_RESPONSE_BYTES' if xtream else 'M3U_MAX_BYTES'),
+                    max_line=budget('M3U_MAX_LINE_BYTES') if not xtream else 65536,
+                    seconds=remaining,stage='xtream' if xtream else 'm3u')
                 reader.source_url=url
                 yield reader
             else:raise ValueError('Codificação de catálogo não suportada')
@@ -722,7 +736,7 @@ class CatalogJobs:
             if db.execute('SELECT 1 FROM media.catalog_activation_jobs WHERE job=?',(pending['id'],)).fetchone() and self.vault.open(pending['source'],context)==url:
                 return dict(id=pending['id'],state='queued',playlist=device)
             raise ValueError('Já existe uma importação para este dispositivo')
-        if db.execute("SELECT count(*) FROM media.import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
+        if _queue_full(db.execute("SELECT count(*) FROM media.import_jobs WHERE state IN ('queued','running')").fetchone()[0]):
             raise ValueError('Fila de importação cheia')
         job=uuid.uuid4().hex
         now=int(time.time())
@@ -912,6 +926,7 @@ class CatalogJobs:
             db.execute("UPDATE catalog_versions SET state='failed' WHERE state='loading'")
             db.execute("""DELETE FROM android_pending_playlist_apply WHERE NOT EXISTS
                 (SELECT 1 FROM import_jobs WHERE id=android_pending_playlist_apply.job AND state='queued')""")
+        self._prune_unreachable_xtream_snapshots()
         self.store.collect_inactive()
     def _catalog_budget(self, disk):
         hosted=bool(os.getenv('RAILWAY_SERVICE_ID'))
@@ -960,8 +975,10 @@ class CatalogJobs:
     def check_space(self, *, db=None):
         _,budget,used,free=self._catalog_storage_sample(db)
         if free<MIN_FREE_BYTES:
+            log_limit('volume_free_bytes',free,MIN_FREE_BYTES,'bytes',stage='storage',minimum=True)
             raise CatalogStoragePressure('volume_reserve')
         if budget and used>=budget:
+            log_limit('catalog_disk_bytes',used,budget,'bytes',stage='storage')
             raise CatalogStoragePressure('catalog_budget')
 
     def storage_recovered(self, db, job):
@@ -987,10 +1004,10 @@ class CatalogJobs:
                 or old_used-used>=margin)
 
     def _prune_unreachable_xtream_snapshots(self, limit=8):
-        # All four tables are produced atomically with direct_playlists.
+        # Published metadata is committed atomically with direct_playlists.
         # Identify orphan owner/revision pairs without guessing the owner of
         # files or touching any reachable published snapshot.
-        tables=('xtream_sync_meta','xtream_sync_pages','xtream_sync_live_categories','xtream_sync_live_chunks')
+        tables=('xtream_sync_meta','xtream_sync_pages','xtream_sync_live_categories','xtream_sync_live_chunks','xtream_collections')
         try:
             with self.store.connect() as db:
                 db.execute('PRAGMA busy_timeout=300')
@@ -1162,7 +1179,7 @@ class CatalogJobs:
                 if existing or removed or additional:raise ValueError('Lista protegida; alterações somente pelo administrador')
             if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone():
                 raise ValueError('Já existe uma importação para este dispositivo')
-            if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
+            if _queue_full(db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]):
                 raise ValueError('Fila de importação cheia')
             now=int(time.time()); job=uuid.uuid4().hex
             if ':' in owner and not new_playlist and not db.execute('SELECT 1 FROM device_playlists WHERE id=?',(owner,)).fetchone():raise ValueError('Lista não encontrada')
@@ -1173,7 +1190,10 @@ class CatalogJobs:
                         raise ValueError('A TV já selecionou outra lista')
                     if db.execute("SELECT 1 FROM import_jobs j JOIN device_playlists p ON j.owner=p.id WHERE p.device=? AND j.state IN ('queued','running')",(device,)).fetchone():
                         raise ValueError('Uma lista já está sendo conectada')
-                if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]>=10:raise ValueError('Limite de 10 listas adicionais por dispositivo')
+                additional=db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(device,)).fetchone()[0]
+                if additional>=10:
+                    log_limit('additional_playlists',additional+1,10,'playlists',stage='queue')
+                    raise ValueError('Limite de 10 listas adicionais por dispositivo')
                 db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
             db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
             if expected_revision is not None:
@@ -1265,12 +1285,12 @@ class CatalogJobs:
                 if r['owner'].split(':',1)[0] in devices:unknown+=1
         return matches,unknown
     def enqueue_migration_batch(self,rows):
-        if not 1<=len(rows)<=MAX_QUEUED:raise ValueError('Selecione até 10 listas por lote')
+        if not rows or _queue_full(0,len(rows)):raise ValueError('Selecione até 10 listas por lote')
         jobs=[]
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             pending=db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]
-            if pending+len(rows)>MAX_QUEUED:raise ValueError('Fila cheia; aguarde as importações atuais')
+            if _queue_full(pending,len(rows)):raise ValueError('Fila cheia; aguarde as importações atuais')
             for r in rows:
                 owner=r['owner'];active=self._active(db,owner)
                 if not active or active['id']!=r['revision']:raise ValueError('Lista alterada; consulte novamente')
@@ -1528,7 +1548,7 @@ class CatalogJobs:
         if db.execute("""SELECT 1 FROM import_jobs WHERE state IN ('queued','running') AND
             (owner=? OR owner IN (SELECT id FROM device_playlists WHERE device=?))""",(device,device)).fetchone():
             raise ValueError('Já existe uma importação para este cliente')
-        if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
+        if _queue_full(db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]):
             raise ValueError('Fila cheia; aguarde as importações atuais')
         activation=db.execute('SELECT deletion_revision FROM catalog_activation_jobs WHERE job=?',(job,)).fetchone()
         if self._removed_owner(db,owner) and not activation:raise ValueError('Lista excluída')
@@ -1578,7 +1598,7 @@ class CatalogJobs:
             current=self._retry_target(db,owner,job,revision)
             if (active['id'] if active else '')!=revision or not current or current['source']!=remembered['source'] or current['mode']!=remembered['mode']:
                 raise ValueError('Lista alterada; tente novamente')
-            if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]>=MAX_QUEUED:
+            if _queue_full(db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]):
                 raise ValueError('Fila cheia; aguarde as importações atuais')
             ident=uuid.uuid4().hex;now=int(time.time())
             db.execute("""INSERT INTO import_jobs(id,owner,source,state,created,updated)
@@ -1686,6 +1706,9 @@ class CatalogJobs:
                     ('xtream_sync_live_chunks','category,first,payload')):
                     db.execute('INSERT INTO '+table+' SELECT ?,?,'+fields+' FROM '+table+' WHERE owner=? AND revision=?',
                                (owner,revision,donor['owner'],donor['revision']))
+                index=db.execute('SELECT id FROM xtream_collections WHERE owner=? AND revision=?',
+                                 (donor['owner'],donor['revision'])).fetchone()
+                if index:copy_index(db,db,index[0],owner,revision,self.check_space)
                 self.check_space(db=db)
                 summary=json.loads(metadata['summary']); n=summary['counts']
                 ready(db,summary['total'],dict(live=n['live'],movies=n['movie'],series=n['series'],
@@ -1750,6 +1773,7 @@ class CatalogJobs:
                 self._record_storage_failure(job,previous_revision,None,error=error)
                 return True
             failed_stage=None
+            indexed_revision=None
             observed=None
             retry_source=None
             panel_source=None
@@ -1774,7 +1798,7 @@ class CatalogJobs:
                         if urlsplit(url).path=='/player_api.php':
                             kwargs.setdefault('on_status',provider_status)
                             kwargs.setdefault('timeout',7)
-                            kwargs.setdefault('seconds',30)
+                            kwargs.setdefault('seconds',budget('SYNC_SECONDS'))
                         return open_catalog(url,accept_compression=True,
                                             sync_redirect_pause=sync_request_gap(),**kwargs)
                 else:
@@ -1884,14 +1908,23 @@ class CatalogJobs:
                             fold.counts.update({key:new_counts[key] for key in fold.counts if key in new_counts})
                             if any(fold.items.values()):self._write_bootstrap(job,revision,fold)
                         xtream_transport=transport if self.opener is self.direct.opener else sync_transport(self.direct.opener)
+                        def guard_index(db):
+                            self._require_running_import(db,job)
+                            self.check_space(db=db)
+                        indexed_revision=revision
                         try:
-                            staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress,
-                                detail_progress=xtream_counts,transport=xtream_transport,
-                                fallback_on_rate_limit=explicit_m3u,auth_verified=bool(matched),preview_progress=preview)
+                            with self.store.connect() as db:
+                                staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress,
+                                    detail_progress=xtream_counts,transport=xtream_transport,
+                                    fallback_on_rate_limit=explicit_m3u,auth_verified=bool(matched),preview_progress=preview,
+                                    db=db,owner=job['owner'],revision=revision,guard=guard_index)
                         except SyncRateLimit as limited:
                             if not explicit_m3u or not limited.allow_m3u:raise
                             # Only the originally authorized playlist URL can
                             # replace Xtream here, using the same host budget.
+                            with self.store.connect() as db:
+                                discard_unpublished(db,job['owner'],indexed_revision)
+                            indexed_revision=None
                             direct=None
                             fold.reset()
                             self._write_bootstrap(job,revision,fold)
@@ -1978,6 +2011,11 @@ class CatalogJobs:
                         epg_sources=guide_sources.extend)
                 self.direct.invalidate(job['owner'])
             except Exception as error:
+                if indexed_revision:
+                    # Rollback never touches an active revision, even if the
+                    # job was canceled while publishing. Preflight retries cleanup.
+                    with contextlib.suppress(sqlite3.Error,OSError), self.store.connect() as db:
+                        discard_unpublished(db,job['owner'],indexed_revision)
                 reason=self._import_error_code(error)
                 if reason in QUOTA_MESSAGES:
                     self._record_storage_failure(job,previous_revision,failed_stage,reason,retry_request,error)

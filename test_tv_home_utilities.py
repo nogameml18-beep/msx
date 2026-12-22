@@ -21,49 +21,25 @@ class HomeUtilityNavigationTests(unittest.TestCase):
                 getComputedStyle(button).outlineWidth==='4px';
         }""", arg=target.element_handle(), timeout=3500)
 
-    def test_utility_shortcuts_share_one_row_and_both_subpages_take_focus(self):
-        page = self.page
-        surprise=page.locator('#wvSurpriseShortcut')
+    def test_compact_my_list_route_removes_giant_utility_blocks(self):
+        page=self.page
         later=page.locator('#wvLaterShortcut')
         for width,height in ((1280,720),(1920,1080)):
             with self.subTest(resolution=(width,height)):
                 page.set_viewport_size({'width':width,'height':height})
-                surprise.focus()
-                self.expect_cursor(surprise)
+                expect(page.locator('.homeUtilities')).to_have_count(0)
+                expect(page.locator('#wvSurpriseShortcut')).to_have_count(0)
+                expect(page.locator('[data-personal=later]')).to_contain_text('Minha Lista')
+                later.focus()
                 root=page.locator('.wvHomeView').element_handle()
-                page.keyboard.press('ArrowRight')
-                self.expect_cursor(later)
-                page.keyboard.press('ArrowLeft')
-                self.expect_cursor(surprise)
-                page.keyboard.press('Enter')
-                expect(page.get_by_role('heading', name='Sessão Surpresa')).to_be_visible()
-                film=page.get_by_role('button',name='Escolher um filme')
-                show=page.get_by_role('button',name='Escolher uma série')
-                back=page.get_by_role('button',name='Voltar ao início',exact=True)
-                self.expect_cursor(film)
-                page.keyboard.press('ArrowRight');self.expect_cursor(show)
-                page.keyboard.press('ArrowRight');self.expect_cursor(back)
-                page.keyboard.press('ArrowRight');self.expect_cursor(back)
-                page.keyboard.press('ArrowLeft');self.expect_cursor(show)
-                page.keyboard.press('ArrowLeft');self.expect_cursor(film)
-                page.keyboard.press('Enter')
-                watch=page.get_by_role('button',name='▶ Assistir agora')
-                self.expect_cursor(watch)
-                page.keyboard.press('ArrowRight')
-                self.expect_cursor(page.get_by_role('button',name='Ver detalhes'))
-                page.keyboard.press('Escape')
-                self.expect_cursor(surprise)
-                self.assertTrue(page.locator('.wvHomeView').evaluate('(now,root)=>now===root',root))
-                page.keyboard.press('ArrowRight')
-                self.expect_cursor(later)
                 page.keyboard.press('Enter')
                 expect(page.get_by_role('heading',name='Assistir mais tarde',exact=True)).to_be_visible()
                 expect(page.get_by_text('Nenhum título salvo para assistir mais tarde.',exact=True)).to_be_visible()
+                back=page.get_by_role('button',name='Voltar ao início',exact=True)
                 self.expect_cursor(back)
-                page.keyboard.press('ArrowLeft');self.expect_cursor(back)
-                page.keyboard.press('ArrowDown');self.expect_cursor(back)
                 page.keyboard.press('Enter')
-                self.expect_cursor(later)
+                expect_home_focus(later)
+                self.assertTrue(page.locator('.wvHomeView').evaluate('(now,root)=>now===root',root))
         self.assertEqual(self.errors,[])
 
     def test_watch_later_saved_card_removal_keeps_remote_in_subpage(self):

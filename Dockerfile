@@ -12,7 +12,7 @@ COPY --from=media /vendor /app/vendor
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 COPY server.py android_ota.py android_ota_ui.py catalog_store.py catalog_jobs.py provider_registry.py xtream_direct.py source_vault.py secure_backup.py credits.py credits_page.py pix_payload.py operational_diagnostics.py tv_media_relay.py vod_remux.py vod_remux_http.py vod_catalog_fallback.py home_curator.py home_snapshot.py playlist_expiry.py artwork_thumbs.py parental_categories.py admin_multiplatform.py admin_v2_page.py customer_whatsapp.py android_device_cloud.py device_identity.py mac_admin_password.py mac_admin_password_page.py movie_details.py movie_favorites.py profile_cloud.py movie_details_ui.py movie_details_integration.py msx_cinema_shell.py msx_intent_search.py msx_live_performance.py msx_series_cinema.py tv_parity_home.py tv_parity_player.py tv_parity_catalog.py tv_parity_series.py /app/
-COPY xmltv_guide.py media_delivery.py public_metadata_cache.py http_delivery.py xtream_sync.py catalog_stream_encoding.py playlist_sync_http.py sync_screen.py catalog_artwork_ui.py catalog_status_layout.py /app/
+COPY xmltv_guide.py media_delivery.py public_metadata_cache.py http_delivery.py catalog_limits.py xtream_index.py xtream_sync.py catalog_stream_encoding.py playlist_sync_http.py sync_screen.py catalog_artwork_ui.py catalog_status_layout.py /app/
 # Validate imports from the assembled image, not just Python syntax in the checkout.
 RUN test -s vendor/hls.min.js \
  && test -s vendor/mpegts.min.js \

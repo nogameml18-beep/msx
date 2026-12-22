@@ -128,7 +128,7 @@ function wvCatalogPosterFallback(i,node,providerOnly,rank){
     return boundedCheck(path,req,6000);
    }}).then(function(data){
     var src=current()&&data?homeArtSize(data.poster,'poster'):'';
-    entry.until=Date.now()+(src?360000:data?30000:4000);
+    entry.until=Date.now()+(src?360000:data&&data.artwork_pending?4000:data?30000:4000);
     entry.nodes=[];return src;
    });
   })(row);

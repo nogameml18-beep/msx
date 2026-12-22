@@ -147,7 +147,7 @@ class CinemaPivotTests(unittest.TestCase):
                 shows=series.locator('.tile')
                 film_track=self.assert_rail(movie)
                 series_track=self.assert_rail(series)
-                sections=page.locator('.homeRankings .homeSection')
+                sections=page.locator('.homeRankings .homeSection:has(.rankRail)')
                 self.instrument(page)
 
                 header.focus()

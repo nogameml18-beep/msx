@@ -57,7 +57,7 @@ class HomeShelfTitlesTests(unittest.TestCase):
                 rails=page.locator('.homeRankings .rankRail')
                 movies=rails.first.locator('.tile')
                 series=rails.last.locator('.tile')
-                sections=page.locator('.homeRankings .homeSection')
+                sections=page.locator('.homeRankings .homeSection:has(.rankRail)')
                 primary=page.locator('.homeHero .heroActions .primary')
                 expect(cont.locator('.continueCard')).to_have_count(1)
                 expect(movies).to_have_count(10)

@@ -74,13 +74,13 @@ class HomeSafeTopTests(unittest.TestCase):
                    const section=document.querySelector('.homeRankings .homeSection').getBoundingClientRect(),
                          clip=getComputedStyle(c).clipPath;
                    return {above,clip,hardTop:box.top>=hbox.bottom-1,
-                           opaque:getComputedStyle(h).backgroundColor==='rgb(17, 22, 43)',
+                           opaque:getComputedStyle(h).backgroundColor==='rgb(11, 14, 23)',
                            first:section.top,top:hbox.bottom};
                 }""")
                 self.assertTrue(clipped['above'] and clipped['opaque'],clipped)
                 self.assertTrue(clipped['hardTop'] or clipped['clip'].startswith('inset('),clipped)
                 self.assertGreaterEqual(clipped['first'],clipped['top']-1,clipped)
-                for shelf in page.locator('.homeRankings .homeSection').all():
+                for shelf in page.locator('.homeRankings .homeSection:has(.rankRail)').all():
                     self.assertTrue(shelf.evaluate("""n=>{
                       const r=n.getBoundingClientRect(),h=document.querySelector('.stage>.top').getBoundingClientRect();
                       return r.top>=h.bottom-1&&r.bottom<=innerHeight+1;
@@ -103,7 +103,8 @@ class HomeSafeTopTests(unittest.TestCase):
                 expect(page.locator('#catalog')).to_have_css('clip-path','none')
                 self.assertTrue(page.evaluate("safeFrames.some(([y])=>y<-.5)&&safeFrames.every(([y,clip])=>y>=-.5||clip.startsWith('inset('))"))
 
-                for shortcut,title in (('#wvSurpriseShortcut','Sessão Surpresa'),('#wvLaterShortcut','Assistir mais tarde')):
+                expect(page.locator('#wvSurpriseShortcut')).to_have_count(0)
+                for shortcut,title in (('#wvLaterShortcut','Assistir mais tarde'),):
                     button=page.locator(shortcut)
                     button.focus()
                     page.keyboard.press('Enter')

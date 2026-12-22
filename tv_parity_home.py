@@ -53,18 +53,6 @@ function wvParityProfileActions(shell,grid){
 }
 """
 
-WEEKLY = r"""
- if(direct&&wvParityProfileScope()){
-  homeWhenQuiet().then(function(quiet){
-   if(!quiet||!valid())return null;
-   return boundedCheck('xtream/top',{token:token,version:v3.version,kind:'movie',days:7,parental_filter:true},5500)
-  }).then(function(items){
-   if(!valid()||!Array.isArray(items))return;
-   var rows=homePaintableRows(scopeRows(items.filter(function(i){return i&&i.views>0}),'movie'));
-   if(rows.length){wvWeeklyFilms=true;renderRows(movieLane,'Top filmes da semana',rows,true);homeNavInvalidate()}
-  }).catch(function(){})
- }
-"""
 
 STARTUP = r"""
   if(profiles.length&&typeof window.WvParityProfileLaunch==='function'){
@@ -89,11 +77,6 @@ STARTUP = r"""
 def with_tv_parity_home(html):
     edits = (
         ('</head>', STYLE+'</head>'),
-        ('function vodHome(c,valid,direct,legacy){', 'function vodHome(c,valid,direct,legacy){var wvWeeklyFilms=false;'),
-        ("renderRows(lanes[kind],kind==='movie'?'Top 10 filmes':'Top 10 séries',rows,true);",
-         "if(kind!=='movie'||!wvWeeklyFilms)renderRows(lanes[kind],kind==='movie'?'Top 10 filmes':'Top 10 séries',rows,true);"),
-        (' if(wvHomeView&&wvHomeView.root===c){var view=wvHomeView;view.refresh=', WEEKLY+
-         ' if(wvHomeView&&wvHomeView.root===c){var view=wvHomeView;view.refresh='),
         ("  root.setAttribute('aria-busy','true');root.setAttribute('inert','');",
          STARTUP+"  root.setAttribute('aria-busy','true');root.setAttribute('inert','');"),
         ("  remove(job);if(job.valid())job.focus()",

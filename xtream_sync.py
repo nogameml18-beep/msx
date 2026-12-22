@@ -17,13 +17,13 @@ from urllib.parse import urlencode, urlsplit
 from weakref import WeakValueDictionary
 
 from parental_categories import adult_category
-from xtream_direct import (KINDS, MAX_RESPONSE, SAFE_EXT, SAFE_ID,
+from catalog_limits import CatalogLimitError, CatalogStoragePressure, budget, check_limit, log_limit
+from catalog_store import catalog_storage_error, channel_group
+from xtream_index import (BATCH, BATCH_BYTES, IndexedRows, InvalidArray, Stage, copy_index,
+                          iter_objects, migrate_index, pack)
+from xtream_direct import (KINDS, SAFE_EXT, SAFE_ID, index_fields,
                             category_identifier, vod_row_category)
 
-MAX_ITEMS=250000
-MAX_REQUESTS=1024
-MAX_STAGED_BYTES=64*1024*1024
-DEFAULT_SECONDS=180
 _COUNT_KEYS=('stream_count','channel_count','streams_count','num_streams','total_streams')
 _TEMPORARY=(408,425,500,502,503,504)
 _BULK_UNSUPPORTED=(400,404,405,413,422,501)
@@ -332,11 +332,11 @@ def _expected(row):
     return next(iter(observed),None)
 
 
-def _categories(kind,raw):
-    if not isinstance(raw,list):raise CatalogSyncError('incomplete')
+def _categories(kind,raw,previous,byte_limit):
     found={}
+    size=0
+    max_categories=budget('XTREAM_MAX_CATEGORIES')
     for entry in raw:
-        if not isinstance(entry,dict):raise CatalogSyncError('incomplete')
         try:ident=category_identifier(kind,entry.get('category_id'))
         except ValueError:raise CatalogSyncError('incomplete') from None
         name=entry.get('category_name')
@@ -344,8 +344,13 @@ def _categories(kind,raw):
         expected=_expected(entry)
         item=dict(category_id=ident,category_name=name)
         if expected is not None:item['stream_count']=expected
-        if ident in found and found[ident]!=item:raise CatalogSyncError('incomplete')
+        if ident in found:
+            if found[ident]!=item:raise CatalogSyncError('incomplete')
+            continue
         found[ident]=item
+        size+=len(pack(item))
+        check_limit('xtream_categories',previous+len(found),max_categories,'categories',stage='xtream')
+        check_limit('xtream_category_bytes',size,byte_limit,'bytes',stage='xtream')
     return found
 
 
@@ -367,53 +372,44 @@ def _explicit_categories(kind,row,names,adult_ids):
     return claimed or None
 
 
-def _rows(kind,raw,names,*,category=None,strict=True):
-    if not isinstance(raw,list) or len(raw)>MAX_ITEMS:return None
+def _normalized(kind,row,names,adults,category):
+    claimed=_explicit_categories(kind,row,names,adults)
+    if claimed is None:
+        # A scoped endpoint may ignore its filter. Discard unrelated rows only.
+        if category is not None:
+            values=[row.get('category_id')]+(row['category_ids'] if isinstance(row.get('category_ids'),list) else [])
+            if values[0] not in (None,'') and all(str(x).strip()!=category for x in values):
+                return
+        raise InvalidArray()
+    if category is not None and category not in claimed:return
     id_key=KINDS[kind][2]
-    allowed=tuple(names)
-    adults=frozenset(n for n,data in names.items() if adult_category(data['category_name']))
-    by_category={n:{} for n in ([category] if category is not None else allowed)}
-    for row in raw:
-        claimed=_explicit_categories(kind,row,names,adults)
-        if claimed is None:
-            if not strict and isinstance(row,dict):
-                # A scoped endpoint may ignore its filter. Discard clearly
-                # unrelated categories, never a malformed member of this one.
-                values=[row.get('category_id')]+(row['category_ids'] if isinstance(row.get('category_ids'),list) else [])
-                if values and values[0] not in (None,'') and all(str(x).strip()!=category for x in values):continue
-            return None
-        ident=str(row.get(id_key,''))
-        if category is not None and category not in claimed:continue
-        if not SAFE_ID.fullmatch(ident) or not isinstance(row.get('name'),str) or not row['name'].strip():
-            return None
-        if kind=='movie' and not SAFE_EXT.fullmatch(str(row.get('container_extension') or 'mp4')):return None
-        fields=('name','title','original_title','stream_icon','cover','cover_big','movie_image','poster','logo','num','channel_number',
-                'added','last_modified','year','releaseDate','releasedate','rating','rating_5based','genre',
-                'duration','plot','backdrop_path','backdrop','backdrops','seasons_count','season_count','seasons',
-                'container_extension','tmdb_id','cast','actors','director','resolution','width','height',
-                'video_codec','audio_codec')
-        core={key:row[key] for key in fields if key in row}
-        if kind!='live':
-            # Preserve the same optional native playback hints, not arbitrary
-            # nested provider fields or any playback authorization.
-            def track_hints(value):
-                return {k:value[k] for k in ('codec_name','width','height') if k in value} if isinstance(value,dict) else {}
+    ident=str(row.get(id_key,''))
+    if not SAFE_ID.fullmatch(ident) or not isinstance(row.get('name'),str) or not row['name'].strip():
+        raise InvalidArray()
+    if kind=='movie' and not SAFE_EXT.fullmatch(str(row.get('container_extension') or 'mp4')):
+        raise InvalidArray()
+    fields=('name','title','original_title','stream_icon','cover','cover_big','movie_image','poster','logo','num','channel_number',
+            'added','last_modified','year','releaseDate','releasedate','rating','rating_5based','genre',
+            'duration','plot','backdrop_path','backdrop','backdrops','seasons_count','season_count','seasons',
+            'container_extension','tmdb_id','cast','actors','director','resolution','width','height',
+            'video_codec','audio_codec')
+    core={key:row[key] for key in fields if key in row}
+    if kind!='live':
+        # Preserve the same optional native playback hints, not arbitrary
+        # nested provider fields or any playback authorization.
+        def track_hints(value):
+            return {k:value[k] for k in ('codec_name','width','height') if k in value} if isinstance(value,dict) else {}
+        for track in ('video','audio'):
+            if row.get(track):core[track]=track_hints(row[track])
+        info=row.get('info')
+        if isinstance(info,dict):
+            core['info']={key:info[key] for key in ('width','height','resolution') if key in info}
             for track in ('video','audio'):
-                if row.get(track):core[track]=track_hints(row[track])
-            info=row.get('info')
-            if isinstance(info,dict):
-                core['info']={key:info[key] for key in ('width','height','resolution') if key in info}
-                for track in ('video','audio'):
-                    if info.get(track):core['info'][track]=track_hints(info[track])
-        core[id_key]=ident
-        if kind=='live' and len(claimed)>1:core['category_ids']=claimed
-        for key in claimed:
-            if key not in by_category:continue
-            normalized=dict(core,category_id=key)
-            existing=by_category[key].get(ident)
-            if existing is not None and existing!=normalized:return None
-            by_category[key][ident]=normalized
-    return {key:list(rows.values()) for key,rows in by_category.items()}
+                if info.get(track):core['info'][track]=track_hints(info[track])
+    core[id_key]=ident
+    if kind=='live' and len(claimed)>1:core['category_ids']=claimed
+    for key in claimed if category is None else (category,):
+        yield key,ident,dict(core,category_id=key)
 
 
 @dataclass
@@ -421,6 +417,7 @@ class PreparedXtream:
     counts: dict
     category_counts: dict
     pages: dict
+    stage: Stage
 
     @property
     def total(self):return sum(self.counts.values())
@@ -429,13 +426,7 @@ class PreparedXtream:
     def empty_verified(self):return self.total==0
 
     @property
-    def digest(self):
-        digest=hashlib.sha256()
-        for (action,params),payload in sorted(self.pages.items()):
-            key=json.dumps((action,params),separators=(',',':')).encode()
-            digest.update(hashlib.sha256(key).digest())
-            digest.update(hashlib.sha256(payload).digest())
-        return digest.hexdigest()
+    def digest(self):return self.stage.digest.hexdigest()
 
 
 class XtreamPreparer:
@@ -459,30 +450,46 @@ class XtreamPreparer:
                 yield stream
         return source
 
-    def prepare(self,adapter,source,*,progress=None,max_items=MAX_ITEMS,seconds=DEFAULT_SECONDS,
-                transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False,preview_progress=None):
-        # Only use a previously allowlisted source supplied by the caller.
+    def prepare(self,adapter,source,*,progress=None,max_items=None,seconds=None,
+                transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False,
+                preview_progress=None,db=None,owner='',revision='',guard=None):
         account=(source.get('base'),source.get('auth'))
         scope=hashlib.sha256(json.dumps(account,sort_keys=True).encode()).digest()
         if not self.slot.acquire(blocking=False):raise CatalogSyncError('temporary',2)
-        try:return self._prepare(adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress)
+        try:
+            stage=Stage(db,owner,revision,guard,budget('MAX_ITEMS') if max_items is None else max_items)
+            try:
+                return self._prepare(adapter,source,scope,progress,stage,seconds,transport,
+                                     fallback_on_rate_limit,detail_progress,auth_verified,preview_progress)
+            except BaseException:
+                stage.close()
+                raise
+        except CatalogLimitError:
+            raise CatalogSyncError('capacity') from None
+        except (InvalidArray,UnicodeError):
+            raise CatalogSyncError('incomplete') from None
         finally:self.slot.release()
 
-    def _prepare(self,adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress):
-        deadline=self.clock()+max(1,min(seconds,DEFAULT_SECONDS))
+    def _prepare(self,adapter,source,scope,progress,stage,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress):
+        seconds=budget('SYNC_SECONDS') if seconds is None else max(1,min(seconds,budget('SYNC_SECONDS')))
+        deadline=self.clock()+seconds
         opener=self._endpoint(adapter,deadline)
-        spent=0;last=-100;pages={};counts={};category_counts={};staged=0
+        spent=0;last=-100;pages={};counts={};category_counts={}
+        max_requests=budget('XTREAM_MAX_REQUESTS')
+        max_response=budget('XTREAM_MAX_RESPONSE_BYTES')
+        max_record=budget('XTREAM_MAX_RECORD_BYTES')
+        category_limit=budget('XTREAM_MAX_CATEGORY_BYTES')
         initial_wait = transport.waited+transport.paced if transport else 0
 
         def cutoff():
             # Fair-use pauses do not consume the active provider-read budget.
             return deadline + (transport.waited+transport.paced-initial_wait if transport else 0)
-        def save(action,params,value):
-            nonlocal staged
-            payload=json.dumps(value,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode()
-            staged+=len(payload)
-            if staged>MAX_STAGED_BYTES or params and len(payload)>MAX_RESPONSE:raise CatalogSyncError('capacity')
-            pages[(action,tuple(sorted(params.items())))]=payload
+
+        def check_time(now):
+            end=cutoff()
+            if now>=end:
+                log_limit('xtream_sync_seconds',now-end+seconds,seconds,'seconds',stage='xtream')
+                raise CatalogSyncError('temporary')
 
         def consume_budget():
             nonlocal spent,last
@@ -491,8 +498,8 @@ class XtreamPreparer:
             if not transport and pause and pause[0]>now:
                 raise CatalogSyncError(pause[1],math.ceil(pause[0]-now))
             delay=0 if transport else max(0,last+.18-now)
-            if spent>=MAX_REQUESTS:raise CatalogSyncError('capacity')
-            if now+delay>=cutoff():raise CatalogSyncError('temporary')
+            check_limit('xtream_requests',spent+1,max_requests,'requests',stage='xtream')
+            check_time(now+delay)
             if delay:self.sleep(delay)
             spent+=1;last=self.clock()
 
@@ -502,7 +509,7 @@ class XtreamPreparer:
                 self.cooldowns[scope]=(self.clock()+delay,code)
                 while len(self.cooldowns)>128:self.cooldowns.popitem(last=False)
 
-        def query(action=None,*,optional_bulk=False,**params):
+        def query(action=None,*,consume=None,optional_bulk=False,reset=None,**params):
             for attempt in range(2):
                 consume_budget()
                 try:
@@ -511,8 +518,14 @@ class XtreamPreparer:
                         route = ('xtream_auth' if action is None else 'xtream_categories' if action.endswith('_categories')
                                  else 'xtream_category' if params else 'xtream_bulk')
                         selected = lambda url: transport.open(url,fallback=fallback_on_rate_limit,route=route)
-                    _,value=adapter._request(source,action,max_bytes=MAX_RESPONSE,opener=selected,retain_raw=False,**params)
-                    if self.clock()>=cutoff():raise CatalogSyncError('temporary')
+                    if consume is None:
+                        # Only the small account status is a top-level JSON object.
+                        _,value=adapter._request(source,action,opener=selected,retain_raw=False)
+                    else:
+                        url=adapter.request_url(source,action,params)
+                        with selected(url) as stream:
+                            value=consume(iter_objects(stream,max_response,max_record))
+                    check_time(self.clock())
                     return value
                 except ProviderCatalogHTTP as error:
                     retry=_retry_after(error.retry_after,self.wall_time)
@@ -533,21 +546,27 @@ class XtreamPreparer:
                         remember('temporary',retry)
                         raise CatalogSyncError('temporary',retry) from None
                     delay=max(1,retry or 0)
-                except CatalogSyncError:
+                except (CatalogSyncError,CatalogStoragePressure):
                     raise
-                except (OSError,TimeoutError):
+                except CatalogLimitError as error:
+                    if optional_bulk and error.limit in ('xtream_response_bytes','xtream_bytes','xtream_wire_bytes'):
+                        raise _UnsupportedBulk() from None
+                    raise
+                except InvalidArray:
+                    if optional_bulk:raise _UnsupportedBulk() from None
+                    raise
+                except OSError as error:
+                    if catalog_storage_error(error):raise
                     delay=1
                 except ValueError as error:
-                    if optional_bulk and str(error) in ('Resposta Xtream inválida',
-                            'Resposta do provedor muito grande; use categoria menor ou modo M3U'):
-                        raise _UnsupportedBulk() from None
-                    if str(error)=='Resposta do provedor muito grande; use categoria menor ou modo M3U':
-                        raise CatalogSyncError('capacity') from None
                     if str(error) not in ('Falha de conexão com a origem do catálogo','Tempo limite de importação atingido'):
                         raise CatalogSyncError('incomplete') from None
                     delay=1
-                if attempt or self.clock()+delay>=cutoff():
-                    raise CatalogSyncError('temporary',delay) from None
+                if attempt:raise CatalogSyncError('temporary',delay) from None
+                check_time(self.clock()+delay)
+                # A broken socket may have delivered complete batches. Never
+                # merge a partial first answer with its replacement.
+                if reset:reset()
                 self.sleep(delay)
 
         if not auth_verified:
@@ -556,62 +575,72 @@ class XtreamPreparer:
             if not isinstance(user,dict) or str(user.get('auth'))!='1' or str(user.get('status','')).lower()!='active':
                 raise CatalogSyncError('unauthorized')
         for kind,(category_action,item_action,id_key) in KINDS.items():
-            categories=_categories(kind,query(category_action))
+            previous=sum(map(len,category_counts.values()))
+            categories=query(category_action,consume=lambda rows:_categories(kind,rows,previous,category_limit))
             expected={key:_expected(row) for key,row in categories.items()}
-            names={key:dict(row) for key,row in categories.items()}
-            scoped=None
+            adults=frozenset(key for key,row in categories.items() if adult_category(row['category_name']))
+            visibility={key:(0 if kind!='live' and channel_group(row['category_name'])
+                             else 2 if key in adults else 1) for key,row in categories.items()}
+            sizes=dict.fromkeys(categories,0)
+            checkpoint=stage.checkpoint()
             seen_preview=set()
-            def preview_rows(groups):
-                if not preview_progress:return
-                for key,rows in groups.items():
-                    for row in rows[:12]:
-                        ident=row[id_key]
-                        if len(seen_preview)>=40:break
-                        if ident in seen_preview:continue
-                        seen_preview.add(ident)
-                        preview_progress(kind,row.get('name'),categories[key].get('category_name'),
-                                         row.get('stream_icon') or row.get('cover'))
+
+            def ingest(rows,category=None):
+                batch=[]
+                batch_bytes=0
+                for raw in rows:
+                    for key,ident,row in _normalized(kind,raw,categories,adults,category):
+                        if preview_progress and len(seen_preview)<40 and ident not in seen_preview:
+                            seen_preview.add(ident)
+                            preview_progress(kind,row['name'],categories[key]['category_name'],
+                                             row.get('stream_icon') or row.get('cover'))
+                        payload=pack(row)
+                        batch.append((key,ident,index_fields(row),visibility[key],payload))
+                        batch_bytes+=len(payload)
+                        if len(batch)>=BATCH or batch_bytes>=BATCH_BYTES:
+                            stage.write(kind,sizes,batch)
+                            check_time(self.clock())
+                            batch=[];batch_bytes=0
+                if batch:stage.write(kind,sizes,batch)
+
             if not categories:
-                # With no group list, verify that this kind really has no rows;
-                # there is no category available for an authoritative fallback.
-                try:ungrouped=query(item_action,optional_bulk=True)
-                except _UnsupportedBulk:raise CatalogSyncError('incomplete') from None
-                if not isinstance(ungrouped,list) or ungrouped:raise CatalogSyncError('incomplete')
-                scoped={}
-            # Without known counts even a nonempty bulk may be truncated.
-            if categories and all(total is not None for total in expected.values()):
-                try:candidate=_rows(kind,query(item_action,optional_bulk=True),names)
-                except _UnsupportedBulk:candidate=None
-                if candidate is not None and all(len(candidate[key])==total for key,total in expected.items()):
-                    scoped=candidate
-                    preview_rows(scoped)
-            if scoped is None:
-                scoped={}
-                for key in categories:
-                    response=query(item_action,category_id=key)
-                    candidate=_rows(kind,response,names,category=key,strict=False)
-                    if candidate is None or expected[key] is not None and len(candidate[key])!=expected[key]:
-                        raise CatalogSyncError('incomplete')
-                    scoped[key]=candidate[key]
-                    preview_rows({key:scoped[key]})
-            unique={}
-            for key,rows in scoped.items():
-                for row in rows:unique.setdefault(row[id_key],row)
-                save(item_action,{'category_id':key},rows)
-                categories[key]['stream_count']=len(rows)
-            counts[kind]=len(unique)
-            if sum(counts.values())>max_items:raise CatalogSyncError('capacity')
-            category_counts[kind]={key:len(rows) for key,rows in scoped.items()}
-            save(category_action,{},list(categories.values()))
-            all_rows=(list(unique.values()) if kind=='live'
-                      else [row for rows in scoped.values() for row in rows])
-            save(item_action,{},all_rows)
+                def empty(rows):
+                    if next(rows,None) is not None:raise InvalidArray()
+                query(item_action,consume=empty)
+            else:
+                verified=False
+                def reset_bulk():
+                    stage.reset(kind,checkpoint)
+                    sizes.update(dict.fromkeys(categories,0))
+
+                if all(total is not None for total in expected.values()):
+                    try:
+                        query(item_action,consume=ingest,optional_bulk=True,reset=reset_bulk)
+                        verified=sizes==expected
+                    except _UnsupportedBulk:
+                        pass
+                    if not verified:reset_bulk()
+                if not verified:
+                    for key in categories:
+                        before_page=stage.checkpoint()
+                        def reset_page():
+                            stage.reset(kind,before_page,category=key)
+                            sizes[key]=0
+                        query(item_action,category_id=key,consume=lambda rows:ingest(rows,key),reset=reset_page)
+                        if expected[key] is not None and sizes[key]!=expected[key]:
+                            raise CatalogSyncError('incomplete')
+            counts[kind]=stage.total-checkpoint[1]
+            category_counts[kind]=sizes
+            for key,row in categories.items():row['stream_count']=sizes[key]
+            payload=pack(list(categories.values()))
+            stage.charge(payload)
+            pages[(category_action,())]=payload
             if detail_progress:
                 detail_progress(dict(
                     {('movies' if k=='movie' else k):value for k,value in counts.items()},
                     categories=sum(map(len,category_counts.values())),total=sum(counts.values())))
             if progress:progress(sum(counts.values()))
-        return PreparedXtream(counts,category_counts,pages)
+        return PreparedXtream(counts,category_counts,pages,stage)
 
 
 def migrate_snapshot(db):
@@ -631,6 +660,8 @@ def migrate_snapshot(db):
         owner TEXT NOT NULL, revision TEXT NOT NULL, category TEXT NOT NULL, first INTEGER NOT NULL, payload BLOB NOT NULL,
         PRIMARY KEY(owner,revision,category,first)
     ) WITHOUT ROWID""")
+
+    migrate_index(db)
 
     # Removal or replacement through an older application path must not leave
     # unreachable staged data consuming the hosted catalogue volume.
@@ -672,15 +703,21 @@ def save_snapshot(db,owner,revision,snapshot):
                (owner,revision,snapshot.digest,json.dumps(summary,separators=(',',':'))))
     db.executemany('INSERT INTO xtream_sync_pages VALUES (?,?,?,?,?)',
         [(owner,revision,action,_params_key(params),data) for (action,params),data in snapshot.pages.items()])
-    cat_rows=json.loads(snapshot.pages[('get_live_categories',())])
-    for cat in cat_rows:
-        key=cat['category_id']
-        rows=json.loads(snapshot.pages[('get_live_streams',(('category_id',key),))])
+    stage=snapshot.stage
+    if stage.private:
+        copy_index(db,stage.db,stage.id,owner,revision)
+    index=db.execute('SELECT id FROM xtream_collections WHERE owner=? AND revision=?',
+                     (owner,revision)).fetchone()
+    if not index or (not stage.private and index[0]!=stage.id):
+        raise CatalogSyncError('incomplete')
+    # Verify all committed batches in this transaction before exposing the revision.
+    expected={(kind,key):n for kind,groups in snapshot.category_counts.items() for key,n in groups.items() if n}
+    saved={(kind,key):n for kind,key,n in db.execute('''SELECT kind,category,count(*)
+        FROM xtream_entries WHERE collection=? GROUP BY kind,category''',(index[0],))}
+    if saved!=expected:raise CatalogSyncError('incomplete')
+    for cat in json.loads(snapshot.pages[('get_live_categories',())]):
         db.execute('INSERT INTO xtream_sync_live_categories VALUES (?,?,?,?,?)',
-                   (owner,revision,key,cat['category_name'],len(rows)))
-        db.executemany('INSERT INTO xtream_sync_live_chunks VALUES (?,?,?,?,?)',
-            [(owner,revision,key,start,json.dumps(rows[start:start+100],ensure_ascii=False,separators=(',',':')).encode())
-             for start in range(0,len(rows),100)])
+                   (owner,revision,cat['category_id'],cat['category_name'],cat['stream_count']))
 
 
 def delete_snapshot(db,owner):
@@ -707,6 +744,17 @@ def lookup_snapshot(connect,owner,revision,action,params):
     with connect() as db:
         db.execute('BEGIN')
         if _managed(db,owner,revision) is None:return None
+        if action in _ITEM_KINDS:
+            index=db.execute("""SELECT c.id,m.summary FROM xtream_collections c JOIN xtream_sync_meta m
+                USING(owner,revision) WHERE owner=? AND revision=?""",(owner,revision)).fetchone()
+            if index:
+                kind=_ITEM_KINDS[action]
+                category=params.get('category_id')
+                groups=json.loads(index[1])['categories'][kind]
+                if params and (set(params)!={'category_id'} or category not in groups):
+                    raise CatalogSyncError('incomplete')
+                return None,IndexedRows(connect,owner,revision,index[0],kind,category,
+                                        {key:group['count'] for key,group in groups.items()})
         row=db.execute("""SELECT payload FROM xtream_sync_pages WHERE owner=? AND revision=? AND action=? AND params=?""",
             (owner,revision,action,_params_key(params))).fetchone()
     # Missing managed catalog operations do not silently change the selected source.
@@ -724,6 +772,13 @@ def lookup_live_window(connect,owner,revision,category,start,limit):
         cat=db.execute("""SELECT label,total FROM xtream_sync_live_categories
             WHERE owner=? AND revision=? AND category=?""",(owner,revision,category)).fetchone()
         if not cat:raise ValueError('Categoria não autorizada')
+        index=db.execute('SELECT id FROM xtream_collections WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+        if index:
+            items=[json.loads(r[0]) for r in db.execute("""SELECT payload FROM xtream_entries
+                WHERE collection=? AND kind='live' AND category=? AND pos>=? ORDER BY pos LIMIT ?""",
+                (index[0],category,start,limit))]
+            if len(items)!=max(0,min(limit,cat[1]-start)):raise CatalogSyncError('incomplete')
+            return cat[0],cat[1],items
         first=start//100*100
         chunks=db.execute("""SELECT payload FROM xtream_sync_live_chunks
             WHERE owner=? AND revision=? AND category=? AND first IN (?,?)
@@ -734,13 +789,32 @@ def lookup_live_window(connect,owner,revision,category,start,limit):
     return cat[0],cat[1],items
 
 
+_ITEM_KINDS={items:kind for kind,(_,items,_) in KINDS.items()}
 _SNAPSHOT_ACTIONS=frozenset(action for category,items,_ in KINDS.values() for action in (category,items))
 
 
 def install_validated(adapter,owner,revision,source,snapshot):
     """Best-effort accelerate real pages after transaction; never modify SQLite."""
     fingerprint=hmac.digest(adapter.secret,json.dumps(source,sort_keys=True).encode(),'sha256')
-    size=sum(len(data) for data in snapshot.pages.values())
+    # Only standalone, cache-sized validations need the original in-memory API.
+    stage=snapshot.stage
+    if not stage.private or stage.size*2>adapter.cache_bytes:
+        adapter.invalidate(owner)
+        return False
+    pages=dict(snapshot.pages)
+    for kind,(_,action,_) in KINDS.items():
+        bulk=bytearray(b'[')
+        for key in snapshot.category_counts[kind]:
+            rows=stage.db.execute("""SELECT payload FROM xtream_entries
+                 WHERE collection=? AND kind=? AND category=? ORDER BY pos""",(stage.id,kind,key))
+            page=b'['+b','.join(row[0] for row in rows)+b']'
+            pages[(action,(('category_id',key),))]=page
+            if len(page)>2:
+                if len(bulk)>1:bulk.extend(b',')
+                bulk.extend(page[1:-1])
+        bulk.extend(b']')
+        pages[(action,())]=bytes(bulk)
+    size=sum(len(data) for data in pages.values())
     with adapter.lock:
         adapter._invalidate_locked(owner)
         if size>adapter.cache_bytes:return False
@@ -748,7 +822,7 @@ def install_validated(adapter,owner,revision,source,snapshot):
             _,(_,evicted)=adapter.cache.popitem(last=False)
             adapter.used-=len(evicted);adapter.metrics['evictions']+=1
         stamp=time.monotonic()
-        for (action,params),data in snapshot.pages.items():
+        for (action,params),data in pages.items():
             adapter.cache[(owner,revision,fingerprint,action,params)]=(stamp,data)
         adapter.used+=size
     return True

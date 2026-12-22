@@ -18,7 +18,7 @@ from tv_browser_test_setup import select_startup_profile
 
 import server
 from catalog_jobs import CatalogJobs
-from test_tv_home import provider
+from test_tv_home import provider, fixture_artwork
 
 
 @contextlib.contextmanager
@@ -40,7 +40,7 @@ class HomeTvProfileCacheTests(unittest.TestCase):
         stack.callback(jobs.close)
         stack.enter_context(patch.multiple(
             server, DB=folder/'db.sqlite3', CATALOG_V3=jobs,
-            PUBLIC='', RAILWAY=False, SESSIONS={}, ATTEMPTS={}
+            PUBLIC='', RAILWAY=False, SESSIONS={}, ATTEMPTS={}, ARTWORK_THUMBS=fixture_artwork()
         ))
         server.init()
         http = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), server.Handler))
@@ -115,10 +115,23 @@ class HomeTvProfileCacheTests(unittest.TestCase):
         )
 
     def home(self, page):
-        expect(page.locator('.homeHero h1')).to_have_text('Aurora')
+        hero = page.locator('.homeHero')
+        # Real provider-validated movies and series can win the async opening
+        # race. Explicitly select the fixture movie when tests require its
+        # exact synopsis, historical checkpoint and warm visual snapshot.
+        expect(hero.locator('h1')).to_be_visible()
         expect(page.locator('.homeRankings .rankRail')).to_have_count(2)
         expect(page.locator('.homeRankings .rankRail').first.locator('.tile')).to_have_count(10)
         expect(page.locator('#wvHomePreload')).to_have_count(0)
+        if hero.locator('h1').text_content() != 'Aurora':
+            index=page.wait_for_function("""()=>{
+                const h=document.querySelector('.homeHero');
+                const index=(h._wvSlides||[]).findIndex(item=>String(item.id)==='1'&&item.kind==='movie');
+                return index>=0?{index}:null;
+            }""").json_value()['index']
+            hero.locator('.dots button').nth(index).click()
+        expect(hero.locator('h1')).to_have_text('Aurora')
+
 
     def measure_profile_switch(self, page):
         select = page.locator('.profileChoice').filter(has_text='Segundo')
