@@ -1183,8 +1183,16 @@ class CatalogJobs:
             db.execute("UPDATE catalog_versions SET state='failed' WHERE state='loading'")
             db.execute("""DELETE FROM android_pending_playlist_apply WHERE NOT EXISTS
                 (SELECT 1 FROM import_jobs WHERE id=android_pending_playlist_apply.job AND state='queued')""")
-        self._prune_unreachable_xtream_snapshots()
-        self.store.collect_inactive()
+        # Maintenance must never block or crash boot: recover() runs before
+        # the HTTP server starts listening, so an unbounded cleanup of a
+        # large retired/failed catalog (or a locked/full volume) turns a
+        # deploy into a Railway 502 crash loop. Do a bounded slice here;
+        # the worker loop keeps collecting in bounded batches afterwards.
+        try:
+            self._prune_unreachable_xtream_snapshots()
+            self.store.collect_inactive(max_batches=12,batch_size=1500)
+        except Exception as error:
+            log_import_failure('staging',error,self._import_error_code(error))
     def _catalog_budget(self, disk):
         hosted=bool(os.getenv('RAILWAY_SERVICE_ID'))
         raw=os.getenv('WV_CATALOG_DISK_MB','')
