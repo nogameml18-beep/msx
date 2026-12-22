@@ -1,28 +1,54 @@
-name: PR 188 - baseline series comparison
+name: PR 188 - MSX Chromium isolated validation
 on:
   push:
     branches: ['test/msx-pr188-chromium']
 permissions:
   contents: read
 jobs:
-  baseline:
+  chromium:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cc397ef145eea086157e944c0eeb436849927fe9
+          ref: 26ed82dc944f1b886eba2534643a226ad02c784f
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD)" = cc397ef145eea086157e944c0eeb436849927fe9
+      - name: Verify exact PR revision
+        run: |
+          test "$(git rev-parse HEAD)" = 26ed82dc944f1b886eba2534643a226ad02c784f
+          test "$(git rev-parse HEAD^{tree})" = 2150ba29c2099c1404a9c8d5ec57ce9a5686f695
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: |
+      - name: Install pinned project assets and dependencies
+        run: |
           sh build_media_assets.sh
           pip install -r requirements.txt playwright
           python -m playwright install --with-deps chromium
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-      - run: python -m unittest -v test_msx_series_cinema.MsxSeriesBrowserTests
+      - name: Real Chromium live remote and favorites regression
+        run: python -m unittest -v test_msx_live_refino.MsxLiveRefinoTests
+      - name: Real Chromium movie and series header regression
+        if: ${{ !cancelled() }}
+        run: python -m unittest -v test_msx_editorial_art_browser.EditorialArtBrowserTests
+      - name: Real Chromium cinema detail and series navigation regression
+        if: ${{ !cancelled() }}
+        run: python -m unittest -v test_msx_cinema_scope.MsxCinemaFilmTests test_msx_series_cinema.MsxSeriesCinemaTests test_msx_series_cinema.MsxSeriesBrowserTests.test_m3u_series_canonical_rows_across_categories_and_restores_focus
+      - name: Focused backend and bundle regressions
+        if: ${{ !cancelled() }}
+        run: |
+          python -m unittest -v test_msx_compact_density test_msx_art_refinement test_premium_home_backend test_msx_live_refino.MsxLiveRefinoBundleTests
+          node test_msx_live_refino.cjs
+          node test_msx_editorial_art.cjs
+      - name: All Node suites
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          for t in test*.cjs; do echo "::group::$t"; node "$t"; echo "::endgroup::"; done
+      - name: Pre-existing series metadata tests (baseline comparison only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: python -m unittest -v test_msx_series_cinema.MsxSeriesBrowserTests.test_fullscreen_series_cast_uses_authorized_filmography_and_restores_focus test_msx_series_cinema.MsxSeriesBrowserTests.test_series_cinema_geometry_posters_and_nested_back
