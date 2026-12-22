@@ -109,6 +109,49 @@ body.wvMsxSeries #detail.wvSeriesEpisodesOpen .detailBody{height:auto;max-height
  .wvSeriesCast button{width:149px;margin-right:17px}.wvSeriesCast .wvSeriesAvatar{width:100px;height:100px}
  .wvSeriesCover{width:198px;height:297px}.wvSeriesRelated button{width:200px;margin-right:17px}
 }
+
+/* ===== Premium MSX: detalhes sem sobreposição/flash, elenco e Mais em ===== */
+.wvMsxSeriesTrack #detailArt{background-color:#07080B;
+ transition:opacity 180ms ease}
+.wvMsxSeriesTrack #detailArt:after{background:
+ linear-gradient(90deg,rgba(7,8,11,.97) 0%,rgba(7,8,11,.82) 42%,rgba(7,8,11,.28) 72%,rgba(7,8,11,.05) 100%),
+ linear-gradient(0deg,#07080B 0%,rgba(7,8,11,.55) 34%,transparent 72%)}
+.wvMsxSeriesTrack .wvSeriesHero{min-height:44vh;display:flex;flex-direction:column;
+ justify-content:flex-end;padding-bottom:18px;box-sizing:border-box}
+.wvMsxSeriesTrack #detailTitle{max-width:58vw;text-shadow:0 2px 14px rgba(0,0,0,.65)}
+.wvMsxSeriesTrack #detailSynopsis{width:54vw;max-width:820px;font-size:2.05vh;
+ line-height:1.5;max-height:4.5em;margin:10px 0 4px;color:#f2eef8;
+ text-shadow:0 1px 8px rgba(0,0,0,.7)}
+.wvMsxSeriesTrack .heroActions{flex-wrap:wrap;gap:10px;margin-top:16px;max-width:62vw}
+.wvMsxSeriesTrack .heroActions button{min-height:48px;margin:0;padding:10px 20px;
+ border-radius:999px;font-size:2vh;font-weight:800;white-space:nowrap;overflow:hidden}
+.wvMsxSeriesTrack #detailPlay{min-width:150px}
+.wvSeriesCast button{width:116px}
+.wvSeriesCast .wvSeriesAvatar{width:86px;height:86px}
+.wvSeriesCast .wvSeriesName{font-size:15px;font-weight:700}
+.wvSeriesCast .wvSeriesCharacter{font-size:13px}
+.wvSeriesCover{width:150px;height:225px;background:#14161f}
+.wvSeriesRelated button{width:152px;background:transparent;border:0}
+.wvSeriesRelated .wvSeriesName{box-sizing:border-box;height:calc(2*1.3em + 14px);
+ padding:7px 2px;font-size:15px;line-height:1.3;white-space:normal;
+ display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+ overflow:hidden;text-overflow:ellipsis;overflow-wrap:break-word}
+.wvSeriesCoverTitle{display:flex;align-items:center;justify-content:center;
+ box-sizing:border-box;width:100%;height:100%;padding:14px;color:#cfd3e0;
+ font-size:15px;font-weight:700;line-height:1.35;text-align:center;
+ overflow:hidden;overflow-wrap:break-word}
+.wvSeriesCast h2,.wvSeriesRelated h2{font-size:3vh;margin-bottom:8px}
+body.wvMsxSeries [data-series-focus=true]{outline:4px solid #fff!important;outline-offset:2px}
+@media(min-width:1600px) and (min-height:870px){
+ .wvSeriesCover{width:198px;height:297px}.wvSeriesRelated button{width:200px}
+ .wvSeriesCast button{width:149px}.wvSeriesCast .wvSeriesAvatar{width:104px;height:104px}
+}
+@media(max-height:620px){
+ .wvMsxSeriesTrack .wvSeriesHero{min-height:40vh}
+ .wvMsxSeriesTrack #detailSynopsis{font-size:14px}
+ .wvMsxSeriesTrack .heroActions button{min-height:40px;font-size:14px}
+ .wvSeriesCover{width:110px;height:165px}.wvSeriesRelated button{width:112px}
+}
 """
 JS = r"""
 var wvMsxSeriesState=null,wvMsxSeriesReturn=null,wvMsxSeriesTrail=[],wvMsxSeriesNested=false,wvMsxSeriesReopen=null,wvMsxSeriesPlayed=null;
@@ -170,7 +213,18 @@ function wvSeriesRefresh(s){
  if(rating>0&&rating<=10)bar.appendChild(el('span','wvSeriesRating','★ '+rating.toFixed(1).replace('.',',')));
  $('detailTitle').textContent=title.replace(/\s*[([](?:19|20)\d{2}[)\]]\s*$/,'');
  var backdrop=homeArtSize(m.backdrop||homeSnapshotSafeArt(i,'backdrop'),'backdrop');
- $('detailArt').style.backgroundImage=backdrop?'url('+JSON.stringify(backdrop)+')':'';
+ if(backdrop&&s._wvBackdrop!==backdrop){
+  s._wvBackdrop=backdrop;
+  var preload=new Image();
+  preload.onload=function(){
+   if(wvMsxSeriesState===s&&s._wvBackdrop===backdrop)
+    $('detailArt').style.backgroundImage='url('+JSON.stringify(backdrop)+')'
+  };
+  preload.onerror=function(){
+   if(wvMsxSeriesState===s&&s._wvBackdrop===backdrop){s._wvBackdrop='';$('detailArt').style.backgroundImage=''}
+  };
+  preload.src=backdrop
+ }else if(!backdrop){s._wvBackdrop='';$('detailArt').style.backgroundImage=''}
  $('detailSynopsis').textContent=m.overview||i.plot||i.synopsis||'';
  wvSeriesButtonState(s);wvMsxSeriesMeasure()
 }
@@ -200,7 +254,7 @@ function wvSeriesCards(section,rows,open){
  var track=wvSeriesRail(section);
  rows.forEach(function(row,index){
   var b=btn('',function(){open(row,b)}),cover=el('span','wvSeriesCover');
-  cover.appendChild(el('span','wvSeriesInitials',wvSeriesInitials(row.name)));
+  cover.appendChild(el('span','wvSeriesInitials wvSeriesCoverTitle',wvSeriesTitle(row.name)));
   b.id='wvSeriesCard'+section.dataset.rail+index;b.setAttribute('aria-label',row.name);
   wvSeriesImage(cover,wvMoviePosters(row),row);b.appendChild(cover);b.appendChild(el('span','wvSeriesName',wvSeriesTitle(row.name)));
   track.appendChild(b)

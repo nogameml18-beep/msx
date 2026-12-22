@@ -201,6 +201,43 @@ body.wvHome #content .homeRankings .rankRail .tile .poster{
  height:calc(var(--wvCardW,184px)*1.5)!important;
  min-height:calc(var(--wvCardW,184px)*1.5)!important;
  max-height:calc(var(--wvCardW,184px)*1.5)!important}
+
+/* ===== Premium MSX/TV: Top 10 com número grande vazado (referência) =====
+   Número outline à esquerda, pôster 2:3 real sobrepondo levemente.
+   O tile mantém --wvCardW (geometria/safe-area intactas): o pôster ocupa
+   74% à direita e o número vive nos 26% da esquerda, sem fatiar card. */
+body.wvHome #content .homeRankings .rankRail .tile{position:relative!important}
+body.wvHome #content .homeRankings .rankRail .tile .poster{
+ width:74%!important;margin:0 0 0 26%!important;overflow:visible!important;
+ background:transparent!important;
+ height:calc(var(--wvCardW,184px)*1.11)!important;
+ min-height:calc(var(--wvCardW,184px)*1.11)!important;
+ max-height:calc(var(--wvCardW,184px)*1.11)!important}
+body.wvHome #content .homeRankings .rankRail .tile .poster img,
+body.wvHome #content .homeRankings .rankRail .tile .poster .wvCoverPlaceholder{
+ border-radius:8px!important;position:absolute!important;top:0!important;left:0!important;
+ width:100%!important;height:100%!important;object-fit:cover!important;z-index:1!important}
+body.wvHome #content .homeRankings .rankRail .tile .rank,
+body.wvHome #content .homeRankings .rankRail .tile:nth-child(10) .rank,
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail .tile .rank{
+ top:50%!important;left:-44%!important;right:auto!important;z-index:0!important;
+ transform:translateY(-52%)!important;padding:0!important;border-radius:0!important;
+ background:transparent!important;color:transparent!important;
+ -webkit-text-fill-color:transparent!important;
+ -webkit-text-stroke:3px rgba(255,255,255,.55)!important;
+ font-size:calc(var(--wvCardW,184px)*.80)!important;font-weight:900!important;
+ letter-spacing:-.08em!important;line-height:.9!important;pointer-events:none!important}
+body.wvHome #content .homeRankings .rankRail .tile:nth-child(10) .rank{
+ left:-66%!important;font-size:calc(var(--wvCardW,184px)*.68)!important;
+ -webkit-text-stroke-width:3px!important}
+body.wvHome #content .homeRankings .rankRail .tile .name{
+ width:74%!important;margin-left:26%!important;box-sizing:border-box!important}
+body.wvHome #content .homeRankings .rankRail .tile:focus{
+ outline:4px solid #fff!important;outline-offset:2px!important}
+@media(max-width:720px) and (orientation:portrait){
+ body.wvHome #content .homeRankings .rankRail .tile .rank{
+  -webkit-text-stroke-width:2px!important}
+}
 </style>
 """
 
@@ -294,16 +331,16 @@ def apply(html):
         "renderRows(lanes[kind],kind==='movie'?'Top 10 Filmes':'Top 10 Séries',rows,true)",
     )
 
-    # Badge discreto TOP 1..10 no canto da capa (sem número gigante).
+    # Número grande vazado 1..10 ao lado do pôster (estilo referência).
     html = _once(
         html,
         "if(rank)poster.appendChild(el('span','rank',rank))",
-        "if(rank)poster.appendChild(el('span','rank','TOP '+rank))",
+        "if(rank)poster.appendChild(el('span','rank',String(rank)))",
     )
     html = _once(
         html,
         "if(badge&&badge.textContent!==String(n+1))badge.textContent=n+1;",
-        "if(badge&&badge.textContent!=='TOP '+(n+1))badge.textContent='TOP '+(n+1);",
+        "if(badge&&badge.textContent!==String(n+1))badge.textContent=n+1;",
     )
 
     # Remoção definitiva dos blocos genéricos da Home. As telas próprias
