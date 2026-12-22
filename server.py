@@ -9451,7 +9451,7 @@ function wvRenderEntryPreview(){
  var status=el('div','wvEntryPreviewStatus');status.setAttribute('role','status');
  status.appendChild(el('span','wvPreviewSignal'));
  status.appendChild(el('span','wvPreviewMessage',message));
- var retry=btn('Atualizar',function(){sync(true,'manual')},'');retry.id='wvEntryPreviewRetry';status.appendChild(retry);shell.appendChild(status);
+ var retry=btn('Atualizar',function(){sync(true,'manual')},'');retry.id='wvEntryPreviewRetry';retry.setAttribute('aria-label','Verificar atualização');status.appendChild(retry);shell.appendChild(status);
  var rowsAll=[];kinds.forEach(function(kind){rowsAll=rowsAll.concat(buckets[kind]||[])});
  var featured=null;for(var i=0;i<rowsAll.length;i++){if(rowsAll[i].logo){featured=rowsAll[i];break}}
  if(!featured&&rowsAll.length)featured=rowsAll[0];
