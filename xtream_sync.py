@@ -331,7 +331,13 @@ class SyncTransport:
                     until = self._remember(host,delay)
                     target=getattr(error,'catalog_host',host)
                     if target!=host:until=max(until,self._remember(target,delay))
-                    can_fallback = fallback and retry is not None
+                    # Headerless 429 never triggers an immediate cascade. If the
+                    # *same scoped category* is throttled twice, hand off to
+                    # the already-authorized M3U only after the persisted
+                    # second backoff; its transport waits on the same host.
+                    # Bulk/auth requests retain their existing retry rules.
+                    can_fallback = fallback and (retry is not None or
+                        background and route=='xtream_category' and attempt>=1)
                     strategy = 'm3u_after_cooldown' if can_fallback else 'retry_after_cooldown'
                     if not can_fallback and (not background or attempt==3 or self.waited+delay > self.max_wait):
                         strategy = 'deferred'

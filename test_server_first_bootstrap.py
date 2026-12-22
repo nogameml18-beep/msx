@@ -55,7 +55,7 @@ class ServerFirstBootstrapTests(unittest.TestCase):
             self.assertEqual(preview.call_count,1)
 
     def test_real_stream_publishes_partial_manifest_before_final_revision(self):
-        first=b'#EXTM3U\n#EXTINF:-1 group-title="Cinema | Drama",Filme real\nhttps://example.invalid/movie/fixture/hidden/1.mp4\n'
+        first=b'#EXTM3U\n#EXTINF:-1 group-title="Cinema | Drama" tvg-logo="https://images.example.org/covers/film.jpg",Filme real\nhttps://example.invalid/movie/fixture/hidden/1.mp4\n'
         second=b'#EXTINF:-1 group-title="Series",Serie S01E01\nhttps://example.invalid/series/fixture/hidden/2.mp4\n'
         staged=threading.Event()
         resume=threading.Event()
@@ -90,6 +90,17 @@ class ServerFirstBootstrapTests(unittest.TestCase):
             self.assertTrue(body['bootstrap_snapshot']['partial'])
             self.assertEqual(body['bootstrap_snapshot']['items']['movie'][0]['name'],'Filme real')
             self.assertNotIn('example.invalid',str(body['bootstrap_snapshot']))
+            thumb=body['bootstrap_snapshot']['items']['movie'][0]['logo']
+            self.assertTrue(thumb.startswith('/api/device/artwork-thumb/'),thumb)
+            self.assertNotIn('images.example.org',str(body['bootstrap_snapshot']))
+            self.assertNotIn('enc:v1:',str(body['bootstrap_snapshot']))
+            with patch.object(server.ARTWORK_THUMBS,'render_status',return_value=(200,b'jpeg')):
+                with contextlib.closing(http.client.HTTPConnection('127.0.0.1',self.port,timeout=5)) as conn:
+                    conn.request('GET',thumb); self.assertEqual(conn.getresponse().status,200)
+                with server.connect() as db:db.execute('UPDATE devices SET blocked=1 WHERE code=?',(self.device['code'],))
+                with contextlib.closing(http.client.HTTPConnection('127.0.0.1',self.port,timeout=5)) as conn:
+                    conn.request('GET',thumb); self.assertEqual(conn.getresponse().status,404)
+                with server.connect() as db:db.execute('UPDATE devices SET blocked=0 WHERE code=?',(self.device['code'],))
             self.assertNotIn('bootstrap_ready_revision',body)
         finally:
             resume.set();worker.join(8)
@@ -98,6 +109,8 @@ class ServerFirstBootstrapTests(unittest.TestCase):
         self.assertEqual(code,200)
         self.assertEqual(body['revision'],body['bootstrap_ready_revision'])
         self.assertNotIn('bootstrap_snapshot',body)
+        with contextlib.closing(http.client.HTTPConnection('127.0.0.1',self.port,timeout=5)) as conn:
+            conn.request('GET',thumb);self.assertEqual(conn.getresponse().status,404)
 
     def test_all_failed_status_is_sanitized_and_published_index_still_wins(self):
         device=self.device['code']

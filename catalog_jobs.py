@@ -325,7 +325,8 @@ def _preview_text(value, forbidden=()):
 
 class _BootstrapFold:
     """At most two bounded rails and category samples; never store grants."""
-    def __init__(self,source):
+    def __init__(self,source,seal_art=None):
+        self.seal_art=seal_art
         from urllib.parse import parse_qsl
         query=parse_qsl(urlsplit(source).query)
         self.forbidden=tuple(secret for name,secret in query
@@ -350,12 +351,15 @@ class _BootstrapFold:
         rows=self.items[kind]
         if not title or len(rows)>=BOOTSTRAP_FOLD or any(x['name']==title for x in rows):return False
         item={'kind':kind,'name':title,'category':group}
-        # A provider's private artwork goes through the normal authorized
-        # image proxy only after publication. Public TMDB artwork can already
-        # be drawn; never expose a provider path with the preview.
-        if isinstance(logo,str) and re.fullmatch(
-            r'https://image\.tmdb\.org/t/p/(?:original|[wh][0-9]{2,4})/[a-zA-Z0-9_.-]+',logo) and not any(secret in logo for secret in self.forbidden):
-            item['logo']=logo
+        # Keep private origin artwork encrypted, never a raw provider URL in
+        # the manifest. No network request occurs in the import worker.
+        if kind in ('movie','series') and isinstance(logo,str):
+            from media_delivery import direct_artwork
+            from artwork_thumbs import provider_url
+            public=direct_artwork(logo,self.forbidden)
+            if public:item['logo']=public
+            elif self.seal_art and provider_url(logo,self.forbidden):
+                item['_sealed_art']=self.seal_art(json.dumps([logo,self.forbidden],ensure_ascii=False))
         rows.append(item)
         return True
 
@@ -887,7 +891,12 @@ class CatalogJobs:
             if not row:return None
             data=self._bootstrap_manifests.read(wanted['owner'],wanted['id'],row['revision'],row['payload'])
             if not any(data['items'].values()):return None
-            return dict(data if _for_serialization else copy.deepcopy(data),sync_id=wanted['id'],sync_revision=row['revision'])
+            result=dict(data if _for_serialization else copy.deepcopy(data),sync_id=wanted['id'],sync_revision=row['revision'])
+            if _for_serialization:result['_owner']=wanted['owner']
+            else:
+                for rows in result['items'].values():
+                    for item in rows:item.pop('_sealed_art',None)
+            return result
 
     def first_fold_state(self,db,owner,active=None,*,job=None):
         """Small, read-only projection; never authorizes unpublished playback."""
@@ -2047,14 +2056,16 @@ class CatalogJobs:
                         hinted=db.execute('SELECT 1 FROM catalog_import_refresh WHERE job=?',(job['id'],)).fetchone()
                     if not hinted and self._reuse_source(job,source):return True
                 direct=source_from_m3u(source)
-                fold=_BootstrapFold(source)
                 revision=import_revision(job['owner'],source,job['id'])
+                art_context='bootstrap-art:'+job['owner']+':'+job['id']+':'+revision
+                fold=_BootstrapFold(source,lambda value:self.vault.seal(value,art_context))
                 last_emit=[0.0,False]
                 def preview(kind,name,group,logo):
+                    before=len(fold.items[kind])
                     accepted=fold.add(kind,name,group,logo)
                     now=time.monotonic()
                     visible=any(fold.items.values())
-                    if visible and (not last_emit[1] or now-last_emit[0]>=.75):
+                    if visible and (not last_emit[1] or now-last_emit[0]>=.75 or accepted is True and before in (0,5,11,23)):
                         self._write_bootstrap(job,revision,fold)
                         last_emit[:]=[now,visible]
                     return 'full' if len(fold.items.get(kind,[]))>=BOOTSTRAP_FOLD else accepted

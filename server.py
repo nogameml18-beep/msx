@@ -3887,7 +3887,7 @@ function wvMeasureHomePosters(){
 }
 function go(p,restoreBack){if(!active)return;
  if(wvEntryPreview&&p!=='provider'&&p!=='profiles'){
-  current='home';wvEntryPreview.tab=['movie','series','live'].indexOf(p)>=0?p:'home';wvRenderEntryPreview();return
+  current='home';if(['home','movie','series','live'].indexOf(p)>=0){wvEntryPreview.tab=p;wvRenderEntryPreview()}return
  }
  if(current==='home')wvMeasureHomePosters();
  wvMovieReset();if(p!=='movie')wvMovieCategoryPending=null;
@@ -9413,7 +9413,7 @@ function wvPreviewAllowed(d,s){
   rows.forEach(function(row){
    if(!row||row.kind!==kind||typeof row.name!=='string'||!row.name.trim()||/https?:\/\//i.test(row.name))return;
    var category=typeof row.category==='string'&&!/https?:\/\//i.test(row.category)?row.category.trim().slice(0,120):'';
-   var logo=typeof row.logo==='string'&&/^https:\/\/image\.tmdb\.org\/t\/p\/(?:original|[wh][0-9]{2,4})\/[a-zA-Z0-9_.-]+$/.test(row.logo)?row.logo:'';
+   var logo=typeof row.logo==='string'&&(/^(?:\/api\/device\/artwork-thumb\/[A-Za-z0-9_-]{32}|https:\/\/image\.tmdb\.org\/t\/p\/(?:original|[wh][0-9]{2,4})\/[a-zA-Z0-9_.-]+)$/.test(row.logo))?row.logo:'';
    buckets[kind].push({name:row.name.trim().slice(0,180),category:category,logo:logo})
   });
  });
@@ -9423,62 +9423,89 @@ function wvPreviewAllowed(d,s){
   live:typeof counts.live==='number'&&isFinite(counts.live)&&counts.live>=0?Math.floor(counts.live):null}
 }
 function wvEntryPreviewClear(){
- wvEntryPreview=null;document.body.classList.remove('wv-entry-preview')
+ var previous=wvEntryPreview;wvEntryPreview=null;document.body.classList.remove('wv-entry-preview');
+ if(previous&&active)nav()
 }
 function wvRenderEntryPreview(){
  var w=wvEntryPreview,c=$('content');
  if(!w||w.auth!==token||licenseInfo.playlist_id!==w.owner||licenseInfo.revision!==w.baseRevision)return;
- var shell=$('wvEntryPreview'),tab=w.tab||'home';
- if(shell&&shell.parentNode===c&&shell._wvPreview===w&&shell._wvTab===tab)return;
- var focused=document.activeElement,focusId=focused&&focused.id;
- c.textContent='';c.classList.remove('settingsList');c.classList.remove('homeTrack');
- shell=el('section','wvEntryPreview');shell.id='wvEntryPreview';shell._wvPreview=w;shell._wvTab=tab;
- var labels={home:'Início',movie:'Filmes',series:'Séries',live:'Ao vivo'};
- var title=el('h1','',labels[tab]);title.style.position='static';shell.appendChild(title);
- var status=el('p','wvEntryPreviewStatus',w.snapshot?
-   'Prévia da lista. Navegue pelos títulos já lidos; a reprodução chegará após a validação completa.':
-   (licenseInfo.playlist_error_code==='http_429'?'O provedor limitou as solicitações (429). A lista será retomada automaticamente.':'A lista ainda está sendo preparada. O catálogo será exibido automaticamente.'));
- status.setAttribute('role','status');shell.appendChild(status);
- if(w.snapshot){
-  var tools=el('div','wvEntryPreviewNav');tools.setAttribute('role','group');tools.setAttribute('aria-label','Categorias em preparação');
-  ['home','movie','series','live'].forEach(function(kind){
-   var button=btn(labels[kind],function(){w.tab=kind;wvRenderEntryPreview();homeFocus($('wvPartialNav'+kind))},kind===tab?'primary':'');
-   button.id='wvPartialNav'+kind;button.setAttribute('aria-pressed',kind===tab?'true':'false');tools.appendChild(button)
-  });shell.appendChild(tools);
-  (tab==='home'?['movie','series']:[tab]).forEach(function(kind){
-   var rows=w.snapshot.buckets[kind]||[];
-   var section=el('section','wvEntryPreviewSection'),list=el('ul','wvEntryPreviewTitles');
-   section.appendChild(el('h2','',labels[kind]));
-   if(!rows.length)section.appendChild(el('p','','Aguardando os primeiros títulos reais…'));
-   rows.forEach(function(row){
-    var li=el('li','');if(row.logo){var img=document.createElement('img');img.alt='';img.src=row.logo;img.onerror=function(){if(this.parentNode)this.parentNode.removeChild(this)};li.appendChild(img)}
-    li.appendChild(el('span','',row.name));if(row.category)li.appendChild(el('small','',row.category));list.appendChild(li)
-   });section.appendChild(list);shell.appendChild(section)
-  })
+ var shell=$('wvEntryPreview'),tab=w.tab||'home',labels={home:'Início',movie:'Filmes',series:'Séries',live:'Ao vivo'};
+ var kinds=tab==='home'?['movie','series']:[tab],buckets=w.snapshot?w.snapshot.buckets:{};
+ var scope=JSON.stringify([w.owner,w.baseRevision,w.snapshot&&w.snapshot.revision]);
+ var key=JSON.stringify([scope,tab,kinds.map(function(kind){return buckets[kind]||[]})]);
+ ['topNav','mobileNav','sideNav'].forEach(function(id){var n=$(id);if(!n)return;
+  Array.prototype.forEach.call(n.querySelectorAll('[data-nav]'),function(b){var selected=b.getAttribute('data-nav')===tab;
+   b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')})});
+ var message=licenseInfo.playlist_error_code==='http_429'?
+  'Provedor ocupado. Atualização automática.':w.snapshot?'Atualizando catálogo em segundo plano':'A lista ainda está sendo preparada. O catálogo será exibido automaticamente.';
+ if(shell&&shell.parentNode===c&&shell._wvKey===key){
+  var label=shell.querySelector('.wvPreviewMessage');if(label&&label.textContent!==message)label.textContent=message;return
  }
- var retry=btn('Verificar atualização',function(){sync(true,'manual')},'primary');
- retry.id='wvEntryPreviewRetry';shell.appendChild(retry);c.appendChild(shell);
- if(focusId&&/^wvPartialNav/.test(focusId)&&$(focusId))homeFocus($(focusId))
+ var focused=document.activeElement,focusId=focused&&focused.id,oldRails={},oldHero=null;
+ if(shell&&shell._wvScope===scope){
+  oldHero=shell.querySelector('.wvPreviewHero');
+  Array.prototype.forEach.call(shell.querySelectorAll('.wvPreviewRail'),function(rail){rail._wvRestoreScroll=rail.scrollLeft;oldRails[rail._wvKind]=rail})
+ }
+ c.textContent='';c.classList.remove('settingsList');c.classList.remove('homeTrack');
+ shell=el('section','wvEntryPreview');shell.id='wvEntryPreview';shell._wvKey=key;shell._wvScope=scope;
+ var status=el('div','wvEntryPreviewStatus');status.setAttribute('role','status');
+ status.appendChild(el('span','wvPreviewSignal'));
+ status.appendChild(el('span','wvPreviewMessage',message));
+ var retry=btn('Atualizar',function(){sync(true,'manual')},'');retry.id='wvEntryPreviewRetry';status.appendChild(retry);shell.appendChild(status);
+ var rowsAll=[];kinds.forEach(function(kind){rowsAll=rowsAll.concat(buckets[kind]||[])});
+ var featured=null;for(var i=0;i<rowsAll.length;i++){if(rowsAll[i].logo){featured=rowsAll[i];break}}
+ if(!featured&&rowsAll.length)featured=rowsAll[0];
+ var hero=el('section','wvPreviewHero'),copy=el('div','wvPreviewHeroCopy');
+ copy.appendChild(el('div','wvPreviewEyebrow',tab==='home'?'WHOVISION • CINEMA':labels[tab].toUpperCase()));
+ copy.appendChild(el('h1','',featured?featured.name:(tab==='home'?'Seu cinema está chegando':labels[tab])));
+ copy.appendChild(el('p','',featured?'Em breve disponível para assistir.':'Assim que os primeiros títulos chegarem, aparecerão aqui.'));
+ var heroKey=JSON.stringify([tab,featured]);
+ if(oldHero&&oldHero._wvKey===heroKey){hero=oldHero}
+ else{hero._wvKey=heroKey;if(featured&&featured.logo){var art=coverImage(featured.logo,true,true);art.className='wvPreviewHeroArt';hero.appendChild(art)}hero.appendChild(copy)}
+ shell.appendChild(hero);
+ if(w.snapshot)kinds.forEach(function(kind){
+  var rows=buckets[kind]||[];if(!rows.length)return;
+  var section=el('section','wvEntryPreviewSection'),list=oldRails[kind]||el('ul','wvPreviewRail'),prior={},scroll=list._wvRestoreScroll||0;
+  Array.prototype.forEach.call(list.children,function(card){prior[card._wvKey]=card});
+  section.appendChild(el('h2','',labels[kind]));list.setAttribute('aria-label',labels[kind]);
+  list.tabIndex=0;list._wvKind=kind;
+  list.onkeydown=function(e){var key=e.keyCode||e.which;
+   if(key===37||key===39){var step=list.firstChild?list.firstChild.offsetWidth+12:140;
+    list.scrollLeft+=key===37?-step:step;e.preventDefault();e.stopPropagation()}
+  };
+  var desired=[];
+  rows.slice(0,12).forEach(function(row,index){
+   var cardKey=JSON.stringify(row),li=prior[cardKey];if(li){desired.push(li);return}
+   li=el('li',row.logo?'wvPreviewPoster':'wvPreviewTitleOnly');li._wvKey=cardKey;var face=el('div','wvPreviewPosterFace');
+   face.appendChild(el('span','wvPreviewTitleText',row.name));
+   if(row.logo){var img=coverImage(row.logo,index<4,false);face.appendChild(img)}
+   li.appendChild(face);li.appendChild(el('span','wvPreviewCaption',row.name));
+   desired.push(li)
+  });
+  Array.prototype.slice.call(list.children).forEach(function(card){if(desired.indexOf(card)<0)list.removeChild(card)});
+  desired.forEach(function(card,index){if(list.children[index]!==card)list.insertBefore(card,list.children[index]||null)});
+  section.appendChild(list);shell.appendChild(section);list._wvRestoreScroll=scroll
+ });
+ c.appendChild(shell);
+ Array.prototype.forEach.call(shell.querySelectorAll('.wvPreviewRail'),function(rail){rail.scrollLeft=rail._wvRestoreScroll||0});
+ if(focused&&shell.contains(focused))homeFocus(focused);else if(focusId&&$(focusId))homeFocus($(focusId))
 }
 function wvEnterPreview(d){
  if(!d||d.status!=='active'||d.playlist_detached||cinemaExitCommitted)return false;
  var snapshot=wvPreviewAllowed(d,d.bootstrap_snapshot),previous=wvEntryPreview;
- var same=previous&&previous.auth===token&&previous.owner===d.playlist_id&&previous.baseRevision===d.revision&&
-  JSON.stringify(previous.snapshot)===JSON.stringify(snapshot);
- if(same){
+ var sameOwner=previous&&previous.auth===token&&previous.owner===d.playlist_id&&previous.baseRevision===d.revision;
+ if(sameOwner){
+  previous.snapshot=snapshot;
   if(current==='home')wvRenderEntryPreview();
   return true
  }
- var keepSettings=previous&&previous.auth===token&&previous.owner===d.playlist_id&&
-  previous.baseRevision===d.revision&&(current==='provider'||current==='profiles');
- wvEntryPreview={auth:token,owner:d.playlist_id,baseRevision:d.revision,snapshot:snapshot,tab:previous&&previous.owner===d.playlist_id&&previous.baseRevision===d.revision?previous.tab:'home'};
- if(keepSettings)return true;
+ wvEntryPreview={auth:token,owner:d.playlist_id,baseRevision:d.revision,snapshot:snapshot,tab:'home'};
  stop();chosen=null;items=[];v3=null;rev='';current='home';query='';homeTourCancel();
  document.body.classList.add('wv-entry-preview');premiumEntryLogin(false);
  finishEntryCheck();WvHomePreload.abort(true);wvLinkedClear();
  show('activation',false);show('detail',false);show('catalog',true);
  entryAwaiting=false;wvRenderEntryPreview();
- if(!wvIsMobile())homeFocus($('wvEntryPreviewRetry'));
+ if(!wvIsMobile())homeFocus($('topNav').querySelector('[data-nav=home]')||$('wvEntryPreviewRetry'));
  return true
 }
 function updateEntryTitle(d){
@@ -12321,7 +12348,7 @@ document.addEventListener('keydown',function(e){
     if(!entryAwaiting&&!wvEntryPreview||cinemaExitCommitted||bootRemoteExit||document.hidden||busy)return;
     if(androidNativeMac&&!token)androidEntryStart();else wvPollFastEntry()
    }finally{wvEntrySchedule()}
-  },typeof wait==='number'?wait:wvEntryPreview?2400:androidMinimal?5000:3000)
+  },typeof wait==='number'?wait:wvEntryPreview?1800:androidMinimal?5000:3000)
  }
  document.addEventListener('keydown',function(e){
   if(!$('wvLinkedRecovery')||!$('settingsModal').classList.contains('hidden'))return;
@@ -15408,6 +15435,15 @@ class Handler(BaseHTTPRequestHandler):
                     FROM devices d LEFT JOIN client_meta m ON m.code=d.code
                     LEFT JOIN android_device_cloud a ON a.device=d.code WHERE d.code=?''',(device,)).fetchone()
                 if not row or row['blocked'] or row['archived'] or row['expires']<=time.time() or credits.device_financial_blocked(db,device,int(time.time())):return False
+            if revision.startswith('preview:'):
+                # A ticket is valid only while this exact authorized staging
+                # job is eligible for this device. Cancellation, selection,
+                # publication, logout, or deletion invalidate it immediately.
+                parts=revision.split(':',3)
+                if len(parts)!=4 or parts[3]!=str(row['force_logout_at']):return False
+                snapshot=CATALOG_V3.bootstrap_snapshot(device,_for_serialization=True)
+                return bool(snapshot and snapshot.get('_owner')==owner and
+                            snapshot.get('sync_id')==parts[1] and snapshot.get('sync_revision')==parts[2])
             if CATALOG_V3.selected_owner(device)!=owner:return False
             with CATALOG_V3.store.connect() as db:
                 catalog=CATALOG_V3._active(db,owner)
@@ -17334,9 +17370,19 @@ class Handler(BaseHTTPRequestHandler):
                     # a replacement for the published revision used by APIs.
                     if bootstrap_preview:
                         bootstrap_preview=json.loads(json.dumps(bootstrap_preview,ensure_ascii=False))
+                        preview_owner=bootstrap_preview.pop('_owner',None)
+                        sync_id=bootstrap_preview.get('sync_id','')
+                        sync_revision=bootstrap_preview.get('sync_revision','')
+                        preview_scope=(r['code'],preview_owner,'preview:'+sync_id+':'+sync_revision+':'+str(r['force_logout_at']))
                         for rows in bootstrap_preview.get('items',{}).values():
                             for item in rows:
                                 direct=media_delivery.direct_artwork(item.pop('logo',None))
+                                sealed=item.pop('_sealed_art',None)
+                                if not direct and sealed and preview_owner and catalog is not None:
+                                    try:
+                                        raw,art_credentials=json.loads(catalog.vault.open(sealed,'bootstrap-art:'+preview_owner+':'+sync_id+':'+sync_revision))
+                                        direct,_=select_playlist_art(ARTWORK_THUMBS,[raw],preview_scope,credentials=art_credentials)
+                                    except (ValueError,TypeError):pass
                                 if direct:item['logo']=direct
                     result['bootstrap_snapshot']=bootstrap_preview
                 if bootstrap_ready_revision is not None:

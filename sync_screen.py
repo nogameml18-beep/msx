@@ -1,19 +1,50 @@
 """Opaque, ES5-compatible progress view for authenticated catalogue synchronization."""
 
 CSS = r"""
-.wvEntryPreview{box-sizing:border-box;margin:12px auto;max-width:65rem;padding:16px 20px;
- border:1px solid #51406b;border-radius:14px;background:#151020;color:#f7f2ff}
-.wvEntryPreview h1{position:static;margin:0 0 12px;font-size:1.6rem}
-.wvEntryPreview h2{font-size:1.05rem;margin:14px 0 8px}
-.wvEntryPreviewStatus{max-width:48em;color:#e2d5f6;margin:0 0 14px}
-.wvEntryPreviewNav{display:flex;flex-wrap:wrap;margin:0 0 12px}.wvEntryPreviewNav button{margin:0 8px 8px 0;padding:8px 14px}.wvEntryPreviewTitles{display:flex;flex-wrap:wrap;max-height:none;overflow:visible;
- list-style:none;margin:0;padding:0}
-.wvEntryPreviewTitles li{width:134px;max-width:calc(50% - 8px);box-sizing:border-box;
- padding:7px 10px;margin:0 8px 7px 0;background:#291d3e;border-radius:6px;
- overflow:hidden}.wvEntryPreviewTitles span,.wvEntryPreviewTitles small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.wvEntryPreviewTitles small{color:#c7b6da}.wvEntryPreviewTitles img{width:80px;height:120px;display:block;object-fit:cover;margin:0 auto 6px}
-body.wv-entry-preview #searchShortcut,body.wv-entry-preview #profileShortcut{display:none}
-body.wv-entry-preview #topNav button:not([data-nav="home"]),body.wv-entry-preview #mobileNav button:not([data-nav="home"]){
+.wvEntryPreview{box-sizing:border-box;margin:0 auto;padding:8px 2% 30px;
+ color:#f7f2ff;background:#070910;border:0;min-height:260px}
+.wvEntryPreviewStatus{display:flex;align-items:center;min-height:40px;margin:0 0 6px;
+ color:#cfcae1;font-size:13px;line-height:1.4}
+.wvPreviewSignal{width:7px;height:7px;flex:0 0 7px;background:#b88cff;border-radius:50%;margin-right:8px}
+.wvEntryPreviewStatus>span:nth-child(2){flex:1 1 auto}
+.wvEntryPreviewStatus button{flex:0 0 auto;margin-left:8px;padding:6px 10px;min-height:36px;
+ background:#171324;border:1px solid #49405f;color:#e9ddff;border-radius:6px;font-size:13px}
+.wvPreviewHero{position:relative;display:flex;align-items:flex-end;isolation:isolate;box-sizing:border-box;
+ min-height:220px;overflow:hidden;padding:24px 18px;margin:0 0 20px;
+ background:#101019;background:linear-gradient(105deg,#141022 0%,#0b0d18 70%,#251b3c 100%)}
+.wvPreviewHeroCopy{position:relative;z-index:1;width:72%;text-shadow:0 2px 8px #070910}
+.wvPreviewEyebrow{font-size:11px;font-weight:bold;letter-spacing:2px;color:#c6a6fa;margin-bottom:8px}
+.wvEntryPreview .wvPreviewHero h1{position:static;font-size:30px;line-height:1.1;margin:0 0 8px;
+ padding:0;white-space:normal;word-wrap:break-word;color:#fff}
+.wvPreviewHero p{font-size:14px;color:#ded6eb;line-height:1.4;margin:0}
+.wvPreviewHeroArt{position:absolute;right:0;top:0;width:65%;height:100%;object-fit:cover;opacity:.85}
+.wvPreviewHero:after{position:absolute;content:'';top:0;right:0;bottom:0;left:0;
+ background:linear-gradient(90deg,#101019 12%,rgba(16,16,25,.97) 35%,rgba(16,16,25,.12) 100%),linear-gradient(0deg,rgba(7,9,16,.75),transparent 50%);
+ pointer-events:none;z-index:0}
+.wvEntryPreviewSection{margin:0 0 20px;position:relative}
+.wvEntryPreviewSection h2{font-size:20px;margin:0 0 10px;color:#f5f1fc;position:static}
+.wvPreviewRail{display:flex;overflow-x:auto;overflow-y:hidden;list-style:none;padding:4px 4px 10px;margin:0;
+ -webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.wvPreviewRail li{flex:0 0 140px;width:140px;margin:0 12px 0 0;min-width:0;box-sizing:border-box}
+.wvPreviewPosterFace{position:relative;width:140px;height:210px;overflow:hidden;
+ background:#171525;border-radius:7px;display:flex;align-items:center;justify-content:center}
+.wvPreviewPosterFace img{display:block;position:absolute;top:0;left:0;width:140px;height:210px;object-fit:cover}
+.wvPreviewTitleText{padding:12px;font-size:15px;text-align:center;color:#d9cfee;word-wrap:break-word}
+.wvPreviewTitleOnly .wvPreviewPosterFace{background:linear-gradient(150deg,#211a32,#10101a)}
+.wvPreviewCaption{display:block;margin:7px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+ font-size:13px;color:#d8d4e2}
+.wvPreviewRail:focus,.wvEntryPreviewStatus button:focus{outline:4px solid #b88cff;outline-offset:2px}
+body.wv-entry-preview #searchShortcut,body.wv-entry-preview #profileShortcut{display:none!important}
+body.wv-entry-preview #topNav [data-nav=sport],body.wv-entry-preview #mobileNav [data-nav=sport]{
  opacity:.5;pointer-events:none}
+@media(min-width:900px){.wvPreviewHero{min-height:245px;padding:28px 24px;}
+ .wvEntryPreview .wvPreviewHero h1{font-size:38px}.wvPreviewHeroCopy{width:64%}}
+@media(max-width:600px){.wvEntryPreview{padding:6px 0 24px}
+ .wvPreviewHero{min-height:205px;padding:18px 12px}.wvPreviewHeroCopy{width:76%}
+ .wvEntryPreview .wvPreviewHero h1{font-size:24px}.wvEntryPreviewSection h2{font-size:17px}
+ .wvPreviewRail li{flex:0 0 98px;width:98px;margin-right:9px}
+ .wvPreviewPosterFace,.wvPreviewPosterFace img{width:98px;height:147px}
+ .wvPreviewTitleText{font-size:12px;padding:8px}.wvPreviewCaption{font-size:12px}}
 .wvCatalogSync{position:fixed;z-index:2147483000;top:0;right:0;bottom:0;left:0;
  display:flex;align-items:center;justify-content:center;overflow:auto;
  box-sizing:border-box;padding:16px 0;background:#080a12;
@@ -23,13 +54,13 @@ body.wv-entry-preview #topNav button:not([data-nav="home"]),body.wv-entry-previe
 .wvCatalogSync:focus{outline:none}
 .wvCatalogSyncPanel{position:relative;display:block;flex:0 0 auto;box-sizing:border-box;
  width:460px;max-width:92%;margin:auto;padding:24px 26px;text-align:center;
- border:1px solid #51406b;border-radius:20px;background:#151020}
+ border:1px solid transparent;border-radius:0;background:transparent}
+.wvCatalogSyncPanel:before{content:"WhoVision";display:block;margin:0 auto 30px;font-size:38px;font-weight:bold;font-style:italic;letter-spacing:-2px;color:#e6d5ff}
 .wvCatalogSyncHeader{position:static;display:block;box-sizing:border-box;width:100%;margin:0 0 10px}
-.wvCatalogSyncAvatar{display:block;box-sizing:border-box;width:88px;height:88px;
- margin:0 auto 16px;border-radius:22px;border:2px solid #b882ff;
- background:#302046;box-shadow:0 0 22px rgba(146,82,238,.26);
- font:bold 34px/84px Arial,sans-serif;color:#fff;text-align:center}
-.wvCatalogSyncBrand{font-weight:bold;font-size:23px;line-height:1.2;color:#f5eeff;
+.wvCatalogSyncAvatar{display:block;box-sizing:border-box;width:38px;height:38px;
+ margin:0 auto 8px;border-radius:50%;border:1px solid #b882ff;
+ background:#302046;font:bold 16px/36px Arial,sans-serif;color:#fff;text-align:center}
+.wvCatalogSyncBrand{font-weight:bold;font-size:15px;line-height:1.2;color:#f5eeff;
  margin:0 0 12px;word-wrap:break-word}
 .wvCatalogSyncHeader .wvCatalogSyncTitle{position:static;display:block;box-sizing:border-box;
  padding:0;margin:0;font-size:21px;line-height:1.25;font-weight:bold;word-wrap:break-word}
@@ -63,8 +94,8 @@ body.perf-lite .wvCatalogSyncSpinner,body.wv-light-motion .wvCatalogSyncSpinner{
 .wvCatalogSyncActions button:focus{outline:3px solid #fff;outline-offset:2px}
 .wvCatalogSyncError .wvCatalogSyncIndeterminate .wvCatalogSyncBar{display:none}
 @media(max-width:420px),(max-height:500px){.wvCatalogSyncPanel{padding:16px 14px}
- .wvCatalogSyncAvatar{width:70px;height:70px;font-size:27px;line-height:66px;margin-bottom:12px}
- .wvCatalogSyncBrand{font-size:21px;margin-bottom:12px}}
+ .wvCatalogSyncAvatar{width:38px;height:38px;font-size:16px;line-height:36px;margin-bottom:8px}
+ .wvCatalogSyncBrand{font-size:15px;margin-bottom:12px}}
 @media(prefers-reduced-motion:reduce){
  .wvCatalogSyncSpinner,.wvCatalogSyncIndeterminate .wvCatalogSyncBar{animation:none}
  .wvCatalogSyncMeter:not(.wvCatalogSyncIndeterminate) .wvCatalogSyncBar{transition:none}}
