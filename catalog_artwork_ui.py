@@ -88,7 +88,9 @@ ARTWORK_QUEUE_SCRIPT = r"""
      var artwork=global.WvHomeArtworkCache;
      if(artwork&&artwork.resolve){
       actual=null;
-      Promise.resolve().then(function(){return artwork.resolve(src,function(){return !settled&&valid({valid:isCurrent})},Number(rank)>=5,false,function(abort){abortArtwork=abort})})
+      /* Rank>=2 covers category tiles too: first open stores the real
+         cover in the scoped Cache API, later opens are instant. */
+      Promise.resolve().then(function(){return artwork.resolve(src,function(){return !settled&&valid({valid:isCurrent})},Number(rank)>=2,false,function(abort){abortArtwork=abort})})
        .then(setSource,function(){setSource(null)})
      }else setSource(null);
     });
