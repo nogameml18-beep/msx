@@ -32,6 +32,7 @@ from cinema_top10_home import apply as with_cinema_top10_home
 from cinema_live_grid import apply as with_cinema_live_grid
 from cinema_live_premium import apply as with_cinema_live_premium
 from cinema_refino_premium import apply as with_cinema_refino_premium
+from cinema_home_live_headers import apply as with_cinema_home_live_headers
 from tv_parity_catalog import apply as with_tv_parity_catalog
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -13879,6 +13880,8 @@ ASSETS['msx-tv.html'] = with_cinema_live_grid(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_cinema_live_premium(ASSETS['msx-tv.html'])
 # Refino premium: guia curto/categorias, OSD enxuto, detalhes filme/serie.
 ASSETS['msx-tv.html'] = with_cinema_refino_premium(ASSETS['msx-tv.html'])
+# Home sem travar + Ao Vivo mobile icones/headers/fullscreen + capas.
+ASSETS['msx-tv.html'] = with_cinema_home_live_headers(ASSETS['msx-tv.html'])
 
 
 

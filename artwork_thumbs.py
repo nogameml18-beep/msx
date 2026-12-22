@@ -309,7 +309,7 @@ class ArtworkDisk:
 class ArtworkThumbs:
     def __init__(self, *, capacity=1024, bytes_limit=8*1024*1024, fetch=None, clock=time.monotonic, persistent_path=None, stamp=None, disk_bytes=None):
         self.lock=threading.Lock()
-        self.slots=threading.BoundedSemaphore(3)
+        self.slots=threading.BoundedSemaphore(5)
         self.admitted=threading.BoundedSemaphore(12)
         self.tickets=OrderedDict()
         self.by_content={}
@@ -414,7 +414,7 @@ class ArtworkThumbs:
         response=(503,None)
         acquired=False
         try:
-            acquired=self.slots.acquire(timeout=0.8)
+            acquired=self.slots.acquire(timeout=2.5)
             if acquired:
                 try:response=self._convert(url,size,credentials)
                 except ImportError:
