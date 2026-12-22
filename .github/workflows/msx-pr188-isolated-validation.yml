@@ -1,0 +1,45 @@
+name: PR 188 - MSX Chromium isolated validation
+on:
+  push:
+    branches: ['test/msx-pr188-chromium']
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 78f0e641b6e55b680b7d96687f23a28918802429
+          persist-credentials: false
+      - name: Verify exact PR revision
+        run: |
+          test "$(git rev-parse HEAD)" = 78f0e641b6e55b680b7d96687f23a28918802429
+          test "$(git rev-parse HEAD^{tree})" = d90f0a79fbda57289173a96c31850dfdd6d5ece4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned project assets and dependencies
+        run: |
+          sh build_media_assets.sh
+          pip install -r requirements.txt playwright
+          python -m playwright install --with-deps chromium
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Real Chromium live remote and favorites regression
+        run: python -m unittest -v test_msx_live_refino.MsxLiveRefinoTests
+      - name: Real Chromium movie and series header regression
+        if: ${{ !cancelled() }}
+        run: python -m unittest -v test_msx_editorial_art_browser.EditorialArtBrowserTests
+      - name: Real Chromium cinema detail and series navigation regression
+        if: ${{ !cancelled() }}
+        run: python -m unittest -v test_msx_cinema_scope.MsxCinemaFilmTests test_msx_series_cinema
+      - name: Focused backend and bundle regressions
+        if: ${{ !cancelled() }}
+        run: |
+          python -m unittest -v test_msx_compact_density test_msx_art_refinement test_premium_home_backend test_msx_live_refino.MsxLiveRefinoBundleTests
+          node test_msx_live_refino.cjs
+          node test_msx_editorial_art.cjs
