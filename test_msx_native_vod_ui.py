@@ -104,7 +104,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
         page.locator('#wvEntryProfiles').get_by_text('Outro',exact=True).click()
         expect(page.locator('#profileShortcut')).to_have_attribute('aria-label','Trocar perfil: Outro')
         category='series' if series else 'movie'
-        title='Item 1' if xtream else 'Example episode S01E01' if series else 'Example film'
+        title='Item 1' if xtream else 'Example episode' if series else 'Example film'
         page.locator(f'#topNav [data-nav={category}]').click()
         page.locator('#content .wvVodCard, #content .tile').get_by_text(title,exact=True).first.click()
         expect(page.locator('#detailTitle')).to_have_text(title)
@@ -135,6 +135,7 @@ class MsxNativeVodUiTests(unittest.TestCase):
         self.assertNotIn('https:',scope[2])
         self.assertTrue(authorizations[0]['msx_native'])
         if xtream:self.assertTrue(authorizations[0]['item_token'])
+        if series:self.assertEqual(authorizations[0]['seq'],1)
         if legacy:
             self.assertEqual(authorizations[0]['legacy_index'],0)
             self.assertNotIn('url',authorizations[0])
