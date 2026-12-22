@@ -35,18 +35,22 @@ def variant_name(value):
     # channel or distinct regional/channel brand remains distinct.
     if not isinstance(value,str):return ''
     # Only a visibly delimited country tag is decoration, not a brand.
-    value=re.sub(r'^\s*(?:\[(?:BR|PT-BR|PT)\]|(?:BR|PT-BR|PT)\s*[|:])\s*','',value,flags=re.I)
+    value=re.sub(r'^\s*(?:\[(?:BR|PT-BR|PT)\]|(?:BR|PT-BR|PT)\s*[|:\-–—])\s*','',value,flags=re.I)
     result=normalized_name(value)
-    return re.sub(r'(?: +(?:(?:fhd|hd|uhd|sd|4k|8k)(?:[1-9]|10)?|1080p|720p|2160p|480p|hevc|h265|h264|60fps))+$','',result).strip()
+    # Technical suffixes seen in real lists: "HD 1", "Fonte 1", "24H",
+    # "H.265" (normalizes to "h 265"). Regional brands stay distinct.
+    result=re.sub(r'(?: +(?:(?:fhd|hd|uhd|sd|4k|8k)(?: ?(?:[1-9]|10))?|1080p|720p|2160p|480p|hevc|h ?265|h ?264|60fps|fonte ?[1-9]\d?|24h))+$','',result).strip()
+    return result
 
 
 def stamp(value):
     # XMLTV says a missing timezone denotes UTC; never infer the viewer's timezone.
     if not isinstance(value,str):return None
-    match=re.fullmatch(r'(\d{14})(?:\s*([+-])(\d{2})(\d{2})|\s*(?:UTC|GMT|Z))?',value.strip(),re.I)
+    # Accept provider variants: 12-digit (no seconds), offset -03:00 / -03.
+    match=re.fullmatch(r'(\d{14}|\d{12})(?:\s*([+-])(\d{2})(?::?(\d{2}))?|\s*(?:UTC|GMT|Z))?',value.strip(),re.I)
     if not match:return None
     try:
-        date=datetime.strptime(match[1],'%Y%m%d%H%M%S')
+        date=datetime.strptime(match[1],'%Y%m%d%H%M%S' if len(match[1])==14 else '%Y%m%d%H%M')
         offset=int(match[3] or 0)*60+int(match[4] or 0)
         if int(match[4] or 0)>=60 or offset>840:return None
         date=date.replace(tzinfo=timezone(timedelta(minutes=-offset if match[2]=='-' else offset)))
@@ -75,7 +79,7 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
     parser.EntityDeclHandler=reject
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     depth=0; root=False; current=None; capture=None; channel_count=0
-    aliases=set(); relaxed=set(); declared_exact=False; exact={}; candidates={}
+    aliases=set(); relaxed=set(); ci_aliases=set(); declared_exact=False; exact={}; candidates={}
     def opening(tag, attrs):
         nonlocal depth,root,current,capture,channel_count,declared_exact
         depth+=1
@@ -86,12 +90,13 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
         elif depth==2 and tag=='channel':
             channel_count+=1
             if channel_count>MAX_CHANNELS:raise ValueError('Limite do XMLTV atingido')
-            cid=attrs.get('id','')[:512]
+            cid=attrs.get('id','')[:512].strip()
             if cid and cid==tvg_id:declared_exact=True
+            elif cid and tvg_id and cid.casefold()==tvg_id.casefold():ci_aliases.add(cid)
             current={'channel':cid,'names':[]}
         elif depth==2 and tag=='programme':
-            cid=attrs.get('channel','')
-            if cid and (sink is not None and sink.enabled or cid==tvg_id or cid in aliases or cid in relaxed):
+            cid=attrs.get('channel','').strip()
+            if cid and (sink is not None and sink.enabled or cid==tvg_id or cid in aliases or cid in relaxed or cid in ci_aliases):
                 first,last=stamp(attrs.get('start')),stamp(attrs.get('stop'))
                 if first and last and first<last and first<end and last>start:
                     current={'channel':cid,'start':first,'end':last,'title':'','description':''}
@@ -120,7 +125,7 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             elif tag=='programme' and current['title']:
                 row={k:current[k] for k in ('title','description','start','end')}
                 if sink is not None:sink.programme(cid,row)
-                if cid==tvg_id or cid in aliases or cid in relaxed:
+                if cid==tvg_id or cid in aliases or cid in relaxed or cid in ci_aliases:
                     bucket=exact if cid==tvg_id else candidates.setdefault(cid,{})
                     key=(current['start'],current['end'])
                     if len(bucket)>=MAX_PROGRAMMES and key not in bucket:raise ValueError('Limite de programação XMLTV atingido')
@@ -160,8 +165,24 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
         parser.Parse(b'',True)
     except (expat.ExpatError,zlib.error):raise ValueError('XMLTV inválido') from None
     if not root:raise ValueError('XMLTV inválido')
-    rank=2 if exact or declared_exact else 1 if len(aliases)==1 else .5 if not aliases and len(relaxed)==1 else 0
-    chosen=exact if rank==2 else candidates.get(next(iter(aliases)),{}) if rank==1 else candidates.get(next(iter(relaxed)),{}) if rank==.5 else {}
+    # An exact ID declared without programmes in the window must not
+    # suppress the name fallback (common provider shape: programmes
+    # live under a sibling ID). Among duplicate names, only a single
+    # candidate that actually has programmes may win; several active
+    # distinct schedules stay ambiguous and return empty.
+    def pick(cids,unique=True):
+        active=[cid for cid in cids if candidates.get(cid)]
+        if unique and len(cids)!=1:return None
+        return candidates[active[0]] if len(active)==1 else None
+    rank=0; chosen={}
+    if exact:
+        rank,chosen=2,exact
+    else:
+        for cids,value,unique in ((ci_aliases,1.5,False),(aliases,1,True),(relaxed,.5,True)):
+            found=pick(cids,unique)
+            if found is not None:
+                rank,chosen=value,found
+                break
     rows=sorted(chosen.values(),key=lambda row:(row['start'],row['end']))
     return (rows,rank) if with_match else rows
 
@@ -273,21 +294,32 @@ class FeedIndex:
         variants={n for n in map(variant_name,names) if n}
         names={n for n in map(normalized_name,names) if n}
         with closing(sqlite3.connect(self.path)) as db:
-            exact=tvg_id and db.execute('SELECT 1 FROM channels WHERE cid=? UNION SELECT 1 FROM programmes WHERE cid=? LIMIT 1',(tvg_id,tvg_id)).fetchone()
-            if exact:cid,rank=tvg_id,2
-            else:
-                def matches(field,values):
-                    if not values:return []
-                    return list(db.execute('SELECT DISTINCT cid FROM names WHERE '+field+' IN ('+','.join('?' for _ in values)+') LIMIT 2',tuple(values)))
-                found=matches('name',names)
-                rank=1
-                if not found:
-                    found=matches('variant',variants);rank=.5
-                if len(found)!=1:return [],0
-                cid=found[0][0]
-            rows=[dict(zip(('start','end','title','description'),row)) for row in db.execute(
-                'SELECT start,end,title,description FROM programmes WHERE cid=? ORDER BY start,end LIMIT ?',(cid,MAX_PROGRAMMES))]
-            return rows,rank
+            def rows_for(cid):
+                return [dict(zip(('start','end','title','description'),row)) for row in db.execute(
+                    'SELECT start,end,title,description FROM programmes WHERE cid=? ORDER BY start,end LIMIT ?',(cid,MAX_PROGRAMMES))]
+            if tvg_id:
+                rows=rows_for(tvg_id)
+                if rows:return rows,2
+                # Case-insensitive ID below exact; declared-but-empty
+                # exact ID falls through to name matching.
+                ci=[row[0] for row in db.execute(
+                    'SELECT DISTINCT cid FROM programmes WHERE lower(cid)=lower(?) LIMIT 3',(tvg_id,))]
+                active=[cid for cid in ci if cid!=tvg_id]
+                if len(active)==1:
+                    rows=rows_for(active[0])
+                    if rows:return rows,1.5
+            def matches(field,values):
+                if not values:return []
+                return [row[0] for row in db.execute('SELECT DISTINCT cid FROM names WHERE '+field+' IN ('+','.join('?' for _ in values)+') LIMIT 4',tuple(values))]
+            for field,values,rank in (('name',names,1),('variant',variants,.5)):
+                found=matches(field,values)
+                # Duplicate names stay ambiguous (never guess a grade).
+                active=[cid for cid in found if db.execute(
+                    'SELECT 1 FROM programmes WHERE cid=? LIMIT 1',(cid,)).fetchone()]
+                if len(found)==1 and len(active)==1:
+                    rows=rows_for(active[0])
+                    if rows:return rows,rank
+            return [],0
 
 
 class XmltvGuide:
@@ -400,13 +432,12 @@ class XmltvGuide:
         return ([],0) if stale else (rows,rank)
 
     def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False):
-        fallback=[];fallback_rank=0;exact=False
+        fallback=[];fallback_rank=0
         for feed in feeds[:MAX_FEEDS]:
             rows,rank=self._lookup(owner,revision,feed,tvg_id,names,start,end,cached_only=cached_only)
-            if rank==2:
-                exact=True
-                if rows:return [dict(row) for row in rows]
-            elif rank>fallback_rank and rows:
+            if rank==2 and rows:
+                return [dict(row) for row in rows]
+            if rank>fallback_rank and rows:
                 fallback,fallback_rank=rows,rank
-                if not tvg_id and rank==1:return [dict(row) for row in rows]
-        return [] if exact or cached_only and tvg_id and len(feeds)>1 else [dict(row) for row in fallback]
+                if rank>=1.5:return [dict(row) for row in rows]
+        return [dict(row) for row in fallback]
