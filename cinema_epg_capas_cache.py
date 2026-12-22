@@ -76,26 +76,46 @@ def _once(html, old, new):
     return html.replace(old, new, 1)
 
 
+def _one_of(html, alternatives, new):
+    matches = [(old, html.count(old)) for old in alternatives]
+    if sum(count for _, count in matches) != 1:
+        raise ValueError('EPG/capas/cache anchor changed: ' + alternatives[0][:90])
+    return _once(html, next(old for old, count in matches if count == 1), new)
+
+
 def apply(html):
     html = _once(html, '</body>', RUNTIME + '</body>')
 
-    # --- Still paisagem nao e capa retrato (Home/grades touch) ---
-    html = _once(
+    # #187 and #188 have distinct exact onload anchors. Both are supported
+    # without relaxing the one-match guard. Keep #188's strict portrait
+    # rejection for series while adding #189's movie handling.
+    html = _one_of(
         html,
-        "img.onload=function(){if(!img._wvFireSuspended){placeholder.hidden=true;"
-        "img.style.visibility='visible'}};",
+        (
+            "img.onload=function(){if(!img._wvFireSuspended){placeholder.hidden=true;"
+            "img.style.visibility='visible'}};",
+            "img.onload=function(){if(!img._wvFireSuspended){if(i.kind==='series'&&"
+            "img.naturalWidth>img.naturalHeight){img.onerror();return}placeholder.hidden=true;"
+            "img.style.visibility='visible'}};",
+        ),
         "img.onload=function(){if(img._wvFireSuspended)return;"
-        "if((i.kind==='movie'||i.kind==='series')&&img.naturalWidth>img.naturalHeight*1.2){"
+        "if((i.kind==='series'&&img.naturalWidth>img.naturalHeight)||"
+        "(i.kind==='movie'&&img.naturalWidth>img.naturalHeight*1.2)){"
         "img.style.visibility='hidden';if(typeof img.onerror==='function')img.onerror();return}"
         "placeholder.hidden=true;img.style.visibility='visible'};",
     )
-    # --- Idem na grade virtualizada TV/MSX ---
-    html = _once(
+    html = _one_of(
         html,
-        "poster.onload=function(){if(poster.naturalWidth){placeholder.hidden=true;"
-        "frame.classList.remove('wvCoverFrameMissing');poster.style.visibility='visible'}};",
+        (
+            "poster.onload=function(){if(poster.naturalWidth){placeholder.hidden=true;"
+            "frame.classList.remove('wvCoverFrameMissing');poster.style.visibility='visible'}};",
+            "poster.onload=function(){if(poster.naturalWidth){if(i.kind==='series'&&"
+            "poster.naturalWidth>poster.naturalHeight){poster.onerror();return}placeholder.hidden=true;"
+            "frame.classList.remove('wvCoverFrameMissing');poster.style.visibility='visible'}};",
+        ),
         "poster.onload=function(){if(!poster.naturalWidth)return;"
-        "if(poster.naturalWidth>poster.naturalHeight*1.2){poster.style.visibility='hidden';"
+        "if((i.kind==='series'&&poster.naturalWidth>poster.naturalHeight)||"
+        "poster.naturalWidth>poster.naturalHeight*1.2){poster.style.visibility='hidden';"
         "if(typeof poster.onerror==='function')poster.onerror();return}"
         "placeholder.hidden=true;frame.classList.remove('wvCoverFrameMissing');"
         "poster.style.visibility='visible'};",

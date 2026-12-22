@@ -16750,7 +16750,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,ASSETS['tv-layout-legacy.html'],'text/html; charset=utf-8')
             files={'/':'admin.html','/admin':'admin.html','/tv':'msx-tv.html','/admin-original':'admin.html','/msx/plugin.html':'plugin.html'}
             if path in files:
-                if path in ('/tv','/msx/plugin.html'):
+                if path=='/tv':
                     etag='"'+TV_BUILD+'"'
                     if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
                         return self.send(304,b'','text/html; charset=utf-8',headers={'ETag':etag})

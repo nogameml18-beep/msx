@@ -122,6 +122,13 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(server.TV_BUILD.encode(), body)
 
+    def test_plugin_keeps_independent_native_response(self):
+        status, headers, body = self.get('/msx/plugin.html',
+            {'If-None-Match': '"%s"' % server.TV_BUILD})
+        self.assertEqual(status, 200)
+        self.assertEqual(body, server.ASSETS['plugin.html'].encode())
+        self.assertNotEqual(headers.get('ETag'), '"%s"' % server.TV_BUILD)
+
     def test_cinema_html_etag_revalidation(self):
         status, headers, _ = self.get(server.MSX_CINEMA_ENTRY)
         self.assertEqual(status, 200)
