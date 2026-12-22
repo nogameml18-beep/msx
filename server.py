@@ -33,6 +33,8 @@ from cinema_live_grid import apply as with_cinema_live_grid
 from cinema_live_premium import apply as with_cinema_live_premium
 from cinema_refino_premium import apply as with_cinema_refino_premium
 from cinema_home_live_headers import apply as with_cinema_home_live_headers
+from cinema_epg_capas_cache import apply as with_cinema_epg_capas_cache
+from cinema_fullscreen_osd import apply as with_cinema_fullscreen_osd
 from tv_parity_catalog import apply as with_tv_parity_catalog
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -13933,6 +13935,10 @@ ASSETS['msx-tv.html'] = with_cinema_live_premium(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_cinema_refino_premium(ASSETS['msx-tv.html'])
 # Home sem travar + Ao Vivo mobile icones/headers/fullscreen + capas.
 ASSETS['msx-tv.html'] = with_cinema_home_live_headers(ASSETS['msx-tv.html'])
+# Capas de series sem still paisagem + cache instantaneo categorias/capas.
+ASSETS['msx-tv.html'] = with_cinema_epg_capas_cache(ASSETS['msx-tv.html'])
+# Fullscreen mobile horizontal + OSD tocavel + auto-atualizacao do bundle.
+ASSETS['msx-tv.html'] = with_cinema_fullscreen_osd(ASSETS['msx-tv.html'])
 
 
 
@@ -16438,6 +16444,8 @@ class Handler(BaseHTTPRequestHandler):
             if PUBLIC_ORIGINS and path!='/health':self.origin()
             if path==profile_cloud.PRESENCE_PATH:return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'POST'})
             if path==profile_cloud.PATH:return self.profile_cloud_request()
+            if path=='/api/build':
+                return self.send(200,{'tv':TV_BUILD,'cinema':MSX_CINEMA_BUILD},headers={'Cache-Control':'no-store'})
             if path=='/api/android/version':
                 query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
                 values=query.get('versionCode')
@@ -16782,7 +16790,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200,TV_UNSUPPORTED_HTML,'text/html; charset=utf-8')
                 if parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('from')!=['msx']:
                     return self.send(302,b'',headers={'Location':MSX_CINEMA_ENTRY})
-                return self.send(200,ASSETS['msx-cinema.html'],'text/html; charset=utf-8')
+                etag='"'+MSX_CINEMA_BUILD+'"'
+                if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
+                    return self.send(304,b'','text/html; charset=utf-8',headers={'ETag':etag})
+                return self.send(200,ASSETS['msx-cinema.html'],'text/html; charset=utf-8',headers={'ETag':etag})
             if path=='/tv' and tv_known_native_only(self.headers.get('User-Agent','')):
                 # These old engines cannot render the full shell; no legacy
                 # catalogue or host entry is exposed as a fallback.
@@ -16790,7 +16801,13 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/tv' and re.search(r'\b(?:windows|win32|win64|winnt|uwp|winrt|roku|vidaa)\b',self.headers.get('User-Agent',''),re.I):
                 return self.send(200,ASSETS['tv-layout-legacy.html'],'text/html; charset=utf-8')
             files={'/':'admin.html','/admin':'admin.html','/tv':'msx-tv.html','/admin-original':'admin.html','/msx/plugin.html':'plugin.html'}
-            if path in files:return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8')
+            if path in files:
+                if path=='/tv':
+                    etag='"'+TV_BUILD+'"'
+                    if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
+                        return self.send(304,b'','text/html; charset=utf-8',headers={'ETag':etag})
+                    return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8',headers={'ETag':etag})
+                return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8')
             return self.send(404,{'error':'Não encontrado'})
         except PermissionError:return self.send(403,{'error':'Acesso não autorizado'})
         except Exception:return self.send(500,{'error':'Erro interno'})

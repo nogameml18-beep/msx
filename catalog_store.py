@@ -11,7 +11,7 @@ import uuid
 import unicodedata
 from contextlib import contextmanager, suppress
 from functools import lru_cache
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 from parental_categories import adult_category, adult_metadata
 from catalog_limits import MAX_SEQUENCE, budget, check_limit
 from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, series_group_identity, text as safe_metadata_text
@@ -22,7 +22,7 @@ MAX_LINE = budget('M3U_MAX_LINE_BYTES')
 BATCH = 5000
 BATCH_TEXT_LIMIT = 8 * 1024 * 1024
 PAGE_MAX = 100
-KIND_EPOCH = 2
+KIND_EPOCH = 3
 ATTR = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
 _DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?')
 _BAD_URL_CHAR = re.compile(r"[\s\x00-\x1f\\]")
@@ -259,6 +259,25 @@ def _empty_catalog_marker(info):
         info[0]=='Sem título' or _SEPARATOR.fullmatch(info[0]) is not None)
 
 
+def xtream_xmltv_source(source_url):
+    """EPG of the registered list itself: an Xtream get.php M3U without a
+    header guide still publishes xmltv.php on the same account. Only the
+    user's own registered credentials are reused; nothing is invented."""
+    if not isinstance(source_url,str) or len(source_url)>4096:return ''
+    try:
+        u=urlsplit(source_url)
+        if u.scheme not in ('http','https') or not u.hostname or u.username or u.password:
+            return ''
+        if not u.path.lower().endswith('/get.php'):return ''
+        params=dict(parse_qsl(u.query,keep_blank_values=True))
+        auth={k:params.get(k,'') for k in ('username','password')}
+        if not all(auth.values()) or any(len(v)>512 for v in auth.values()):return ''
+        return u._replace(path=u.path[:-len('get.php')]+'xmltv.php',
+                          query=urlencode(auth),fragment='').geturl()
+    except ValueError:
+        return ''
+
+
 def m3u_epg_sources(header, source_url=None):
     urls=[]
     # Nonstandard standalone header flags do not hide a later valid guide
@@ -271,6 +290,8 @@ def m3u_epg_sources(header, source_url=None):
             url=provider_url(raw,source_url)
             if url and url not in urls:urls.append(url)
             if len(urls)>=8:return urls
+    derived=xtream_xmltv_source(source_url)
+    if derived and derived not in urls and len(urls)<8:urls.append(derived)
     return urls
 
 
@@ -570,30 +591,40 @@ class CatalogStore:
             ),
             groups AS (
                 SELECT category,identity,MIN(seq) AS seq,
-                  MIN(NULLIF(explicit_logo,'')) AS explicit_logo,
                   MIN(NULLIF(explicit_backdrop,'')) AS explicit_backdrop
                 FROM members GROUP BY category,identity
             ),
+            -- The group poster is the artwork the list itself repeats for
+            -- the series: explicit series cover first, then the logo shared
+            -- by the most distinct episodes. A per-episode still (each
+            -- episode with its own frame) is never promoted to poster;
+            -- TMDB complement / clean placeholder handles that case.
+            explicit AS (
+                SELECT category,identity,explicit_logo AS logo FROM (
+                    SELECT category,identity,explicit_logo,
+                      ROW_NUMBER() OVER (PARTITION BY category,identity
+                        ORDER BY COUNT(*) DESC,MIN(seq)) AS rn
+                    FROM members WHERE explicit_logo<>''
+                    GROUP BY category,identity,explicit_logo
+                ) WHERE rn=1
+            ),
             repeated AS (
-                SELECT category,identity,MIN(logo) AS logo FROM (
-                    SELECT category,identity,logo FROM members WHERE logo<>''
+                SELECT category,identity,logo FROM (
+                    SELECT category,identity,logo,
+                      ROW_NUMBER() OVER (PARTITION BY category,identity
+                        ORDER BY COUNT(DISTINCT season||':'||episode) DESC,MIN(seq)) AS rn
+                    FROM members WHERE logo<>''
                       AND season IS NOT NULL AND episode IS NOT NULL
                     GROUP BY category,identity,logo
                     HAVING COUNT(DISTINCT season||':'||episode)>1
-                ) GROUP BY category,identity
+                ) WHERE rn=1
             )
             INSERT INTO catalog_series_cards(version,seq,category,identity,title,year,poster,backdrop)
             SELECT ?,g.seq,g.category,g.identity,m.title,m.year,
-                COALESCE(g.explicit_logo,r.logo,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.logo END,
-                    (SELECT NULLIF(mm.logo,'') FROM members mm
-                     WHERE mm.category=g.category AND mm.identity=g.identity AND mm.logo<>''
-                       AND (SELECT COUNT(DISTINCT mm2.season||':'||mm2.episode)
-                            FROM members mm2
-                            WHERE mm2.category=g.category AND mm2.identity=g.identity
-                              AND mm2.season IS NOT NULL AND mm2.episode IS NOT NULL)>1
-                     ORDER BY mm.seq LIMIT 1),''),
+                COALESCE(e.logo,r.logo,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.logo END,''),
                 COALESCE(g.explicit_backdrop,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.backdrop END,'')
             FROM groups g JOIN members m ON m.seq=g.seq
+            LEFT JOIN explicit e ON e.category=g.category AND e.identity=g.identity
             LEFT JOIN repeated r ON r.category=g.category AND r.identity=g.identity
         ''',(version,version))
         db.execute('INSERT INTO catalog_series_ready(version) VALUES (?)',(version,))

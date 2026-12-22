@@ -113,8 +113,9 @@ class XmltvRefinoTests(unittest.TestCase):
                     [('outro.id', 'Programa real')])
         rows = parse_stream(io.BytesIO(data), 'cartoon.br',
                             ('Cartoon Network HD',), **self.kwargs)
-        # Nome duplicado continua ambiguo: nao adivinha a grade.
-        self.assertEqual(rows, [])
+        # Id exato vazio + unico irmao ativo com o mesmo nome: e a forma
+        # real do provedor (programas sob id irmao), nao ambiguidade.
+        self.assertEqual([r['title'] for r in rows], ['Programa real'])
         data = feed(self.now,
                     [('cartoon.br', 'Cartoon'),
                      ('guia.id', 'Cartoon Network')],

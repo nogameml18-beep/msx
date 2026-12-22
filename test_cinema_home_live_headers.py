@@ -104,9 +104,11 @@ class HomeCacheEmptyTests(unittest.TestCase):
 
 
 class SeriesPosterFallbackTests(unittest.TestCase):
-    def test_grouped_series_gets_real_logo_from_episode(self):
-        # Episodios com logos distintos: repeated_logo nao casa e o
-        # representante e episodio -> poster nascia vazio.
+    def test_grouped_series_episode_still_is_not_poster(self):
+        # Pedido posterior do usuario (capas diferentes/stills): logo
+        # distinto por episodio e still de episodio, nao capa do grupo.
+        # Sem capa real repetida/explicita, o poster nasce vazio para o
+        # complemento TMDB/placeholder limpo, nunca still cortado.
         import io
         import tempfile
         from pathlib import Path
@@ -125,8 +127,7 @@ class SeriesPosterFallbackTests(unittest.TestCase):
                               include_relay_art=True,
                               version=result['version'])
             self.assertEqual(len(page['items']), 1)
-            self.assertEqual(page['items'][0].get('_relay_logo'),
-                             'https://art.example.org/ep1.jpg')
+            self.assertEqual(page['items'][0].get('_relay_logo'), '')
 
 
 if __name__ == '__main__':

@@ -42,7 +42,10 @@ class XmltvTests(unittest.TestCase):
             self.assertEqual(rows[0]['description'],'Descrição real')
             rows=parse_stream(io.BytesIO(data),'absent',('tv ACAO',),**kwargs)
             self.assertEqual([r['title'] for r in rows],['Outro programa real'])
-            self.assertEqual(parse_stream(io.BytesIO(data),'',('Duplicado',),**kwargs),[])
+            # Duplicado declarado sem programas nao suprime o unico ativo;
+            # ambiguidade real (dois ativos distintos) continua vazia.
+            rows=parse_stream(io.BytesIO(data),'',('Duplicado',),**kwargs)
+            self.assertEqual([r['title'] for r in rows],['Não atribuir'])
             self.assertEqual(parse_stream(io.BytesIO(data),'',('Inexistente',),**kwargs),[])
     def test_exact_id_across_feeds_outranks_name_only_feed(self):
         now=int(time.time());data=xml(now)
@@ -71,7 +74,8 @@ class XmltvTests(unittest.TestCase):
             release.set()
             self.assertEqual(first.result()[0]['title'],'Notícia real')
             self.assertEqual(second.result()[0]['title'],'Outro programa real')
-        self.assertEqual(guide.get('o','rev',feed,'',('Duplicado 4K',),now-600,now+7200),[])
+        rows=guide.get('o','rev',feed,'',('Duplicado 4K',),now-600,now+7200)
+        self.assertEqual([r['title'] for r in rows],['Não atribuir'])
         self.assertEqual(calls,feed)
         guide.invalidate('o','new')
         self.assertEqual(guide.feeds,{})
