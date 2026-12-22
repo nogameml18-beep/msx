@@ -1,0 +1,316 @@
+"""Disk-backed Xtream revisions. A staging collection has no published metadata."""
+import codecs
+import contextlib
+import hashlib
+import json
+import sqlite3
+import time
+import weakref
+
+from catalog_limits import budget, check_limit
+
+CHUNK = 64 * 1024
+BATCH = 2000
+BATCH_BYTES = 2 * 1024 * 1024
+
+
+class InvalidArray(ValueError):
+    pass
+
+
+def iter_objects(stream, response_limit, record_limit):
+    """Decode a single complete JSON array, keeping only a record and read-ahead.
+
+    Require EOF even after ']' so that HTTP framing, gzip CRCs and trailers
+    are checked before a page can be considered complete.
+    """
+    utf8 = codecs.getincrementaldecoder('utf-8-sig')()
+    decode = json.JSONDecoder().raw_decode
+    buf, pos, size = '', 0, 0
+    state = 'start'
+    while True:
+        block = stream.readline(min(CHUNK, response_limit-size+1))
+        size += len(block)
+        check_limit('xtream_response_bytes', size, response_limit, 'bytes', stage='xtream')
+        try:
+            buf = buf[pos:] + utf8.decode(block, final=not block)
+        except UnicodeError:
+            raise InvalidArray() from None
+        pos = 0
+        while pos < len(buf):
+            char = buf[pos]
+            if char in ' \t\n\r':
+                pos += 1
+            elif char == '[' and state == 'start':
+                pos += 1
+                state = 'first'
+            elif char == ']' and state in ('first', 'separator'):
+                pos += 1
+                state = 'end'
+            elif char == ',' and state == 'separator':
+                pos += 1
+                state = 'record'
+            elif char == '{' and state in ('first', 'record'):
+                try:
+                    item, end = decode(buf, pos)
+                except (json.JSONDecodeError, RecursionError):
+                    check_limit('xtream_record_bytes', len(buf[pos:].encode()), record_limit,
+                                'bytes', stage='xtream')
+                    if not block:
+                        raise InvalidArray() from None
+                    break
+                check_limit('xtream_record_bytes', len(buf[pos:end].encode()), record_limit,
+                            'bytes', stage='xtream')
+                pos, state = end, 'separator'
+                yield item
+            else:
+                raise InvalidArray()
+        if not block:
+            if state != 'end':
+                raise InvalidArray()
+            return
+
+
+def migrate_index(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS xtream_collections(
+        id INTEGER PRIMARY KEY, owner TEXT NOT NULL, revision TEXT NOT NULL,
+        UNIQUE(owner,revision))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS xtream_entries(
+        collection INTEGER NOT NULL, kind TEXT NOT NULL, category TEXT NOT NULL,
+        pos INTEGER NOT NULL, ident TEXT NOT NULL, search TEXT NOT NULL,
+        added INTEGER NOT NULL, year INTEGER NOT NULL, rating REAL NOT NULL,
+        visibility INTEGER NOT NULL, payload BLOB NOT NULL,
+        PRIMARY KEY(collection,kind,category,pos),
+        UNIQUE(collection,kind,ident,category)) WITHOUT ROWID""")
+    db.execute("""CREATE INDEX IF NOT EXISTS xtream_title_order
+        ON xtream_entries(collection,kind,search,category,ident,visibility)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS xtream_recent_order
+        ON xtream_entries(collection,kind,added DESC,visibility) WHERE added>0""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS xtream_clear_entries
+        AFTER DELETE ON xtream_collections BEGIN
+        DELETE FROM xtream_entries WHERE collection=OLD.id;
+        END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS xtream_clear_collection
+        AFTER DELETE ON xtream_sync_meta BEGIN
+        DELETE FROM xtream_collections WHERE owner=OLD.owner AND revision=OLD.revision;
+        END""")
+
+
+def discard_unpublished(db, owner, revision):
+    db.execute("""DELETE FROM xtream_collections WHERE owner=? AND revision=? AND NOT EXISTS
+        (SELECT 1 FROM xtream_sync_meta m WHERE m.owner=? AND m.revision=?)""",
+        (owner, revision, owner, revision))
+
+
+def copy_index(db, source, source_id, owner, revision, guard=None):
+    """Copy an authorized revision without holding the payload in Python."""
+    target = db.execute('INSERT INTO xtream_collections(owner,revision) VALUES (?,?)',
+                        (owner, revision)).lastrowid
+    rows = source.execute("""SELECT ?,kind,category,pos,ident,search,added,year,rating,visibility,payload
+                             FROM xtream_entries WHERE collection=?""", (target, source_id))
+    batch, size = [], 0
+    for row in rows:
+        batch.append(row)
+        size += len(row[-1])
+        if len(batch) >= BATCH or size >= BATCH_BYTES:
+            db.executemany('INSERT INTO xtream_entries VALUES (?,?,?,?,?,?,?,?,?,?,?)', batch)
+            if guard:
+                guard(db=db)
+            batch, size = [], 0
+    if batch:
+        db.executemany('INSERT INTO xtream_entries VALUES (?,?,?,?,?,?,?,?,?,?,?)', batch)
+        if guard:
+            guard(db=db)
+
+
+def pack(row):
+    return json.dumps(row, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode()
+
+
+class Stage:
+    """Commit short private batches to the same volume as the active catalog."""
+
+    def __init__(self, db, owner, revision, guard, max_items):
+        self.private = db is None
+        if self.private:
+            # Standalone validation uses SQLite's automatically removed temp file.
+            db = sqlite3.connect('')
+            self._close = weakref.finalize(self, db.close)
+            db.execute('CREATE TABLE xtream_sync_meta(owner,revision)')
+            migrate_index(db)
+        self.db, self.guard = db, guard
+        self.owner, self.revision = owner, revision
+        self.max_items = max_items
+        self.max_bytes = budget('XTREAM_MAX_STAGED_BYTES')
+        self.size = self.total = 0
+        self.digest = hashlib.sha256()
+        with db:
+            self.id = db.execute('INSERT INTO xtream_collections(owner,revision) VALUES (?,?)',
+                                 (owner, revision)).lastrowid
+
+    def close(self):
+        if self.private:
+            self._close()
+
+    def charge(self, payload):
+        self.size += len(payload)
+        check_limit('xtream_staged_bytes', self.size, self.max_bytes, 'bytes', stage='staging')
+        self.digest.update(payload)
+
+    def reset(self, kind, checkpoint, *, category=None):
+        sql = 'DELETE FROM xtream_entries WHERE collection=? AND kind=?'
+        params = [self.id, kind]
+        if category is not None:
+            sql += ' AND category=?'
+            params.append(category)
+        with self.db:
+            self.db.execute(sql, params)
+        self.size, self.total, digest = checkpoint
+        self.digest = digest.copy()
+
+    def checkpoint(self):
+        return self.size, self.total, self.digest.copy()
+
+    def write(self, kind, counts, batch):
+        db = self.db
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if self.guard:
+                self.guard(db)
+            for category, ident, sort_fields, visibility, payload in batch:
+                # The unique index also answers whether this id belongs to a
+                # different group. Count it once per kind, keep every membership.
+                known = db.execute("""SELECT 1 FROM xtream_entries
+                    WHERE collection=? AND kind=? AND ident=? LIMIT 1""",
+                    (self.id, kind, ident)).fetchone()
+                if known:
+                    old = db.execute("""SELECT payload FROM xtream_entries
+                        WHERE collection=? AND kind=? AND ident=? AND category=?""",
+                        (self.id, kind, ident, category)).fetchone()
+                    if old:
+                        if old[0] != payload:
+                            raise InvalidArray()
+                        continue
+                else:
+                    self.total += 1
+                    check_limit('xtream_items', self.total, self.max_items, 'items', stage='staging')
+                self.charge(payload)
+                db.execute('INSERT INTO xtream_entries VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                    (self.id, kind, category, counts[category], ident, *sort_fields, visibility, payload))
+                counts[category] += 1
+            if self.guard:
+                self.guard(db)
+
+
+class IndexedRows:
+    """Read immutable authorized windows. Recheck ownership on every connection."""
+
+    def __init__(self, connect, owner, revision, collection, kind, category, counts):
+        self.connect, self.owner, self.revision = connect, owner, revision
+        self.collection, self.kind, self.category = collection, kind, category
+        self.counts = counts
+        self.count = counts[category] if category is not None else sum(counts.values())
+
+    def __len__(self):
+        return self.count
+
+    @contextlib.contextmanager
+    def reader(self):
+        with self.connect() as db:
+            db.execute('BEGIN')
+            if not db.execute("""SELECT 1 FROM xtream_collections c JOIN direct_playlists d
+                    USING(owner,revision) JOIN xtream_sync_meta m USING(owner,revision)
+                    WHERE c.owner=? AND c.revision=? AND c.id=?""",
+                    (self.owner, self.revision, self.collection)).fetchone():
+                raise ValueError('Lista atualizada; tente novamente')
+            yield db
+
+    def rows(self, *, ident=None, start=0, limit=None, order='provider'):
+        where = 'collection=? AND kind=?'
+        args = [self.collection, self.kind]
+        if self.category is not None:
+            where += ' AND category=?'
+            args.append(self.category)
+        if ident is not None:
+            where += ' AND ident=?'
+            args.append(ident)
+        sorts = {'provider':'category,pos', 'az':'search,ident', 'za':'search DESC,ident DESC',
+                 'recent':'added DESC,ident'}
+        if order == 'recent':
+            where += ' AND added>=?'
+            args.append(int(time.time())-30*86400)
+        if order == 'provider' and self.category is not None:
+            where += ' AND pos>=?'
+            args.append(start)
+            start = 0
+        sql = 'SELECT payload FROM xtream_entries WHERE '+where+' ORDER BY '+sorts[order]
+        if limit is not None:
+            sql += ' LIMIT ? OFFSET ?'
+            args.extend((limit, start))
+        with self.reader() as db:
+            for row in db.execute(sql, args):
+                yield json.loads(row[0])
+
+    def __iter__(self):
+        return self.rows()
+
+    def browse(self, names, make_row, category, order, terms, offset, limit, recent_only,
+               parental_filter, adult_category_open, release_year, relay_art, now, adult_ids):
+        """Filter and sort on disk, then format just the requested VOD cards."""
+        args = [self.collection, self.kind]
+        base = ' FROM xtream_entries WHERE collection=? AND kind=?'
+        # 0 = linear group in a VOD response, 1 = family, 2 = restricted.
+        visible = ' AND visibility=1' if parental_filter else ' AND visibility>0'
+        where = base
+        if category is not None:
+            if category not in names:
+                raise ValueError('Categoria não autorizada')
+            where += ' AND category=?'
+            args.append(category)
+        if category is None or not adult_category_open or terms or recent_only:
+            where += visible
+        threshold = now-30*86400
+        if recent_only:
+            where += ' AND added>=?'
+            args.append(threshold)
+        if release_year:
+            where += ' AND year=?'
+            args.append(release_year)
+        for term in terms:
+            where += ' AND instr(search,?)>0'
+            args.append(term)
+        alpha = 'search,category,ident'
+        order_by = {'az':alpha, 'za':'search DESC,category DESC,ident DESC',
+                    'recent':'added DESC,'+alpha, 'rating':'rating DESC,'+alpha,
+                    'year':'year DESC,'+alpha}[order]
+        with self.reader() as db:
+            totals = self.counts
+            catalog_total = sum(totals.get(k,0) for k in names if not parental_filter or k not in adult_ids)
+            recent = db.execute('SELECT count(*)'+base+visible+' AND added>0 AND added>=?',
+                                (*args[:2],threshold)).fetchone()[0]
+            if terms or release_year or recent_only:
+                total = db.execute('SELECT count(*)'+where,args).fetchone()[0]
+            elif category is None:
+                total = catalog_total
+            elif parental_filter and category in adult_ids and not adult_category_open:
+                total = 0
+            else:
+                total = totals[category]
+            window = db.execute('SELECT payload'+where+' ORDER BY '+order_by+' LIMIT ? OFFSET ?',
+                                (*args,limit,offset))
+            items = []
+            for record in window:
+                raw = json.loads(record[0])
+                group = raw['category_id']
+                item = make_row(raw,names,group)
+                item = {k:v for k,v in item.items() if k!='_search' and (relay_art or not k.startswith('_relay_'))}
+                if parental_filter:
+                    item['adult'] = group in adult_ids
+                items.append(item)
+        categories = [dict(id=k,name=v,count=totals.get(k,0)) for k,v in names.items()]
+        if parental_filter:
+            for entry in categories:
+                entry['adult'] = entry['id'] in adult_ids
+        return dict(version=self.revision,categories=categories,catalog_total=catalog_total,
+                    recent_total=recent,partial_all=False,total=total,items=items,
+                    next=offset+limit if offset+limit<total else None)
