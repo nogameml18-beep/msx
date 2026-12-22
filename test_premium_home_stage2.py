@@ -14,15 +14,13 @@ class PremiumHomeStage2Tests(unittest.TestCase):
         expect(ranked.first.locator('.tile')).to_have_count(10)
         expect(ranked.last.locator('.tile')).to_have_count(10)
         expect(page.locator('.homeHero .wvHeroBackdrop')).to_be_visible(timeout=15000)
-        expect(page.locator('.homeCategories .homeSection').first).to_be_attached()
-        expect(page.locator('.homeRankings')).to_contain_text('Lançamentos')
+        # Home só Top 10: sem Lançamentos/categorias/Minha Lista.
+        expect(page.locator('.homeCategories')).to_have_count(0)
+        expect(page.locator('.homeRankings')).not_to_contain_text('Lançamentos')
         expect(page.locator('.homeUtilities')).to_have_count(0)
         expect(page.locator('#wvSurpriseShortcut')).to_have_count(0)
-        expect(page.locator('[data-personal=later]')).to_contain_text('Minha Lista')
+        expect(page.locator('[data-personal=later]')).to_have_count(0)
         expect(page.locator('#content')).not_to_contain_text('COMBATE')
-        page.locator('#wvLaterShortcut').focus()
-        page.keyboard.press('Enter')
-        expect(page.get_by_role('heading',name='Assistir mais tarde',exact=True)).to_be_visible()
         self.assertEqual(self.errors,[])
 
 if __name__=='__main__':

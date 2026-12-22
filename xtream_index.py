@@ -257,6 +257,9 @@ class IndexedRows:
     def browse(self, names, make_row, category, order, terms, offset, limit, recent_only,
                parental_filter, adult_category_open, release_year, relay_art, now, adult_ids):
         """Filter and sort on disk, then format just the requested VOD cards."""
+        if self.kind=='series':
+            return self._browse_series_grouped(names,make_row,category,order,terms,offset,limit,
+                recent_only,parental_filter,adult_category_open,release_year,relay_art,now,adult_ids)
         args = [self.collection, self.kind]
         base = ' FROM xtream_entries WHERE collection=? AND kind=?'
         # 0 = linear group in a VOD response, 1 = family, 2 = restricted.
@@ -303,7 +306,7 @@ class IndexedRows:
                 raw = json.loads(record[0])
                 group = raw['category_id']
                 item = make_row(raw,names,group)
-                item = {k:v for k,v in item.items() if k!='_search' and (relay_art or not k.startswith('_relay_'))}
+                item = {k:v for k,v in item.items() if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))}
                 if parental_filter:
                     item['adult'] = group in adult_ids
                 items.append(item)
@@ -313,4 +316,105 @@ class IndexedRows:
                 entry['adult'] = entry['id'] in adult_ids
         return dict(version=self.revision,categories=categories,catalog_total=catalog_total,
                     recent_total=recent,partial_all=False,total=total,items=items,
+                    next=offset+limit if offset+limit<total else None)
+
+    def _browse_series_grouped(self, names, make_row, category, order, terms, offset, limit,
+                               recent_only, parental_filter, adult_category_open,
+                               release_year, relay_art, now, adult_ids):
+        """Séries agrupadas igual ao Android: 1 card por série.
+
+        Provedores que listam episódios como linhas de série (nome com
+        SxxEyy/Episódio N) não espalham episódios soltos na grade do MSX:
+        contagens e total são de séries, o card usa título/capa da série
+        e o representante mantém um ID real do provedor.
+        """
+        from movie_details import series_group_identity
+        if category is not None and category not in names:
+            raise ValueError('Categoria não autorizada')
+        threshold=now-30*86400
+        category_order={key:index for index,key in enumerate(names)}
+        # (categoria, grupo) -> representante; grupo global p/ "Todos".
+        per_category={}
+        global_groups={}
+        recent_groups=set()
+        with self.reader() as db:
+            rows=db.execute(
+                'SELECT category,pos,ident,search,added,year,rating,visibility,payload '
+                'FROM xtream_entries WHERE collection=? AND kind=? ORDER BY category,pos',
+                (self.collection,self.kind))
+            for cat,pos,ident,search,added,year,rating,visibility,payload in rows:
+                if visibility==0 or cat not in names:
+                    continue
+                raw=json.loads(payload)
+                grouped=series_group_identity(str(raw.get('name') or ''),raw)
+                key=grouped[0] if grouped else 'id:'+str(ident)
+                entry=per_category.get((cat,key))
+                if entry is None:
+                    entry=per_category[(cat,key)]={
+                        'raw':raw,'category':cat,'pos':pos,'ident':str(ident),
+                        'search':search,'added':added or 0,'year':year or 0,
+                        'rating':rating or 0,'visibility':visibility,
+                        'members':[]}
+                    if key not in global_groups:
+                        global_groups[key]=entry
+                # Membro para filtros (busca/ano/recente) sem guardar tudo.
+                entry['members'].append((search,added or 0,year or 0))
+                if added and added>=threshold and visibility==1:
+                    recent_groups.add(key)
+                if (added or 0)>entry['added']:
+                    entry['added']=added or 0
+                if (rating or 0)>entry['rating']:
+                    entry['rating']=rating or 0
+                if (year or 0)>entry['year']:
+                    entry['year']=year or 0
+        counts={}
+        for (cat,_key) in per_category:
+            counts[cat]=counts.get(cat,0)+1
+        catalog_total=len([key for key,entry in global_groups.items()
+                           if not parental_filter or entry['category'] not in adult_ids])
+        # Seleção: categoria explícita usa grupos da categoria; "Todos"
+        # usa 1 representante global por série.
+        if category is not None:
+            selected=[entry for (cat,_key),entry in per_category.items() if cat==category]
+            if parental_filter and category in adult_ids and not adult_category_open:
+                selected=[]
+        else:
+            selected=list(global_groups.values())
+            if parental_filter:
+                selected=[e for e in selected if e['visibility']==1]
+        def member_ok(entry):
+            for search,added,year in entry['members']:
+                if recent_only and added<threshold:
+                    continue
+                if release_year and str(year)!=str(release_year):
+                    continue
+                if terms and not all(term in search for term in terms):
+                    continue
+                return True
+            return False
+        if terms or recent_only or release_year:
+            selected=[e for e in selected if member_ok(e)]
+        alpha=lambda e:(e['search'],category_order.get(e['category'],0),e['ident'])
+        keys={'az':alpha,'za':alpha,'recent':lambda e:(-e['added'],*alpha(e)),
+              'year':lambda e:(-e['year'],*alpha(e)),
+              'rating':lambda e:(-e['rating'],*alpha(e))}
+        selected.sort(key=keys[order],reverse=order=='za')
+        total=len(selected)
+        items=[]
+        for entry in selected[offset:offset+limit]:
+            raw=dict(entry['raw']);raw['category_id']=entry['category']
+            item=make_row(raw,names,entry['category'])
+            if not item:
+                continue
+            item={k:v for k,v in item.items()
+                  if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))}
+            if parental_filter:
+                item['adult']=entry['category'] in adult_ids
+            items.append(item)
+        categories=[dict(id=k,name=v,count=counts.get(k,0)) for k,v in names.items()]
+        if parental_filter:
+            for entry in categories:
+                entry['adult']=entry['id'] in adult_ids
+        return dict(version=self.revision,categories=categories,catalog_total=catalog_total,
+                    recent_total=len(recent_groups),partial_all=False,total=total,items=items,
                     next=offset+limit if offset+limit<total else None)

@@ -3,7 +3,7 @@ from catalog_store import MAX_SEQUENCE, channel_group
 from catalog_limits import budget, check_limit, log_limit
 from xtream_index import IndexedRows
 from itertools import islice
-from movie_details import episode_metadata, episode_variant_priority, text as safe_metadata_text
+from movie_details import episode_metadata, episode_variant_priority, series_group_identity, text as safe_metadata_text
 """On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
 
 Provider credentials remain server-side. The caller must authorize the selected
@@ -565,9 +565,22 @@ class XtreamDirect:
                 if group is None:continue
                 row=make_row(raw,names,group)
                 if not row or (group,row['id']) in seen:continue
-                seen.add((group,row['id']));groups[group].append(row)
+                # Episódios listados como séries: 1 card por série na
+                # categoria (igual Android/MSX), contagem de séries.
+                series_seen=('series',group,row.get('_series_group')) if row.get('_series_group') else None
+                if series_seen and series_seen in seen:continue
+                seen.add((group,row['id']))
+                if series_seen:seen.add(series_seen)
+                groups[group].append(row)
             # Some providers return [] to the unfiltered call but serve actual categories.
-            all_rows=[r for rows in groups.values() for r in rows]
+            # Em "Todos" a mesma série em várias categorias aparece uma vez.
+            all_rows=[];global_series=set()
+            for rows in groups.values():
+                for r in rows:
+                    key=r.get('_series_group')
+                    if key and key in global_series:continue
+                    if key:global_series.add(key)
+                    all_rows.append(r)
             if not all_rows and names:return names,None,{},None
             compiled=dict(family=[r for r in all_rows if r['category'] not in adult_ids],
                           adult=adult_ids,orders=OrderedDict())
@@ -580,8 +593,18 @@ class XtreamDirect:
             if kind=='movie' and not SAFE_EXT.fullmatch(str(raw.get('container_extension') or 'mp4')):return None
             name=str(raw.get('name') or 'Sem título')[:240]
             search,added,year,rating=index_fields(raw,now)
+            group_key=None
+            if kind=='series':
+                grouped=series_group_identity(name,raw)
+                if grouped:
+                    group_key,title,_season,_episode=grouped
+                    name=title[:240]
+                    search=' '.join(search_terms(name))
             row=dict(id=ident,kind=kind,category=group,category_name=names[group],name=name,
                      _search=search,added_at=added or None)
+            if group_key:
+                row['series_key']=hashlib.sha256((revision+'|'+group_key).encode()).hexdigest()
+                row['_series_group']=group_key
             if rating:row['rating']=rating
             if year:row['year']=str(year)
             for field,aliases,cap in (('genre',('genre','genres'),100),
@@ -648,8 +671,15 @@ class XtreamDirect:
                     failures+=1;continue
                 if not isinstance(rows,list):
                     failures+=1;continue
-                allowed_rows=[r for raw in rows if vod_row_category(raw,names,adult_ids)==requested
-                              and (r:=make_row(raw,names,requested))]
+                allowed_rows=[];seen_series=set()
+                for raw in rows:
+                    if vod_row_category(raw,names,adult_ids)!=requested:continue
+                    r=make_row(raw,names,requested)
+                    if not r:continue
+                    key=r.get('_series_group')
+                    if key and key in seen_series:continue
+                    if key:seen_series.add(key)
+                    allowed_rows.append(r)
                 category_counts[requested]=len(allowed_rows)
                 check_limit('xtream_legacy_view_items',len(source_rows)+len(allowed_rows),80000,'items',
                             stage='browse',message='Catálogo excede o limite da visualização')
@@ -704,7 +734,7 @@ class XtreamDirect:
                 'partial_all':all_rows is None and category is None and not query and not recent_only,
                 'recent_total':recent_count,
                 'total':len(filtered),'next':offset+limit if offset+limit<len(filtered) else None,
-                'items':[{**{k:v for k,v in row.items() if k!='_search' and (relay_art or not k.startswith('_relay_'))},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
+                'items':[{**{k:v for k,v in row.items() if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
 
     def home_candidates(self,owner,revision,source,kind,*,tokenize=True,parental_filter=False,provider_artwork=False):
         """Bounded candidate scan of authorized VOD only; no details fan-out."""

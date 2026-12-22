@@ -231,7 +231,7 @@ class HomeTvControlsTests(unittest.TestCase):
         # series episodes and saved-list removal were exercised above.
         expect(page.locator('.homeUtilities')).to_have_count(0)
         expect(page.locator('#wvSurpriseShortcut')).to_have_count(0)
-        expect(page.get_by_role('heading',name='Minha Lista')).to_have_count(1)
+        expect(page.get_by_role('heading',name='Minha Lista')).to_have_count(0)  # Home só Top 10
         self.assertEqual(self.errors, [])
 
     def test_top_controls_navigate_refresh_search_and_return(self):

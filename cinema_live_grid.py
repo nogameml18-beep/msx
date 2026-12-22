@@ -191,6 +191,35 @@ body:not(.wv-screen-touch) .vodGrid{grid-template-columns:repeat(6,minmax(0,1fr)
  .vodGrid{grid-template-columns:repeat(6,minmax(0,1fr));grid-gap:10px}
  .vodGrid .tile .name{font-size:13px}
 }
+/* ===== Séries/Filmes MSX+TV: foco branco em bloco e título legível =====
+   A foto da TV mostrava foco roxo na categoria e títulos truncados em
+   1 linha; o CSS legado (webOS) forçava nowrap. Vale /tv e /msx/cinema. */
+.wvVodCatalog .wvVodSidebar button:focus,
+.wvVodCatalog .wvVodSidebar button.tv-focused,
+.wvVodCatalog .wvVodSidebar button[aria-current=true]:focus,
+.wvVodCatalog .wvVodSidebar button[aria-current=true].tv-focused{
+ background:#fff!important;color:#07080B!important;outline:none!important;
+ box-shadow:none!important;border-left-color:#fff!important}
+.wvVodCatalog .wvVodSidebar button:focus *,
+.wvVodCatalog .wvVodSidebar button.tv-focused *{color:#07080B!important}
+.wvVodCatalog .wvVodSidebar button.selected,
+.wvVodCatalog .wvVodSidebar button[aria-current=true]{
+ background:rgba(255,255,255,.10)!important;border-left:3px solid #fff!important;color:#fff!important}
+.wvVodCatalog button.tv-focused,.wvVodCatalog button:focus-visible{
+ outline:4px solid #fff!important;outline-offset:-4px!important;box-shadow:none!important}
+body.wv-tv-focus .wvVodCatalog .tv-focused:not(video){
+ outline:4px solid #fff!important;outline-offset:-4px!important;box-shadow:none!important}
+.wvVodCatalog .wvVodCardTitle,#catalog #content .wvVodCardTitle{
+ white-space:normal!important;text-overflow:ellipsis!important;
+ display:-webkit-box!important;-webkit-box-orient:vertical!important;
+ -webkit-line-clamp:2!important;overflow:hidden!important;
+ height:calc(2 * var(--wv-vod-name-line,14px))!important;
+ max-height:calc(2 * var(--wv-vod-name-line,14px))!important;line-height:1.3!important}
+#catalog #content .grid:not(.livegrid) .name,
+#catalog #content .tile .name{
+ white-space:normal!important;display:-webkit-box!important;
+ -webkit-box-orient:vertical!important;-webkit-line-clamp:2!important;
+ overflow:hidden!important;text-overflow:ellipsis!important}
 </style>
 """
 
