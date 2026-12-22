@@ -51,7 +51,7 @@ class ProviderArtworkProxyTests(unittest.TestCase):
             status, data = cache.render_status(cache.grant(ticket.removeprefix(thumbs.PREFIX)))
         self.assertEqual(status, 200)
         with Image.open(io.BytesIO(data)) as img:
-            self.assertEqual((img.format, img.size), ('JPEG', (185, 278)))
+            self.assertEqual((img.format, img.size), ('JPEG', (240, 360)))
         self.assertEqual([x.args for x in dns.call_args_list],
                          [('covers.example.org', 8080), ('cdn.example.org', 8443)])
         self.assertEqual([x.args[0] for x in dial.call_args_list], [('93.184.216.34', 8080), ('1.1.1.1', 8443)])

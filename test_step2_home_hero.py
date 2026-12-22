@@ -76,7 +76,7 @@ class Stage2HomeHeroTests(unittest.TestCase):
                     hero=page.locator('.homeHero')
                     expect(hero.locator('h1')).to_have_text('Aurora',timeout=12000)
                     img=hero.locator('.wvHeroBackdrop.wvHeroOn').last
-                    expect(img).to_have_attribute('src',re.compile(r'^/api/device/artwork-thumb/'))
+                    self.assertRegex(img.evaluate("i=>i._wvOriginalArtworkSrc||i.getAttribute('src')"),r'^/api/device/artwork-thumb/')
                     self.assertGreater(img.evaluate('image=>image.naturalWidth'),400)
                     self.assertEqual(img.evaluate('image=>getComputedStyle(image).objectFit'),'cover')
                     self.assertEqual(img.evaluate('image=>getComputedStyle(image).objectPosition'),'50% 20%')

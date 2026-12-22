@@ -428,6 +428,7 @@ class CatalogJobs:
         self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)
         self.scoped_provider_urls=None
+        self.artwork_invalidate=None
         self.migration_allowed=None
         self.opener=opener
         self.xmltv=XmltvGuide(self._open_xmltv)
@@ -1087,6 +1088,13 @@ class CatalogJobs:
                 playlist_revision=excluded.playlist_revision""",(ident,device,int(time.time()),revision))
         return self._playlist_rows(db,device)
 
+    def _invalidate_artwork(self,owner,revision=None):
+        # Cache maintenance is outside the publication transaction and can
+        # never turn a committed ready list into a failed import.
+        if self.artwork_invalidate:
+            with contextlib.suppress(Exception):
+                self.artwork_invalidate(owner,revision)
+
     def finish_playlist_removal(self,device,ident):
         with self._storage_lock:
             if self._active_import and self._active_import[0]==ident:self._active_import[1].set()
@@ -1094,6 +1102,7 @@ class CatalogJobs:
             for job_id,record in list(self._volatile_storage.items()):
                 if record[1]['owner']==ident:self._volatile_storage.pop(job_id,None)
         self.direct.invalidate(ident)
+        self._invalidate_artwork(ident)
         self._compact_deleted.set()
         self.wake.set()
 
@@ -1916,6 +1925,7 @@ class CatalogJobs:
                 ready(db,summary['total'],dict(live=n['live'],movies=n['movie'],series=n['series'],
                                               categories=sum(map(len,summary['categories'].values()))))
         self.direct.invalidate(owner)
+        self._invalidate_artwork(owner,revision)
         try:self.store.collect_inactive(max_batches=12,batch_size=1500)
         except (sqlite3.Error,OSError):pass  # the revision already committed
         return True
@@ -2223,6 +2233,7 @@ class CatalogJobs:
                                    (staged.total if staged else 0,'Catálogo Xtream pronto' if staged else 'Xtream conectado; catálogo sob demanda',int(time.time()),job['id']))
                         self._write_import_progress(db,job['id'],'ready',published_revision=revision,counts=counts)
                     self.direct.invalidate(job['owner'])
+                    self._invalidate_artwork(job['owner'],revision)
                     if staged is not None:
                         with contextlib.suppress(Exception):
                             wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
@@ -2279,6 +2290,7 @@ class CatalogJobs:
                         preview=lambda item:preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
                         epg_sources=guide_sources.extend,timings=import_timings)
                 self.direct.invalidate(job['owner'])
+                self._invalidate_artwork(job['owner'],revision)
                 with contextlib.suppress(Exception):
                     wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
                     log_import_complete('m3u_fallback' if configured_m3u_fallback else 'm3u',

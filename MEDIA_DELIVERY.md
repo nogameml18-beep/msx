@@ -27,3 +27,7 @@ derrubar autenticação, catálogo ou painel. Após validar a cobertura direta,
 desabilite ambos os fallbacks para zero proxy de vídeo e imagens. Se a fonte
 exigir segredo reutilizável e não tiver origem direta deliberadamente pública,
 o modo zero não reproduz esse conteúdo nem expõe sua credencial.
+
+### Cache de capas por revisão
+
+Com volume persistente, o cache de JPEG usa `artwork-cache-v1.sqlite3` (64 MiB de conteúdo por padrão; `WV_ARTWORK_CACHE_MB` entre 8 e 256 MiB, mais pequena margem SQLite). Mapeamentos de URLs/credenciais são criptografados com a chave de origem existente; a interface recebe somente o ticket opaco. A sessão, licença, lista selecionada e revisão são revalidadas em cada GET/304. Troca/exclusão elimina os registros da revisão anterior; dados antigos são inacessíveis mesmo se a manutenção falhar. A política LRU (4096 registros) e a reserva física de 128 MiB limitam o crescimento; sem espaço ou sem volume, usa-se o cache transitório já existente. Capas JPEG até 320×480 e destaques até 1280×720 mantêm o tamanho de rede ≤480 KiB com qualidade adaptativa; imagens pequenas não são ampliadas artificialmente. O operador continua podendo desabilitar o proxy de imagens com `WV_ARTWORK_PROXY_FALLBACK=false`; nesse caso o cache da CDN/origem externa não pode ser garantido pelo WhoVision. Nenhum fluxo de vídeo usa este cache.

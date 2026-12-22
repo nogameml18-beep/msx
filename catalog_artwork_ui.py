@@ -57,12 +57,13 @@ ARTWORK_QUEUE_SCRIPT = r"""
   function image(img,src,isCurrent,rank,timeout,onTimeout){
    return offer({priority:rank,valid:isCurrent,load:function(){
     return new Promise(function(done){
-     var settled=false,timer;
+     var settled=false,timer,actual=src,objectUrl=null,abortArtwork=null;
      if(typeof img._wvArtworkCancel==='function')img._wvArtworkCancel();
      function finish(ok){
-      if(settled)return;settled=true;clearTimeout(timer);
+      if(settled)return;settled=true;clearTimeout(timer);if(abortArtwork)abortArtwork();
       img.removeEventListener('load',loaded);img.removeEventListener('error',failed);
       if(img._wvArtworkCancel===cancel)img._wvArtworkCancel=null;
+      if(objectUrl&&global.URL&&global.URL.revokeObjectURL){var retire=objectUrl;objectUrl=null;setTimeout(function(){global.URL.revokeObjectURL(retire)},0)}
       done(ok);
      }
      function loaded(){finish(img.naturalWidth>0);}
@@ -71,15 +72,25 @@ ARTWORK_QUEUE_SCRIPT = r"""
      img._wvArtworkCancel=cancel;
      img.addEventListener('load',loaded);img.addEventListener('error',failed);
      timer=setTimeout(function(){
-      if(img.getAttribute('src')!==src){finish(false);return;}
+      if(actual&&img.getAttribute('src')!==actual){finish(false);return;}
       if(img.complete&&img.naturalWidth>0){loaded();return;}
       // A canceled request is not a source failure for a different
       // revision or a recycled poster. Free the slot without notifying it.
       finish(false);img.removeAttribute('src');
       if(valid({valid:isCurrent})&&typeof onTimeout==='function')onTimeout();
      },timeout||4000);
-     img.src=src;
-     if(img.complete&&img.naturalWidth>0)loaded();
+     function setSource(value){
+      if(value&&value.url){objectUrl=value.url;actual=objectUrl}else actual=src;
+      if(settled||!valid({valid:isCurrent})){if(objectUrl&&global.URL&&global.URL.revokeObjectURL)global.URL.revokeObjectURL(objectUrl);objectUrl=null;finish(false);return}
+      img._wvOriginalArtworkSrc=src;img.src=actual;
+      if(img.complete&&img.naturalWidth>0)loaded()
+     }
+     var artwork=global.WvHomeArtworkCache;
+     if(artwork&&artwork.resolve){
+      actual=null;
+      Promise.resolve().then(function(){return artwork.resolve(src,function(){return !settled&&valid({valid:isCurrent})},Number(rank)>=5,false,function(abort){abortArtwork=abort})})
+       .then(setSource,function(){setSource(null)})
+     }else setSource(null);
     });
    }});
   }

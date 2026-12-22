@@ -53,6 +53,12 @@ body.wvHome #expiryNotice{border:1px solid rgba(255,255,255,.28);border-radius:9
 /* ===== Hero Cinema full-bleed ===== */
 body.wvHome #content .homeHero{background:#07080B!important}
 body.wvHome #content .homeHero>.wvHeroBackdrop{object-fit:cover!important;background-size:cover}
+/* A portrait-only source is real artwork, not a 16:9 backdrop. Keep the
+   full poster visible beside the text on TV instead of magnifying its crop. */
+body.wvHome:not(.wv-mobile-portrait) #content .homeHero>.wvHeroBackdrop.wvHeroPortrait{
+ left:auto!important;right:5%!important;width:42%!important;height:100%!important;
+ object-fit:contain!important;object-position:center!important}
+
 body.wvHome #content .homeHero::after{background:
  linear-gradient(90deg,rgba(7,8,11,.96) 0%,rgba(7,8,11,.78) 34%,rgba(7,8,11,.18) 68%,transparent 100%),
  linear-gradient(0deg,#07080B 0%,rgba(7,8,11,.55) 22%,transparent 55%)!important}

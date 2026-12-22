@@ -69,7 +69,7 @@ https://catalog.example.org/movie/f1.mp4
             code,resume,_=self.post('/api/device/movie/details',dict(request,seq=item['seq'],artwork_only=True,provider_artwork=True))
             self.assertEqual(code,200)
             self.assertEqual(resume['poster'],item['poster_url'])
-            for path,dimensions in ((item['backdrop_url'],(959,540)),(resume['poster'],(185,278))):
+            for path,dimensions in ((item['backdrop_url'],(1080,608)),(resume['poster'],(300,450))):
                 status,mime,body=self.get(path)
                 self.assertEqual((status,mime),(200,'image/jpeg'))
                 with Image.open(io.BytesIO(body)) as picture:
