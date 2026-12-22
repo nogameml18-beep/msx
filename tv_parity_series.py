@@ -4,13 +4,13 @@ CSS = r"""
 <style>
 #detail.wvSeriesDetail .wvParitySeriesCast,#detail.wvSeriesDetail .wvParitySeriesSuggested{margin:18px 0;color:#fff}
 #detail.wvSeriesDetail .wvParitySeriesCast h3,#detail.wvSeriesDetail .wvParitySeriesSuggested h3{margin-bottom:10px}
-#detail.wvSeriesDetail .wvParitySeriesCast ul,#detail.wvSeriesDetail .wvParitySeriesRail{display:flex;padding:0;overflow:auto;list-style:none}
+#detail.wvSeriesDetail .wvParitySeriesCast ul,#detail.wvSeriesDetail .wvParitySeriesRail{display:flex;flex-wrap:wrap;gap:8px;padding:6px 4px 10px;overflow:auto;list-style:none}
 #detail.wvSeriesDetail .wvParitySeriesCast li{flex:0 0 auto;margin-right:8px;padding:7px 11px;background:#261b38;border-radius:7px}
-#detail.wvSeriesDetail .wvParitySeriesPick{flex:0 0 104px;padding:5px;width:104px;margin-right:9px;background:#22142f;text-align:left}
-#detail.wvSeriesDetail .wvParitySeriesPoster{display:block;width:90px;height:135px;position:relative;overflow:hidden;background:#362347;border-radius:6px}
+#detail.wvSeriesDetail .wvParitySeriesPick{flex:0 0 142px;padding:0;width:142px;margin-right:12px;background:transparent;border:0;text-align:left}
+#detail.wvSeriesDetail .wvParitySeriesPoster{display:flex;align-items:center;justify-content:center;width:142px;height:213px;position:relative;overflow:hidden;background:#14161f;border-radius:8px;color:#cfd3e0;font-size:15px;font-weight:700;line-height:1.35;text-align:center;padding:14px;box-sizing:border-box}
 #detail.wvSeriesDetail .wvParitySeriesPoster img{display:block;position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
-#detail.wvSeriesDetail .wvParitySeriesPick strong{display:block;max-width:90px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#detail.wvSeriesDetail .wvParitySeriesPick:focus{outline:3px solid #dbbaff;outline-offset:-3px}
+#detail.wvSeriesDetail .wvParitySeriesPick strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-width:142px;height:calc(2*1.3em + 12px);padding-top:6px;overflow:hidden;white-space:normal;text-overflow:ellipsis;overflow-wrap:break-word;line-height:1.3;font-size:15px}
+#detail.wvSeriesDetail .wvParitySeriesPick:focus{outline:4px solid #fff;outline-offset:2px}
 #detail.wvParityEpisodesOpen.wvSeriesDetail .wvSeriesDetailTop,
 #detail.wvParityEpisodesOpen.wvSeriesDetail #detailArt{display:none}
 #detail.wvParityEpisodesOpen.wvSeriesDetail .wvSeriesDetailPort{display:block}
@@ -21,7 +21,7 @@ CSS = r"""
 .wvParityEpisodeSection button{max-width:100%;min-height:40px;margin:0 8px 8px 0;text-align:left}
 .wvParityEpisodeSection .wvParityEpisodeItems button{display:block;width:100%;white-space:normal;overflow-wrap:break-word}
 .wvParityEpisodeSection button[aria-pressed=true]{background:#4d2579;border:2px solid #d2a7ff}
-.wvParityEpisodeSection button:focus{outline:4px solid #dac1fc;outline-offset:-4px}
+.wvParityEpisodeSection button:focus{outline:4px solid #fff;outline-offset:-4px}
 </style>
 """
 
@@ -141,7 +141,7 @@ function wvParitySeriesOpen(i,valid){
     wvParitySeriesStack.push({item:i,scope:scope});
     if(wvParitySeriesStack.length>12)wvParitySeriesStack.shift();
     wvParitySeriesLayerOpened=true;details(ref)
-   },'wvParitySeriesPick'),art=el('span','wvParitySeriesPoster',title.slice(0,1));
+   },'wvParitySeriesPick'),art=el('span','wvParitySeriesPoster',title);
    b.setAttribute('aria-label',title);if(cover)art.appendChild(coverImage(cover,true));
    b.appendChild(art);b.appendChild(el('strong','',title));rail.appendChild(b);return rail.children.length>=7
   });

@@ -27,13 +27,13 @@ STYLE = r'''
 .wvmd .wvmdHero{position:relative;display:flex;align-items:flex-end;min-height:calc(55.5vh - 64px);padding:4px 5vw 2.2vh}
 .wvmd .wvmdBackdrop,.wvmd .wvmdBackdrop:after,.wvmd .wvmdBackdrop img{position:absolute;top:0;right:0;left:0;width:100%}
 .wvmd .wvmdBackdrop{height:68vh;pointer-events:none;
-  background:linear-gradient(120deg,#241a39,#14192c 62%,#080a12)}
+  background:#07080B}
 .wvmd .wvmdBackdrop img,.wvmd .wvmdBackdrop:after{height:100%;bottom:0}
 .wvmd .wvmdBackdrop img{object-fit:cover;object-position:65% 25%;visibility:hidden}
 .wvmd img.wvmdLoaded{visibility:visible}
 .wvmd .wvmdBackdrop:after{content:'';pointer-events:none;
-  background:linear-gradient(180deg,transparent 30%,rgba(8,10,18,.32) 62%,#080a12 100%),
-    linear-gradient(90deg,rgba(8,10,18,.92),rgba(8,10,18,.58) 48%,rgba(8,10,18,.08))}
+  background:linear-gradient(180deg,transparent 26%,rgba(7,8,11,.45) 58%,#07080B 100%),
+    linear-gradient(90deg,rgba(7,8,11,.97) 0%,rgba(7,8,11,.82) 44%,rgba(7,8,11,.28) 74%,rgba(7,8,11,.05) 100%)}
 .wvmd .wvmdEditorial{position:relative;z-index:1;width:60%}
 .wvmd .wvmdMetadata{display:flex;flex-wrap:nowrap;align-items:center;color:#ece6f2;
   font-size:15px;margin-bottom:9px;white-space:nowrap}
@@ -60,12 +60,12 @@ STYLE = r'''
 .wvmd .wvmdTagline,.wvmd .wvmdCredits,.wvmd .wvmdCardName,.wvmd .wvmdCardDetail{
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wvmd .wvmdSynopsis[hidden]{display:none!important}
-.wvmd .wvmdSynopsis{margin-top:.55em;color:#f5f1f8;font-size:17px;line-height:1.35;max-height:4.05em;
+.wvmd .wvmdSynopsis{margin-top:.55em;color:#f5f1f8;font-size:17px;line-height:1.5;max-height:4.5em;text-shadow:0 1px 8px rgba(0,0,0,.7);
   overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}
 .wvmd .wvmdCredits{margin-top:.55em;color:#e1d8eb;font-size:14px}
-.wvmd .wvmdActions{position:relative;display:flex;flex-wrap:nowrap;align-items:center;margin:12px 0 0}
+.wvmd .wvmdActions{position:relative;display:flex;flex-wrap:wrap;align-items:center;margin:16px 0 0;gap:10px}
 .wvmd .wvmdAction{position:relative;display:inline-flex;align-items:center;justify-content:center;
-  height:42px;margin-right:12px;padding:0 15px;border:1px solid rgba(255,255,255,.28);border-radius:8px;
+  height:48px;margin-right:0;padding:0 20px;border-radius:999px;border:1px solid rgba(255,255,255,.28);border-radius:8px;
   background:rgba(255,255,255,.08);font-size:16px;font-weight:700;white-space:nowrap;box-shadow:none}
 .wvmd .wvmdAction:last-child{margin-right:0}
 #wvMovieDetails #detailPlay{background:#e50914;border-color:#e50914;color:#fff}
@@ -99,7 +99,7 @@ STYLE = r'''
 .wvmd .wvmdPortrait,.wvmd .wvmdPoster{display:flex;align-items:center;justify-content:center;position:relative;
   overflow:hidden;background:#30233e;color:#fff}
 .wvmd .wvmdPortrait{width:76px;height:76px;margin:0 auto;border-radius:50%;font-size:24px;font-weight:800}
-.wvmd .wvmdPoster{width:100%;height:231px;border-radius:8px;font-size:32px;font-weight:800}
+.wvmd .wvmdPoster{width:100%;height:231px;border-radius:8px;font-size:15px;font-weight:700;line-height:1.35;text-align:center;padding:14px;color:#cfd3e0;background:#14161f}
 .wvmd .wvmdPortrait img,.wvmd .wvmdPoster img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;visibility:hidden}
 .wvmd .wvmdPortrait img{object-position:50% 20%}
 .wvmd .wvmdPortrait img.wvmdLoaded,.wvmd .wvmdPoster img.wvmdLoaded{visibility:visible}
@@ -107,6 +107,9 @@ STYLE = r'''
 .wvmd .wvmdTone3{background:#2d4247}.wvmd .wvmdTone4{background:#55402e}.wvmd .wvmdTone5{background:#4d3043}
 .wvmd .wvmdCardName,.wvmd .wvmdCardDetail{display:block}
 .wvmd .wvmdCardName{margin-top:5px;font-weight:700;color:#fff}
+.wvmd .wvmdRelated .wvmdCardName{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;
+ -webkit-line-clamp:2;overflow:hidden;text-overflow:ellipsis;overflow-wrap:break-word;
+ height:calc(2*1.3em + 6px);line-height:1.3;padding-top:4px}
 .wvmd .wvmdCardDetail{color:#dbd3e1;font-size:.86em}
 .wvmd .wvmdActor .wvmdCardName,.wvmd .wvmdActor .wvmdCardDetail{white-space:normal;overflow-wrap:break-word;
   font-size:13px;line-height:1.16;max-height:2.32em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
@@ -482,7 +485,7 @@ function create(root, cb) {
     each(good.slice(0,20),function(entry){
       var title=text(entry.name||entry.title);
       var card=button(rail,r,'','wvmdCard '+(actor?'wvmdActor':'wvmdRelated'),function(){callback(actor?'actor':'related',[entry]);});
-      var visual=add(card,node('span',(actor?'wvmdPortrait':'wvmdPoster')+tone(title),initials(title,!actor)));
+      var visual=add(card,node('span',(actor?'wvmdPortrait':'wvmdPoster')+tone(title),actor?initials(title,false):title));
       visual.setAttribute('aria-hidden','true');
       var posters=actor?entry.photo:callback('posters',[entry])||
           [entry.thumb,entry.poster,entry.cover,entry.logo,entry.stream_icon,entry.tmdb_poster];

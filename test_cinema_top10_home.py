@@ -85,7 +85,7 @@ class Etapa1BundleTests(unittest.TestCase):
             self.assertIn('#07080B', html)
             self.assertIn("'Top 10 Filmes'", html)
             self.assertIn("'Top 10 Séries'", html)
-            self.assertIn("'TOP '+rank", html)
+            self.assertIn("el('span','rank',String(rank))", html)
             self.assertIn('TOP 1 DA SEMANA', html)
             self.assertIn('☆ Favoritar', html)
 
