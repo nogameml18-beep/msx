@@ -33,6 +33,7 @@ import mac_admin_password as mac_password
 from mac_admin_password_page import apply as with_mac_password
 from provider_registry import credentials, resolve, base_url
 import pix_payload
+from catalog_limits import M3U_HARD_ITEMS, configured as configured_catalog_limit, enforce as enforce_catalog_limit
 import operational_diagnostics
 import http_delivery
 import media_delivery
@@ -13264,13 +13265,14 @@ def download_catalog(url):
             conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':'WhoVision-Catalog/2.0','Accept-Encoding':'identity'})
             r=conn.getresponse()
             if r.status!=200: raise ValueError('Servidor não retornou a lista (redirecionamentos não aceitos)')
+            max_bytes=configured_catalog_limit('WV_CATALOG_LEGACY_MAX_BYTES',MAX_CATALOG_BYTES,MAX_CATALOG_BYTES)
             raw=bytearray(); deadline=time.monotonic()+90
             while True:
                 if time.monotonic()>deadline: raise ValueError('Tempo limite de importação atingido; tente novamente')
-                chunk=r.read1(min(262144,MAX_CATALOG_BYTES+1-len(raw)))
+                chunk=r.read1(min(262144,max_bytes+1-len(raw)))
                 if not chunk: break
                 raw.extend(chunk)
-                if len(raw)>MAX_CATALOG_BYTES: raise ValueError('Lista por URL excede 80 MB')
+                enforce_catalog_limit('legacy_m3u_bytes',len(raw),max_bytes,'Lista por URL excede o limite de catálogo legado')
             return raw.decode('utf-8-sig',errors='replace')
         finally: conn.close()
     except (OSError,http.client.HTTPException): raise ValueError('Não foi possível baixar a lista; confira a URL')
@@ -13279,6 +13281,7 @@ def parse_m3u(s, source_url=None):
     from catalog_store import clean_provider_text,parse_extinf,provider_url
     if not s.lstrip('\ufeff \r\n\t').startswith('#EXTM3U'): raise ValueError('Arquivo não é um catálogo M3U')
     if re.search(r'^#EXT-X-(TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE|ENDLIST)',s,re.M): raise ValueError('Envie o catálogo M3U, não o manifesto HLS de um único canal')
+    max_items=configured_catalog_limit('WV_CATALOG_LEGACY_MAX_ITEMS',MAX_CATALOG_ITEMS,MAX_CATALOG_ITEMS)
     items=[]; info=None
     for match in re.finditer(r'[^\r\n]+',s):
         line=clean_provider_text(match.group(0))
@@ -13290,7 +13293,7 @@ def parse_m3u(s, source_url=None):
             url=provider_url(line,source_url)
             if url:items.append(dict(info,url=url))
             info=None
-            if len(items)>MAX_CATALOG_ITEMS: raise ValueError('Catálogo excede 200 mil itens')
+            enforce_catalog_limit('legacy_m3u_items',len(items),max_items,'Catálogo excede o limite legado de itens')
     return items
 
 class HTTPBodyBusy(Exception):pass
@@ -14129,7 +14132,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(502,{'error':'O provedor não respondeu'})
             else:
                 seq=d.get('seq')
-                if type(seq) is not int or not 1<=seq<=2000000:
+                if type(seq) is not int or not 1<=seq<=M3U_HARD_ITEMS:
                     return self.send(400,{'error':'Referência de série inválida'})
                 item=catalog.store.item_metadata(owner,revision,seq,kind='series')
                 if not item:return self.send(404,{'error':'Série indisponível nesta lista'})
@@ -14184,7 +14187,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             seq=d.get('seq',d.get('id'))
             if isinstance(seq,str) and re.fullmatch(r'[0-9]{1,8}',seq):seq=int(seq)
-            if type(seq) is not int or not 1<=seq<=2000000:return self.send(400,{'error':'Referência de filme inválida'})
+            if type(seq) is not int or not 1<=seq<=M3U_HARD_ITEMS:return self.send(400,{'error':'Referência de filme inválida'})
             if artwork_only:
                 item=catalog.store.item_metadata(owner,revision,seq,kind='movie')
             else:

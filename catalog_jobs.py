@@ -24,14 +24,15 @@ from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
 
 import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, CatalogReuseUnavailable, catalog_storage_error,
-                           playlist_revision_hash, MAX_BYTES, MAX_LINE)
+                           playlist_revision_hash)
 from xtream_direct import XtreamDirect, source_from_m3u
 from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, SyncTransport, SyncHostBusy,
-                         XtreamPreparer, delete_snapshot, lookup_live_window, lookup_snapshot,
+                         XtreamPreparer, XtreamCapacity, delete_snapshot, lookup_live_window, lookup_snapshot,
                          lookup_summary, migrate_snapshot, queued_refresh_source, save_snapshot,
                          sync_request_gap)
 from source_vault import SourceVault, PREFIX
 from catalog_stream_encoding import CatalogEncodingReader
+from catalog_limits import CatalogLimitExceeded, enforce, diagnostic, m3u_bytes, wire_bytes, line_bytes, m3u_seconds
 from parental_categories import adult_category
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
@@ -103,23 +104,32 @@ class TemporaryCatalogError(ValueError):
 
 
 class TimedReader:
-    def __init__(self,response,seconds=600,source_url=None):
+    def __init__(self,response,seconds=600,source_url=None,max_wire_bytes=None):
         self.response=response
-        self.deadline=time.monotonic()+seconds
+        self.started=time.monotonic()
+        self.seconds=seconds
+        self.deadline=self.started+seconds
         self.received=0
-        self.expected=response.length
+        self.expected=response.length if type(response.length) is int and response.length>=0 else None
         self.source_url=source_url
+        self.max_wire_bytes=max_wire_bytes
+        if self.expected is not None and self.max_wire_bytes is not None:
+            enforce('catalog_wire_bytes',self.expected,self.max_wire_bytes)
     def readline(self,limit):
-        if time.monotonic()>self.deadline:
+        now=time.monotonic()
+        if now>self.deadline:
+            diagnostic('catalog_import_milliseconds',int((now-self.started)*1000),int(self.seconds*1000))
             raise ValueError('Tempo limite de importação atingido')
         data=self.response.readline(limit)
         self.received+=len(data)
+        if self.max_wire_bytes is not None:enforce('catalog_wire_bytes',self.received,self.max_wire_bytes)
         if not data and self.expected is not None and self.received!=self.expected:raise ValueError('Transferência HTTP incompleta')
         return data
 
 @contextlib.contextmanager
-def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_redirects=False,
+def open_catalog(url, *, timeout=15, seconds=None, on_status=None, follow_m3u_redirects=False,
                  accept_compression=False, sync_redirect_pause=0):
+    seconds=m3u_seconds() if seconds is None else seconds
     deadline=time.monotonic()+seconds
     conn=None
     accept_compression=accept_compression or follow_m3u_redirects
@@ -175,10 +185,10 @@ def open_catalog(url, *, timeout=15, seconds=600, on_status=None, follow_m3u_red
             remaining=deadline-time.monotonic()
             if remaining<=0:raise TemporaryCatalogError('Tempo limite de importação atingido',408)
             if encoding in ('','identity'):
-                yield TimedReader(response,seconds=remaining,source_url=url)
+                yield TimedReader(response,seconds=remaining,source_url=url,max_wire_bytes=wire_bytes())
             elif accept_compression and encoding in ('gzip','deflate'):
-                reader=CatalogEncodingReader(response,encoding,expected=response.length,max_bytes=MAX_BYTES,
-                                             max_line=MAX_LINE,seconds=remaining)
+                reader=CatalogEncodingReader(response,encoding,expected=response.length,max_bytes=m3u_bytes(),
+                                             max_line=line_bytes(),max_wire_bytes=wire_bytes(),seconds=remaining)
                 reader.source_url=url
                 yield reader
             else:raise ValueError('Codificação de catálogo não suportada')
@@ -922,8 +932,10 @@ class CatalogJobs:
     def check_space(self, *, db=None):
         _,budget,used,free=self._catalog_storage_sample(db)
         if free<MIN_FREE_BYTES:
+            diagnostic('catalog_volume_free_bytes',free,MIN_FREE_BYTES, comparison='below')
             raise CatalogStoragePressure('volume_reserve')
         if budget and used>=budget:
+            diagnostic('catalog_disk_budget_bytes',used,budget)
             raise CatalogStoragePressure('catalog_budget')
 
     def storage_recovered(self, db, job):
@@ -1300,6 +1312,7 @@ class CatalogJobs:
     @staticmethod
     def _import_error_code(error):
         if is_catalog_storage_pressure(error):return 'storage'
+        if isinstance(error,CatalogLimitExceeded):return 'catalog_capacity'
         if isinstance(error,CatalogSyncError) and error.code=='capacity':return 'catalog_capacity'
         status=getattr(error,'status',None)
         if status not in (401,403,404,408,429):status=getattr(error,'status_code',None)
@@ -1817,6 +1830,7 @@ class CatalogJobs:
                         last_emit[:]=[now,visible]
                 if explicit_m3u and (direct is None or self.complete_xtream):retry_source=source
                 configured_m3u_fallback=explicit_m3u and direct is not None
+                capacity_minimum={}
                 if direct is not None:
                     revision=import_revision(job['owner'],source,job['id'])
                     staged=None
@@ -1847,6 +1861,21 @@ class CatalogJobs:
                             if not explicit_m3u or not limited.allow_m3u:raise
                             # Only the originally authorized playlist URL can
                             # replace Xtream here, using the same host budget.
+                            direct=None
+                            fold.reset()
+                            self._write_bootstrap(job,revision,fold)
+                        except XtreamCapacity as limited:
+                            # The source was already recognized as a validated
+                            # get.php URL for this exact account and origin.
+                            # Only local measured capacity (never auth, HTTP
+                            # errors, cooling or incomplete content) selects
+                            # the bounded streaming SQLite M3U importer.
+                            # Registered and refresh sources remain subject to
+                            # the original authorization/revision below.
+                            _LOG.warning('catalog_sync capacity_fallback limit=%s strategy=m3u_stream',limited.limit)
+                            configured_m3u_fallback=True
+                            capacity_minimum=limited.minimum_counts
+                            counters=None
                             direct=None
                             fold.reset()
                             self._write_bootstrap(job,revision,fold)
@@ -1890,6 +1919,23 @@ class CatalogJobs:
                 self.check_space()
                 def publish_local(db):
                     self._require_running_import(db,job)
+                    # A syntactically valid fallback must not silently lose
+                    # content the direct endpoint already proved. M3U series
+                    # entries count episodes, hence only a lower bound.
+                    for kind,minimum in capacity_minimum.items():
+                        field='movies' if kind=='movie' else kind
+                        actual=(counters or {}).get(field,0)
+                        if actual<minimum:
+                            _LOG.warning('catalog_sync capacity_fallback_incomplete kind=%s actual=%s minimum=%s',kind,actual,minimum)
+                            raise CatalogSyncError('incomplete')
+                    if refresh_base is not None:
+                        # import_stream has already installed its staged M3U
+                        # pointer inside this same transaction. The original
+                        # Xtream source still exists until this hook deletes it.
+                        current=db.execute('SELECT revision FROM direct_playlists WHERE owner=?',(job['owner'],)).fetchone()
+                        if not current or current['revision']!=refresh_base:raise ValueError('Lista alterada')
+                    if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group']):
+                        raise ValueError('Autorização do provedor alterada')
                     self.check_space(db=db)
                     owner=job['owner'];published=self.store._active(db,owner);revision=published['id']
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
@@ -1903,6 +1949,8 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
                                (published['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
                 if migration:self.verify_migration(job['owner'],migration)
+                if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group']):
+                    raise ValueError('Autorização do provedor alterada')
                 if transport is not None:
                     incoming=transport.open(source,route='m3u_fallback' if configured_m3u_fallback else 'm3u',follow_m3u_redirects=True)
                 else:

@@ -17,6 +17,7 @@ from urllib.parse import urlencode, urlsplit
 from weakref import WeakValueDictionary
 
 from parental_categories import adult_category
+from catalog_limits import CatalogLimitExceeded, configured, enforce, diagnostic
 from xtream_direct import (KINDS, MAX_RESPONSE, SAFE_EXT, SAFE_ID,
                             category_identifier, vod_row_category)
 
@@ -41,6 +42,19 @@ class CatalogSyncError(ValueError):
         super().__init__(self.TEXT[code])
         self.code=code
         self.retry_after=retry_after
+
+
+class XtreamCapacity(CatalogSyncError):
+    """A measured, local staging ceiling, not an HTTP throttle."""
+    def __init__(self, limit):
+        super().__init__('capacity')
+        self.limit=limit
+        self.minimum_counts={}
+
+
+def capacity(limit,current,ceiling):
+    try:enforce(limit,current,ceiling)
+    except CatalogLimitExceeded as error:raise XtreamCapacity(error.limit) from None
 
 
 class ProviderCatalogHTTP(ValueError):
@@ -368,7 +382,8 @@ def _explicit_categories(kind,row,names,adult_ids):
 
 
 def _rows(kind,raw,names,*,category=None,strict=True):
-    if not isinstance(raw,list) or len(raw)>MAX_ITEMS:return None
+    if not isinstance(raw,list):return None
+    capacity('xtream_response_items',len(raw),MAX_ITEMS)
     id_key=KINDS[kind][2]
     allowed=tuple(names)
     adults=frozenset(n for n,data in names.items() if adult_category(data['category_name']))
@@ -459,17 +474,32 @@ class XtreamPreparer:
                 yield stream
         return source
 
-    def prepare(self,adapter,source,*,progress=None,max_items=MAX_ITEMS,seconds=DEFAULT_SECONDS,
+    def prepare(self,adapter,source,*,progress=None,max_items=None,seconds=None,
                 transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False,preview_progress=None):
+        # Cap the in-memory direct snapshot; larger sources are sent to
+        # the streaming M3U importer by the owning job. Never grow RAM by
+        # silently accepting a multi-million-row in-memory direct index.
+        max_items=configured('WV_CATALOG_XTREAM_MAX_ITEMS',MAX_ITEMS,MAX_ITEMS) if max_items is None else min(MAX_ITEMS,max_items)
+        seconds=configured('WV_CATALOG_XTREAM_MAX_SECONDS',DEFAULT_SECONDS,1800) if seconds is None else seconds
         # Only use a previously allowlisted source supplied by the caller.
         account=(source.get('base'),source.get('auth'))
         scope=hashlib.sha256(json.dumps(account,sort_keys=True).encode()).digest()
         if not self.slot.acquire(blocking=False):raise CatalogSyncError('temporary',2)
-        try:return self._prepare(adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress)
+        minimum_counts={}
+        try:return self._prepare(adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,minimum_counts)
+        except XtreamCapacity as error:
+            error.minimum_counts=dict(minimum_counts)
+            raise
         finally:self.slot.release()
 
-    def _prepare(self,adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress):
-        deadline=self.clock()+max(1,min(seconds,DEFAULT_SECONDS))
+    def _prepare(self,adapter,source,scope,progress,max_items,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,minimum_counts):
+        duration=max(1,min(seconds,1800))
+        started=self.clock()
+        deadline=started+duration
+        max_response=configured('WV_CATALOG_XTREAM_MAX_RESPONSE_BYTES',MAX_RESPONSE,32*1024*1024)
+        max_staged=configured('WV_CATALOG_XTREAM_MAX_STAGED_BYTES',MAX_STAGED_BYTES,128*1024*1024)
+        max_requests=configured('WV_CATALOG_XTREAM_MAX_REQUESTS',MAX_REQUESTS,5000)
+        max_categories=configured('WV_CATALOG_XTREAM_MAX_CATEGORIES',5000,10000)
         opener=self._endpoint(adapter,deadline)
         spent=0;last=-100;pages={};counts={};category_counts={};staged=0
         initial_wait = transport.waited+transport.paced if transport else 0
@@ -481,7 +511,8 @@ class XtreamPreparer:
             nonlocal staged
             payload=json.dumps(value,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode()
             staged+=len(payload)
-            if staged>MAX_STAGED_BYTES or params and len(payload)>MAX_RESPONSE:raise CatalogSyncError('capacity')
+            capacity('xtream_staged_bytes',staged,max_staged)
+            if params:capacity('xtream_scoped_page_bytes',len(payload),max_response)
             pages[(action,tuple(sorted(params.items())))]=payload
 
         def consume_budget():
@@ -491,8 +522,10 @@ class XtreamPreparer:
             if not transport and pause and pause[0]>now:
                 raise CatalogSyncError(pause[1],math.ceil(pause[0]-now))
             delay=0 if transport else max(0,last+.18-now)
-            if spent>=MAX_REQUESTS:raise CatalogSyncError('capacity')
-            if now+delay>=cutoff():raise CatalogSyncError('temporary')
+            capacity('xtream_requests',spent+1,max_requests)
+            if now+delay>=cutoff():
+                diagnostic('xtream_sync_milliseconds',int((duration+now+delay-cutoff())*1000),int(duration*1000))
+                raise CatalogSyncError('temporary')
             if delay:self.sleep(delay)
             spent+=1;last=self.clock()
 
@@ -511,8 +544,11 @@ class XtreamPreparer:
                         route = ('xtream_auth' if action is None else 'xtream_categories' if action.endswith('_categories')
                                  else 'xtream_category' if params else 'xtream_bulk')
                         selected = lambda url: transport.open(url,fallback=fallback_on_rate_limit,route=route)
-                    _,value=adapter._request(source,action,max_bytes=MAX_RESPONSE,opener=selected,retain_raw=False,**params)
-                    if self.clock()>=cutoff():raise CatalogSyncError('temporary')
+                    _,value=adapter._request(source,action,max_bytes=max_response,opener=selected,retain_raw=False,**params)
+                    now=self.clock()
+                    if now>=cutoff():
+                        diagnostic('xtream_sync_milliseconds',int((duration+now-cutoff())*1000),int(duration*1000))
+                        raise CatalogSyncError('temporary')
                     return value
                 except ProviderCatalogHTTP as error:
                     retry=_retry_after(error.retry_after,self.wall_time)
@@ -535,6 +571,11 @@ class XtreamPreparer:
                     delay=max(1,retry or 0)
                 except CatalogSyncError:
                     raise
+                except CatalogLimitExceeded as error:
+                    # Oversized unfiltered response may still fit in category
+                    # pages; use scoped transport without bypassing cooldown.
+                    if optional_bulk:raise _UnsupportedBulk() from None
+                    raise XtreamCapacity(error.limit) from None
                 except (OSError,TimeoutError):
                     delay=1
                 except ValueError as error:
@@ -542,6 +583,8 @@ class XtreamPreparer:
                             'Resposta do provedor muito grande; use categoria menor ou modo M3U'):
                         raise _UnsupportedBulk() from None
                     if str(error)=='Resposta do provedor muito grande; use categoria menor ou modo M3U':
+                        # Compatibility for a legacy/custom adapter. Its exact
+                        # measurement was not provided; do not invent it.
                         raise CatalogSyncError('capacity') from None
                     if str(error) not in ('Falha de conexão com a origem do catálogo','Tempo limite de importação atingido'):
                         raise CatalogSyncError('incomplete') from None
@@ -557,7 +600,11 @@ class XtreamPreparer:
                 raise CatalogSyncError('unauthorized')
         for kind,(category_action,item_action,id_key) in KINDS.items():
             categories=_categories(kind,query(category_action))
+            capacity('xtream_categories',sum(len(rows) for rows in category_counts.values())+len(categories),max_categories)
             expected={key:_expected(row) for key,row in categories.items()}
+            # A provider may alias an item to several categories. A single
+            # largest advertised category is a conservative lower bound.
+            minimum_counts[kind]=max((v or 0 for v in expected.values()),default=0)
             names={key:dict(row) for key,row in categories.items()}
             scoped=None
             seen_preview=set()
@@ -581,10 +628,20 @@ class XtreamPreparer:
             # Without known counts even a nonempty bulk may be truncated.
             if categories and all(total is not None for total in expected.values()):
                 try:candidate=_rows(kind,query(item_action,optional_bulk=True),names)
-                except _UnsupportedBulk:candidate=None
+                except (_UnsupportedBulk,XtreamCapacity):candidate=None
                 if candidate is not None and all(len(candidate[key])==total for key,total in expected.items()):
                     scoped=candidate
                     preview_rows(scoped)
+            # Track each scoped page against the staging byte/item ceiling
+            # before requesting the next one, not after building a large
+            # unbounded graph of category rows in memory.
+            unique={}
+            def stage_category(key,rows):
+                for row in rows:unique.setdefault(row[id_key],row)
+                minimum_counts[kind]=max(minimum_counts[kind],len(unique))
+                capacity('xtream_items',sum(counts.values())+len(unique),max_items)
+                save(item_action,{'category_id':key},rows)
+                categories[key]['stream_count']=len(rows)
             if scoped is None:
                 scoped={}
                 for key in categories:
@@ -593,14 +650,11 @@ class XtreamPreparer:
                     if candidate is None or expected[key] is not None and len(candidate[key])!=expected[key]:
                         raise CatalogSyncError('incomplete')
                     scoped[key]=candidate[key]
+                    stage_category(key,scoped[key])
                     preview_rows({key:scoped[key]})
-            unique={}
-            for key,rows in scoped.items():
-                for row in rows:unique.setdefault(row[id_key],row)
-                save(item_action,{'category_id':key},rows)
-                categories[key]['stream_count']=len(rows)
+            else:
+                for key,rows in scoped.items():stage_category(key,rows)
             counts[kind]=len(unique)
-            if sum(counts.values())>max_items:raise CatalogSyncError('capacity')
             category_counts[kind]={key:len(rows) for key,rows in scoped.items()}
             save(category_action,{},list(categories.values()))
             all_rows=(list(unique.values()) if kind=='live'
