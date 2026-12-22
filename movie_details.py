@@ -254,7 +254,11 @@ def series_group_identity(name, fields=None):
     year = known_year(dict(fields or {}, name=title)) or ''
     if year:
         title = re.sub(r'(?:\s*[\[(]' + year + r'[\])]|\s+[-|]\s*' + year + r')$', '', title).strip()
-    key = actor_name(title)
+    # Tags de áudio/idioma ((AB), (LEG), [L], DUBLADO...) são variante do
+    # mesmo episódio, não outra série: fora da identidade, título fica.
+    key_title = re.sub(r'^\s*[\[(]\s*(?:ab|leg|dub|dublado|legendado|l|dual|multi)\s*[\])]\s*', '', title, flags=re.I)
+    key_title = re.sub(r'\s*[\[(]\s*(?:ab|leg|dub|dublado|legendado|l|dual|multi)\s*[\])]\s*$', '', key_title, flags=re.I)
+    key = actor_name(key_title)
     if not key:
         return None
     return key + '|' + year, title, season, episode
