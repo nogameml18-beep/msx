@@ -4,6 +4,7 @@ import io
 import json
 import re
 import time
+from tv_browser_test_setup import browser_artwork_namespace
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
@@ -13,6 +14,7 @@ import server
 import test_tv_home_profile_cache as fixture
 
 
+@browser_artwork_namespace()
 class MobilePortraitTests(unittest.TestCase):
     setUp = fixture.HomeTvProfileCacheTests.setUp
     open_page = fixture.HomeTvProfileCacheTests.open_page
@@ -37,7 +39,7 @@ class MobilePortraitTests(unittest.TestCase):
             route.fulfill(content_type='image/svg+xml',body=
                 f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="#623b84"/></svg>')
         page.route('https://image.tmdb.org/**',art)
-        page.route('https://art.example.invalid/**',art)
+        page.route('https://art.example.org/fixtures/**',art)
         return page
 
     def assert_no_overflow(self,page):

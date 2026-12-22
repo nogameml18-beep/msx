@@ -34,9 +34,11 @@ pending=jobs.add_playlist(owner,'Pending','http://example.invalid/catalog')
 (root/'expected.json').write_text(json.dumps({'second':second,'pending':pending,'summary':jobs.store.summary(second)}))
 jobs.close()
 """
-            subprocess.run([sys.executable,'-c',script],cwd=old,env={**os.environ,'WV_FIXTURE_DIR':temp},check=True)
-            expected=json.loads((root/'expected.json').read_text())
+            # Use the same fixture key on both sides when the deployed version
+            # already encrypts sources; older versions simply ignore it.
             key=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+            subprocess.run([sys.executable,'-c',script],cwd=old,env={**os.environ,'WV_FIXTURE_DIR':temp,'WV_SOURCE_KEY':key},check=True)
+            expected=json.loads((root/'expected.json').read_text())
             with patch.dict(os.environ,{'WV_SOURCE_KEY':key,'RAILWAY_SERVICE_ID':'fixture'}):
                 jobs=CatalogJobs(root/'catalog-v3.sqlite3',opener=fake_open)
                 try:

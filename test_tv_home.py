@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import time
+from tv_browser_test_setup import browser_artwork_namespace
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -25,7 +26,7 @@ from catalog_jobs import CatalogJobs
 def provider(url):
     query = parse_qs(urlsplit(url).query)
     action = query.get('action', [''])[0]
-    image = 'https://art.example.invalid/'
+    image = 'https://art.example.org/fixtures/'
     if not action:
         result = {'user_info': {'auth': 1, 'status': 'Active'}}
     elif action.endswith('_categories'):
@@ -58,6 +59,7 @@ def provider(url):
 class HomeTvTests(unittest.TestCase):
     def test_home_art_metadata_dedup_and_remote_in_both_viewports(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            stack.enter_context(browser_artwork_namespace())
             folder = Path(directory)
             jobs = CatalogJobs(folder/'catalog.db', opener=provider)
             stack.callback(jobs.close)
@@ -94,7 +96,7 @@ class HomeTvTests(unittest.TestCase):
                     home_requests=[]
                     page.on('pageerror',lambda e:errors.append(str(e)))
                     page.on('request',lambda r:home_requests.append(r.post_data_json) if r.url.endswith(('/xtream/categories','/xtream/page','/catalog/home')) else None)
-                    page.route('https://art.example.invalid/**',artwork)
+                    page.route('https://art.example.org/fixtures/**',artwork)
                     page.add_init_script('localStorage.setItem("wv_native_token",'+json.dumps(device['token'])+');')
                     page.goto(origin+'/tv?from=msx')
                     hero=page.locator('.homeHero')
@@ -102,7 +104,7 @@ class HomeTvTests(unittest.TestCase):
                     expect(hero.locator('.heroMeta')).to_contain_text('2025')
                     expect(hero.locator('.heroMeta')).to_contain_text('1h 42min')
                     expect(hero.locator('.wvHeroBackdrop')).to_be_visible()
-                    expect(hero.locator('.wvHeroBackdrop')).to_have_attribute('src','https://art.example.invalid/landscape.svg')
+                    expect(hero.locator('.wvHeroBackdrop')).to_have_attribute('src','https://art.example.org/fixtures/landscape.svg')
                     self.assertIn('linear-gradient',page.locator('.top').evaluate('e=>getComputedStyle(e).backgroundImage'))
                     self.assertEqual(hero.bounding_box()['x'],0)
                     self.assertEqual(hero.bounding_box()['width'],width)
@@ -197,12 +199,12 @@ class HomeTvTests(unittest.TestCase):
     def test_m3u_home_candidates_are_scoped_unique_and_not_live(self):
         m3u = ['#EXTM3U']
         for n,group,name,logo in [
-            (1,'Filmes','[4K] Duna','https://art.example.invalid/portrait.svg'),
-            (2,'Filmes','Duna HD','https://art.example.invalid/portrait.svg'),
-            (3,'Filmes','Duna 2','https://art.example.invalid/portrait.svg'),
-            (4,'Séries','Horizonte [L]','https://art.example.invalid/portrait.svg'),
+            (1,'Filmes','[4K] Duna','https://art.example.org/fixtures/portrait.svg'),
+            (2,'Filmes','Duna HD','https://art.example.org/fixtures/portrait.svg'),
+            (3,'Filmes','Duna 2','https://art.example.org/fixtures/portrait.svg'),
+            (4,'Séries','Horizonte [L]','https://art.example.org/fixtures/portrait.svg'),
             (5,'Filmes','Sem arte',''),
-            (6,'Ao vivo','Canal 1','https://art.example.invalid/white.svg')]:
+            (6,'Ao vivo','Canal 1','https://art.example.org/fixtures/white.svg')]:
             uri=f'https://media.example.invalid/{"live" if n==6 else "series" if n==4 else "movie"}/file{n}.{"ts" if n==6 else "mp4"}'
             m3u.extend((f'#EXTINF:-1 group-title="{group}" tvg-logo="{logo}",{name}',uri))
 

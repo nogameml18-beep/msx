@@ -7,6 +7,7 @@ import re
 import tempfile
 import threading
 import time
+from tv_browser_test_setup import browser_artwork_namespace
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -28,7 +29,7 @@ MOVIES = ('Retrato Apenas', 'Primeiro Fundo', 'Segundo Fundo')
 def hero_provider(url):
     params = parse_qs(urlsplit(url).query)
     action = params.get('action', [''])[0]
-    art = 'https://hero.example.invalid/'
+    art = 'https://art.example.org/fixtures/'
     if not action:
         result = {'user_info': {'auth': 1, 'status': 'Active'}}
     elif action.endswith('_categories'):
@@ -51,6 +52,7 @@ def hero_provider(url):
 class TvHeroTests(unittest.TestCase):
     def test_hero_prefers_verified_widescreen_and_can_use_real_poster_fallback(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            stack.enter_context(browser_artwork_namespace())
             folder = Path(directory)
             jobs = CatalogJobs(folder/'catalog.db', opener=hero_provider)
             stack.callback(jobs.close)
@@ -84,9 +86,9 @@ class TvHeroTests(unittest.TestCase):
                     if not artworks:
                         route.fulfill(status=404)
                         return
-                    w,h=(1280,720) if artworks is True and path.startswith('/wide-') else (340,500)
+                    w,h=(1280,720) if artworks is True and path.startswith('/fixtures/wide-') else (340,500)
                     route.fulfill(content_type='image/svg+xml',body=f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="purple"/></svg>')
-                page.route('https://hero.example.invalid/**',serve)
+                page.route('https://art.example.org/fixtures/**',serve)
                 page.goto(origin+path)
                 expect(page.locator('#catalog')).not_to_have_attribute('inert','')
                 expect(page.locator('.wvHomeLaunchFocus')).to_be_focused()
@@ -156,13 +158,13 @@ class TvHeroTests(unittest.TestCase):
 
             page=open_page(False)
             hero=page.locator('.homeHero')
-            expect(hero.locator('.heroContent')).to_have_text('Explore seu catálogo de filmes e séries')
             page.clock.fast_forward(16000)
-            expect(hero.locator('h1')).to_have_count(0)
+            expect(hero.locator('h1')).to_have_text('Retrato Apenas')
             expect(hero.locator('.wvHeroBackdrop')).to_have_count(0)
-            # The shelf already prunes failed covers independently. Any
-            # remaining real item must still support an explicit preview.
-            poster=page.locator('.homeRankings .tile').first
+            expect(hero.get_by_role('button',name=re.compile('Assistir'))).to_be_visible()
+            movie_shelf=page.locator('.homeRankings .homeSection').first
+            expect(movie_shelf.locator('.tile')).to_have_count(len(MOVIES))
+            poster=movie_shelf.get_by_role('button',name='Segundo Fundo')
             expect(poster).to_be_visible()
             chosen=poster.get_attribute('aria-label')
             poster.focus()

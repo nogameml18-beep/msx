@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from tv_media_relay import PREFIX as TV_MEDIA_PREFIX, NATIVE_PREFIX, OriginFailure, native_range
 from vod_remux import RemuxEngine, RemuxError, diagnostic, log_outcome
+from media_delivery import EGRESS as MEDIA_EGRESS, EgressLimit
 
 PREFIX='/api/device/vod/remux/'
 TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
@@ -737,8 +738,9 @@ class RemuxHttp:
                 while remaining>0:
                     chunk=handle.read(min(65536,remaining))
                     if not chunk:break
+                    MEDIA_EGRESS.reserve(len(chunk))
                     h.wfile.write(chunk);remaining-=len(chunk)
-            except (BrokenPipeError,ConnectionResetError,TimeoutError):h.close_connection=True
+            except (BrokenPipeError,ConnectionResetError,TimeoutError,EgressLimit):h.close_connection=True
 
 
 def relay_access(server):

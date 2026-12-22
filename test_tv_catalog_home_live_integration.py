@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import time
+from tv_browser_test_setup import browser_artwork_namespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -17,6 +18,7 @@ import test_tv_live_controls
 from test_tv_home_controls import controls_provider
 
 
+@browser_artwork_namespace()
 class IntegratedTvCatalogTests(unittest.TestCase):
     fixture = test_tv_live_controls.LiveTvControlsTests
     setUp = fixture.setUp
@@ -62,7 +64,7 @@ class IntegratedTvCatalogTests(unittest.TestCase):
                     page.on('pageerror',lambda error:errors.append(str(error)))
                     page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+
                                          ");window.nativeExit=[];window.TVXInteractionPlugin={executeAction:a=>nativeExit.push(a)}")
-                    page.route('https://art.example.invalid/**',self.art)
+                    page.route('https://art.example.org/fixtures/**',self.art)
                     try:
                         page.goto(self.tv_origin+'/tv?from=msx',wait_until='domcontentloaded')
                         self.exercise(page,n,state)

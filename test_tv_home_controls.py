@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from tv_browser_test_setup import browser_artwork_namespace
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -43,6 +44,7 @@ class HomeTvControlsTests(unittest.TestCase):
     def setUp(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
+        stack.enter_context(browser_artwork_namespace())
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.folder = folder
         jobs = CatalogJobs(folder/'catalog.db', opener=controls_provider)
@@ -84,7 +86,7 @@ class HomeTvControlsTests(unittest.TestCase):
                 f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
                 '<rect width="100%" height="100%" fill="#5868a7"/></svg>'
             ))
-        page.route('https://art.example.invalid/**', artwork)
+        page.route('https://art.example.org/fixtures/**', artwork)
         page.goto(self.origin+'/tv?from=msx')
         expect(page.locator('.homeHero h1')).to_have_text('Aurora')
         expect(page.locator('#wvHomePreload')).to_have_count(0)

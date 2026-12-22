@@ -1,4 +1,5 @@
 import base64
+import logging
 import os, json, sqlite3, secrets, hashlib, hmac, re, time, threading, socket, ipaddress, http.client, ssl
 from pathlib import Path
 from contextlib import ExitStack, contextmanager
@@ -33,6 +34,8 @@ from mac_admin_password_page import apply as with_mac_password
 from provider_registry import credentials, resolve, base_url
 import pix_payload
 import operational_diagnostics
+import http_delivery
+import media_delivery
 import movie_details as movie_meta
 MOVIE_METADATA=movie_meta.Metadata()
 from tv_media_relay import HlsSessions, PREFIX as TV_MEDIA_PREFIX, NATIVE_PREFIX as TV_NATIVE_PREFIX, source_format, native_vod_metadata
@@ -77,6 +80,27 @@ SESSION_LAST_SWEEP=0.0
 RATE_KEY_LIMIT=20000
 RATE_MAX_WINDOW=3600
 RATE_LAST_SWEEP=0.0
+_API_KEY=secrets.token_bytes(32)
+_API_WINDOWS=dict(login=(8,8,600),register=(30,30,600),entry=(900,120,60),
+    provider_login=(60,5,600),panel_activation=(120,30,60),search=(600,120,60),
+    sync=(1200,100,60),sync_refresh=(60,3,60),playlist_refresh=(100,2,300))
+_API_SCOPE={'/api/admin/login':'login','/api/device/register':'register',
+    '/api/device/status':'entry','/api/device/provider/status':'entry',
+    '/api/device/provider/connect':'provider_login','/api/device/playlists/refresh':'playlist_refresh',
+    '/api/sync/start':'sync','/api/sync/status':'sync',
+    '/api/device/sync/start':'sync','/api/device/sync/status':'sync',
+    '/api/device/catalog/search':'search','/api/device/xtream/search':'search'}
+_APP_LOG=logging.getLogger('whovision')
+
+
+class ApiRateLimited(Exception):
+    pass
+
+
+def app_log_level():
+    return {'DEBUG':10,'INFO':20,'WARNING':30,'ERROR':40,'CRITICAL':50}.get(
+        os.getenv('LOG_LEVEL','WARNING').strip().upper(),logging.WARNING)
+
 HTTP_SOCKET_TIMEOUT=20
 HTTP_CONNECTION_LIMIT=64
 HTTP_BODY_BUDGET=32*1024*1024
@@ -8555,16 +8579,26 @@ function vodHome(c,valid,direct,legacy){
   pickOpening()
  }
  function stillOpening(){return valid()&&hero.isConnected&&!hero._wvShown}
+ function showOpening(item,candidate){
+  var pos=slides.findIndex(function(i){return itemKey(i)===itemKey(item)});
+  if(pos<0)return false;
+  item=slides[pos];
+  if(pos>0){slides.splice(pos,1);slides.unshift(item)}
+  hero._wvOpeningComplete=!!(candidate&&candidate.complete);
+  hero._wvOpeningWide=!!(candidate&&candidate.image&&!candidate.image._wvHeroPoster);
+  heroIndex=0;drawHero(hero,slides,item,candidate);homeTour(hero,slides,visible);return true
+ }
+ function textOpening(){
+  if(stillOpening()&&slides.length&&openingReady.movie&&openingReady.series){
+   if(openingFallback&&showOpening(openingFallback.item,openingFallback.candidate))return true;
+   return showOpening(slides[0],null)
+  }
+  return false
+ }
+ setTimeout(textOpening,4400);
  function pickOpening(){
   hero.dataset.openingSettled=String(openingReady.movie&&openingReady.series);
   if(!stillOpening()||looking)return;
-  function showOpening(item,candidate){
-   var pos=slides.findIndex(function(i){return itemKey(i)===itemKey(item)});
-   if(pos<0)return false;
-   item=slides[pos];
-   if(pos>0){slides.splice(pos,1);slides.unshift(item)}
-   hero._wvOpeningComplete=!!candidate.complete;hero._wvOpeningWide=!candidate.image._wvHeroPoster;heroIndex=0;drawHero(hero,slides,item,candidate);homeTour(hero,slides,visible);return true
-  }
   var batch=slides.filter(function(item){
    // A fresh response can add artwork or synopsis to a previously examined ID.
    var key=itemKey(item),sig=(item.backdrop_url||item.backdrop_thumb||item.backdrop||item.poster_url||item.thumb||item.logo||'')+'|'+(item.plot||'');
@@ -8572,7 +8606,7 @@ function vodHome(c,valid,direct,legacy){
   }).slice(0,2);
   if(!batch.length){
    if(openingReady.movie&&openingReady.series){
-    if(openingFallback&&showOpening(openingFallback.item,openingFallback.candidate))return;
+    if(textOpening())return;
     placeholder.textContent='Explore seu catálogo de filmes e séries'
    }
    return
@@ -8605,7 +8639,14 @@ function vodHome(c,valid,direct,legacy){
  var lanes={movie:movieLane,series:seriesLane},displayed={movie:[],series:[]},staged={},fingerprints={},pending={movie:false,series:false};
  var candidates={movie:[],series:[]},failed=Object.create(null),queuedFailures=false;
  function artworkKey(i){var option=homePosterOptions(i)[0];return itemKey(i)+'|'+(option?option.url:'')}
- function visibleArt(kind){return candidates[kind].filter(function(i){return !failed[artworkKey(i)]})}
+ function visibleArt(kind){
+  var good=[],missing=[];
+  candidates[kind].forEach(function(i){(failed[artworkKey(i)]?missing:good).push(i)});
+  // A healthy cover still beats a placeholder, but missing art must not
+  // remove real titles from a rail or break the user's remote navigation.
+  var wanted=Math.min(10,candidates[kind].length);
+  return good.length>=wanted?good:good.concat(missing.slice(0,wanted-good.length))
+ }
  function posterFailed(item){
   if(!valid()||$('content').querySelector('.wvHomeLaunchFocus[data-item-key]'))return;
   failed[artworkKey(item)]=true;
@@ -13382,6 +13423,24 @@ def home_background(catalog, owner, revision, mode, kind, *, parental_filter=Fal
     return rows, 8 if popularity_pending(kind) else None
 
 
+EPISODE_RESPONSE_LIMIT=1_800_000
+
+
+def encode_episode_response(rows,version=None):
+    """Preserve both legacy shapes and do not silently truncate episodes."""
+    output=(bytearray(b'[') if version is None else
+            bytearray(b'{"version":'+json.dumps(version,ensure_ascii=False).encode()+b',"items":['))
+    suffix=b']' if version is None else b']}'
+    for index,row in enumerate(rows):
+        record=json.dumps(row,ensure_ascii=False,separators=(',',':')).encode()
+        if len(output)+bool(index)+len(record)+len(suffix)>EPISODE_RESPONSE_LIMIT:return None
+        if index:output.extend(b',')
+        output.extend(record)
+    if len(output)+len(suffix)>EPISODE_RESPONSE_LIMIT:return None
+    output.extend(suffix)
+    return bytes(output)
+
+
 def android_version(installed=None):
     return android_ota.version(installed)
 
@@ -13404,8 +13463,15 @@ class Handler(BaseHTTPRequestHandler):
                 body=body.replace('</body>',banner+'</body>',1)
         if isinstance(body,(dict,list)): body=json.dumps(body,ensure_ascii=False)
         if isinstance(body,str): body=body.encode()
-        self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)))
         entry_path=urlsplit(self.path).path
+        headers=dict(headers or {})
+        # Do not compress activation, credentials, tokens, or error responses.
+        body,compressed=http_delivery.compress_catalog(entry_path,status,kind,body,self.headers.get('Accept-Encoding',''))
+        if http_delivery.vary_catalog(entry_path,status,kind):
+            headers['Vary']=', '.join(filter(None,(headers.get('Vary'),'Accept-Encoding')))
+        if compressed:headers['Content-Encoding']='gzip'
+        self.send_response(status);self.send_header('Content-Type',kind)
+        if status!=304:self.send_header('Content-Length',str(len(body)))
         private_entry=(entry_path=='/tv' or entry_path.startswith('/api/device/msx/') or entry_path.startswith('/msx/') or entry_path.startswith('/api/device/profiles')
             or entry_path.startswith('/api/android/device/') or entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH) or entry_path in (
                 '/api/device/register','/api/device/status','/api/device/bootstrap',
@@ -13421,10 +13487,11 @@ class Handler(BaseHTTPRequestHandler):
                     for name in v.split(','):
                         vary.setdefault(name.strip().lower(),None)
             self.send_header('Vary',', '.join({'origin':'Origin','user-agent':'User-Agent'}.get(name,name) for name in vary if name))
-        else:self.send_header('Cache-Control','no-store')
+        else:self.send_header('Cache-Control',headers.get('Cache-Control','private, no-store' if entry_path.startswith(('/api/','/admin')) and entry_path!='/api/android/version' else 'no-store'))
         self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer')
         for k,v in (headers or {}).items():
-            if not private_entry or k.lower() not in ('cache-control','pragma','expires','vary'):self.send_header(k,v)
+            if k.lower()=='cache-control':continue
+            if not private_entry or k.lower() not in ('pragma','expires','vary'):self.send_header(k,v)
         try:
             self.end_headers()
             if self.command!='HEAD':self.wfile.write(body)
@@ -13561,6 +13628,7 @@ class Handler(BaseHTTPRequestHandler):
             raise PanelDeviceUnbound(self.unbound_android_mac())
         if not row:raise ValueError('Dispositivo não encontrado')
         if row['archived']:raise ValueError('Restaure o cliente da lixeira primeiro')
+        self.rate_panel_activation(code)
         return row
 
     @staticmethod
@@ -13703,6 +13771,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise PanelDeviceUnbound(self.unbound_android_mac())
             if not row:raise ValueError('Dispositivo não encontrado')
             if row['archived']:raise ValueError('Restaure o cliente da lixeira primeiro')
+            self.rate_panel_activation(code)
             return row
         staged=None
         published=False
@@ -13814,6 +13883,53 @@ class Handler(BaseHTTPRequestHandler):
             arr=[x for x in ATTEMPTS.get(key,[]) if x>now-seconds]
             if len(arr)>=maxn:return False
             ATTEMPTS[key]=arr+[now];return True
+    def rate_client_address(self):
+        # Only the immediate transport peer is trusted by default.
+        try:address=ipaddress.ip_address(self.client_address[0])
+        except ValueError:return 'unknown'
+        address=getattr(address,'ipv4_mapped',None) or address
+        for text in os.getenv('WV_TRUSTED_EDGE_CIDRS','').split(','):
+            text=text.strip()
+            if '/' not in text:continue
+            try:
+                if address not in ipaddress.ip_network(text,strict=True):continue
+                forwarded=self.headers.get_all('X-Real-IP',[])
+                if len(forwarded)==1 and '%' not in forwarded[0]:
+                    candidate=ipaddress.ip_address(forwarded[0].strip())
+                    address=getattr(candidate,'ipv4_mapped',None) or candidate
+                break
+            except ValueError:continue
+        return str(address if address.version==4 else ipaddress.ip_network(f'{address}/64',strict=False))
+
+    def require_api_rate(self,scope,subject=None):
+        network,device,seconds=_API_WINDOWS[scope]
+        dimension='IP' if subject is None else 'SUBJECT'
+        limit=network if subject is None else device
+        try:
+            override=int(os.getenv(f'WV_RATE_{scope.upper()}_{dimension}',''))
+            if 1<=override<=9999:limit=override
+        except ValueError:pass
+        value=self.rate_client_address() if subject is None else str(subject)
+        key=('api',scope,dimension,hmac.digest(_API_KEY,value.encode(),'sha256'))
+        if not self.rate(key,limit,seconds):
+            with LOCK:
+                now=time.time()
+                attempts=[x for x in ATTEMPTS.get(key,()) if x>now-seconds]
+            raise ApiRateLimited(max(1,int(attempts[-limit]+seconds-now)+1) if len(attempts)>=limit else seconds)
+
+    def reply_api_rate(self,error,close=False):
+        headers={'Retry-After':str(error.args[0]),'Cache-Control':'private, no-store'}
+        if close:
+            self.close_connection=True
+            headers['Connection']='close'
+        return self.send(429,{'error':'Muitas tentativas; aguarde antes de tentar novamente'},headers=headers)
+
+    def rate_panel_activation(self,code):
+        if not getattr(self,'_panel_activation_limited',False):
+            self.require_api_rate('panel_activation')
+            self.require_api_rate('panel_activation',code)
+            self._panel_activation_limited=True
+
     def msx_diagnostic(self,d):
         if not self.rate(('msx-diagnostic',self.client_address[0]),240,60):return self.send(429,{'error':'Limite de eventos'})
         # Do not log client strings, request URLs, media paths or query parameters.
@@ -13828,12 +13944,8 @@ class Handler(BaseHTTPRequestHandler):
         if (any(d.get(k) not in values for k,values in fields.items()) or type(d.get('window_is_top')) is not bool
                 or d.get('msx_bridge_status')=='not_required' and d.get('handoff_mode') not in ('web_remux','android_native_bridge')):
             return self.send(400,{'error':'Diagnóstico inválido'})
-        ref=str(d.get('referrer',''))[:200]
-        if not re.fullmatch(r'https?://(?:www\.)?msx\.benzac\.de/(?:index\.html)?',ref) and ref not in (
-                self.origin()+'/msx/plugin.html',self.origin()+'/tv',self.origin()+msx_cinema_shell.CINEMA_PATH,self.origin()+'/'):
-            ref=''
-        print('msx_vod',json.dumps(dict({k:d[k] for k in fields},window_is_top=d['window_is_top'],
-              platform=family,user_agent=' '.join(agents[:8]),referrer=ref)),flush=True)
+        _APP_LOG.info('msx_vod %s',json.dumps(dict({k:d[k] for k in fields},
+            window_is_top=d['window_is_top'],platform=family,user_agent=' '.join(agents[:8]))))
         return self.send(200,{'ok':True})
 
     def msx_handoff(self,d,consume):
@@ -13873,7 +13985,7 @@ class Handler(BaseHTTPRequestHandler):
             if pending['resume']:
                 props['resume:key']=pending['resume']
                 if pending['seconds']>=10:props['resume:position']=str(pending['seconds'])
-            print('msx_vod consumed',digest(url)[:12],flush=True)
+            _APP_LOG.info('msx_vod consumed')
             return self.send(200,{'pending':True,'action':'video:'+url,'data':{'playerLabel':pending['title'],'properties':props}})
         profile=d.get('profile')
         resume=d.get('resumeKey','')
@@ -13895,7 +14007,7 @@ class Handler(BaseHTTPRequestHandler):
             for stale in [k for k,v in MSX_PENDING.items() if v['until']<=now]:del MSX_PENDING[stale]
             if len(MSX_PENDING)>=128 and key not in MSX_PENDING:return self.send(503,{'error':'Tente novamente'})
             MSX_PENDING[key]=dict(until=now+60,launch=launch,url=url,profile=profile,title=title,resume=resume,seconds=seconds,cinema=cinema)
-        print('msx_vod queued',digest(url)[:12],flush=True)
+        _APP_LOG.info('msx_vod queued')
         return self.send(200,{'launch':launch})
 
     def authorized_tv_media(self,row):
@@ -14106,14 +14218,16 @@ class Handler(BaseHTTPRequestHandler):
                 for field in ('_relay_logo','poster','cover','stream_icon','logo','cover_big','movie_image'):
                     raw=item.get(field) or props.get(field)
                     fixed=movie_meta.public_tmdb_art(raw)
-                    ref=ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,tmdb=bool(fixed))
+                    ref=(media_delivery.direct_artwork(raw,private) or
+                         ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,tmdb=bool(fixed)))
                     if ref:
                         response['poster']=ref
                         break
                 candidates=known['backdrop_source']
                 for raw in (candidates[:4] if isinstance(candidates,list) else [candidates]):
                     fixed=movie_meta.public_tmdb_art(raw,True)
-                    ref=ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,tmdb=bool(fixed),backdrop=True)
+                    ref=(media_delivery.direct_artwork(raw,private,backdrop=True) or
+                         ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,tmdb=bool(fixed),backdrop=True))
                     if ref:
                         response['backdrop']=ref
                         break
@@ -14164,18 +14278,14 @@ class Handler(BaseHTTPRequestHandler):
         result['category_name']=movie_meta.text(name_group,160,private)
         result['category']=item['category'] if item.get('direct') else result['category_name']
         def artwork(raw,backdrop=False):
+            direct=media_delivery.direct_artwork(raw,private,backdrop=backdrop)
+            if direct:return direct,''
             if not isinstance(raw,str):return '', ''
             fixed=movie_meta.public_tmdb_art(raw,backdrop)
-            # Send HTTP artwork exclusively through a revision-scoped JPEG
-            # grant, never as a raw URL to a secure /tv page.
-            https=raw.lower().startswith('https:')
             if fixed and not static_url(fixed,private,tmdb=True):return '', ''
-            if fixed and https:return fixed,''
-            if fixed:return '',ARTWORK_THUMBS.issue(fixed,scope,credentials=private,backdrop=backdrop,tmdb=True)
-            public=static_url(raw,private)
-            thumb=ARTWORK_THUMBS.issue(raw,scope,credentials=private,backdrop=backdrop)
-            return (public.geturl() if public and https else ''),thumb
-        public_backdrop=result['backdrop']
+            return '',ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,backdrop=backdrop,tmdb=bool(fixed))
+        public_backdrop=media_delivery.direct_artwork(result['backdrop'],private,backdrop=True)
+        result['backdrop']=public_backdrop
         for raw_art in (pending_backdrop[:4] if isinstance(pending_backdrop,list) else [pending_backdrop]):
             picture,thumb=artwork(raw_art,True)
             if not (thumb or picture):continue
@@ -14305,6 +14415,13 @@ class Handler(BaseHTTPRequestHandler):
         if status!=200:return self.send(status,{'error':messages[status]})
         return self.send(200,result,headers={'Cache-Control':'no-store'})
 
+    def send_episode_response(self,rows,version=None):
+        encoded=encode_episode_response(rows,version)
+        if encoded is None:
+            return self.send(413,{'error':'A lista de episódios desta série excede o limite do aplicativo.',
+                                  'error_code':'episode_payload_limit'})
+        return self.send(200,encoded)
+
     def legacy_catalog_page(self,request,device,owner,token):
         """Read a bounded window of the inline compatibility catalogue."""
         from catalog_store import classify
@@ -14373,14 +14490,23 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 index=row['position']
                 safe={'name':name[:240],'group':category[:240],'kind':ctype,'legacy_index':index}
-                for target,fields,wide in (('thumb',('poster','cover','logo','tvg-logo','stream_icon'),False),
-                                           ('backdrop_thumb',('backdrop','backdrop_path'),True)):
+                for direct_key,thumb_key,fields,wide in (
+                    ('logo','thumb',('poster','cover','logo','tvg-logo','stream_icon'),False),
+                    ('backdrop','backdrop_thumb',('backdrop','backdrop_path'),True)):
                     for field in fields:
                         raw=item.get(field)
                         candidates=raw[:4] if isinstance(raw,list) else [raw]
-                        thumb=next((ticket for value in candidates if isinstance(value,str)
-                                    for ticket in [ARTWORK_THUMBS.issue(value,scope,backdrop=wide)] if ticket),None)
-                        if thumb:safe[target]=thumb;break
+                        for value in candidates:
+                            direct=media_delivery.direct_artwork(value,backdrop=wide)
+                            if direct:
+                                safe[direct_key]=direct
+                                break
+                            if isinstance(value,str):
+                                thumb=ARTWORK_THUMBS.issue(value,scope,backdrop=wide)
+                                if thumb:
+                                    safe[thumb_key]=thumb
+                                    break
+                        if direct_key in safe or thumb_key in safe:break
                 result.append(safe)
         from types import SimpleNamespace
         grant=SimpleNamespace(device=owner,owner=owner,tokenhash=hashed,mode='legacy',
@@ -14489,7 +14615,7 @@ class Handler(BaseHTTPRequestHandler):
         result=native_vod_metadata(url,*hints.get('labels',()),width=hints.get('width'),height=hints.get('height'),
                                    extension=hints.get('extension',''))
         origin=self.origin()
-        if origin.startswith('https://') and result['container_extension']:
+        if media_delivery.relay_enabled() and media_delivery.EGRESS.allows(1) and origin.startswith('https://') and result['container_extension']:
             try:
                 path=TV_MEDIA.issue(device['code'],digest(token),owner,revision,mode,url,
                     native_ext=result['container_extension'],force_logout_at=device['force_logout_at'],vod_item=hints.get('vod_item'))
@@ -14499,6 +14625,13 @@ class Handler(BaseHTTPRequestHandler):
         return result
 
     def tv_play_result(self,result,request,device,owner,revision,mode,token,*,native_hints=None):
+        secure=(request.get('tv_relay') is True or request.get('tv_protected') is True) and self.origin().startswith('https://')
+        url=result.get('url','')
+        if secure:
+            direct=media_delivery.direct_media(url)
+            if direct:return self.send(200,{**result,'url':direct})
+            if not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1):
+                return self.send(503,media_delivery.direct_only_error())
         if request.get('msx_native') is True:
             result={**result,**self.native_play_fields(result.get('url',''),native_hints,device,owner,revision,mode,token)}
             if result.get('prefer_native_player'):
@@ -14508,12 +14641,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(503,{'error':'Player nativo temporariamente indisponível'})
                 result.pop('url',None)
                 return self.send(200,result)
-        if ((request.get('tv_relay') is not True and request.get('tv_protected') is not True)
-                or not self.origin().startswith('https://')):
-            return self.send(200,result)
+        if not secure:return self.send(200,result)
         from tv_media_relay import NATIVE_TYPES, OriginFailure, sniff_format, upstream
         from types import SimpleNamespace
-        url=result.get('url','')
         try:
             fmt=source_format(url)
             ext=native_vod_metadata(url)['container_extension']
@@ -14551,6 +14681,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200,{**result,'url':self.origin()+path})
 
     def serve_network_probe(self):
+        if not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(len(TV_NETWORK_PROBE)):
+            return self.send(503,media_delivery.direct_only_error())
         origin=self.origin()
         if not origin.startswith('https://') or urlsplit(self.path).query:
             return self.send(404,{'error':'Não encontrado'})
@@ -14570,6 +14702,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(403,{'error':'Dispositivo sem licença ativa'})
         if not self.rate(('tv-network-probe',device['code']),4,60) or not self.rate('tv-network-probe-bandwidth',120,60):
             return self.send(429,{'error':'Aguarde antes de medir novamente'},headers={'Retry-After':'60'})
+        if not media_delivery.EGRESS.allows(len(TV_NETWORK_PROBE),charge=True):
+            return self.send(503,media_delivery.direct_only_error())
         self.send_response(200)
         headers={'Content-Type':'application/octet-stream','Content-Length':str(len(TV_NETWORK_PROBE)),
                  'Cache-Control':'private, no-store, no-cache, no-transform','Referrer-Policy':'no-referrer',
@@ -14583,6 +14717,8 @@ class Handler(BaseHTTPRequestHandler):
         return bool(service and service.internal_allowed(self,headers))
 
     def serve_remux(self,path):
+        if not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1):
+            return self.send(503,media_delivery.direct_only_error())
         service=vod_remux_http.for_handler(self)
         if not service:return self.send(404,b'','text/plain')
         return service.serve(self,path,TV_MEDIA)
@@ -14595,7 +14731,7 @@ class Handler(BaseHTTPRequestHandler):
                         wait_ms=wait_ms,elapsed_ms=elapsed_ms,exit_code=None,stderr_category=None,
                         segments_ready=None,bytes_out=None,
                         fallback_reason='upstream_rate_limited' if upstream_status==429 else None)
-            print('msx_vod relay '+json.dumps(item),flush=True)
+            _APP_LOG.log(logging.WARNING if status>=500 else logging.INFO,'msx_vod relay %s',json.dumps(item))
 
     def native_relay_origin(self,internal=False):
         origins=self.headers.get_all('Origin',[])
@@ -14617,12 +14753,12 @@ class Handler(BaseHTTPRequestHandler):
             allowed,cors=self.native_relay_origin()
             method=self.headers.get_all('Access-Control-Request-Method',[])
             fields=self.headers.get_all('Access-Control-Request-Headers',[])
-            requested={value.strip().lower() for value in fields[0].split(',')} if len(fields)==1 else set()
-            if not self.origin().startswith('https://') or not (allowed and cors):
+            requested=[value.strip().lower() for value in fields[0].split(',')] if len(fields)==1 else []
+            if not self.origin().startswith('https://') or not (allowed and cors and self.headers.get_all('Origin',[])==[cors]):
                 self.native_relay_log(403,'CORS_REJECTED')
                 return self.send(403,{'error':'Origem não autorizada'})
             suffix=path[len(TV_NATIVE_PREFIX):]
-            if (method not in (['GET'],['HEAD']) or len(fields)>1 or requested-{'range'} or
+            if (method not in (['GET'],['HEAD']) or len(fields)>1 or requested not in ([],['range']) or
                 urlsplit(self.path).query or not re.fullmatch(r'[A-Za-z0-9_-]{43}/[0-9a-f]{32}\.[a-z0-9]{2,5}',suffix)):
                 self.native_relay_log(400,'PREFLIGHT_REJECTED')
                 return self.send(400,{'error':'Pré-verificação inválida'})
@@ -14631,7 +14767,7 @@ class Handler(BaseHTTPRequestHandler):
             self.native_relay_log(204,'CORS_PREFLIGHT')
             return self.send(204,b'','text/plain',{'Access-Control-Allow-Origin':cors,
                 'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS','Access-Control-Allow-Headers':'Range',
-                'Access-Control-Max-Age':'300','Vary':'Origin, Access-Control-Request-Method, Access-Control-Request-Headers'})
+                'Access-Control-Max-Age':'86400','Vary':'Origin, Access-Control-Request-Method, Access-Control-Request-Headers'})
         except (PermissionError,ValueError):
             self.native_relay_log(403,'HOST_REJECTED')
             return self.send(403,{'error':'Origem não autorizada'})
@@ -14639,10 +14775,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         path=urlsplit(self.path).path
         if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
+        if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
+            return self.do_GET()
         if not path.startswith(TV_NATIVE_PREFIX):return self.send(404,{'error':'Não encontrado'})
         return self.serve_tv_media(path)
 
     def serve_tv_media(self,path):
+        if not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1):
+            return self.send(503,media_delivery.direct_only_error())
         from tv_media_relay import PREFIX,NATIVE_TYPES,upstream,rewrite_manifest,bounded_read,MANIFEST_MAX,MEDIA_MAX,browser_range,native_range,stream_media,OriginFailure,stream_failure_reason,low_latency_socket,native_file_response,DownstreamDisconnect
         native=path.startswith(TV_NATIVE_PREFIX)
         head=self.command=='HEAD'
@@ -14762,6 +14902,7 @@ class Handler(BaseHTTPRequestHandler):
                     if manifest:
                         data=b''.join(bounded_read(response,MANIFEST_MAX,charge))
                         payload=rewrite_manifest(data,base,lambda target,playlist:TV_MEDIA.reference(row,parts[0],target,playlist))
+                        if not internal and not head:media_delivery.EGRESS.reserve(len(payload))
                         headers={'Content-Security-Policy':"default-src 'none'",'X-Accel-Buffering':'no','Cache-Control':'private, no-store, no-cache, no-transform'}
                         if manifest_range:headers.update({'Accept-Ranges':'bytes','Content-Range':f'bytes 0-{len(payload)-1}/{len(payload)}'})
                         if cors:headers.update({'Access-Control-Allow-Origin':cors,'Vary':'Origin'})
@@ -14793,11 +14934,15 @@ class Handler(BaseHTTPRequestHandler):
                     if head:return
                     chunks=stream_media(response,charge,lambda:self.authorized_tv_media(row),live=live_ts) if live_ts or file_vod else bounded_read(response,MEDIA_MAX,charge,incremental=True)
                     for chunk in chunks:
+                        if not internal:media_delivery.EGRESS.reserve(len(chunk))
                         try:self.wfile.write(chunk)
                         except (BrokenPipeError,ConnectionResetError):
                             # Browser seek/stop can cancel an outstanding range normally.
                             return
                         if meter:meter(len(chunk))
+        except media_delivery.EgressLimit:
+            if started:self.close_connection=True;return
+            return self.send(503,media_delivery.direct_only_error())
         except vod_remux_http.ProviderLimited as error:
             if native:self.native_relay_log(429,'UPSTREAM_RATE_LIMITED',wait_ms=wait_ms,
                 elapsed_ms=round((time.monotonic()-began)*1000),layer=layer,
@@ -14826,6 +14971,8 @@ class Handler(BaseHTTPRequestHandler):
                 headers={'Access-Control-Allow-Origin':cors,'Vary':'Origin'} if cors else None)
 
     def serve_artwork_thumb(self,path):
+        if not media_delivery.thumbnail_enabled() or not media_delivery.EGRESS.allows(1):
+            return self.send(404,b'','text/plain')
         if self.headers.get('Sec-Fetch-Site')=='cross-site' or urlsplit(self.path).query:
             return self.send(404,b'','text/plain')
         grant=ARTWORK_THUMBS.grant(path.removeprefix(ARTWORK_PREFIX))
@@ -14851,9 +14998,11 @@ class Handler(BaseHTTPRequestHandler):
         status,thumbnail=ARTWORK_THUMBS.render_status(grant)
         if not permitted():return self.send(404,b'','text/plain')
         if status!=200:return self.send(status,b'','text/plain')
+        if not media_delivery.EGRESS.allows(len(thumbnail),charge=True):return self.send(503,b'','text/plain')
         return self.send(200,thumbnail,'image/jpeg',{'Cross-Origin-Resource-Policy':'same-origin'})
 
     def device_bootstrap(self):
+        self.require_api_rate('entry')
         # A known MAC is an identifier only, not proof of ownership.
         params=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
         if (set(params)-{'mac','platform','version','_ts','_n','native_mac','device_id'} or any(len(v)!=1 for v in params.values())
@@ -14900,10 +15049,12 @@ class Handler(BaseHTTPRequestHandler):
                 elif not (code and row['code']==code or requested_mac and trusted==requested_mac):
                     return self.send(401,{'error':'Dispositivo não autenticado'})
                 code=row['code']
+                self.require_api_rate('entry',code)
                 if platform is None:platform=row['platform'] if row['platform'] in multi.PLATFORMS else 'msx_generic'
                 if 'version' not in params:version=row['app_version']
-                c.execute('UPDATE devices SET platform=?,app_version=?,last_seen_at=?,seen=? WHERE code=?',(platform,version,now,now,code))
-                row=c.execute('SELECT * FROM devices WHERE code=?',(code,)).fetchone()
+                if (platform,version,now,now)!=(row['platform'],row['app_version'],row['last_seen_at'],row['seen']):
+                    c.execute('UPDATE devices SET platform=?,app_version=?,last_seen_at=?,seen=? WHERE code=?',(platform,version,now,now,code))
+                    row=dict(row,platform=platform,app_version=version,last_seen_at=now,seen=now)
                 result={'mac':alias if device_id else device_mac(code),'code':code,'expires':row['expires'],**multi.device_fields(row,now)}
                 meta=c.execute('SELECT archived FROM client_meta WHERE code=?',(code,)).fetchone()
                 if (meta and meta['archived']) or credits.device_financial_blocked(c,code,now):result['status']='blocked'
@@ -14919,7 +15070,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(403,{'error':'Identificador Android não vinculado a esta sessão'})
                     rows,media_rev,selected,version,detached,removed=([],0,None,'',False,False)
                     if CATALOG_V3 is not None:
-                        rows,media_rev,selected,version,detached,removed=CATALOG_V3.android_playlist_snapshot(code,active=allowed)
+                        rows,media_rev,selected,version,detached,removed=CATALOG_V3.android_playlist_snapshot(code,active=allowed,ready_only=True)
                     if allowed and row['playlist']!='[]' and not (selected or detached or removed):
                         selected,version=code,digest(row['playlist'])
                     result.update(native_mac_registered=accepted,config_revision=config_revision,
@@ -14928,7 +15079,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     rows=[]
                     if CATALOG_V3 is not None:
-                        rows,media_rev,_,_,_,_=CATALOG_V3.android_playlist_snapshot(code,active=result['status']=='active')
+                        rows,media_rev,_,_,_,_=CATALOG_V3.android_playlist_snapshot(code,active=result['status']=='active',ready_only=True)
                 result['device_revision']=config_revision+counter+media_rev
             result['playlists']=[{key:item[key] for key in ('id','name','count','mode','selected')} for item in rows if item['ready']]
             return self.send(200,result)
@@ -15102,7 +15253,9 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/msx/cinema-bg.png':
                 import base64
                 return self.send(200,base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAE0lEQVR4nGPg5OAjCTGMahgUGgAEwhFxE8zG0wAAAABJRU5ErkJggg=='),'image/png')
-            if path=='/api/device/bootstrap':return self.device_bootstrap()
+            if path=='/api/device/bootstrap':
+                try:return self.device_bootstrap()
+                except ApiRateLimited as exc:return self.reply_api_rate(exc)
             if path=='/api/admin/dashboard/summary':return self.multiplatform_summary()
             if path=='/api/admin/app-notice':
                 identity=self.identity()
@@ -15404,7 +15557,12 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
                 if not asset.is_file():return self.send(404,{'error':'Motor de mídia indisponível'})
-                return self.send(200,asset.read_bytes(),'application/javascript; charset=utf-8' if path.endswith('.js') else 'text/plain; charset=utf-8')
+                payload=asset.read_bytes()
+                headers=http_delivery.asset_headers(path,urlsplit(self.path).query,payload)
+                kind='application/javascript; charset=utf-8' if path.endswith('.js') else 'text/plain; charset=utf-8'
+                if http_delivery.matches_etag(self.headers.get('If-None-Match'),headers.get('ETag')):
+                    return self.send(304,b'',kind,headers=headers)
+                return self.send(200,payload,kind,headers=headers)
             if path==msx_cinema_shell.CINEMA_PATH:
                 ua=self.headers.get('User-Agent','')
                 if msx_cinema_shell.excluded(ua):
@@ -15646,10 +15804,17 @@ class Handler(BaseHTTPRequestHandler):
         finally:BACKUP_GATE.leave()
     def _do_POST(self):
         self._checked_mac_passwords=set()
+        self._panel_activation_limited=False
         try:
             path=urlsplit(self.path).path
-            origin=self.headers.get('Origin')
-            if origin and origin!=self.origin():return self.send(403,{'error':'Origem não autorizada'})
+            origins=self.headers.get_all('Origin',[])
+            if len(origins)>1 or origins and origins[0]!=self.origin():
+                self.close_connection=True
+                return self.send(403,{'error':'Origem não autorizada'},headers={'Connection':'close'})
+            scope=_API_SCOPE.get(path)
+            if scope:
+                try:self.require_api_rate(scope)
+                except ApiRateLimited as exc:return self.reply_api_rate(exc,close=True)
             if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
             if path in ('/api/sync/start','/api/sync/status','/api/device/sync/start','/api/device/sync/status'):
                 return sync_post(self,path,self.read_json(2048),connect,CATALOG_V3,credits.device_financial_blocked,digest)
@@ -15674,6 +15839,9 @@ class Handler(BaseHTTPRequestHandler):
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
             if path in (vod_remux_http.PREFIX+'live',vod_remux_http.PREFIX+'probe',vod_remux_http.PREFIX+'provider-status',vod_remux_http.PREFIX+'start',vod_remux_http.PREFIX+'compat',vod_remux_http.PREFIX+'status',vod_remux_http.PREFIX+'stop'):
                 body=self.read_json(4096)
+                if path.rsplit('/',1)[-1] in ('live','probe','start','compat') and (
+                    not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1)):
+                    return self.send(503,media_delivery.direct_only_error())
                 service=vod_remux_http.for_handler(self,server_class=BoundedHTTPServer,
                     create=path.endswith(('/live','/probe','/provider-status','/start','/compat')) and self.origin().startswith('https://')
                     or path.endswith('/stop') and set(body)=={'token','attempt'}
@@ -15687,6 +15855,8 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/api/device/msx/native-handoff','/api/device/msx/native-handoff/consume'):
                 return self.msx_handoff(d,path.endswith('/consume'))
             if path=='/api/device/tv-media/renew':
+                if not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1):
+                    return self.send(503,media_delivery.direct_only_error())
                 public=self.origin()
                 if not public.startswith('https://'):return self.send(404,{'error':'Não encontrado'})
                 token=d.get('token')
@@ -15745,7 +15915,6 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as c:
                     c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(delegated['group_id'],'admin (delegado)','Solicitação delegada: '+operation+(' / '+action if action else ''),now))
             if path=='/api/admin/login':
-                if not self.rate(('login',self.client_address[0]),8,600):return self.send(429,{'error':'Muitas tentativas'})
                 email=str(d.get('email','')).strip().lower()
                 password=str(d.get('password',''))
                 if not valid_email(email) or len(password)>256:return self.send(401,{'error':'E-mail ou senha inválidos'})
@@ -15782,6 +15951,7 @@ class Handler(BaseHTTPRequestHandler):
                     phone=customer_wa.normalize(d['customer_whatsapp']) if 'customer_whatsapp' in d else None
                     if not code and android_cloud.normalize_mac(d.get('code')):return self.send(404,{'error':self.unbound_android_mac()})
                     self.require_mac_password(c,identity,code,d)
+                    self.rate_panel_activation(code)
                     result=credits.trial_activate(c,dict(d,code=code),'admin' if identity['role']=='admin' else 'reseller:'+str(identity['id']),now,identity.get('group_id'))
                     if not result['replayed']:mac_password.configure(c,code,identity,d)
                     if phone is not None and not result['replayed']:customer_wa.save(c,code,phone)
@@ -16211,13 +16381,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(403,{'error':'Conexão não autorizada pelo painel'})
                 code=r['code']
                 if path.endswith('/status'):
+                    self.require_api_rate('entry',code)
                     ident=d.get('id')
                     if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):return self.send(403,{'error':'Operação não autorizada'})
                     owner=CATALOG_V3.playlist_owner(code,str(d.get('playlist','')))
                     result=CATALOG_V3.status(owner,ident)
                     if not result:return self.send(404,{'error':'Operação não encontrada'})
                     return self.send(200,{'state':result['state'],'count':result['count']})
-                if not self.rate(('provider-login',code),5,600):return self.send(429,{'error':'Aguarde antes de tentar novamente'})
+                self.require_api_rate('provider_login',code)
                 provider=d.get('provider','')
                 if not isinstance(provider,str) or len(provider)>512:return self.send(403,{'error':'Provedor não autorizado'})
                 origin_hint=None if CATALOG_V3.provider.find_identity(provider)==r['owner'] else provider
@@ -16315,6 +16486,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not device:return self.send(401,{'error':'Dispositivo não registrado'})
                     if device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,device['code'],now):return self.send(403,{'error':'Dispositivo sem licença ativa'})
                     c.execute('UPDATE devices SET seen=? WHERE code=?',(now,device['code']))
+                if path in ('/api/device/catalog/search','/api/device/xtream/search'):
+                    self.require_api_rate('search',device['code'])
+                if path=='/api/device/catalog/vod-browse' and d.get('query'):
+                    self.require_api_rate('search')
+                    self.require_api_rate('search',device['code'])
                 if path=='/api/device/playlists':return self.send(200,[row for row in CATALOG_V3.playlist_rows(device['code']) if row['ready']])
                 if path=='/api/device/playlists/select':return self.send(200,CATALOG_V3.select_playlist(device['code'],str(d.get('playlist',''))))
                 owner=CATALOG_V3.selected_owner(device['code'])
@@ -16326,7 +16502,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/device/catalog/play' and 'legacy_index' in d:
                     return self.legacy_native_play(d,device,owner,token)
                 if path=='/api/device/playlists/refresh':
-                    if not self.rate(('refresh-list',device['code']),2,300):return self.send(429,{'error':'Aguarde antes de atualizar novamente'})
+                    self.require_api_rate('playlist_refresh',device['code'])
                     result=CATALOG_V3.refresh_selected(device['code'],expected_owner=d.get('playlist'),expected_revision=d.get('revision'))
                     if result.get('mode')=='xtream' and result.get('state')=='ready':
                         owner,revision=result['playlist'],result['revision']
@@ -16358,27 +16534,30 @@ class Handler(BaseHTTPRequestHandler):
                     scope=(device['code'],owner,revision)
                     secrets=tuple(source.get('auth',{}).values()) if source else ()
                     for item in rows:
-                        # The URL comes exclusively from the selected catalog.
-                        # Never reflect its proxy-only candidates in JSON.
-                        logo=item.pop('_relay_logo',None) or item.get('logo')
-                        backdrop=item.pop('_relay_backdrop',None) or item.get('backdrop')
-                        def direct_svg(value):
-                            checked=provider_artwork_url(value,secrets)
-                            return bool(checked and checked.scheme=='https' and checked.port is None and
-                                        not checked.query and checked.path.lower().endswith('.svg'))
-                        for field,raw in (('thumb',logo),('backdrop_thumb',backdrop)):
-                            if not isinstance(raw,str) or direct_svg(raw):continue
-                            thumb=ARTWORK_THUMBS.issue(raw,scope,credentials=secrets,
-                                backdrop=field=='backdrop_thumb')
-                            if thumb:item[field]=thumb
-                        for direct_field in ('logo','backdrop'):
-                            value=item.get(direct_field)
-                            if not isinstance(value,str):continue
-                            fixed=movie_meta.public_tmdb_art(value,direct_field=='backdrop')
-                            public=static_artwork_url(fixed or value,secrets,tmdb=True)
-                            if public and public.scheme=='https':
-                                if fixed:item[direct_field]=fixed
-                            elif not direct_svg(value):item.pop(direct_field,None)
+                        # Prefer the provider's real art, but never serialize
+                        # proxy-only input or a stale cached direct source.
+                        for direct_key,private_key,thumb_key,wide in (
+                                ('logo','_relay_logo','thumb',False),
+                                ('backdrop','_relay_backdrop','backdrop_thumb',True)):
+                            original=item.pop(direct_key,None)
+                            raw=item.pop(private_key,None) or original
+                            direct=media_delivery.direct_artwork(raw,secrets,backdrop=wide)
+                            if direct:
+                                item[direct_key]=direct
+                                item.pop(thumb_key,None)
+                            elif isinstance(raw,str):
+                                thumb=ARTWORK_THUMBS.issue(raw,scope,credentials=secrets,backdrop=wide)
+                                if thumb:item[thumb_key]=thumb
+                                public=media_delivery.direct_artwork(original,secrets,backdrop=wide)
+                                if public:item[direct_key]=public
+                        snapshot_logo=media_delivery.direct_artwork(item.pop('snapshot_logo',None),secrets)
+                        if snapshot_logo:item['snapshot_logo']=snapshot_logo
+                        cached=item.get('snapshot')
+                        if isinstance(cached,dict):
+                            cached=dict(cached)
+                            public=media_delivery.direct_artwork(cached.pop('logo',None),secrets)
+                            if public:cached['logo']=public
+                            item['snapshot']=cached
                 if path=='/api/device/catalog/home':
                     kind=d.get('kind')
                     if kind not in ('movie','series'):return self.send(400,{'error':'Tipo inválido'})
@@ -16521,6 +16700,7 @@ class Handler(BaseHTTPRequestHandler):
                         issue_page_artwork(result['items'],revision,config)
                     elif path.endswith(('/resolve','/episodes')):
                         issue_page_artwork(result if isinstance(result,list) else [result],revision,config)
+                    if path.endswith('/episodes'):return self.send_episode_response(result)
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
                 if path.endswith('/episodes'):
@@ -16537,7 +16717,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     denied=recheck_license()
                     if denied:return self.send(*denied)
-                    return self.send(200,{'version':version,'items':episodes})
+                    return self.send_episode_response(episodes,version)
                 if path.endswith('/summary'):
                     result=store.summary(owner,parental_filter=parental_filter,category_keys=d.get('category_keys') is True);version=result['version']
                 elif path.endswith('/page'):
@@ -16570,7 +16750,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,result)
             if path=='/api/device/register':
                 android_mac=android_cloud.normalize_native_mac(d['native_mac']) if 'native_mac' in d else None
-                if not self.rate(('register',self.client_address[0]),30,600):return self.send(429,{'error':'Limite temporário'})
                 token=secrets.token_urlsafe(32)
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
@@ -16603,9 +16782,10 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as touch:
                     r,status=authorized_status(touch)
                     if not r:return self.send(401,{'error':'Dispositivo não registrado'})
-                    touch.execute('UPDATE devices SET seen=? WHERE code=?',(now,r['code']))
+                    self.require_api_rate('entry',r['code'])
+                    touch.execute('UPDATE devices SET seen=? WHERE code=? AND tokenhash=? AND seen<?',(now,r['code'],r['tokenhash'],now))
                     if status=='active':
-                        touch.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=COALESCE(first_used_at,excluded.first_used_at)",(r['code'],now,now))
+                        touch.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=excluded.first_used_at WHERE first_used_at IS NULL",(r['code'],now,now))
                 with connect() as c:
                     if catalog is not None:c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
                     c.execute('BEGIN')
@@ -16638,7 +16818,7 @@ class Handler(BaseHTTPRequestHandler):
                                         safe=status_payload(failure)
                                         catalog_failure={'code':safe['error_code'],'retry_after_seconds':safe['retry_after_seconds']}
                                 elif legacy_playlist=='[]':
-                                    bootstrap_preview=catalog.bootstrap_snapshot(r['code'],db=c)
+                                    bootstrap_preview=catalog.bootstrap_snapshot(r['code'],db=c,_for_serialization=True)
                         else:stage='ready' if legacy_playlist!='[]' else 'waiting'
                     elif catalog is not None:
                         row=c.execute('SELECT revision FROM media.android_playlist_revisions WHERE device=?',(r['code'],)).fetchone()
@@ -16658,6 +16838,11 @@ class Handler(BaseHTTPRequestHandler):
                 if bootstrap_preview is not None:
                     # Display-only manifest. It is never a playback grant or
                     # a replacement for the published revision used by APIs.
+                    if bootstrap_preview:
+                        for rows in bootstrap_preview.get('items',{}).values():
+                            for item in rows:
+                                direct=media_delivery.direct_artwork(item.pop('logo',None))
+                                if direct:item['logo']=direct
                     result['bootstrap_snapshot']=bootstrap_preview
                 if bootstrap_ready_revision is not None:
                     result['bootstrap_ready_revision']=bootstrap_ready_revision
@@ -16707,6 +16892,10 @@ class Handler(BaseHTTPRequestHandler):
                                         values.extend(raw[:4] if isinstance(raw,list) else (raw,))
                                     for raw in values:
                                         if not isinstance(raw,str):continue
+                                        safe=media_delivery.direct_artwork(raw,backdrop=wide)
+                                        if safe:
+                                            item[field]=safe
+                                            break
                                         # Warm only one visible page. Other rows
                                         # resolve artwork on demand by legacy_index.
                                         if index<60:
@@ -16714,10 +16903,6 @@ class Handler(BaseHTTPRequestHandler):
                                             if thumb:
                                                 item[ticket_field]=thumb
                                                 break
-                                        safe=static_artwork_url(raw,tmdb=True)
-                                        if safe and safe.scheme=='https':
-                                            item[field]=safe.geturl()
-                                            break
                 return self.send(200,result)
             if path=='/api/admin/client-groups':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
@@ -16982,6 +17167,7 @@ class Handler(BaseHTTPRequestHandler):
         except mac_password.TooManyAttempts as e:
             return self.send(429,{'error':str(e)},headers={'Retry-After':'900'})
         except PermissionError as e:return self.send(403,{'error':str(e)[:150]})
+        except ApiRateLimited as e:return self.reply_api_rate(e)
         except TemporaryCatalogError as e:
             if e.status==429 and path in ('/api/admin/monthly','/api/admin/update'):
                 return self.send(429,{'error':'Provedor temporariamente indisponível'},
@@ -16996,6 +17182,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:return self.send(500,{'error':'Erro interno'})
 
 if __name__=='__main__':
+    logging.basicConfig(level=app_log_level(),format='%(levelname)s %(name)s %(message)s')
     if RAILWAY and not VOLUME:raise SystemExit('Anexe um volume persistente ao serviço em /data.')
     DB.parent.mkdir(parents=True,exist_ok=True)
     if len(PASSWORD)<12:raise SystemExit('Defina WV_ADMIN_PASSWORD com pelo menos 12 caracteres.')

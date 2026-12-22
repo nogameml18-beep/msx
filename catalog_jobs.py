@@ -1,5 +1,7 @@
 """Experimental persistent import queue for authorized M3U catalogs."""
+from collections import OrderedDict
 import contextlib
+import copy
 import hashlib
 import json
 import logging
@@ -269,9 +271,45 @@ class _BootstrapFold:
                                 for kind,labels in self.labels.items()})
 
 
+class BootstrapManifestCache:
+    """Memoize display-only parsing, never existence, selection, or authorization."""
+    def __init__(self):
+        try:self.ttl=max(300,min(900,int(os.getenv('WV_BOOTSTRAP_METADATA_TTL_SECONDS','600'))))
+        except ValueError:self.ttl=600
+        self.lock=threading.Lock()
+        self.entries=OrderedDict()
+        self.weight=0
+
+    def read(self,owner,job,revision,payload):
+        # A running job may write under the same revision. Use its exact
+        # current DB value only after all live eligibility checks.
+        if len(payload)>64000:return json.loads(payload)
+        key=(owner,job,revision,hashlib.sha256(payload.encode('utf-8')).digest())
+        now=time.monotonic()
+        with self.lock:
+            hit=self.entries.pop(key,None)
+            if hit:
+                if now<hit[0]:
+                    self.entries[key]=hit
+                    return hit[2]
+                self.weight-=hit[1]
+        value=json.loads(payload)
+        with self.lock:
+            prior=self.entries.pop(key,None)
+            if prior:self.weight-=prior[1]
+            size=len(payload)*4
+            self.entries[key]=(now+self.ttl,size,value)
+            self.weight+=size
+            while len(self.entries)>128 or self.weight>4*1024*1024:
+                _,old=self.entries.popitem(last=False)
+                self.weight-=old[1]
+        return value
+
+
 class CatalogJobs:
     def __init__(self,path,opener=open_catalog,*,complete_xtream=False):
         self.store=CatalogStore(path)
+        self._bootstrap_manifests=BootstrapManifestCache()
         self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)
         self.scoped_provider_urls=None
@@ -505,18 +543,53 @@ class CatalogJobs:
             for row in rows:
                 row.update(self._panel_failure(db,row['id']))
         return [dict(r,selected=r['id']==selected) for r in rows]
-    def android_playlist_snapshot(self,device,*,active=True):
+    def android_playlist_snapshot(self,device,*,active=True,ready_only=False):
         with self.store.connect() as db:
             db.execute('BEGIN')
             counter=db.execute('SELECT revision FROM android_playlist_revisions WHERE device=?',(device,)).fetchone()
             revision=counter[0] if counter else 0
             if not active:return [],revision,None,'',False,False
+            if ready_only:
+                return self._published_playlist_snapshot(db,device,revision)
             rows=self._playlist_rows(db,device)
             selected=next((r['id'] for r in rows if r['selected']),None)
             choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
             primary_removed=bool(db.execute('SELECT 1 FROM removed_primary WHERE device=?',(device,)).fetchone())
             catalog=self._active(db,selected) if selected else None
             return rows,revision,selected,(catalog['id'] if catalog else ''),bool(choice and choice[0]=='!tv-detached'),primary_removed
+    @staticmethod
+    def _published_playlist_snapshot(db,device,revision):
+        choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(device,)).fetchone()
+        removed=bool(db.execute('SELECT 1 FROM removed_primary WHERE device=?',(device,)).fetchone())
+        detached=bool(choice and choice[0]=='!tv-detached')
+        rows=[]
+        selected,selected_revision=None,''
+        # Bootstrap only exposes ready lists. Safely derive the current rows
+        # from published slots and tombstones without per-slot job queries.
+        for row in db.execute("""WITH slots(id,name,created,primary_slot) AS (
+                SELECT ?,'Lista principal',0,1
+                UNION ALL SELECT id,name,created,0 FROM device_playlists WHERE device=?
+            )
+            SELECT s.id,s.name,
+                   CASE WHEN d.owner IS NOT NULL THEN NULL ELSE v.count END AS count,
+                   CASE WHEN d.owner IS NOT NULL THEN 'xtream' ELSE 'm3u' END AS mode,
+                   COALESCE(d.revision,v.id) AS revision
+            FROM slots s
+            LEFT JOIN direct_playlists d ON d.owner=s.id
+            LEFT JOIN catalog_active a ON a.owner=s.id
+            LEFT JOIN catalog_versions v ON v.storage_id=a.version AND v.owner=s.id AND v.state='ready'
+            WHERE (d.owner IS NOT NULL OR v.id IS NOT NULL)
+              AND (s.primary_slot=0 OR NOT EXISTS(SELECT 1 FROM removed_primary p WHERE p.device=s.id))
+              AND (s.primary_slot=1 OR NOT EXISTS(SELECT 1 FROM catalog_playlist_tombstones t WHERE t.owner=s.id))
+            ORDER BY s.primary_slot DESC,s.created,s.id""",(device,device)):
+            item=dict(row)
+            catalog_revision=item.pop('revision')
+            if not detached and (selected is None or choice and item['id']==choice[0]):
+                selected,selected_revision=item['id'],catalog_revision
+            rows.append(dict(item,ready=True,state='ready'))
+        for row in rows:row['selected']=row['id']==selected
+        return rows,revision,selected,selected_revision,detached,removed
+
     def selected_owner(self,device):
         with self.store.connect() as db:
             return self._selected_owner(db,device)
@@ -638,12 +711,12 @@ class CatalogJobs:
                     ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist""",(owner,owner))
         db.execute('DELETE FROM catalog_activation_jobs WHERE job=?',(job['id'],))
 
-    def bootstrap_snapshot(self,device,*,db=None):
+    def bootstrap_snapshot(self,device,*,db=None,_for_serialization=False):
         """Ready-to-draw data for a caller that already verified its license."""
         if db is None:
             with self.store.connect() as reader:
                 reader.execute('BEGIN')
-                return self.bootstrap_snapshot(device,db=reader)
+                return self.bootstrap_snapshot(device,db=reader,_for_serialization=_for_serialization)
         with contextlib.nullcontext(db):
             owner=self._selected_owner(db,device)
             if owner is None or self._active(db,owner):return None
@@ -662,9 +735,9 @@ class CatalogJobs:
                 'SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,wanted['owner'])).fetchone():return None
             row=db.execute('SELECT revision,payload FROM catalog_import_bootstrap WHERE job=?',(wanted['id'],)).fetchone()
             if not row:return None
-            data=json.loads(row['payload'])
+            data=self._bootstrap_manifests.read(wanted['owner'],wanted['id'],row['revision'],row['payload'])
             if not any(data['items'].values()):return None
-            return dict(data,sync_id=wanted['id'],sync_revision=row['revision'])
+            return dict(data if _for_serialization else copy.deepcopy(data),sync_id=wanted['id'],sync_revision=row['revision'])
 
     def _write_bootstrap(self,job,revision,fold):
         with self.store.connect() as db:

@@ -139,6 +139,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.http.body_stats()['reserved_bytes'],0)
         self.assertEqual(self.post('/api/device/register',{})[0],200)
 
+    def test_episode_wire_cap_uses_utf8_and_preserves_both_shapes(self):
+        from unittest.mock import patch
+        rows=[{'name':'Ação · edição 漢字','id':1},{'name':'Episódio 2','id':2}]
+        version='a'*32
+        for key in (None,version):
+            exact=server.encode_episode_response(rows,key)
+            self.assertGreater(len(exact),len(exact.decode()))
+            with patch.object(server,'EPISODE_RESPONSE_LIMIT',len(exact)):
+                self.assertEqual(server.encode_episode_response(rows,key),exact)
+                self.assertEqual(json.loads(exact),rows if key is None else {'version':version,'items':rows})
+            with patch.object(server,'EPISODE_RESPONSE_LIMIT',len(exact)-1):
+                self.assertIsNone(server.encode_episode_response(rows,key))
+
     def test_m3u_episode_api_is_scoped_and_omits_duplicate_variants_and_playback_urls(self):
         _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
         _,device,_=self.post('/api/device/register',{})
@@ -156,6 +169,12 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertEqual([(e['seq'],e['name']) for e in result['items']],[(2,'Piloto'),(3,'Segundo')])
         self.assertNotIn('https://example.invalid',json.dumps(result))
+        from unittest.mock import patch
+        with patch.object(server,'EPISODE_RESPONSE_LIMIT',120):
+            oversized,payload,_=self.post(path,request)
+            self.assertEqual((oversized,payload['error_code']),(413,'episode_payload_limit'))
+            self.assertNotIn('items',payload)
+            self.assertEqual(self.post(path,dict(request,token='bad'))[0],401)
         self.assertEqual(self.post(path,dict(request,version='0'*32))[0],404)
         self.assertEqual(self.post(path,dict(request,token='bad'))[0],401)
         self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
@@ -362,7 +381,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(get('/admin/diagnostics',reseller)[0],403)
         job=server.CATALOG_V3.enqueue('AABBCCDDEE','https://example.invalid/catalog')
         st,body,cache=get(path,admin)
-        self.assertEqual(st,200);self.assertEqual(cache,'no-store')
+        self.assertEqual(st,200);self.assertEqual(cache,'private, no-store')
         data=json.loads(body)
         self.assertTrue(data['database']);self.assertTrue(data['catalog'])
         self.assertEqual(data['queued'],1);self.assertEqual(data['running'],0)
