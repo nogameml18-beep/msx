@@ -81,9 +81,10 @@ class AndroidBridgePlatformTests(unittest.TestCase):
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(page.locator('#wvAndroidEntryStatus')).to_contain_text('remotamente')
         expect(page.locator('#wvDetachedEntry')).to_have_count(0)
-        self.assertEqual(page.evaluate("localStorage.wv_android_mac_v1"),'B2:10:20:30:40:50')
+        # A faster bootstrap can reload while the remote-logout banner is
+        # already visible. Wait on the persisted values across navigation.
         key='wv_bootstrap_v1:wv_device_token:'+self.code
-        self.assertEqual(page.evaluate('k=>JSON.parse(localStorage.getItem(k)).last_force_logout_handled_at',key),session)
+        page.wait_for_function("x=>{try{return localStorage.wv_android_mac_v1===x.mac && JSON.parse(localStorage.getItem(x.key)).last_force_logout_handled_at===x.session}catch(e){return false}}", arg={'mac':'B2:10:20:30:40:50','key':key,'session':session})
         self.assertIsNone(server.CATALOG_V3.selected_owner(self.code))
         page.reload()
         expect(page.locator('#wvAndroidEntryStatus')).to_contain_text('remotamente')

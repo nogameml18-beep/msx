@@ -7,6 +7,7 @@ import re
 import tempfile
 import threading
 import time
+from tv_browser_test_setup import browser_artwork_namespace
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -23,7 +24,7 @@ from catalog_jobs import CatalogJobs
 
 TOTAL = 2140
 SPLIT = 1200
-ORIGIN = 'https://cdn.example.invalid/'
+ORIGIN = 'https://art.example.org/fixtures/'
 
 
 def fixture_rows(kind, now):
@@ -46,6 +47,7 @@ class VodVirtualCatalogTests(unittest.TestCase):
     def setUp(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
+        stack.enter_context(browser_artwork_namespace())
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         now = int(time.time())
         rows = {k:fixture_rows(k,now) for k in ('movie','series')}

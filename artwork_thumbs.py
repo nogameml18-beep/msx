@@ -14,6 +14,7 @@ from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from home_snapshot import public_art
 from tv_media_relay import public_addresses
+from media_delivery import EGRESS, thumbnail_enabled
 
 PREFIX='/api/device/artwork-thumb/'
 TOKEN=re.compile(r'[A-Za-z0-9_-]{32}')
@@ -190,6 +191,7 @@ class ArtworkThumbs:
         self.capacity,self.bytes_limit,self.fetch,self.clock=capacity,bytes_limit,fetch,clock
 
     def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False):
+        if not thumbnail_enabled() or not EGRESS.allows(1):return ''
         target=provider_url(url,credentials,tmdb=tmdb)
         if target is None:return ''
         key=(target.geturl(),(960,540) if backdrop else (185,278),scope)

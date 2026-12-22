@@ -142,7 +142,8 @@ class XtreamDirect:
         self.secret=secrets.token_bytes(32)
         self.cache=OrderedDict()
         self.vod_indexes=OrderedDict()
-        self.vod_epoch=0
+        self.vod_flights={}
+        self.vod_waiters=0
         self.vod_build_slots=threading.BoundedSemaphore(2)
         self.cache_bytes=cache_bytes
         self.ttl=ttl
@@ -207,9 +208,13 @@ class XtreamDirect:
         return int(raw) if re.fullmatch(r'[1-9][0-9]{0,10}',raw) and int(raw)<=253402300799 else None
 
     def _invalidate_locked(self,owner):
-        self.vod_epoch+=1
         for key in list(self.vod_indexes):
             if key[0]==owner:self.vod_indexes.pop(key)
+        for key,flight in list(self.vod_flights.items()):
+            if key[0]==owner:
+                self.vod_flights.pop(key)
+                flight['invalidated']=True
+                flight['event'].set()
         for key in list(self.cache):
             if key[0]==owner:
                 _,raw=self.cache.pop(key);self.used-=len(raw);self.metrics['invalidations']+=1
@@ -430,6 +435,59 @@ class XtreamDirect:
         if snapshot is not None:total=snapshot[1]
         return {'version':revision,'items':selected,'count':total,'next':offset+limit if offset+limit<total else None}
 
+    def _compiled_vod(self,key,build):
+        """Bounded single-flight index, still requiring live owner authorization."""
+        owner,revision,_=key
+        with self.lock:
+            self._check_cache_owner(owner,revision)
+            cached=self.vod_indexes.get(key)
+            if cached and time.monotonic()-cached[0]<min(self.ttl,90):
+                self.vod_indexes.move_to_end(key)
+                return cached[1:]
+            flight=self.vod_flights.get(key)
+            leader=flight is None
+            if leader:
+                if len(self.vod_flights)>=6:raise ValueError('Catálogo ocupado; tente novamente')
+                flight={'event':threading.Event(),'invalidated':False,'result':None}
+                self.vod_flights[key]=flight
+            else:
+                if self.vod_waiters>=24:raise ValueError('Catálogo ocupado; tente novamente')
+                self.vod_waiters+=1
+        if not leader:
+            try:
+                if not flight['event'].wait(1):
+                    raise ValueError('Catálogo em preparação; tente novamente')
+                with self.lock:
+                    self._check_cache_owner(owner,revision)
+                    if flight['invalidated']:raise ValueError('Lista atualizada; tente novamente')
+                    result=flight['result']
+                if result is None:raise ValueError('Conteúdos Xtream indisponíveis')
+                return result
+            finally:
+                with self.lock:self.vod_waiters-=1
+        try:
+            if not self.vod_build_slots.acquire(timeout=1):
+                raise ValueError('Catálogo ocupado; tente novamente')
+            try:
+                with self.lock:
+                    self._check_cache_owner(owner,revision)
+                    if flight['invalidated']:raise ValueError('Lista atualizada; tente novamente')
+                result=build()
+            finally:self.vod_build_slots.release()
+            with self.lock:
+                self._check_cache_owner(owner,revision)
+                if flight['invalidated']:raise ValueError('Lista atualizada; tente novamente')
+                if result[3] is not None:
+                    self.vod_indexes[key]=(time.monotonic(),*result)
+                    self.vod_indexes.move_to_end(key)
+                    while len(self.vod_indexes)>2:self.vod_indexes.popitem(last=False)
+                flight['result']=result
+            return result
+        finally:
+            with self.lock:
+                if self.vod_flights.get(key) is flight:self.vod_flights.pop(key)
+                flight['event'].set()
+
     def vod_browse(self,owner,revision,source,kind,category=None,*,order='az',query='',offset=0,
                    limit=60,recent_only=False,parental_filter=False,adult_category_open=False,release_year=None,relay_art=False):
         """Return one sorted window of permitted VOD; never sign the whole catalogue."""
@@ -443,15 +501,7 @@ class XtreamDirect:
         now=int(time.time())
 
         def read_index():
-            with self.lock:
-                self._check_cache_owner(owner,revision)
-                cached=self.vod_indexes.get(key)
-                epoch=self.vod_epoch
-                if cached and time.monotonic()-cached[0]<min(self.ttl,90):
-                    self.vod_indexes.move_to_end(key)
-                    return cached[1:]
             names={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
-            if category is not None and category not in names:raise ValueError('Categoria não autorizada')
             try:bulk=self._cached(owner,revision,source,action)
             except (OSError,ValueError):bulk=None
             if not isinstance(bulk,list):
@@ -470,13 +520,8 @@ class XtreamDirect:
             # Some providers return [] to the unfiltered call but serve actual categories.
             all_rows=[r for rows in groups.values() for r in rows]
             if not all_rows and names:return names,None,{},None
-            with self.lock:
-                if epoch!=self.vod_epoch:raise ValueError('Lista atualizada; tente novamente')
-                compiled=dict(family=[r for r in all_rows if r['category'] not in adult_ids],
-                              adult=adult_ids,orders=OrderedDict())
-                self.vod_indexes[key]=(time.monotonic(),names,all_rows,groups,compiled)
-                self.vod_indexes.move_to_end(key)
-                while len(self.vod_indexes)>2:self.vod_indexes.popitem(last=False)
+            compiled=dict(family=[r for r in all_rows if r['category'] not in adult_ids],
+                          adult=adult_ids,orders=OrderedDict())
             return names,all_rows,groups,compiled
 
         def make_row(raw,names,group):
@@ -526,11 +571,15 @@ class XtreamDirect:
                     except ValueError:continue
             return row
 
-        # Bound simultaneous normalization of large upstream JSON responses.
-        if not self.vod_build_slots.acquire(timeout=1.0):
-            raise ValueError('Catálogo ocupado; tente novamente')
-        try:names,all_rows,groups,compiled=read_index()
-        finally:self.vod_build_slots.release()
+        # A bad category request cannot poison compilation for valid peers.
+        if category is not None:
+            with self.lock:
+                self._check_cache_owner(owner,revision)
+                cached=self.vod_indexes.get(key)
+                names=cached[1] if cached and time.monotonic()-cached[0]<min(self.ttl,90) else None
+            if names is None:names={c['id'] for c in self.categories(owner,revision,source,kind)}
+            if category not in names:raise ValueError('Categoria não autorizada')
+        names,all_rows,groups,compiled=self._compiled_vod(key,read_index)
         if category is not None and category not in names:raise ValueError('Categoria não autorizada')
         adult_ids=compiled['adult'] if compiled else frozenset(ident for ident,name in names.items() if adult_category(name))
         adult=adult_ids if parental_filter else frozenset()

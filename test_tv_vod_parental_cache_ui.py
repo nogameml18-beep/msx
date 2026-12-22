@@ -4,6 +4,7 @@ import io
 import json
 import re
 import time
+from tv_browser_test_setup import browser_artwork_namespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs,urlsplit
@@ -20,6 +21,7 @@ EXCLUDED = re.compile(r'Luar no jardim|Luar na cozinha')
 HEIGHTS = ((960,540),(1280,720),(1920,1080))
 
 
+@browser_artwork_namespace()
 class CatalogCacheAndGuardTests(unittest.TestCase):
     fixture = test_tv_live_controls.LiveTvControlsTests
     setUp = fixture.setUp
@@ -52,15 +54,15 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
                     for n,title in enumerate(titles,1):
                         rows.append({field:cid*100+n,'category_id':str(cid),'name':title,
                                      'added':str(now-n),'year':'2025',
-                                     'stream_icon':f'https://art.example.invalid/{cid}-{n}.svg',
-                                     'cover':f'https://art.example.invalid/{cid}-{n}.svg',
+                                     'stream_icon':f'https://art.example.org/fixtures/{cid}-{n}.svg',
+                                     'cover':f'https://art.example.org/fixtures/{cid}-{n}.svg',
                                      'rating':'10' if cid in (13,14) else '6.8'})
                 requested = q.get('category_id',[''])[0]
                 if requested:
                     rows = [r for r in rows if r['category_id']==requested]
             elif action in ('get_vod_info','get_series_info'):
                 rows = {'info':{'plot':'Uma visita em família.', 'releasedate':'2025-09-05',
-                                'backdrop_path':['https://art.example.invalid/landscape.svg']}}
+                                'backdrop_path':['https://art.example.org/fixtures/landscape.svg']}}
             else:
                 with original(url) as data:
                     yield data
@@ -79,7 +81,7 @@ class CatalogCacheAndGuardTests(unittest.TestCase):
             route.fulfill(content_type='image/svg+xml',body=
                 f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">'
                 '<rect width="100%" height="100%" fill="#452573"/></svg>')
-        page.route('https://art.example.invalid/**',art)
+        page.route('https://art.example.org/fixtures/**',art)
         page.goto(self.tv_origin+'/tv?from=msx',wait_until='domcontentloaded')
         expect(page.locator('.homeHero h1')).to_be_visible()
         expect(page.locator('#wvHomePreload')).to_have_count(0, timeout=5500)

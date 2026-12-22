@@ -327,10 +327,10 @@ def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
             return handler.send(403, {'error': 'Dispositivo sem licença ativa'}, headers=headers)
     start = path.endswith('/start')
     refresh = start and body.get('refresh') is True
-    if not handler.rate(('catalog-sync', code), 100, 60):
-        return handler.send(429, {'error': 'Aguarde antes de verificar novamente'}, headers={**headers, 'Retry-After': '2'})
-    if refresh and not handler.rate(('catalog-sync-refresh', code), 3, 60):
-        return handler.send(429, {'error': 'Aguarde antes de atualizar novamente'}, headers={**headers, 'Retry-After': '10'})
+    handler.require_api_rate('sync',code)
+    if refresh:
+        handler.require_api_rate('sync_refresh')
+        handler.require_api_rate('sync_refresh',code)
     try:
         return handler.send(200, catalog_sync(catalog, code, start=start, refresh=refresh, cache_first=body.get('cache_first') is True), headers=headers)
     except Exception as error:

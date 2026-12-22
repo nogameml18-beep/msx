@@ -21,20 +21,21 @@ class RelayProtocolTests(unittest.TestCase):
 
     def test_official_preflight_head_and_range_are_logged_without_ticket(self):
         path,payload,calls=self.issued()
-        with patch('builtins.print') as log:
+        with self.assertLogs('whovision',level='INFO') as log:
             headers={'Origin':'https://msx.benzac.de','Sec-Fetch-Site':'cross-site'}
             status,body,res=self.exchange('OPTIONS',path,extra={**headers,
                 'Access-Control-Request-Method':'GET','Access-Control-Request-Headers':'range'})
             self.assertEqual((status,body),(204,b''))
             self.assertEqual(res['Access-Control-Allow-Origin'],headers['Origin'])
             self.assertIn('Range',res['Access-Control-Allow-Headers'])
+            self.assertEqual(res['Access-Control-Max-Age'],'86400')
             self.assertFalse(calls)
             status,body,res=self.exchange('HEAD',path,extra={**headers,'Range':'bytes=10-25'})
             self.assertEqual((status,body),(206,b''))
             self.assertEqual((int(res['Content-Length']),res['Content-Range']),(16,'bytes 10-25/4096'))
             self.assertEqual(res['Content-Type'],'video/mp4')
             self.assertEqual(self.exchange('GET',path,extra={**headers,'Range':'bytes=10-25'})[:2],(206,payload[10:26]))
-        printed=str(log.call_args_list)
+        printed=' '.join(log.output)
         self.assertIn('HEAD',printed)
         self.assertIn('OPTIONS',printed)
         self.assertIn('GET',printed)
@@ -63,12 +64,12 @@ class RelayProtocolTests(unittest.TestCase):
 
     def test_cross_origin_and_bad_range_fail_with_stage_not_silence(self):
         path,_,calls=self.issued()
-        with patch('builtins.print') as log:
+        with self.assertLogs('whovision',level='INFO') as log:
             self.assertEqual(self.exchange('OPTIONS',path,extra={'Origin':'https://outside.invalid',
                 'Sec-Fetch-Site':'cross-site','Access-Control-Request-Method':'GET'})[0],403)
             self.assertEqual(self.exchange('GET',path,extra={'Range':'bytes=bad'})[0],416)
         self.assertFalse(calls)
-        printed=str(log.call_args_list)
+        printed=' '.join(log.output)
         self.assertIn('CORS_REJECTED',printed)
         self.assertIn('RANGE_REJECTED',printed)
         self.assertNotIn(path,printed)

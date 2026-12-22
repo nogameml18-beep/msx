@@ -699,10 +699,13 @@ class CatalogStore:
                 for group in groups:group['adult']=adult_category(group['name'])
             args=[storage,kind]
             clauses=['i.version=?','i.kind=?']
+            catalog_total=sum(g['count'] for g in groups if not g.get('adult'))
+            selected=None
             restricted=parental_filter and (category in (None,'') or not adult_category_open or bool(query) or recent_only)
             if restricted:clauses.append('NOT wv_adult_category(i.category)')
             if category not in (None,''):
-                if category not in {g['id'] for g in groups}:raise ValueError('Categoria não autorizada')
+                selected=next((g for g in groups if g['id']==category),None)
+                if selected is None:raise ValueError('Categoria não autorizada')
                 clauses.append('i.category=?');args.append(category)
             if recent_only:
                 recent_category=' AND category=?' if parental_filter and category not in (None,'') else ''
@@ -710,21 +713,27 @@ class CatalogStore:
                 clauses.append('i.seq IN (SELECT seq FROM catalog_items WHERE version=? AND kind=?'+recent_category+safe_recent+' ORDER BY seq DESC LIMIT 96)')
                 args.extend((storage,kind))
                 if recent_category:args.append(category)
-            for term in re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE):
+            terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
+            for term in terms:
                 clauses.append('instr(m.search_name,?)>0');args.append(term)
             source=' FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE '+' AND '.join(clauses)
-            total=db.execute('SELECT COUNT(*)'+source,args).fetchone()[0]
+            if terms or recent_only:
+                total=db.execute('SELECT COUNT(*)'+source,args).fetchone()[0]
+            elif selected is not None:
+                total=0 if restricted and selected.get('adult') else selected['count']
+            else:
+                # Aggregates and memberships are published atomically.
+                total=catalog_total
             # Ordinary playlists do not declare date added or rating. Keep the newest listed
             # entries first for Recém adicionados and report the missing metadata honestly.
             window=max(0,min(limit,total-offset))
             sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,"
                  "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_vod_year(m.name) AS year"
                  +(",i.private_logo AS _relay_logo,(SELECT info FROM catalog_provider_metadata p WHERE p.version=i.version AND p.seq=i.seq) AS _art_metadata" if relay_art else ""))
-            rows=[dict(r) for r in db.execute(sql+source+' ORDER BY '+sorts[order]+' LIMIT ? OFFSET ?',(*args,window,offset))]
+            rows=[dict(r) for r in db.execute(sql+source+' ORDER BY '+sorts[order]+' LIMIT ? OFFSET ?',(*args,window,offset))] if window else []
             if relay_art:self._relay_backdrops(rows)
             if parental_filter:
                 for row in rows:row['adult']=adult_category(row['category'])
-            catalog_total=sum(g['count'] for g in groups if not g.get('adult'))
             category_props={}
             if category_keys:
                 for row in groups:row['cat_key']=catalog_category_key(owner,version,kind,row['id'])

@@ -5,6 +5,17 @@ focus, artwork failure, and the reveal themselves.
 """
 
 
+
+BROWSER_ART_ORIGIN = 'https://art.example.org/fixtures/'
+
+
+def browser_artwork_namespace():
+    """Explicit synthetic CDN namespace; Playwright supplies every image."""
+    import os
+    from unittest.mock import patch
+    return patch.dict(os.environ, {'WV_DIRECT_ARTWORK_ORIGINS': BROWSER_ART_ORIGIN})
+
+
 def select_startup_profile(page):
     page.add_init_script("""
     (() => {

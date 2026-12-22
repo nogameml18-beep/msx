@@ -137,29 +137,29 @@ class NativeVodTests(unittest.TestCase):
     def test_diagnostics_never_log_query_or_credentials(self):
         body=dict(event='watch',msx_bridge_status='missing_parent',window_is_top=True,
                   handoff_mode='backend_msx_return',referrer='https://msx.benzac.de/movie/user/secret?password=hidden')
-        with patch('builtins.print') as log:
+        with self.assertLogs('whovision',level='INFO') as log:
             status,_,_=self.exchange('POST','/api/device/msx/diagnostic',body,extra={
                 'User-Agent':'Mozilla/5.0 (AFTMM) Chrome/108.0 https://provider.invalid/movie/user/secret'})
         self.assertEqual(status,200)
-        value=str(log.call_args_list)
+        value=' '.join(log.output)
         self.assertIn('fire_tv',value)
         self.assertIn('missing_parent',value)
         for text in ('provider.invalid','hidden','password','secret'):self.assertNotIn(text,value)
 
     def test_web_remux_telemetry_does_not_require_parent(self):
         body=dict(event='watch',msx_bridge_status='not_required',window_is_top=True,handoff_mode='web_remux')
-        with patch('builtins.print') as log:
+        with self.assertLogs('whovision',level='INFO') as log:
             self.assertEqual(self.post('msx/diagnostic',body)[0],200)
             self.assertEqual(self.post('msx/diagnostic',dict(body,handoff_mode='backend_msx_return'))[0],400)
-        self.assertIn('not_required',str(log.call_args_list))
+        self.assertIn('not_required',' '.join(log.output))
 
     def test_android_native_telemetry_does_not_require_tvx_parent(self):
         body = dict(event='open', msx_bridge_status='not_required', window_is_top=True,
                     handoff_mode='android_native_bridge')
-        with patch('builtins.print') as log:
+        with self.assertLogs('whovision',level='INFO') as log:
             self.assertEqual(self.post('msx/diagnostic', body)[0], 200)
             self.assertEqual(self.post('msx/diagnostic', dict(body, handoff_mode='direct_tvx_plugin'))[0], 400)
-        self.assertIn('android_native_bridge', str(log.call_args_list))
+        self.assertIn('android_native_bridge', ' '.join(log.output))
 
     def test_m3u_direct_redirect_and_range_status_without_cookie(self):
         origin,payload,calls=self.native_fixture()

@@ -131,6 +131,76 @@ class MultiplatformTests(unittest.TestCase):
         self.assertEqual(self.request('POST',route,{'playlist_id':code},cookie=cookie)[0],200)
 
 
+    def test_cached_preview_requires_current_owner_license_and_published_selection(self):
+        self.start_http()
+        jobs=CatalogJobs(self.root/'catalog.db')
+        self.addCleanup(jobs.close)
+        server.CATALOG_V3=jobs
+        _,device,_=self.request('POST','/api/device/register',{})
+        _,foreign,_=self.request('POST','/api/device/register',{})
+        mac,code,token=(device[k] for k in ('mac','code','token'))
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())+86400,code))
+        queued=jobs.enqueue(code,'https://fixture.invalid/list.m3u')
+        def set_manifest(name):
+            data={'partial':True,'items':{'movie':[{'kind':'movie','name':name}], 'series':[]}}
+            with jobs.store.connect() as db:
+                db.execute('INSERT OR REPLACE INTO catalog_import_bootstrap VALUES (?,?,?)',
+                           (queued['id'],'same-version',json.dumps(data)))
+        def status(t=token):
+            return self.request('POST','/api/device/status',{'token':t,'entry_diagnostics':True,'bootstrap_preview':True})
+        def boot(t=token):
+            return self.request('GET',f'/api/device/bootstrap?mac={mac}&platform=android_tv',bearer=t)
+        set_manifest('Primeira versão')
+        for _ in range(2):
+            self.assertEqual(status()[1]['bootstrap_snapshot']['items']['movie'][0]['name'],'Primeira versão')
+        self.assertEqual(len(jobs._bootstrap_manifests.entries),1)
+        self.assertNotIn('bootstrap_snapshot',status(foreign['token'])[1])
+        self.assertEqual(boot(foreign['token'])[0],401)
+        set_manifest('Nova versão')
+        self.assertEqual(status()[1]['bootstrap_snapshot']['items']['movie'][0]['name'],'Nova versão')
+        _,_,session=self.request('POST','/api/admin/login',{'email':'admin@example.test','password':server.PASSWORD})
+        route=f'/api/admin/devices/{mac}/actions'
+        cookie=session.split(';')[0]
+        self.assertEqual(self.request('POST',route,{'action':'block'},cookie=cookie)[0],200)
+        self.assertEqual((status()[1]['status'],boot()[1]['status']),('blocked','blocked'))
+        self.assertNotIn('bootstrap_snapshot',status()[1])
+        self.assertEqual(self.request('POST',route,{'action':'unblock'},cookie=cookie)[0],200)
+        self.assertIn('bootstrap_snapshot',status()[1])
+        jobs.detach_playlist(code)
+        self.assertNotIn('bootstrap_snapshot',status()[1])
+        self.assertTrue(boot()[1]['playlist_detached'])
+        with server.connect() as db:
+            db.execute('DELETE FROM devices WHERE code=?',(code,))
+        self.assertEqual((status()[0],boot()[0]),(401,401))
+
+    def test_ready_only_snapshot_tracks_rename_switch_and_removal(self):
+        jobs=CatalogJobs(self.root/'catalog.db')
+        self.addCleanup(jobs.close)
+        code='AB0123CDEF'
+        m3u=b'#EXTM3U\n#EXTINF:-1,Canal\nhttps://fixture.invalid/live/1.ts\n'
+        jobs.store.import_stream(code,io.BytesIO(m3u))
+        second=jobs.add_playlist(code,'Outra','https://fixture.invalid/list.m3u')['playlist']
+        jobs.store.import_stream(second,io.BytesIO(m3u))
+        def matches():
+            actual=jobs.android_playlist_snapshot(code,ready_only=True)
+            expected=jobs.android_playlist_snapshot(code)
+            def public(rows):
+                return [tuple(row[key] for key in ('id','name','count','mode','selected')) for row in rows if row['ready']]
+            self.assertEqual(public(actual[0]),public(expected[0]))
+            self.assertEqual(actual[1:],expected[1:])
+            return actual
+        self.assertEqual(matches()[2],code)
+        jobs.select_playlist(code,second)
+        self.assertEqual(matches()[2],second)
+        with jobs.store.connect() as db:
+            db.execute('UPDATE device_playlists SET name=? WHERE id=?',('Renomeada',second))
+        self.assertIn('Renomeada',[r['name'] for r in matches()[0]])
+        jobs.remove_playlist(code,second)
+        self.assertEqual(matches()[2],code)
+        jobs.detach_playlist(code)
+        self.assertIsNone(matches()[2])
+
     def test_reseller_renewal_is_owner_scoped_and_idempotent(self):
         self.start_http()
         _,owned,_=self.request('POST','/api/device/register',{})

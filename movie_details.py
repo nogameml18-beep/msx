@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPSHandler, Request, build_opener
 
 from home_curator import _FixedHostRedirects, title_key
+from public_metadata_cache import PUBLIC_METADATA
 
 _YEAR=re.compile(r'(?:18|19|20|21)\d{2}')
 _TITLE_YEAR=re.compile(r'[\[(]((?:18|19|20|21)\d{2})[\])]')
@@ -500,6 +501,8 @@ class Metadata:
         def fetch(deadline):
             cached=disk()
             if cached:return cached
+            shared=public_tmdb_art(PUBLIC_METADATA.get(cache_key))
+            if shared:return shared
             if series:
                 doc=self._request('search/tv',{'query':query,'include_adult':'false',
                                   **({'first_air_date_year':year} if year else {})},deadline)
@@ -511,7 +514,9 @@ class Metadata:
             else:
                 _,candidate=self._exact_movie(query,year,deadline)
             poster=image(candidate.get('poster_path'),'w185') if candidate else ''
-            if poster:disk(poster)
+            if poster:
+                disk(poster)
+                PUBLIC_METADATA.put(cache_key,poster)
             return poster or None
         return self._query(('fallback-'+kind,query,year),fetch)
 

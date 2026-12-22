@@ -1,5 +1,6 @@
 from tv_browser_test_setup import expect_catalog_focus
 """Explicit VOD category confirmation with a large list and a delayed category."""
+from tv_browser_test_setup import browser_artwork_namespace
 import unittest
 
 from playwright.sync_api import expect
@@ -7,6 +8,7 @@ from playwright.sync_api import expect
 import test_tv_vod_parental_cache_ui as fixture
 
 
+@browser_artwork_namespace()
 class VodConfirmTests(unittest.TestCase):
     setUp=fixture.CatalogCacheAndGuardTests.setUp
     configure_catalog=fixture.CatalogCacheAndGuardTests.configure_catalog
@@ -43,8 +45,8 @@ class VodConfirmTests(unittest.TestCase):
             else:
                 field='series_id' if action=='get_series' else 'stream_id'
                 data=[{field:str(i+1),'category_id':str(i%5+11),
-                       'name':f'{labels[i%5]} {i+1:05}', 'stream_icon':'https://art.example.invalid/poster.svg',
-                       'cover':'https://art.example.invalid/poster.svg','year':'2025'}
+                       'name':f'{labels[i%5]} {i+1:05}', 'stream_icon':'https://art.example.org/fixtures/poster.svg',
+                       'cover':'https://art.example.org/fixtures/poster.svg','year':'2025'}
                       for i in range(28000)]
                 if 'category_id' in params:
                     data=[item for item in data if item['category_id']==params['category_id'][0]]

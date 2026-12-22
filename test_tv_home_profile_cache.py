@@ -26,7 +26,7 @@ def public_art_provider(url):
     # Make fixture artwork eligible for the same public static-art checks as
     # production, and serve every matching URL locally through Playwright.
     with provider(url) as response:
-        payload = response.read().replace(b'https://art.example.invalid/',
+        payload = response.read().replace(b'https://art.example.org/fixtures/',
                                           b'https://image.tmdb.org/t/p/w500/').replace(b'.svg', b'.jpg')
     yield io.BytesIO(payload)
 
