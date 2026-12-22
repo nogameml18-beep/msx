@@ -18473,18 +18473,33 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,OverflowError) as e:return self.send(400,{'error':str(e)[:150]})
         except Exception:return self.send(500,{'error':'Erro interno'})
 
+def startup_step(stage, fn):
+    # Visible before the stage begins, even if a Railway volume operation
+    # takes too long. No paths, account identifiers or provider credentials.
+    began=time.monotonic()
+    print(json.dumps({'event':'startup','stage':stage,'state':'starting'}),flush=True)
+    try:
+        result=fn()
+    except Exception as exc:
+        print(json.dumps({'event':'startup','level':'error','stage':stage,'state':'failed',
+                          'exception':type(exc).__name__,'elapsed_ms':round((time.monotonic()-began)*1000)}),flush=True)
+        raise
+    print(json.dumps({'event':'startup','stage':stage,'state':'ready','elapsed_ms':round((time.monotonic()-began)*1000)}),flush=True)
+    return result
+
 if __name__=='__main__':
     logging.basicConfig(level=app_log_level(),format='%(levelname)s %(name)s %(message)s')
     if RAILWAY and not VOLUME:raise SystemExit('Anexe um volume persistente ao serviço em /data.')
     DB.parent.mkdir(parents=True,exist_ok=True)
     if len(PASSWORD)<12:raise SystemExit('Defina WV_ADMIN_PASSWORD com pelo menos 12 caracteres.')
-    init()
-    CATALOG_V3=CatalogJobs(DB.parent/'catalog-v3.sqlite3',complete_xtream=True)
+    startup_step('account_schema',init)
+    CATALOG_V3=startup_step('catalog_schema',lambda:CatalogJobs(DB.parent/'catalog-v3.sqlite3',complete_xtream=True))
     CATALOG_V3.artwork_invalidate=ARTWORK_THUMBS.invalidate
     CATALOG_V3.scoped_provider_urls=scoped_provider_urls
     CATALOG_V3.migration_allowed=migration_allowed
     CATALOG_V3.activation_db_path=DB
     CATALOG_V3.activation_commit=lambda db,job:Handler.commit_paid_activation(db,job,CATALOG_V3)
-    provision_provider_identities(); CATALOG_V3.start()
+    startup_step('provider_identities',provision_provider_identities)
+    startup_step('catalog_recovery',CATALOG_V3.start)
     threading.Thread(target=billing_worker,daemon=True,name='billing-closure').start()
-    host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);BoundedHTTPServer((host,port),Handler).serve_forever()
+    host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); http=startup_step('http_listener',lambda:BoundedHTTPServer((host,port),Handler)); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);http.serve_forever()
