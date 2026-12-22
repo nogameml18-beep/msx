@@ -151,6 +151,22 @@ class ActivationTests(unittest.TestCase):
         self.assertTrue(jobs.primary_removed(code))
         self.assertFalse(jobs.store.summary(code)['version'])
 
+    def test_replacing_pending_monthly_source_never_charges_old_intent(self):
+        jobs=server.CATALOG_V3;code=self.device['code'];path='/api/admin/monthly'
+        first=dict(self.monthly,request_id='replace-pending-source-a',m3u_url=URL,server_first=True)
+        status,a,_=self.post(path,first,self.seller);self.assertEqual(status,202,a)
+        second=dict(first,request_id='replace-pending-source-b',m3u_url=URL.replace('fixture-secret','fixture-other'))
+        status,b,_=self.post(path,second,self.seller);self.assertEqual(status,202,b)
+        self.assertNotEqual(a['catalog_sync']['id'],b['catalog_sync']['id'])
+        self.assertEqual(self.state(),(2,0))
+        old=jobs.status(code,a['catalog_sync']['id'],progress_detail=True)
+        self.assertEqual((old['state'],old['error_code']),('failed','superseded'))
+        self.assertEqual(self.post(path,first,self.seller)[0],400)
+        self.assertTrue(jobs.process_one())
+        self.assertTrue(jobs.status(code,b['catalog_sync']['id'],progress_detail=True)['ready'])
+        self.assertGreater(self.state()[1],0)
+        with server.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM monthly_operations').fetchone()[0],1)
+
     def test_failed_enqueue_rolls_back_new_mac_and_job(self):
         from unittest.mock import patch
         jobs=server.CATALOG_V3; original=jobs.queue_activation

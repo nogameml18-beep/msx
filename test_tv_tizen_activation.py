@@ -107,11 +107,12 @@ class TizenActivationTests(unittest.TestCase):
             page.locator('#check').click()
         self.assertEqual(status.value.json()['catalog_state'],'loading')
         self.assertEqual(status.value.request.headers.get('cache-control'),'no-cache')
-        # An active license no longer opens the catalogue while the approved
-        # playlist is waiting in the import queue.
-        expect(page.get_by_role('heading',name='Sincronizando lista')).to_be_visible()
-        expect(page.locator('#catalog')).to_be_hidden()
-        expect(page.get_by_role('progressbar',name='Progresso da sincronização')).to_be_visible()
+        # The active session opens a lightweight waiting Home immediately.
+        # No provisional playback or manual login is introduced.
+        expect(page.locator('#wvEntryPreview')).to_be_visible()
+        expect(page.locator('#catalog')).to_be_visible()
+        expect(page.get_by_role('heading',name='Sincronizando lista')).to_be_hidden()
+        expect(page.locator('#wvEntryPreview .tile')).to_have_count(0)
         self.assertTrue(jobs.process_one())
         self.assert_home(page)
 

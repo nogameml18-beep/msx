@@ -354,5 +354,10 @@ function grid(data){
   assert.equal(recovered.cache,false);
   checkAntiCache();
   assert.ok(!requests.some(([url])=>url.endsWith('/register')));
+  statusOverride={status:200,body:{status:'active',code:'TEST',mac:'02:00:00:00:00:01',revision:'',catalog_state:'loading',playlist_status:'ready_partial',playlist_rev:'b'.repeat(32),items_count:3,bootstrap_snapshot:{sync_id:'a'.repeat(32),sync_revision:'b'.repeat(32),items:{movie:[{kind:'movie',name:'Filme parcial'}],series:[{kind:'series',name:'Série parcial'}],live:[{kind:'live',name:'Canal parcial'}]}}}};
+  const partial=await call('home');assert.ok(partial.items.some(i=>i.title==='Filme parcial'));assert.ok(!partial.items.some(i=>i.title==='Canal parcial'));assert.ok(!partial.items.some(i=>i.action.startsWith('video:')));
+  const partialLive=await call('partiallive');assert.ok(partialLive.items.some(i=>i.title==='Canal parcial'));assert.ok(!partialLive.items.some(i=>i.title==='Filme parcial'));
+  assert.ok(requests.some(([u,d,full])=>u.endsWith('/status')&&full.includes('rev='+'b'.repeat(32))));
+  statusOverride=null;
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
