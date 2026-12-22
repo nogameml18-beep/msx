@@ -30,6 +30,7 @@ from tv_parity_home import with_tv_parity_home
 from catalog_status_layout import apply as with_catalog_status_layout
 from cinema_top10_home import apply as with_cinema_top10_home
 from cinema_live_grid import apply as with_cinema_live_grid
+from cinema_live_premium import apply as with_cinema_live_premium
 from tv_parity_catalog import apply as with_tv_parity_catalog
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -13810,6 +13811,8 @@ ASSETS['msx-tv.html'] = with_catalog_status_layout(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_cinema_top10_home(ASSETS['msx-tv.html'])
 # Etapa 2 (Ao vivo 3 colunas + grades sem recorte): mesmo bundle /tv.
 ASSETS['msx-tv.html'] = with_cinema_live_grid(ASSETS['msx-tv.html'])
+# Ao Vivo premium + reproducao Android (MSE/autoplay/grant Media3).
+ASSETS['msx-tv.html'] = with_cinema_live_premium(ASSETS['msx-tv.html'])
 
 
 
