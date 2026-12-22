@@ -1,50 +1,31 @@
 """Opaque, ES5-compatible progress view for authenticated catalogue synchronization."""
 
 CSS = r"""
-.wvEntryPreview{box-sizing:border-box;margin:0 auto;padding:8px 2% 30px;
- color:#f7f2ff;background:#070910;border:0;min-height:260px}
-.wvEntryPreviewStatus{display:flex;align-items:center;min-height:40px;margin:0 0 6px;
- color:#cfcae1;font-size:13px;line-height:1.4}
-.wvPreviewSignal{width:7px;height:7px;flex:0 0 7px;background:#b88cff;border-radius:50%;margin-right:8px}
-.wvEntryPreviewStatus>span:nth-child(2){flex:1 1 auto}
-.wvEntryPreviewStatus button{flex:0 0 auto;margin-left:8px;padding:6px 10px;min-height:36px;
- background:#171324;border:1px solid #49405f;color:#e9ddff;border-radius:6px;font-size:13px}
-.wvPreviewHero{position:relative;display:flex;align-items:flex-end;isolation:isolate;box-sizing:border-box;
- min-height:220px;overflow:hidden;padding:24px 18px;margin:0 0 20px;
- background:#101019;background:linear-gradient(105deg,#141022 0%,#0b0d18 70%,#251b3c 100%)}
-.wvPreviewHeroCopy{position:relative;z-index:1;width:72%;text-shadow:0 2px 8px #070910}
-.wvPreviewEyebrow{font-size:11px;font-weight:bold;letter-spacing:2px;color:#c6a6fa;margin-bottom:8px}
-.wvEntryPreview .wvPreviewHero h1{position:static;font-size:30px;line-height:1.1;margin:0 0 8px;
- padding:0;white-space:normal;word-wrap:break-word;color:#fff}
-.wvPreviewHero p{font-size:14px;color:#ded6eb;line-height:1.4;margin:0}
-.wvPreviewHeroArt{position:absolute;right:0;top:0;width:65%;height:100%;object-fit:cover;opacity:.85}
-.wvPreviewHero:after{position:absolute;content:'';top:0;right:0;bottom:0;left:0;
- background:linear-gradient(90deg,#101019 12%,rgba(16,16,25,.97) 35%,rgba(16,16,25,.12) 100%),linear-gradient(0deg,rgba(7,9,16,.75),transparent 50%);
- pointer-events:none;z-index:0}
-.wvEntryPreviewSection{margin:0 0 20px;position:relative}
-.wvEntryPreviewSection h2{font-size:20px;margin:0 0 10px;color:#f5f1fc;position:static}
-.wvPreviewRail{display:flex;overflow-x:auto;overflow-y:hidden;list-style:none;padding:4px 4px 10px;margin:0;
- -webkit-overflow-scrolling:touch;scrollbar-width:thin}
-.wvPreviewRail li{flex:0 0 140px;width:140px;margin:0 12px 0 0;min-width:0;box-sizing:border-box}
-.wvPreviewPosterFace{position:relative;width:140px;height:210px;overflow:hidden;
- background:#171525;border-radius:7px;display:flex;align-items:center;justify-content:center}
-.wvPreviewPosterFace img{display:block;position:absolute;top:0;left:0;width:140px;height:210px;object-fit:cover}
-.wvPreviewTitleText{padding:12px;font-size:15px;text-align:center;color:#d9cfee;word-wrap:break-word}
-.wvPreviewTitleOnly .wvPreviewPosterFace{background:linear-gradient(150deg,#211a32,#10101a)}
-.wvPreviewCaption{display:block;margin:7px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
- font-size:13px;color:#d8d4e2}
-.wvPreviewRail:focus,.wvEntryPreviewStatus button:focus{outline:4px solid #b88cff;outline-offset:2px}
-body.wv-entry-preview #searchShortcut,body.wv-entry-preview #profileShortcut{display:none!important}
-body.wv-entry-preview #topNav [data-nav=sport],body.wv-entry-preview #mobileNav [data-nav=sport]{
- opacity:.5;pointer-events:none}
-@media(min-width:900px){.wvPreviewHero{min-height:245px;padding:28px 24px;}
- .wvEntryPreview .wvPreviewHero h1{font-size:38px}.wvPreviewHeroCopy{width:64%}}
-@media(max-width:600px){.wvEntryPreview{padding:6px 0 24px}
- .wvPreviewHero{min-height:205px;padding:18px 12px}.wvPreviewHeroCopy{width:76%}
- .wvEntryPreview .wvPreviewHero h1{font-size:24px}.wvEntryPreviewSection h2{font-size:17px}
- .wvPreviewRail li{flex:0 0 98px;width:98px;margin-right:9px}
- .wvPreviewPosterFace,.wvPreviewPosterFace img{width:98px;height:147px}
- .wvPreviewTitleText{font-size:12px;padding:8px}.wvPreviewCaption{font-size:12px}}
+.wvPremiumGate{z-index:10020!important;background:#080a12 radial-gradient(ellipse at 50% 40%,#201331 0%,#100d1a 42%,#080a12 75%)!important;text-align:center}
+body.wv-cinema-closed .wvPremiumGate{display:none!important}
+.wvPremiumGatePanel{box-sizing:border-box;width:560px;max-width:92%;padding:20px 12px;margin:auto}
+.wvPremiumGateLogo{font-weight:800;font-style:italic;font-size:52px;line-height:1.1;letter-spacing:-3px;color:#fff;margin:0 0 36px}
+.wvPremiumGateLogo span{color:#b981ff}
+.wvPremiumGateEyebrow{font-size:10px;letter-spacing:2.4px;font-weight:bold;color:#b99ee7;margin:0 0 12px}
+.wvPremiumGate h1.wvPremiumGateTitle{position:static;font-size:27px;line-height:1.2;font-weight:bold;color:#f7f2ff;margin:0 0 12px;padding:0}
+.wvPremiumGateStatus{font-size:15px;line-height:1.5;color:#ded4ee;min-height:24px;margin:0 auto 22px}
+.wvPremiumGateMeter{width:360px;max-width:100%;height:4px;overflow:hidden;border-radius:4px;background:#342644;margin:auto;text-align:left}
+.wvPremiumGateFill{display:block;height:100%;background:#c395ff;border-radius:4px}
+.wvPremiumGateMeter.wvCatalogSyncIndeterminate .wvPremiumGateFill{width:28%;transform:translateX(0);animation:wvCatalogSweep 1.6s ease-in-out infinite alternate}
+.wvPremiumGatePercent{min-height:20px;font-size:12px;line-height:20px;color:#cfaef8;margin:6px 0 16px}
+.wvPremiumGateCounts{display:flex;justify-content:center;flex-wrap:wrap;margin:0 auto 20px;max-width:100%}
+.wvPremiumGateCounts .wvCatalogSyncCount{flex:1 1 22%;box-sizing:border-box;padding:0 4px;min-width:68px;max-width:125px}
+.wvPremiumGateCounts strong{display:block;color:#f5eaff;font-size:18px;font-weight:bold;line-height:24px;font-variant-numeric:tabular-nums;overflow-wrap:break-word}
+.wvPremiumGateCounts span{display:block;color:#b8a9c9;font-size:12px;line-height:18px}
+.wvPremiumGateHint{font-size:13px;color:#ad9dbf;line-height:1.4;margin:0 0 18px}
+.wvPremiumGate #wvLinkedRetry{margin:0 auto;min-height:44px;padding:10px 24px;font:bold 15px Arial,sans-serif;border-radius:9px}
+@media(max-width:600px){.wvPremiumGateLogo{font-size:44px;margin-bottom:28px}
+ .wvPremiumGate h1.wvPremiumGateTitle{font-size:24px}.wvPremiumGateCounts strong{font-size:16px}
+ .wvPremiumGateCounts span{font-size:11px}.wvPremiumGatePanel{padding:20px 8px}}
+@media(max-height:420px){.wvPremiumGateLogo{font-size:36px;margin-bottom:16px}
+ .wvPremiumGateEyebrow{margin-bottom:6px}.wvPremiumGateStatus{margin-bottom:10px}.wvPremiumGateCounts{margin-bottom:10px}}
+body.perf-lite .wvPremiumGateFill,body.wv-light-motion .wvPremiumGateFill{animation:none!important}
+@media(prefers-reduced-motion:reduce){.wvPremiumGateFill{animation:none!important}}
 .wvCatalogSync{position:fixed;z-index:2147483000;top:0;right:0;bottom:0;left:0;
  display:flex;align-items:center;justify-content:center;overflow:auto;
  box-sizing:border-box;padding:16px 0;background:#080a12;

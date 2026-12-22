@@ -100,6 +100,21 @@ def log_import_failure(stage, error, code=None):
                           code=safe_code,http_status=status,exception=type(error).__name__),
                      separators=(',',':')),file=sys.stderr,flush=True)
 
+
+def log_import_complete(route, count, started, created, *, timings=None, wire_bytes=None, cooldown=None):
+    # One sanitized line per fully published job; leave it visible with the
+    # production WARNING log setting. All fields are numeric or internal enums.
+    allowed=('m3u','m3u_fallback','xtream','reuse')
+    if route not in allowed:return
+    elapsed=round((time.monotonic()-started)*1000)
+    data=dict(event='catalog_sync_complete',level='info',route=route,items=int(count),
+              elapsed_ms=elapsed,queue_wait_ms=max(0,round((time.time()-created)*1000)-elapsed))
+    if wire_bytes is not None:data['wire_bytes']=int(wire_bytes)
+    if cooldown is not None:data['cooldown_ms']=round(cooldown*1000)
+    for key in ('strategy_ms','connect_ms','read_parse_ms','staging_ms','verify_publish_ms'):
+        if timings is not None and key in timings:data[key]=int(timings[key])
+    print(json.dumps(data,separators=(',',':')),flush=True)
+
 class CatalogFetchError(ValueError):
     def __init__(self,code,status=None):
         self.code=code
@@ -342,8 +357,9 @@ class _BootstrapFold:
         key={'movie':'movies','series':'series','live':'live'}[kind]
         self.counts[key]+=1
         # Before profile/PIN resolution, no restricted title may appear.
-        if kind not in self.items or adult_category(group) or kind!='live' and channel_group(group):return False
+        if kind not in self.items:return False
         if len(self.items[kind])>=BOOTSTRAP_FOLD:return 'full'
+        if adult_category(group) or kind!='live' and channel_group(group):return False
         title,group=_preview_text(name,self.forbidden),_preview_text(group,self.forbidden)
         labels=self.labels[kind]
         if group and group not in labels and len(labels)<BOOTSTRAP_GROUPS:labels[group]=len(labels)+1
@@ -887,11 +903,20 @@ class CatalogJobs:
             if not wanted or self._removed_owner(db,wanted['owner']):return None
             if wanted['owner']!=device and not db.execute(
                 'SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,wanted['owner'])).fetchone():return None
-            row=db.execute('SELECT revision,payload FROM catalog_import_bootstrap WHERE job=?',(wanted['id'],)).fetchone()
+            row=db.execute('''SELECT b.revision,b.payload,p.counts FROM catalog_import_bootstrap b
+                LEFT JOIN catalog_import_progress p ON p.job=b.job WHERE b.job=?''',(wanted['id'],)).fetchone()
             if not row:return None
             data=self._bootstrap_manifests.read(wanted['owner'],wanted['id'],row['revision'],row['payload'])
             if not any(data['items'].values()):return None
             result=dict(data if _for_serialization else copy.deepcopy(data),sync_id=wanted['id'],sync_revision=row['revision'])
+            # Keep legacy preview counters current using the normal batched
+            # progress row, without repeatedly rewriting encrypted cover data.
+            if row['counts']:
+                with contextlib.suppress(ValueError,TypeError,AttributeError):
+                    progress=json.loads(row['counts'])
+                    result['counts']={key:max(value,progress.get(key,0))
+                        if type(progress.get(key)) is int else value
+                        for key,value in result['counts'].items()}
             if _for_serialization:result['_owner']=wanted['owner']
             else:
                 for rows in result['items'].values():
@@ -1949,6 +1974,9 @@ class CatalogJobs:
                 log_import_failure('staging',error,'storage')
                 self._record_storage_failure(job,previous_revision,None,error=error)
                 return True
+            started=time.monotonic()
+            import_timings={}
+            xtream_transport=None
             failed_stage=None
             diagnostic_stage='validate'
             indexed_revision=None
@@ -1957,6 +1985,18 @@ class CatalogJobs:
             panel_source=None
             retry_request=None
             counters=None
+            last_diagnostic=started
+            def diagnostic_progress(phase,count=0):
+                # Avoid high-volume per-item logs but make long imports
+                # observable even when nobody can query the private status API.
+                nonlocal last_diagnostic
+                now=time.monotonic()
+                if now-last_diagnostic<10:return
+                last_diagnostic=now
+                with contextlib.suppress(Exception):
+                    print(json.dumps(dict(event='catalog_sync_progress',level='info',
+                        phase=phase,items=count,wire_bytes=observed.received if observed else 0,
+                        elapsed_ms=round((now-started)*1000)),separators=(',',':')),flush=True)
             def sync_wait(until):
                 # Keep the current phase/counts in the progress row. Pollers see
                 # the persisted wait as an overlay until this request resumes.
@@ -1992,6 +2032,7 @@ class CatalogJobs:
                     self._require_running_import(db,job)
                     self._write_import_progress(db,job['id'],phase,
                         observed.received if observed else 0,observed.total if observed else None,counts=counters)
+                diagnostic_progress(phase,counters.get('total',0) if counters else 0)
             def progress(count,staged_counts):
                 nonlocal counters
                 self.check_space()
@@ -2001,6 +2042,7 @@ class CatalogJobs:
                     self._require_running_import(db,job)
                     db.execute("UPDATE import_jobs SET count=?,updated=? WHERE id=?",(count,int(time.time()),job['id']))
                     self._write_import_progress(db,job['id'],'ingesting',observed.received,observed.total,counts=counters)
+                diagnostic_progress('ingesting',count)
             try:
                 self.check_space_before_import()
                 transport=sync_transport(self.opener) if self.complete_xtream else None
@@ -2054,7 +2096,12 @@ class CatalogJobs:
                 if explicit_m3u:
                     with self.store.connect() as db:
                         hinted=db.execute('SELECT 1 FROM catalog_import_refresh WHERE job=?',(job['id'],)).fetchone()
-                    if not hinted and self._reuse_source(job,source):return True
+                    if not hinted and self._reuse_source(job,source):
+                        with contextlib.suppress(Exception):
+                            with self.store.connect() as db:
+                                row=db.execute("SELECT count FROM import_jobs WHERE id=? AND state='ready'",(job['id'],)).fetchone()
+                            if row:log_import_complete('reuse',row[0],started,job['created'])
+                        return True
                 direct=source_from_m3u(source)
                 revision=import_revision(job['owner'],source,job['id'])
                 art_context='bootstrap-art:'+job['owner']+':'+job['id']+':'+revision
@@ -2063,11 +2110,14 @@ class CatalogJobs:
                 def preview(kind,name,group,logo):
                     before=len(fold.items[kind])
                     accepted=fold.add(kind,name,group,logo)
-                    now=time.monotonic()
-                    visible=any(fold.items.values())
-                    if visible and (not last_emit[1] or now-last_emit[0]>=.75 or accepted is True and before in (0,5,11,23)):
-                        self._write_bootstrap(job,revision,fold)
-                        last_emit[:]=[now,visible]
+                    # Once the bounded preview rail is populated, keep reading
+                    # the entire list without rewriting the same artwork over
+                    # and over. Real progress is already published per batch.
+                    if accepted is True:
+                        now=time.monotonic()
+                        if not last_emit[1] or before in (0,5,11,23) or now-last_emit[0]>=.75:
+                            self._write_bootstrap(job,revision,fold)
+                            last_emit[:]=[now,True]
                     return 'full' if len(fold.items.get(kind,[]))>=BOOTSTRAP_FOLD else accepted
                 if explicit_m3u and (direct is None or self.complete_xtream):retry_source=source
                 configured_m3u_fallback=explicit_m3u and direct is not None
@@ -2090,6 +2140,7 @@ class CatalogJobs:
                                 self._write_import_progress(db,job['id'],stages[phase_index[0]] if phase_index[0]<len(stages) else 'finalizing',counts=counters)
                         last_batch=[0.0]
                         def xtream_batch(count):
+                            diagnostic_progress(stages[min(phase_index[0],len(stages)-1)],count)
                             now=time.monotonic()
                             if now-last_batch[0]<.75:return
                             last_batch[0]=now
@@ -2118,13 +2169,22 @@ class CatalogJobs:
                             if not explicit_m3u or not (isinstance(limited,SyncRateLimit) and limited.allow_m3u or getattr(limited,'diagnostic',None) in ('api_unsupported','m3u_stream_preferred')):raise
                             if getattr(limited,'diagnostic',None)!='m3u_stream_preferred':
                                 log_import_failure('fetch',limited,getattr(limited,'diagnostic',None) or 'upstream_429')
-                            else:_LOG.info('catalog_sync route=m3u strategy=single_stream_uncounted_categories')
+                            else:_LOG.info('catalog_sync route=m3u strategy=single_stream_expensive_categories')
                             # Only the originally authorized playlist URL can
                             # replace Xtream here, using the same host budget.
                             with self.store.connect() as db:
+                                db.execute('BEGIN IMMEDIATE')
+                                self._require_running_import(db,job)
                                 discard_unpublished(db,job['owner'],indexed_revision)
+                                # A different source format starts at zero;
+                                # never blend abandoned Xtream counters with
+                                # the new M3U import or publish a partial stage.
+                                db.execute("UPDATE import_jobs SET count=0,updated=? WHERE id=?",
+                                           (int(time.time()),job['id']))
+                                self._write_import_progress(db,job['id'],'connecting')
                             indexed_revision=None
                             direct=None
+                            counters=None
                             fold.reset()
                             self._write_bootstrap(job,revision,fold)
                     else:
@@ -2162,6 +2222,10 @@ class CatalogJobs:
                                    (staged.total if staged else 0,'Catálogo Xtream pronto' if staged else 'Xtream conectado; catálogo sob demanda',int(time.time()),job['id']))
                         self._write_import_progress(db,job['id'],'ready',published_revision=revision,counts=counts)
                     self.direct.invalidate(job['owner'])
+                    if staged is not None:
+                        with contextlib.suppress(Exception):
+                            wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
+                            log_import_complete('xtream',staged.total,started,job['created'],cooldown=wait)
                     try:self.store.collect_inactive()
                     except Exception:pass  # Published revision is already committed; maintenance cannot mark it failed.
                     return True
@@ -2190,11 +2254,14 @@ class CatalogJobs:
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
                                (published['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
                 if migration:self.verify_migration(job['owner'],migration)
+                before_connect=time.monotonic()
+                import_timings['strategy_ms']=round((before_connect-started)*1000)
                 if transport is not None:
                     incoming=transport.open(source,route='m3u_fallback' if configured_m3u_fallback else 'm3u',follow_m3u_redirects=True)
                 else:
                     incoming=self.opener(source,follow_m3u_redirects=True,allow_public_redirects=explicit_m3u) if self.opener is open_catalog else self.opener(source)
                 with incoming as stream:
+                    import_timings['connect_ms']=round((time.monotonic()-before_connect)*1000)
                     diagnostic_stage='parse'
                     actual=getattr(stream,'source_url',None) or source
                     media_origin,media_port=validate_url(actual)
@@ -2204,13 +2271,18 @@ class CatalogJobs:
                     observed=ImportProgressReader(stream,report,lambda:cancelled.is_set() or self.stop.is_set());report()
                     revision=import_revision(job['owner'],source,job['id'])
                     failed_stage=(job['owner'],revision)
-                    self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
+                    result=self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
                         source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
                         revision=revision,stage_guard=lambda db:self._require_running_import(db,job),
                         before_publish=lambda db:self._attach_activation(db,job),
                         preview=lambda item:preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
-                        epg_sources=guide_sources.extend)
+                        epg_sources=guide_sources.extend,timings=import_timings)
                 self.direct.invalidate(job['owner'])
+                with contextlib.suppress(Exception):
+                    wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
+                    log_import_complete('m3u_fallback' if configured_m3u_fallback else 'm3u',
+                        result['count'],started,job['created'],timings=import_timings,
+                        wire_bytes=observed.received,cooldown=wait)
             except Exception as error:
                 if indexed_revision:
                     # Rollback never touches an active revision, even if the

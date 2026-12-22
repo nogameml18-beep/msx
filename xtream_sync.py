@@ -508,6 +508,23 @@ class XtreamPreparer:
         deadline=self.clock()+seconds
         opener=self._endpoint(adapter,deadline)
         spent=0;last=-100;pages={};counts={};category_counts={}
+        scoped_requests=0
+        try:scope_threshold=max(4,min(500,int(os.getenv('WV_CATALOG_XTREAM_SCOPED_THRESHOLD','24'))))
+        except ValueError:scope_threshold=24
+        def prefer_m3u(planned):
+            # Only an explicitly authorized get.php is an alternative to the
+            # provider API. An uncounted category anywhere forces a scoped
+            # walk; charge the *whole* upcoming walk, not just unknown counts.
+            # This also protects later kinds and refreshes, after earlier
+            # categories or a failed bulk test were already processed.
+            if allow_m3u_fast_path and scoped_requests+planned>=scope_threshold:
+                # Record why the worker chose one stream instead of a long
+                # request sequence, even at production's WARNING log level.
+                with contextlib.suppress(Exception):
+                    print(json.dumps(dict(event='catalog_sync_strategy',level='info',route='m3u',
+                        reason='expensive_scoped_categories',completed_scoped=scoped_requests,
+                        planned_scoped=planned,threshold=scope_threshold),separators=(',',':')),flush=True)
+                raise CatalogSyncError('incomplete',diagnostic='m3u_stream_preferred')
         max_requests=budget('XTREAM_MAX_REQUESTS')
         max_response=budget('XTREAM_MAX_RESPONSE_BYTES')
         max_record=budget('XTREAM_MAX_RECORD_BYTES')
@@ -627,16 +644,11 @@ class XtreamPreparer:
             previous=sum(map(len,category_counts.values()))
             categories=query(category_action,consume=lambda rows:_categories(kind,rows,previous,category_limit))
             expected={key:_expected(row) for key,row in categories.items()}
-            # Standard Xtream category APIs often omit counts. Hundreds of
-            # individually scoped requests would otherwise be required to
-            # prove completeness. Only on an explicitly supplied get.php,
-            # before indexing any kind, prefer its authoritative M3U stream.
-            # Do not trust an unverified bulk JSON response or bypass 429.
-            if allow_m3u_fast_path and prioritize_home and not counts:
-                try:threshold=max(4,min(500,int(os.getenv('WV_CATALOG_XTREAM_SCOPED_THRESHOLD','24'))))
-                except ValueError:threshold=24
-                if sum(n is None for n in expected.values())>=threshold:
-                    raise CatalogSyncError('incomplete',diagnostic='m3u_stream_preferred')
+            # When any count is missing, the bulk response cannot be
+            # verified. Avoid an expensive category waterfall even if only
+            # one count is missing or this is the second/third catalogue kind.
+            if any(total is None for total in expected.values()):
+                prefer_m3u(len(categories))
             adults=frozenset(key for key,row in categories.items() if adult_category(row['category_name']))
             visibility={key:(0 if kind!='live' and channel_group(row['category_name'])
                              else 2 if key in adults else 1) for key,row in categories.items()}
@@ -685,6 +697,8 @@ class XtreamPreparer:
                         pass
                     if not verified:reset_bulk()
                 if not verified:
+                    prefer_m3u(len(categories))
+                    scoped_requests+=len(categories)
                     for key in (sorted(categories,key=lambda k: visibility[k]!=1) if prioritize_home else categories):
                         before_page=stage.checkpoint()
                         def reset_page():

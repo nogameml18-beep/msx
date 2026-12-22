@@ -57,7 +57,7 @@ def test_transient_status_and_catalog_failure_do_not_return_to_activation(self):
         page.close()
 
 
-def test_catalog_timeout_gives_retry_within_boot_budget(self):
+def test_catalog_timeout_keeps_premium_gate_until_verified_summary(self):
     page,device=self.prepare(True)
     self.activate(device)
     page.clock.install()
@@ -66,19 +66,19 @@ def test_catalog_timeout_gives_retry_within_boot_budget(self):
     page.route(matcher,lambda route:held.append(route))
     with page.expect_request(matcher):
         page.locator('#check').click()
-    expect(page.locator('#entryChecking')).to_be_visible()
+    expect(page.locator('.wvPremiumGate')).to_be_visible()
     expect(page.locator('#activation')).to_be_hidden()
     page.clock.run_for(6905)
-    preview=page.locator('#wvEntryPreview')
+    preview=page.locator('.wvPremiumGate')
     expect(preview).to_be_visible()
-    expect(preview.get_by_role('button',name='Verificar atualização')).to_be_visible()
-    expect(page.locator('#wvLinkedRecovery')).to_be_hidden()
+    expect(preview.get_by_role('button',name='Tentar novamente')).to_be_hidden()
+    expect(page.locator('#catalog')).to_be_hidden()
     expect(page.locator('#activation')).to_be_hidden()
     self.assertEqual(page.evaluate("localStorage.getItem('wv_native_token')"),device['token'])
     self.assertEqual(len(held),1)
     held[0].fulfill(status=503,body="fixture timeout")
     page.unroute(matcher)
-    preview.get_by_role('button',name='Verificar atualização').click()
+    preview.get_by_role('button',name='Tentar novamente').click()
     page.clock.run_for(1400)
     # On promotion a first-time profile may still need an explicit choice,
     # but a catalogue-loading layer must not block the now-ready Home.
@@ -120,7 +120,7 @@ class GlobalActivationFlows(unittest.TestCase):
     activate = TizenActivationTests.activate
     assert_home = TizenActivationTests.assert_home
     test_transient_status_and_catalog_failure_do_not_return_to_activation = test_transient_status_and_catalog_failure_do_not_return_to_activation
-    test_catalog_timeout_gives_retry_within_boot_budget = test_catalog_timeout_gives_retry_within_boot_budget
+    test_catalog_timeout_keeps_premium_gate_until_verified_summary = test_catalog_timeout_keeps_premium_gate_until_verified_summary
     test_msx_uses_session_proof_after_localstorage_unavailable = test_msx_uses_session_proof_after_localstorage_unavailable
 
 del TizenActivationTests

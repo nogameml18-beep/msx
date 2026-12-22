@@ -107,11 +107,11 @@ class TizenActivationTests(unittest.TestCase):
             page.locator('#check').click()
         self.assertEqual(status.value.json()['catalog_state'],'loading')
         self.assertEqual(status.value.request.headers.get('cache-control'),'no-cache')
-        # The active session opens a lightweight waiting Home immediately.
+        # The active session remains on the premium gate until publication.
         # No provisional playback or manual login is introduced.
-        expect(page.locator('#wvEntryPreview')).to_be_visible()
-        expect(page.locator('#catalog')).to_be_visible()
-        expect(page.get_by_role('heading',name='Sincronizando lista')).to_be_hidden()
+        expect(page.locator('.wvPremiumGate')).to_be_visible()
+        expect(page.locator('#catalog')).to_be_hidden()
+        expect(page.get_by_role('heading',name='Sincronizando lista')).to_be_visible()
         expect(page.locator('#wvEntryPreview .tile')).to_have_count(0)
         self.assertTrue(jobs.process_one())
         self.assert_home(page)
