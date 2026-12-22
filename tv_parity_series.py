@@ -160,7 +160,7 @@ function wvParitySeriesBack(){
 def with_tv_parity_series(html):
     edits=(
         ('</head>',CSS+'</head>'),
-        ('function details(i){if(wvMovieOpen(i,false))',JS+'\nfunction details(i){if(wvMovieOpen(i,false))'),
+        ('function details(i){',JS+'\nfunction details(i){'),
         ("show('detail',true);$('detailPlay').focus();if(i.direct",
          "show('detail',true);$('detailPlay').focus();wvParitySeriesOpen(i,detailCurrent);if(i.direct"),
         ("$('detailSynopsis').textContent=[d.plot,d.cast?'Elenco: '+d.cast:'',d.director?'Direção: '+d.director:'']",

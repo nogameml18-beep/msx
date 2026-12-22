@@ -100,6 +100,7 @@ function wvMovieScreen(){return !!(wvMovieFrame()&&!$('detail').classList.contai
 function wvMovieAllowed(i){return i&&i.kind==='movie'&&wvMovieEnabled()}
 function wvMovieLookup(i){
  var r={token:token,version:rev,parental_filter:true};
+ if(typeof wvParentalItem==='function'&&wvParentalItem(i))r.adult_category=true;
  if(i.direct){r.id=String(i.id);r.category=String(i.category==null?'':i.category)}
  else if(i.seq&&i.version)r.seq=i.seq;
  else if(wvNativeVodLegacy(i))r.legacy_index=i._wvLegacyIndex;

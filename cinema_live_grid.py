@@ -225,6 +225,22 @@ body.wv-remote .wvVodCatalog .wvVodSidebar button:focus{
  white-space:normal!important;display:-webkit-box!important;
  -webkit-box-orient:vertical!important;-webkit-line-clamp:2!important;
  overflow:hidden!important;text-overflow:ellipsis!important}
+
+/* Keep virtual focus for D-pad navigation, not a frame around the video. */
+html body #play video,html body #play video:focus,
+html body #play #experimentalTsCanvas,html body #play #experimentalTsCanvas:focus,
+html body #play .player:focus,html body #play:focus,
+html body .wvVodCatalog[aria-activedescendant]:focus,
+html body .wvHomeView[aria-activedescendant]:focus{
+ outline:none!important;box-shadow:none!important;border-color:transparent!important}
+body.wv-tv-focus:not(.entry-mode) .stage>.top button.tv-focused,
+body.wv-tv-focus:not(.entry-mode) .stage>.top button:focus,
+body.perf-lite.wv-tv-focus:not(.entry-mode) .stage>.top button[data-tv-focus="true"].tv-focused,
+body.wvUnifiedLive.wvUnifiedMenu.wv-tv-focus:not(.entry-mode) .stage>.top button:focus{
+ outline:4px solid #cb9aff!important;outline-offset:-4px!important;
+ box-shadow:none!important;border-color:transparent!important;background:#291840!important;color:#fff!important}
+body.wv-tv-focus:not(.entry-mode) .wvVodCatalog .wvVodCard.tv-focused{
+ box-shadow:none!important}
 </style>
 """
 

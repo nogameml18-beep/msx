@@ -11,8 +11,11 @@ from media_delivery import EgressBudget, EgressLimit, direct_artwork
 class DeliveryPolicyTests(unittest.TestCase):
     def play(self,url,*,relay=True,protected=False):
         handler=SimpleNamespace(origin=lambda:'https://tv.whovision.online',
-                                send=lambda code,body,**kw:(code,body))
-        return server.Handler.tv_play_result(handler,{'url':url},
+                                send=lambda code,body,**kw:(code,body),
+                                parental_access=lambda *args:server.parental.Access(False,False,True,0),
+                                parental_require=lambda policy,adult:None)
+        with patch.object(server,'connect'), patch.object(server.parental,'media_permitted',return_value=True):
+            return server.Handler.tv_play_result(handler,{'url':url},
             {'tv_relay':relay,'tv_protected':protected},
             {'code':'test-device','force_logout_at':None},'test-owner','test-revision','xtream','session')
 

@@ -162,7 +162,8 @@ class TvHttpsRelayTests(unittest.TestCase):
             if action=='get_live_categories' and self.xtream_channels:
                 result=[{'category_id':key,'category_name':'TV '+key} for key in self.xtream_channels]
             elif action=='get_live_streams' and self.xtream_channels:
-                result=self.xtream_channels[args['category_id'][0]]
+                category=args.get('category_id',[None])[0]
+                result=self.xtream_channels[category] if category is not None else [row for rows in self.xtream_channels.values() for row in rows]
             elif action=='get_short_epg' and self.xtream_channels:
                 result={'epg_listings':self.short_epg_override.get(args['stream_id'][0],[])}
             elif action=='get_simple_data_table' and self.xtream_channels:

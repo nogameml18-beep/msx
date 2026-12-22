@@ -16,7 +16,7 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode, urlsplit
 from weakref import WeakValueDictionary
 
-from parental_categories import adult_category
+from parental_categories import adult_category, adult_metadata
 from catalog_limits import CatalogLimitError, CatalogStoragePressure, budget, check_limit, log_limit
 from catalog_store import catalog_storage_error, channel_group
 from xtream_index import (BATCH, BATCH_BYTES, IndexedRows, InvalidArray, Stage, copy_index,
@@ -427,6 +427,7 @@ def _normalized(kind,row,names,adults,category):
             'container_extension','tmdb_id','cast','actors','director','resolution','width','height',
             'video_codec','audio_codec')
     core={key:row[key] for key in fields if key in row}
+    if adult_metadata(row):core['is_adult']=True
     if kind!='live':
         # Preserve the same optional native playback hints, not arbitrary
         # nested provider fields or any playback authorization.
@@ -662,13 +663,13 @@ class XtreamPreparer:
                 batch_bytes=0
                 for raw in rows:
                     for key,ident,row in _normalized(kind,raw,categories,adults,category):
-                        if preview_progress and not preview_done and visibility[key]==1 and len(seen_preview)<40 and ident not in seen_preview:
+                        if preview_progress and not preview_done and visibility[key]==1 and not adult_metadata(row) and len(seen_preview)<40 and ident not in seen_preview:
                             accepted=preview_progress(kind,row['name'],categories[key]['category_name'],
                                              row.get('stream_icon') or row.get('cover'))
                             if accepted is not False:seen_preview.add(ident)
                             if accepted=='full':preview_done=True
                         payload=pack(row)
-                        batch.append((key,ident,index_fields(row),visibility[key],payload))
+                        batch.append((key,ident,index_fields(row),2 if visibility[key] and (adult_metadata(row) or any(k in adults for k in row.get('category_ids',[]))) else visibility[key],payload))
                         batch_bytes+=len(payload)
                         if len(batch)>=BATCH or batch_bytes>=BATCH_BYTES:
                             stage.write(kind,sizes,batch)
@@ -865,6 +866,73 @@ def lookup_live_window(connect,owner,revision,category,start,limit):
     items=rows[start-first:start-first+limit]
     if len(items)!=max(0,min(limit,cat[1]-start)):raise CatalogSyncError('incomplete')
     return cat[0],cat[1],items
+
+
+def lookup_live_station_window(connect,owner,revision,category,start,limit,parental_filter=False):
+    """Use the published live namespace only, without a provider call per category."""
+    from live_station_index import station_window, xtream_adult
+    from parental_categories import adult_category
+    with connect() as db:
+        db.execute('BEGIN')
+        managed=_managed(db,owner,revision,summary=True)
+        if managed is None:return None
+        names={row[0]:row[1] for row in db.execute(
+            'SELECT category,label FROM xtream_sync_live_categories WHERE owner=? AND revision=?',(owner,revision))}
+        if category is not None and category not in names:raise ValueError('Categoria não autorizada')
+        declared=json.loads(managed[1]).get('categories',{}).get('live',{})
+        order={key:pos for pos,key in enumerate(declared)}
+        # A stable fallback for historical snapshots with no category ordering.
+        for key in names:
+            if key not in order:order[key]=len(order)
+        db.create_function('wv_live_category_order',1,lambda key:order.get(key,len(order)),deterministic=True)
+        db.create_function('wv_live_category_adult',1,lambda key:int(adult_category(names.get(key,''))),deterministic=True)
+        db.create_function('wv_live_item_adult',1,lambda payload:int(xtream_adult(json.loads(payload),names)),deterministic=True)
+        index=db.execute('SELECT id FROM xtream_collections WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+        if index:
+            raw="""SELECT wv_live_category_order(e.category)*1000000000+e.pos AS ord,
+                e.pos AS locator,e.category,c.label,json_extract(e.payload,'$.name') AS name
+                FROM xtream_entries e JOIN xtream_sync_live_categories c ON c.owner=? AND c.revision=? AND c.category=e.category
+                WHERE e.collection=? AND e.kind='live'"""
+            args=[owner,revision,index[0]];col='e.category';payload='e.payload'
+        else:
+            raw="""SELECT wv_live_category_order(ch.category)*1000000000+ch.first+CAST(j.key AS INTEGER) AS ord,
+                ch.first+CAST(j.key AS INTEGER) AS locator,ch.category,c.label,json_extract(j.value,'$.name') AS name
+                FROM xtream_sync_live_chunks ch JOIN xtream_sync_live_categories c
+                ON c.owner=ch.owner AND c.revision=ch.revision AND c.category=ch.category,
+                json_each(ch.payload) j WHERE ch.owner=? AND ch.revision=?"""
+            args=[owner,revision];col='ch.category';payload='j.value'
+        if category is not None:raw+=' AND '+col+'=?';args.append(category)
+        if parental_filter:raw+=' AND NOT wv_live_category_adult('+col+') AND NOT wv_live_item_adult('+payload+')'
+        records,count,sources,nxt=station_window(db,raw,args,start,limit)
+        rows=[];chunks={}
+        for record in records:
+            pos,cat,label,key=record[2:6]
+            if index:
+                item=db.execute("SELECT payload FROM xtream_entries WHERE collection=? AND kind='live' AND category=? AND pos=?",(index[0],cat,pos)).fetchone()
+                if not item:raise CatalogSyncError('incomplete')
+                row=json.loads(item[0])
+            else:
+                first=db.execute('SELECT MAX(first) FROM xtream_sync_live_chunks WHERE owner=? AND revision=? AND category=? AND first<=?',(owner,revision,cat,pos)).fetchone()[0]
+                if (cat,first) not in chunks:
+                    chunk=db.execute('SELECT payload FROM xtream_sync_live_chunks WHERE owner=? AND revision=? AND category=? AND first=?',(owner,revision,cat,first)).fetchone()
+                    if not chunk:raise CatalogSyncError('incomplete')
+                    chunks[(cat,first)]=json.loads(chunk[0])
+                row=chunks[(cat,first)][pos-first]
+            rows.append((dict(row,_wv_adult=xtream_adult(row,names)),cat,label,key))
+        return rows,count,sources,nxt
+
+
+def lookup_legacy_live_identity(connect,owner,revision,ident):
+    # Only old published chunk revisions lack the ID-addressable index. No
+    # request to the provider: scan the bounded authorized immutable chunks.
+    with connect() as db:
+        db.execute('BEGIN')
+        if _managed(db,owner,revision) is None:return None
+        if db.execute('SELECT 1 FROM xtream_collections WHERE owner=? AND revision=?',(owner,revision)).fetchone():return None
+        rows=[]
+        for chunk in db.execute('SELECT payload FROM xtream_sync_live_chunks WHERE owner=? AND revision=?',(owner,revision)):
+            rows.extend(row for row in json.loads(chunk[0]) if str(row.get('stream_id'))==ident)
+        return rows
 
 
 _ITEM_KINDS={items:kind for kind,(_,items,_) in KINDS.items()}

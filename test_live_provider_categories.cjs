@@ -7,7 +7,8 @@ const WV_CLIENT_PAGE = Number(/var WV_CLIENT_PAGE=(\d+)/.exec(source)[1]);
 assert.ok(WV_CLIENT_PAGE>=24&&WV_CLIENT_PAGE<=40);
 const helpers = source.split('function wvLiveCategoryEntry(')[1].split('function liveUnifiedGrid(')[0];
 const context = vm.createContext({});
-vm.runInContext('function wvLiveCategoryEntry(' + helpers, context);
+const restrictedLabel=source.slice(source.indexOf('function msxRestrictedLabel('),source.indexOf('function msxFamilyItem('));
+vm.runInContext(restrictedLabel+'function wvLiveCategoryEntry(' + helpers, context);
 for (const [id, display] of [
   ['| HBO / + &', 'HBO / + &'],
   ['| Filmes Legendados', 'Filmes Legendados'],
@@ -41,7 +42,7 @@ async function exerciseGrid() {
   const calls = [];
   const data = Object.create(null);
   const grid = vm.createContext({
-    cats,data,catButtons:buttons,byKey:Object.create(null),totalUnified:0,
+    cats,data,allCat:{id:null,key:"all",rawName:"Todos",synthetic:true},catButtons:buttons,byKey:Object.create(null),totalUnified:0,
     shell:{querySelector:()=>null},session:{extras:{},choices:{}},
     token:'local',version:'v',direct:false,valid:()=>true,itemKey:i=>i.seq,
     WV_CLIENT_PAGE,loadedCategoryKeys:[],
@@ -52,6 +53,7 @@ async function exerciseGrid() {
       assert.equal(path,'catalog/page');
       const {category,after,limit}=JSON.parse(JSON.stringify(args));
       assert.equal(limit,WV_CLIENT_PAGE);
+      if(category==null)return {version:'v',items:[{kind:'live',name:'Canal agregado HD',seq:100,category:'HBO',station_key:'CANAL AGREGADO'}],count:51,source_count:92,next:1,live_index:true};
       const index=names.indexOf(category);
       assert.ok(index>=0);
       calls.push([category,after]);
@@ -82,6 +84,8 @@ async function exerciseGrid() {
   assert.deepEqual(calls.slice(0,3),[['| HBO',0],['| HBO',1],['| HBO',1]]);
   assert.equal(Object.keys(data).length,4);
   assert.equal(buttons.all._wvCount.textContent,'','not a fake total for a partial window');
+  await grid.load(grid.allCat);
+  assert.equal(buttons.all._wvCount.textContent,'51','server count remains exact even though only one window is loaded');
   // An authorization error and a catalog change must never trigger a second call.
   for (const code of [403,429]) {
     let active=true,attempts=0;

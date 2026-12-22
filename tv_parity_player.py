@@ -44,7 +44,7 @@ function wvParityMeasureLive(v,metric,ms){
  var buffered=Number(metric.bufferAhead),time=Number(ms);
  if(!isFinite(time)||time<0)time=Number(metric.openMs)||0;
  time=Math.max(0,Math.min(time,3600000));
- return 'Canal aberto em '+(time/1000).toFixed(1).replace('.',',')+'s · '+format+' · Buffer '+
+ return 'Primeira imagem em '+(time/1000).toFixed(1).replace('.',',')+'s · '+format+' · Buffer '+
         (metric.bufferAhead==null||!isFinite(buffered)||buffered<0?'—':Math.min(buffered,3600).toFixed(1).replace('.',',')+' s');
 }
 function wvParityFullscreen(){

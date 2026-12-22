@@ -84,6 +84,8 @@ def migrate_index(db):
         UNIQUE(collection,kind,ident,category)) WITHOUT ROWID""")
     db.execute("""CREATE INDEX IF NOT EXISTS xtream_title_order
         ON xtream_entries(collection,kind,search,category,ident,visibility)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS xtream_restricted_count ON xtream_entries(collection,kind,category) WHERE visibility=2""")
+    db.execute("""CREATE INDEX IF NOT EXISTS xtream_nonfamily_count ON xtream_entries(collection,kind,category) WHERE visibility<>1""")
     db.execute("""CREATE INDEX IF NOT EXISTS xtream_recent_order
         ON xtream_entries(collection,kind,added DESC,visibility) WHERE added>0""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS xtream_clear_entries
@@ -225,12 +227,19 @@ class IndexedRows:
                 raise ValueError('Lista atualizada; tente novamente')
             yield db
 
-    def rows(self, *, ident=None, start=0, limit=None, order='provider'):
+    def family_count(self):
+        where='collection=? AND kind=? AND visibility<>1'
+        args=[self.collection,self.kind]
+        if self.category is not None:where+=' AND category=?';args.append(self.category)
+        with self.reader() as db:return self.count-db.execute('SELECT COUNT(*) FROM xtream_entries WHERE '+where,args).fetchone()[0]
+
+    def rows(self, *, ident=None, start=0, limit=None, order='provider', family_only=False):
         where = 'collection=? AND kind=?'
         args = [self.collection, self.kind]
         if self.category is not None:
             where += ' AND category=?'
             args.append(self.category)
+        if family_only:where+=' AND visibility=1'
         if ident is not None:
             where += ' AND ident=?'
             args.append(ident)
@@ -239,7 +248,7 @@ class IndexedRows:
         if order == 'recent':
             where += ' AND added>=?'
             args.append(int(time.time())-30*86400)
-        if order == 'provider' and self.category is not None:
+        if order == 'provider' and self.category is not None and not family_only:
             where += ' AND pos>=?'
             args.append(start)
             start = 0
@@ -288,7 +297,10 @@ class IndexedRows:
                     'year':'year DESC,'+alpha}[order]
         with self.reader() as db:
             totals = self.counts
-            catalog_total = sum(totals.get(k,0) for k in names if not parental_filter or k not in adult_ids)
+            # Count restricted rows using the compact visibility index. Full
+            # category totals remain available for an explicitly unlocked group.
+            restricted_counts=dict(db.execute('SELECT category,COUNT(*) FROM xtream_entries WHERE collection=? AND kind=? AND visibility=2 GROUP BY category',args[:2])) if parental_filter else {}
+            catalog_total = sum(totals.get(k,0)-restricted_counts.get(k,0) for k in names)
             recent = db.execute('SELECT count(*)'+base+visible+' AND added>0 AND added>=?',
                                 (*args[:2],threshold)).fetchone()[0]
             if terms or release_year or recent_only:
@@ -298,7 +310,7 @@ class IndexedRows:
             elif parental_filter and category in adult_ids and not adult_category_open:
                 total = 0
             else:
-                total = totals[category]
+                total = totals[category]-(restricted_counts.get(category,0) if parental_filter and not adult_category_open else 0)
             window = db.execute('SELECT payload'+where+' ORDER BY '+order_by+' LIMIT ? OFFSET ?',
                                 (*args,limit,offset))
             items = []
@@ -308,12 +320,13 @@ class IndexedRows:
                 item = make_row(raw,names,group)
                 item = {k:v for k,v in item.items() if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))}
                 if parental_filter:
-                    item['adult'] = group in adult_ids
+                    item['adult'] = bool(item.get('adult') or group in adult_ids)
                 items.append(item)
         categories = [dict(id=k,name=v,count=totals.get(k,0)) for k,v in names.items()]
         if parental_filter:
             for entry in categories:
                 entry['adult'] = entry['id'] in adult_ids
+                if not entry['adult'] and not (adult_category_open and entry['id']==category):entry['count']-=restricted_counts.get(entry['id'],0)
         return dict(version=self.revision,categories=categories,catalog_total=catalog_total,
                     recent_total=recent,partial_all=False,total=total,items=items,
                     next=offset+limit if offset+limit<total else None)
@@ -371,13 +384,13 @@ class IndexedRows:
         for (cat,_key) in per_category:
             counts[cat]=counts.get(cat,0)+1
         catalog_total=len([key for key,entry in global_groups.items()
-                           if not parental_filter or entry['category'] not in adult_ids])
+                           if not parental_filter or entry['visibility']==1])
         # Seleção: categoria explícita usa grupos da categoria; "Todos"
         # usa 1 representante global por série.
         if category is not None:
             selected=[entry for (cat,_key),entry in per_category.items() if cat==category]
-            if parental_filter and category in adult_ids and not adult_category_open:
-                selected=[]
+            if parental_filter and not adult_category_open:
+                selected=[e for e in selected if e['visibility']==1]
         else:
             selected=list(global_groups.values())
             if parental_filter:
@@ -409,7 +422,7 @@ class IndexedRows:
             item={k:v for k,v in item.items()
                   if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))}
             if parental_filter:
-                item['adult']=entry['category'] in adult_ids
+                item['adult']=bool(item.get('adult') or entry['category'] in adult_ids)
             items.append(item)
         categories=[dict(id=k,name=v,count=counts.get(k,0)) for k,v in names.items()]
         if parental_filter:

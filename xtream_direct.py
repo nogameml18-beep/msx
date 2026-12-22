@@ -1,4 +1,4 @@
-from parental_categories import adult_category
+from parental_categories import adult_category, adult_metadata
 from catalog_store import MAX_SEQUENCE, channel_group
 from catalog_limits import budget, check_limit, log_limit
 from xtream_index import IndexedRows
@@ -162,6 +162,8 @@ class XtreamDirect:
         self.snapshot_lookup=None
         self.snapshot_summary=None
         self.snapshot_live_page=None
+        self.snapshot_live_index=None
+        self.snapshot_legacy_identity=None
         self.cache_allowed=None
         self.secret=secrets.token_bytes(32)
         self.cache=OrderedDict()
@@ -422,29 +424,61 @@ class XtreamDirect:
             return (kind,identifier(ident),ext,parent) if with_parent else (kind,identifier(ident),ext)
         except Exception:raise ValueError('Item inválido, expirado ou não autorizado') from None
 
-    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False,relay_art=False):
+    def _station_page(self,owner,revision,source,category,offset,limit,parental_filter,relay_art):
+        from live_station_index import list_window
+        snapshot=self.snapshot_live_index(owner,revision,category,offset,limit,parental_filter) if self.snapshot_live_index else None
+        if snapshot is None:
+            names={row['id']:row['name'] for row in self.categories(owner,revision,source,'live')}
+            if category is not None and category not in names:raise ValueError('Categoria não autorizada')
+            args={'category_id':category} if category is not None else {}
+            result=self._cached(owner,revision,source,KINDS['live'][1],**args)
+            if isinstance(result,IndexedRows):result=result.rows()
+            snapshot=list_window(result,names,category,parental_filter,offset,limit)
+        selected,count,sources,nxt=snapshot
+        items=[]
+        for row,cat,label,key in selected:
+            ident=identifier(row['stream_id'])
+            item={'id':ident,'kind':'live','name':str(row.get('name') or 'Sem título'),'category':cat,
+                  'category_name':label,'station_key':key,'adult':adult_category(label) or row.get('_wv_adult') is True,
+                  'logo':_poster_reference(row,'live'),'added_at':added_timestamp(row.get('added'),int(time.time())),
+                  'token':self._token(owner,revision,'live',ident),'media_format':'m3u8' if source.get('output')=='m3u8' else 'ts'}
+            number=str(row.get('num') or row.get('channel_number') or '')
+            if re.fullmatch(r'[0-9]{1,8}',number):item['number']=number
+            if relay_art:_with_provider_artwork(item,row,source)
+            items.append(item)
+        return {'version':revision,'items':items,'count':count,'source_count':sources,'next':nxt,'live_index':True}
+
+    def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False,relay_art=False,live_index=False):
+        if kind=='live' and live_index and not query and order=='provider':
+            return self._station_page(owner,revision,source,identifier(category) if category is not None else None,offset,limit,parental_filter,relay_art)
         if kind not in KINDS:raise ValueError('Tipo inválido')
         category=identifier(category)
         offset=max(0,min(MAX_SEQUENCE,int(offset)));limit=max(1,min(100,int(limit)))
         snapshot=None
-        if kind=='live' and order=='provider' and not query and self.snapshot_live_page:
+        if kind=='live' and order=='provider' and not query and self.snapshot_live_page and not parental_filter:
             snapshot=self.snapshot_live_page(owner,revision,category,offset,limit)
         if snapshot is not None:
             allowed,result={category:snapshot[0]},snapshot[2]
         else:
             allowed={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
             if category not in allowed:raise ValueError('Categoria não autorizada')
-            result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
+            try:result=self._cached(owner,revision,source,KINDS[kind][1],category_id=category)
+            except ValueError:
+                if kind!='live' or not self.snapshot_live_page or order!='provider' or query:raise
+                snapshot=self.snapshot_live_page(owner,revision,category,offset,limit)
+                if snapshot is None:raise
+                allowed,result={category:snapshot[0]},snapshot[2]
         if not isinstance(result,(list,IndexedRows)):raise ValueError('Conteúdos Xtream indisponíveis')
         if order not in ('provider','az','za','recent'):raise ValueError('Ordenação inválida')
         if order=='recent' and kind=='live':raise ValueError('Recém-adicionados disponível para filmes e séries')
         selected=[];total=0;terms=search_terms(str(query)[:180]);now=int(time.time())
+        family_only=parental_filter and not adult_category(allowed[category])
         if isinstance(result,IndexedRows):
             if not terms and order!='recent':
-                snapshot=(allowed[category],len(result))
-                result=result.rows(order=order,start=offset,limit=limit)
+                snapshot=(allowed[category],result.family_count() if family_only else len(result))
+                result=result.rows(order=order,start=offset,limit=limit,family_only=family_only)
             else:
-                result=result.rows(order=order)
+                result=result.rows(order=order,family_only=family_only)
         elif order in ('az','za'):
             result=sorted(result,key=lambda r:(' '.join(search_terms(r.get('name') or '')),str(r.get(KINDS[kind][2],''))),reverse=order=='za')
         elif order=='recent':
@@ -456,6 +490,7 @@ class XtreamDirect:
                 # A malformed separator must not make its entire category fail.
                 if not SAFE_ID.fullmatch(str(row.get('stream_id',''))):continue
             elif str(row.get('category_id',''))!=category:continue
+            if family_only and adult_metadata(row):continue
             ident=identifier(row[KINDS[kind][2]])
             name=str(row.get('name') or 'Sem título')
             if terms and not matches_title(' '.join((name,allowed[category],str(row.get('genre') or ''),str(row.get('cast') or ''),str(row.get('director') or ''),str(row.get('plot') or ''))),terms):continue
@@ -474,7 +509,8 @@ class XtreamDirect:
                     year=re.match(r'^((?:18|19|20|21)\d{2})(?:$|-\d{2}-\d{2}(?:$|T))',
                                   str(row.get('year') or row.get('releaseDate') or row.get('releasedate') or ''))
                     if year:item['year']=year[1]
-                if parental_filter:item['adult']=adult_category(allowed[category])
+                adult=adult_category(allowed[category]) or adult_metadata(row)
+                if adult or parental_filter:item['adult']=adult
                 if relay_art:_with_provider_artwork(item,row,source)
                 selected.append(item)
             total+=1
@@ -583,7 +619,7 @@ class XtreamDirect:
                     if key:global_series.add(key)
                     all_rows.append(r)
             if not all_rows and names:return names,None,{},None
-            compiled=dict(family=[r for r in all_rows if r['category'] not in adult_ids],
+            compiled=dict(family=[r for r in all_rows if r['category'] not in adult_ids and not r.get('adult')],
                           adult=adult_ids,orders=OrderedDict())
             return names,all_rows,groups,compiled
 
@@ -603,6 +639,7 @@ class XtreamDirect:
                     search=' '.join(search_terms(name))
             row=dict(id=ident,kind=kind,category=group,category_name=names[group],name=name,
                      _search=search,added_at=added or None)
+            if adult_metadata(raw):row['adult']=True
             if group_key:
                 row['series_key']=hashlib.sha256((revision+'|'+group_key).encode()).hexdigest()
                 row['_series_group']=group_key
@@ -698,12 +735,12 @@ class XtreamDirect:
             for count in counts:count['adult']=count['id'] in adult
         # Neither text search nor Recém adicionados can inherit an explicit
         # confirmation on the locked category, even when a category is sent.
-        if category in adult and (not adult_category_open or query or recent_only):
-            source_rows=[]
+        if parental_filter and (not adult_category_open or query or recent_only or category is None):
+            source_rows=[r for r in source_rows if r['category'] not in adult and not r.get('adult')]
         threshold=now-30*86400
         terms=search_terms(str(query)[:180])
         order_cache=compiled['orders'] if compiled and not query and not release_year else None
-        order_key=(parental_filter,category,order,adult_category_open if category in adult else False,
+        order_key=(parental_filter,category,order,adult_category_open if category is not None else False,
                    threshold//60 if recent_only else None)
         filtered=None
         if order_cache is not None:
@@ -735,7 +772,7 @@ class XtreamDirect:
                 'partial_all':all_rows is None and category is None and not query and not recent_only,
                 'recent_total':recent_count,
                 'total':len(filtered),'next':offset+limit if offset+limit<len(filtered) else None,
-                'items':[{**{k:v for k,v in row.items() if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))},**({'adult':row['category'] in adult} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
+                'items':[{**{k:v for k,v in row.items() if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))},**({'adult':bool(row.get('adult') or row['category'] in adult)} if parental_filter else {})} for row in filtered[offset:offset+limit]]}
 
     def home_candidates(self,owner,revision,source,kind,*,tokenize=True,parental_filter=False,provider_artwork=False):
         """Bounded candidate scan of authorized VOD only; no details fan-out."""
@@ -764,7 +801,7 @@ class XtreamDirect:
         def collect(rows, expected=None):
             if not isinstance(rows,(list,IndexedRows)):return
             for row in islice(rows,35000):
-                if not isinstance(row,dict):continue
+                if not isinstance(row,dict) or parental_filter and adult_metadata(row):continue
                 category=vod_row_category(row,all_categories,adult_ids if parental_filter else frozenset())
                 if category not in categories or (expected is not None and expected!=category):continue
                 images=[row.get(field) for field in ('stream_icon','cover','cover_big','movie_image','poster','logo','tvg-logo')]
@@ -1324,6 +1361,7 @@ class XtreamDirect:
                 item={'id':episode,'series_id':ident,'season':str(season_no if season_no is not None else season),
                     'episode':str(num) if num is not None else '', 'name':safe_metadata_text(name,private=private),'kind':'episode',
                     'token':self._token(owner,revision,'episode',episode,ext,parent=ident)}
+                if adult_metadata(row) or adult_metadata(provider_info):item['adult']=True
                 if relay_art:
                     from artwork_thumbs import playlist_candidates
                     # Xtream exposes episode-specific artwork in its row/info.
@@ -1414,6 +1452,34 @@ class XtreamDirect:
             if who!=owner or ver!=revision or expiry<int(time.time()) or kind not in ('movie','series'):raise ValueError()
             return kind,identifier(cat),identifier(ident),nonce
         except Exception:raise ValueError('Comprovante de reprodução inválido') from None
+
+    def parental_item(self,owner,revision,source,kind,ident,*,series_id=None):
+        if kind=='episode':
+            if not series_id:raise ValueError('Episódio sem série')
+            if self.parental_item(owner,revision,source,'series',series_id):return True
+            info=self._cached(owner,revision,source,'get_series_info',series_id=identifier(series_id))
+            if adult_metadata(info.get('info',{})):return True
+            for rows in info.get('episodes',{}).values():
+                for row in rows:
+                    if str(row.get('id'))==str(ident):return adult_metadata(row)
+            raise ValueError('Episódio não encontrado')
+        if kind not in KINDS:raise ValueError('Tipo inválido')
+        ident=identifier(ident)
+        names={str(c['id']):c['name'] for c in self.categories(owner,revision,source,kind)}
+        rows=self.snapshot_legacy_identity(owner,revision,ident) if kind=='live' and self.snapshot_legacy_identity else None
+        if rows is None:rows=self._cached(owner,revision,source,KINDS[kind][1])
+        if isinstance(rows,IndexedRows):rows=rows.rows(ident=ident)
+        seen=False
+        for row in rows:
+            if str(row.get(KINDS[kind][2]))!=ident:continue
+            seen=True
+            aliases=row.get('category_ids')
+            ids={str(row.get('category_id','')).strip()}
+            if isinstance(aliases,list):ids.update(str(v).strip() for v in aliases[:32])
+            if adult_metadata(row) or any(adult_category(names.get(v,'')) for v in ids):return True
+            if not ids.intersection(names):return True
+        if not seen:raise ValueError('Conteúdo não encontrado')
+        return False
 
     def playback(self,owner,revision,source,token,*,live_output=None):
         kind,ident,ext=self._verify(owner,revision,token)
