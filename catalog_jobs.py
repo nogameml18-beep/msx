@@ -458,6 +458,7 @@ class CatalogJobs:
         self.activation_db_path=None
         self.activation_commit=None
         self._next_bootstrap_prune=0.0
+        self._startup_prune_pending=False
         with self.store.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS catalog_epg_sources (
@@ -1176,23 +1177,25 @@ class CatalogJobs:
         self._compact_deleted.set()
         self.wake.set()
 
-    def recover(self):
+    def recover(self, *, cleanup=True):
+        # Mandatory transactional recovery is small and finishes before HTTP
+        # can serve. Retired snapshots cannot become active through recovery.
+        # Their physical deletion may take minutes on a large Railway volume;
+        # keep it off the production startup path.
         # Do not retry interrupted imports silently. Preserve the previous active catalog.
         with self.store.connect() as db:
             db.execute("UPDATE import_jobs SET state='failed',source='',message='Importação interrompida; envie novamente',updated=? WHERE state='running'",(int(time.time()),))
             db.execute("UPDATE catalog_versions SET state='failed' WHERE state='loading'")
             db.execute("""DELETE FROM android_pending_playlist_apply WHERE NOT EXISTS
                 (SELECT 1 FROM import_jobs WHERE id=android_pending_playlist_apply.job AND state='queued')""")
-        # Maintenance must never block or crash boot: recover() runs before
-        # the HTTP server starts listening, so an unbounded cleanup of a
-        # large retired/failed catalog (or a locked/full volume) turns a
-        # deploy into a Railway 502 crash loop. Do a bounded slice here;
-        # the worker loop keeps collecting in bounded batches afterwards.
-        try:
-            self._prune_unreachable_xtream_snapshots()
-            self.store.collect_inactive(max_batches=12,batch_size=1500)
-        except Exception as error:
-            log_import_failure('staging',error,self._import_error_code(error))
+        if cleanup:
+            # Keep #184's bounded, best-effort explicit maintenance contract.
+            # start() does not run this slice at all; the worker owns it.
+            try:
+                self._prune_unreachable_xtream_snapshots()
+                self.store.collect_inactive(max_batches=12,batch_size=1500)
+            except Exception as error:
+                log_import_failure('staging',error,self._import_error_code(error))
     def _catalog_budget(self, disk):
         hosted=bool(os.getenv('RAILWAY_SERVICE_ID'))
         raw=os.getenv('WV_CATALOG_DISK_MB','')
@@ -1288,8 +1291,9 @@ class CatalogJobs:
                 if stale:
                     for table in tables:
                         db.executemany('DELETE FROM '+table+' WHERE owner=? AND revision=?',stale)
+            return len(stale)
         except (sqlite3.Error,OSError):
-            pass  # normal space check still runs; held readers/jobs win
+            return None  # normal space check still runs; held readers/jobs win
 
     def check_space_before_import(self):
         # Reclaim only catalog-owned retired/failed stages before requesting
@@ -2433,7 +2437,8 @@ class CatalogJobs:
             self.guard.release()
     def start(self):
         if self.worker:return
-        self.recover()
+        self.recover(cleanup=False)
+        self._startup_prune_pending=True
         self.worker=threading.Thread(target=self._loop,daemon=True,name='catalog-import')
         self.worker.start()
     def _loop(self):
@@ -2444,6 +2449,12 @@ class CatalogJobs:
                 # Process explicit removals even when there is no import queued.
                 if self.guard.acquire(blocking=False):
                     try:
+                        # Same serialized maintenance path as ordinary imports.
+                        # Retry a busy/partial orphan sweep on the next idle tick;
+                        # do not hold up HTTP startup or resurrect deleted owners.
+                        if self._startup_prune_pending:
+                            pruned=self._prune_unreachable_xtream_snapshots(limit=8)
+                            self._startup_prune_pending=pruned is None or pruned>=8
                         self.store.collect_inactive(max_batches=12,batch_size=1500)
                         if self._compact_deleted.is_set():
                             self._compact_deleted.clear()
