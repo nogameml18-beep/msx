@@ -1,5 +1,5 @@
 """Premium MSX/TV: Top 10 número vazado, detalhes sem sobreposição/flash,
-placeholder com título real e foco branco (sem navegador)."""
+placeholder premium com título real preservado (sem navegador)."""
 import os
 import unittest
 
@@ -35,11 +35,13 @@ class PremiumBundleTests(unittest.TestCase):
         self.assertIn('s._wvBackdrop===backdrop', self.cinema)
         self.assertIn('background-color:#07080B', self.cinema)
 
-    def test_placeholder_uses_real_title_not_initials(self):
-        # Nada de card 'OP' roxo: placeholder discreto com o título real.
+    def test_placeholder_uses_brand_without_losing_real_title(self):
+        # Cartaz vazio usa marca, não iniciais falsas; o título permanece no card.
         self.assertIn('wvSeriesCoverTitle', self.cinema)
         self.assertIn("wvSeriesTitle(row.name)", self.cinema)
-        self.assertIn("actor?initials(title,false):title", self.tv)
+        self.assertIn("function wvMarkMissingCover(placeholder)", self.tv)
+        self.assertIn("el('span','wvMissingBrand','Who')", self.tv)
+        self.assertIn("el('b','','Vision')", self.tv)
 
     def test_related_and_cast_legible_white_focus(self):
         self.assertIn('.wvSeriesRelated .wvSeriesName{box-sizing:border-box', self.cinema)
@@ -51,8 +53,9 @@ class PremiumBundleTests(unittest.TestCase):
     def test_movie_details_dark_backdrop_and_actions(self):
         self.assertIn('.wvmd .wvmdBackdrop{height:68vh;pointer-events:none;\n  background:#07080B}',
                       self.tv)
-        self.assertIn('flex-wrap:wrap;align-items:center;margin:16px 0 0;gap:10px',
+        self.assertIn('flex-wrap:nowrap;align-items:center;margin:10px 0 0;gap:10px',
                       self.tv)
+        self.assertIn('.wvmd.wvmdTouch .wvmdActions{flex-wrap:wrap;margin-top:8px}',self.tv)
 
     def test_legacy_snapshot_untouched(self):
         self.assertNotIn('número grande vazado', self.legacy)

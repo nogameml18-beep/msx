@@ -118,7 +118,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
          return {id:target.id,inside:!!target.closest('#detail'),painted:target.matches('.wvmdFocused,.tv-focused,[data-tv-focus=true]')};
         }""")
 
-    def test_msx_rich_details_remote_actor_search_and_actual_vod(self):
+    def test_msx_rich_details_remote_information_and_actual_vod(self):
         page=self.film_page()
         if os.environ.get('WV_DETAIL_THROTTLE')=='1':
             session=page.context.new_cdp_session(page)
@@ -167,23 +167,24 @@ class MovieDetailBrowserTests(unittest.TestCase):
         expect(focus_owner).not_to_have_attribute('aria-activedescendant',initial['id'])
         self.assertTrue(self.active(page)['inside'])
         self.assertNotEqual(self.active(page)['id'],initial['id'])
-        actor=detail.get_by_role('button',name=re.compile('Ana Luz'))
+        actor=detail.locator('.wvmdActor').filter(has_text='Ana Luz')
         expect(actor).to_contain_text('Capitã Sol')
+        expect(actor).to_have_attribute('role','listitem')
+        expect(detail.get_by_role('button',name=re.compile('Ana Luz'))).to_have_count(0)
+        expect(detail.locator('#wvParityMovieFacts')).to_have_count(0)
         page.keyboard.press('ArrowDown')
-        expect(focus_owner).to_have_attribute('aria-activedescendant',actor.get_attribute('id'))
+        expect(focus_owner).to_have_attribute('aria-activedescendant','wvmdCastRail')
         page.keyboard.press('Enter')
-        cast_search=page.locator('#wvMovieActorSearch')
-        expect(cast_search.get_by_role('heading',name='Buscar filmes por elenco')).to_be_visible()
-        expect(cast_search.locator('#wvMovieActorName')).to_have_value('Ana Luz')
-        result=cast_search.get_by_role('button',name='O Viajante',exact=True)
-        expect(result).to_be_visible()
-        result.click()
-        expect(detail.locator('#detailTitle')).to_have_text('O Viajante')
-        self.code(page,10009)  # Samsung Voltar from the related film.
-        expect(cast_search).to_be_visible()
-        self.code(page,461)  # LG Voltar from the actor results.
-        expect(cast_search).to_be_hidden()
+        expect(detail.locator('#wvMovieActorSearch')).to_have_count(0)
+        expect(detail.locator('#detailTitle')).to_contain_text('Aurora')
+        self.assertFalse(any('actor_name' in c or 'actor' in c for c in self.detail_calls))
+        page.keyboard.press('ArrowDown')
+        expect(focus_owner).to_have_attribute('aria-activedescendant','wvmd-related-category-0')
+        page.keyboard.press('Enter')
+        self.code(page,10009)
         expect(detail).to_be_visible()
+        expect(focus_owner).to_have_attribute('aria-activedescendant','wvmd-related-category-0')
+        page.keyboard.press('ArrowUp')
 
         # The borrowed fixture does not provide its temporary path; ffmpeg
         # pipes the real H.264 clip, with moov for progressive decoding.
@@ -310,7 +311,7 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 self.assertLess(numbers['peek'],numbers['cover'],numbers)
                 self.assertEqual(numbers['scroll'],0)
                 expect(page.locator('.stage > .top')).to_be_hidden()
-                for focus in ['wvmd-actor-0','wvmd-related-category-0','wvmd-related-year-0','wvMovieCategory']:
+                for focus in ['wvmdCastRail','wvmd-related-category-0','wvmd-related-year-0','wvMovieCategory']:
                     page.keyboard.press('ArrowDown')
                     expect(root).to_have_attribute('aria-activedescendant',focus)
                 page.wait_for_function("""()=>{const r=document.querySelector('#wvMovieDetails');
@@ -324,123 +325,43 @@ class MovieDetailBrowserTests(unittest.TestCase):
                 self.assertFalse(errors)
                 page.close()
 
-    def test_actor_overlay_has_opaque_surface_and_virtual_remote(self):
-        ua='Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX'
-        for android_tv in (False,True):
-            with self.subTest(android_tv=android_tv):
-                page=self.film_page(size=(1280,720),ua='Mozilla/5.0 Android TV Chrome/120.0' if android_tv else ua,
-                                    android_tv=android_tv)
-                if not android_tv:
-                    cpu=page.context.new_cdp_session(page)
-                    cpu.send('Emulation.setCPUThrottlingRate',{'rate':6})
-                detail=self.open_detail(page,False)
-                root=detail.locator('#wvMovieDetails')
-                actor=detail.get_by_role('button',name=re.compile('Ana Luz'))
-                expect(actor).to_be_visible()
-                page.keyboard.press('ArrowDown')
-                expect(root).to_have_attribute('aria-activedescendant',actor.get_attribute('id'))
-                page.keyboard.press('Enter')
-                overlay=detail.locator('#wvMovieActorSearch')
-                expect(overlay).to_have_css('background-color','rgb(8, 10, 18)')
-                expect(overlay).to_have_css('opacity','1')
-                expect(root).to_be_hidden()
-                expect(overlay).to_be_focused()
-                expect(overlay).to_have_attribute('aria-activedescendant','wvActorBack')
-                self.assertEqual(overlay.bounding_box(),{'x':0,'y':0,'width':1280,'height':720})
-                match=overlay.get_by_role('button',name='O Viajante',exact=True)
-                expect(match.locator('img')).to_be_visible()
-                page.wait_for_function("document.querySelector('#wvActorResult0 img').naturalWidth > 0")
-                expect(match.locator('img')).to_have_attribute('src',re.compile('/api/device/artwork-thumb/'))
-                self.assertEqual(self.detail_calls[-1]['actor_name'],'Ana Luz')
-                page.keyboard.press('ArrowDown')
-                expect(overlay).to_have_attribute('aria-activedescendant',match.get_attribute('id'))
-                expect(overlay).to_be_focused()
-                page.keyboard.press('Enter')
-                expect(detail.locator('#detailTitle')).to_have_text('O Viajante')
-                self.code(page,461)
-                overlay=detail.locator('#wvMovieActorSearch')
-                expect(overlay).to_have_attribute('aria-activedescendant',match.get_attribute('id'))
-                self.code(page,166)
-                expect(actor).to_be_visible()
-                expect(root).to_have_attribute('aria-activedescendant',actor.get_attribute('id'))
-                page.close()
-
-    def test_actor_covers_cut_and_avatar_survive_real_navigation(self):
-        for mode in ('aftm','android_tv','mobile'):
+    def test_cast_information_never_opens_search_or_requests_actor(self):
+        for mode,size in (('aftm',(960,540)),('android_tv',(1280,720)),('mobile',(390,844))):
             with self.subTest(mode=mode):
                 mobile=mode=='mobile'
                 ua='Mozilla/5.0 Android 5.1.1 AFTM Chrome/59.0 MSX' if mode=='aftm' else None
-                page=self.film_page(
-                    mobile,ua=ua,android_tv=mode=='android_tv',actor_art_cases=True,
-                    msx_entry='/msx/cinema?from=msx' if mode=='aftm' else None)
-                if mode=='aftm':
-                    cpu=page.context.new_cdp_session(page)
-                    cpu.send('Emulation.setCPUThrottlingRate',{'rate':6})
+                page=self.film_page(mobile,size=size,ua=ua,android_tv=mode=='android_tv',
+                    rich=True,msx_entry='/msx/cinema?from=msx' if mode=='aftm' else None)
                 detail=self.open_detail(page,mobile)
                 root=detail.locator('#wvMovieDetails')
-                actor=root.get_by_role('button',name=re.compile('Ana Luz'))
+                actor=root.locator('.wvmdActor').first
                 expect(actor.locator('img.wvmdLoaded')).to_have_count(1)
-                second=root.get_by_role('button',name=re.compile('Davi Serra'))
-                expect(second.locator('img.wvmdLoaded')).to_have_count(1)
-                actor.evaluate("b=>{window.beforeCast=b.querySelector('img');window.castSrc=window.beforeCast.getAttribute('src')}")
-                second.evaluate("b=>{window.secondCast=b.querySelector('img')}")
-                if mobile:actor.tap()
+                expect(actor).to_have_attribute('role','listitem')
+                expect(root.locator('button.wvmdActor')).to_have_count(0)
+                expect(root.locator('#wvParityMovieFacts')).to_have_count(0)
+                actor.evaluate("node=>{window.castAvatar=node.querySelector('img')}")
+                before=len(self.detail_calls)
+                if mobile:
+                    actor.tap()
+                    root.locator('.wvmdCast .wvmdRailViewport').evaluate('r=>r.scrollLeft+=200')
                 else:
                     page.keyboard.press('ArrowDown')
-                    expect(root).to_have_attribute('aria-activedescendant','wvmd-actor-0')
+                    expect(root).to_have_attribute('aria-activedescendant','wvmdCastRail')
+                    page.keyboard.press('ArrowRight')
                     page.keyboard.press('Enter')
-                overlay=detail.locator('#wvMovieActorSearch')
-                def assert_surface(actor_mode):
-                    surface=overlay if actor_mode else root
-                    expect(surface).to_be_visible()
-                    expect(root if actor_mode else overlay).to_be_hidden()
-                    for element in (detail,surface):
-                        expect(element).to_have_css('background-color','rgb(8, 10, 18)')
-                        expect(element).to_have_css('opacity','1')
-                        expect(element).to_have_css('transition-property','none')
-                        expect(element).to_have_css('animation-name','none')
-                assert_surface(True)
-                first=overlay.locator('#wvActorResult0')
-                expect(first.locator('img')).to_have_attribute('src',re.compile('artwork-thumb/'))
-                page.wait_for_function("document.querySelector('#wvActorResult0 img').naturalWidth > 0")
-                backup=overlay.locator('#wvActorResult1 img')
-                expect(backup).to_have_attribute('src',re.compile('/cccccccccccccccccccccccccccccccc$'))
-                expect(backup).to_be_visible()
-                page.wait_for_function("document.querySelector('#wvActorResult1 img').naturalWidth > 0")
-                expect(overlay.locator('#wvActorResult2 .wvActorInitials')).to_have_text('PA')
-                expect(overlay.locator('#wvActorResult3 img')).to_have_attribute('src',re.compile('filmography.jpg$'))
-                page.wait_for_function("document.querySelector('#wvActorResult3 img').naturalWidth > 0")
-                if mobile:first.tap()
-                else:
+                    expect(root).to_have_attribute('aria-activedescendant','wvmdCastRail')
+                    page.wait_for_function("""()=>document.querySelector('.wvmdCast .wvmdRail').style.transform!=='translate3d(0px, 0px, 0px)'""")
                     page.keyboard.press('ArrowDown')
-                    page.keyboard.press('Enter')
-                expect(root.locator('#detailTitle')).to_have_text('O Viajante')
-                assert_surface(False)
-                self.code(page,4 if mobile else 461)
-                assert_surface(True)
-                self.code(page,4 if mobile else 461)
-                assert_surface(False)
-                self.assertTrue(actor.locator('img').evaluate(
-                    "img=>img===window.beforeCast&&img.getAttribute('src')===window.castSrc&&img.naturalWidth>0&&getComputedStyle(img).visibility==='visible'"))
-                self.assertTrue(second.locator('img').evaluate(
-                    "img=>img===window.secondCast&&img.naturalWidth>0&&getComputedStyle(img).visibility==='visible'"))
-                if not mobile:expect(root).to_have_attribute('aria-activedescendant','wvmd-actor-0')
+                    expect(root).to_have_attribute('aria-activedescendant','wvmd-related-category-0')
+                expect(root).to_be_visible()
+                expect(root.locator('#detailPlay')).to_be_attached()
+                expect(root.locator('#detailFav')).to_be_attached()
+                expect(root.locator('#detailLater')).to_be_attached()
+                expect(detail.locator('#wvMovieActorSearch')).to_have_count(0)
+                self.assertEqual(len(self.detail_calls),before)
+                self.assertFalse(any('actor_name' in c or 'actor' in c for c in self.detail_calls))
+                self.assertTrue(actor.locator('img').evaluate('img=>img===window.castAvatar&&img.naturalWidth>0'))
                 page.close()
-
-    def test_actor_overlay_mobile_unavailable_does_not_claim_no_matches(self):
-        page=self.film_page(mobile=True,actor_state='unavailable')
-        detail=self.open_detail(page,True)
-        actor=detail.get_by_role('button',name=re.compile('Ana Luz'))
-        actor.tap()
-        overlay=detail.locator('#wvMovieActorSearch')
-        expect(overlay).to_be_visible()
-        expect(overlay).to_have_css('background-color','rgb(8, 10, 18)')
-        expect(overlay.get_by_role('status')).to_contain_text(re.compile('não foi possível confirmar',re.I))
-        expect(overlay.get_by_role('button',name='Tentar novamente')).to_be_visible()
-        self.assertNotIn('Nenhum outro título',overlay.inner_text())
-        overlay.get_by_role('button',name=re.compile('Voltar')).tap()
-        expect(actor).to_be_visible()
-        page.close()
 
     def test_mobile_details_first_paint_when_enrichment_is_pending_and_category_route(self):
         page=self.film_page(mobile=True,hold=True)

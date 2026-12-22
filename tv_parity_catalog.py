@@ -89,10 +89,7 @@ def apply(html):
       ("$('detailLater').textContent=laterHas(i)?'Remover de Assistir mais tarde':'＋ Assistir mais tarde';$('detailTitle')",
        "$('detailLater').textContent=laterHas(i)?'Na minha lista':'＋ Minha lista';$('detailTitle')"),
       ('    if(laterButton)add(laterButton,bookmark());',"""    if(laterButton){add(laterButton,bookmark());add(laterButton,node('span','wvParityListLabel','Minha lista'));}
-    button(actions,aRow,'Detalhes','wvmdAction',function(){
-      var fact=rows.filter(function(r){return r.key==='category'||r.key==='actor'})[0]||aRow;
-      if(fact&&fact.items.length){set(fact.items[0]);if(touch)fact.anchor.scrollIntoView(false);}
-    },'wvParityMovieFacts');"""),
+"""),
     )
     for old,new in patches:
       if html.count(old)!=1:raise ValueError('Catalog parity anchor changed: '+old[:90])

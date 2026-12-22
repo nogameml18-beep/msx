@@ -184,6 +184,12 @@ class RemuxHttpTests(unittest.TestCase):
         self.assertEqual(status,200,body)
         result={'token':self.token,'session':sid}
         self.assertEqual(self.post('vod/remux/status',result),(200,{'state':'ready'}))
+        before=len(calls)
+        status,repeated=self.post('vod/remux/start',{**args,'offset':1,'attempt':attempt})
+        self.assertEqual((status,repeated['session'],repeated.get('state'),repeated.get('package')),
+                         (200,sid,'ready','validated'))
+        self.assertEqual(len(calls),before)
+
         self.assertEqual(self.post('vod/remux/status',{**result,'token':'Q'*43}),(200,{'state':'missing'}))
         self.assertIn(b'init.mp4',body)
         status,chunk,headers=self.exchange('GET',playlist,extra={'Range':'bytes=0-6'})

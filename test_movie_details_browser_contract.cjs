@@ -41,63 +41,11 @@ for(const [input,rank] of [['Livre','L'],['10','10'],[12,'12'],['14+','14'],['16
 for(const input of ['',undefined,null,'PG-13','NR'])assert.equal(classInd(input),null);
 vm.runInNewContext(component,{window:{}});
 
-// The TV result panel moves the virtual cursor, never the DOM focus.
-c.wvMovieActorPanel={classList:{contains:value=>value==='wvActorVirtual'}};
-let opened=0;
-const actor={actorIndex:0,actorNodes:[{click(){}},{click(){opened++;}},{click(){opened++;}},{click(){opened++;}}],
-  actorRects:[null,{x:1,y:4},{x:2,y:4},{x:1,y:12}]};
-c.wvMovieActorSelect=(panel,index)=>{panel.actorIndex=index;};
-for(const [key,index] of [['ArrowDown',1],['ArrowRight',2],['ArrowDown',3],['ArrowUp',1],['ArrowUp',0],['ArrowDown',1]]){
- assert.equal(c.wvMovieActorKey(actor,{},key),true);
- assert.equal(actor.actorIndex,index);
-}
-assert.equal(c.wvMovieActorKey(actor,{repeat:false},'Enter'),true);
-assert.equal(opened,1);
-
-// The artwork loader tries the catalog grant first, then the TMDB alternative,
-// and returns clean initials only when every source fails.
-c.homePosterOptions=row=>row.thumb?[{url:row.thumb}]:[];
-c.homeArtSize=value=>value||'';
-const makeNode=(tag,cls,text)=>({
- tag,cls,text,children:[],setAttribute(){},
- removeAttribute(k){delete this[k];},
- appendChild(child){this.children.push(child);child.parentNode=this;},
- removeChild(child){this.children.splice(this.children.indexOf(child),1);child.parentNode=null;}
-});
-c.el=makeNode;
-c.setTimeout=()=>123;c.clearTimeout=()=>{};
-c.wvMovieUi={initials:vm.runInNewContext(component.slice(0,component.indexOf('function filmTitle'))+'return initials;})(this)')};
-const panel={};c.wvMovieActorPanel=panel;c.wvMovieActorCancelImages(panel);
-const boxes=Array.from({length:5},()=>makeNode('span','wvActorPoster'));
-const row={thumb:'/api/device/artwork-thumb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
- tmdb_poster:'https://image.tmdb.org/t/p/w185/actor-result.jpg'};
-boxes.forEach(box=>c.wvMovieActorPoster(panel,box,row,'Vitória (2025) [DUB]'));
-c.wvMovieActorPump(panel);
-assert.equal(panel._wvActorLoading.length,3);
-assert.equal(boxes[0].children[1].src,row.thumb);
-assert.equal(boxes[3].children[1].src,undefined);
-assert.equal(boxes[0].children[0].hidden,true);
-boxes[0].children[1].onerror();
-assert.equal(boxes[0].children[1].src,row.tmdb_poster);
-boxes[0].children[1].onload();
-assert.equal(boxes[3].children[1].src,row.thumb);
-boxes[1].children[1].onerror();
-boxes[1].children[1].onerror();
-assert.equal(boxes[1].children[0].hidden,false);
-assert.equal(boxes[1].children[0].text,'VI');
-assert.equal(boxes[1].children.length,1);
-c.wvMovieActorCancelImages(panel);
-assert.equal(boxes[3].children[1].src,undefined);
-
-// Keep priority from the actor API: provider alternatives before TMDB.
-c.homeArtSize=value=>typeof value==='string'?value:'';
-c.homePosterOptions=row=>[row.thumb,row.logo,row.tmdb_poster].filter(Boolean).map(url=>({url}));
-const posters=c.wvMovieActorPosters({
- thumb:'/api/device/artwork-thumb/primary',logo:'',
- poster_alternates:['/api/device/artwork-thumb/backup','/api/device/artwork-thumb/primary'],
- tmdb_poster:'https://image.tmdb.org/t/p/w185/fallback.jpg'
-});
-assert.deepEqual(Array.from(posters),[
- '/api/device/artwork-thumb/primary','/api/device/artwork-thumb/backup',
- 'https://image.tmdb.org/t/p/w185/fallback.jpg'
-]);
+// Cast is informational: no actor search callback, request or overlay.
+assert.equal(typeof c.wvMovieOpenActor,'undefined');
+assert.equal(typeof c.wvMovieFetchActor,'undefined');
+assert.doesNotMatch(script,/actor_name|wvMovieActorSearch/);
+assert.match(component,/role','listitem/);
+assert.match(component,/aria-label','Elenco/);
+assert.doesNotMatch(component,/callback\(actor\?'actor'/);
+console.log('Elenco informativo, sem consulta de filmografia');
