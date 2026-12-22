@@ -207,8 +207,13 @@ body:not(.wv-screen-touch) .vodGrid{grid-template-columns:repeat(6,minmax(0,1fr)
  background:rgba(255,255,255,.10)!important;border-left:3px solid #fff!important;color:#fff!important}
 .wvVodCatalog button.tv-focused,.wvVodCatalog button:focus-visible{
  outline:4px solid #fff!important;outline-offset:-4px!important;box-shadow:none!important}
-body.wv-tv-focus .wvVodCatalog .tv-focused:not(video){
+body.wv-tv-focus .wvVodCatalog .tv-focused:not(video),
+body.wv-screen-tv .wvVodCatalog button:focus,
+body.wv-remote .wvVodCatalog button:focus{
  outline:4px solid #fff!important;outline-offset:-4px!important;box-shadow:none!important}
+body.wv-screen-tv .wvVodCatalog .wvVodSidebar button:focus,
+body.wv-remote .wvVodCatalog .wvVodSidebar button:focus{
+ background:#fff!important;color:#07080B!important;outline:none!important;box-shadow:none!important}
 .wvVodCatalog .wvVodCardTitle,#catalog #content .wvVodCardTitle{
  white-space:normal!important;text-overflow:ellipsis!important;
  display:-webkit-box!important;-webkit-box-orient:vertical!important;

@@ -79,6 +79,11 @@ class HomeSoTop10Tests(unittest.TestCase):
         for html in (self.tv, self.cinema):
             self.assertIn("el('span','wvCoverPlaceholder',homeTitle(i&&i.name||''))", html)
             self.assertIn('img.naturalWidth<60||img.naturalHeight<60', html)
+            # Hero sem candidatos verificados cai para o Top 10 real e
+            # nunca fica blocão vazio; capas 9/10 também são eager.
+            self.assertIn('plan.hero.length?plan.hero:plan.top', html)
+            self.assertIn('return showOpening(slides[0],null);', html)
+            self.assertIn('eager:state.priority&&n<10', html)
 
     def test_msx_series_white_focus_and_two_line_titles(self):
         style = cinema_live_grid.STYLE
@@ -105,6 +110,12 @@ class EpisodePatternTests(unittest.TestCase):
             self.assertEqual(title, '(AB) O Guia', name)
             self.assertEqual((got_season, got_episode), (season, episode), name)
             keys.add(series_group_identity(name)[0])
+        self.assertEqual(len(keys), 1)
+
+    def test_audio_variants_are_same_series(self):
+        keys = {series_group_identity(name)[0] for name in (
+            '(AB) O Guia S01E01', '(LEG) O Guia S01E01',
+            'O Guia [LEG] Episódio 2')}
         self.assertEqual(len(keys), 1)
 
     def test_no_episode_no_grouping_guess(self):
