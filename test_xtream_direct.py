@@ -438,7 +438,7 @@ class DirectTests(unittest.TestCase):
             self.assertGreater(p['count'],0,q)
         self.assertEqual(self.direct.page('a','v1',self.a,'movie','1',query='espacial romance')['count'],0)
     def test_epg_authorized(self):
-        guide=self.direct.epg('a','v1',self.a,'1','123')
+        guide=self.direct.epg('a','v1',self.a,'1','123',now=1700000001)
         self.assertEqual(guide[0]['title'],'Notícias')
         self.assertEqual(guide[0]['description'],'Teste')
         self.assertEqual(guide[0]['start'],1700000000)

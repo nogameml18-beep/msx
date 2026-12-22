@@ -253,10 +253,12 @@ def _empty_catalog_marker(info):
 
 
 def m3u_epg_sources(header, source_url=None):
-    urls=[];pos=len('#EXTM3U')
-    while match:=ATTR.match(header,pos):
-        pos=match.end();key,double,single,bare=match.groups()
-        if key.lower() not in ('url-tvg','x-tvg-url'):continue
+    urls=[]
+    # Nonstandard standalone header flags do not hide a later valid guide
+    # attribute. The tokenizer skips complete quoted values intact.
+    for match in ATTR.finditer(header,len('#EXTM3U')):
+        key,double,single,bare=match.groups()
+        if key.lower() not in ('url-tvg','x-tvg-url','tvg-url','epg-url'):continue
         value=next(x for x in (double,single,bare) if x is not None)
         for raw in value.split(','):
             url=provider_url(raw,source_url)
@@ -582,12 +584,23 @@ class CatalogStore:
                 self._build_series_cards(db,active['storage_id'])
                 if guard:guard(db=db)
 
+    @staticmethod
+    def _live_media_format(value):
+        # A stored URL suffix is enough to choose which local decoder to warm.
+        # Never return any URL, userinfo, query, token or arbitrary extension.
+        try:
+            path=urlsplit(value or '').path.lower()
+        except (TypeError,ValueError):
+            return None
+        return 'm3u8' if path.endswith('.m3u8') else 'ts' if path.endswith('.ts') else None
+
     @contextmanager
     def connect(self):
         db=sqlite3.connect(self.path,timeout=30)
         try:
             db.row_factory=sqlite3.Row
             db.create_function('wv_normalize',1,normalize,deterministic=True)
+            db.create_function('wv_live_media_format',1,self._live_media_format,deterministic=True)
             db.create_function('wv_adult_category',1,adult_category,deterministic=True)
             db.create_function('wv_series_public_key',2,lambda version,identity: hashlib.sha256((str(version)+'|'+identity).encode()).hexdigest() if identity else None,deterministic=True)
             db.execute('PRAGMA foreign_keys=ON')
@@ -915,8 +928,10 @@ class CatalogStore:
             logo_expr="CASE WHEN i.private_logo='' THEN m.logo ELSE '' END" if include_relay_art else art_expr
             if grouped:logo_expr="CASE WHEN sc.seq IS NOT NULL THEN CASE WHEN sc.poster=m.logo THEN m.logo ELSE '' END ELSE "+logo_expr+" END"
             series_field=",wv_series_public_key(sc.version,sc.identity) AS series_key" if grouped else ""
-            sql="SELECT i.seq,i.kind,i.category,"+name_expr+" AS name,"+logo_expr+" AS logo,m.tvg_id"+series_field+(",i.private_logo='' AS _public_logo" if home_metadata else "")+extra+from_items+membership+card_join+" WHERE "+' AND '.join(where)+(' ORDER BY sc.seq LIMIT ?' if grouped and kind=='series' else ' ORDER BY i.seq LIMIT ?')
+            sql="SELECT i.seq,i.kind,i.category,"+name_expr+" AS name,"+logo_expr+" AS logo,m.tvg_id,CASE WHEN i.kind='live' THEN wv_live_media_format(i.url) ELSE NULL END AS media_format"+series_field+(",i.private_logo='' AS _public_logo" if home_metadata else "")+extra+from_items+membership+card_join+" WHERE "+' AND '.join(where)+(' ORDER BY sc.seq LIMIT ?' if grouped and kind=='series' else ' ORDER BY i.seq LIMIT ?')
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
+            for row in rows:
+                if row['media_format'] is None:row.pop('media_format')
             if enriched:self._relay_backdrops(rows,include_art=include_relay_art)
             if parental_filter:
                 for row in rows:row['adult']=adult_category(row['category'])
@@ -1075,7 +1090,7 @@ class CatalogStore:
             (active['storage_id'],seq)).fetchone()
         if not row:return None
         fields=json.loads(row['info']) if row['info'] else {}
-        return active['storage_id'],row['tvg_id'],(fields.get('tvg_name') or row['name'],)
+        return active['storage_id'],row['tvg_id'],tuple(dict.fromkeys(n for n in (fields.get('tvg_name'),row['name']) if isinstance(n,str) and n.strip()))
 
     def item_metadata(self,owner,revision,seq,*,kind=None):
         """Read the current catalog membership and its private provider fields."""

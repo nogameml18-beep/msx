@@ -27,11 +27,14 @@ class M3ULiveGuideTests(unittest.TestCase):
         def stamp(value):
             return datetime.fromtimestamp(value,timezone.utc).strftime('%Y%m%d%H%M%S +0000')
         xml=('''<tv><channel id="real"><display-name>TV Ação</display-name></channel>
+           <channel id="second"><display-name>TV Segunda</display-name></channel>
            <programme channel="real" start="%s" stop="%s"><title>Notícia real da lista</title></programme>
            <programme channel="real" start="%s" stop="%s"><title>Próximo real da lista</title></programme>
-           </tv>'''%(stamp(now-600),stamp(now+1200),stamp(now+1200),stamp(now+2400))).encode()
+           <programme channel="second" start="%s" stop="%s"><title>Grade real do segundo canal</title></programme>
+           </tv>'''%(stamp(now-600),stamp(now+1200),stamp(now+1200),stamp(now+2400),stamp(now-600),stamp(now+1200))).encode()
         raw=(f'#EXTM3U url-tvg="{self.source}/epg.xml?token=guide-private"\n'
              f'#EXTINF:-1 tvg-id="real" tvg-name="TV Ação" group-title="TV",Canal real\n{self.source}/stream.ts\n'
+             f'#EXTINF:-1 tvg-id="second" group-title="TV",Canal segundo\n{self.source}/quality/second.ts\n'
              f'#EXTINF:-1 tvg-id="none" group-title="TV",Canal sem grade\n{self.source}/quality/empty.ts\n'
              f'#EXTINF:-1 group-title="Filmes",Filme local\n{self.source}/movie/fixture/video.mp4\n').encode()
         guide_reads=[]
@@ -76,11 +79,13 @@ class M3ULiveGuideTests(unittest.TestCase):
                             expect(nav).to_be_visible()
                             nav.click()
                             grid=page.locator('.liveCinema')
-                            expect(grid.locator('.channelButton')).to_have_count(2)
+                            expect(grid.locator('.channelButton')).to_have_count(3)
                             expect(grid.locator('.wvGradeNowTitle')).to_have_text('Notícia real da lista')
                             expect(grid.locator('.wvGradeNext')).to_contain_text('Próximo real da lista')
                             self.assertTrue(requests)
-                            self.assertTrue(all(req['seq']==1 and req['version']==revision for req in requests))
+                            self.assertTrue(all(req['seq']==1 and req['version']==revision for req in requests if not req.get('cached_only')))
+                            expect(grid.locator('.channelButton').filter(has_text='Canal segundo').locator('.wvChannelProgram')).to_contain_text('Grade real do segundo canal')
+                            self.assertTrue(any(req['seq']==2 and req.get('cached_only') for req in requests))
                             self.assertNotIn('guide-private',json.dumps(requests))
                             guide=page.locator('.wvUnifiedActions').get_by_role('button',name='Guia do dia')
                             guide.click()
@@ -97,8 +102,8 @@ class M3ULiveGuideTests(unittest.TestCase):
                             expect(panel.locator('.wvSchedulePrograms')).to_have_attribute('aria-busy','false')
                             expect(panel.locator('.wvScheduleProgram')).to_have_count(0)
                             expect(panel.locator('.wvScheduleStatus')).to_contain_text('Programação indisponível')
-                            self.assertTrue(any(req['seq']==2 and req['version']==revision for req in requests))
-                            self.assertTrue(all(set(req)<={'token','version','seq','day','days','timezone','offset_minutes'} for req in requests))
+                            self.assertTrue(any(req['seq']==3 and req['version']==revision for req in requests))
+                            self.assertTrue(all(set(req)<={'token','version','seq','day','days','timezone','offset_minutes','cached_only'} for req in requests))
                         finally:page.close()
             finally:browser.close()
-        self.assertTrue(guide_reads)
+        self.assertEqual(len(guide_reads),1,'visible channels and all profiles reuse one guide download')
