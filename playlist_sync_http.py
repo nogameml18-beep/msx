@@ -218,6 +218,15 @@ def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=Fal
             # vanished job in a synthetic 'connecting' state.
             return (status_payload(None) if _selection_retry else
                     catalog_sync(catalog, device, _selection_retry=True))
+    if job and job['state'] == 'ready' and job.get('active_revision') != revision:
+        # Publication may commit after _selected_status has read its snapshot.
+        # A named-list apply may also have changed the selected owner. Never
+        # report the old revision from that snapshot as the newly ready one.
+        # Re-read the current selection and published counts together; bounded
+        # retry prevents perpetual recursion on a rapidly changing playlist.
+        if not _selection_retry:
+            return catalog_sync(catalog, device, _selection_retry=True)
+        return status_payload({'state':'running','phase':'finalizing'})
     if job and job['state'] == 'failed':
         quota=job.get('error_code') in ('storage','catalog_capacity')
         def failed():

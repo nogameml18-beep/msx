@@ -11,6 +11,8 @@ import time
 import unicodedata
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 _TAG = r'(?:lancamento|l|4k|uhd|2160p|fhd|full[ -]?hd|1080p|hd|720p|sd|480p|dub(?:lado)?|leg(?:endado)?|h[.]?26[45]|hevc|60fps)'
 _EDGE = r'(?:4k|uhd|2160p|fhd|full[ -]?hd|1080p|hd|720p|sd|480p|h[.]?26[45]|hevc|60fps)'
@@ -54,7 +56,50 @@ def number(value):
         return 0
 
 
-def rank(rows, kind, tmdb, now=None, limit=72, *, relay_art=None, include_without_art=False):
+_SHORT_CATEGORY = re.compile(r'\b(?:mini[ -]?dramas?|micro[ -]?dramas?|short[ -]?dramas?|shorts?|curtas?(?:[ -]+metragens?)?|trailers?|teasers?|clipes?)\b')
+_RELEASE_CATEGORY = re.compile(r'\b(?:lancamentos?|estreias?|ineditos?|novidades?|new releases?|premieres?)\b')
+_HOME_VARIANT_TAG = re.compile(r'\[\s*(?:[^\]]{0,30}\b)?(?:hdr10\+?|hdr|dv|dublado|legendado|dual audio|multi audio|4k|1080p|720p)\s*\]',re.I)
+_HOME_SERIES_EP = re.compile(r'(?i)[\s.\-_]+(?:[st]\d{1,3}\s*[ex]\d{1,3}|\d{1,3}x\d{1,3})(?:\b|[._\-])')
+HOME_MAX_ROWS = 144
+
+
+def category_label(item):
+    return str(item.get('category_name') or item.get('category') or '')
+
+
+def noisy_category(item):
+    return bool(_SHORT_CATEGORY.search(title_key(category_label(item))))
+
+
+def release_category(item):
+    return bool(_RELEASE_CATEGORY.search(title_key(category_label(item))))
+
+
+def home_title_key(item):
+    """One display identity per title, not one for every encode or episode."""
+    raw=str(item.get('name') or '')
+    if item.get('kind')=='series':
+        raw=str(item.get('series_title') or _HOME_SERIES_EP.split(raw,maxsplit=1)[0])
+    raw=_HOME_VARIANT_TAG.sub(' ',raw)
+    return title_key(raw)
+
+
+def item_identity(row):
+    value=row.get('id') if row.get('id') is not None else row.get('seq')
+    return str(value) if isinstance(value,(int,str)) and not isinstance(value,bool) else ''
+
+
+def article_art(item, relay_art=None):
+    """Input only: actual playlist URL or opaque relay original, never a TMDB probe."""
+    from artwork_thumbs import playlist_candidates
+    candidates=playlist_candidates(item)+playlist_candidates(item,backdrop=True)
+    for art in candidates:
+        if valid_art(art):return 2
+        if relay_art and relay_art(art):return 1
+    return 0
+
+
+def rank(rows, kind, tmdb, now=None, limit=72, *, relay_art=None, include_without_art=False,premium=False):
     if kind not in _CURATED:return []
     if now is None:now=time.time()
     local={title_key(alias):max(38,57-i)
@@ -62,10 +107,10 @@ def rank(rows, kind, tmdb, now=None, limit=72, *, relay_art=None, include_withou
     best={}
     for position,item in enumerate(rows):
         if not isinstance(item,dict) or item.get('kind')!=kind:continue
-        https=valid_art(item.get('logo'))
-        proxied=bool(relay_art and relay_art(item.get('logo'))) if not https else False
-        if not (https or proxied or include_without_art):continue
-        name=title_key(item.get('name'))
+        art=article_art(item,relay_art) if premium else (
+            2 if valid_art(item.get('logo')) else 1 if relay_art and relay_art(item.get('logo')) else 0)
+        if not (art or include_without_art):continue
+        name=home_title_key(item) if premium else title_key(item.get('name'))
         if not name:continue
         match=_YEAR.search(str(item.get('year') or '')) or _TRAILING_YEAR.search(str(item.get('name') or ''))
         year=match[1] if match else ''
@@ -78,11 +123,210 @@ def rank(rows, kind, tmdb, now=None, limit=72, *, relay_art=None, include_withou
         score=tmdb_rank+local.get(name,0)+rating*2.5+recency+curated_category
         # Keep existing HTTPS titles in exactly the same order. Authorized
         # HTTP artwork is eligible only after that preferred set.
-        order=(2 if https else 1 if proxied else 0,score,-position)
+        order=((art>0, not noisy_category(item), art,score,-position) if premium else (art,score,-position))
         # The same base title within a rail is one result, not a list of encodes.
         if name not in best or order>best[name][0]:
             best[name]=(order,item)
     return [item for _,item in sorted(best.values(),key=lambda pair:pair[0],reverse=True)[:limit]]
+
+
+def home_selection(rows,kind,*,relay_art=None,include_without_art=False,now=None):
+    """Keep the old flat top buffer first, then real release/category buffers.
+
+    A large rating-biased global scan must not starve subsequent shelves. The
+    result stays bounded and contains original playback identities only.
+    """
+    records=[row for row in rows if isinstance(row,dict) and row.get('kind')==kind and item_identity(row)]
+    options=dict(relay_art=relay_art,include_without_art=include_without_art,premium=True,now=now)
+    ranked=rank(records,kind,{},limit=HOME_MAX_ROWS,**options)
+    selected=OrderedDict()
+    titles=set()
+    def add(values):
+        for row in values:
+            identity=item_identity(row)
+            title=home_title_key(row)
+            if len(selected)>=HOME_MAX_ROWS:return
+            if identity not in selected and title not in titles:
+                selected[identity]=row
+                titles.add(title)
+    # Release candidates are genuinely marked by the list, not given a
+    # fabricated date. Global top remains compatible with current clients.
+    add(ranked[:16])
+    # Preserve actual category memberships even when a title also occurs in
+    # another category; release variants with real art win the release rail.
+    releases=rank((row for row in records if release_category(row)),kind,{},limit=15,**options)
+    add(releases)
+    groups=OrderedDict()
+    for row in records:
+        label=category_label(row)
+        if label:groups.setdefault(label,[]).append(row)
+    ordered=sorted(groups,key=lambda label:(not release_category({'category':label}),noisy_category({'category':label}),-len(groups[label]),label))
+    for label in ordered[:8]:
+        add(rank(groups[label],kind,{},limit=15,**options))
+    add(ranked)
+    return list(selected.values())
+
+
+def hero_pool(rows):
+    """Order potential Hero sources, never elevate noise over real titles."""
+    clean=[row for row in rows if not noisy_category(row)]
+    short=[row for row in rows if noisy_category(row)]
+    return sorted(clean,key=lambda row:not bool(row.get('_relay_backdrop') or row.get('backdrop')))+short
+
+
+def home_layout(rows,kind,now=None):
+    """Compact stage-2 shelf references to the same authorized response rows."""
+    rows=[r for r in rows if r.get('kind')==kind and item_identity(r)]
+    now=time.time() if now is None else now
+    def references(values,limit):
+        result=[]
+        for row in values:
+            key=item_identity(row)
+            if key not in result:result.append(key)
+            if len(result)>=limit:break
+        return result
+    # Art verification is independent of title rank. Keep shelves populated
+    # with real titles even if one origin is temporarily unavailable.
+    ordered=sorted(rows,key=lambda r: (r.get('poster_available') is True,
+        r.get('poster_source')=='playlist', not noisy_category(r)),reverse=True)
+    verified=[r for r in hero_pool(rows) if
+              (r.get('poster_available') is True and (r.get('poster_url') or r.get('thumb') or r.get('logo'))) or
+              (r.get('backdrop_available') is True and (r.get('backdrop_url') or r.get('backdrop_thumb') or r.get('backdrop')))]
+    clean=[r for r in verified if not noisy_category(r)]
+    groups=OrderedDict()
+    for row in ordered:
+        category=category_label(row)
+        if category:groups.setdefault(category,[]).append(row)
+    recent=sorted((r for r in ordered if 0<=now-number(r.get('added_at'))<=30*86400),
+                  key=lambda r:number(r.get('added_at')),reverse=True)
+    return {'hero_candidates':references(clean or verified,6),'top':references(ordered,10),
+            'releases':references([r for r in ordered if release_category(r)],15),
+            'recently_added':references(recent,15),
+            'categories':[{'name':label,'items':references(items,15)} for label,items in list(groups.items())[:8]]}
+
+
+class HomeHeroWarmup:
+    """Bounded asynchronous verification, not a per-title details fan-out."""
+    def __init__(self,clock=time.monotonic):
+        self.clock=clock
+        self.lock=threading.Lock()
+        self.active=set()
+        self.recent=OrderedDict()
+        self.fallback=OrderedDict()
+        self.workers=ThreadPoolExecutor(max_workers=2,thread_name_prefix='home-hero-verify')
+
+    @staticmethod
+    def fallback_key(scope,kind,row):
+        return (*scope,kind,item_identity(row),home_title_key(row),str(row.get('year') or ''))
+
+    def remembered(self,scope,kind,row):
+        key=self.fallback_key(scope,kind,row)
+        with self.lock:
+            entry=self.fallback.get(key)
+            if entry and entry[0]>self.clock():
+                self.fallback.move_to_end(key)
+                return entry[1]
+            if entry:self.fallback.pop(key,None)
+        return None
+
+    def remember(self,scope,kind,row,verified):
+        with self.lock:
+            key=self.fallback_key(scope,kind,row)
+            self.fallback[key]=(self.clock()+(600 if verified else 30),verified)
+            self.fallback.move_to_end(key)
+            while len(self.fallback)>96:self.fallback.popitem(last=False)
+
+    def apply_fallback(self,cache,scope,kind,row,*,credentials=()):
+        from artwork_thumbs import select_playlist_art, playlist_art_available
+        # Never replace a list image, including one that is merely pending.
+        if (row.get('poster_source')!='none' or row.get('backdrop_source')!='none'
+                or row.get('artwork_pending')):return
+        remembered=self.remembered(scope,kind,row)
+        if not remembered:return
+        for label,wide,field in (('poster',False,'logo'),('backdrop',True,'backdrop')):
+            source=remembered.get(label)
+            if not source or not playlist_art_available(cache,[source],scope,credentials=credentials,backdrop=wide):continue
+            ref,status=select_playlist_art(cache,[source],scope,credentials=credentials,backdrop=wide)
+            if status!='playlist' or not ref:continue
+            row[field if not ref.startswith('/api/device/artwork-thumb/') else ('backdrop_thumb' if wide else 'thumb')]=ref
+            row[label+'_source']='tmdb_fallback'
+            row[label+'_available']=True
+
+    def request(self,cache,scope,kind,rows,*,credentials=(),metadata=None):
+        from artwork_thumbs import playlist_candidates, select_playlist_art, playlist_art_available
+        from media_delivery import thumbnail_enabled, EGRESS
+        from movie_details import public_tmdb_art
+        if not thumbnail_enabled() or not EGRESS.allows(1):return False
+        key=(*scope,kind)
+        # Only up to three candidates per scope per round. No client session
+        # or Home response is blocked on the origin or optional TMDB lookup.
+        candidates=[]
+        available=0
+        for row in hero_pool(rows):
+            wide=playlist_candidates(row,backdrop=True)
+            poster=playlist_candidates(row)
+            if ((wide and playlist_art_available(cache,wide,scope,credentials=credentials,backdrop=True)) or
+                    (poster and playlist_art_available(cache,poster,scope,credentials=credentials))):
+                available+=1
+                if available>=6:return False
+                continue
+            # Skip definitive cached failure; a broken backdrop must not
+            # block a good poster, nor starve the next distinct title.
+            choices=[]
+            for source,is_wide in ((wide,True),(poster,False)):
+                if not source:continue
+                _,status=select_playlist_art(cache,source,scope,credentials=credentials,backdrop=is_wide,verify=False)
+                if status!='none':choices.append((source,is_wide))
+            if choices:
+                candidates.append((row,choices))
+            elif metadata and self.remembered(scope,kind,row) is None:
+                # Both absent, placeholder, invalid or definitively failed.
+                # A timeout, 429, zero-proxy or queue limit is pending, not
+                # evidence that TMDB should replace original artwork.
+                candidates.append((row,[]))
+            if len(candidates)>=3:break
+        if not candidates:return False
+        with self.lock:
+            if key in self.active:return True
+            if len(self.active)>=4 or self.clock()<self.recent.get(key,-1):return False
+            self.active.add(key)
+            self.recent[key]=self.clock()+30
+            while len(self.recent)>128:self.recent.popitem(last=False)
+        def work():
+            try:
+                for row,choices in candidates:
+                    if choices:
+                        source,is_wide=choices[0]
+                        select_playlist_art(cache,source,scope,credentials=credentials,backdrop=is_wide,verify=True)
+                        # Another active list image must take priority. Check
+                        # its cache status on a subsequent bounded poll.
+                        continue
+                    # Real fallback is accepted only after a successful
+                    # decode of a public exact-title TMDB image. This never
+                    # affects playlist playback identity.
+                    found=metadata.hero_art(str(row.get('series_title') or row.get('name') or ''),
+                                            str(row.get('year') or ''),series=kind=='series')
+                    verified={}
+                    if isinstance(found,dict):
+                        for label,wide in (('backdrop',True),('poster',False)):
+                            source=public_tmdb_art(found.get(label),backdrop=wide)
+                            if not source:continue
+                            _,status=select_playlist_art(cache,[source],scope,credentials=credentials,backdrop=wide,verify=True)
+                            if status=='playlist' and playlist_art_available(cache,[source],scope,credentials=credentials,backdrop=wide):
+                                verified[label]=source
+                    self.remember(scope,kind,row,verified)
+            finally:
+                with self.lock:
+                    self.active.discard(key)
+                    # Completed work can advance to the next unverified
+                    # titles on the next normal poll. Avoid a tight retry
+                    # loop for temporary upstream failures.
+                    self.recent[key]=self.clock()+3
+        self.workers.submit(work)
+        return True
+
+
+HOME_HERO_WARMUP=HomeHeroWarmup()
 
 
 class _FixedHostRedirects(HTTPRedirectHandler):

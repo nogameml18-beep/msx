@@ -100,6 +100,7 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
             if len(posters)==4:break
     logo=posters[0] if posters else ''
     fields={}
+    if attrs.get('tvg-name'):fields['tvg_name']=attrs['tvg-name'][:512]
     if len(posters)>1:fields['_provider_posters']=posters[1:]
     priorities={}
     for alias,value in attrs.items():
@@ -224,7 +225,20 @@ def _empty_catalog_marker(info):
         info[0]=='Sem título' or _SEPARATOR.fullmatch(info[0]) is not None)
 
 
-def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=None, provider_metadata=False):
+def m3u_epg_sources(header, source_url=None):
+    urls=[];pos=len('#EXTM3U')
+    while match:=ATTR.match(header,pos):
+        pos=match.end();key,double,single,bare=match.groups()
+        if key.lower() not in ('url-tvg','x-tvg-url'):continue
+        value=next(x for x in (double,single,bare) if x is not None)
+        for raw in value.split(','):
+            url=provider_url(raw,source_url)
+            if url and url not in urls:urls.append(url)
+            if len(urls)>=8:return urls
+    return urls
+
+
+def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=None, provider_metadata=False, epg_sources=None):
     """Read each entry exactly once; never silently drop a playable stream."""
     total=0; count=0; received=0; rejected=0; skipped=0; info=None; extgrp=''
     readline=stream.readline
@@ -233,8 +247,10 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=Non
     first=readline(MAX_LINE+1)
     total=len(first)
     if total>MAX_LINE or total>max_bytes:raise ValueError('Limite do catálogo excedido')
-    if not clean_provider_text(first.decode('utf-8')).startswith('#EXTM3U'):
+    header=clean_provider_text(first.decode('utf-8'))
+    if not header.startswith('#EXTM3U'):
         raise ValueError('Catálogo M3U inválido')
+    if epg_sources is not None:epg_sources(m3u_epg_sources(header,source_url))
     while True:
         raw=readline(MAX_LINE+1)
         if not raw: break
@@ -415,7 +431,7 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None, stage_guard=None, before_publish=None, preview=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None, stage_guard=None, before_publish=None, preview=None, epg_sources=None):
         """Write batches to staging. Switch active version only after success."""
         ver=revision or uuid.uuid4().hex
         if not isinstance(ver,str) or not re.fullmatch(r'[0-9a-f]{32}',ver):raise ValueError('Revisão inválida')
@@ -446,7 +462,7 @@ class CatalogStore:
             if progress:progress(count)
         try:
             with self.connect() as db:
-                for item in iter_m3u(stream,source_url=source_url,provider_metadata=True):
+                for item in iter_m3u(stream,source_url=source_url,provider_metadata=True,epg_sources=epg_sources):
                     if preview:preview(item)
                     batch.append((key,*item)); count+=1
                     # Full-size batches on normal playlists, but cap text
@@ -772,6 +788,17 @@ class CatalogStore:
         record=db.execute('SELECT info FROM catalog_provider_metadata WHERE version=? AND seq=?',(storage,seq)).fetchone()
         return json.loads(record['info']) if record else {}
 
+    def epg_channel(self,db,owner,revision,seq):
+        active=self._active(db,owner)
+        if not active or active['id']!=revision:return None
+        row=db.execute('''SELECT m.tvg_id,m.name,p.info FROM catalog_items i
+            JOIN shared_metadata m ON i.meta_id=m.id LEFT JOIN catalog_provider_metadata p
+            ON p.version=i.version AND p.seq=i.seq WHERE i.version=? AND i.seq=? AND i.kind='live' ''',
+            (active['storage_id'],seq)).fetchone()
+        if not row:return None
+        fields=json.loads(row['info']) if row['info'] else {}
+        return active['storage_id'],row['tvg_id'],(fields.get('tvg_name') or row['name'],)
+
     def item_metadata(self,owner,revision,seq,*,kind=None):
         """Read the current catalog membership and its private provider fields."""
         with self.connect() as db:
@@ -786,7 +813,7 @@ class CatalogStore:
             if not row or (kind and row['kind']!=kind):return None
             return dict(row,_provider_metadata=self._provider_metadata(db,storage,seq))
 
-    def series_episodes(self,owner,revision,seq,*,parental_filter=True):
+    def series_episodes(self,owner,revision,seq,*,parental_filter=True,relay_art=False):
         """One principal per series/season/episode while retaining original playback seqs."""
         if type(seq) is not int or not 1 <= seq <= MAX_ITEMS:
             return None
@@ -794,7 +821,7 @@ class CatalogStore:
             db.execute('BEGIN')
             active=self._active(db,owner)
             if not active or active['id']!=revision:return None
-            base="""SELECT i.seq,i.category,m.name,p.info, i.url
+            base="""SELECT i.seq,i.category,m.name,p.info, i.url,m.logo,i.private_logo
                     FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
                     LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq
                     WHERE i.version=? AND i.kind='series'"""
@@ -812,7 +839,7 @@ class CatalogStore:
             if anchor_fields.get('series_key')==series:
                 # A fresh indexed revision seeks only this series' membership
                 # rather than scanning every episode for every user request.
-                candidates=db.execute('''SELECT i.seq,i.category,m.name,p.info,i.url
+                candidates=db.execute('''SELECT i.seq,i.category,m.name,p.info,i.url,m.logo,i.private_logo
                   FROM catalog_provider_metadata p INDEXED BY cat_episode_series
                   JOIN catalog_items i ON (i.version,i.seq)=(p.version,p.seq)
                   JOIN shared_metadata m ON m.id=i.meta_id
@@ -837,9 +864,13 @@ class CatalogStore:
                 score=(*episode_variant_priority(row['name'],extension=ext),row['seq'])
                 slot=(season,number)
                 if slot not in picks or score<picks[slot][0]:
-                    picks[slot]=(score,{'id':row['seq'],'seq':row['seq'],'kind':'series','version':revision,
+                    episode={'id':row['seq'],'seq':row['seq'],'kind':'series','version':revision,
                         'category':row['category'],'name':label,'season':str(season),'episode':str(number),
-                        'series_title':title,'episode_title':label})
+                        'series_title':title,'episode_title':label}
+                    if relay_art:
+                        episode['_relay_logo']=row['private_logo'] or row['logo']
+                        episode['_provider_metadata']=fields_for(row)
+                    picks[slot]=(score,episode)
             return [picks[slot][1] for slot in sorted(picks)]
 
     def movie_metadata(self,owner,revision,seq,*,parental_filter=False,actor_artwork=False):

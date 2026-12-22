@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from home_snapshot import public_art
 from tv_media_relay import public_addresses
-from media_delivery import EGRESS, thumbnail_enabled
+from media_delivery import EGRESS, thumbnail_enabled, direct_artwork
 
 PREFIX='/api/device/artwork-thumb/'
 TOKEN=re.compile(r'[A-Za-z0-9_-]{32}')
@@ -23,7 +23,7 @@ MAX_PIXELS=6_000_000
 MAX_RESULT=360*1024
 TICKET_AGE=900
 CACHE_AGE=86400
-FAILURE_AGE={404:12,502:4}
+FAILURE_AGE={404:12,502:4,429:15}
 FORMATS={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP','image/avif':'AVIF'}
 
 
@@ -106,7 +106,7 @@ def download(u,credentials=()):
         delay=.25
     # A second attempt gets only the original request's remaining budget.
     # Don't rotate origin or retry rate-limited, unsafe, missing or invalid images.
-    if time.monotonic()+delay+.5>=deadline:raise ArtworkFailure(502)
+    if time.monotonic()+delay+.5>=deadline:raise ArtworkFailure(503)
     time.sleep(delay)
     return _download_once(u,credentials,deadline)
 
@@ -115,7 +115,8 @@ def _download_once(u,credentials,deadline):
     visited=set()
     for _ in range(5):
         remaining=deadline-time.monotonic()
-        if remaining<=0 or u.geturl() in visited:raise ArtworkFailure(502)
+        if remaining<=0:raise ArtworkFailure(503)
+        if u.geturl() in visited:raise ArtworkFailure(502)
         visited.add(u.geturl())
         port=u.port or (443 if u.scheme=='https' else 80)
         pinned=public_addresses(u.hostname,port)
@@ -130,7 +131,7 @@ def _download_once(u,credentials,deadline):
         try:
             request_path=u.path+('?' + u.query if u.query else '')
             connection.request('GET',request_path,headers={'Accept':'image/*',
-                'Accept-Encoding':'identity','Connection':'close','User-Agent':'Mozilla/5.0 (compatible; WhoVision-Artwork/1.1)'})
+                'Accept-Encoding':'identity','Connection':'close','User-Agent':'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'})
             with connection.getresponse() as response:
                 if response.status in _REDIRECTS:
                     location=response.getheader('Location')
@@ -139,6 +140,8 @@ def _download_once(u,credentials,deadline):
                     if u is None:raise ArtworkFailure(502)
                     continue
                 if response.status in (404,410):raise ArtworkFailure(404)
+                if response.status==429:raise ArtworkFailure(429)
+                if response.status in (408,425):raise ArtworkFailure(503)
                 if response.status in (502,503,504):
                     hint=response.getheader('Retry-After')
                     wait=.25 if hint is None else max(.25,int(hint)) if re.fullmatch(r'[0-9]{1,2}',hint) else None
@@ -264,17 +267,125 @@ class ArtworkThumbs:
             if acquired:self.slots.release()
             self.admitted.release()
 
+    def cached_status(self,reference):
+        """A revision-scoped proof; do not probe providers for a catalog page."""
+        grant=self.grant(reference.removeprefix(PREFIX)) if isinstance(reference,str) and reference.startswith(PREFIX) else None
+        if not grant:return None
+        url,size,scope,_=grant
+        with self.lock:
+            row=self.cache.get((url,size,scope))
+            return row[1] if row and row[0]>self.clock() else None
+
+    def source_status(self,target,scope,*,backdrop=False):
+        if not target:return None
+        key=(target.geturl(),(960,540) if backdrop else (185,278),scope)
+        with self.lock:
+            row=self.cache.get(key)
+            return row[1] if row and row[0]>self.clock() else None
+
     def _convert(self,url,size,credentials):
+        target=provider_url(url,credentials,tmdb=True)
+        if not target:return 502,None
         try:
-            target=provider_url(url,credentials,tmdb=True)
-            raw=(self.fetch(target) if self.fetch is not None else download(target,credentials)) if target else None
+            raw=self.fetch(target) if self.fetch is not None else download(target,credentials)
+        except ArtworkFailure as error:
+            return error.status,None
+        except (OSError,TimeoutError,http.client.HTTPException):
+            # Temporary transport loss cannot authorize a different poster.
+            return 503,None
+        except Exception:
+            # Invalid DNS/authority or malformed response. Never log secrets.
+            return 502,None
+        try:
             if not raw or len(raw[0])>MAX_INPUT or (raw[1] not in FORMATS and raw[1]!='application/octet-stream'):
                 return 502,None
             result=resize(*raw,size)
             return (200,result) if result else (502,None)
-        except ArtworkFailure as error:
-            return error.status,None
         except ImportError:raise
         except Exception:
-            # URLs and network details never leave this boundary.
             return 502,None
+
+
+_PLACEHOLDER=re.compile(r'(?i)^(?:no[-_ ]?(?:cover|poster|image|photo|artwork)|(?:poster|cover|image)[-_ ]?(?:not[-_ ]?found|unavailable)|placeholder|default(?:[-_ ]?(?:cover|poster|image))?|blank|transparent|missing(?:[-_ ]?(?:cover|poster|image))?|sem[-_ ]?(?:capa|imagem)|no[-_ ]?picture)(?:[-_ ]?[0-9]+)?(?:\.[a-z0-9]+)?$')
+_POSTER_FIELDS=('_relay_logo','tvg-logo','stream_icon','cover','poster','logo','cover_big','movie_image')
+_BACKDROP_FIELDS=('_relay_backdrop','backdrop_path','backdrop','backdrops','fanart')
+
+
+def playlist_candidates(item,info=None,*,backdrop=False):
+    """Preserve the original provider aliases, including stored alternatives."""
+    out=[]
+    fields=_BACKDROP_FIELDS if backdrop else _POSTER_FIELDS
+    props=item.get('_provider_metadata') or {}
+    for row in (item,props,info or {}):
+        if not isinstance(row,dict):continue
+        for field in (*fields,*(() if backdrop else ('_provider_posters',))):
+            values=row.get(field)
+            for value in values[:4] if isinstance(values,list) else [values]:
+                if not isinstance(value,str) or not value.strip() or value in out:continue
+                try:filename=unquote(urlsplit(value).path).rsplit('/',1)[-1]
+                except ValueError:continue
+                if _PLACEHOLDER.fullmatch(filename):continue
+                out.append(value)
+                if len(out)>=4:return out
+    return out
+
+
+def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=False):
+    for raw in candidates[:4]:
+        direct=direct_artwork(raw,credentials,backdrop=backdrop)
+        target=provider_url(raw,credentials,tmdb=True) or (provider_url(direct,credentials,tmdb=True) if direct else None)
+        if cache.source_status(target,scope,backdrop=backdrop)==200:return True
+    return False
+
+
+def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False):
+    """Prefer list images; distinguish definitive absence from pending transport.
+
+    A regular catalog page only creates an opaque grant. On an explicit artwork
+    request, validate the authorized provider image once using the same bounded,
+    single-flight JPEG cache. Never infer failure from request queue saturation,
+    a 429, a timeout, or the operator's zero-proxy setting.
+    """
+    pending=''
+    incomplete=False
+    start=time.monotonic()
+    choices=[]
+    for raw in candidates[:4]:
+        direct=direct_artwork(raw,credentials,backdrop=backdrop)
+        target=provider_url(raw,credentials,tmdb=True)
+        if not target and direct:target=provider_url(direct,credentials,tmdb=True)
+        if not target and not direct:continue
+        cached=cache.source_status(target,scope,backdrop=backdrop)
+        if cached in (404,502):continue
+        choices.append((raw,direct,target,cached))
+    # A confirmed real alternate must beat a currently unverified/temporarily
+    # unavailable list alias. All otherwise unknown candidates preserve order.
+    choices.sort(key=lambda entry:entry[3]!=200)
+    for raw,direct,target,cached in choices:
+        # Preserve PR166 direct-only opt-in. For old devices, every WebP/AVIF
+        # origin takes the JPEG-capable ticket when this is enabled.
+        extension=urlsplit(raw).path.lower()
+        modern=extension.endswith(('.webp','.avif'))
+        # SVG is an explicitly approved direct namespace feature from #166,
+        # not an allowed raster decoder input. Don't declare it broken merely
+        # because the optional proxy intentionally does not process SVG.
+        raster=not (direct and extension.endswith('.svg'))
+        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True) if target and raster and (verify or not direct or modern) else ''
+        ref=ticket or direct
+        if not ref:
+            incomplete=True
+            continue
+        if not verify:
+            return ref,'playlist'
+        if not ticket or time.monotonic()-start>=7:
+            incomplete=True
+            pending=pending or ref
+            continue
+        grant=cache.grant(ticket.removeprefix(PREFIX))
+        status=cache.render_status(grant)[0] if grant else 503
+        if status==200:
+            return ((direct if direct and not modern else ticket) or ticket),'playlist'
+        if status not in (404,502):
+            incomplete=True
+            pending=pending or ref
+    return (pending,'pending') if incomplete else ('','none')

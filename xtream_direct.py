@@ -21,6 +21,7 @@ from datetime import datetime, time as day_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from provider_registry import base_url, credentials
+from xmltv_guide import XmltvGuide, labels
 
 KINDS = {'live':('get_live_categories','get_live_streams','stream_id'),
          'movie':('get_vod_categories','get_vod_streams','stream_id'),
@@ -133,6 +134,8 @@ def _with_provider_artwork(item,raw,source):
 class XtreamDirect:
     def __init__(self,opener,*,cache_bytes=CACHE_BYTES,ttl=CACHE_TTL,account_opener=None):
         self.opener=opener
+        self.xmltv=XmltvGuide(opener)
+        self.guide_opener=None
         self.account_opener=account_opener or opener
         self.catalog_opener=None
         self.snapshot_lookup=None
@@ -327,7 +330,9 @@ class XtreamDirect:
         try:
             staged=self.snapshot_lookup(owner,revision,action,params) if self.snapshot_lookup else None
             opener=None
-            if staged is None and self.catalog_opener and any(action in values[:2] for values in KINDS.values()):
+            if staged is None and self.guide_opener and action in ('get_simple_data_table','get_short_epg'):
+                opener=self.guide_opener
+            elif staged is None and self.catalog_opener and any(action in values[:2] for values in KINDS.values()):
                 route=('xtream_categories' if action.endswith('_categories')
                        else 'xtream_category' if params else 'xtream_bulk')
                 opener=lambda url:self.catalog_opener(url,route)
@@ -659,7 +664,7 @@ class XtreamDirect:
     def home_candidates(self,owner,revision,source,kind,*,tokenize=True,parental_filter=False,provider_artwork=False):
         """Bounded candidate scan of authorized VOD only; no details fan-out."""
         if kind not in ('movie','series'):raise ValueError('Tipo inválido')
-        from home_curator import number, popularity, rank, valid_art
+        from home_curator import number, home_selection, home_title_key, article_art, noisy_category, release_category, valid_art
         from artwork_thumbs import static_url, provider_url
         from movie_details import public_tmdb_art
         credentials=tuple(source.get('auth',{}).values())
@@ -673,7 +678,9 @@ class XtreamDirect:
         def relay_art(value):
             if provider_artwork:return provider_url(value,credentials) is not None
             return isinstance(value,str) and value.startswith('http://') and static_url(value,credentials) is not None
-        categories={c['id']:c['name'] for c in self.categories(owner,revision,source,kind) if not parental_filter or not adult_category(c['name'])}
+        all_categories={c['id']:c['name'] for c in self.categories(owner,revision,source,kind)}
+        adult_ids=frozenset(k for k,v in all_categories.items() if adult_category(v))
+        categories={k:v for k,v in all_categories.items() if not parental_filter or k not in adult_ids}
         if not categories:return []
         action, id_field=KINDS[kind][1:]
         now=int(time.time())
@@ -682,11 +689,12 @@ class XtreamDirect:
             if not isinstance(rows,list):return
             for row in rows[:35000]:
                 if not isinstance(row,dict):continue
-                category=str(row.get('category_id',''))
+                category=vod_row_category(row,all_categories,adult_ids if parental_filter else frozenset())
                 if category not in categories or (expected is not None and expected!=category):continue
                 images=[row.get(field) for field in ('stream_icon','cover','cover_big','movie_image','poster','logo','tvg-logo')]
-                logo=next((url for url in images if admitted_direct(url)),None)
-                if logo is None:logo=next((url for url in images if relay_art(url)),None)
+                # Source alias order, not URL scheme, decides the playlist
+                # poster. HTTPS transport cannot override a valid HTTP alias.
+                logo=next((url for url in images if admitted_direct(url) or relay_art(url)),None)
                 if not logo and not provider_artwork:continue
                 try:ident=identifier(row.get(id_field))
                 except ValueError:continue
@@ -708,19 +716,28 @@ class XtreamDirect:
                     # Keep source-only URL in a field stripped by the Home endpoint.
                     # A JPEG grant is emitted only for the current authenticated revision.
                     art=_with_provider_artwork({},row,source)
+                    if art.get('_relay_logo'):item['_relay_logo']=art['_relay_logo']
                     if art.get('_relay_backdrop'):item['_relay_backdrop']=art['_relay_backdrop']
+                    from artwork_thumbs import playlist_candidates
+                    item['_provider_posters']=[candidate for candidate in playlist_candidates(row)
+                                               if candidate!=item.get('_relay_logo') and relay_art(candidate)][:3]
                 records[(category,ident)]=(item,ext)
         try:collect(self._cached(owner,revision,source,action))
         except (ValueError,OSError):pass
-        # Some upstreams only serve filtered categories. Visit a bounded
-        # number and stop fetching once there is an adequate replacement pool.
-        if len(records)<24:
-            ordered=sorted(categories,key=lambda k:not bool(re.search(r'lan[cç]amento|popular|em alta|top\b',categories[k],re.I)))
-            for category in ordered[:10]:
-                try:collect(self._cached(owner,revision,source,action,category_id=category),category)
-                except (ValueError,OSError):continue
-                if len(records)>=100:break
-        ranked=rank((item for item,_ in records.values()),kind,popularity(kind),now,relay_art=relay_art,include_without_art=provider_artwork)
+        # The unfiltered response can be truncated or contain thousands of
+        # encodes of one title. Count distinct real titles in each relevant
+        # category, not raw records; visit missing/sparse categories only.
+        unique={}
+        for item,_ in records.values():
+            unique.setdefault(item['category'],set()).add(home_title_key(item))
+        ordered=sorted(categories,key=lambda k:(not release_category({'category_name':categories[k]}),
+                            noisy_category({'category_name':categories[k]}),-len(unique.get(k,())),categories[k]))
+        for category in ordered[:10]:
+            if len(unique.get(category,()))>=15:continue
+            try:collect(self._cached(owner,revision,source,action,category_id=category),category)
+            except (ValueError,OSError):continue
+        ranked=home_selection((item for item,_ in records.values()),kind,now=now,
+                              relay_art=relay_art,include_without_art=provider_artwork)
         if not tokenize:
             # Signed or source-scoped artwork stays in memory only. Provider
             # host paths may contain credentials even with no query string.
@@ -951,23 +968,33 @@ class XtreamDirect:
                     continue
         return result
 
+    def _xmltv_programs(self,owner,revision,source,item,now=None):
+        raw=item.get('_provider_metadata',{})
+        tvg_id=next((str(raw[k]).strip()[:512] for k in ('epg_channel_id','tvg_id','tvg-id') if isinstance(raw.get(k),(str,int)) and str(raw[k]).strip()),'')
+        name=next((raw[k][:512] for k in ('tvg_name','tvg-name','name') if isinstance(raw.get(k),str) and raw[k].strip()),item['name'])
+        # Derive XMLTV only from the registered Xtream account, never a client URL.
+        url=source['base']+'/xmltv.php?'+urlencode(source['auth'])
+        now=int(time.time() if now is None else now)
+        start=(now//86400-1)*86400
+        return self.xmltv.get(owner,revision,[url],tvg_id,(name,),start,start+10*86400)
+
     def epg(self,owner,revision,source,category,ident):
-        item=self.resolve_item(owner,revision,source,'live',category,ident)
-        data=self._cached(owner,revision,source,'get_short_epg',stream_id=item['id'],limit=8)
+        item=self.resolve_item(owner,revision,source,'live',category,ident,provider_metadata=True)
+        try:data=self._cached(owner,revision,source,'get_short_epg',stream_id=item['id'],limit=8)
+        except (OSError,ValueError):data=None
         listings=data.get('epg_listings') if isinstance(data,dict) else None
-        if not isinstance(listings,list):raise ValueError('Guia de programação indisponível')
-        def stamp(value):
-            try:
-                n=int(value)
-                return n if 0<n<4102444800 else None
-            except (TypeError,ValueError):return None
         result=[]
-        for entry in listings[:8]:
+        for entry in (listings if isinstance(listings,list) else [])[:8]:
             if not isinstance(entry,dict):continue
-            start=stamp(entry.get('start_timestamp'));end=stamp(entry.get('stop_timestamp'))
-            result.append({'title':self._guide_text(entry.get('title')),'description':self._guide_text(entry.get('description')),
+            start=self._guide_epoch(entry.get('start_timestamp'));end=self._guide_epoch(entry.get('stop_timestamp'))
+            title=self._guide_text(entry.get('title'))
+            if not title or start is None or end is None or end<=start:continue
+            result.append({'title':title,'description':self._guide_text(entry.get('description')),
                 'start':start,'end':end,'start_label':str(entry.get('start') or '')[:40],
                 'end_label':str(entry.get('end') or '')[:40]})
+        if not result:
+            now=int(time.time())
+            result=[labels(row,timezone.utc) for row in self._xmltv_programs(owner,revision,source,item,now) if row['end']>now][:8]
         return result
 
     @staticmethod
@@ -1064,7 +1091,7 @@ class XtreamDirect:
 
     def day_epg(self,owner,revision,source,category,ident,*,timezone_name=None,offset_minutes=None,now=None,day_count=1):
         """Return viewer-local calendar days from one provider schedule lookup."""
-        item=self.resolve_item(owner,revision,source,'live',category,ident)
+        item=self.resolve_item(owner,revision,source,'live',category,ident,provider_metadata=True)
         now=int(time.time() if now is None else now)
         zone=self._guide_zone(timezone_name)
         if zone is None:
@@ -1112,7 +1139,9 @@ class XtreamDirect:
                 start=entry_stamp(row,('start_timestamp','start_ts','begin_timestamp'),('start','start_time','begin'))
                 end=entry_stamp(row,('stop_timestamp','end_timestamp','stop_ts','end_ts'),('end','stop','end_time','stop_time'))
                 if start is None or end is None or end<=start or end<=day_start or start>=day_end:continue
-                result.append({'title':self._guide_text(row.get('title') or row.get('name')),'description':self._guide_text(row.get('description') or row.get('desc')),
+                title=self._guide_text(row.get('title') or row.get('name'))
+                if not title:continue
+                result.append({'title':title,'description':self._guide_text(row.get('description') or row.get('desc')),
                     'start':start,'end':end,'start_label':datetime.fromtimestamp(start,zone).strftime('%H:%M'),
                     'end_label':datetime.fromtimestamp(end,zone).strftime('%H:%M')})
             return result
@@ -1124,20 +1153,26 @@ class XtreamDirect:
             or not any(row['start']<=now<row['end'] for row in full)
             or count>=2 and not any(row['end']>midnight[1] for row in full)):
             short=parse(query('get_short_epg',stream_id=item['id'],limit=8))
+        xml=[]
+        if (not any(row['start']<=now<row['end'] for row in full+short)
+            or not future([row for row in full+short if row['start']<midnight[1]])
+            or count>=2 and not any(row['end']>midnight[1] for row in full+short)):
+            xml=[labels(row,zone) for row in self._xmltv_programs(owner,revision,source,item,now)
+                 if row['start']<day_end and row['end']>day_start]
         unique={}
-        for program in full+short:
+        for program in full+short+xml:
             unique.setdefault((program['start'],program['end']),program)
         programs=sorted(unique.values(),key=lambda row:(row['start'],row['end']))
         def view_day(n):
             start,end=midnight[n:n+2]
             def on_day(rows):
                 return [row for row in rows if row['start']<end and row['end']>start]
-            rows,on_full,on_short=on_day(programs),on_day(full),on_day(short)
+            rows,on_full,on_short,on_xml=on_day(programs),on_day(full),on_day(short),on_day(xml)
             # Tomorrow can legitimately begin with a show that started today.
             has_future=bool(rows) if n else future(rows)
-            full_future=bool(on_full) if n else future(on_full)
+            full_future=bool(on_full+on_xml) if n else future(on_full+on_xml)
             return {'status':'available' if full_future else 'partial' if has_future else 'unavailable',
-                'source':'full' if on_full else 'short' if on_short else 'none',
+                'source':'full' if on_full else 'xmltv' if on_xml else 'short' if on_short else 'none',
                 'date':(date+timedelta(days=n)).isoformat(),'day_start':start,'day_end':end,'now':now,
                 'future_available':has_future,'programs':rows}
         result=view_day(0)
@@ -1150,7 +1185,7 @@ class XtreamDirect:
         result['timezone']=str(zone)
         return result
 
-    def episodes(self,owner,revision,source,token,*,episode_id=None):
+    def episodes(self,owner,revision,source,token,*,episode_id=None,relay_art=False):
         kind,ident,_=self._verify(owner,revision,token)
         if kind!='series':raise ValueError('Item não é uma série')
         selected=identifier(episode_id) if episode_id is not None else None
@@ -1177,6 +1212,22 @@ class XtreamDirect:
                 item={'id':episode,'series_id':ident,'season':str(season_no if season_no is not None else season),
                     'episode':str(num) if num is not None else '', 'name':safe_metadata_text(name,private=private),'kind':'episode',
                     'token':self._token(owner,revision,'episode',episode,ext,parent=ident)}
+                if relay_art:
+                    from artwork_thumbs import playlist_candidates
+                    # Xtream exposes episode-specific artwork in its row/info.
+                    # Pass the original only to the authorized image grant
+                    # boundary, never serialize arbitrary provider metadata.
+                    details=row.get('info')
+                    episode_fields=dict(row)
+                    if isinstance(details,dict):
+                        for key,value in details.items():
+                            if key not in episode_fields or not episode_fields[key]:episode_fields[key]=value
+                    posters=playlist_candidates(episode_fields)
+                    backdrops=playlist_candidates(episode_fields,backdrop=True)
+                    if posters:
+                        item['_relay_logo']=posters[0]
+                        item['_provider_posters']=posters[1:]
+                    if backdrops:item['_relay_backdrop']=backdrops[0]
                 if selected is not None:return [item]
                 # Keep unnumbered specials; their position is not episode identity.
                 slot=(season_no,num) if season_no is not None and num is not None else ('id',episode)

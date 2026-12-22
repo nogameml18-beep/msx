@@ -75,3 +75,24 @@ class EpisodeCatalogTests(unittest.TestCase):
         self.assertEqual([r['id'] for r in selected], ['10'])
         self.assertTrue(direct.playback('device', 'current', source, selected[0]['token']).endswith('/10.mkv'))
         self.assertEqual(direct.episodes('device', 'current', source, series, episode_id='999'), [])
+
+    def test_episode_original_arts_are_retained_only_for_authorized_grant_path(self):
+        original='http://covers.example.org:8080/episode.webp?signature=private'
+        source=('#EXTM3U\n#EXTINF:-1 group-title="Series" tvg-logo="'+original+'",Show - S01E01 - Piloto\n'
+                'https://example.invalid/series/1.mp4\n')
+        with tempfile.TemporaryDirectory() as folder:
+            store=CatalogStore(Path(folder)/'epg.db')
+            rev=store.import_stream('device',io.BytesIO(source.encode()))['version']
+            self.assertNotIn(original,str(store.series_episodes('device',rev,1)))
+            item=store.series_episodes('device',rev,1,relay_art=True)[0]
+            self.assertEqual(item['_relay_logo'],original)
+        @contextlib.contextmanager
+        def opener(_url):
+            yield io.BytesIO(json.dumps({'info':{'name':'Show'},'episodes':{'1':[
+                {'id':'2','title':'Show - S01E01 - Piloto','episode_num':1,'info':{'movie_image':original}}
+            ]}}).encode())
+        direct=XtreamDirect(opener)
+        provider={'base':'https://example.invalid','auth':{'username':'u','password':'p'},'output':'ts'}
+        token=direct._token('device','current','series','1','mp4')
+        self.assertNotIn(original,str(direct.episodes('device','current',provider,token)))
+        self.assertEqual(direct.episodes('device','current',provider,token,relay_art=True)[0]['_relay_logo'],original)

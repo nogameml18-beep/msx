@@ -111,5 +111,28 @@ class ArtworkThumbTests(unittest.TestCase):
         with patch.object(thumbs,'MAX_PIXELS',1000):self.assertIsNone(cache.render(grant))
         self.assertEqual(cache.used,0)
 
+    def test_cached_alternate_beats_pending_primary_without_fallback(self):
+        primary='https://covers.example.org/images/primary.png'
+        alternate='https://covers.example.org/images/alternate.png'
+        def fetch(target):
+            if target.geturl()==primary:raise thumbs.ArtworkFailure(429)
+            return artwork(),'image/png'
+        cache=thumbs.ArtworkThumbs(fetch=fetch)
+        scope=('d','o','rev')
+        ref,status=thumbs.select_playlist_art(cache,[primary,alternate],scope,verify=True)
+        self.assertEqual(status,'playlist')
+        self.assertEqual(thumbs.select_playlist_art(cache,[primary,alternate],scope),(ref,'playlist'))
+        self.assertTrue(thumbs.playlist_art_available(cache,[primary,alternate],scope))
+        self.assertFalse(thumbs.playlist_art_available(cache,[primary,alternate],('d','o','other')))
+
+    def test_zero_proxy_does_not_treat_policy_as_provider_failure(self):
+        original='https://covers.example.org/images/artwork.webp'
+        cache=thumbs.ArtworkThumbs(fetch=MagicMock(side_effect=AssertionError('no proxy')))
+        with patch.dict('os.environ',{'WV_ARTWORK_PROXY_FALLBACK':'false'}):
+            self.assertEqual(thumbs.select_playlist_art(cache,[original],('d','o','rev'),verify=True),('','pending'))
+        with patch.dict('os.environ',{'WV_ARTWORK_PROXY_FALLBACK':'false','WV_DIRECT_ARTWORK_ORIGINS':'https://covers.example.org/images/'}):
+            self.assertEqual(thumbs.select_playlist_art(cache,[original],('d','o','rev'),verify=True),(original,'pending'))
+        cache.fetch.assert_not_called()
+
 
 if __name__=='__main__':unittest.main()

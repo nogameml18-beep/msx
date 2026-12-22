@@ -49,7 +49,7 @@ from credits_page import HTML as CREDIT_HTML, DETAIL_HTML, PROVIDER_HTML, MONTHL
 from secure_backup import BackupGate, make_archive, encrypt_archive, encrypted_size
 from home_snapshot import HomeCache, snapshot as sanitize_home_snapshot
 from playlist_expiry import PlaylistExpiryCache
-from artwork_thumbs import ArtworkThumbs, PREFIX as ARTWORK_PREFIX, static_url as static_artwork_url, provider_url as provider_artwork_url
+from artwork_thumbs import ArtworkThumbs, PREFIX as ARTWORK_PREFIX, static_url as static_artwork_url, provider_url as provider_artwork_url, playlist_candidates, select_playlist_art, playlist_art_available
 from movie_details_integration import apply as with_movie_details
 ARTWORK_THUMBS=ArtworkThumbs()
 PLAYLIST_EXPIRY=PlaylistExpiryCache()
@@ -13372,55 +13372,72 @@ class BoundedHTTPServer(ThreadingHTTPServer):
 
 
 def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, parental_filter=False, provider_artwork=False):
-    from home_curator import rank, popularity
+    from home_curator import article_art, home_selection, home_title_key, noisy_category, release_category
+    if kind not in ('movie','series'):return []
     store=catalog.store
     if mode=='xtream':
         source=catalog.direct_source(owner)
         if not source or source[0]!=revision:raise ValueError('Lista alterada')
         return catalog.direct.home_candidates(owner,revision,source[1],kind,tokenize=tokenize,parental_filter=parental_filter,provider_artwork=provider_artwork)
-    candidates=[]
     summary=store.summary(owner,parental_filter=parental_filter)
     if summary['version']!=revision:raise ValueError('Lista alterada')
-    groups=[g['category'] for g in summary['groups'] if g['kind']==kind and not g.get('adult')]
-    priority=[name for name in groups if re.search(r'lan[cç]amento|popular|em alta|top\b',name,re.I)]
-    for category in priority[:5]:
-        candidates.extend(store.page(owner,kind=kind,category=category,limit=100,version=revision,home_metadata=not tokenize,has_art=True,include_relay_art=provider_artwork)['items'])
+    groups=[g for g in summary['groups'] if g['kind']==kind and not g.get('adult')]
+    candidates={}
+    proxyable=lambda url:(provider_artwork_url(url) if provider_artwork else static_artwork_url(url)) is not None
+    def page(**options):
+        batch=store.page(owner,kind=kind,limit=100,version=revision,home_metadata=not tokenize or provider_artwork,
+                         parental_filter=parental_filter,include_relay_art=provider_artwork,**options)
+        for row in batch['items']:
+            if provider_artwork and not row.get('logo') and row.get('_relay_logo'):
+                row['logo']=row['_relay_logo']
+            candidates[row['seq']]=row
+        return batch['next']
+    def enough(category=None,count=18):
+        keys={home_title_key(r) for r in candidates.values()
+              if (category is None or r['category']==category) and article_art(r,proxyable)}
+        keys.discard('')
+        return len(keys)>=count
+    # Query real category memberships before the global scan. A dominant
+    # category cannot consume the whole sample with encodes or episodes.
+    groups.sort(key=lambda g:(not release_category(g),noisy_category(g),-g['count'],g['category']))
+    for group in groups[:8]:
+        category=group['category']
+        page(category=category,has_art=True)
+        if not enough(category):page(category=category,relay_art=True)
+        if provider_artwork and not enough(category):page(category=category)
+        # Independent seek windows cover provider-sorted series/episodes.
+        # The aggregate count is a bound on sequence positions, not a date.
+        if not enough(category):
+            for numerator in (1,2,3,4):
+                page(category=category,after=(summary['count']*numerator)//5)
+                if enough(category):break
+    # Bounded global seeks stop only when distinct titles with art exist.
     cursor=0
     for _ in range(12):
-        batch=store.page(owner,kind=kind,after=cursor,limit=100,version=revision,home_metadata=not tokenize,parental_filter=parental_filter,has_art=True)
-        candidates.extend(batch['items'])
-        cursor=batch['next']
-        if cursor is None:break
-    # A second, bounded pass fills sparse rails without changing the old
-    # HTTPS ordering. Never send these original URLs to the browser as src.
-    preferred=rank(candidates,kind,popularity(kind))
-    if len(preferred)>=36:return preferred
+        cursor=page(after=cursor,has_art=True)
+        if cursor is None or enough(count=36):break
     cursor=0
     for _ in range(6):
-        batch=store.page(owner,kind=kind,after=cursor,limit=100,version=revision,home_metadata=not tokenize,
-                         parental_filter=parental_filter,relay_art=True,include_relay_art=provider_artwork)
-        candidates.extend(batch['items']);cursor=batch['next']
-        if cursor is None:break
-    proxyable=lambda url:(provider_artwork_url(url) if provider_artwork else static_artwork_url(url)) is not None
+        cursor=page(after=cursor,relay_art=True)
+        if cursor is None or enough(count=36):break
     if provider_artwork:
-        for row in candidates:
-            if not row.get('logo') and row.get('_relay_logo'):row['logo']=row['_relay_logo']
-    ranked=rank(candidates,kind,popularity(kind),relay_art=proxyable)
-    if not provider_artwork or len(ranked)>=16:return ranked
-    # The modern UI can request an exact TMDB poster only where no provider
-    # image exists. Keep a bounded pool of real titles even on a bare playlist.
-    candidates.extend(store.page(owner,kind=kind,limit=72,version=revision,
-        parental_filter=parental_filter,home_metadata=not tokenize,include_relay_art=provider_artwork)['items'])
-    return rank(candidates,kind,popularity(kind),relay_art=proxyable,include_without_art=True)
+        # Preserve artless genuine titles for strict missing-art fallback.
+        # Do not fabricate poster URLs or substitute a different title.
+        if not enough(count=36):
+            cursor=0
+            for _ in range(4):
+                cursor=page(after=cursor)
+                if cursor is None:break
+    result=home_selection(candidates.values(),kind,relay_art=proxyable,include_without_art=provider_artwork)
+    if tokenize:
+        for item in result:item.pop('_public_logo',None)
+    return result
 
 
 def home_background(catalog, owner, revision, mode, kind, *, parental_filter=False):
-    from home_curator import popularity, popularity_pending
-    popularity(kind)  # prime optional TMDB in parallel with the provider scan
-    rows=home_candidates(catalog,owner,revision,mode,kind,tokenize=False,parental_filter=parental_filter,provider_artwork=True)
-    # A cold optional TMDB lookup cannot keep the Home blank. Use the local
-    # ranking immediately, then allow a short re-rank when TMDB becomes ready.
-    return rows, 8 if popularity_pending(kind) else None
+    # Home ranking uses only the active list. TMDB must never be fetched merely
+    # for popularity ranks when the list already supplies its own artwork.
+    return home_candidates(catalog,owner,revision,mode,kind,tokenize=False,parental_filter=parental_filter,provider_artwork=True), None
 
 
 EPISODE_RESPONSE_LIMIT=1_800_000
@@ -14206,41 +14223,53 @@ class Handler(BaseHTTPRequestHandler):
         known=movie_meta.normalize(item,info,private=private)
         use_name=known['title']
         scope=(code,owner,'legacy:'+str(current['legacy_counter'])+':'+str(current['force_logout_at']) if legacy else revision)
+        poster_candidates=playlist_candidates(item,info)
+        backdrop_candidates=playlist_candidates(item,info,backdrop=True)
+        def select(candidates,wide=False,verify=False):
+            return select_playlist_art(ARTWORK_THUMBS,candidates,scope,
+                credentials=private,backdrop=wide,verify=verify)
         if artwork_only:
-            response={}
-            if hero_artwork:
-                for field,raw in (MOVIE_METADATA.hero_art(use_name,known['year'],series=series) or {}).items():
-                    if field not in ('backdrop','poster'):continue
-                    fixed=movie_meta.public_tmdb_art(raw,field=='backdrop')
-                    if fixed and static_url(fixed,private,tmdb=True):response[field]=fixed
-            elif provider_artwork:
-                props=item.get('_provider_metadata') or {}
-                for field in ('_relay_logo','poster','cover','stream_icon','logo','cover_big','movie_image'):
-                    raw=item.get(field) or props.get(field)
-                    fixed=movie_meta.public_tmdb_art(raw)
-                    ref=(media_delivery.direct_artwork(raw,private) or
-                         ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,tmdb=bool(fixed)))
-                    if ref:
-                        response['poster']=ref
-                        break
-                candidates=known['backdrop_source']
-                for raw in (candidates[:4] if isinstance(candidates,list) else [candidates]):
-                    fixed=movie_meta.public_tmdb_art(raw,True)
-                    ref=(media_delivery.direct_artwork(raw,private,backdrop=True) or
-                         ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,tmdb=bool(fixed),backdrop=True))
-                    if ref:
-                        response['backdrop']=ref
-                        break
-            else:
-                poster=MOVIE_METADATA.poster(use_name,known['year'],series=series,
-                                             cache_path=DB.with_suffix('.tmdb-posters.sqlite3')) if use_name else None
-                safe=movie_meta.public_tmdb_art(poster)
-                if safe and static_url(safe,private,tmdb=True):response['poster']=safe
+            # The provider-only route remains a lightweight grant issuer.
+            # Explicit fallback routes prove failure from the scoped provider
+            # image cache before requesting TMDB. A valid list poster also
+            # disqualifies an unsolicited TMDB Hero backdrop.
+            poster,poster_state=select(poster_candidates,verify=not provider_artwork)
+            backdrop,backdrop_state=select(backdrop_candidates,True,verify=not provider_artwork) if hero_artwork or provider_artwork else ('','none')
+            response={'poster_source':'playlist' if poster else 'none'}
+            if poster:response['poster']=poster
+            if backdrop:
+                response['backdrop']=backdrop
+                response['backdrop_source']='playlist'
+            if 'pending' in (poster_state,backdrop_state):
+                response['artwork_pending']=True
+            if not provider_artwork:
+                if hero_artwork and poster_state==backdrop_state=='none':
+                    for field,raw in (MOVIE_METADATA.hero_art(use_name,known['year'],series=series) or {}).items():
+                        if field not in ('backdrop','poster'):continue
+                        fixed=movie_meta.public_tmdb_art(raw,field=='backdrop')
+                        if fixed and static_url(fixed,private,tmdb=True):
+                            response[field]=fixed
+                            response[field+'_source']='tmdb_fallback'
+                elif not hero_artwork and poster_state=='none':
+                    fallback=MOVIE_METADATA.poster(use_name,known['year'],series=series,
+                                                  cache_path=DB.with_suffix('.tmdb-posters.sqlite3')) if use_name else None
+                    safe=movie_meta.public_tmdb_art(fallback)
+                    if safe and static_url(safe,private,tmdb=True):
+                        response.update(poster=safe,poster_source='tmdb_fallback')
             status=verify_current()
             if status!=200:return self.send(status,{'error':messages[status]})
             return self.send(200,response,headers={'Cache-Control':'no-store'})
+        # Avoid per-item network probes when rendering normal details. If a
+        # browser has already confirmed a broken provider cover, the explicit
+        # artwork route can safely authorize a TMDB fallback.
+        selected_poster,poster_state=select(poster_candidates)
+        selected_backdrop,backdrop_state=select(backdrop_candidates,True)
+        if selected_poster and ARTWORK_THUMBS.cached_status(selected_poster) in (404,502):
+            selected_poster,poster_state=select(poster_candidates,verify=True)
+        if selected_backdrop and ARTWORK_THUMBS.cached_status(selected_backdrop) in (404,502):
+            selected_backdrop,backdrop_state=select(backdrop_candidates,True,verify=True)
         lookup=MOVIE_METADATA.series if series else MOVIE_METADATA.movie
-        tmdb=lookup(use_name,known['year']) if use_name else None
+        tmdb=lookup(use_name,known['year']) if use_name and poster_state=='none' and backdrop_state=='none' else None
         if series and tmdb:
             tmdb=dict(tmdb,title=tmdb.get('name'),original_title=tmdb.get('original_name'),
                       release_date=tmdb.get('first_air_date'))
@@ -14284,15 +14313,17 @@ class Handler(BaseHTTPRequestHandler):
             fixed=movie_meta.public_tmdb_art(raw,backdrop)
             if fixed and not static_url(fixed,private,tmdb=True):return '', ''
             return '',ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,backdrop=backdrop,tmdb=bool(fixed))
+        result['poster']=selected_poster
+        result['poster_source']='playlist' if selected_poster else 'none'
+        if poster_state==backdrop_state=='none' and tmdb and not actor_requested:
+            fallback=movie_meta.image(tmdb.get('poster_path'),'w185')
+            if fallback and static_url(fallback,private,tmdb=True):
+                result['poster']=fallback
+                result['poster_source']='tmdb_fallback'
         public_backdrop=media_delivery.direct_artwork(result['backdrop'],private,backdrop=True)
-        result['backdrop']=public_backdrop
-        for raw_art in (pending_backdrop[:4] if isinstance(pending_backdrop,list) else [pending_backdrop]):
-            picture,thumb=artwork(raw_art,True)
-            if not (thumb or picture):continue
-            result['backdrop']=thumb or picture
-            if public_backdrop and public_backdrop!=result['backdrop']:
-                result['tmdb_backdrop']=public_backdrop
-            break
+        result['backdrop']=selected_backdrop or (public_backdrop if poster_state==backdrop_state=='none' else '')
+        result['backdrop_source']='playlist' if selected_backdrop else 'tmdb_fallback' if result['backdrop'] else 'none'
+        if 'pending' in (poster_state,backdrop_state):result['artwork_pending']=True
         for person in result['cast']:
             # Provider-supplied portraits must not bypass the artwork URL's
             # credential screening or HTTPS conversion.
@@ -14381,7 +14412,12 @@ class Handler(BaseHTTPRequestHandler):
                         if source_art not in alternatives and source_art not in (cover,thumb):
                             alternatives.append(source_art)
                             if len(alternatives)==3:break
-                tmdb_poster=match.poster(row) if is_actor else ''
+                # A missing transport grant (notably strict zero-proxy) is
+                # not proof that a list image is absent or broken. Preserve
+                # that distinction before stripping the private candidate.
+                _,art_state=select_playlist_art(ARTWORK_THUMBS,playlist_candidates(row),scope,
+                    credentials=private,verify=False)
+                tmdb_poster=match.poster(row) if is_actor and art_state=='none' else ''
                 if tmdb_poster and not static_url(tmdb_poster,private,tmdb=True):tmdb_poster=''
                 episode_name=movie_meta.text(row.get('name'),240,private) if series and not is_actor and row.get('seq') else ''
                 row={k:row[k] for k in ('id','seq','category','direct','token','legacy_index','_wvLegacyIndex','_wvLegacyVersion') if k in row}
@@ -14391,7 +14427,9 @@ class Handler(BaseHTTPRequestHandler):
                 row.update(name=name,kind='movie' if is_actor or not series else 'series',version=revision,year=year,logo=cover,
                            thumb=thumb,category_name=label,group=label)
                 if alternatives:row['poster_alternates']=alternatives
-                if tmdb_poster:row['tmdb_poster']=tmdb_poster
+                row['poster_source']='playlist' if cover or thumb else 'none'
+                if art_state=='pending':row['artwork_pending']=True
+                if tmdb_poster and not (cover or thumb):row['tmdb_poster']=tmdb_poster;row['poster_source']='tmdb_fallback'
                 if not row.get('direct'):row['category']=label
                 shown.add(key)
                 found.append(row)
@@ -14401,11 +14439,11 @@ class Handler(BaseHTTPRequestHandler):
         result['related_year']=collect(lambda row,key,year:bool(year) and result['year']==year,15)
         if not actor_requested:
             related=result['related_category']+result['related_year']
-            missing=[row for row in related if not (row['logo'] or row['thumb'])]
+            missing=[row for row in related if not (row['logo'] or row['thumb'] or row.get('artwork_pending'))]
             posters=MOVIE_METADATA.related_posters(missing,series=True) if series else MOVIE_METADATA.related_posters(missing)
             for row in missing:
                 poster=posters.get((movie_meta.lookup_title(row['name']),row['year']))
-                if poster and static_url(poster,private,tmdb=True):row['tmdb_poster']=poster
+                if poster and static_url(poster,private,tmdb=True):row['tmdb_poster']=poster;row['poster_source']='tmdb_fallback'
         if actor_requested:
             found=collect(lambda row,key,year:True,24,source_rows=actor_candidates)
             result['actor_results']=found
@@ -16478,7 +16516,7 @@ class Handler(BaseHTTPRequestHandler):
                     CATALOG_V3.detach_playlist(row['code'])
                 TV_MEDIA.release_device(row['code'])
                 return self.send(200,{'ok':True},headers={'Cache-Control':'no-store'})
-            if path in ('/api/device/catalog/legacy-page','/api/device/catalog/summary','/api/device/catalog/vod-browse','/api/device/catalog/page','/api/device/catalog/play','/api/device/catalog/episodes','/api/device/playlists','/api/device/playlists/select','/api/device/playlists/refresh','/api/device/playlists/refresh-status','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top','/api/device/catalog/home'):
+            if path in ('/api/device/catalog/legacy-page','/api/device/catalog/summary','/api/device/catalog/vod-browse','/api/device/catalog/page','/api/device/catalog/play','/api/device/catalog/episodes','/api/device/catalog/epg','/api/device/playlists','/api/device/playlists/select','/api/device/playlists/refresh','/api/device/playlists/refresh-status','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top','/api/device/catalog/home'):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
                 token=str(d.get('token',''))
                 with connect() as c:
@@ -16530,26 +16568,32 @@ class Handler(BaseHTTPRequestHandler):
                             return 403,{'error':'Dispositivo sem licença ativa'}
                     return None
                 def issue_page_artwork(rows,revision,source=None):
-                    if d.get('artwork_thumbs') is not True:return
+                    if d.get('artwork_thumbs') is not True:
+                        for item in rows:
+                            if item.get('kind') in ('movie','series','episode'):
+                                item['poster_source']='playlist' if playlist_candidates(item) else 'none'
+                        return
                     scope=(device['code'],owner,revision)
                     secrets=tuple(source.get('auth',{}).values()) if source else ()
                     for item in rows:
-                        # Prefer the provider's real art, but never serialize
-                        # proxy-only input or a stale cached direct source.
+                        # Do not blindly expose a provider URL; only a
+                        # trusted direct reference or scoped JPEG ticket.
                         for direct_key,private_key,thumb_key,wide in (
                                 ('logo','_relay_logo','thumb',False),
                                 ('backdrop','_relay_backdrop','backdrop_thumb',True)):
+                            candidates=playlist_candidates(item,backdrop=wide)
                             original=item.pop(direct_key,None)
-                            raw=item.pop(private_key,None) or original
-                            direct=media_delivery.direct_artwork(raw,secrets,backdrop=wide)
-                            if direct:
-                                item[direct_key]=direct
-                                item.pop(thumb_key,None)
-                            elif isinstance(raw,str):
-                                thumb=ARTWORK_THUMBS.issue(raw,scope,credentials=secrets,backdrop=wide)
-                                if thumb:item[thumb_key]=thumb
-                                public=media_delivery.direct_artwork(original,secrets,backdrop=wide)
-                                if public:item[direct_key]=public
+                            item.pop(private_key,None)
+                            ref,state=select_playlist_art(ARTWORK_THUMBS,candidates,scope,
+                                credentials=secrets,backdrop=wide)
+                            item.pop(thumb_key,None)
+                            if ref:item[thumb_key if ref.startswith(ARTWORK_PREFIX) else direct_key]=ref
+                            label='backdrop' if wide else 'poster'
+                            item[label+'_source']='playlist' if ref else 'none'
+                            item[label+'_available']=playlist_art_available(ARTWORK_THUMBS,candidates,scope,credentials=secrets,backdrop=wide)
+                            if state=='pending':item['artwork_pending']=True
+                        for alias in ('_provider_posters','_provider_metadata','poster','cover','stream_icon','cover_big','movie_image','tvg-logo','backdrop_path','backdrops','fanart'):
+                            item.pop(alias,None)
                         snapshot_logo=media_delivery.direct_artwork(item.pop('snapshot_logo',None),secrets)
                         if snapshot_logo:item['snapshot_logo']=snapshot_logo
                         cached=item.get('snapshot')
@@ -16592,22 +16636,36 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     denied=recheck_license()
                     if denied:return self.send(*denied)
+                    hero_refreshing=False
                     if d.get('artwork_thumbs') is True:
+                        from home_curator import HOME_HERO_WARMUP
                         selected=CATALOG_V3.direct_source(owner) if mode=='xtream' else None
+                        home_private_credentials=tuple(selected[1].get('auth',{}).values()) if selected else ()
+                        hero_scope=(device['code'],owner,revision)
+                        # Keep private originals out of the response and
+                        # build grants before background probes can complete.
+                        originals=[dict(item) for item in result] if fast else []
                         issue_page_artwork(result,revision,selected[1] if selected else None)
                         for item in result:
+                            if fast:HOME_HERO_WARMUP.apply_fallback(ARTWORK_THUMBS,hero_scope,kind,item,credentials=home_private_credentials)
                             poster=item.get('thumb') or item.get('logo')
                             backdrop=item.get('backdrop_thumb') or item.get('backdrop')
                             if poster:item['poster_url']=poster
                             if backdrop:item['backdrop_url']=backdrop
+                        if fast:
+                            hero_refreshing=HOME_HERO_WARMUP.request(ARTWORK_THUMBS,hero_scope,kind,originals,
+                                    credentials=home_private_credentials,metadata=MOVIE_METADATA)
                     elif fast:
                         # The RAM snapshot also serves the opaque-thumb variant.
                         # Never return proxy-only artwork to old fast clients.
                         for item in result:
                             item.pop('_relay_logo',None);item.pop('_relay_backdrop',None)
+                            item.pop('_provider_posters',None)
                             public=static_artwork_url(item.get('logo'),tmdb=True)
                             if not public or public.scheme!='https':item.pop('logo',None)
-                    payload={'version':revision,'items':result}
+                    from home_curator import home_layout
+                    payload={'version':revision,'items':result,'shelves':home_layout(result,kind),
+                             'hero_refreshing':hero_refreshing}
                     if fast:payload.update({'cache':cache,'refreshing':refreshing})
                     return self.send(200,payload)
                 source=CATALOG_V3.direct_source(owner)
@@ -16659,7 +16717,7 @@ class Handler(BaseHTTPRequestHandler):
                         result=direct.page(owner,revision,config,kind,category,offset=d.get('after',0),limit=d.get('limit',60),
                             query=d.get('query') or '',order=d.get('order','provider'),parental_filter=parental_filter,
                             relay_art=d.get('artwork_thumbs') is True)
-                    elif path.endswith('/episodes'):result=direct.episodes(owner,revision,config,d.get('item_token'),episode_id=d.get('episode_id'))
+                    elif path.endswith('/episodes'):result=direct.episodes(owner,revision,config,d.get('item_token'),episode_id=d.get('episode_id'),**({'relay_art':True} if d.get('artwork_thumbs') is True else {}))
                     elif path.endswith('/search'):result=direct.search(owner,revision,config,d.get('query',''),d.get('cursor'),d.get('limit',60),parental_filter=parental_filter,relay_art=d.get('artwork_thumbs') is True,**({'kind':kind} if kind is not None else {}))
                     elif path.endswith('/resolve'):
                         native_requested=d.get('msx_native') is True and d.get('kind') in ('movie','series')
@@ -16703,13 +16761,25 @@ class Handler(BaseHTTPRequestHandler):
                     if path.endswith('/episodes'):return self.send_episode_response(result)
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
+                if path=='/api/device/catalog/epg':
+                    version,seq=d.get('version'),d.get('seq')
+                    if not isinstance(version,str) or type(seq) is not int:return self.send(400,{'error':'Canal inválido'})
+                    if not self.rate(('catalog-epg',device['code']),60,60):return self.send(429,{'error':'Aguarde para consultar a programação'})
+                    result=CATALOG_V3.m3u_epg(owner,version,seq,day=d.get('day') is True,
+                        timezone_name=d.get('timezone'),offset_minutes=d.get('offset_minutes'),day_count=d.get('days',1))
+                    with store.connect() as catalog_db:current=CATALOG_V3._active(catalog_db,owner)
+                    if not current or current['id']!=version or current['mode']!='m3u' or CATALOG_V3.selected_owner(device['code'])!=owner:
+                        return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                    denied=recheck_license()
+                    if denied:return self.send(*denied)
+                    return self.send(200,result)
                 if path.endswith('/episodes'):
                     version,seq=d.get('version'),d.get('seq')
                     if not isinstance(version,str) or type(seq) is not int:
                         return self.send(400,{'error':'Referência de série inválida'})
                     if not self.rate(('catalog-episodes',device['code']),60,60):
                         return self.send(429,{'error':'Aguarde antes de consultar mais episódios'})
-                    episodes=store.series_episodes(owner,version,seq)
+                    episodes=store.series_episodes(owner,version,seq,relay_art=d.get('artwork_thumbs') is True)
                     if episodes is None:return self.send(404,{'error':'Série indisponível nesta lista'})
                     with store.connect() as catalog_db:
                         current=store._active(catalog_db,owner)
@@ -16717,6 +16787,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     denied=recheck_license()
                     if denied:return self.send(*denied)
+                    issue_page_artwork(episodes,version)
                     return self.send_episode_response(episodes,version)
                 if path.endswith('/summary'):
                     result=store.summary(owner,parental_filter=parental_filter,category_keys=d.get('category_keys') is True);version=result['version']
@@ -16903,6 +16974,8 @@ class Handler(BaseHTTPRequestHandler):
                                             if thumb:
                                                 item[ticket_field]=thumb
                                                 break
+                                if item.get('kind') in ('movie','series','episode'):
+                                    item['poster_source']='playlist' if item.get('thumb') or item.get('logo') else 'none'
                 return self.send(200,result)
             if path=='/api/admin/client-groups':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
