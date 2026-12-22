@@ -18492,6 +18492,7 @@ if __name__=='__main__':
     if RAILWAY and not VOLUME:raise SystemExit('Anexe um volume persistente ao serviço em /data.')
     DB.parent.mkdir(parents=True,exist_ok=True)
     if len(PASSWORD)<12:raise SystemExit('Defina WV_ADMIN_PASSWORD com pelo menos 12 caracteres.')
+    print('WhoVision: iniciando banco e catálogo…',flush=True)
     startup_step('account_schema',init)
     CATALOG_V3=startup_step('catalog_schema',lambda:CatalogJobs(DB.parent/'catalog-v3.sqlite3',complete_xtream=True))
     CATALOG_V3.artwork_invalidate=ARTWORK_THUMBS.invalidate

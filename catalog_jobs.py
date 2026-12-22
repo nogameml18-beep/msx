@@ -1189,8 +1189,13 @@ class CatalogJobs:
             db.execute("""DELETE FROM android_pending_playlist_apply WHERE NOT EXISTS
                 (SELECT 1 FROM import_jobs WHERE id=android_pending_playlist_apply.job AND state='queued')""")
         if cleanup:
-            self._prune_unreachable_xtream_snapshots()
-            self.store.collect_inactive()
+            # Keep #184's bounded, best-effort explicit maintenance contract.
+            # start() does not run this slice at all; the worker owns it.
+            try:
+                self._prune_unreachable_xtream_snapshots()
+                self.store.collect_inactive(max_batches=12,batch_size=1500)
+            except Exception as error:
+                log_import_failure('staging',error,self._import_error_code(error))
     def _catalog_budget(self, disk):
         hosted=bool(os.getenv('RAILWAY_SERVICE_ID'))
         raw=os.getenv('WV_CATALOG_DISK_MB','')
