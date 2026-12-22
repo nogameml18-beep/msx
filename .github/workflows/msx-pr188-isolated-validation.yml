@@ -11,12 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 26ed82dc944f1b886eba2534643a226ad02c784f
+          ref: bb78ac6366b6b8aa45deb1813c7cc98ba357e1cc
           persist-credentials: false
       - name: Verify exact PR revision
         run: |
-          test "$(git rev-parse HEAD)" = 26ed82dc944f1b886eba2534643a226ad02c784f
-          test "$(git rev-parse HEAD^{tree})" = 2150ba29c2099c1404a9c8d5ec57ce9a5686f695
+          test "$(git rev-parse HEAD)" = bb78ac6366b6b8aa45deb1813c7cc98ba357e1cc
+          test "$(git rev-parse HEAD^{tree})" = ed533dac5e338557fc4abb8cd2b1fed7ccb8f5dc
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
