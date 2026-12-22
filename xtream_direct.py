@@ -21,6 +21,7 @@ from datetime import datetime, time as day_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from provider_registry import base_url, credentials
+from catalog_limits import enforce
 
 KINDS = {'live':('get_live_categories','get_live_streams','stream_id'),
          'movie':('get_vod_categories','get_vod_streams','stream_id'),
@@ -182,7 +183,7 @@ class XtreamDirect:
                 data=stream.readline(65536)
                 if not data:break
                 raw.extend(data)
-                if len(raw)>max_bytes:raise ValueError('Resposta do provedor muito grande; use categoria menor ou modo M3U')
+                enforce('xtream_response_bytes',len(raw),max_bytes,'Resposta do provedor muito grande; use categoria menor ou modo M3U')
         try:decoded=json.loads(raw)
         except (ValueError,UnicodeError):raise ValueError('Resposta Xtream inválida') from None
         # Ingestion validates the parsed page and need not duplicate the wire
@@ -261,7 +262,7 @@ class XtreamDirect:
                         raise ValueError('Categorias Xtream inválidas')
                     category_identifier(kind,row['category_id'])
                 total+=len(raw)
-                if total>self.cache_bytes:raise ValueError('Categorias excedem o limite de cache')
+                enforce('xtream_category_cache_bytes',total,self.cache_bytes,'Categorias excedem o limite de cache')
                 staged.append(((owner,revision,fingerprint,action,()),raw))
                 del parsed
             with self.lock:
@@ -508,9 +509,9 @@ class XtreamDirect:
                 return names,None,{},None
             groups={x:[] for x in names}; seen=set()
             adult_ids=frozenset(k for k,v in names.items() if adult_category(v))
-            if len(bulk)>80000 and (len(bulk)>250000 or not self.snapshot_summary or
-                                    self.snapshot_summary(owner,revision) is None):
-                raise ValueError('Catálogo excede o limite da visualização')
+            if len(bulk)>80000:
+                published=bool(self.snapshot_summary and self.snapshot_summary(owner,revision) is not None)
+                enforce('xtream_vod_view_items',len(bulk),250000 if published else 80000,'Catálogo excede o limite da visualização')
             for raw in bulk:
                 group=vod_row_category(raw,names,adult_ids)
                 if group is None:continue
@@ -602,7 +603,7 @@ class XtreamDirect:
                 allowed_rows=[r for raw in rows if vod_row_category(raw,names,adult_ids)==requested
                               and (r:=make_row(raw,names,requested))]
                 category_counts[requested]=len(allowed_rows)
-                if len(source_rows)+len(allowed_rows)>80000:raise ValueError('Catálogo excede o limite da visualização')
+                enforce('xtream_vod_view_items',len(source_rows)+len(allowed_rows),80000,'Catálogo excede o limite da visualização')
                 source_rows.extend(allowed_rows)
                 if source_rows and category is None:break
             if candidates and not source_rows and failures==len(candidates):raise ValueError('Conteúdos Xtream indisponíveis')

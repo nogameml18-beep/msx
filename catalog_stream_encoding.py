@@ -1,6 +1,7 @@
 """Bounded streaming Content-Encoding reader for authenticated catalogue imports."""
 import time
 import zlib
+from catalog_limits import enforce, diagnostic
 
 
 class CatalogEncodingReader:
@@ -26,10 +27,12 @@ class CatalogEncodingReader:
         self.max_bytes = max_bytes
         self.max_wire = max_bytes if max_wire_bytes is None else max_wire_bytes
         self.max_line = max_line
-        if self.expected is not None and self.expected > self.max_wire:
-            raise ValueError('Limite do catálogo excedido')
+        if self.expected is not None:
+            enforce('catalog_wire_bytes', self.expected, self.max_wire)
         self.clock = clock or time.monotonic
-        self.deadline = self.clock()+seconds if seconds is not None else None
+        self.started = self.clock() if seconds is not None else None
+        self.seconds = seconds
+        self.deadline = self.started+seconds if seconds is not None else None
         self._raw_eof = False
         self._eof = False
         self._inflater = None
@@ -38,8 +41,11 @@ class CatalogEncodingReader:
         self._begin = 0
 
     def _check_time(self):
-        if self.deadline is not None and self.clock() > self.deadline:
-            raise ValueError('Tempo limite de importação atingido')
+        if self.deadline is not None:
+            now=self.clock()
+            if now>self.deadline:
+                diagnostic('catalog_import_milliseconds',int((now-self.started)*1000),int(self.seconds*1000))
+                raise ValueError('Tempo limite de importação atingido')
 
     def _wire_read(self):
         if self._raw_eof:
@@ -50,8 +56,7 @@ class CatalogEncodingReader:
         data = self.stream.read(limit)
         self._check_time()
         self.received += len(data)
-        if self.received > self.max_wire:
-            raise ValueError('Limite do catálogo excedido')
+        enforce('catalog_wire_bytes', self.received, self.max_wire)
         if self.expected is not None and (self.received > self.expected or not data and self.received != self.expected):
             raise ValueError('Transferência HTTP incompleta')
         if not data:
@@ -60,8 +65,7 @@ class CatalogEncodingReader:
 
     def _emit(self, data):
         self.decoded += len(data)
-        if self.decoded > self.max_bytes:
-            raise ValueError('Limite do catálogo excedido')
+        enforce('catalog_decoded_bytes', self.decoded, self.max_bytes)
         if self._begin:
             del self._buffer[:self._begin]
             self._begin = 0
