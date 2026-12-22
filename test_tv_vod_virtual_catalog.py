@@ -140,6 +140,22 @@ class VodVirtualCatalogTests(unittest.TestCase):
         target.focus()
         page.keyboard.press('Enter')
 
+    def test_categories_keep_provider_order_on_msx_and_android(self):
+        # The provider declares Aventura before Arquivo (reverse alphabetical).
+        for path in ('/tv?from=msx','/tv'):
+            for kind in ('movie','series'):
+                with self.subTest(path=path,kind=kind):
+                    page,root,_,errors=self.page_at(1280,720,kind,path)
+                    groups=root.locator('.wvVodCategory[data-vod-category^="group:"]')
+                    expect(groups).to_have_count(2)
+                    self.assertEqual(groups.evaluate_all("(rows)=>rows.map(row=>row.dataset.vodCategory)"),['group:11','group:12'])
+                    # Selecting another category fetches another indexed window.
+                    self.remote(page,groups.last)
+                    expect(groups.last).to_have_attribute('aria-current','true')
+                    self.assertEqual(groups.evaluate_all("(rows)=>rows.map(row=>row.dataset.vodCategory)"),['group:11','group:12'])
+                    self.assertEqual(errors,[])
+                    page.close()
+
     def test_geometry_paging_sidebar_and_back_both_catalogs(self):
         for kind in ('movie','series'):
             for width,height in ((1280,720),(1920,1080)):

@@ -116,11 +116,18 @@ def identifier(value):
     return s
 
 _POSTER_FIELDS=('stream_icon','poster','cover','cover_big','movie_image','logo')
+_SERIES_POSTER_FIELDS=('cover','poster','cover_big','stream_icon','logo')
+
+def _poster_fields(kind):
+    return _SERIES_POSTER_FIELDS if kind=='series' else _POSTER_FIELDS
+
+def _poster_reference(row,kind):
+    return next((str(row[key]) for key in _poster_fields(kind) if row.get(key)),'')
 
 def _with_provider_artwork(item,raw,source):
     """Expose dynamic aliases only to an authenticated JPEG grant caller."""
     private=tuple(s for s in source.get('auth',{}).values() if isinstance(s,str) and s)
-    logo=[raw.get(key) for key in _POSTER_FIELDS]
+    logo=[raw.get(key) for key in _poster_fields(item.get('kind'))]
     backdrop=raw.get('backdrop_path') or raw.get('backdrop') or raw.get('backdrops') or []
     item['logo']=''
     for field,candidates in (('logo',logo),('backdrop',backdrop)):
@@ -393,6 +400,9 @@ class XtreamDirect:
         # by a VOD endpoint is excluded, never reclassified into another section.
         if kind!='live':
             rows=[row for row in rows if not channel_group(row['name'])]
+        # Stable partition: retain the API's category declaration order, including
+        # for managed snapshots, except restricted groups which stay at the end.
+        rows.sort(key=lambda row:adult_category(row['name']))
         if parental_filter:
             for row in rows:row['adult']=adult_category(row['name'])
         return rows
@@ -453,7 +463,7 @@ class XtreamDirect:
                 ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
                 if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
                 item={'id':ident,'kind':kind,'name':name,'category':category,
-                    'logo':str(row.get('stream_icon') or row.get('cover') or ''),
+                    'logo':_poster_reference(row,kind),
                     'added_at':added_timestamp(row.get('added'),now),
                     'token':self._token(owner,revision,kind,ident,ext)}
                 if kind=='live':
@@ -586,7 +596,7 @@ class XtreamDirect:
             seasons=str(raw.get('seasons_count') or raw.get('season_count') or raw.get('seasons') or '')
             if kind=='series' and seasons.isdecimal() and len(seasons)<=4:row['seasons']=int(seasons)
             for field,candidates in (('logo',[raw.get(key) for key in
-                                    ('stream_icon','poster','cover','cover_big','movie_image','logo')]),
+                                    _poster_fields(kind)]),
                                      ('backdrop',raw.get('backdrop_path') or raw.get('backdrop') or raw.get('backdrops') or [])):
                 if isinstance(candidates,str):candidates=[candidates]
                 if not isinstance(candidates,list):continue
@@ -810,7 +820,7 @@ class XtreamDirect:
             elif vod_row_category(row,names,adult_ids)!=category:continue
             ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
             if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
-            logo=str(row.get('stream_icon') or row.get('cover') or '')
+            logo=_poster_reference(row,kind)
             item={'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
                   'logo':logo,'token':self._token(owner,revision,kind,ident,ext)}
             if media_meta and kind in ('movie','series'):

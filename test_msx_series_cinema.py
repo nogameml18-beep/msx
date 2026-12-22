@@ -212,7 +212,7 @@ class MsxSeriesBrowserTests(unittest.TestCase):
                 page.goto(self.origin+path)
                 nav=page.locator(('#mobileNav' if width<500 else '#topNav')+' [data-nav=series]')
                 nav.tap() if width<500 else nav.click()
-                card=page.get_by_role('button',name=re.compile(r'^Amelia S01E03 - Fuga')).first
+                card=page.get_by_role('button',name='Amelia',exact=True).first
                 card.tap() if width<500 else self.remote(page,card)
                 panel=page.locator("#detail")
                 opener=panel.get_by_role('button',name='Ver temporadas')

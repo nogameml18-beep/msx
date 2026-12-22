@@ -423,6 +423,7 @@ class BootstrapManifestCache:
 class CatalogJobs:
     def __init__(self,path,opener=open_catalog,*,complete_xtream=False):
         self.store=CatalogStore(path)
+        self.store.series_budget_guard=self.check_space
         self._bootstrap_manifests=BootstrapManifestCache()
         self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)

@@ -116,7 +116,7 @@ https://example.invalid/series/u/p/24.mp4
             page, catalog, _, errors = self.page_at(960, 540, "series", "/msx/cinema?from=msx")
         cdp = page.context.new_cdp_session(page)
         cdp.send("Emulation.setCPUThrottlingRate", {"rate": 6})
-        self.remote(page, catalog.get_by_role("button", name="Amelia S01E03", exact=True))
+        self.remote(page, catalog.get_by_role("button", name="Amelia", exact=True))
         panel = page.locator("#detail")
         opener = panel.get_by_role("button", name="Ver temporadas")
         opener.click()

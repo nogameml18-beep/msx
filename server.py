@@ -3945,7 +3945,15 @@ function homeArtUrl(value){
  if(typeof value!=='string'||value.length>2048||!/^https:\/\/[^\s\\]+$/i.test(value))return '';
  try{var u=new URL(value),host=u.hostname.toLowerCase();return u.protocol==='https:'&&host.indexOf('.')>0&&!/(?:^localhost\.|\.(?:local|localhost|internal)$)/.test(host)&&!/^(?:127|10|0|169\.254|192\.168|172\.(?:1[6-9]|2[0-9]|3[01]))\./.test(host)&&!u.username&&!u.password?u.href:''}catch(e){return ''}
 }
+function homeSeriesIdentity(i){
+ if(!i||i.kind!=='series'&&i.kind!=='episode')return '';
+ if(typeof i.series_key==='string'&&/^[a-f0-9]{64}$/.test(i.series_key))return 'key|'+i.series_key;
+ var ident=i.kind==='episode'?i.series_id:i.id;
+ return i.direct&&/^[0-9]{1,18}$/.test(String(ident||''))?'id|'+String(ident):''
+}
 function homeIdentity(i){
+ var stable=homeSeriesIdentity(i);
+ if(stable&&i.kind==='series')return 'series|'+stable;
  var name=homeTitle(i.name).normalize('NFC').toLowerCase(),year=homeYear(i.year||i.releaseDate||i.releasedate);
  return [i.kind,name,i.kind==='live'?'':year,i.kind==='episode'?[i.series_id,i.season,i.episode].join(':'):''].join('|')
 }
@@ -5562,7 +5570,7 @@ function wvLegacyRender(c){
   buttons.appendChild(btn('Tentar novamente',function(){if(valid())render()}))
  }})
 }
-function pageV3(kind,category,q,cursor,lim){var args={token:token,version:v3.version,after:cursor||0,limit:Math.min(WV_CLIENT_PAGE,lim||WV_CLIENT_PAGE)};if(kind)args.kind=kind;if(category)args.category=category;if(q)args.query=q;if(q&&msxCinema)args.parental_filter=true;return post('catalog/page',args).then(function(d){d.items=d.items.map(function(i){i.group=i.category;i.version=d.version;return i});return d})}
+function pageV3(kind,category,q,cursor,lim){var args={token:token,version:v3.version,after:cursor||0,limit:Math.min(WV_CLIENT_PAGE,lim||WV_CLIENT_PAGE)};if(kind)args.kind=kind;if(category)args.category=category;if(q)args.query=q;if(msxCinema)args.parental_filter=true;return post('catalog/page',args).then(function(d){d.items=d.items.map(function(i){i.group=i.category;i.version=d.version;return i});return d})}
 function resetPage(){after=0;history=[]}
 function directPost(action,args){return post('xtream/'+action,Object.assign({token:token,version:v3.version},args))}
 function renderDirect(returnLive){if(!active||playing||!v3||!v3.direct)return;var serial=++requestSerial,c=$('content');homeTourCancel();c.textContent='';function valid(){return serial===requestSerial&&active&&v3&&v3.direct&&!playing}
@@ -5796,8 +5804,12 @@ function mountMsxVod(c,kind){
    makeCategory('search','Pesquisar','⌕',shortcuts);
    makeCategory('all','Todos','',categories)
   }
-  catalogCategories.forEach(function(g){
+  // Keep the sidebar in API/source order even when a subsequent page
+  // changes the category declaration order, without recreating buttons.
+  catalogCategories.forEach(function(g,n){
    var id='group:'+String(g.id),b=byCategory[id]||makeCategory(id,g.name,'',categories),locked=g.adult===true||msxRestrictedLabel(g.name);
+   var at=categories.children[n+1]||null;
+   if(at!==b)categories.insertBefore(b,at);
    var label=wvCategoryLabel(g.name);
    var caption=locked?'🔒 '+label.replace(/^🔒\s*/,''):label;
    b._wvAdult=locked;
@@ -8471,6 +8483,8 @@ function homeArtworkId(i){
  return i.direct&&key!=null?'id|'+kind+'|'+key:!i.direct&&i.seq?'seq|'+i.seq:''
 }
 function homeArtworkTitle(i){
+ var stable=homeSeriesIdentity(i);
+ if(stable)return 'series|'+stable;
  var kind=i.kind==='episode'?'series':i.kind,name=i.seriesName||i.name;
  return kind+'|'+homeTitle(name).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
 }
@@ -8557,7 +8571,7 @@ function homeBackfillArtwork(item,poster,lookup){
  patch(laterRead(),key,function(rows){localWrite(profileKey('wv_later_v1'),rows)});
  patch(favs,key,function(rows){localWrite(profileKey('wv_favs'),rows)})
 }
-function homeSnapshotItems(items,kind){if(!Array.isArray(items))return [];return items.slice(0,16).reduce(function(out,i){if(!i||i.snapshot===null||i.kind!==kind||typeof i.name!=='string'||!i.name)return out;var n={kind:kind,name:i.name.slice(0,200),logo:homeSnapshotSafeArt(i,'logo'),backdrop:homeSnapshotSafeArt(i,'backdrop')};if(['playlist','tmdb_fallback','none'].indexOf(i.poster_source)>=0)n.poster_source=i.poster_source;if(i.snapshot&&typeof i.snapshot==='object'){i=Object.assign({},i.snapshot,{kind:kind});if(typeof i.name!=='string'||!i.name)return out;n.name=i.name.slice(0,200)}if(/:\/\/|\b(?:token|password|username|api[_-]?key)\s*=/i.test(n.name))return out;['id','seq','category','category_name','year','added_at','rating','duration','releaseDate','releasedate'].forEach(function(k){var val=i[k];if(typeof val==='number'&&isFinite(val)||typeof val==='string'&&val.length<=160&&!/:\/\/|\b(?:token|password|username|api[_-]?key)\s*=/i.test(val))n[k]=val});if(n.id!=null||n.seq!=null)out.push(n);return out},[])}
+function homeSnapshotItems(items,kind){if(!Array.isArray(items))return [];return items.slice(0,16).reduce(function(out,i){if(!i||i.snapshot===null||i.kind!==kind||typeof i.name!=='string'||!i.name)return out;var n={kind:kind,name:i.name.slice(0,200),logo:homeSnapshotSafeArt(i,'logo'),backdrop:homeSnapshotSafeArt(i,'backdrop')};if(kind==='series'&&typeof i.series_key==='string'&&/^[a-f0-9]{64}$/.test(i.series_key))n.series_key=i.series_key;if(['playlist','tmdb_fallback','none'].indexOf(i.poster_source)>=0)n.poster_source=i.poster_source;if(i.snapshot&&typeof i.snapshot==='object'){i=Object.assign({},i.snapshot,{kind:kind});if(typeof i.name!=='string'||!i.name)return out;n.name=i.name.slice(0,200)}if(/:\/\/|\b(?:token|password|username|api[_-]?key)\s*=/i.test(n.name))return out;['id','seq','category','category_name','year','added_at','rating','duration','releaseDate','releasedate'].forEach(function(k){var val=i[k];if(typeof val==='number'&&isFinite(val)||typeof val==='string'&&val.length<=160&&!/:\/\/|\b(?:token|password|username|api[_-]?key)\s*=/i.test(val))n[k]=val});if(n.id!=null||n.seq!=null)out.push(n);return out},[])}
 function homeSnapshotHero(i){
  if(!i||typeof i.key!=='string'||i.key.length>400)return null;
  var art=homeSnapshotSafeArt({snapshot_backdrop:i.backdrop},'backdrop'),result=art?{key:i.key,backdrop:art}:null;
@@ -9059,7 +9073,8 @@ var kind=current==='sport'?'live':(['movie','series','live'].indexOf(current)>=0
 if(current==='sport'&&!query&&!groups.length){c.appendChild(el('p','caption','Nenhuma categoria esportiva identificada.'));return}
 if(current==='sport'&&!query&&!groups.some(function(g){return g.category===group}))group=groups[0].category;
 var bar=el('div','toolbar'),sel=el('select');sel.setAttribute('aria-label','Categoria');var names=Object.create(null);groups.forEach(function(g){names[g.category]=(names[g.category]||0)+g.count});if(group&&!Object.prototype.hasOwnProperty.call(names,group))group='';
-var categoryNames=Object.keys(names),categoryOffset=0;
+var categoryNames=[],categorySeen=Object.create(null),categoryOffset=0;
+groups.forEach(function(g){if(!categorySeen[g.category]){categorySeen[g.category]=true;categoryNames.push(g.category)}});
 function drawOptions(term,offset){
  var matches=term?categoryNames.filter(function(n){return titleMatches(n,term)}):categoryNames;
  categoryOffset=Math.max(0,offset);
@@ -9069,7 +9084,7 @@ function drawOptions(term,offset){
  }
  add('Todas as categorias','');
  if(categoryOffset)add('← Anteriores','',-40);
- matches.slice(categoryOffset,categoryOffset+40).forEach(function(n){add(n+' ('+names[n]+')',n)});
+ matches.slice(categoryOffset,categoryOffset+40).forEach(function(n){add(n+' ('+names[n]+')'+(msxCinema&&msxRestrictedLabel(n)?' 🔒':''),n)});
  if(matches.length>categoryOffset+40)add('Mais categorias →','',40);
  sel.value=group;if(sel.selectedIndex<0)sel.selectedIndex=0
 }
@@ -9085,7 +9100,7 @@ var lastTerm='';
 function filterOptions(){if(!valid())return;var term=field.value.trim();if(term!==lastTerm){lastTerm=term;drawOptions(term,0)}}
 field.oninput=field.onchange=filterOptions;field.addEventListener('compositionend',filterOptions);field.addEventListener('keyup',function(e){if(!e.isComposing&&e.keyCode!==229)filterOptions()});field.addEventListener('keydown',function(e){if(e.isComposing||e.keyCode===229)return;var key=normalizedRemoteKey(e);if(key==='Enter'||key==='ArrowDown'){e.preventDefault();e.stopPropagation();if(!e.repeat&&valid()){filterOptions();if(usableFocus(sel))remoteFocus(sel)}}});bar.appendChild(field)
 }c.appendChild(bar);loading=el('p','caption','Carregando página...');c.appendChild(loading);
-pageV3(kind,group,query,after,60).then(function(d){if(!valid())return;loading.textContent=d.items.length+' itens nesta página';if(cinemaOnly&&kind==='live')rememberLiveChannels(d.items.filter(function(i){return i.kind==='live'&&i.seq&&i.version}),{category:group,name:group||'Todas as categorias',cursor:after,stack:history.slice(),next:d.next});var g=el('div','grid'+(kind==='live'?' livegrid':''));d.items.forEach(function(i){g.appendChild(tile(i))});c.appendChild(g);var controls=el('div','toolbar');if(history.length)controls.appendChild(btn('← Página anterior',function(){after=history.pop();render();window.scrollTo(0,0)}));if(d.next!==null)controls.appendChild(btn('Próxima página →',function(){history.push(after);after=d.next;render();window.scrollTo(0,0)},'primary'));c.appendChild(controls);if(!d.items.length)c.appendChild(el('p','empty','Nenhum conteúdo encontrado.'))}).catch(error)}
+pageV3(kind,group,query,after,60).then(function(d){if(!valid())return;loading.textContent=d.items.length+' itens nesta página';if(cinemaOnly&&kind==='live')rememberLiveChannels(d.items.filter(function(i){return i.kind==='live'&&i.seq&&i.version}),{category:group,name:group||'Todas as categorias',cursor:after,stack:history.slice(),next:d.next});var g=el('div','grid'+(kind==='live'?' livegrid':''));d.items.forEach(function(i,n){g.appendChild(tile(i,0,{eager:msxCinema&&n<6}))});c.appendChild(g);var controls=el('div','toolbar');if(history.length)controls.appendChild(btn('← Página anterior',function(){after=history.pop();render();window.scrollTo(0,0)}));if(d.next!==null)controls.appendChild(btn('Próxima página →',function(){history.push(after);after=d.next;render();window.scrollTo(0,0)},'primary'));c.appendChild(controls);if(!d.items.length)c.appendChild(el('p','empty','Nenhum conteúdo encontrado.'))}).catch(error)}
 var mediaRequests=new Set(),cinemaRequests=new Set(),focusDelay;
 function cancelMediaRequests(){
  clearTimeout(focusDelay);
@@ -13706,14 +13721,14 @@ def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, pare
         source=catalog.direct_source(owner)
         if not source or source[0]!=revision:raise ValueError('Lista alterada')
         return catalog.direct.home_candidates(owner,revision,source[1],kind,tokenize=tokenize,parental_filter=parental_filter,provider_artwork=provider_artwork)
-    summary=store.summary(owner,parental_filter=parental_filter)
+    summary=store.summary(owner,parental_filter=parental_filter,group_series=kind=='series')
     if summary['version']!=revision:raise ValueError('Lista alterada')
     groups=[g for g in summary['groups'] if g['kind']==kind and not g.get('adult')]
     candidates={}
     proxyable=lambda url:(provider_artwork_url(url) if provider_artwork else static_artwork_url(url)) is not None
     def page(**options):
         batch=store.page(owner,kind=kind,limit=100,version=revision,home_metadata=not tokenize or provider_artwork,
-                         parental_filter=parental_filter,include_relay_art=provider_artwork,**options)
+                         parental_filter=parental_filter,include_relay_art=provider_artwork,group_series=True,**options)
         for row in batch['items']:
             if provider_artwork and not row.get('logo') and row.get('_relay_logo'):
                 row['logo']=row['_relay_logo']
@@ -13736,7 +13751,7 @@ def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, pare
         # The aggregate count is a bound on sequence positions, not a date.
         if not enough(category):
             for numerator in (1,2,3,4):
-                page(category=category,after=(summary['count']*numerator)//5)
+                page(category=category,after=(summary.get('raw_count',summary['count'])*numerator)//5)
                 if enough(category):break
     # Bounded global seeks stop only when distinct titles with art exist.
     cursor=0
@@ -17177,11 +17192,11 @@ class Handler(BaseHTTPRequestHandler):
                     issue_page_artwork(episodes,version)
                     return self.send_episode_response(episodes,version)
                 if path.endswith('/summary'):
-                    result=store.summary(owner,parental_filter=parental_filter,category_keys=d.get('category_keys') is True);version=result['version']
+                    result=store.summary(owner,parental_filter=parental_filter,category_keys=d.get('category_keys') is True,group_series=True);version=result['version']
                 elif path.endswith('/page'):
                     result=store.page(owner,kind=d.get('kind'),category=d.get('category'),query=d.get('query'),
                         after=d.get('after',0),limit=d.get('limit',60),version=d.get('version'),parental_filter=parental_filter,
-                        include_relay_art=d.get('artwork_thumbs') is True,cat_key=d.get('cat_key'))
+                        include_relay_art=d.get('artwork_thumbs') is True,cat_key=d.get('cat_key'),group_series=True)
                     version=result['version']
                 else:
                     version=str(d.get('version',''))

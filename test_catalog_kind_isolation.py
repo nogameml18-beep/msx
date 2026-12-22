@@ -79,7 +79,9 @@ class KindIsolationTests(unittest.TestCase):
                     self.assertEqual([r['seq'] for r in store.page('device',kind=kind)['items']],expected)
                     if kind!='live':
                         vod=store.vod_browse('device',old['version'],kind,parental_filter=True)
-                        self.assertEqual({r['seq'] for r in vod['items']},set(expected)-{15})
+                        self.assertEqual({r['seq'] for r in vod['items']},set(expected)-({13} if kind=='series' else {15}))
+                        if kind=='series':
+                            self.assertEqual([r['seq'] for r in store.series_episodes('device',old['version'],12)],[12,13])
                 self.assertEqual(store.playback_url('device',old['version'],1),CASES[0][2])
                 self.assertIsNone(store.playback_url('other',old['version'],1))
                 with store.connect() as db:

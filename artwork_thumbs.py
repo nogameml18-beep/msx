@@ -315,6 +315,8 @@ def playlist_candidates(item,info=None,*,backdrop=False):
     """Preserve the original provider aliases, including stored alternatives."""
     out=[]
     fields=_BACKDROP_FIELDS if backdrop else _POSTER_FIELDS
+    if not backdrop and item.get('kind')=='series':
+        fields=('_relay_logo','cover','poster','cover_big','tvg-logo','stream_icon','logo')
     props=item.get('_provider_metadata') or {}
     for row in (item,props,info or {}):
         if not isinstance(row,dict):continue
