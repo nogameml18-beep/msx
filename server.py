@@ -6444,15 +6444,17 @@ function mountMsxVod(c,kind){
      if(current()){img.classList.add('wvVodBackdropOn');retire(old)}else img.remove()
     })
    }
-   img.onload=function(){
+   function decoded(){
     var width=img.naturalWidth,height=img.naturalHeight,ratio=width/height;
     if(candidate.portrait&&ratio>1&&i.kind!=='series')img.classList.remove('wvVodEditorialPortrait');
     complete(candidate.portrait?width>=100&&height>=100&&(i.kind!=='series'||ratio<=1):width>=320&&height>=180&&ratio>=1.35)
-   };
+   }
+   img.onload=decoded;
    img.onerror=function(){complete(false)};
    var queue=window.WvArtworkQueue&&window.WvArtworkQueue.shared,wait=candidate.url.indexOf('/api/device/artwork-thumb/')===0?8500:4000;
-   if(queue)queue.image(img,candidate.url,current,8,wait,function(){complete(false)}).then(function(loaded){if(loaded===null||loaded===false)complete(false)});
-   else{img.src=candidate.url;timer=setTimeout(function(){complete(false)},wait)}
+   // A cache-hot image may settle in the scheduler before its DOM load callback.
+   if(queue)queue.image(img,candidate.url,current,8,wait,function(){complete(false)}).then(function(loaded){if(loaded===true)decoded();else complete(false)});
+   else{timer=setTimeout(function(){complete(false)},wait);img.src=candidate.url;if(img.complete&&img.naturalWidth>0)decoded()}
   }
   var attempted=[];next()
  }
