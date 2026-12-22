@@ -1,4 +1,4 @@
-name: PR 188 - MSX Chromium isolated validation
+name: PR 188 and 189 - isolated integration validation
 on:
   push:
     branches: ['test/msx-pr188-chromium']
@@ -7,42 +7,44 @@ permissions:
 jobs:
   chromium:
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: bb78ac6366b6b8aa45deb1813c7cc98ba357e1cc
+          ref: 5c31d8043ad0dba2b4d5d15707626014b5802c2b
           persist-credentials: false
-      - name: Verify exact PR revision
+      - name: Verify exact combined revision
         run: |
-          test "$(git rev-parse HEAD)" = bb78ac6366b6b8aa45deb1813c7cc98ba357e1cc
-          test "$(git rev-parse HEAD^{tree})" = ed533dac5e338557fc4abb8cd2b1fed7ccb8f5dc
+          test "$(git rev-parse HEAD)" = 5c31d8043ad0dba2b4d5d15707626014b5802c2b
+          test "$(git rev-parse HEAD^{tree})" = ef77f86978c0545c721fc0cd772624f372ae0e2d
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install pinned project assets and dependencies
+      - name: Install project assets and dependencies
         run: |
           sh build_media_assets.sh
           pip install -r requirements.txt playwright
           python -m playwright install --with-deps chromium
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Boot and focused combined backend / EPG / cache tests
+        run: |
+          python -c "import server; print('BOOT OK', len(server.ASSETS['msx-tv.html']), len(server.ASSETS['msx-cinema.html']))"
+          python -m unittest -v test_pr189_pr188_compat test_epg_capas_cache test_cinema_fullscreen_osd test_xmltv_guide test_msx_art_refinement test_msx_compact_density test_cinema_home_live_headers test_cinema_refino_premium test_premium_home_backend test_msx_live_refino.MsxLiveRefinoBundleTests
       - name: Real Chromium live remote and favorites regression
+        if: ${{ !cancelled() }}
         run: python -m unittest -v test_msx_live_refino.MsxLiveRefinoTests
       - name: Real Chromium movie and series header regression
         if: ${{ !cancelled() }}
         run: python -m unittest -v test_msx_editorial_art_browser.EditorialArtBrowserTests
+      - name: Real Chromium mobile fullscreen and back regression
+        if: ${{ !cancelled() }}
+        run: python -m unittest -v test_tv_mobile_back.MobileBackTests test_tv_mobile_touch_flow.MobileTouchFlowTests test_tv_mobile_portrait.MobilePortraitTests.test_five_touch_tabs_and_isolated_rotation
       - name: Real Chromium cinema detail and series navigation regression
         if: ${{ !cancelled() }}
         run: python -m unittest -v test_msx_cinema_scope.MsxCinemaFilmTests test_msx_series_cinema.MsxSeriesCinemaTests test_msx_series_cinema.MsxSeriesBrowserTests.test_m3u_series_canonical_rows_across_categories_and_restores_focus
-      - name: Focused backend and bundle regressions
-        if: ${{ !cancelled() }}
-        run: |
-          python -m unittest -v test_msx_compact_density test_msx_art_refinement test_premium_home_backend test_msx_live_refino.MsxLiveRefinoBundleTests
-          node test_msx_live_refino.cjs
-          node test_msx_editorial_art.cjs
       - name: All Node suites
         if: ${{ !cancelled() }}
         run: |
