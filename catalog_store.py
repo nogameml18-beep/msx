@@ -13,11 +13,12 @@ from contextlib import contextmanager, suppress
 from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
 from parental_categories import adult_category
+from catalog_limits import MAX_SEQUENCE, budget, check_limit
 from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, text as safe_metadata_text
 
-MAX_ITEMS = 2_000_000
-MAX_BYTES = 1_000_000_000
-MAX_LINE = 65_536
+MAX_ITEMS = budget('MAX_ITEMS')
+MAX_BYTES = budget('M3U_MAX_BYTES')
+MAX_LINE = budget('M3U_MAX_LINE_BYTES')
 BATCH = 5000
 BATCH_TEXT_LIMIT = 8 * 1024 * 1024
 PAGE_MAX = 100
@@ -224,22 +225,28 @@ def _empty_catalog_marker(info):
         info[0]=='Sem título' or _SEPARATOR.fullmatch(info[0]) is not None)
 
 
-def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=None, provider_metadata=False):
+def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provider_metadata=False):
     """Read each entry exactly once; never silently drop a playable stream."""
     total=0; count=0; received=0; rejected=0; skipped=0; info=None; extgrp=''
+    max_bytes=budget('M3U_MAX_BYTES') if max_bytes is None else max_bytes
+    max_items=budget('MAX_ITEMS') if max_items is None else max_items
+    max_line=budget('M3U_MAX_LINE_BYTES')
     readline=stream.readline
+    def check_line(size):
+        check_limit('m3u_line_bytes',size,max_line,'bytes',stage='m3u')
+        check_limit('m3u_bytes',total,max_bytes,'bytes',stage='m3u')
     # Decode once per physical line. UTF-8 BOM is removed from the header by
     # clean_provider_text, and strict decoding still detects broken transfers.
-    first=readline(MAX_LINE+1)
+    first=readline(max_line+1)
     total=len(first)
-    if total>MAX_LINE or total>max_bytes:raise ValueError('Limite do catálogo excedido')
+    check_line(total)
     if not clean_provider_text(first.decode('utf-8')).startswith('#EXTM3U'):
         raise ValueError('Catálogo M3U inválido')
     while True:
-        raw=readline(MAX_LINE+1)
+        raw=readline(max_line+1)
         if not raw: break
         total+=len(raw)
-        if len(raw)>MAX_LINE or total>max_bytes:raise ValueError('Limite do catálogo excedido')
+        check_line(len(raw))
         line=clean_provider_text(raw.decode('utf-8'))
         if line.startswith('#'):
             if line.startswith('#EXTINF:'):
@@ -247,7 +254,8 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=Non
                     if _empty_catalog_marker(info):skipped+=1
                     else:rejected+=1
                 received+=1
-                if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
+                check_limit('m3u_items',received,max_items,'entries',stage='m3u',
+                            message='Catálogo excede o limite integral de entradas')
                 info=parse_extinf(line,source_url,default_group=None)
                 extgrp=''
             elif info is not None and line.startswith('#EXTGRP:'):
@@ -257,9 +265,10 @@ def iter_m3u(stream, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, *, source_url=Non
         elif line:
             if info is None:
                 received+=1;rejected+=1
-                if received>max_items:raise ValueError('Catálogo excede o limite integral de entradas')
+                check_limit('m3u_items',received,max_items,'entries',stage='m3u',
+                            message='Catálogo excede o limite integral de entradas')
                 continue
-            url,parsed=_provider_url_parts(line,source_url,MAX_LINE)
+            url,parsed=_provider_url_parts(line,source_url,max_line)
             if url:
                 count+=1
                 name,group,logo,tvg,fields=info
@@ -679,7 +688,7 @@ class CatalogStore:
                'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
                'rating':'m.search_name,i.seq'}
         if kind not in ('movie','series') or order not in sorts:raise ValueError('Tipo ou ordenação inválida')
-        offset=max(0,min(2000000,int(offset)));limit=max(1,min(96,int(limit)))
+        offset=max(0,min(MAX_SEQUENCE,int(offset)));limit=max(1,min(96,int(limit)))
         year_pattern=re.compile(r'[({\[]((?:19|20)[0-9]{2})[)}\]]')
         def year(name):
             matched=year_pattern.search(name or '')
@@ -788,7 +797,7 @@ class CatalogStore:
 
     def series_episodes(self,owner,revision,seq,*,parental_filter=True):
         """One principal per series/season/episode while retaining original playback seqs."""
-        if type(seq) is not int or not 1 <= seq <= MAX_ITEMS:
+        if type(seq) is not int or not 1 <= seq <= MAX_SEQUENCE:
             return None
         with self.connect() as db:
             db.execute('BEGIN')

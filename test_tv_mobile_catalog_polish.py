@@ -47,7 +47,14 @@ class MobileCatalogPolishTests(unittest.TestCase):
                         self.assertEqual(rect['height'],size[1])
                     else:
                         self.assertLessEqual(rect['y']+rect['height'],bar_top)
-                    self.assertGreaterEqual(page.locator('#detailPlay').bounding_box()['height'], 48)
+                    # Details can replace the action while loading. Measure the
+                    # visible button in the same frame, not a detached element.
+                    height = page.wait_for_function('''() => {
+                        const play = document.querySelector('#detailPlay')
+                        if (!play || getComputedStyle(play).visibility !== 'visible') return false
+                        return play.getBoundingClientRect().height || false
+                    }''').json_value()
+                    self.assertGreaterEqual(height, 48)
                     page.locator('#detailClose').tap()
                     expect(page.locator('#detail')).to_be_hidden()
                     self.assert_no_overflow(page)

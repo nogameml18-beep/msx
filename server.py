@@ -7,6 +7,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs, unquote, quote
 from http.cookies import CookieError, SimpleCookie
 from catalog_jobs import CatalogJobs, TemporaryCatalogError, validate_url
+from catalog_store import MAX_SEQUENCE
 from playlist_sync_http import describe_xtream_categories, status_payload, sync_post, xtream_category
 from sync_screen import apply as with_sync_screen
 from catalog_artwork_ui import ARTWORK_QUEUE_SCRIPT, CATALOG_POSTER_FALLBACK_SCRIPT
@@ -14129,7 +14130,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(502,{'error':'O provedor não respondeu'})
             else:
                 seq=d.get('seq')
-                if type(seq) is not int or not 1<=seq<=2000000:
+                if type(seq) is not int or not 1<=seq<=MAX_SEQUENCE:
                     return self.send(400,{'error':'Referência de série inválida'})
                 item=catalog.store.item_metadata(owner,revision,seq,kind='series')
                 if not item:return self.send(404,{'error':'Série indisponível nesta lista'})
@@ -14184,7 +14185,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             seq=d.get('seq',d.get('id'))
             if isinstance(seq,str) and re.fullmatch(r'[0-9]{1,8}',seq):seq=int(seq)
-            if type(seq) is not int or not 1<=seq<=2000000:return self.send(400,{'error':'Referência de filme inválida'})
+            if type(seq) is not int or not 1<=seq<=MAX_SEQUENCE:return self.send(400,{'error':'Referência de filme inválida'})
             if artwork_only:
                 item=catalog.store.item_metadata(owner,revision,seq,kind='movie')
             else:
