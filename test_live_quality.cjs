@@ -56,3 +56,47 @@ assert.notEqual(sandbox.liveUnifiedKey('PREMIERE 01 H265','ESPORTE'),sandbox.liv
 assert.notEqual(sandbox.liveUnifiedKey('HBO (PLUS HD)','HBO PLUS'),sandbox.liveUnifiedKey('HBO HD','HBO PLUS'));
 console.log('Unified channel precision, stable order and remembered variants passed');
 assert.equal(sandbox.liveUnifiedKey('PREMIERE 01 CLUBES [HD]','PREMIERE CLUBES'),sandbox.liveUnifiedKey('Premiere 1 [H.265]','PREMIERE CLUBES'));
+
+// Numbered source labels and decorative stars are common provider suffixes,
+// not separate television stations. Preserve editorial channel numbers and
+// regional labels, and keep numbered sources individually selectable.
+const providerRows=['RedeTV SD *','RedeTV HD1 *','RedeTV HD2 *','RedeTV HD **','RedeTV FHD ★',
+  'RedeTV SP HD1 *','RedeTV RJ HD2 *','HBO 2 HD1 *','HBO PLUS HD **','PREMIERE 2 HD1 *']
+  .map((name,n)=>({name,id:n+1,kind:'live',categoryName:'AO VIVO'}));
+assert.equal(q('RedeTV SD *').base,'REDETV');
+assert.equal(q('RedeTV HD1 *').base,'REDETV');
+assert.equal(q('RedeTV HD2 *').base,'REDETV');
+assert.equal(q('RedeTV HD **').base,'REDETV');
+assert.equal(q('RedeTV HD1 *').label,'HD · Fonte 1');
+assert.equal(q('RedeTV HD2 *').label,'HD · Fonte 2');
+assert.equal(q('RedeTV [HD2] **').base,'REDETV');
+assert.equal(q('RedeTV HD1 HEVC *').base,'REDETV');
+assert.equal(q('RedeTV Notícias *').base,'REDETV NOTÍCIAS *'); // No quality evidence.
+assert.equal(q('HBO 2 HD1 *').base,'HBO 2');
+assert.equal(q('RedeTV SP HD1 *').base,'REDETV SP');
+const providerGroups=sandbox.liveUnifiedGroups(providerRows);
+assert.deepEqual(Array.from(providerGroups,g=>g.key),['REDETV','REDETV SP','REDETV RJ','HBO 2','HBO PLUS','PREMIERE 2']);
+assert.deepEqual(Array.from(providerGroups[0].variants,r=>r.id),[2,3,4,5,1]);
+assert.equal(providerGroups[0].quality,'HD · Fonte 1');
+assert.equal(sandbox.liveUnifiedGroups(providerRows,()=>'id:3')[0].quality,'HD · Fonte 2');
+assert.equal(sandbox.liveUnifiedMeta('RedeTV HD2 *','AO VIVO').label,'HD · Fonte 2');
+assert.equal(sandbox.liveUnifiedMeta('RedeTV [HD2] **','AO VIVO').label,'HD · Fonte 2');
+assert.notEqual(sandbox.liveUnifiedKey('RedeTV SP HD1 *','AO VIVO'),sandbox.liveUnifiedKey('RedeTV RJ HD1 *','AO VIVO'));
+console.log('Numbered IPTV quality suffixes and decorative stars retain regional channel identity');
+
+assert.equal(q('Band SP HD¹').base,'BAND SP');
+assert.equal(q('Band SP HD¹').label,'HD · Fonte 1');
+assert.equal(sandbox.liveUnifiedKey('Band SP HD¹','AO VIVO'),sandbox.liveUnifiedKey('Band SP HD²','AO VIVO'));
+
+// Exercise the exact option-building function used by the modal. All numbered
+// variants remain individually addressable by their catalog identity.
+sandbox.itemKey=row=>String(row.id);
+sandbox.$=()=>({videoHeight:0});
+const siblingStart=source.indexOf('function liveQualitySiblings('), siblingEnd=source.indexOf('function liveQualityLevels(',siblingStart);
+const groupKeyStart=source.indexOf('function liveUnifiedGroupKey('),groupKeyEnd=source.indexOf('function liveUnifiedScoped(',groupKeyStart);
+vm.runInNewContext(source.slice(groupKeyStart,groupKeyEnd)+source.slice(siblingStart,siblingEnd),sandbox);
+const chosen=Object.assign({},providerGroups[0].primary,{_wvUnifiedKey:'REDETV',_wvUnifiedVariants:providerGroups[0].variants});
+const choices=sandbox.liveQualitySiblings(chosen,providerRows);
+assert.deepEqual(Object.fromEntries(Array.from(choices,o=>[o.label,o.item.id])),
+ {'FHD':5,'HD':4,'HD · Fonte 1':2,'HD · Fonte 2':3,'SD':1});
+assert.equal(choices.filter(o=>o.selected).length,1);

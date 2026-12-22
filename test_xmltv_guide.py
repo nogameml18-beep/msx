@@ -31,7 +31,7 @@ def xml(now):
 
 class XmltvTests(unittest.TestCase):
     def test_headers_and_actual_source(self):
-        self.assertEqual(m3u_epg_sources('#EXTM3U url-tvg="guide.xml,https://epg.example/other.xml" x-tvg-url="guide.xml"',
+        self.assertEqual(m3u_epg_sources('#EXTM3U standalone url-tvg="guide.xml,https://epg.example/other.xml" x-tvg-url="guide.xml"',
             'https://origin.example/list/index.m3u'),['https://origin.example/list/guide.xml','https://epg.example/other.xml'])
     def test_id_precedes_normalized_name_and_ambiguous_name_is_empty(self):
         now=int(time.time()); kwargs=dict(start=now-600,end=now+7200)
@@ -53,6 +53,90 @@ class XmltvTests(unittest.TestCase):
         rows=guide.get('owner','rev',['https://guide.example/first','https://guide.example/second'],
             'preferred',('TV Ação',),now-600,now+7200)
         self.assertEqual([r['title'] for r in rows],['Notícia real'])
+
+    def test_concurrent_channels_share_one_feed_and_quality_aliases(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        now=int(time.time());calls=[];entered=Event();release=Event()
+        @contextlib.contextmanager
+        def opener(url):
+            calls.append(url);entered.set();release.wait(2)
+            yield io.BytesIO(gzip.compress(xml(now)))
+        guide=XmltvGuide(opener);self.addCleanup(guide.close)
+        feed=['https://guide.example/private.xml.gz']
+        with ThreadPoolExecutor(2) as pool:
+            first=pool.submit(guide.get,'o','rev',feed,'preferred',('different',),now-600,now+7200)
+            self.assertTrue(entered.wait(2))
+            second=pool.submit(guide.get,'o','rev',feed,'missing',('[BR] TV Acao FHD',),now-600,now+7200)
+            release.set()
+            self.assertEqual(first.result()[0]['title'],'Notícia real')
+            self.assertEqual(second.result()[0]['title'],'Outro programa real')
+        self.assertEqual(guide.get('o','rev',feed,'',('Duplicado 4K',),now-600,now+7200),[])
+        self.assertEqual(calls,feed)
+        guide.invalidate('o','new')
+        self.assertEqual(guide.feeds,{})
+
+    def test_visible_channel_lookup_never_downloads_feed(self):
+        now=int(time.time());calls=[]
+        @contextlib.contextmanager
+        def opener(url):
+            calls.append(url);yield io.BytesIO(xml(now))
+        guide=XmltvGuide(opener);self.addCleanup(guide.close)
+        args=('owner','rev',['https://guide.example/feed.xml'],'name-only',('TV Ação',),now-600,now+7200)
+        self.assertEqual(guide.get(*args,cached_only=True),[])
+        self.assertEqual(calls,[])
+        guide.get('owner','rev',args[2],'preferred',('Different',),args[-2],args[-1])
+        self.assertEqual(guide.get(*args,cached_only=True)[0]['title'],'Outro programa real')
+        self.assertEqual(calls,args[2])
+        guide.invalidate('owner')
+        self.assertEqual(guide.get(*args,cached_only=True),[])
+        self.assertEqual(calls,args[2])
+
+    def test_quality_number_and_inflight_revision_invalidation(self):
+        from xmltv_guide import variant_name
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        for name in ('TV Ação HD1','TV Ação HD2','TV Ação HD¹','★ TV Ação FHD²'):
+            self.assertEqual(variant_name(name),'tv acao')
+        self.assertEqual(variant_name('HBO 2 HD1'),'hbo 2')
+        self.assertEqual(variant_name('Globo SP HD2'),'globo sp')
+        now=int(time.time());entered=Event();release=Event()
+        @contextlib.contextmanager
+        def opener(url):
+            entered.set();release.wait(2);yield io.BytesIO(xml(now))
+        guide=XmltvGuide(opener);self.addCleanup(guide.close)
+        with ThreadPoolExecutor(1) as pool:
+            pending=pool.submit(guide.get,'o','old',['https://guide.example/epg.xml'],
+                'preferred',('TV Ação HD1',),now-600,now+7200)
+            self.assertTrue(entered.wait(2))
+            guide.invalidate('o','new')
+            release.set()
+            self.assertEqual(pending.result(),[])
+        self.assertEqual(guide.feeds,{})
+        self.assertEqual(guide.cache,{})
+        self.assertFalse(guide.revoked_flights)
+
+    def test_empty_header_is_negatively_marked_and_never_refetched(self):
+        from catalog_jobs import CatalogJobs
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        source='https://origin.example/list.m3u';calls=[]
+        @contextlib.contextmanager
+        def opener(url):
+            calls.append(url)
+            yield io.BytesIO(b'#EXTM3U\n#EXTINF:-1,Channel\nhttps://origin.example/live/1.ts\n')
+        with TemporaryDirectory() as temp:
+            jobs=CatalogJobs(Path(temp)/'catalog.db',opener=opener)
+            try:
+                jobs.enqueue('device',source);self.assertTrue(jobs.process_one())
+                rev=jobs.store.summary('device')['version']
+                self.assertEqual(jobs.m3u_epg('device',rev,1),[])
+                self.assertEqual(calls,[source])
+                with jobs.store.connect() as db:db.execute('DELETE FROM catalog_epg_sources')
+                self.assertEqual(jobs.m3u_epg('device',rev,1),[])
+                self.assertEqual(jobs.m3u_epg('device',rev,1),[])
+                self.assertEqual(calls,[source,source])
+            finally:jobs.close()
 
     def test_entities_and_truncation_rejected(self):
         bad=b'<!DOCTYPE tv [<!ENTITY x SYSTEM "file:///etc/passwd">]><tv>&x;</tv>'
@@ -122,7 +206,7 @@ class M3UApiTests(unittest.TestCase):
         m3u=b'''#EXTM3U x-tvg-url="https://guide.example/epg.xml?token=private"
 #EXTINF:-1 tvg-id="preferred" tvg-name="TV Acao" group-title="TV",Canal A
 https://origin.example/live/a.ts
-#EXTINF:-1 tvg-name="TV Acao" group-title="TV",Outro nome visivel
+#EXTINF:-1 tvg-name="Nome incorreto" group-title="TV",[BR] TV Acao FHD
 https://origin.example/live/b.ts
 #EXTINF:-1 tvg-name="Nada" group-title="TV",Canal sem programacao
 https://origin.example/live/c.ts
@@ -144,6 +228,8 @@ https://origin.example/movie/d.mp4
         with jobs.store.connect() as db:
             row=db.execute('SELECT source FROM catalog_epg_sources').fetchone()
             self.assertTrue(row[0].startswith('enc:v1:'));self.assertNotIn('private',row[0]);self.assertNotIn('guide.example',row[0])
+        # Simulate a published revision indexed before EPG header metadata.
+        with jobs.store.connect() as db:db.execute('DELETE FROM catalog_epg_sources')
         path='/api/device/catalog/epg'; q={'token':device['token'],'version':rev,'seq':1}
         status,data,_=self.post(path,q)
         self.assertEqual(status,200);self.assertEqual(data[0]['title'],'Notícia real');self.assertNotIn('private',json.dumps(data))
@@ -155,4 +241,5 @@ https://origin.example/movie/d.mp4
         self.assertNotEqual(self.post(path,dict(q,version='bad'))[0],200)
         self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
         self.assertEqual(self.post(path,q)[0],403)
-        self.assertIn('guide.example',calls)
+        self.assertEqual(calls.count('guide.example'),1)
+        self.assertEqual(calls.count('origin.example'),2)  # initial import + one header repair

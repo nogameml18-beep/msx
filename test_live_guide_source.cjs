@@ -24,8 +24,9 @@ const direct={kind:'live',version:'r1',direct:true,category:'1',id:8};
 const asJSON=x=>JSON.parse(JSON.stringify(x));
 (async()=>{
  assert.deepEqual(asJSON(c.liveGuideReference(first)),{path:'catalog/epg',payload:{token:'auth',version:'r1',seq:1}});
+ assert.deepEqual(asJSON(c.liveGuideReference({...first,seq:50000000})),{path:'catalog/epg',payload:{token:'auth',version:'r1',seq:50000000}});
  assert.deepEqual(asJSON(c.liveGuideReference(direct)),{path:'xtream/epg',payload:{token:'auth',version:'r1',category:'1',id:8}});
- for(const bad of [{...first,seq:'bad'},{...first,seq:0},{...first,seq:null},{...first,version:'old'},{...first,kind:'movie'},{kind:'live',url:'https://secret.invalid'}])
+ for(const bad of [{...first,seq:'bad'},{...first,seq:0},{...first,seq:50000001},{...first,seq:null},{...first,version:'old'},{...first,kind:'movie'},{kind:'live',url:'https://secret.invalid'}])
   assert.equal(c.liveGuideReference(bad),null);
  await c.liveExtendedSchedule(first);
  await c.liveExtendedSchedule(first);
@@ -37,9 +38,11 @@ const asJSON=x=>JSON.parse(JSON.stringify(x));
  assert.equal(calls[1].body.seq,2);
  assert.equal(calls[2].path,'xtream/epg');
  assert.equal(calls[0].timeout,20000);
- assert.equal(calls[2].timeout,12000);
+ assert.equal(calls[2].timeout,20000);
  assert.ok(!JSON.stringify(calls).includes('secret.invalid'));
  assert.deepEqual(asJSON(c.liveExtendedPrograms(await c.liveExtendedSchedule(first))),[payload]);
+ await c.liveGuideRequest(second,{cached_only:true},8000);assert.equal(calls.at(-1).body.cached_only,true);
+ await c.liveGuideRequest(direct,{cached_only:true},8000);assert.ok(!('cached_only' in calls.at(-1).body));
  const late=c.liveGuideRequest({...first,seq:7},null,8000);
  c.profileId='p2';resolveLate([payload]);assert.equal(await late,null,'late reply discarded after profile change');
  c.active=false;assert.equal(await c.liveGuideRequest(first,null,8000),null);

@@ -25,7 +25,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
 
 import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, CatalogReuseUnavailable, catalog_storage_error,
-                           playlist_revision_hash, channel_group)
+                           playlist_revision_hash, channel_group, clean_provider_text, m3u_epg_sources)
 from catalog_limits import CatalogStoragePressure, budget, log_limit
 from xtream_index import copy_index, discard_unpublished
 from xtream_direct import XtreamDirect, source_from_m3u
@@ -432,10 +432,11 @@ class CatalogJobs:
         self.migration_allowed=None
         self.opener=opener
         self.xmltv=XmltvGuide(self._open_xmltv)
+        self._guide_lock=threading.Lock();self._guide_pending={};self._guide_retry=OrderedDict()
         self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
                                  if opener is open_catalog else opener)
         self.direct.xmltv=self.xmltv
-        self.direct.guide_opener=self._open_xmltv
+        self.direct.guide_opener=lambda url:self._open_xmltv(url,allow_public_redirects=False)
         self.complete_xtream=complete_xtream
         if complete_xtream:self.direct.catalog_opener=self._open_xtream_catalog_page
         self.xtream_preparer=XtreamPreparer()
@@ -563,18 +564,83 @@ class CatalogJobs:
                 self._compact_deleted.set()
         self._protect_existing_sources()
     @contextlib.contextmanager
-    def _open_xmltv(self,url):
+    def _open_xmltv(self,url,*,allow_public_redirects=True):
         # The guide URL is private configuration captured from the registered
         # list; validate DNS and port and share provider cooldown/host pacing.
         validate_url(url)
         if self.opener is open_catalog:
             transport=SyncTransport(self.store.connect,self.opener,max_wait=10)
-            with transport.open(url,route='m3u',background=False,timeout=6,seconds=18,follow_m3u_redirects=True) as stream:
+            with transport.open(url,route='m3u',background=False,timeout=6,seconds=18,follow_m3u_redirects=True,allow_public_redirects=allow_public_redirects) as stream:
                 yield stream
         else:
             with self.opener(url) as stream:yield stream
 
-    def m3u_epg(self,owner,revision,seq,*,day=False,timezone_name=None,offset_minutes=None,day_count=1,now=None):
+    def _recover_guide_sources(self,owner,revision,storage):
+        """Repair only the missing header metadata of an active legacy revision.
+        Read one line, never reimport or follow streams. A valid empty header
+        persists an encrypted [] marker; errors retry after a bounded cooldown.
+        """
+        key=(owner,revision)
+        with self._guide_lock:
+            if self._guide_retry.get(key,0)>time.monotonic():return []
+            event=self._guide_pending.get(key)
+            if event is None:
+                if len(self._guide_pending)>=2:return []
+                event=self._guide_pending[key]=threading.Event();leader=True
+            else:leader=False
+        def existing(db):
+            row=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
+            return json.loads(self.vault.open(row[0],'epg:'+owner+':'+revision)) if row else None
+        if not leader:
+            if not event.wait(7):return []
+            with self.store.connect() as db:return existing(db) or []
+        success=False
+        try:
+            with self.store.connect() as db:
+                active=self.store._active(db,owner)
+                if not active or active['id']!=revision or self._removed_owner(db,owner):return []
+                recovered=existing(db)
+                if recovered is not None:success=True;return recovered
+                row=db.execute('SELECT source FROM m3u_refresh_sources WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+                if not row:return []
+                source=self.vault.open(row[0],'m3u:'+owner+':'+revision)
+            if self.opener is open_catalog:
+                transport=SyncTransport(self.store.connect,self.opener,max_wait=0)
+                incoming=transport.open(source,route='m3u',background=False,timeout=3,seconds=6,
+                    follow_m3u_redirects=True,allow_public_redirects=True)
+            else:incoming=self.opener(source)
+            with incoming as stream:
+                limit=min(65536,budget('M3U_MAX_LINE_BYTES'))
+                first=stream.readline(limit+1)
+                if len(first)>limit:raise ValueError('Cabeçalho M3U inválido')
+                header=clean_provider_text(first.decode('utf-8'))
+                if not re.match(r'^#EXTM3U(?:\s|$)',header):raise ValueError('Cabeçalho M3U inválido')
+                candidates=m3u_epg_sources(header,getattr(stream,'source_url',None) or source)
+            valid=[]
+            for url in candidates:
+                try:validate_url(url)
+                except ValueError:continue
+                valid.append(url)
+            with self.store.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                active=self.store._active(db,owner)
+                if not active or active['id']!=revision or active['storage_id']!=storage or self._removed_owner(db,owner):return []
+                db.execute('INSERT OR IGNORE INTO catalog_epg_sources VALUES (?,?)',
+                    (storage,self.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
+                result=existing(db)
+            success=True
+            return result or []
+        except (ValueError,OSError,RuntimeError,sqlite3.Error,UnicodeError):
+            return []
+        finally:
+            with self._guide_lock:
+                if not success:
+                    self._guide_retry[key]=time.monotonic()+60
+                    self._guide_retry.move_to_end(key)
+                    while len(self._guide_retry)>128:self._guide_retry.popitem(last=False)
+                self._guide_pending.pop(key).set()
+
+    def m3u_epg(self,owner,revision,seq,*,day=False,timezone_name=None,offset_minutes=None,day_count=1,now=None,cached_only=False):
         if type(seq) is not int or seq<1:raise ValueError('Canal inválido')
         with self.store.connect() as db:
             db.execute('BEGIN')
@@ -582,13 +648,14 @@ class CatalogJobs:
             if not channel:raise ValueError('Canal indisponível nesta lista')
             storage,tvg_id,names=channel
             record=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
-            sources=json.loads(self.vault.open(record[0],'epg:'+owner+':'+revision)) if record else []
+            sources=json.loads(self.vault.open(record[0],'epg:'+owner+':'+revision)) if record else None
+        if sources is None and not cached_only:sources=self._recover_guide_sources(owner,revision,storage)
         now=int(time.time() if now is None else now)
         zone=viewer_zone(timezone_name,offset_minutes)
         # Cache a fixed UTC week-shaped window even when consecutive requests
         # have different seconds; slice the real rows to viewer-local days.
         start=(now//86400-1)*86400;end=start+10*86400
-        rows=self.xmltv.get(owner,revision,sources,tvg_id,names,start,end) if sources else []
+        rows=self.xmltv.get(owner,revision,sources,tvg_id,names,start,end,**({"cached_only":True} if cached_only else {})) if sources else []
         if day:return day_schedule(rows,now,zone,day_count)
         return [labels(row,zone) for row in rows if row['end']>now][:8]
 
@@ -1102,6 +1169,7 @@ class CatalogJobs:
             for job_id,record in list(self._volatile_storage.items()):
                 if record[1]['owner']==ident:self._volatile_storage.pop(job_id,None)
         self.direct.invalidate(ident)
+        self.xmltv.invalidate(ident)
         self._invalidate_artwork(ident)
         self._compact_deleted.set()
         self.wake.set()
@@ -1925,6 +1993,7 @@ class CatalogJobs:
                 ready(db,summary['total'],dict(live=n['live'],movies=n['movie'],series=n['series'],
                                               categories=sum(map(len,summary['categories'].values()))))
         self.direct.invalidate(owner)
+        self.xmltv.invalidate(owner,revision)
         self._invalidate_artwork(owner,revision)
         try:self.store.collect_inactive(max_batches=12,batch_size=1500)
         except (sqlite3.Error,OSError):pass  # the revision already committed
@@ -2233,6 +2302,7 @@ class CatalogJobs:
                                    (staged.total if staged else 0,'Catálogo Xtream pronto' if staged else 'Xtream conectado; catálogo sob demanda',int(time.time()),job['id']))
                         self._write_import_progress(db,job['id'],'ready',published_revision=revision,counts=counts)
                     self.direct.invalidate(job['owner'])
+                    self.xmltv.invalidate(job['owner'],revision)
                     self._invalidate_artwork(job['owner'],revision)
                     if staged is not None:
                         with contextlib.suppress(Exception):
@@ -2247,14 +2317,15 @@ class CatalogJobs:
                     self._require_running_import(db,job)
                     self.check_space(db=db)
                     owner=job['owner'];published=self.store._active(db,owner);revision=published['id']
-                    if guide_sources:
-                        valid=[]
-                        for url in guide_sources:
-                            try:validate_url(url)
-                            except ValueError:continue
-                            valid.append(url)
-                        if valid:db.execute('INSERT INTO catalog_epg_sources VALUES (?,?)',
-                            (published['storage_id'],self.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
+                    valid=[]
+                    for url in guide_sources:
+                        try:validate_url(url)
+                        except ValueError:continue
+                        valid.append(url)
+                    # Empty is also a real observed header, not a missing
+                    # migration row; never refetch a list with no guide.
+                    db.execute('INSERT INTO catalog_epg_sources VALUES (?,?)',
+                        (published['storage_id'],self.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
                     delete_snapshot(db,owner)
@@ -2290,6 +2361,7 @@ class CatalogJobs:
                         preview=lambda item:preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
                         epg_sources=guide_sources.extend,timings=import_timings)
                 self.direct.invalidate(job['owner'])
+                self.xmltv.invalidate(job['owner'],revision)
                 self._invalidate_artwork(job['owner'],revision)
                 with contextlib.suppress(Exception):
                     wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
@@ -2375,3 +2447,4 @@ class CatalogJobs:
     def close(self):
         self.stop.set();self.wake.set()
         if self.worker:self.worker.join(timeout=2)
+        self.xmltv.close()

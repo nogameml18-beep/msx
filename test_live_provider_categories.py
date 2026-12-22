@@ -122,6 +122,49 @@ https://example.invalid/live/source/5.m3u8
                 page.close()
 
 
+    def test_marked_numbered_quality_variants_group_on_mobile_and_msx(self):
+        owner=self.device['code']
+        store=server.CATALOG_V3.store
+        with store.connect() as db:
+            db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
+        rows=[('Z | Canais',name) for name in (
+            'RedeTV SD *','RedeTV HD1 *','RedeTV HD2 *','RedeTV HD **',
+            'RedeTV SP HD1 *','RedeTV RJ HD2 *','HBO 2 HD1 *')]
+        rows.append(('A | Canais','HBO PLUS HD **'))
+        playlist='#EXTM3U\n'+''.join(
+            f'#EXTINF:-1 group-title="{group}",{name}\nhttps://example.invalid/live/source/{n}.m3u8\n'
+            for n,(group,name) in enumerate(rows,1))
+        store.import_stream(owner,io.BytesIO(playlist.encode()))
+        for path in ('/tv','/msx/cinema'):
+            with self.subTest(path=path):
+                mobile=path=='/tv'
+                page=self.phone((390,844)) if mobile else self.open_page(user_agent='SMART-TV Tizen MSX')
+                if not mobile:page.add_init_script(f"localStorage.setItem('wv_native_token',{json.dumps(self.device['token'])})")
+                page.route('**/api/device/catalog/play',lambda route:route.fulfill(
+                    status=502,json={'error':'Teste local: sem mídia externa'}))
+                page.goto(self.origin+path)
+                nav='#mobileNav' if mobile else '#topNav'
+                page.locator(nav+' [data-nav=live]').click()
+                grid=page.locator('.liveChannels .channelButton')
+                expect(grid).to_have_count(5)
+                self.assertEqual(grid.evaluate_all("(buttons)=>buttons.map(b=>b.dataset.liveKey)"),
+                                 ['REDETV','REDETV SP','REDETV RJ','HBO 2','HBO PLUS'])
+                self.assertEqual(grid.first.evaluate("b=>b._wvGroup.variants.map(r=>r.name)"),
+                                 ['RedeTV HD1 *','RedeTV HD2 *','RedeTV HD **','RedeTV SD *'])
+                self.assertEqual(grid.first.evaluate("b=>b._wvGroup.quality"),'HD · Fonte 1')
+                response=page.request.post(self.origin+'/api/device/catalog/summary',data={'token':self.device['token']})
+                self.assertEqual(response.status,200)
+                rows0=response.json()['groups']
+                self.assertEqual([(r['category'],r['count']) for r in rows0 if r['kind']=='live'],
+                                 [('Z | Canais',7),('A | Canais',1)])
+                # The raw catalogue intentionally retains every distinct source.
+                # The grid counts the five actual station groups, not eight streams.
+                if mobile:
+                    expect(page.locator('.wvLivePhoneFilters button').first).to_have_text('Todos 5')
+                else:
+                    expect(page.locator('.categoryButton[data-category="all"] small')).to_have_text('5')
+                page.close()
+
     def test_raw_vod_labels_round_trip_in_json(self):
         owner = self.device['code']
         store = server.CATALOG_V3.store

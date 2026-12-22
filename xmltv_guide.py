@@ -1,5 +1,10 @@
 """Bounded real XMLTV guide lookup; no generated programming or public source URLs."""
 import hashlib
+from contextlib import closing
+import os
+import shutil
+import sqlite3
+import tempfile
 import re
 import threading
 import time
@@ -15,12 +20,24 @@ MAX_XML_BYTES = 128 * 1024 * 1024
 MAX_PROGRAMMES = 4096
 MAX_CHANNELS = 100_000
 MAX_TEXT = 4000
+FEED_INDEX_BYTES=48*1024*1024
+FEED_INDEX_COUNT=2
 
 
 def normalized_name(value):
     if not isinstance(value, str): return ''
     normalized=unicodedata.normalize('NFKD',value.casefold())
     return ' '.join(re.findall(r'[^\W_]+',''.join(c for c in normalized if not unicodedata.combining(c))))
+
+
+def variant_name(value):
+    # Strip only clearly technical transport/quality labels. A numbered
+    # channel or distinct regional/channel brand remains distinct.
+    if not isinstance(value,str):return ''
+    # Only a visibly delimited country tag is decoration, not a brand.
+    value=re.sub(r'^\s*(?:\[(?:BR|PT-BR|PT)\]|(?:BR|PT-BR|PT)\s*[|:])\s*','',value,flags=re.I)
+    result=normalized_name(value)
+    return re.sub(r'(?: +(?:(?:fhd|hd|uhd|sd|4k|8k)(?:[1-9]|10)?|1080p|720p|2160p|480p|hevc|h265|h264|60fps))+$','',result).strip()
 
 
 def stamp(value):
@@ -42,7 +59,7 @@ def _clean(value, limit=MAX_TEXT):
     return ''.join(c for c in value if c.isprintable() or c in '\r\n\t').strip()[:limit]
 
 
-def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, with_match=False):
+def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, with_match=False, sink=None):
     """Read XMLTV in chunks, retaining only an unambiguous channel's schedule.
 
     XMLTV channel declarations precede programmes per the XMLTV DTD. Exact
@@ -50,6 +67,7 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
     No external entities, custom entities, or DTD downloads are allowed.
     """
     tvg_id=tvg_id.strip() if isinstance(tvg_id,str) else ''
+    variants={n for n in map(variant_name,names) if n}
     names={n for n in map(normalized_name,names) if n}
     parser=expat.ParserCreate()
     parser.ExternalEntityRefHandler=lambda *args:1  # never retrieve external resources
@@ -57,7 +75,7 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
     parser.EntityDeclHandler=reject
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     depth=0; root=False; current=None; capture=None; channel_count=0
-    aliases=set(); declared_exact=False; exact={}; candidates={}
+    aliases=set(); relaxed=set(); declared_exact=False; exact={}; candidates={}
     def opening(tag, attrs):
         nonlocal depth,root,current,capture,channel_count,declared_exact
         depth+=1
@@ -73,7 +91,7 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             current={'channel':cid,'names':[]}
         elif depth==2 and tag=='programme':
             cid=attrs.get('channel','')
-            if cid and (cid==tvg_id or cid in aliases):
+            if cid and (sink is not None and sink.enabled or cid==tvg_id or cid in aliases or cid in relaxed):
                 first,last=stamp(attrs.get('start')),stamp(attrs.get('stop'))
                 if first and last and first<last and first<end and last>start:
                     current={'channel':cid,'start':first,'end':last,'title':'','description':''}
@@ -93,14 +111,20 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             elif key!='name' and value:current[key]=value
         if depth==2 and current is not None:
             cid=current['channel']
-            if tag=='channel' and cid and any(normalized_name(n) in names for n in current['names']):
-                if len(aliases)<3:aliases.add(cid)
+            if tag=='channel' and cid:
+                if sink is not None:sink.channel(cid,current['names'])
+                if any(normalized_name(n) in names for n in current['names']):
+                    if len(aliases)<3:aliases.add(cid)
+                if any(variant_name(n) in variants for n in current['names']):
+                    if len(relaxed)<3:relaxed.add(cid)
             elif tag=='programme' and current['title']:
-                bucket=exact if cid==tvg_id else candidates.setdefault(cid,{})
-                key=(current['start'],current['end'])
-                if len(bucket)>=MAX_PROGRAMMES and key not in bucket:raise ValueError('Limite de programação XMLTV atingido')
                 row={k:current[k] for k in ('title','description','start','end')}
-                bucket.setdefault(key,row)
+                if sink is not None:sink.programme(cid,row)
+                if cid==tvg_id or cid in aliases or cid in relaxed:
+                    bucket=exact if cid==tvg_id else candidates.setdefault(cid,{})
+                    key=(current['start'],current['end'])
+                    if len(bucket)>=MAX_PROGRAMMES and key not in bucket:raise ValueError('Limite de programação XMLTV atingido')
+                    bucket.setdefault(key,row)
             current=None;capture=None
         depth-=1
     parser.StartElementHandler=opening;parser.EndElementHandler=closing;parser.CharacterDataHandler=text
@@ -136,8 +160,8 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
         parser.Parse(b'',True)
     except (expat.ExpatError,zlib.error):raise ValueError('XMLTV inválido') from None
     if not root:raise ValueError('XMLTV inválido')
-    rank=2 if exact or declared_exact else 1 if len(aliases)==1 else 0
-    chosen=exact if rank==2 else candidates.get(next(iter(aliases)),{}) if rank==1 else {}
+    rank=2 if exact or declared_exact else 1 if len(aliases)==1 else .5 if not aliases and len(relaxed)==1 else 0
+    chosen=exact if rank==2 else candidates.get(next(iter(aliases)),{}) if rank==1 else candidates.get(next(iter(relaxed)),{}) if rank==.5 else {}
     rows=sorted(chosen.values(),key=lambda row:(row['start'],row['end']))
     return (rows,rank) if with_match else rows
 
@@ -181,59 +205,208 @@ def day_schedule(rows,now,zone,day_count):
     return result
 
 
-class XmltvGuide:
-    """Bounded per-channel cache, isolated by owner/revision and exact feed.
+class FeedIndex:
+    """Temporary compact, per-feed schedule index with bounded physical space.
+    No upstream URL or credentials stored. Oversized feeds fall back to the
+    selected-channel parser during the *same* download, not another probe.
+    """
+    def __init__(self):
+        self.enabled=True
+        self.directory=tempfile.TemporaryDirectory(prefix='wv-epg-')
+        self.path=os.path.join(self.directory.name,'guide.sqlite3')
+        self.db=sqlite3.connect(self.path)
+        self.db.execute('PRAGMA page_size=4096')
+        self.db.execute('PRAGMA journal_mode=OFF')
+        self.db.execute('PRAGMA synchronous=OFF')
+        self.db.execute('PRAGMA cache_size=-2048')
+        self.db.execute('PRAGMA max_page_count='+str(FEED_INDEX_BYTES//4096))
+        self.db.executescript('''
+            CREATE TABLE channels(cid TEXT PRIMARY KEY) WITHOUT ROWID;
+            CREATE TABLE names(name TEXT,variant TEXT,cid TEXT,PRIMARY KEY(name,cid)) WITHOUT ROWID;
+            CREATE INDEX variant_name_idx ON names(variant,cid);
+            CREATE TABLE programmes(cid TEXT,start INTEGER,end INTEGER,title TEXT,description TEXT,
+                PRIMARY KEY(cid,start,end)) WITHOUT ROWID;
+        ''')
+        self.channel_rows=[];self.name_rows=[];self.programme_rows=[]
 
-    A feed may be very large. Keep at most 4 concurrent readers, short TTL for
-    absent/error results, and no raw feed URLs on cache keys or public responses.
+    def channel(self,cid,names):
+        if not self.enabled:return
+        self.channel_rows.append((cid,))
+        self.name_rows.extend((normalized_name(n),variant_name(n),cid) for n in names if normalized_name(n))
+        if len(self.channel_rows)>=500 or len(self.name_rows)>=1000:self.flush()
+
+    def programme(self,cid,row):
+        if not self.enabled:return
+        self.programme_rows.append((cid,row['start'],row['end'],row['title'],row['description']))
+        if len(self.programme_rows)>=500:self.flush()
+
+    def flush(self):
+        if not self.enabled:return
+        try:
+            self.db.executemany('INSERT OR IGNORE INTO channels VALUES (?)',self.channel_rows)
+            self.db.executemany('INSERT OR IGNORE INTO names VALUES (?,?,?)',self.name_rows)
+            self.db.executemany('INSERT OR IGNORE INTO programmes VALUES (?,?,?,?,?)',self.programme_rows)
+            self.db.commit()
+        except sqlite3.Error:
+            self.enabled=False
+        self.channel_rows=[];self.name_rows=[];self.programme_rows=[]
+
+    def finish(self):
+        self.flush()
+        self.db.close()
+        self.db=None
+        if not self.enabled:
+            self.close()
+            return None
+        return self
+
+    def close(self):
+        if self.db is not None:self.db.close();self.db=None
+        self.directory.cleanup()
+
+    def __del__(self):
+        try:self.close()
+        except Exception:pass
+
+    def lookup(self,tvg_id,names):
+        tvg_id=tvg_id.strip() if isinstance(tvg_id,str) else ''
+        variants={n for n in map(variant_name,names) if n}
+        names={n for n in map(normalized_name,names) if n}
+        with closing(sqlite3.connect(self.path)) as db:
+            exact=tvg_id and db.execute('SELECT 1 FROM channels WHERE cid=? UNION SELECT 1 FROM programmes WHERE cid=? LIMIT 1',(tvg_id,tvg_id)).fetchone()
+            if exact:cid,rank=tvg_id,2
+            else:
+                def matches(field,values):
+                    if not values:return []
+                    return list(db.execute('SELECT DISTINCT cid FROM names WHERE '+field+' IN ('+','.join('?' for _ in values)+') LIMIT 2',tuple(values)))
+                found=matches('name',names)
+                rank=1
+                if not found:
+                    found=matches('variant',variants);rank=.5
+                if len(found)!=1:return [],0
+                cid=found[0][0]
+            rows=[dict(zip(('start','end','title','description'),row)) for row in db.execute(
+                'SELECT start,end,title,description FROM programmes WHERE cid=? ORDER BY start,end LIMIT ?',(cid,MAX_PROGRAMMES))]
+            return rows,rank
+
+
+class XmltvGuide:
+    """Fetch once per authorized feed/window; fast indexed lookup for zapping.
+    Single-flight per feed; bounded temporary indexes and per-channel fallback.
     """
     def __init__(self, opener):
         self.opener=opener; self.lock=threading.Lock();self.cache=OrderedDict()
-        self.slots=threading.BoundedSemaphore(4);self.pending={};self.weight=0
+        self.feeds=OrderedDict();self.slots=threading.BoundedSemaphore(2);self.pending={};self.revoked_flights=set();self.weight=0
 
-    def get(self, owner, revision, feeds, tvg_id, names, start, end):
-        fallback=[];exact=False
-        for feed in feeds[:MAX_FEEDS]:
-            key=(owner,revision,hashlib.sha256(feed.encode()).digest(),tvg_id,tuple(names),start,end)
+    def _prune(self,now):
+        for key,(expiry,index) in list(self.feeds.items()):
+            if expiry<=now:
+                self.feeds.pop(key)
+                if index:index.close()
+
+    def close(self):
+        with self.lock:
+            for _,index in self.feeds.values():
+                if index:index.close()
+            self.feeds.clear();self.cache.clear();self.weight=0
+            self.revoked_flights.update(self.pending)
+
+    def invalidate(self,owner,revision=None):
+        with self.lock:
+            self.revoked_flights.update(key for key in self.pending if key[0]==owner and (revision is None or key[1]!=revision))
+            for key,(_,index) in list(self.feeds.items()):
+                if key[0]==owner and (revision is None or key[1]!=revision):
+                    self.feeds.pop(key)
+                    if index:index.close()
+            for key,(_,_,weight) in list(self.cache.items()):
+                if key[0]==owner and (revision is None or key[1]!=revision):
+                    self.cache.pop(key);self.weight-=weight
+
+    def _remember_channel(self,key,rows,rank):
+        weight=256+sum(128+4*(len(r['title'])+len(r['description'])) for r in rows)
+        if weight>4*1024*1024:return
+        previous=self.cache.pop(key,None)
+        if previous:self.weight-=previous[2]
+        self.cache[key]=(time.monotonic()+(600 if rows else 45),(rows,rank),weight)
+        self.weight+=weight
+        while len(self.cache)>256 or self.weight>4*1024*1024:
+            self.weight-=self.cache.popitem(last=False)[1][2]
+
+    def _lookup(self,owner,revision,feed,tvg_id,names,start,end,*,cached_only=False):
+        scope=(owner,revision,hashlib.sha256(feed.encode()).digest(),start,end)
+        key=(*scope,tvg_id,tuple(names))
+        with self.lock:
+            now=time.monotonic();self._prune(now)
+            entry=self.feeds.get(scope)
+            if entry and entry[1]:
+                self.feeds.move_to_end(scope)
+                return entry[1].lookup(tvg_id,names)
+            cached=self.cache.get(key)
+            if cached and cached[0]>now:
+                self.cache.move_to_end(key)
+                return cached[1]
+            if cached_only or entry and entry[1] is False:return [],0
+            # Sentinel means the guide exceeds our budget or origin is down;
+            # selected-channel fallback remains bounded, with no repeated build.
+            build=entry is None
+            flight=scope if build else key
+            wait=self.pending.get(flight)
+            if wait is None:
+                if not self.slots.acquire(False):return [],0
+                wait=self.pending[flight]=threading.Event();leader=True
+            else:leader=False
+        if not leader:
+            if not wait.wait(18):return [],0
             with self.lock:
-                now=time.monotonic(); hit=self.cache.pop(key,None)
-                if hit and hit[0]>now:
-                    self.cache[key]=hit
-                    rows,rank=hit[1];leader=False;wait=None
+                entry=self.feeds.get(scope)
+                if entry and entry[1]:return entry[1].lookup(tvg_id,names)
+                cached=self.cache.get(key)
+                if cached and cached[0]>time.monotonic():return cached[1]
+                oversized=entry and entry[1] is None
+            # A feed larger than the bounded index can still answer each
+            # authorized channel. Don't mistake another channel's result
+            # for a permanent absence.
+            return self._lookup(owner,revision,feed,tvg_id,names,start,end) if oversized else ([],0)
+        rows=[];rank=0;index=None;complete=False
+        try:
+            if build and shutil.disk_usage(tempfile.gettempdir()).free>=256*1024*1024:
+                try:index=FeedIndex()
+                except (OSError,sqlite3.Error):index=None
+            with self.opener(feed) as stream:
+                rows,rank=parse_stream(stream,tvg_id,names,start=start,end=end,with_match=True,sink=index)
+            if index:
+                index=index.finish()
+                if index:rows,rank=index.lookup(tvg_id,names)
+            complete=True
+        except (ValueError,OSError,RuntimeError,sqlite3.Error):
+            rows=[];rank=0
+            if index:index.close();index=None
+        finally:
+            self.slots.release()
+            with self.lock:
+                stale=flight in self.revoked_flights
+                self.revoked_flights.discard(flight)
+                if stale:
+                    if index:index.close()
                 else:
-                    if hit:self.weight-=hit[2]
-                    wait=self.pending.get(key)
-                    if wait is not None:leader=False;rows=[];rank=0
-                    elif not self.slots.acquire(False):continue
-                    else:
-                        self.pending[key]=threading.Event();leader=True;rows=[];rank=0
-            if wait is not None:
-                if not wait.wait(4):continue
-                with self.lock:
-                    stored=self.cache.get(key)
-                    if stored:rows,rank=stored[1]
-            if leader:
-                try:
-                    with self.opener(feed) as stream:
-                        rows,rank=parse_stream(stream,tvg_id,names,start=start,end=end,with_match=True)
-                except (ValueError,OSError,RuntimeError):rows=[];rank=0
-                finally:
-                    self.slots.release()
-                    with self.lock:
-                        event=self.pending.pop(key)
-                        weight=256+sum(128+4*(len(r['title'])+len(r['description'])) for r in rows)
-                        if weight<=4*1024*1024:
-                            self.cache[key]=(time.monotonic()+(600 if rows else 45),(rows,rank),weight)
-                            self.weight+=weight
-                            while len(self.cache)>256 or self.weight>4*1024*1024:
-                                self.weight-=self.cache.popitem(last=False)[1][2]
-                        event.set()
-            # Exact TVG-ID across all declared feeds outranks any name
-            # fallback in an earlier feed. No programme from a wrong alias.
+                    if build:
+                        self.feeds[scope]=(time.monotonic()+(600 if complete else 45),index if complete else False)
+                        self.feeds.move_to_end(scope)
+                        while len(self.feeds)>FEED_INDEX_COUNT:
+                            _,(_,old)=self.feeds.popitem(last=False)
+                            if old:old.close()
+                    self._remember_channel(key,rows,rank)
+                self.pending.pop(flight).set()
+        return ([],0) if stale else (rows,rank)
+
+    def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False):
+        fallback=[];fallback_rank=0;exact=False
+        for feed in feeds[:MAX_FEEDS]:
+            rows,rank=self._lookup(owner,revision,feed,tvg_id,names,start,end,cached_only=cached_only)
             if rank==2:
                 exact=True
                 if rows:return [dict(row) for row in rows]
-            elif rank==1 and rows and not fallback:
-                fallback=rows
-                if not tvg_id:return [dict(row) for row in fallback]
-        return [] if exact else [dict(row) for row in fallback]
+            elif rank>fallback_rank and rows:
+                fallback,fallback_rank=rows,rank
+                if not tvg_id and rank==1:return [dict(row) for row in rows]
+        return [] if exact or cached_only and tvg_id and len(feeds)>1 else [dict(row) for row in fallback]
