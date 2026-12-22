@@ -69,7 +69,7 @@ PANEL_FAILURE_MESSAGES = {
     'unauthorized':'Credenciais inválidas ou conta inativa',
     'temporary':'Provedor temporariamente indisponível',
     'api_unsupported':'API Xtream não disponível para esta lista',
-    'invalid_source':'Credencial ou URL inválida',
+    'invalid_source':'Credencial ou URL M3U inválida',
     'incomplete':'Download da lista incompleto',
     'catalog_capacity':'A lista excedeu o limite do catálogo',
 }
