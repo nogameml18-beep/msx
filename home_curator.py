@@ -84,6 +84,13 @@ def home_title_key(item):
     return title_key(raw)
 
 
+def home_dedup_key(row):
+    name=home_title_key(row)
+    if row.get('kind')=='series':
+        return row.get('series_key') or (name,str(row.get('year') or ''))
+    return name
+
+
 def item_identity(row):
     value=row.get('id') if row.get('id') is not None else row.get('seq')
     return str(value) if isinstance(value,(int,str)) and not isinstance(value,bool) else ''
@@ -125,8 +132,9 @@ def rank(rows, kind, tmdb, now=None, limit=72, *, relay_art=None, include_withou
         # HTTP artwork is eligible only after that preferred set.
         order=((art>0, not noisy_category(item), art,score,-position) if premium else (art,score,-position))
         # The same base title within a rail is one result, not a list of encodes.
-        if name not in best or order>best[name][0]:
-            best[name]=(order,item)
+        dedup=home_dedup_key(item) if premium else name
+        if dedup not in best or order>best[dedup][0]:
+            best[dedup]=(order,item)
     return [item for _,item in sorted(best.values(),key=lambda pair:pair[0],reverse=True)[:limit]]
 
 
@@ -144,7 +152,7 @@ def home_selection(rows,kind,*,relay_art=None,include_without_art=False,now=None
     def add(values):
         for row in values:
             identity=item_identity(row)
-            title=home_title_key(row)
+            title=home_dedup_key(row)
             if len(selected)>=HOME_MAX_ROWS:return
             if identity not in selected and title not in titles:
                 selected[identity]=row

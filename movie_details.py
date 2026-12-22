@@ -191,8 +191,8 @@ def series_title(value):
                     str(value or ''),maxsplit=1)[0].strip()
 
 
-_EPISODE_CODE = re.compile(r'(?:^|[\s._·:|\-]+)(?:[ST]([0-9]{1,3})\s*[EX]([0-9]{1,3})|([0-9]{1,3})x([0-9]{1,3}))(?=$|[\s._·:|\-])', re.I)
-_EPISODE_LEAD = re.compile(r'^(?:(?:[ST][0-9]{1,3}\s*[EX][0-9]{1,3}|[0-9]{1,3}x[0-9]{1,3}|(?:epis[oó]dio\s*|E)[0-9]{1,3})(?=$|[\s._·:|\-])[\s._·:|\-]*)+', re.I)
+_EPISODE_CODE = re.compile(r'(?:^|[\s._·:|\-]+)(?:[ST]([0-9]{1,3})[ ._-]*[EX]([0-9]{1,3})|([0-9]{1,3})x([0-9]{1,3})|(?:temporada|season)\s*([0-9]{1,3})[ ._:\-]+(?:epis[oó]dio|episode)\s*([0-9]{1,3}))(?=$|[\s._·:|\-])', re.I)
+_EPISODE_LEAD = re.compile(r'^(?:(?:[ST][0-9]{1,3}[ ._-]*[EX][0-9]{1,3}|[0-9]{1,3}x[0-9]{1,3}|(?:epis[oó]dio\s*|E)[0-9]{1,3})(?=$|[\s._·:|\-])[\s._·:|\-]*)+', re.I)
 _EPISODE_QUALITY = re.compile(r'(?:\s*[\[(]\s*(?:4k|uhd|2160p|fhd|1080p|720p|hd|hdr10|hdr|dv)\s*[)\]]|\s+(?:2160p|1080p|720p))$', re.I)
 
 
@@ -213,15 +213,22 @@ def episode_metadata(name, fields=None):
     if not hit:
         source = raw
         hit = _EPISODE_CODE.search(source)
+    tvg_name=str(fields.get('tvg_name') or '').strip()
+    if not hit and tvg_name:
+        locator=_EPISODE_CODE.search(tvg_name)
+        # A bare EPG/display name may be unrelated. Use it only when it
+        # identifies a show AND an explicit episode.
+        if locator and tvg_name[:locator.start()].strip(' ._·:|-'):
+            hit,source=locator,tvg_name
     title = str(fields.get('series_title') or fields.get('original_title') or '').strip()
     season = episode_number(fields.get('season_number'))
     episode = episode_number(fields.get('episode_number'), 1)
     subtitle = str(fields.get('episode_title') or '').strip()
     if hit:
         title = title or source[:hit.start()].strip(' ._·:|-')
-        if season is None: season = episode_number(hit[1] or hit[3])
-        if episode is None: episode = episode_number(hit[2] or hit[4], 1)
-        subtitle = subtitle or source[hit.end():].strip(' ._·:|-')
+        if season is None: season = episode_number(hit[1] or hit[3] or hit[5])
+        if episode is None: episode = episode_number(hit[2] or hit[4] or hit[6], 1)
+        subtitle = subtitle or source[hit.end():].strip(' ._·:|-') or (raw if source==tvg_name else '')
     subtitle = _EPISODE_LEAD.sub('', subtitle).strip()
     subtitle = _EPISODE_QUALITY.sub('', subtitle).strip()
     return title, season, episode, subtitle or raw

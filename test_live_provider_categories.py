@@ -86,13 +86,18 @@ https://example.invalid/live/source/5.m3u8
                 page.goto(self.origin+'/tv')
                 page.locator('#mobileNav [data-nav=live]').tap()
                 preview=page.locator('.wvPreviewIdentity h2')
-                expect(preview).to_have_text('Canal Evento')
+                expect(preview).to_have_text('Canal Horizonte') # First real channel in playlist order.
                 trigger=page.locator('.wvLivePhoneFilters button').first
                 expect(trigger).to_have_text('Todos')
                 trigger.tap()
                 modal=page.get_by_role('dialog',name='Categorias de canais')
-                hbo_before=modal.get_by_role('button',name='| HBO / + & 3',exact=True)
+                hbo_before=modal.get_by_role('button',name='| HBO / + & 2',exact=True)
                 expect(hbo_before).to_be_visible()
+                labels = modal.locator('button').all_text_contents()
+                provider_labels = [next(name for name in (raw, 'CANAIS | 4K UHD', secondary) if name in label)
+                                   for label in labels if any(name in label for name in (raw,'CANAIS | 4K UHD',secondary))]
+                self.assertEqual(provider_labels,[raw,'CANAIS | 4K UHD',secondary])
+
                 hbo_identity=hbo_before.element_handle()
                 self.assertEqual(len(pending),1)
                 pending.pop().continue_()

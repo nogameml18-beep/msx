@@ -48,6 +48,7 @@ _PROVIDER_FIELDS = {
     'country': ('country', 'countries'), 'production_company': ('production-company', 'studios'),
     'tagline': ('tagline',), 'seasons': ('seasons', 'number-of-seasons'),
     'series_title': ('series-title', 'series_title'),
+    'series_id': ('series-id', 'series_id', 'show-id', 'show_id'),
     'season_number': ('season-number', 'season_number', 'season'),
     'episode_number': ('episode-number', 'episode_number', 'episode'),
     'episode_title': ('episode-title', 'episode_title'),
@@ -136,6 +137,15 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
             backdrop=provider_url(attrs[alias],source_url,limit=2048)
             if backdrop:
                 fields['backdrop']=backdrop
+                break
+    for field,aliases in (
+        ('series_poster',('series-poster','series_poster','series-cover','series_cover','series-logo','series_logo','show-poster','show_poster')),
+        ('series_backdrop',('series-backdrop','series_backdrop','series-backdrop-path','series_backdrop_path','show-backdrop','show_backdrop'))):
+        for alias in aliases:
+            if alias not in attrs:continue
+            art=provider_url(attrs[alias],source_url,limit=2048)
+            if art:
+                fields[field]=art
                 break
     return name,group,logo,attrs.get('tvg-id',''),fields
 
@@ -319,6 +329,9 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
                 group=group or extgrp or 'Sem categoria'
                 search=normalize(name)
                 kind=_classify_path(group,name,search,path.lower())
+                if kind!='series' and (fields.get('series_title') or (_SERIES_GROUP.search(normalize(group)) and _EPISODE.search(fields.get('tvg_name','')))):
+                    if not channel_group(group) and '/live/' not in path.lower() and '/movie/' not in path.lower() and all(v is not None for v in episode_metadata(name,fields)[1:3]):
+                        kind='series'
                 if provider_metadata and kind=='series':
                     series,season,episode,label=episode_metadata(name,fields)
                     if season is not None and episode is not None:
@@ -329,7 +342,7 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
                             series,year=_episode_title_year(title,fields);key=actor_name(series)
                         fields=dict(fields,series_title=series,season_number=season,episode_number=episode,
                                     episode_title=label,series_key=key)
-                        if year and not fields.get('year'):fields['year']=year
+                        if year:fields['year']=year
                 item=(count,kind,group,name,search,logo,tvg,url)
                 yield (*item,fields) if provider_metadata else item
             elif _empty_catalog_marker(info):skipped+=1
@@ -355,6 +368,7 @@ def catalog_storage_error(error):
 class CatalogStore:
     def __init__(self, path):
         self.path=str(path)
+        self.series_budget_guard=None
         with self.connect() as db:
             # V3 has not been deployed; reject an incompatible experimental DB rather than overwrite it.
             cols={r['name'] for r in db.execute('PRAGMA table_info(catalog_versions)')}
@@ -404,6 +418,21 @@ class CatalogStore:
                 CREATE INDEX IF NOT EXISTS cat_episode_series
                     ON catalog_provider_metadata(version,json_extract(info,'$.series_key'))
                     WHERE json_valid(info) AND json_extract(info,'$.series_key') IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS cat_episode_provider_series
+                    ON catalog_provider_metadata(version,json_extract(info,'$.series_id'))
+                    WHERE json_valid(info) AND json_extract(info,'$.series_id') IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS catalog_series_cards (
+                    version INTEGER NOT NULL REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL, category TEXT NOT NULL, identity TEXT NOT NULL,
+                    title TEXT NOT NULL, year TEXT NOT NULL, poster TEXT NOT NULL, backdrop TEXT NOT NULL,
+                    PRIMARY KEY(version,seq),
+                    FOREIGN KEY(version,seq) REFERENCES catalog_items(version,seq) ON DELETE CASCADE
+                ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS cat_series_card_category ON catalog_series_cards(version,category,seq);
+                CREATE INDEX IF NOT EXISTS cat_series_card_identity ON catalog_series_cards(version,identity,seq);
+                CREATE TABLE IF NOT EXISTS catalog_series_ready (
+                    version INTEGER PRIMARY KEY REFERENCES catalog_versions(storage_id) ON DELETE CASCADE
+                ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS cat_kind ON catalog_items(version,kind,seq);
                 CREATE INDEX IF NOT EXISTS cat_group ON catalog_items(version,kind,category,seq);
                 CREATE INDEX IF NOT EXISTS cat_meta ON catalog_items(meta_id,version,seq);
@@ -453,11 +482,98 @@ class CatalogStore:
             if changed:
                 db.execute("""UPDATE catalog_items SET kind=(SELECT kind FROM wv_kind_changes WHERE seq=catalog_items.seq)
                     WHERE version=? AND seq IN (SELECT seq FROM wv_kind_changes)""",(key,))
+                db.execute('DELETE FROM catalog_series_cards WHERE version=?',(key,))
+                db.execute('DELETE FROM catalog_series_ready WHERE version=?',(key,))
                 db.execute('DELETE FROM catalog_groups WHERE version=?',(key,))
                 db.execute("""INSERT INTO catalog_groups(version,kind,category,count)
                     SELECT version,kind,category,COUNT(*) FROM catalog_items WHERE version=? GROUP BY kind,category""",(key,))
             db.execute('DROP TABLE wv_kind_changes')
             db.execute('UPDATE catalog_versions SET kind_epoch=? WHERE storage_id=?',(KIND_EPOCH,key))
+
+    @staticmethod
+    def _series_fields(name, raw, seq):
+        fields=json.loads(raw) if raw else {}
+        title,year,season,episode,_=_episode_identity(name,fields)
+        declared=fields.get('series_id')
+        if declared:
+            identity='id:'+str(declared)
+        elif season is not None and episode is not None and title:
+            identity='title:'+actor_name(title)+'|'+(year or '')
+        else:
+            # A series URL with no episode coordinates is not evidence that
+            # two similar-looking records are the same programme.
+            identity='seq:'+str(seq)
+        return _COMPACT_JSON([identity,title or name,year or '',season,episode])
+
+    @classmethod
+    def _build_series_cards(cls,db,version):
+        # Derived browsing index, never a replacement for playback membership.
+        # Build in SQLite once, not in Python RAM or on every request.
+        if db.execute('SELECT 1 FROM catalog_series_ready WHERE version=?',(version,)).fetchone():return
+        db.create_function('wv_series_fields',3,cls._series_fields,deterministic=True)
+        db.execute('''WITH
+            source AS MATERIALIZED (
+                SELECT i.seq,i.category,p.info AS info,m.name,
+                       COALESCE(NULLIF(i.private_logo,''),m.logo,'') AS logo,
+                       CASE WHEN json_extract(p.info,'$.series_key') IS NOT NULL THEN
+                           json_array(CASE WHEN json_extract(p.info,'$.series_id') IS NOT NULL
+                             THEN 'id:'||json_extract(p.info,'$.series_id')
+                             ELSE 'title:'||json_extract(p.info,'$.series_key')||'|'||COALESCE(json_extract(p.info,'$.year'),'') END,
+                             json_extract(p.info,'$.series_title'),COALESCE(json_extract(p.info,'$.year'),''),
+                             json_extract(p.info,'$.season_number'),json_extract(p.info,'$.episode_number'))
+                         ELSE wv_series_fields(m.name,p.info,i.seq) END AS grouping
+                FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
+                LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq
+                WHERE i.version=? AND i.kind='series'
+            ),
+            members AS MATERIALIZED (
+                SELECT seq,category,json_extract(grouping,'$[0]') AS identity,
+                  COALESCE(NULLIF(json_extract(grouping,'$[1]'),''),name) AS title,
+                  json_extract(grouping,'$[2]') AS year,
+                  json_extract(grouping,'$[3]') AS season,json_extract(grouping,'$[4]') AS episode,
+                  logo,COALESCE(json_extract(info,'$.series_poster'),'') AS explicit_logo,
+                  COALESCE(json_extract(info,'$.series_backdrop'),'') AS explicit_backdrop,
+                  COALESCE(json_extract(info,'$.backdrop'),'') AS backdrop
+                FROM source
+            ),
+            groups AS (
+                SELECT category,identity,MIN(seq) AS seq,
+                  MIN(NULLIF(explicit_logo,'')) AS explicit_logo,
+                  MIN(NULLIF(explicit_backdrop,'')) AS explicit_backdrop
+                FROM members GROUP BY category,identity
+            ),
+            repeated AS (
+                SELECT category,identity,MIN(logo) AS logo FROM (
+                    SELECT category,identity,logo FROM members WHERE logo<>''
+                      AND season IS NOT NULL AND episode IS NOT NULL
+                    GROUP BY category,identity,logo
+                    HAVING COUNT(DISTINCT season||':'||episode)>1
+                ) GROUP BY category,identity
+            )
+            INSERT INTO catalog_series_cards(version,seq,category,identity,title,year,poster,backdrop)
+            SELECT ?,g.seq,g.category,g.identity,m.title,m.year,
+                COALESCE(g.explicit_logo,r.logo,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.logo END,''),
+                COALESCE(g.explicit_backdrop,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.backdrop END,'')
+            FROM groups g JOIN members m ON m.seq=g.seq
+            LEFT JOIN repeated r ON r.category=g.category AND r.identity=g.identity
+        ''',(version,version))
+        db.execute('INSERT INTO catalog_series_ready(version) VALUES (?)',(version,))
+
+    def _ensure_series_cards(self,db,owner):
+        active=self._active(db,owner)
+        if not active:return
+        version=active['storage_id']
+        if db.execute('SELECT 1 FROM catalog_series_ready WHERE version=?',(version,)).fetchone():return
+        # Existing snapshots are repaired once without changing the public
+        # revision or playback IDs. Serialize concurrent first readers.
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            active=self._active(db,owner)
+            if active:
+                guard=self.series_budget_guard
+                if guard:guard(db=db)
+                self._build_series_cards(db,active['storage_id'])
+                if guard:guard(db=db)
 
     @contextmanager
     def connect(self):
@@ -466,6 +582,7 @@ class CatalogStore:
             db.row_factory=sqlite3.Row
             db.create_function('wv_normalize',1,normalize,deterministic=True)
             db.create_function('wv_adult_category',1,adult_category,deterministic=True)
+            db.create_function('wv_series_public_key',2,lambda version,identity: hashlib.sha256((str(version)+'|'+identity).encode()).hexdigest() if identity else None,deterministic=True)
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA cache_size=-8192')
             with db:
@@ -530,6 +647,9 @@ class CatalogStore:
                 finalizing=time.monotonic() if timings is not None else 0
                 ingest_seconds=finalizing-began_ingest
                 if before_validate:before_validate()
+                with db:
+                    require_stage(db)
+                    self._build_series_cards(db,key)
                 if before_publish:before_publish(db)
                 with db:
                     require_stage(db)
@@ -598,6 +718,11 @@ class CatalogStore:
                             (new_key,donor_key,last_seq,end))
                         count+=n;last_seq=end
                     progress(count)
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    stage_guard(db)
+                    donor_row(db)
+                    self._build_series_cards(db,new_key)
                 before_publish(db)
                 with db:
                     db.execute('BEGIN IMMEDIATE')
@@ -684,18 +809,29 @@ class CatalogStore:
     @staticmethod
     def _active(db,owner):
         return db.execute("SELECT v.id,v.storage_id,v.scope_id,v.count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version AND v.owner=a.owner AND v.state='ready' WHERE a.owner=?",(owner,)).fetchone()
-    def summary(self,owner,*,parental_filter=False,category_keys=False):
+    def summary(self,owner,*,parental_filter=False,category_keys=False,group_series=False):
         with self.connect() as db:
             self._reindex_if_needed(db,owner)
+            if group_series:self._ensure_series_cards(db,owner)
             db.execute('BEGIN')
             a=self._active(db,owner)
             if not a:return {'version':None,'count':0,'groups':[]}
-            groups=[dict(r) for r in db.execute('SELECT kind,category,count FROM catalog_groups WHERE version=? ORDER BY kind,category',(a['storage_id'],))]
+            groups=[dict(r) for r in db.execute("""SELECT g.kind,g.category,g.count FROM catalog_groups g WHERE g.version=?
+                ORDER BY g.kind,wv_adult_category(g.category),
+                    (SELECT i.seq FROM catalog_items i WHERE i.version=g.version AND i.kind=g.kind
+                     AND i.category=g.category ORDER BY i.seq LIMIT 1)""",(a['storage_id'],))]
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['category'])
                 count=sum(row['count'] for row in groups if not row['adult'])
             else:count=a['count']
+            if group_series:
+                counts=dict(db.execute('SELECT category,COUNT(*) FROM catalog_series_cards WHERE version=? GROUP BY category',(a['storage_id'],)))
+                for row in groups:
+                    if row['kind']=='series':row['count']=counts.get(row['category'],0)
             result={'version':a['id'],'count':count,'groups':groups}
+            if group_series:
+                result['raw_count']=count
+                result['count']=sum(g['count'] for g in groups if not g.get('adult'))
             if category_keys:
                 for row in groups:row['cat_key']=catalog_category_key(owner,a['id'],row['kind'],row['category'])
                 result['playlist_revision_hash']=playlist_revision_hash(owner,a['id'])
@@ -716,13 +852,14 @@ class CatalogStore:
                 if catalog_category_key(owner,revision,kind,row['category'])==key:return row['category']
         raise ValueError('Categoria não autorizada')
 
-    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False,include_relay_art=False,cat_key=None):
+    def page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False,include_relay_art=False,cat_key=None,group_series=False):
         """Page by cursor, not OFFSET. Search matches normalized title fragments in any order.
         The API must derive owner from an authenticated, active device, never client input.
         """
         limit=max(1,min(PAGE_MAX,int(limit))); after=max(0,int(after))
         with self.connect() as db:
             self._reindex_if_needed(db,owner)
+            if group_series and kind in (None,'series'):self._ensure_series_cards(db,owner)
             db.execute('BEGIN')
             a=self._active(db,owner)
             if not a:return {'version':None,'items':[],'next':None}
@@ -732,7 +869,19 @@ class CatalogStore:
             if kind:
                 if kind not in ('live','movie','series'):raise ValueError('Tipo inválido')
                 where.append('i.kind=?');args.append(kind)
+            grouped=group_series and kind in (None,'series')
+            card_join=" LEFT JOIN catalog_series_cards sc ON sc.version=i.version AND sc.seq=i.seq" if grouped else ""
+            if grouped:where.append("(i.kind<>'series' OR sc.seq IS NOT NULL)")
+            from_items=" FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id"
+            if grouped and kind=='series':
+                from_items=" FROM catalog_series_cards sc CROSS JOIN catalog_items i ON i.version=sc.version AND i.seq=sc.seq JOIN shared_metadata m ON m.id=i.meta_id"
+                where.extend(("sc.version=?","sc.seq>?"));args.extend((a['storage_id'],after))
+                card_join=""
             art_expr="(CASE WHEN i.private_logo<>'' THEN i.private_logo ELSE m.logo END)"
+            if grouped:art_expr="(CASE WHEN sc.seq IS NOT NULL THEN sc.poster ELSE "+art_expr+" END)"
+            name_expr="COALESCE(sc.title,m.name)" if grouped else "m.name"
+            private_expr="CASE WHEN sc.seq IS NOT NULL THEN sc.poster ELSE i.private_logo END" if grouped else "i.private_logo"
+            metadata_expr="CASE WHEN sc.seq IS NOT NULL THEN json_object('year',sc.year,'series_title',sc.title,'backdrop',sc.backdrop) ELSE p.info END" if grouped else "p.info"
             if has_art:where.append(art_expr+" LIKE 'https://%'")
             elif relay_art:where.append(art_expr+" LIKE 'http://%'")
             category=self._category_key(db,owner,v,a['storage_id'],kind,category,cat_key)
@@ -741,13 +890,25 @@ class CatalogStore:
             if query:
                 terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
                 for term in terms:
-                    where.append('(instr(m.search_name,?)>0 OR instr(wv_normalize(i.category),?)>0)');args.extend([term,term])
+                    where.append('(instr('+('wv_normalize('+name_expr+')' if grouped else 'm.search_name')+',?)>0 OR instr(wv_normalize(i.category),?)>0)');args.extend([term,term])
+            if grouped and category is None:
+                eligible=['c.version=sc.version','c.identity=sc.identity']
+                if parental_filter:eligible.append('NOT wv_adult_category(c.category)')
+                if has_art:eligible.append("c.poster LIKE 'https://%'")
+                elif relay_art:eligible.append("c.poster LIKE 'http://%'")
+                if query:
+                    for term in terms:
+                        eligible.append('(instr(wv_normalize(c.title),?)>0 OR instr(wv_normalize(c.category),?)>0)')
+                        args.extend((term,term))
+                where.append("(sc.seq IS NULL OR sc.seq=(SELECT c.seq FROM catalog_series_cards c WHERE "+' AND '.join(eligible)+" ORDER BY c.seq LIMIT 1))")
             # Signed proxy inputs remain internal unless explicitly requested.
             enriched=include_relay_art or home_metadata
-            extra=(",i.private_logo AS _relay_logo" if include_relay_art else "")+(",p.info AS _art_metadata" if enriched else "")
+            extra=(","+private_expr+" AS _relay_logo" if include_relay_art else "")+(","+metadata_expr+" AS _art_metadata" if enriched else "")
             membership=" LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq" if enriched else ""
             logo_expr="CASE WHEN i.private_logo='' THEN m.logo ELSE '' END" if include_relay_art else art_expr
-            sql="SELECT i.seq,i.kind,i.category,m.name,"+logo_expr+" AS logo,m.tvg_id"+(",i.private_logo='' AS _public_logo" if home_metadata else "")+extra+" FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id"+membership+" WHERE "+' AND '.join(where)+' ORDER BY i.seq LIMIT ?'
+            if grouped:logo_expr="CASE WHEN sc.seq IS NOT NULL THEN CASE WHEN sc.poster=m.logo THEN m.logo ELSE '' END ELSE "+logo_expr+" END"
+            series_field=",wv_series_public_key(sc.version,sc.identity) AS series_key" if grouped else ""
+            sql="SELECT i.seq,i.kind,i.category,"+name_expr+" AS name,"+logo_expr+" AS logo,m.tvg_id"+series_field+(",i.private_logo='' AS _public_logo" if home_metadata else "")+extra+from_items+membership+card_join+" WHERE "+' AND '.join(where)+(' ORDER BY sc.seq LIMIT ?' if grouped and kind=='series' else ' ORDER BY i.seq LIMIT ?')
             rows=[dict(r) for r in db.execute(sql,(*args,limit+1))]
             if enriched:self._relay_backdrops(rows,include_art=include_relay_art)
             if parental_filter:
@@ -768,19 +929,38 @@ class CatalogStore:
         with self.connect() as db:
             db.create_function('wv_vod_year',1,year,deterministic=True)
             self._reindex_if_needed(db,owner)
+            if kind=='series':self._ensure_series_cards(db,owner)
             db.execute('BEGIN')
             current=self._active(db,owner)
             if not current or current['id']!=version:raise ValueError('Lista alterada; atualize o catálogo')
             storage=current['storage_id']
             category=self._category_key(db,owner,version,storage,kind,category,cat_key)
             groups=[dict(r) for r in db.execute(
-                'SELECT category AS id,category AS name,count FROM catalog_groups WHERE version=? AND kind=? ORDER BY category',
+                """SELECT g.category AS id,g.category AS name,g.count FROM catalog_groups g WHERE g.version=? AND g.kind=?
+                    ORDER BY wv_adult_category(g.category),
+                        (SELECT i.seq FROM catalog_items i WHERE i.version=g.version AND i.kind=g.kind
+                         AND i.category=g.category ORDER BY i.seq LIMIT 1)""",
                 (storage,kind))]
+            if kind=='series':
+                cardinalities=dict(db.execute('SELECT category,COUNT(*) FROM catalog_series_cards WHERE version=? GROUP BY category',(storage,)))
+                for group in groups:group['count']=cardinalities.get(group['id'],0)
             if parental_filter:
                 for group in groups:group['adult']=adult_category(group['name'])
             args=[storage,kind]
             clauses=['i.version=?','i.kind=?']
+            grouped=kind=='series'
+            card_join=" JOIN catalog_series_cards sc ON sc.version=i.version AND sc.seq=i.seq" if grouped else ""
+            name_expr="sc.title" if grouped else "m.name"
+            search_expr="wv_normalize(sc.title)" if grouped else "m.search_name"
+            if grouped:
+                sorts['az']='wv_normalize(sc.title) ASC,i.seq'
+                sorts['za']='wv_normalize(sc.title) DESC,i.seq'
+                sorts['year']='year DESC,wv_normalize(sc.title),i.seq'
+                sorts['rating']='wv_normalize(sc.title),i.seq'
             catalog_total=sum(g['count'] for g in groups if not g.get('adult'))
+            if grouped:
+                allowed=" AND NOT wv_adult_category(category)" if parental_filter else ""
+                catalog_total=db.execute('SELECT COUNT(DISTINCT identity) FROM catalog_series_cards WHERE version=?'+allowed,(storage,)).fetchone()[0]
             selected=None
             restricted=parental_filter and (category in (None,'') or not adult_category_open or bool(query) or recent_only)
             if restricted:clauses.append('NOT wv_adult_category(i.category)')
@@ -788,16 +968,38 @@ class CatalogStore:
                 selected=next((g for g in groups if g['id']==category),None)
                 if selected is None:raise ValueError('Categoria não autorizada')
                 clauses.append('i.category=?');args.append(category)
+            terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
             if recent_only:
                 recent_category=' AND category=?' if parental_filter and category not in (None,'') else ''
                 safe_recent=' AND NOT wv_adult_category(category)' if restricted else ''
-                clauses.append('i.seq IN (SELECT seq FROM catalog_items WHERE version=? AND kind=?'+recent_category+safe_recent+' ORDER BY seq DESC LIMIT 96)')
-                args.extend((storage,kind))
-                if recent_category:args.append(category)
-            terms=re.findall(r'[^\W_]+',normalize(str(query)[:180]),flags=re.UNICODE)
+                if grouped:
+                    # The limit applies to *series*, not to late duplicate
+                    # memberships whose canonical representative is earlier.
+                    if category in (None,''):
+                        term_filter=''.join(' AND instr(wv_normalize(title),?)>0' for _ in terms)
+                        clauses.append('i.seq IN (SELECT MIN(seq) FROM catalog_series_cards WHERE version=?'+safe_recent+term_filter+' GROUP BY identity ORDER BY MAX(seq) DESC LIMIT 96)')
+                        args.extend((storage,*terms))
+                    else:
+                        clauses.append('i.seq IN (SELECT seq FROM catalog_series_cards WHERE version=? AND category=?'+safe_recent+' ORDER BY seq DESC LIMIT 96)')
+                        args.extend((storage,category))
+                else:
+                    clauses.append('i.seq IN (SELECT seq FROM catalog_items WHERE version=? AND kind=?'+recent_category+safe_recent+' ORDER BY seq DESC LIMIT 96)')
+                    args.extend((storage,kind))
+                if recent_category and not grouped:args.append(category)
             for term in terms:
-                clauses.append('instr(m.search_name,?)>0');args.append(term)
-            source=' FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE '+' AND '.join(clauses)
+                clauses.append('instr('+search_expr+',?)>0');args.append(term)
+            if grouped:
+                if category in (None,''):
+                    eligible=['c.version=sc.version','c.identity=sc.identity']
+                    if restricted:eligible.append('NOT wv_adult_category(c.category)')
+                    for term in terms:
+                        eligible.append('instr(wv_normalize(c.title),?)>0');args.append(term)
+                    clauses.append("sc.seq=(SELECT c.seq FROM catalog_series_cards c WHERE "+' AND '.join(eligible)+" ORDER BY c.seq LIMIT 1)")
+                clauses.append('sc.version=?');args.append(storage)
+                card_join=''
+                source=' FROM catalog_series_cards sc CROSS JOIN catalog_items i ON i.version=sc.version AND i.seq=sc.seq JOIN shared_metadata m ON m.id=i.meta_id WHERE '+' AND '.join(clauses)
+            else:
+                source=' FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id'+card_join+' WHERE '+' AND '.join(clauses)
             if terms or recent_only:
                 total=db.execute('SELECT COUNT(*)'+source,args).fetchone()[0]
             elif selected is not None:
@@ -808,9 +1010,13 @@ class CatalogStore:
             # Ordinary playlists do not declare date added or rating. Keep the newest listed
             # entries first for Recém adicionados and report the missing metadata honestly.
             window=max(0,min(limit,total-offset))
-            sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,m.name,"
-                 "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END AS logo,wv_vod_year(m.name) AS year"
-                 +(",i.private_logo AS _relay_logo,(SELECT info FROM catalog_provider_metadata p WHERE p.version=i.version AND p.seq=i.seq) AS _art_metadata" if relay_art else ""))
+            logo_expr="CASE WHEN sc.poster=m.logo THEN m.logo ELSE '' END" if grouped else "CASE WHEN i.private_logo='' THEN m.logo ELSE '' END"
+            private_expr="sc.poster" if grouped else "i.private_logo"
+            metadata_expr="json_object('year',sc.year,'series_title',sc.title,'backdrop',sc.backdrop)" if grouped else "(SELECT info FROM catalog_provider_metadata p WHERE p.version=i.version AND p.seq=i.seq)"
+            year_expr="NULLIF(sc.year,'')" if grouped else "wv_vod_year(m.name)"
+            sql=("SELECT i.seq,i.seq AS id,i.kind,i.category,i.category AS category_name,"+name_expr+" AS name,"
+                 +logo_expr+" AS logo,"+year_expr+" AS year"+(",wv_series_public_key(sc.version,sc.identity) AS series_key" if grouped else "")
+                 +(","+private_expr+" AS _relay_logo,"+metadata_expr+" AS _art_metadata" if relay_art else ""))
             rows=[dict(r) for r in db.execute(sql+source+' ORDER BY '+sorts[order]+' LIMIT ? OFFSET ?',(*args,window,offset))] if window else []
             if relay_art:self._relay_backdrops(rows)
             if parental_filter:
@@ -867,6 +1073,7 @@ class CatalogStore:
     def item_metadata(self,owner,revision,seq,*,kind=None):
         """Read the current catalog membership and its private provider fields."""
         with self.connect() as db:
+            if kind=='series':self._ensure_series_cards(db,owner)
             db.execute('BEGIN')
             active=self._active(db,owner)
             if not active or active['id']!=revision:return None
@@ -876,7 +1083,21 @@ class CatalogStore:
                   FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id WHERE i.version=? AND i.seq=?""",
                   (storage,seq)).fetchone()
             if not row or (kind and row['kind']!=kind):return None
-            return dict(row,_provider_metadata=self._provider_metadata(db,storage,seq))
+            item=dict(row,_provider_metadata=self._provider_metadata(db,storage,seq))
+            if kind=='series':
+                fields=item['_provider_metadata']
+                identity,title,year,_,_=json.loads(self._series_fields(item['name'],_COMPACT_JSON(fields),seq))
+                card=db.execute('SELECT * FROM catalog_series_cards WHERE version=? AND identity=? AND category=?',
+                    (storage,identity,item['category'])).fetchone()
+                # Details for a previously saved episode ID use the same card
+                # artwork, never the episode still or episode-level metadata.
+                item['name']=card['title'] if card else title
+                item['logo']=''
+                item['_relay_logo']=card['poster'] if card else ''
+                item['_provider_metadata']={'series_title':item['name'],'year':year}
+                if card and card['backdrop']:item['_provider_metadata']['backdrop']=card['backdrop']
+                if card and card['poster']:item['_provider_metadata']['series_poster']=card['poster']
+            return item
 
     def series_episodes(self,owner,revision,seq,*,parental_filter=True,relay_art=False):
         """One principal per series/season/episode while retaining original playback seqs."""
@@ -900,8 +1121,17 @@ class CatalogStore:
             title,year,_,_,_=_episode_identity(anchor['name'],anchor_fields)
             series=actor_name(title)
             if not series:return []
+            anchor_id=anchor_fields.get('series_id')
             picks={}
-            if anchor_fields.get('series_key')==series:
+            if anchor_id:
+                candidates=db.execute("""SELECT i.seq,i.category,m.name,p.info,i.url,m.logo,i.private_logo
+                  FROM catalog_provider_metadata p INDEXED BY cat_episode_provider_series
+                  JOIN catalog_items i ON (i.version,i.seq)=(p.version,p.seq)
+                  JOIN shared_metadata m ON m.id=i.meta_id
+                  WHERE p.version=? AND json_valid(p.info)
+                    AND json_extract(p.info,'$.series_id') IS NOT NULL
+                    AND json_extract(p.info,'$.series_id')=? AND i.kind='series' """,(storage,anchor_id))
+            elif anchor_fields.get('series_key')==series:
                 # A fresh indexed revision seeks only this series' membership
                 # rather than scanning every episode for every user request.
                 candidates=db.execute('''SELECT i.seq,i.category,m.name,p.info,i.url,m.logo,i.private_logo
@@ -918,12 +1148,12 @@ class CatalogStore:
                                       (storage,'%'+series.split()[0]+'%'))
             for row in candidates:
                 if parental_filter and adult_category(row['category']):continue
-                key,other_year,season,number,label=_episode_identity(row['name'],fields_for(row))
-                if actor_name(key)!=series or season is None or number is None or (year and other_year and year!=other_year):
-                    continue
-                # Do not mix explicitly year-qualified series without an
-                # anchor year across categories (remakes may share a title).
-                if not year and other_year and row['category']!=anchor['category']:continue
+                other_fields=fields_for(row)
+                key,other_year,season,number,label=_episode_identity(row['name'],other_fields)
+                if season is None or number is None:continue
+                if anchor_id or other_fields.get('series_id'):
+                    if not anchor_id or anchor_id!=other_fields.get('series_id'):continue
+                elif actor_name(key)!=series or (year or '')!=(other_year or ''):continue
                 ext=urlsplit(row['url']).path.rsplit('.',1)[-1]
                 label=safe_metadata_text(label)
                 score=(*episode_variant_priority(row['name'],extension=ext),row['seq'])
