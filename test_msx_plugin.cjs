@@ -19,6 +19,7 @@ class XHR {
     let result;
     this.status=200;
     switch(this.url){
+      case '/api/device/sync/start':case '/api/device/sync/status':result={managed:true,state:'indexing_movies',sync_id:'a'.repeat(32),counts:{movies:12},progress:32};break;
       case '/api/device/register':result={token:'device-token'};break;
       case '/api/device/status':if(statusOverride){this.status=statusOverride.status;result=statusOverride.body;break}result={status:blocked?'blocked':'active',catalog_v3:true,catalog_mode:mode,revision:mode==='xtream'?'rev-x':revM,playlist_id:mode==='xtream'?'test-x':'test-m',code:deviceCode,mac:'02:00:00:00:00:01'};if(legacyMode){delete result.catalog_v3;delete result.catalog_mode;delete result.playlist_id;result.revision=legacyItems.length?'legacy-ready':'legacy-empty';if(d.catalog)result.items=legacyItems;}break;
       case '/api/device/xtream/categories':result=[{id:'7',name:'Ação'}];break;
@@ -354,10 +355,11 @@ function grid(data){
   assert.equal(recovered.cache,false);
   checkAntiCache();
   assert.ok(!requests.some(([url])=>url.endsWith('/register')));
-  statusOverride={status:200,body:{status:'active',code:'TEST',mac:'02:00:00:00:00:01',revision:'',catalog_state:'loading',playlist_status:'ready_partial',playlist_rev:'b'.repeat(32),items_count:3,bootstrap_snapshot:{sync_id:'a'.repeat(32),sync_revision:'b'.repeat(32),items:{movie:[{kind:'movie',name:'Filme parcial'}],series:[{kind:'series',name:'Série parcial'}],live:[{kind:'live',name:'Canal parcial'}]}}}};
-  const partial=await call('home');assert.ok(partial.items.some(i=>i.title==='Filme parcial'));assert.ok(!partial.items.some(i=>i.title==='Canal parcial'));assert.ok(!partial.items.some(i=>i.action.startsWith('video:')));
-  const partialLive=await call('partiallive');assert.ok(partialLive.items.some(i=>i.title==='Canal parcial'));assert.ok(!partialLive.items.some(i=>i.title==='Filme parcial'));
+  statusOverride={status:200,body:{status:'active',code:'TEST',mac:'02:00:00:00:00:01',revision:'',catalog_state:'loading',sync_supported:true,playlist_status:'ready_partial',playlist_rev:'b'.repeat(32),items_count:3,bootstrap_snapshot:{sync_id:'a'.repeat(32),sync_revision:'b'.repeat(32),items:{movie:[{kind:'movie',name:'Filme parcial'}],series:[{kind:'series',name:'Série parcial'}],live:[{kind:'live',name:'Canal parcial'}]}}}};
+  const gatePending=await call('home');assert.equal(gatePending.headline,'WhoVision | Sincronização');assert.ok(gatePending.pages[0].items.some(i=>i.id==='wv_gate_title'));assert.ok(!JSON.stringify(gatePending).includes('Filme parcial'));assert.ok(!JSON.stringify(gatePending).includes('video:'));
+  const pendingLive=await call('partiallive');assert.equal(pendingLive.headline,'WhoVision | Sincronização');assert.ok(!JSON.stringify(pendingLive).includes('Canal parcial'));
   assert.ok(requests.some(([u,d,full])=>u.endsWith('/status')&&full.includes('rev='+'b'.repeat(32))));
+  assert.ok(requests.some(([u,d])=>u.endsWith('/status')&&d.catalog_gate===true));
   statusOverride=null;
   console.log('MSX search, layout, playback, selection and blocked-license checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

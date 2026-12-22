@@ -74,7 +74,8 @@ class SyncEntryIntegrationTests(unittest.TestCase):
             overlay=page.get_by_role('dialog',name='Sincronizando lista')
             expect(overlay.get_by_role('status')).to_contain_text('429')
             expect(overlay.get_by_role('status')).to_contain_text('s')
-            expect(page.locator('#wvLinkedRecovery')).to_be_hidden()
+            expect(page.locator('.wvPremiumGate')).to_be_visible()
+            expect(page.locator('#catalog')).to_be_hidden()
             pages.append((page,overlay))
         with catalog.store.connect() as db:
             db.execute("UPDATE import_jobs SET state='queued' WHERE id=?",(job['id'],))
@@ -123,22 +124,19 @@ class SyncEntryIntegrationTests(unittest.TestCase):
                                              'retry_after_seconds': 30,
                                              'error_message': 'Servidor sem espaço'}))
 
-    def test_storage_failure_back_restores_authorized_catalog_for_msx_and_android(self):
-        server.CATALOG_V3.complete_xtream = True
+    def test_storage_failure_does_not_block_authorized_published_catalog_for_msx_and_android(self):
+        jobs=server.CATALOG_V3
+        jobs.complete_xtream=True
+        jobs.opener=test_catalog_api.fake_open
+        jobs.enqueue(self.device['code'],'https://example.invalid/catalog-a.m3u')
+        self.assertTrue(jobs.process_one())
+        self.revision=jobs.android_playlist_snapshot(self.device['code'])[3]
         for route, code in (('/tv', 'storage'), ('/msx/cinema', 'catalog_capacity')):
             with self.subTest(route=route, code=code):
                 page, key, profile, old_snapshot, active_snapshot = self.seed_quota_page(route)
                 self.storage_status(page, self.revision, code)
                 page.goto(self.origin + route)
-                dialog = page.get_by_role('dialog', name='Sincronizando lista')
-                expect(dialog.get_by_role('status')).to_contain_text('A lista anterior continua disponível')
-                expect(dialog.get_by_role('status')).to_contain_text(
-                    'Não houve espaço' if code == 'storage' else 'excedeu o limite de sincronização')
-                expect(dialog.locator('.wvCatalogSyncCount strong').first).to_have_text('3')
-                expect(dialog.get_by_role('button', name='Tentar novamente')).to_be_disabled()
-                expect(page.locator('#activation')).to_be_hidden()
-                dialog.get_by_role('button', name='Voltar').click()
-                expect(dialog).to_be_hidden()
+                expect(page.locator('.wvPremiumGate')).to_have_count(0)
                 expect(page.locator('#catalog')).to_be_visible()
                 expect(page.locator('#activation')).to_be_hidden()
                 self.assertEqual(page.evaluate('(k)=>localStorage.getItem(k)', key), self.device['token'])
@@ -159,9 +157,9 @@ class SyncEntryIntegrationTests(unittest.TestCase):
         self.storage_status(page, 'different-revision')
         page.goto(self.origin + '/tv')
         dialog = page.get_by_role('dialog', name='Sincronizando lista')
-        dialog.get_by_role('button', name='Voltar').click()
-        expect(dialog).to_be_hidden()
-        expect(page.locator('#wvLinkedRecovery')).to_be_visible()
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_role('status')).to_contain_text('espaço')
+        expect(page.locator('.wvPremiumGate')).to_be_visible()
         expect(page.locator('#activation')).to_be_hidden()
         expect(page.locator('#catalog')).to_be_hidden()
         self.assertEqual(page.evaluate('(k)=>localStorage.getItem(k)', key), self.device['token'])
@@ -183,7 +181,6 @@ class SyncEntryIntegrationTests(unittest.TestCase):
                         db.execute('UPDATE devices SET blocked=1 WHERE code=?', (self.device['code'],))
                     else:
                         db.execute('UPDATE devices SET expires=0 WHERE code=?', (self.device['code'],))
-                dialog.get_by_role('button', name='Voltar').click()
                 expect(dialog).to_be_hidden()
                 expect(page.locator('#catalog')).to_be_hidden()
                 expect(page.locator('#activation')).to_be_visible()

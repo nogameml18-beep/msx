@@ -26,6 +26,10 @@ KIND_EPOCH = 1
 ATTR = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
 _DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?')
 _BAD_URL_CHAR = re.compile(r"[\s\x00-\x1f\\]")
+# Common absolute HTTP URLs have this ASCII authority grammar. Fall back to
+# urllib for IPv6, IDN, unusual host labels, noncanonical ports and relative
+# addresses. The fast path never guesses or rewrites an upstream locator.
+_HTTP_AUTHORITY = re.compile(r'https?://([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?(?=[/?#]|$)')
 _DURATION_SECONDS = re.compile(r"[1-9][0-9]{0,5}")
 _COMPACT_JSON = json.JSONEncoder(ensure_ascii=False,separators=(',',':')).encode
 _INVISIBLE = re.compile(r'[\ufeff\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069]')
@@ -53,7 +57,7 @@ _FIELD_BY_ALIAS = {alias:(name,rank) for name,aliases in _PROVIDER_FIELDS.items(
                    for rank,alias in enumerate(aliases)}
 
 def clean_provider_text(value):
-    return _INVISIBLE.sub('', value).strip()
+    return value.strip() if value.isascii() else _INVISIBLE.sub('', value).strip()
 
 def _provider_url_parts(value, source_url, limit):
     if not value or len(value)>limit or _BAD_URL_CHAR.search(value):
@@ -63,10 +67,21 @@ def _provider_url_parts(value, source_url, limit):
         # parse. Keep the exact upstream path/query in the private index.
         if source_url and not value.startswith(('http://','https://')):
             value=urljoin(source_url,value)
+        if len(value)>limit:return '',None
+        authority=_HTTP_AUTHORITY.match(value)
+        if authority and (authority[2] is None or 0<int(authority[2])<=65535):
+            # URL path is exactly the substring before the first query or
+            # fragment. In the common case, avoid five urllib properties,
+            # their multiple hostinfo splits, and a SplitResult allocation.
+            start=authority.end();end=len(value)
+            query=value.find('?',start);fragment=value.find('#',start)
+            if query>=0:end=query
+            if fragment>=0 and fragment<end:end=fragment
+            return value,value[start:end]
         u=urlsplit(value)
         port=u.port
-        if len(value)<=limit and u.scheme in ('http','https') and u.hostname and not u.username and not u.password and port!=0:
-            return value,u
+        if u.scheme in ('http','https') and u.hostname and not u.username and not u.password and port!=0:
+            return value,u.path
     except ValueError:
         pass
     return '',None
@@ -86,7 +101,8 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
         if not match:
             break
         key,double,single,bare=match.groups()
-        attrs.setdefault(key.lower(),clean_provider_text(next(x for x in (double,single,bare) if x is not None)))
+        value=double if double is not None else single if single is not None else bare
+        attrs.setdefault(key.lower(),clean_provider_text(value))
         pos=match.end()
     # Standard but unrecognized header atoms must not consume the display name.
     delim=line.find(',',pos)
@@ -247,8 +263,18 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
     max_line=budget('M3U_MAX_LINE_BYTES')
     readline=stream.readline
     def check_line(size):
-        check_limit('m3u_line_bytes',size,max_line,'bytes',stage='m3u')
-        check_limit('m3u_bytes',total,max_bytes,'bytes',stage='m3u')
+        # Keep exact limits/logs, but avoid repeated keyword-heavy calls for
+        # every healthy line. The limit functions are only needed on overflow.
+        if size>max_line:check_limit('m3u_line_bytes',size,max_line,'bytes',stage='m3u')
+        if total>max_bytes:check_limit('m3u_bytes',total,max_bytes,'bytes',stage='m3u')
+
+    @lru_cache(maxsize=2048)
+    def series_identity(title,year):
+        # A playlist may contain thousands of episodes of one show. Preserve
+        # exact year/title rules and cache just their repeated normalization
+        # within this import, never URLs or a reference to the full catalog.
+        title,year=_episode_title_year(title,{'year':year})
+        return title,year,actor_name(title)
     # Decode once per physical line. UTF-8 BOM is removed from the header by
     # clean_provider_text, and strict decoding still detects broken transfers.
     first=readline(max_line+1)
@@ -270,8 +296,9 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
                     if _empty_catalog_marker(info):skipped+=1
                     else:rejected+=1
                 received+=1
-                check_limit('m3u_items',received,max_items,'entries',stage='m3u',
-                            message='Catálogo excede o limite integral de entradas')
+                if received>max_items:
+                    check_limit('m3u_items',received,max_items,'entries',stage='m3u',
+                                message='Catálogo excede o limite integral de entradas')
                 info=parse_extinf(line,source_url,default_group=None)
                 extgrp=''
             elif info is not None and line.startswith('#EXTGRP:'):
@@ -281,22 +308,27 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
         elif line:
             if info is None:
                 received+=1;rejected+=1
-                check_limit('m3u_items',received,max_items,'entries',stage='m3u',
-                            message='Catálogo excede o limite integral de entradas')
+                if received>max_items:
+                    check_limit('m3u_items',received,max_items,'entries',stage='m3u',
+                                message='Catálogo excede o limite integral de entradas')
                 continue
-            url,parsed=_provider_url_parts(line,source_url,max_line)
+            url,path=_provider_url_parts(line,source_url,max_line)
             if url:
                 count+=1
                 name,group,logo,tvg,fields=info
                 group=group or extgrp or 'Sem categoria'
                 search=normalize(name)
-                kind=_classify_path(group,name,search,parsed.path.lower())
+                kind=_classify_path(group,name,search,path.lower())
                 if provider_metadata and kind=='series':
                     series,season,episode,label=episode_metadata(name,fields)
                     if season is not None and episode is not None:
-                        series,year=_episode_title_year(series or name,fields)
+                        title=series or name
+                        if len(title)<=512:
+                            series,year,key=series_identity(title,fields.get('year',''))
+                        else:
+                            series,year=_episode_title_year(title,fields);key=actor_name(series)
                         fields=dict(fields,series_title=series,season_number=season,episode_number=episode,
-                                    episode_title=label,series_key=actor_name(series))
+                                    episode_title=label,series_key=key)
                         if year and not fields.get('year'):fields['year']=year
                 item=(count,kind,group,name,search,logo,tvg,url)
                 yield (*item,fields) if provider_metadata else item
@@ -440,7 +472,7 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
-    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None, stage_guard=None, before_publish=None, preview=None, epg_sources=None):
+    def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None, stage_guard=None, before_publish=None, preview=None, epg_sources=None, timings=None):
         """Write batches to staging. Switch active version only after success."""
         ver=revision or uuid.uuid4().hex
         if not isinstance(ver,str) or not re.fullmatch(r'[0-9a-f]{32}',ver):raise ValueError('Revisão inválida')
@@ -452,6 +484,7 @@ class CatalogStore:
             scope_id=db.execute('SELECT id FROM metadata_scopes WHERE name=?',(scope_name,)).fetchone()[0]
             key=db.execute("INSERT INTO catalog_versions(id,owner,created,scope_id,count,state,kind_epoch) VALUES (?,?,?,?,0,'loading',?)",(ver,owner,int(time.time()),scope_id,KIND_EPOCH)).lastrowid
         count=0; batch=[]; batch_text=0
+        write_seconds=0.0
         collected={'live':0,'movies':0,'series':0,'categories':0,'total':0}
         def require_stage(db):
             db.execute('BEGIN IMMEDIATE')
@@ -462,6 +495,8 @@ class CatalogStore:
                 raise ValueError('Lista alterada; importação cancelada')
             if stage_guard:stage_guard(db)
         def persist(db):
+            nonlocal write_seconds
+            began=time.monotonic() if timings is not None else 0
             require_stage(db)
             if detail_progress:
                 delta=self._batch(db,batch,scope_id,scope_name,True)
@@ -469,8 +504,19 @@ class CatalogStore:
                 detail_progress(count,dict(collected))
             else:self._batch(db,batch,scope_id,scope_name)
             if progress:progress(count)
+            if timings is not None:write_seconds+=time.monotonic()-began
+        def report_timing(ingest_seconds,finalizing):
+            if timings is not None:
+                timings.update(read_parse_ms=round(max(0,ingest_seconds-write_seconds)*1000),
+                    staging_ms=round(write_seconds*1000),
+                    verify_publish_ms=round((time.monotonic()-finalizing)*1000))
         try:
             with self.connect() as db:
+                # Only the single import writer gets a larger cache. Avoid
+                # random-page churn in the fingerprint/search indexes on big
+                # lists without multiplying RAM across HTTP reader sessions.
+                db.execute('PRAGMA cache_size=-32768')
+                began_ingest=time.monotonic() if timings is not None else 0
                 for item in iter_m3u(stream,source_url=source_url,provider_metadata=True,epg_sources=epg_sources):
                     if preview:preview(item)
                     batch.append((key,*item)); count+=1
@@ -481,6 +527,8 @@ class CatalogStore:
                     if len(batch)>=BATCH or batch_text>=BATCH_TEXT_LIMIT:
                         persist(db);batch=[];batch_text=0
                 if batch:persist(db)
+                finalizing=time.monotonic() if timings is not None else 0
+                ingest_seconds=finalizing-began_ingest
                 if before_validate:before_validate()
                 if before_publish:before_publish(db)
                 with db:
@@ -490,12 +538,13 @@ class CatalogStore:
                     if saved!=count or grouped!=count:raise CatalogIntegrityError(count,min(saved,grouped),abs(count-min(saved,grouped)))
                     if stage_only:
                         db.execute("UPDATE catalog_versions SET count=? WHERE storage_id=?",(count,key))
-                        return {'version':ver,'count':count}
-                    # Only a successful explicit replacement retires the previous active version.
-                    db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(owner,))
-                    db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
-                    db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
-                    if publish_hook:publish_hook(db)
+                    else:
+                        # Only a successful explicit replacement retires the previous active version.
+                        db.execute("UPDATE catalog_versions SET state='retired' WHERE storage_id=(SELECT version FROM catalog_active WHERE owner=?)",(owner,))
+                        db.execute("UPDATE catalog_versions SET count=?,state='ready' WHERE id=?",(count,ver))
+                        db.execute("INSERT INTO catalog_active(owner,version) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version",(owner,key))
+                        if publish_hook:publish_hook(db)
+            report_timing(ingest_seconds,finalizing)
             return {'version':ver,'count':count}
         except BaseException:
             # A second write can also fail on a full volume. Preserve the
@@ -571,15 +620,22 @@ class CatalogStore:
     @staticmethod
     def _batch(db,batch,scope_id,scope_name,measure=False):
         groups={}; values={}; pending=[]; prefixes={}; extras=[]
-        origin=urlsplit(scope_name)
+        origin_host=urlsplit(scope_name).hostname
         for v,seq,kind,cat,name,search,logo,tvg,url,fields in batch:
             if fields:extras.append((v,seq,_COMPACT_JSON(fields)))
             # Exact public-looking cover references can be interned; query/userinfo and
             # same-origin or non-HTTPS covers remain in the private membership.
-            try:
-                p=urlsplit(logo) if logo else None
-                public=bool(p and p.scheme=='https' and p.hostname and not p.query and not p.fragment and not p.username and not p.password and origin.hostname and p.hostname!=origin.hostname)
-            except ValueError:public=False
+            public=False
+            if logo and origin_host:
+                authority=_HTTP_AUTHORITY.match(logo) if logo.startswith('https://') else None
+                if authority and '?' not in logo and '#' not in logo and (authority[2] is None or 0<int(authority[2])<=65535):
+                    public=authority[1].lower()!=origin_host
+                else:
+                    try:
+                        p=urlsplit(logo)
+                        host=p.hostname
+                        public=bool(p.scheme=='https' and host and not p.query and not p.fragment and not p.username and not p.password and host!=origin_host)
+                    except ValueError:pass
             shared_logo=logo if public else ''
             private_logo='' if public else logo
             meta=(kind,cat,name,search,shared_logo,tvg)
