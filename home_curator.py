@@ -182,6 +182,22 @@ def hero_pool(rows):
     return sorted(clean,key=lambda row:not bool(row.get('_relay_backdrop') or row.get('backdrop')))+short
 
 
+def top10(rows,kind,now=None):
+    """Top 10 Filmes/Séries reais do catálogo ativo.
+
+    Critério (somente dados reais, nenhum número inventado): o ranking
+    premium já existente — curadoria editorial de títulos que estejam de
+    fato na lista, nota real do provedor quando houver, recência real de
+    ``added_at`` e categoria de lançamento/populares da própria lista.
+    Arte da lista é desempate (título com capa primeiro), nunca critério
+    principal; sem nota/recência, vale a ordem real do catálogo.
+    Popularidade TMDB continua desligada (ver ``home_background``).
+    Canais ao vivo nunca entram: ``rank`` só aceita o ``kind`` pedido.
+    """
+    return rank(rows,kind,{},now=now,limit=10,premium=True,
+                include_without_art=True)
+
+
 def home_layout(rows,kind,now=None):
     """Compact stage-2 shelf references to the same authorized response rows."""
     rows=[r for r in rows if r.get('kind')==kind and item_identity(r)]
@@ -207,7 +223,8 @@ def home_layout(rows,kind,now=None):
         if category:groups.setdefault(category,[]).append(row)
     recent=sorted((r for r in ordered if 0<=now-number(r.get('added_at'))<=30*86400),
                   key=lambda r:number(r.get('added_at')),reverse=True)
-    return {'hero_candidates':references(clean or verified,6),'top':references(ordered,10),
+    return {'hero_candidates':references(clean or verified,6),
+            'top':references(top10(rows,kind,now=now),10),
             'releases':references([r for r in ordered if release_category(r)],15),
             'recently_added':references(recent,15),
             'categories':[{'name':label,'items':references(items,15)} for label,items in list(groups.items())[:8]]}

@@ -27,6 +27,8 @@ from tv_parity_player import with_tv_parity_player
 from tv_parity_series import with_tv_parity_series
 from tv_parity_home import with_tv_parity_home
 from catalog_status_layout import apply as with_catalog_status_layout
+from cinema_top10_home import apply as with_cinema_top10_home
+from cinema_live_grid import apply as with_cinema_live_grid
 from tv_parity_catalog import apply as with_tv_parity_catalog
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -13306,6 +13308,11 @@ body.wvHome #content .homeUtilities>section{
 ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace('</head>',TV_PREMIUM_HOME_CSS+'</head>',1)
 ASSETS['msx-tv.html'] = with_tv_parity_home(with_tv_parity_catalog(with_tv_parity_series(with_tv_parity_player(ASSETS['msx-tv.html']))))
 ASSETS['msx-tv.html'] = with_catalog_status_layout(ASSETS['msx-tv.html'])
+# Etapa 1 (layout Cinema/Top 10): somente o bundle /tv + /msx/cinema.
+# O snapshot legado tv-layout-legacy.html (Windows/Roku) não recebe.
+ASSETS['msx-tv.html'] = with_cinema_top10_home(ASSETS['msx-tv.html'])
+# Etapa 2 (Ao vivo 3 colunas + grades sem recorte): mesmo bundle /tv.
+ASSETS['msx-tv.html'] = with_cinema_live_grid(ASSETS['msx-tv.html'])
 
 
 
