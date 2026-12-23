@@ -68,6 +68,9 @@ from artwork_thumbs import ArtworkThumbs, PREFIX as ARTWORK_PREFIX, static_url a
 from movie_details_integration import apply as with_movie_details
 PLAYLIST_EXPIRY=PlaylistExpiryCache()
 CATALOG_V3=None
+# Boot leve: HTTP escuta primeiro; manutenção/schema depois. 'ready' como
+# padrão só para importação/testes — o main marca 'starting' antes de escutar.
+BOOT_STATE={'state':'ready','stage':'ready'}
 BASE=Path(__file__).resolve().parent
 RAILWAY=bool(os.environ.get('RAILWAY_SERVICE_ID'))
 VOLUME=os.environ.get('RAILWAY_VOLUME_MOUNT_PATH','')
@@ -14219,6 +14222,12 @@ def init():
             annual INTEGER NOT NULL, monthly INTEGER NOT NULL, created_at INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','rejected')),
             decided_at INTEGER, decided_by TEXT, group_id INTEGER)""")
+        # Legado com pendentes duplicados: mantém o mais antigo e rejeita o
+        # resto ANTES do índice único (senão o boot entra em crash-loop).
+        c.execute("""UPDATE reseller_requests SET state='rejected',decided_at=?
+            WHERE state='pending' AND id NOT IN (
+                SELECT MIN(id) FROM reseller_requests WHERE state='pending' GROUP BY email)""",
+            (int(time.time()),))
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS reseller_pending_email ON reseller_requests(email) WHERE state='pending'")
         c.execute("CREATE INDEX IF NOT EXISTS reseller_request_scope ON reseller_requests(parent_id,state,id)")
         c.execute("UPDATE client_meta SET category='unclassified' WHERE category='provider'")
@@ -14271,14 +14280,16 @@ def migration_scope(c,identity,group):
         if viewer is not None:raise PermissionError('Provedor não autorizado')
         config=CATALOG_V3.provider.config()
         groups=None
-    devices={r['code']:dict(r) for r in c.execute("""SELECT d.code,d.name,d.playlist,COALESCE(m.group_id,0) AS owner
+    # Nunca carregar o JSON das playlists legadas em RAM só para contar:
+    # o painel/migração só precisa saber se existe playlist legada.
+    devices={r['code']:dict(r) for r in c.execute("""SELECT d.code,d.name,(d.playlist<>'[]') AS has_legacy_playlist,COALESCE(m.group_id,0) AS owner
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code""") if groups is None or r['owner'] in groups}
     return config,devices
 
 def dns_usage(c,identity,group):
     config,devices=migration_scope(c,identity,group)
     usage=CATALOG_V3.dns_usage(devices,config['servers'])
-    usage['unknown']+=sum(1 for r in devices.values() if r['playlist']!='[]')
+    usage['unknown']+=sum(1 for r in devices.values() if r['has_legacy_playlist'])
     return usage
 
 def guard_dns_change(c,identity,group,data):
@@ -14591,7 +14602,47 @@ def generic_tv_response(stream):
 
 
 class Handler(BaseHTTPRequestHandler):
-    timeout=HTTP_SOCKET_TIMEOUT  # Socket inactivity timeout, not total request duration.
+    timeout=HTTP_SOCKET_TIMEOUT  # Inatividade do socket; deadline total abaixo.
+    HEADER_DEADLINE=15.0  # request line + headers, total (anti-slowloris)
+    BODY_MIN_RATE=32768   # bytes/s mínimos aceitos no corpo (anti-slow-drip)
+    def _arm_deadline(self,seconds):
+        self._deadline_generation=getattr(self,'_deadline_generation',0)+1
+        generation=self._deadline_generation
+        timer=getattr(self,'_deadline_timer',None)
+        if timer:timer.cancel()
+        def expire():
+            if getattr(self,'_deadline_generation',0)!=generation:return
+            self.close_connection=True
+            try:self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:pass
+        self._deadline_timer=threading.Timer(seconds,expire)
+        self._deadline_timer.daemon=True
+        self._deadline_timer.start()
+    def _disarm_deadline(self):
+        self._deadline_generation=getattr(self,'_deadline_generation',0)+1
+        timer=getattr(self,'_deadline_timer',None)
+        if timer:timer.cancel()
+        self._deadline_timer=None
+    def handle_one_request(self):
+        # Deadline total da linha de requisição + headers: gotejar 1 byte
+        # a cada <timeout não segura mais o slot de conexão para sempre.
+        self._arm_deadline(self.HEADER_DEADLINE)
+        try:
+            return super().handle_one_request()
+        except (ConnectionResetError,BrokenPipeError,TimeoutError):
+            self.close_connection=True
+        finally:
+            self._disarm_deadline()
+    def parse_request(self):
+        result=super().parse_request()
+        if result:
+            # Headers completos: streaming/resposta longa não é slowloris.
+            # O corpo, se houver, ganha deadline próprio em read_body.
+            self._disarm_deadline()
+        return result
+    def finish(self):
+        self._disarm_deadline()
+        return super().finish()
     def log_message(self,fmt,*args):
         # Never record credentials, tokens or request URLs.
         pass
@@ -15021,10 +15072,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection=True
                 raise HTTPBodyBusy('Servidor ocupado; tente novamente')
             self.body_reservation=getattr(self,'body_reservation',0)+n
-        try:body=self.rfile.read(n)
+        # Deadline total proporcional ao tamanho (taxa mínima), lido em
+        # pedaços: slow-drip não estende a leitura indefinidamente.
+        deadline=time.monotonic()+15+n/self.BODY_MIN_RATE
+        self._arm_deadline(max(1.0,deadline-time.monotonic()))
+        chunks=[];received=0
+        try:
+            while received<n:
+                if time.monotonic()>=deadline:
+                    raise TimeoutError('deadline do corpo')
+                chunk=self.rfile.read1(min(65536,n-received))
+                if not chunk:
+                    break
+                chunks.append(chunk);received+=len(chunk)
         except (OSError,TimeoutError):
             self.close_connection=True
             raise ValueError('Leitura do corpo interrompida') from None
+        finally:
+            self._disarm_deadline()
+        body=b''.join(chunks)
         if len(body)!=n:
             self.close_connection=True
             raise ValueError('Corpo HTTP incompleto')
@@ -16050,6 +16116,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         path=urlsplit(self.path).path
+        gate=boot_gate(path)
+        if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         if self.host_gate(path):return
         if not path.startswith(TV_NATIVE_PREFIX):
             return self.send(404,{'error':'Não encontrado'})
@@ -16078,6 +16146,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         path=urlsplit(self.path).path
+        gate=boot_gate(path)
+        if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         if self.host_gate(path):return
         if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
         if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
@@ -16590,6 +16660,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             path=urlsplit(self.path).path
+            gate=boot_gate(path)
+            if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
             if self.host_gate(path):return
             _surface=host_routing.surface(self.headers.get('Host',''))
             if path=='/robots.txt':return self.send(200,host_routing.ROBOTS,'text/plain; charset=utf-8')
@@ -16647,7 +16719,9 @@ class Handler(BaseHTTPRequestHandler):
                 if identity['role']!='admin' or identity.get('delegated'):return self.send(403,{'error':'Entre como administrador'})
                 with connect() as c:config=multi.notice(c)
                 return self.send(200,config)
-            if path=='/health':return self.send(200,{'ok':True})
+            if path=='/health':
+                status,payload=health_payload()
+                return self.send(status,payload)
             if path=='/msx/start.json':
                 windows=re.search(r'\b(?:windows|win32|win64|winnt|uwp|winrt)\b',self.headers.get('User-Agent',''),re.I)
                 ua=self.headers.get('User-Agent','')
@@ -16941,7 +17015,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 now=int(time.time())
                 with connect() as c:
-                    rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,d.playlist,d.seen,d.platform,d.app_version,d.ui_mode,d.player_config,d.last_seen_at,d.force_logout_at,(SELECT native_mac FROM android_device_cloud ac WHERE ac.device=d.code) AS native_mac,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.customer_whatsapp,'') AS customer_whatsapp,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login,EXISTS(SELECT 1 FROM device_mac_passwords p WHERE p.device=d.code) AS mac_password_protected FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
+                    rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,(CASE WHEN json_valid(d.playlist) AND json_type(d.playlist)='array' THEN json_array_length(d.playlist) ELSE 0 END) AS playlist_count,d.seen,d.platform,d.app_version,d.ui_mode,d.player_config,d.last_seen_at,d.force_logout_at,(SELECT native_mac FROM android_device_cloud ac WHERE ac.device=d.code) AS native_mac,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.customer_whatsapp,'') AS customer_whatsapp,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login,EXISTS(SELECT 1 FROM device_mac_passwords p WHERE p.device=d.code) AS mac_password_protected FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
                     group=identity.get('group_id') if identity['role']=='reseller' else None
                     monthly_groups={r['group_id'] for r in rows if r['category']=='monthly'
                                     and (identity['role']!='reseller' or r['group_id']==group)}
@@ -16955,7 +17029,7 @@ class Handler(BaseHTTPRequestHandler):
                 result=[]
                 for r in rows:
                     if identity['role']=='reseller' and r['group_id']!=identity['group_id']:continue
-                    code=r['code'];n=counts.get(code,0 if code in removed or code in direct else len(json.loads(r['playlist'])))
+                    code=r['code'];n=counts.get(code,0 if code in removed or code in direct else r['playlist_count'])
                     x=direct.get(code,0)
                     group=r['group_id']
                     suspended=r['category']=='monthly' and financial.get(group,False)
@@ -17211,6 +17285,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.body_reservation=0
 
     def _dispatch_post(self):
+        gate=boot_gate(urlsplit(self.path).path)
+        if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         if self.host_gate(urlsplit(self.path).path):return
         if PUBLIC_ORIGINS:
             try:self.origin()
@@ -17514,7 +17590,7 @@ class Handler(BaseHTTPRequestHandler):
                     new=next((r for r in config['servers'] if r['id']==new_id and r['enabled']),None)
                     if not old or not new:raise ValueError('DNS de origem ou destino indisponível')
                     rows,unknown=CATALOG_V3.migration_inventory(devices,old['url'],new['url'])
-                    unknown+=sum(1 for r in devices.values() if r['playlist']!='[]')
+                    unknown+=sum(1 for r in devices.values() if r['has_legacy_playlist'])
                     by_group={}
                     for row in rows:
                         owner=devices[row['device']]['owner']
@@ -18767,6 +18843,73 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,OverflowError) as e:return self.send(400,{'error':str(e)[:150]})
         except Exception:return self.send(500,{'error':'Erro interno'})
 
+def _db_readable(path):
+    # Leitura rápida e somente-leitura; banco corrompido/trancado não é "ok".
+    if not Path(path).exists():
+        return False
+    connection=sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=1)
+    try:
+        connection.execute('PRAGMA busy_timeout=500')
+        connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        return True
+    finally:
+        connection.close()
+
+def health_payload():
+    """Health verdadeiro: estado do boot + bancos legíveis + worker vivo."""
+    state=BOOT_STATE.get('state','ready');stage=BOOT_STATE.get('stage','ready')
+    if state!='ready':
+        return 503,{'ok':False,'state':state,'stage':stage}
+    try:
+        if DB.exists() and not _db_readable(DB):
+            return 503,{'ok':False,'state':'degraded','stage':'account_db'}
+        catalog=CATALOG_V3
+        if catalog is not None:
+            if not _db_readable(catalog.store.path):
+                return 503,{'ok':False,'state':'degraded','stage':'catalog_db'}
+            worker=getattr(catalog,'worker',None)
+            if worker is not None and not worker.is_alive():
+                return 503,{'ok':False,'state':'degraded','stage':'catalog_worker'}
+            quarantined=getattr(catalog,'quarantined_sources',0)
+            if quarantined:
+                return 200,{'ok':True,'degraded':True,'quarantined_sources':quarantined}
+    except Exception:
+        return 503,{'ok':False,'state':'degraded','stage':'database'}
+    return 200,{'ok':True}
+
+def boot_gate(path):
+    """Durante o boot só /health responde; o resto é 503 honesto."""
+    if BOOT_STATE.get('state')=='ready' or path=='/health':
+        return None
+    return 503,{'ok':False,'state':BOOT_STATE.get('state'),'stage':BOOT_STATE.get('stage'),
+                'error':'Servidor iniciando; tente novamente'}
+
+def boot_sequence():
+    """Schema/manutenção depois de escutar; falha não vira crash-loop."""
+    global CATALOG_V3
+    BOOT_STATE.update(state='starting',stage='account_schema')
+    try:
+        startup_step('account_schema',init)
+        BOOT_STATE['stage']='catalog_schema'
+        CATALOG_V3=startup_step('catalog_schema',lambda:CatalogJobs(DB.parent/'catalog-v3.sqlite3',complete_xtream=True))
+        CATALOG_V3.artwork_invalidate=ARTWORK_THUMBS.invalidate
+        CATALOG_V3.scoped_provider_urls=scoped_provider_urls
+        CATALOG_V3.migration_allowed=migration_allowed
+        CATALOG_V3.activation_db_path=DB
+        CATALOG_V3.activation_commit=lambda db,job:Handler.commit_paid_activation(db,job,CATALOG_V3)
+        BOOT_STATE['stage']='provider_identities'
+        startup_step('provider_identities',provision_provider_identities)
+        BOOT_STATE['stage']='catalog_recovery'
+        startup_step('catalog_recovery',CATALOG_V3.start)
+        threading.Thread(target=billing_worker,daemon=True,name='billing-closure').start()
+    except Exception:
+        BOOT_STATE.update(state='failed')
+        print(json.dumps({'event':'startup','level':'error','stage':BOOT_STATE['stage'],
+                          'state':'failed'}),flush=True)
+        return False
+    BOOT_STATE.update(state='ready',stage='ready')
+    return True
+
 def startup_step(stage, fn):
     # Visible before the stage begins, even if a Railway volume operation
     # takes too long. No paths, account identifiers or provider credentials.
@@ -18787,14 +18930,11 @@ if __name__=='__main__':
     DB.parent.mkdir(parents=True,exist_ok=True)
     if len(PASSWORD)<12:raise SystemExit('Defina WV_ADMIN_PASSWORD com pelo menos 12 caracteres.')
     print('WhoVision: iniciando banco e catálogo…',flush=True)
-    startup_step('account_schema',init)
-    CATALOG_V3=startup_step('catalog_schema',lambda:CatalogJobs(DB.parent/'catalog-v3.sqlite3',complete_xtream=True))
-    CATALOG_V3.artwork_invalidate=ARTWORK_THUMBS.invalidate
-    CATALOG_V3.scoped_provider_urls=scoped_provider_urls
-    CATALOG_V3.migration_allowed=migration_allowed
-    CATALOG_V3.activation_db_path=DB
-    CATALOG_V3.activation_commit=lambda db,job:Handler.commit_paid_activation(db,job,CATALOG_V3)
-    startup_step('provider_identities',provision_provider_identities)
-    startup_step('catalog_recovery',CATALOG_V3.start)
-    threading.Thread(target=billing_worker,daemon=True,name='billing-closure').start()
-    host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080')); http=startup_step('http_listener',lambda:BoundedHTTPServer((host,port),Handler)); print('WhoVision: http://%s:%d/admin'%(host,port),flush=True);http.serve_forever()
+    # Escutar cedo: /health responde 'starting' (503) enquanto schema e
+    # manutenção rodam; falha de boot vira health 'failed', não crash-loop.
+    BOOT_STATE.update(state='starting',stage='http_listener')
+    host=os.environ.get('WV_BIND','127.0.0.1'); port=int(os.environ.get('PORT','8080'))
+    http=startup_step('http_listener',lambda:BoundedHTTPServer((host,port),Handler))
+    print('WhoVision: http://%s:%d/admin'%(host,port),flush=True)
+    threading.Thread(target=boot_sequence,daemon=True,name='boot-sequence').start()
+    http.serve_forever()

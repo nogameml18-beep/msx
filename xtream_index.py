@@ -18,13 +18,77 @@ class InvalidArray(ValueError):
     pass
 
 
+class _JsonTextDecoder:
+    """UTF-8 com fallback latin-1 por byte e UTF-16 com/sem BOM.
+
+    Provedores Xtream reais respondem JSON em latin-1/UTF-16; decodificação
+    estrita derrubava a importação inteira. Estrutura JSON é ASCII, então o
+    fallback por byte preserva nomes sem inventar dados.
+    """
+    def __init__(self):
+        self.mode = None
+        self.decoder = None
+        self.pending = b''
+        self.detect = b''
+    def feed(self, block, final=False):
+        if self.mode is None:
+            # BOM/UTF-16 pode chegar fatiado em leituras de 1 byte.
+            self.detect += block
+            prefixes = (b'\xef\xbb\xbf', b'\xff\xfe', b'\xfe\xff', b'[\x00', b'\x00[')
+            if not final and len(self.detect) < 4 and any(
+                    prefix.startswith(self.detect) for prefix in prefixes):
+                return ''
+            block, self.detect = self.detect, b''
+            if not block and not final:
+                return ''
+            if block[:2] in (b'\xff\xfe', b'\xfe\xff'):
+                self.mode = 'utf-16'
+            elif block[:2] == b'[\x00':
+                self.mode = 'utf-16-le'
+            elif block[:2] == b'\x00[':
+                self.mode = 'utf-16-be'
+            else:
+                self.mode = 'utf-8'
+                if block[:3] == b'\xef\xbb\xbf':
+                    block = block[3:]
+            if self.mode != 'utf-8':
+                self.decoder = codecs.getincrementaldecoder(self.mode)()
+        if self.decoder is not None:
+            try:
+                return self.decoder.decode(block, final=final)
+            except UnicodeError:
+                raise InvalidArray() from None
+        data = self.pending + block
+        self.pending = b''
+        out = []
+        index = 0
+        while index < len(data):
+            try:
+                out.append(data[index:].decode('utf-8'))
+                index = len(data)
+            except UnicodeDecodeError as error:
+                if error.start:
+                    out.append(data[index:index+error.start].decode('utf-8'))
+                    index += error.start
+                    continue
+                if error.reason == 'unexpected end of data' and not final and len(data)-index < 4:
+                    self.pending = data[index:]
+                    break
+                out.append(data[index:index+1].decode('latin-1'))
+                index += 1
+        if final and self.pending:
+            out.append(self.pending.decode('latin-1'))
+            self.pending = b''
+        return ''.join(out)
+
+
 def iter_objects(stream, response_limit, record_limit):
     """Decode a single complete JSON array, keeping only a record and read-ahead.
 
     Require EOF even after ']' so that HTTP framing, gzip CRCs and trailers
     are checked before a page can be considered complete.
     """
-    utf8 = codecs.getincrementaldecoder('utf-8-sig')()
+    text = _JsonTextDecoder()
     decode = json.JSONDecoder().raw_decode
     buf, pos, size = '', 0, 0
     state = 'start'
@@ -32,10 +96,7 @@ def iter_objects(stream, response_limit, record_limit):
         block = stream.readline(min(CHUNK, response_limit-size+1))
         size += len(block)
         check_limit('xtream_response_bytes', size, response_limit, 'bytes', stage='xtream')
-        try:
-            buf = buf[pos:] + utf8.decode(block, final=not block)
-        except UnicodeError:
-            raise InvalidArray() from None
+        buf = buf[pos:] + text.feed(block, final=not block)
         pos = 0
         while pos < len(buf):
             char = buf[pos]
@@ -265,6 +326,15 @@ class IndexedRows:
 
     def browse(self, names, make_row, category, order, terms, offset, limit, recent_only,
                parental_filter, adult_category_open, release_year, relay_art, now, adult_ids):
+        try:
+            return self._browse(names,make_row,category,order,terms,offset,limit,recent_only,
+                parental_filter,adult_category_open,release_year,relay_art,now,adult_ids)
+        except sqlite3.OperationalError as error:
+            if 'interrupted' in str(error).lower():
+                raise ValueError('Busca demorou demais; refine o termo') from None
+            raise
+    def _browse(self, names, make_row, category, order, terms, offset, limit, recent_only,
+               parental_filter, adult_category_open, release_year, relay_art, now, adult_ids):
         """Filter and sort on disk, then format just the requested VOD cards."""
         if self.kind=='series':
             return self._browse_series_grouped(names,make_row,category,order,terms,offset,limit,
@@ -296,6 +366,9 @@ class IndexedRows:
                     'recent':'added DESC,'+alpha, 'rating':'rating DESC,'+alpha,
                     'year':'year DESC,'+alpha}[order]
         with self.reader() as db:
+            if terms:
+                deadline=time.monotonic()+4.0
+                db.set_progress_handler(lambda: 1 if time.monotonic()>=deadline else 0,1000)
             totals = self.counts
             # Count restricted rows using the compact visibility index. Full
             # category totals remain available for an explicitly unlocked group.
@@ -334,100 +407,107 @@ class IndexedRows:
     def _browse_series_grouped(self, names, make_row, category, order, terms, offset, limit,
                                recent_only, parental_filter, adult_category_open,
                                release_year, relay_art, now, adult_ids):
-        """Séries agrupadas igual ao Android: 1 card por série.
+        """Séries agrupadas igual ao Android: 1 card por série, em disco.
 
-        Provedores que listam episódios como linhas de série (nome com
-        SxxEyy/Episódio N) não espalham episódios soltos na grade do MSX:
-        contagens e total são de séries, o card usa título/capa da série
-        e o representante mantém um ID real do provedor.
+        O agrupamento vive numa tabela temporária SQLite (representante +
+        agregados), nunca numa lista de membros/payloads em RAM: catálogo
+        gigante de episódios não pode estourar a memória na abertura.
+        Deadline total protege a varredura.
         """
         from movie_details import series_group_identity
         if category is not None and category not in names:
             raise ValueError('Categoria não autorizada')
         threshold=now-30*86400
         category_order={key:index for index,key in enumerate(names)}
-        # (categoria, grupo) -> representante; grupo global p/ "Todos".
-        per_category={}
-        global_groups={}
-        recent_groups=set()
-        with self.reader() as db:
-            rows=db.execute(
-                'SELECT category,pos,ident,search,added,year,rating,visibility,payload '
-                'FROM xtream_entries WHERE collection=? AND kind=? ORDER BY category,pos',
-                (self.collection,self.kind))
-            for cat,pos,ident,search,added,year,rating,visibility,payload in rows:
-                if visibility==0 or cat not in names:
-                    continue
-                raw=json.loads(payload)
-                grouped=series_group_identity(str(raw.get('name') or ''),raw)
-                key=grouped[0] if grouped else 'id:'+str(ident)
-                entry=per_category.get((cat,key))
-                if entry is None:
-                    entry=per_category[(cat,key)]={
-                        'raw':raw,'category':cat,'pos':pos,'ident':str(ident),
-                        'search':search,'added':added or 0,'year':year or 0,
-                        'rating':rating or 0,'visibility':visibility,
-                        'members':[]}
-                    if key not in global_groups:
-                        global_groups[key]=entry
-                # Membro para filtros (busca/ano/recente) sem guardar tudo.
-                entry['members'].append((search,added or 0,year or 0))
-                if added and added>=threshold and visibility==1:
-                    recent_groups.add(key)
-                if (added or 0)>entry['added']:
-                    entry['added']=added or 0
-                if (rating or 0)>entry['rating']:
-                    entry['rating']=rating or 0
-                if (year or 0)>entry['year']:
-                    entry['year']=year or 0
-        counts={}
-        for (cat,_key) in per_category:
-            counts[cat]=counts.get(cat,0)+1
-        catalog_total=len([key for key,entry in global_groups.items()
-                           if not parental_filter or entry['visibility']==1])
-        # Seleção: categoria explícita usa grupos da categoria; "Todos"
-        # usa 1 representante global por série.
-        if category is not None:
-            selected=[entry for (cat,_key),entry in per_category.items() if cat==category]
-            if parental_filter and not adult_category_open:
-                selected=[e for e in selected if e['visibility']==1]
-        else:
-            selected=list(global_groups.values())
-            if parental_filter:
-                selected=[e for e in selected if e['visibility']==1]
-        def member_ok(entry):
-            for search,added,year in entry['members']:
-                if recent_only and added<threshold:
-                    continue
-                if release_year and str(year)!=str(release_year):
-                    continue
-                if terms and not all(term in search for term in terms):
-                    continue
-                return True
-            return False
-        if terms or recent_only or release_year:
-            selected=[e for e in selected if member_ok(e)]
-        alpha=lambda e:(e['search'],category_order.get(e['category'],0),e['ident'])
-        keys={'az':alpha,'za':alpha,'recent':lambda e:(-e['added'],*alpha(e)),
-              'year':lambda e:(-e['year'],*alpha(e)),
-              'rating':lambda e:(-e['rating'],*alpha(e))}
-        selected.sort(key=keys[order],reverse=order=='za')
-        total=len(selected)
-        items=[]
-        for entry in selected[offset:offset+limit]:
-            raw=dict(entry['raw']);raw['category_id']=entry['category']
-            item=make_row(raw,names,entry['category'])
-            if not item:
-                continue
-            item={k:v for k,v in item.items()
-                  if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))}
-            if parental_filter:
-                item['adult']=bool(item.get('adult') or entry['category'] in adult_ids)
-            items.append(item)
+        filtering=bool(terms or recent_only or release_year)
+        try:
+            with self.reader() as db:
+                deadline=time.monotonic()+6.0
+                db.set_progress_handler(lambda: 1 if time.monotonic()>=deadline else 0,1000)
+                db.execute("""CREATE TEMP TABLE wv_series_groups(
+                    scope TEXT NOT NULL, cat TEXT NOT NULL, gkey TEXT NOT NULL,
+                    category TEXT NOT NULL, pos INTEGER NOT NULL, ident TEXT NOT NULL,
+                    search TEXT NOT NULL, added INTEGER NOT NULL, year INTEGER NOT NULL,
+                    rating REAL NOT NULL, visibility INTEGER NOT NULL,
+                    ok INTEGER NOT NULL, recent INTEGER NOT NULL,
+                    PRIMARY KEY(scope,cat,gkey)) WITHOUT ROWID""")
+                insert="""INSERT INTO wv_series_groups VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(scope,cat,gkey) DO UPDATE SET
+                    added=max(added,excluded.added), year=max(year,excluded.year),
+                    rating=max(rating,excluded.rating), ok=max(ok,excluded.ok),
+                    recent=max(recent,excluded.recent)"""
+                batch=[]
+                rows=db.execute(
+                    'SELECT category,pos,ident,search,added,year,rating,visibility,payload '
+                    'FROM xtream_entries WHERE collection=? AND kind=? ORDER BY category,pos',
+                    (self.collection,self.kind))
+                for cat,pos,ident,search,added,year,rating,visibility,payload in rows:
+                    if visibility==0 or cat not in names:
+                        continue
+                    raw=json.loads(payload)
+                    grouped=series_group_identity(str(raw.get('name') or ''),raw)
+                    key=grouped[0] if grouped else 'id:'+str(ident)
+                    added=added or 0;year=year or 0;rating=rating or 0
+                    ok=int((not recent_only or added>=threshold)
+                           and (not release_year or str(year)==str(release_year))
+                           and all(term in search for term in terms))
+                    recent=int(bool(added and added>=threshold and visibility==1))
+                    batch.append(('cat',cat,key,cat,pos,str(ident),search,added,year,rating,visibility,ok,recent))
+                    batch.append(('all','',key,cat,pos,str(ident),search,added,year,rating,visibility,ok,recent))
+                    if len(batch)>=2000:
+                        db.executemany(insert,batch);batch=[]
+                if batch:
+                    db.executemany(insert,batch)
+                counts=dict(db.execute(
+                    "SELECT cat,COUNT(*) FROM wv_series_groups WHERE scope='cat' GROUP BY cat"))
+                catalog_total=db.execute(
+                    "SELECT COUNT(*) FROM wv_series_groups WHERE scope='all'"
+                    +(" AND visibility=1" if parental_filter else "")).fetchone()[0]
+                recent_total=db.execute(
+                    "SELECT COUNT(*) FROM wv_series_groups WHERE scope='all' AND recent=1").fetchone()[0]
+                where=["scope=?"];args=['cat' if category is not None else 'all']
+                if category is not None:
+                    where.append('cat=?');args.append(category)
+                    if parental_filter and not adult_category_open:
+                        where.append('visibility=1')
+                elif parental_filter:
+                    where.append('visibility=1')
+                if filtering:
+                    where.append('ok=1')
+                clause=' AND '.join(where)
+                total=db.execute('SELECT COUNT(*) FROM wv_series_groups WHERE '+clause,args).fetchone()[0]
+                db.create_function('wv_cat_order',1,lambda key:category_order.get(key,len(category_order)),deterministic=True)
+                alpha='search,wv_cat_order(category),ident'
+                order_by={'az':alpha,'za':'search DESC,wv_cat_order(category) DESC,ident DESC',
+                          'recent':'added DESC,'+alpha,'year':'year DESC,'+alpha,
+                          'rating':'rating DESC,'+alpha}[order]
+                selected=db.execute(
+                    'SELECT category,pos FROM wv_series_groups WHERE '+clause
+                    +' ORDER BY '+order_by+' LIMIT ? OFFSET ?',(*args,limit,offset)).fetchall()
+                items=[]
+                for cat,pos in selected:
+                    record=db.execute(
+                        'SELECT payload FROM xtream_entries WHERE collection=? AND kind=? AND category=? AND pos=?',
+                        (self.collection,self.kind,cat,pos)).fetchone()
+                    if not record:
+                        continue
+                    raw=json.loads(record[0]);raw['category_id']=cat
+                    item=make_row(raw,names,cat)
+                    if not item:
+                        continue
+                    item={k:v for k,v in item.items()
+                          if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))}
+                    if parental_filter:
+                        item['adult']=bool(item.get('adult') or cat in adult_ids)
+                    items.append(item)
+        except sqlite3.OperationalError as error:
+            if 'interrupted' in str(error).lower():
+                raise ValueError('Busca demorou demais; refine o termo') from None
+            raise
         categories=[dict(id=k,name=v,count=counts.get(k,0)) for k,v in names.items()]
         if parental_filter:
             for entry in categories:
                 entry['adult']=entry['id'] in adult_ids
         return dict(version=self.revision,categories=categories,catalog_total=catalog_total,
-                    recent_total=len(recent_groups),partial_all=False,total=total,items=items,
+                    recent_total=recent_total,partial_all=False,total=total,items=items,
                     next=offset+limit if offset+limit<total else None)

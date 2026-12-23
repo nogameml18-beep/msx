@@ -22,7 +22,8 @@ MAX_LINE = budget('M3U_MAX_LINE_BYTES')
 BATCH = 5000
 BATCH_TEXT_LIMIT = 8 * 1024 * 1024
 PAGE_MAX = 100
-KIND_EPOCH = 3
+KIND_EPOCH = 4
+SEARCH_DEADLINE = 4.0  # segundos; busca full-scan nunca segura a abertura
 ATTR = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
 _DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?')
 _BAD_URL_CHAR = re.compile(r"[\s\x00-\x1f\\]")
@@ -123,6 +124,9 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
     logo=posters[0] if posters else ''
     fields={}
     if attrs.get('tvg-name'):fields['tvg_name']=attrs['tvg-name'][:512]
+    for _key in ('tvg-type','type','content-type','catalog-type'):
+        if attrs.get(_key):
+            fields['catalog_type']=attrs[_key].strip().lower()[:32];break
     if len(posters)>1:fields['_provider_posters']=posters[1:]
     priorities={}
     for alias,value in attrs.items():
@@ -177,7 +181,8 @@ _CHANNEL_GROUP = re.compile(
 _TV_GROUP = re.compile(r'(?:^|[|:/;•·])\s*(?:(?:br|pt)[ ._\-]+)?tv(?![a-z0-9])')
 _EPISODE = re.compile(r'(?<![a-z0-9])(?:[st][0-9]{1,3}[ ._-]*[ex][0-9]{1,3}|[0-9]{1,3}x[0-9]{1,3})(?![a-z0-9])', re.I)
 _SERIES_GROUP = re.compile(r'(?<![a-z0-9])(?:series?|seriados?|episodios?|temporadas?)(?![a-z0-9])')
-_VIDEO_FILE = re.compile(r'\.(?:mp4|mkv|avi)$', re.I)
+_VIDEO_FILE = re.compile(r'\.(?:mp4|mkv|avi|mov|webm|m4v|mpg|mpeg|wmv|flv)$', re.I)
+_VOD_PATH = re.compile(r'/(?:vod|movies?|filmes?|series?|seriados?)/')
 _CHANNEL_NAME_PUNCT = re.compile(r'[\[\]()|]+')
 _CHANNEL_NAME = re.compile(
     r'(?:(?:br|pt)[ ._:\-]+)?(?:amc|film[ +&]+arts|megapix|telecine(?:[ ._\-]+(?:action|cult|fun|pipoca|premium|touch))?|'
@@ -212,9 +217,9 @@ def _classify_path(group,name,search,path):
     # Even an apparently VOD URL is not evidence for a branded linear channel.
     if _CHANNEL_NAME.fullmatch(_CHANNEL_NAME_PUNCT.sub(' ',search).strip()):
         return 'live'
-    if '/series/' in path:
+    if '/series/' in path or '/serie/' in path or '/seriados/' in path:
         return 'series'
-    if '/movie/' in path:
+    if '/movie/' in path or '/movies/' in path or '/vod/' in path or '/filme/' in path or '/filmes/' in path:
         return 'movie'
     # Bare TS is commonly linear even when the provider embeds the current
     # programme's episode in the channel title. Require an episode locator
@@ -315,21 +320,68 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
         # within this import, never URLs or a reference to the full catalog.
         title,year=_episode_title_year(title,{'year':year})
         return title,year,actor_name(title)
-    # Decode once per physical line. UTF-8 BOM is removed from the header by
-    # clean_provider_text, and strict decoding still detects broken transfers.
-    first=readline(max_line+1)
-    total=len(first)
-    check_line(total)
-    header=clean_provider_text(first.decode('utf-8'))
+    # Provedores reais entregam UTF-8, latin-1/cp1252 e UTF-16 (com ou sem
+    # BOM). Nenhuma dessas codificações pode derrubar a importação inteira;
+    # a completude continua provada pelo enquadramento HTTP/gzip e pelos
+    # limites de bytes/linha, não pela decodificação estrita.
+    def decode_line(raw):
+        try:
+            return raw.decode('utf-8')
+        except UnicodeDecodeError:
+            try:
+                return raw.decode('cp1252')
+            except UnicodeDecodeError:
+                return raw.decode('latin-1')
+    def physical_lines():
+        nonlocal total
+        first=readline(max_line+1)
+        if not first:
+            return
+        total+=len(first);check_line(len(first))
+        utf16=None
+        if first[:2] in (b'\xff\xfe',b'\xfe\xff'):
+            utf16='utf-16'
+        elif first[:4] in (b'#\x00E\x00',b'\x00#\x00E'):
+            utf16='utf-16-le' if first[:1]==b'#' else 'utf-16-be'
+        if utf16 is None:
+            yield decode_line(first)
+            while True:
+                raw=readline(max_line+1)
+                if not raw:
+                    return
+                total+=len(raw);check_line(len(raw))
+                yield decode_line(raw)
+            return
+        import codecs
+        decoder=codecs.getincrementaldecoder(utf16)()
+        buffer=decoder.decode(first)
+        eof=False
+        while True:
+            while '\n' not in buffer and not eof:
+                raw=readline(max_line+1)
+                if not raw:
+                    eof=True
+                    buffer+=decoder.decode(b'',final=True)
+                else:
+                    total+=len(raw);check_line(len(raw))
+                    buffer+=decoder.decode(raw)
+                if len(buffer)>max_line+1:
+                    check_limit('m3u_line_bytes',len(buffer),max_line,'bytes',stage='m3u')
+            if '\n' in buffer:
+                line,buffer=buffer.split('\n',1)
+                yield line+'\n'
+            elif buffer:
+                yield buffer
+                return
+            else:
+                return
+    lines=physical_lines()
+    header=clean_provider_text(next(lines,''))
     if not re.match(r'^#EXTM3U(?:\s|$)',header):
         raise ValueError('Catálogo M3U inválido')
     if epg_sources is not None:epg_sources(m3u_epg_sources(header,source_url))
-    while True:
-        raw=readline(max_line+1)
-        if not raw: break
-        total+=len(raw)
-        check_line(len(raw))
-        line=clean_provider_text(raw.decode('utf-8'))
+    for raw_line in lines:
+        line=clean_provider_text(raw_line)
         if line.startswith('#'):
             if line.startswith('#EXTINF:'):
                 if info is not None:
@@ -359,6 +411,18 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
                 group=group or extgrp or 'Sem categoria'
                 search=normalize(name)
                 kind=_classify_path(group,name,search,path.lower())
+                if kind=='live' and not channel_group(group) and '/live/' not in path.lower() \
+                        and not _CHANNEL_NAME.fullmatch(_CHANNEL_NAME_PUNCT.sub(' ',search).strip()):
+                    # Evidência estrutural do próprio item: tipo declarado ou
+                    # duração positiva (ao vivo usa -1). Sem isso, VOD em .ts
+                    # caía em live e esvaziava o Top 10 real.
+                    declared=fields.get('catalog_type','')
+                    if declared in ('movie','vod','film','filme','filmes'):
+                        kind='movie'
+                    elif declared in ('series','serie','série','show','tvshow','tv-show'):
+                        kind='series'
+                    elif fields.get('duration_secs'):
+                        kind='series' if _EPISODE.search(name) else 'movie'
                 if kind!='series' and (fields.get('series_title') or (_SERIES_GROUP.search(normalize(group)) and _EPISODE.search(fields.get('tvg_name','')))):
                     if not channel_group(group) and '/live/' not in path.lower() and '/movie/' not in path.lower() and all(v is not None for v in episode_metadata(name,fields)[1:3]):
                         kind='series'
@@ -382,7 +446,11 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
     if info is not None:
         if _empty_catalog_marker(info):skipped+=1
         else:rejected+=1
-    if rejected or received!=count+skipped:raise CatalogIntegrityError(received-skipped,count,rejected)
+    # Um item inválido isolado é descartado; rejeição em massa continua
+    # sendo catálogo incompleto e preserva a versão anterior.
+    tolerated=bool(rejected and count and rejected<=max(2,received//200))
+    if (rejected and not tolerated) or received!=count+skipped+rejected:
+        raise CatalogIntegrityError(received-skipped,count,rejected)
     if not count:raise ValueError('Catálogo vazio ou inválido')
 
 
@@ -671,6 +739,13 @@ class CatalogStore:
                 yield db
         finally:
             db.close()
+    @staticmethod
+    def _search_deadline(db,seconds=None):
+        # Busca é full-scan (instr) em catálogo gigante: deadline total via
+        # progress handler do SQLite, nunca espera ilimitada na abertura.
+        limit=SEARCH_DEADLINE if seconds is None else seconds
+        deadline=time.monotonic()+limit
+        db.set_progress_handler(lambda: 1 if time.monotonic()>=deadline else 0,1000)
     def import_stream(self, owner, stream, progress=None, *, scope=None, publish_hook=None, stage_only=False, source_url=None, before_validate=None, detail_progress=None, revision=None, stage_guard=None, before_publish=None, preview=None, epg_sources=None, timings=None):
         """Write batches to staging. Switch active version only after success."""
         ver=revision or uuid.uuid4().hex
@@ -954,7 +1029,18 @@ class CatalogStore:
         The API must derive owner from an authenticated, active device, never client input.
         """
         limit=max(1,min(PAGE_MAX,int(limit))); after=max(0,int(after))
+        try:
+            return self._page(owner,kind=kind,category=category,query=query,after=after,limit=limit,
+                version=version,home_metadata=home_metadata,parental_filter=parental_filter,
+                has_art=has_art,relay_art=relay_art,include_relay_art=include_relay_art,
+                cat_key=cat_key,group_series=group_series)
+        except sqlite3.OperationalError as error:
+            if 'interrupted' in str(error).lower():
+                raise ValueError('Busca demorou demais; refine o termo') from None
+            raise
+    def _page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False,include_relay_art=False,cat_key=None,group_series=False):
         with self.connect() as db:
+            if query:self._search_deadline(db)
             self._reindex_if_needed(db,owner)
             if group_series and kind in (None,'series'):self._ensure_series_cards(db,owner)
             db.execute('BEGIN')
@@ -1059,7 +1145,27 @@ class CatalogStore:
         def year(name):
             matched=year_pattern.search(name or '')
             return matched[1] if matched else None
+        try:
+            return self._vod_browse(owner,version,kind,category,order=order,query=query,offset=offset,
+                limit=limit,recent_only=recent_only,parental_filter=parental_filter,
+                adult_category_open=adult_category_open,relay_art=relay_art,cat_key=cat_key,
+                category_keys=category_keys)
+        except sqlite3.OperationalError as error:
+            if 'interrupted' in str(error).lower():
+                raise ValueError('Busca demorou demais; refine o termo') from None
+            raise
+    def _vod_browse(self,owner,version,kind,category=None,*,order='az',query='',offset=0,
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,relay_art=False,cat_key=None,category_keys=False):
+        sorts={'az':'m.search_name ASC,i.seq','za':'m.search_name DESC,i.seq',
+               'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
+               'rating':'m.search_name,i.seq'}
+        offset=max(0,min(MAX_SEQUENCE,int(offset)));limit=max(1,min(96,int(limit)))
+        year_pattern=re.compile(r'[({\[]((?:19|20)[0-9]{2})[)}\]]')
+        def year(name):
+            matched=year_pattern.search(name or '')
+            return matched[1] if matched else None
         with self.connect() as db:
+            if query:self._search_deadline(db)
             db.create_function('wv_vod_year',1,year,deterministic=True)
             self._reindex_if_needed(db,owner)
             if kind=='series':self._ensure_series_cards(db,owner)
@@ -1389,7 +1495,7 @@ class CatalogStore:
             row=db.execute("SELECT COALESCE(p.prefix,'')||i.url AS url FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version JOIN catalog_items i ON i.version=a.version LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version WHERE a.owner=? AND v.id=? AND i.seq=? AND (i.url_prefix_id IS NULL OR p.id IS NOT NULL)",(owner,version,int(seq))).fetchone()
             return row['url'] if row else None
 
-    def collect_inactive(self, *, max_batches=None, batch_size=2000):
+    def collect_inactive(self, *, max_batches=12, batch_size=1500):
         """Remove explicitly retired versions and failed staging rows in bounded transactions.
         The active pointer is rechecked in each transaction. Never remove loading versions.
         This is a single-worker maintenance operation; free pages can be reused by later imports.
