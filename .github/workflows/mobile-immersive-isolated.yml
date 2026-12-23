@@ -10,9 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b9e699385307697915af95a3c86b8e3754001c39
+          ref: 8a4290c8346ea28b43267bc4b3731b4f71b1661f
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = "8b85abb1791827a05c98324b5e64ded54f73387a"
+      - run: test "$(git rev-parse HEAD^{tree})" = "d7d9bd186ba421616d2058b5bdfc681e19fcbc72"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -21,6 +21,7 @@ jobs:
           node-version: '22'
       - run: pip install -r requirements.txt playwright
       - run: sh build_media_assets.sh
+      - run: python -m playwright install --with-deps chromium
       - run: python -m unittest -v test_mobile_live_immersive test_cinema_fullscreen_osd test_cinema_home_live_headers test_fullscreen_layout_botoes test_fullscreen_paisagem_real test_cinema_live_premium test_cinema_refino_premium test_artwork_persistence test_artwork_thumbs test_tv_server_first_client
       - run: |
           for t in test_*.cjs; do echo "$t"; node "$t" || exit 1; done
@@ -30,9 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b9e699385307697915af95a3c86b8e3754001c39
+          ref: 8a4290c8346ea28b43267bc4b3731b4f71b1661f
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = "8b85abb1791827a05c98324b5e64ded54f73387a"
+      - run: test "$(git rev-parse HEAD^{tree})" = "d7d9bd186ba421616d2058b5bdfc681e19fcbc72"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -68,8 +69,22 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - run: |
-          sdkmanager 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Install verified Android SDK 36
+        run: |
+          sdk_root="$RUNNER_TEMP/whovision-android-sdk"
+          tools_zip="$RUNNER_TEMP/android-commandline-tools.zip"
+          mkdir -p "$sdk_root/cmdline-tools"
+          curl --fail --location --silent --show-error --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip --output "$tools_zip"
+          echo "004febf4fc1c08a429c3a8bb9811ce5b48c69652  $tools_zip" | sha1sum --check
+          unzip -q "$tools_zip" -d "$sdk_root/cmdline-tools"
+          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses > /dev/null
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$sdk_root" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
       - run: npm ci --no-audit --no-fund && npm test && npm run sync
       - run: bash ../scripts/gradle-ci.sh :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
         working-directory: android-tv/android

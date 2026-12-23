@@ -40,7 +40,7 @@ const nodes={};names.forEach(id=>{
  nodes[id]=n;children.push(n);
 });
 const sortCtx=vm.createContext({
- REMOVE:[],ORDER:names,document:{querySelector:()=>container,getElementById:id=>nodes[id]}
+ REMOVE:[],ORDER:names,phone:()=>false,document:{querySelector:()=>container,getElementById:id=>nodes[id]}
 });
 vm.runInContext(applySnippet(sorter),sortCtx);
 sortCtx.tidyOsd();

@@ -65,8 +65,8 @@ class TouchGuide(unittest.TestCase):
             page.set_default_timeout(12000)
             select_startup_profile(page)
             page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
-            page.add_init_script("window.__immersive=[]; window.WhoVisionNative={setLiveFullscreen:v=>{window.__immersive.push(v);return true}}")
             page.goto(origin+'/tv')
+            expect(page.locator('body')).to_have_class(re.compile('wv-mobile-portrait'))
             page.locator('#mobileNav [data-nav=live]').tap()
             expect(page.locator('.wvUnifiedShell .channelButton').first).to_be_visible()
             trigger=page.locator('.wvLivePhoneFilters button').first
@@ -79,6 +79,7 @@ class TouchGuide(unittest.TestCase):
             expect(page.locator('.channelButton').filter(has_text='ALFA 1').first).to_be_visible()
             page.locator('.channelButton').filter(has_text='ALFA 1').first.tap()
             expect(page.locator('.wvPreviewExpand')).to_be_visible()
+            page.evaluate("window.__immersive=[]; window.WhoVisionNative={setLiveFullscreen:v=>{window.__immersive.push(v);return true}}")
             page.locator('.wvPreviewExpand').tap()
             expect(page.locator('#play.wvFsTarget')).to_be_visible()
             page.set_viewport_size({'width':844,'height':390})
