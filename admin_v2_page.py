@@ -81,6 +81,43 @@ main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
 @media(max-width:355px){.mobileBrand{font-size:1.1rem}.accountRole{font-size:.65rem;padding:3px 6px}.clientActions{grid-template-columns:repeat(2,minmax(0,1fr))}.clientActions button{min-height:44px}.balance{min-height:120px}}
 @media(prefers-reduced-motion:reduce){button{transition:none}}
 
+
+/* Editorial polish: strong grid hierarchy, intentional accent and real analytics. */
+.topContext{display:flex;align-items:center;gap:9px;font-size:.78rem;color:var(--muted);white-space:nowrap}
+.contextMark{display:grid;place-items:center;width:31px;height:31px;background:#24203c;border:1px solid #4c396e;border-radius:9px;color:#c6acff;font-size:1.2rem}
+.topContext b{display:block;color:#f1edf9;font-size:.9rem;font-weight:700}
+.appHead{gap:18px}.appHead .account{justify-content:flex-end;gap:10px;min-width:0}
+.pageKicker{display:block;margin-bottom:4px;font-size:.65rem;letter-spacing:.13em;font-weight:750;color:#b59ae8}
+.pageHead h1{font-size:clamp(1.7rem,3.3vw,2.28rem);font-weight:760}
+#nav button[aria-current="page"]{box-shadow:inset 3px 0 0 #b28aff}
+.balance{position:relative;overflow:hidden;background:radial-gradient(circle at 100% 0%,#6042a0 0,transparent 55%),linear-gradient(140deg,#3b2465,#201833 75%);border-color:#7455a9;isolation:isolate}
+.balance:before,.balance:after{content:"";position:absolute;border:1px solid #bda4ff26;border-radius:50%;width:190px;height:190px;right:-70px;top:-72px;z-index:-1;pointer-events:none}
+.balance:after{width:230px;height:230px;right:-95px;top:-95px}
+.balance strong{font-weight:760;color:#fff}
+.planChip{align-self:flex-start;width:fit-content;display:inline-flex;gap:6px;align-items:center;background:#ffffff12;border:1px solid #cab8ef42;border-radius:999px;padding:6px 10px;color:#e7dafb;font-size:.73rem;max-width:100%;font-weight:600}
+.planChip span{color:#bce8c7;font-size:.62rem}
+.metric{min-height:112px;background:linear-gradient(160deg,#1b1e2e,#151824);border-top-width:1px}
+.metricTop{display:flex;align-items:flex-start;justify-content:space-between;gap:5px;width:100%;color:#ededf6}
+.metricIcon{flex:0 0 auto;color:var(--muted)}
+.metric[data-filter="active"] .metricIcon{color:var(--green)}.metric[data-filter="soon"] .metricIcon{color:var(--amber)}
+.metric[data-filter="expired"] .metricIcon,.metric[data-filter="blocked"] .metricIcon{color:var(--red)}
+.metric[data-filter="all"] .metricIcon{color:var(--violet)}
+.metric strong{font-weight:760}.metric small{font-weight:500}
+.dashboardLower{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:14px;align-items:start}
+.distributionCard{min-width:0}.distributionCard .sectionHead{align-items:flex-start;flex-wrap:nowrap}
+.analyticsIcon{border:1px solid #5a467e;border-radius:9px;padding:3px 10px;color:#d5bbff;background:#28203c;font-weight:750;font-size:1.2rem}
+.platformChart{display:grid;gap:15px;margin-top:18px}
+.platformLabel{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;color:#e9e8ef;font-size:.84rem}
+.platformLabel b{font-variant-numeric:tabular-nums;color:#d5bfff;font-size:.9rem}
+.chartTrack{height:7px;border-radius:99px;background:#272b3a;overflow:hidden}
+.chartTrack span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#9062e4,#c4a1ff)}
+.clientName{display:flex;align-items:center;gap:10px;min-width:0}.clientAvatar{display:grid;place-items:center;width:35px;height:35px;flex-shrink:0;color:#d7c5ff;background:#2d2345;border:1px solid #5d477d;border-radius:11px;font-size:.9rem;font-weight:750}
+.clientHead{align-items:center}.clientHead h2{min-width:0}
+.clientActions .primary{background:#6741b5}
+#funds .rows .entry{border-left:3px solid #6e4faa}
+@media(max-width:1100px){.dashboardLower{grid-template-columns:minmax(0,1fr)}.topContext{font-size:.7rem}.appHead{gap:10px}.balance .planChip{grid-column:1/-1}}
+@media(max-width:700px){.topContext{display:none}.appHead{gap:7px}.appHead .account{gap:0}.pageKicker{font-size:.61rem}.metric{min-height:108px}.metricIcon{width:16px;height:16px}#nav button[aria-current="page"]{box-shadow:inset 0 2px 0 #b28aff}.dashboardLower{gap:12px}}
+
 """
 
 BODY = """
@@ -98,7 +135,7 @@ BODY = """
 <button type="button" data-nav="activate" class="activate"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg></span>Ativar</button>
 <button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
 </nav>
-<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="logout">Sair</button></header>
+<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="logout">Sair</button></header>
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
 </div>
 <dialog id="operation" aria-labelledby="operationTitle"></dialog>
@@ -112,6 +149,7 @@ SCRIPT = r"""
 const $=id=>document.getElementById(id);
 const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
 const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
+const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas'};
 const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
 const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações']];
 const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido'};
@@ -156,7 +194,7 @@ function normalizeUrl(input){
  input.reportValidity();return ''
 }
 function field(id,title,type='text',attrs=''){return '<label>'+esc(title)+'<input id="'+id+'" type="'+type+'" '+attrs+'></label>'}
-function heading(t,sub='',action=''){return '<div class="pageHead"><div><h1>'+esc(t)+'</h1>'+(sub?'<p>'+esc(sub)+'</p>':'')+'</div>'+action+'</div>'}
+function heading(t,sub='',action=''){return '<div class="pageHead"><div><span class="pageKicker">WHOVISION · GESTÃO</span><h1>'+esc(t)+'</h1>'+(sub?'<p>'+esc(sub)+'</p>':'')+'</div>'+action+'</div>'}
 const empty=t=>'<p class="empty">'+esc(t)+'</p>';
 const btn=(label,attrs='',primary=false)=>'<button type="button" '+(primary?'class="primary" ':'')+attrs+'>'+esc(label)+'</button>';
 const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(String(value)===String(selected)?' selected':'')+'>'+esc(label)+'</option>';
@@ -180,6 +218,7 @@ function show(next,{focus=true}={}){
 }
 function draw(){
  const epoch=++version;
+ $('currentPage').textContent=pageTitles[page]||'';
  document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  if(page==='home')drawHome();
  if(page==='clients')drawClients();
@@ -189,6 +228,28 @@ function draw(){
 function openClients(value='all',search='',owner=''){
  filter=value;query=search;groupFilter=owner;clientPage=1;show('clients')
 }
+const metricIcons={
+ all:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+ active:'<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+ soon:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+ expired:'<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>',
+ blocked:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>',
+ pending:'<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>'
+};
+function metricIcon(key){return '<svg class="metricIcon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+metricIcons[key]+'</svg>'}
+function platformDistribution(){
+ const totals=new Map();
+ for(const d of devices){
+  const name=Object.prototype.hasOwnProperty.call(platforms,d.platform)?platforms[d.platform]:(/^android_/.test(d.platform||'')?'Android':'Não identificada');
+  totals.set(name,(totals.get(name)||0)+1);
+ }
+ const rows=Array.from(totals.entries()).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'pt-BR'));
+ return '<section class="card distributionCard"><div class="sectionHead"><div><h2>Distribuição por plataforma</h2><small>Todos os aparelhos cadastrados</small></div><span class="analyticsIcon" aria-hidden="true">▥</span></div>'+
+ '<div class="platformChart">'+(rows.map(([name,count])=>{
+  const share= Math.round(count*100/devices.length);
+  return '<div class="platformRow" data-platform-count="'+count+'"><div class="platformLabel"><span>'+esc(name)+'</span><b>'+num(count)+'</b></div><div class="chartTrack" role="img" aria-label="'+esc(name)+': '+share+'% dos aparelhos"><span style="width:'+share+'%"></span></div></div>';
+ }).join('')||empty('Nenhum aparelho cadastrado.'))+'</div></section>';
+}
 function drawHome(){
  const raw=summary?.credits;
  const balance=account.role==='admin'?'Ilimitado':Number.isFinite(raw)?num(raw):'—';
@@ -197,10 +258,10 @@ function drawHome(){
  const metrics=[['all','Total de clientes','Todos os aparelhos'],['active','Ativos','Com validade vigente'],['soon','Vencendo em 3 dias','Incluídos nos ativos'],['expired','Vencidos','Validade encerrada'],['blocked','Bloqueados','Acesso suspenso'],['pending','Pendentes','Sem validade definida']];
  const recent=devices.filter(d=>seen(d)>0).slice().sort((a,b)=>seen(b)-seen(a)).slice(0,6);
  $('page').innerHTML='<div class="stack">'+heading('Início','Acompanhe clientes, acessos e validade.',btn('+ Ativar mensal','id="quickActivate"',true))+
-  '<div class="dashboardOverview"><section class="card balance"><div><span class="sectionLabel">CARTEIRA DA CONTA</span><h2>Saldo de créditos</h2></div><strong>'+esc(balance)+'</strong><small>Plano mensal de 30 dias</small></section>'+
+  '<div class="dashboardOverview"><section class="card balance"><div><span class="sectionLabel">CARTEIRA DA CONTA</span><h2>Saldo de créditos</h2></div><strong>'+esc(balance)+'</strong><small class="planChip"><span aria-hidden="true">●</span> Plano mensal · 30 dias</small></section>'+
   '<section class="dashboardStats" aria-label="Situação dos clientes"><div class="sectionHead"><h2>Visão geral</h2><small>Toque para consultar</small></div>'+
-  '<div class="metrics">'+metrics.map(([f,n,detail])=>'<button class="metric" type="button" data-filter="'+f+'"><span class="metricLabel">'+n+'</span><strong>'+num(counts[f])+'</strong><small>'+detail+'</small></button>').join('')+'</div></section></div>'+
-  '<section class="card accessCard"><div class="sectionHead"><h2>Últimos acessos</h2><small>Até 6 aparelhos</small></div><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section></div>';
+  '<div class="metrics">'+metrics.map(([f,n,detail])=>'<button class="metric" type="button" data-filter="'+f+'"><span class="metricTop"><span class="metricLabel">'+n+'</span>'+metricIcon(f)+'</span><strong>'+num(counts[f])+'</strong><small>'+detail+'</small></button>').join('')+'</div></section></div>'+
+  '<div class="dashboardLower"><section class="card accessCard"><div class="sectionHead"><h2>Últimos acessos</h2><small>Até 6 aparelhos</small></div><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section>'+platformDistribution()+'</div></div>';
  $('quickActivate').onclick=()=>{activationDraft=null;show('activate')};
 }
 function visibleClients(){
@@ -223,7 +284,7 @@ function drawClients(){
 }
 function clientCard(d){
  const state=status(d),v=soon(d)?'soon':state;
- return '<article class="card client" data-client="'+esc(d.code)+'"><div class="clientHead"><h2>'+esc(d.name||'Sem nome')+'</h2><span class="badge" data-status="'+v+'">'+labels[v]+'</span></div>'+
+ return '<article class="card client" data-client="'+esc(d.code)+'"><div class="clientHead"><div class="clientName"><span class="clientAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><h2>'+esc(d.name||'Sem nome')+'</h2></div><span class="badge" data-status="'+v+'">'+labels[v]+'</span></div>'+
   '<div class="inline clientIdentity"><span class="badge">'+esc(platform(d))+'</span><small>'+esc(group(d))+'</small></div>'+
   '<div class="inline"><span class="mono">'+esc(mac(d))+'</span><button type="button" class="copyMac" data-client-action="copy-mac" aria-label="Copiar MAC">Copiar</button></div>'+
   '<small>Validade: '+esc(date(d.expires))+'</small><div class="clientActions">'+btn('Renovar (+30d)','data-client-action="renew"',true)+
