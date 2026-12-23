@@ -40,6 +40,26 @@ class ListWarmTests(unittest.TestCase):
         cache.invalidate('owner','new')
         self.assertEqual(cache.get('owner','rev',urls,'ch1',('Canal 1',),start,start+10*86400,cached_only=True),[])
 
+    def test_failed_refresh_keeps_real_last_guide(self):
+        from unittest.mock import patch
+        import xmltv_guide as mod
+        now=int(time.time());start=(now//86400-1)*86400;clock=[100.]
+        calls=[]
+        @contextlib.contextmanager
+        def opener(url):
+            calls.append(url)
+            if len(calls)>1:raise OSError('fixture origin offline')
+            yield io.BytesIO(guide(now,1))
+        cache=XmltvGuide(opener);self.addCleanup(cache.close)
+        feeds=['https://epg.example/guide.xml']
+        with patch.object(mod.time,'monotonic',side_effect=lambda:clock[0]):
+            cache.prefetch('owner','rev',feeds,start,start+10*86400)
+            clock[0]+=mod.FEED_FRESH_SECONDS+1
+            cache.prefetch('owner','rev',feeds,start,start+10*86400)
+            rows=cache.get('owner','rev',feeds,'ch1',('Canal 1',),start,start+10*86400,cached_only=True)
+            self.assertEqual(rows[0]['title'],'Programa real 1')
+            self.assertEqual(len(calls),2)
+
     def test_m3u_status_warm_is_nonblocking_and_deduplicated(self):
         now=int(time.time());entered=Event();release=Event();calls=[]
         url='https://provider.example/list.m3u';epg='https://epg.example/one.xml'
@@ -140,4 +160,56 @@ class ListWarmTests(unittest.TestCase):
             warm.poster_workers.shutdown(wait=True)
             warm.workers.shutdown(wait=True)
 
+
+class OpeningIntegration(unittest.TestCase):
+    import test_catalog_api as fixture
+    setUp=fixture.ApiTests.setUp
+    tearDown=fixture.ApiTests.tearDown
+    post=fixture.ApiTests.post
+
+    def test_authorized_status_prepares_original_art_and_full_guide_before_live(self):
+        from PIL import Image
+        from unittest.mock import patch
+        from artwork_thumbs import ArtworkThumbs
+        from home_snapshot import HomeCache
+        from home_curator import HomeHeroWarmup
+        import server,home_curator
+        now=int(time.time());url='https://provider.example/opening.m3u'
+        epg='https://epg.example/opening.xml';poster='https://art.example/posters/real.png'
+        raw=(f'#EXTM3U url-tvg="{epg}"\n'
+             f'#EXTINF:-1 group-title="Filmes" tvg-logo="{poster}",Filme original\n'
+             'https://provider.example/movie/1.mp4\n'
+             '#EXTINF:-1 group-title="TV" tvg-id="ch1",Canal 1\n'
+             'https://provider.example/live/1.ts\n').encode()
+        guides=[];images=[];image=io.BytesIO();Image.new('RGB',(320,480),'navy').save(image,'PNG')
+        @contextlib.contextmanager
+        def opener(source):
+            if source==epg:guides.append(source);yield io.BytesIO(guide(now,1))
+            else:yield io.BytesIO(raw)
+        jobs=server.CATALOG_V3;jobs.opener=opener
+        status,device,_=self.post('/api/device/register',{})
+        self.assertEqual(status,200)
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=? WHERE code=?',(now+3600,device['code']))
+        jobs.enqueue(device['code'],url);self.assertTrue(jobs.process_one())
+        rev=jobs.store.summary(device['code'])['version']
+        warm=HomeHeroWarmup();home=HomeCache()
+        cache=ArtworkThumbs(fetch=lambda u:(images.append(u.geturl()) or (image.getvalue(),'image/png')))
+        try:
+            with patch.object(server,'HOME_CACHE',home),patch.object(home_curator,'HOME_HERO_WARMUP',warm),patch.object(server,'ARTWORK_THUMBS',cache):
+                code,data,_=self.post('/api/device/status',{'token':device['token'],'home_warmup':True,'supports_v3':True,'supports_xtream':True})
+                self.assertEqual(code,200);self.assertEqual(data['revision'],rev)
+                deadline=time.monotonic()+4
+                while time.monotonic()<deadline:
+                    if poster in images and guides:break
+                    time.sleep(.02)
+                self.assertIn(poster,images)
+                code,rows,_=self.post('/api/device/catalog/epg',{'token':device['token'],'version':rev,'seq':2,'cached_only':True})
+                self.assertEqual(code,200)
+                self.assertEqual(rows[0]['title'],'Programa real 1')
+                self.assertEqual(guides,[epg])
+        finally:
+            home.workers.shutdown(wait=True);warm.poster_workers.shutdown(wait=True);warm.workers.shutdown(wait=True)
+
 if __name__=='__main__':unittest.main()
+
