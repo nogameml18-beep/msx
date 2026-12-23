@@ -6975,7 +6975,7 @@ function liveUnifiedGrid(c){
  var filters=el('div','wvLivePhoneFilters'),categoryTrigger=btn('Todos',function(){showCategories(categoryTrigger)}),searchTrigger=btn('Buscar',function(){showSearch(searchTrigger,true)});
  categoryTrigger.setAttribute('aria-haspopup','dialog');searchTrigger.setAttribute('aria-label','Pesquisar canais');
  filters.appendChild(categoryTrigger);filters.appendChild(searchTrigger);left.insertBefore(filters,categories);
- var guide=btn('Guia do dia',function(){if(selected)showGuide()}),retryLive=btn('Tentar novamente',function(){retryManaged()},'wvLiveRetryAction');retryLive.hidden=true;actions.appendChild(fav);actions.appendChild(guide);actions.appendChild(retryLive);if(wvPhoneQuery){var mobileFull=btn('Tela cheia',function(){if(wvIsMobile()&&selected&&selectedRaw)promote()});mobileFull.id='wvMobileLiveFull';mobileFull.hidden=!wvIsMobile();actions.appendChild(mobileFull)}fav.setAttribute('aria-disabled','true');guide.setAttribute('aria-disabled','true');
+ var guide=btn('Guia do dia',function(){if(selected)showGuide()}),retryLive=btn('Tentar novamente',function(){retryManaged()},'wvLiveRetryAction');retryLive.hidden=true;actions.hidden=true;actions.appendChild(retryLive);fav.setAttribute('aria-disabled','true');guide.setAttribute('aria-disabled','true');/* Sem botoes flutuantes no layout principal: favoritar e a estrela do card, expandir e o icone do preview, programacao fica no fullscreen. */
  c.textContent='';c.appendChild(shell);document.body.classList.add('wvUnifiedLive');document.body.classList.remove('wvUnifiedMenu');
  var gradeEpg=Object.create(null),gradeController=typeof AbortController==='function'?new AbortController():null,gradeQueue=[],gradeBusy=0,gradeTimer=null,gradeCount=0,gradeSince=Date.now(),returnCategory=null,m3uGuideWarmed=false;
  channels.addEventListener('scroll',scheduleRows);
@@ -7399,7 +7399,7 @@ function liveUnifiedGrid(c){
  }
  function renderHealth(){
   var message=healthText||'';
-  msg.textContent=message;msg.classList.toggle('wvLiveUnavailable',liveUnavailable);retryLive.hidden=!liveUnavailable;
+  msg.textContent=message;msg.classList.toggle('wvLiveUnavailable',liveUnavailable);retryLive.hidden=!liveUnavailable;actions.hidden=!liveUnavailable;
   var full=$('playMsg'),v=$('video');full.textContent=playing&&!liveUnavailable?message:'';full.classList.toggle('wvManagedReconnecting',playing&&!!message&&!liveUnavailable);
   if(playing&&liveUnavailable){beginFullLoading(v,selected&&selected.name);mediaLoadingState(v,'failed',message);show('playRetry',true)}
   else if(!playing&&liveUnavailable){beginFullLoading(v,selected&&selected.name);mediaLoadingState(v,'failed','Canal indisponível')}
@@ -7692,7 +7692,7 @@ function liveUnifiedGrid(c){
   if(!valid()||!selected)return;
   if($('wvDayGuide'))return;
   closeDialog();
-  var item=selectedRaw||selected.selected||selected.primary;if(typeof openLiveSchedule==='function'){openLiveSchedule(item,guide);return}var initial=epg.slice(),controller=typeof AbortController==='function'?new AbortController():null;
+  var item=selectedRaw||selected.selected||selected.primary;if(typeof openLiveSchedule==='function'){openLiveSchedule(item,activeRow||categoryTrigger);return}var initial=epg.slice(),controller=typeof AbortController==='function'?new AbortController():null;
   var sheet=el('div','wvDayGuide');sheet.id='wvDayGuide';sheet.setAttribute('role','dialog');sheet.setAttribute('aria-modal','true');sheet.setAttribute('aria-label','Guia do dia');sheet._wvAbort=controller;
   var panel=el('section','wvDayGuidePanel'),head=el('header','wvDayGuideHead'),heading=el('div',''),title=el('h2','','Guia do dia · '+selected.name),date=el('p','','Hoje, '+new Date().toLocaleDateString('pt-BR')),close=btn('VOLTAR Fechar',function(){closeDayGuide(true)});
   heading.appendChild(title);heading.appendChild(date);head.appendChild(heading);head.appendChild(close);
@@ -7828,13 +7828,8 @@ function liveUnifiedGrid(c){
   var col=a.closest('.liveCategories,.liveChannels,.livePreview');
   if(!col)return false;
   if(col===right){
-   if(key==='ArrowRight'&&a===fav)liveGridFocus(guide);
-   else if((key==='ArrowRight'||key==='ArrowDown')&&a===guide&&liveUnavailable)liveGridFocus(retryLive);
-   else if((key==='ArrowLeft'||key==='ArrowUp')&&a===retryLive)liveGridFocus(guide);
-   else if(key==='ArrowLeft'&&a===guide)liveGridFocus(fav);
-   else if(key==='ArrowLeft')liveGridFocus(focusedChannel(),channels);
+   if(key==='ArrowLeft'||key==='ArrowUp'&&a===retryLive)liveGridFocus(focusedChannel(),channels);
    else if(key==='ArrowUp'&&!e.repeat)menu(true);
-   else if(key==='ArrowDown'&&a===fav)liveGridFocus(guide);
    return true
   }
   if(key==='ArrowUp'||key==='ArrowDown'){
@@ -7850,7 +7845,7 @@ function liveUnifiedGrid(c){
   }
   if(col===left&&key==='ArrowRight'){var target=focusedChannel();liveGridFocus(target,target===categoryRetry?null:channels)}
   if(col===middle&&key==='ArrowLeft')liveGridFocus(catButtons[mode]||categoryFocus||catButtons.recent,categories);
-  if(col===middle&&key==='ArrowRight')liveGridFocus(fav);
+  if(col===middle&&key==='ArrowRight'&&liveUnavailable)liveGridFocus(retryLive);
   return true
  }
  var source=direct?homeLiveCategories(version):Promise.resolve((v3.groups||[]).filter(function(g){return g.kind==='live'}).map(function(g){return {id:g.category,name:g.category,display_name:g.cat_key?g.category:null,cat_key:g.cat_key,count:g.count}}));
@@ -8522,6 +8517,69 @@ function liveOsdChannels(){
 }
 function liveOsdChannelRef(group){return group&&group.variants?liveUnifiedItem(group,group.selected,[],true):group}
 function liveOsdClearPanels(){closeLiveQuality(false);closeLiveEpg(false);closeLiveGuide(false);closeLiveOsdCard('wvLiveZoom',false);closeLiveOsdCard('wvLiveDiagnostics',false)}
+/* Fechar janela flutuante tocando na tela que reproduz: mesmo padrao
+   do guia/Ao vivo, para Programacao, Qualidade, Categorias (dentro do
+   guia e no layout principal), Zoom, Diagnostico e busca. Vale
+   celular, TV com mouse e MSX; toque dentro da janela nao fecha,
+   nao pausa, nao troca canal e nao alterna o OSD nesse toque.
+   Esc/Voltar e os botoes de fechar continuam como estavam. */
+var wvPanelTapStart=null;
+function wvPanelOpenId(){
+ var ids=['wvEpgFull','wvQualityDialog','wvLiveChannelDrawer','wvLiveZoom','wvLiveDiagnostics','wvDayGuide'];
+ for(var i=0;i<ids.length;i++)if($(ids[i]))return ids[i];
+ var dialog=document.querySelector('.wvUnifiedShell .wvUnifiedDialog');
+ return dialog?'wvUnifiedDialog':''
+}
+function wvTapOnScreen(target){
+ if(!target||target.nodeType!==1)return false;
+ var day=$('wvDayGuide');if(day&&target===day)return true;
+ var node=target;
+ while(node&&node!==document.body){
+  var tag=(node.tagName||'').toUpperCase();
+  if(tag==='BUTTON'||tag==='INPUT'||tag==='SELECT'||tag==='A'||tag==='TEXTAREA')return false;
+  var id=node.id||'';
+  if(id==='wvLiveChannelDrawer'||id==='wvEpgFull'||id==='wvDayGuide'||
+     id==='wvQualityDialog'||id==='wvLiveZoom'||id==='wvLiveDiagnostics')return false;
+  if(node.classList&&(node.classList.contains('wvUnifiedDialog')||
+     node.classList.contains('wvLiveOptions')||
+     node.classList.contains('wvLiveFullHead')||
+     node.classList.contains('premiumTransport')))return false;
+  node=node.parentNode
+ }
+ if(target.closest&&target.closest('.wvPreviewStage'))return true;
+ var play=$('play');
+ return !!(play&&play.classList.contains('wvLiveMode')&&
+  !play.classList.contains('wvLiveDocked')&&
+  target.closest&&target.closest('#play .player'))
+}
+function wvClosePanelByTap(){
+ var id=wvPanelOpenId();if(!id)return false;
+ if(id==='wvEpgFull')closeLiveEpg(false);
+ else if(id==='wvQualityDialog')closeLiveQuality(false);
+ else if(id==='wvLiveChannelDrawer')closeLiveGuide(false);
+ else if(id==='wvLiveZoom'||id==='wvLiveDiagnostics')closeLiveOsdCard(id,false);
+ else if(liveUnifiedView&&liveUnifiedView.backOverlay)liveUnifiedView.backOverlay();
+ else return false;
+ var play=$('play');
+ if(play)play.classList.remove('wvPanelOpen');
+ if(playing&&typeof leaveLiveControls==='function')leaveLiveControls();
+ return true
+}
+document.addEventListener('pointerdown',function(e){
+ /* Comeco dentro da janela (rolar e soltar fora) nao fecha; clique
+    sem pointerdown (mouse/controle acessivel) conta como toque. */
+ wvPanelTapStart=!wvPanelOpenId()?null:wvTapOnScreen(e.target)?e.target:'inside'
+},true);
+document.addEventListener('click',function(e){
+ if(!wvPanelOpenId()){wvPanelTapStart=null;return}
+ var started=wvPanelTapStart;wvPanelTapStart=null;
+ if(started==='inside'||!wvTapOnScreen(e.target))return;
+ if(wvClosePanelByTap()){
+  if(e.preventDefault)e.preventDefault();
+  if(e.stopImmediatePropagation)e.stopImmediatePropagation();
+  else if(e.stopPropagation)e.stopPropagation()
+ }
+},true);
 function tuneLiveOsd(item,category,immediate){
  if(!item||!liveOsdInFull()||liveQualitySwitching)return false;
  if(liveOsdKey(item)===liveOsdKey(chosen)&&!$('video').error)return true;

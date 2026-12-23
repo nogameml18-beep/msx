@@ -54,8 +54,9 @@ class BundleTests(unittest.TestCase):
         # rebuffer do handoff nativo); TV mantem promote() normal.
         self.assertIn("promote(typeof wvIsMobile==='function'&&wvIsMobile())",
                       self.tv)
-        self.assertIn('if(wvIsMobile()&&selected&&selectedRaw)promote(true)',
-                      self.tv)
+        # Sem botao flutuante Tela cheia: expandir e o icone do preview.
+        self.assertNotIn('wvMobileLiveFull', self.tv.split(
+            'actions.hidden=true')[1][:200])
         self.assertIn('disablepictureinpicture', self.tv)
         runtime = cinema_home_live_headers.RUNTIME
         self.assertIn('requestFullscreen', runtime)
@@ -68,9 +69,11 @@ class BundleTests(unittest.TestCase):
 
     def test_text_buttons_become_icons(self):
         runtime = cinema_home_live_headers.RUNTIME
-        for label in ('Favoritar canal', 'Guia do dia', 'Tela cheia',
-                      'Pesquisar canais'):
-            self.assertIn(label, runtime)
+        # So Buscar vira icone: Favoritar/Guia/Tela cheia flutuantes
+        # sairam do layout principal de canais.
+        self.assertIn('Pesquisar canais', runtime)
+        for label in ('Favoritar canal', 'Guia do dia'):
+            self.assertNotIn(label, runtime)
         self.assertIn('wvIconBtn', runtime)
         # VOLTAR menu some no mobile; retorno por gesto/botao/nav.
         self.assertIn("b.style.display='none'", runtime)

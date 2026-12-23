@@ -407,9 +407,6 @@ RUNTIME = """
  }
  /* ===== Icones premium no preview (idempotente) ===== */
  var ICONS=[
-  [/Favoritar|Favoritado/,'\\u2605','Favoritar canal'],
-  [/Guia do dia/,'\\u25A4','Guia do dia'],
-  [/Tela cheia/,'\\u2922','Tela cheia'],
   [/^Buscar$/,'\\u2315','Pesquisar canais']
  ];
  function iconify(){
@@ -481,13 +478,10 @@ RUNTIME = """
      root.classList.contains('wvLiveDocked')||
      !root.contains(e.target))return;
   if(interactive(e.target,root)){showOsd();return}
-  var drawer=document.getElementById('wvLiveChannelDrawer');
-  if(drawer){
-   var close=drawer.querySelector('[aria-label="Fechar lista de canais"]');
-   if(close){if(typeof drawer._wvDismissTouch==='function')drawer._wvDismissTouch();else close.click();
-    root.classList.remove('wvPanelOpen');clearTimeout(osdTimer);
-    hideOsd();if(e.preventDefault)e.preventDefault();if(e.stopPropagation)e.stopPropagation();return}
-  }
+  /* Janela aberta fecha tocando no video pelo handler unico do
+     player (todas as janelas, mesmo padrao do guia); aqui o toque
+     so alterna o OSD quando nenhuma janela esta aberta. */
+  if(panelOpen())return;
   if(root.classList.contains('wvOsdTouch')){clearTimeout(osdTimer);hideOsd()}
   else showOsd();
  },true);
