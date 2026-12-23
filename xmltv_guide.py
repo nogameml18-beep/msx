@@ -21,7 +21,8 @@ MAX_PROGRAMMES = 4096
 MAX_CHANNELS = 100_000
 MAX_TEXT = 4000
 FEED_INDEX_BYTES=48*1024*1024
-FEED_INDEX_COUNT=2
+FEED_INDEX_COUNT=MAX_FEEDS
+FEED_FRESH_SECONDS=1800
 
 
 def normalized_name(value):
@@ -621,7 +622,7 @@ class XmltvGuide:
                     if index:index.close()
                 else:
                     if build:
-                        self.feeds[scope]=(time.monotonic()+(600 if complete else 45),index if complete else False)
+                        self.feeds[scope]=(time.monotonic()+(FEED_FRESH_SECONDS if complete else 45),index if complete else False)
                         self.feeds.move_to_end(scope)
                         while len(self.feeds)>FEED_INDEX_COUNT:
                             _,(_,old)=self.feeds.popitem(last=False)
@@ -629,6 +630,28 @@ class XmltvGuide:
                     self._remember_channel(key,rows,rank)
                 self.pending.pop(flight).set()
         return ([],0) if stale else (rows,rank)
+
+    def discard_revision(self,owner,revision):
+        """Discard precisely the retired revision; never touch a newer list."""
+        with self.lock:
+            self.revoked_flights.update(key for key in self.pending if key[:2]==(owner,revision))
+            for key,(_,index) in list(self.feeds.items()):
+                if key[:2]==(owner,revision):
+                    self.feeds.pop(key)
+                    if index:index.close()
+            for key,(_,_,weight) in list(self.cache.items()):
+                if key[:2]==(owner,revision):
+                    self.cache.pop(key);self.weight-=weight
+
+    def prefetch(self,owner,revision,feeds,start,end,*,valid=lambda:True):
+        """Build the index of every advertised feed once, without channel probes."""
+        for feed in list(dict.fromkeys(feeds))[:MAX_FEEDS]:
+            if not valid():break
+            # Empty identity indexes the complete feed, not a guessed channel.
+            self._lookup(owner,revision,feed,'',(),start,end)
+            if not valid():
+                self.discard_revision(owner,revision)
+                break
 
     def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False,diagnostics=None):
         # diagnostics (optional dict) receives only safe match metadata:

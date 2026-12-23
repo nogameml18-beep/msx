@@ -115,7 +115,7 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
     name=name or attrs.get('tvg-name') or 'Sem título'
     group=attrs.get('group-title') or default_group
     posters=[]
-    for key in ('tvg-logo','logo','poster','cover','stream_icon','stream-icon'):
+    for key in ('tvg-logo','logo','poster','cover','stream_icon','stream-icon','cover-big','cover_big','movie-image','movie_image','tvg-poster'):
         if attrs.get(key):
             url=provider_url(attrs[key],source_url,limit=2048)
             if url and url not in posters:posters.append(url)
@@ -139,7 +139,7 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
         seconds=start.group(0)[len('#EXTINF:'):]
         if _DURATION_SECONDS.fullmatch(seconds):
             fields['duration_secs']=seconds
-    for alias in ('backdrop','backdrop_path','backdrop-path','fanart'):
+    for alias in ('backdrop','backdrop_path','backdrop-path','fanart','tvg-backdrop','tvg-fanart','background'):
         if attrs.get(alias):
             backdrop=provider_url(attrs[alias],source_url,limit=2048)
             if backdrop:
@@ -284,9 +284,9 @@ def m3u_epg_sources(header, source_url=None):
     # attribute. The tokenizer skips complete quoted values intact.
     for match in ATTR.finditer(header,len('#EXTM3U')):
         key,double,single,bare=match.groups()
-        if key.lower() not in ('url-tvg','x-tvg-url','tvg-url','epg-url'):continue
+        if key.lower() not in ('url-tvg','x-tvg-url','tvg-url','epg-url','xmltv-url','url-epg','x-epg-url'):continue
         value=next(x for x in (double,single,bare) if x is not None)
-        for raw in value.split(','):
+        for raw in re.split(r',|;(?=\s*https?://)',value,flags=re.I):
             url=provider_url(raw,source_url)
             if url and url not in urls:urls.append(url)
             if len(urls)>=8:return urls
