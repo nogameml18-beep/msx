@@ -31,3 +31,12 @@ assert.equal(c.wvOta.progress,45);
 c.wvOtaStatus({detail:{state:'denied'}});
 assert.equal(c.wvOta.busy,false);
 assert.match(c.wvOta.message,/Permita instalar/);
+
+// A startup check should never launch the installer without an explicit click.
+let automatic=[];
+c.wvOtaCheck=(code,auto)=>automatic.push([code,auto]);
+c.wvOta.busy=false;c.wvOta.installing=false;c.wvOta.release=null;
+c.wvOtaAutoStart();
+assert.deepEqual(automatic,[[10,true]]);
+c.wvOtaAutoStart();
+assert.equal(automatic.length,1,'startup verification must not spam');

@@ -112,7 +112,7 @@ class ManifestCache:
         finally:
             with self.lock:
                 self.url, self.release = url, info
-                self.expires = self.clock() + (300 if info else 30)
+                self.expires = self.clock() + (60 if info else 30)
                 self.job = None
                 ready.set()
 

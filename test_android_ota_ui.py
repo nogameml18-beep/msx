@@ -31,6 +31,12 @@ class AndroidOtaUiTests(unittest.TestCase):
         page.goto(self.origin+'/tv'+suffix)
         expect(page.locator('#catalog')).to_be_visible(timeout=15000)
         expect(page.locator('#wvHomePreload')).to_have_count(0)
+        # Automatic prompt is intentionally deferred for the existing manual
+        # Settings tests; a separate test exercises startup confirmation.
+        prompt=page.get_by_role('dialog',name='Nova versão disponível')
+        if page.evaluate("!!window.WhoVisionNative && window.WhoVisionNative.getAppVersion().selfUpdateEnabled") and getattr(self,'expect_auto',False):
+            expect(prompt).to_be_visible(timeout=8000)
+            prompt.get_by_role('button',name='Agora não').click()
         control=page.locator('#settingsShortcut')
         if portrait:
             control.tap()
@@ -42,6 +48,7 @@ class AndroidOtaUiTests(unittest.TestCase):
     def test_install_release_and_progress_on_touch_and_dpad(self):
         for portrait in (True,False):
             with self.subTest(portrait=portrait):
+                self.expect_auto=True
                 page=self.app(portrait)
                 def ota(route):
                     self.assertTrue(route.request.url.endswith('?versionCode=10'))
@@ -93,3 +100,37 @@ class AndroidOtaUiTests(unittest.TestCase):
         self.appear(p,True)
         expect(p.locator('#wvAndroidUpdate')).to_have_count(0)
         p.close()
+
+    def test_startup_prompt_accept_and_defer_without_forced_install(self):
+        for portrait in (True,False):
+            with self.subTest(portrait=portrait):
+                page=self.app(portrait);requests=[]
+                def ota(route):
+                    requests.append(route.request.url)
+                    route.fulfill(json=dict(MANIFEST,available=True,updateAvailable=True,
+                        latestVersionCode=11,latestVersionName='1.1.1'))
+                page.route('**/api/android/version?*',ota)
+                page.goto(self.origin+'/tv')
+                prompt=page.get_by_role('dialog',name='Nova versão disponível')
+                expect(prompt).to_be_visible(timeout=10000)
+                expect(prompt).to_contain_text('1.1.1')
+                self.assertEqual(requests,[requests[0]])
+                self.assertIsNone(page.evaluate('window.wvRequestedInstall||null'))
+                later=prompt.get_by_role('button',name='Agora não')
+                if portrait:later.tap()
+                else:
+                    expect(later).to_be_focused()
+                    page.keyboard.press('Enter')
+                expect(prompt).to_have_count(0)
+                self.assertIsNone(page.evaluate('window.wvRequestedInstall||null'))
+                page.reload()
+                expect(prompt).to_be_visible(timeout=10000)
+                install=prompt.get_by_role('button',name='Atualizar agora')
+                if portrait:install.tap()
+                else:
+                    page.keyboard.press('ArrowRight');expect(install).to_be_focused()
+                    page.keyboard.press('Enter')
+                self.assertEqual(page.evaluate('window.wvRequestedInstall'),[MANIFEST['apkUrl'],MANIFEST['sha256']])
+                page.evaluate("document.dispatchEvent(new CustomEvent('whovision-update-status',{detail:{state:'downloading',progress:47}}))")
+                expect(prompt.get_by_role('status')).to_contain_text('47%')
+                page.close()
