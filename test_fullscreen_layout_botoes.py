@@ -469,9 +469,9 @@ class LandscapeGeometryTests(unittest.TestCase):
         self.assertIn('flex-wrap:nowrap', head)
         title = self.rule('#play.wvFsTarget .wvLiveDrawerHead h2')
         self.assertIn('white-space:normal', title)
-        # Sem setas de controle remoto no celular.
+        # Setas de categoria agora sao tocaveis no celular.
         arrows = self.rule('.wvLiveDrawerHead .wvGuideArrow')
-        self.assertIn('display:none', arrows)
+        self.assertIn('display:flex', arrows)
         # ASSISTINDO em fluxo, sem sobrepor o nome.
         badge = self.rule('#play.wvFsTarget .wvLiveWatching')
         self.assertIn('position:static', badge)

@@ -179,8 +179,37 @@ body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead button{
  flex:0 0 auto;min-width:38px;min-height:38px}
 body.wvPhoneDevice #play.wvFsTarget .wvGuideCatsBtn{
  min-height:38px;padding:6px 12px;font-size:13px}
-body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead .wvGuideArrow{
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead .wvGuideArrow{display:flex;
+ align-items:center;justify-content:center;width:36px;min-width:36px;padding:0;
+ background:#242033;border:1px solid #53416f;border-radius:10px;font-size:18px}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead{
+ flex-wrap:wrap;gap:5px}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead h2{
+ display:block;flex:1 1 0;overflow-wrap:break-word;overflow:visible;
+ font-size:15px;line-height:1.25;max-height:none}
+body.wvPhoneDevice #play.wvFsTarget .wvGuideCategoryCount{
+ display:block;font-size:10px;font-weight:500;color:#c2b5d4;margin-top:2px}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead button[aria-label="Fechar lista de canais"]{
+ position:absolute;left:-45px;top:12px;width:40px;min-width:40px;border-radius:50%;
+ background:rgba(10,10,15,.72)}
+body.wvPhoneDevice #play.wvFsTarget .wvGuideCatsBtn{
+ display:block;flex:0 0 100%;min-height:32px;padding:5px 8px;margin:2px 0 0;
+ background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.14)}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer{
+ width:44%;max-width:44%;min-width:0;padding:10px 12px;
+ background:rgba(16,13,23,.96);border-left:1px solid #49345f;overflow:visible}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer.wvGuideCatsOpen .wvGuideCats{
+ flex:1 1 auto;min-height:0;max-height:none;margin:6px 0;overflow:auto}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer.wvGuideCatsOpen .wvQuickRows{
  display:none}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer .wvQuickRows[aria-busy=true]{
+ opacity:.35;pointer-events:none}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer .wvQuickRows[hidden]{
+ display:none!important}
+body.wvPhoneDevice #play.wvFsTarget .wvQuickChannel{
+ border-radius:9px;background:rgba(255,255,255,.045);min-height:48px}
+body.wvPhoneDevice #play.wvFsTarget .wvQuickChannel[aria-current=true]{
+ background:#33244a;border-color:#7954ad}
 body.wvPhoneDevice #play.wvFsTarget .wvGuideCats{
  max-height:46%;overflow-y:auto;-webkit-overflow-scrolling:touch;
  touch-action:pan-y;flex:0 1 auto}
@@ -212,7 +241,7 @@ body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerProgram{
  display:block;font-size:12px;white-space:nowrap;overflow:hidden;
  text-overflow:ellipsis;color:#b9b2c9}
 body.wvPhoneDevice #play.wvFsTarget .wvLiveWatching{
- position:static;flex:0 0 auto;margin-left:6px;font-size:10px;
+ position:static;flex:0 0 auto;margin-left:6px;font-size:9px;
  padding:2px 6px;border-radius:4px}
 /* Qualidade/zoom/diagnostico: dialogo inteiro, toque direto. */
 body.wvPhoneDevice #play.wvFsTarget .wvQualityDialog{
@@ -282,6 +311,42 @@ body.wvPhoneDevice #play.cinemaIdle.wvOsdTouch .premiumTransport{
 body.wvPhoneDevice #play.cinemaIdle.wvOsdTouch .wvLiveFullBack{
  pointer-events:auto}
 body.wvPhoneDevice #play.wvLiveMode .wvLiveHints{display:none}
+/* ===== Home mobile: cartazes 2:3 sem numeral gigante, nomes de duas linhas ===== */
+@media(max-width:900px) and (orientation:portrait) and (pointer:coarse){
+ body.wvHome.wv-mobile-portrait #catalog #content .wvHomeView .homeRankings .rankRail{
+  grid-auto-columns:calc((100vw - 56px)/3)!important;
+  column-gap:9px!important;padding:5px 16px 9px!important;margin:0 -16px!important}
+ body.wvHome.wv-mobile-portrait #catalog #content .wvHomeView .homeRankings .rankRail .tile{
+  width:100%!important;min-width:0!important;max-width:100%!important;
+  padding:0!important;margin:0!important;overflow:hidden!important;outline:none!important}
+ body.wvHome.wv-mobile-portrait #catalog #content .wvHomeView .homeRankings .rankRail .tile:focus-visible{
+  outline:2px solid #b78af9!important;outline-offset:-2px!important}
+ body.wvHome.wv-mobile-portrait #catalog #content .wvHomeView .homeRankings .rankRail .tile .poster{
+  width:100%!important;margin:0!important;overflow:hidden!important;
+  height:auto!important;min-height:0!important;max-height:none!important;
+  aspect-ratio:2/3;background:#171321!important;border-radius:9px!important}
+ body.wvHome.wv-mobile-portrait #catalog #content .wvHomeView .homeRankings .rankRail .tile .poster:before{
+  content:'';display:block;padding-top:150%}
+ body.wvHome.wv-mobile-portrait #catalog #content .wvHomeView .homeRankings .rankRail .tile .rank{display:none!important}
+ body.wvHome.wv-mobile-portrait #catalog #content .wvHomeView .homeRankings .rankRail .tile .name{
+  width:100%!important;max-width:100%!important;margin:0!important;padding:0 1px!important;
+  font-size:13px!important;line-height:17px!important;height:34px!important;
+  min-height:34px!important;max-height:34px!important;margin-top:6px!important;
+  white-space:normal!important;overflow:hidden!important;text-align:left!important;
+  display:-webkit-box!important;-webkit-box-orient:vertical!important;-webkit-line-clamp:2!important}
+ body.wvHome.wv-mobile-portrait #content .homeSection{margin:0 0 12px!important}
+ body.wvHome.wv-mobile-portrait #content .homeSection>h2{
+  font-size:20px!important;line-height:1.2;padding:0 0 4px!important}
+ body.wv-mobile-portrait.wvUnifiedLive .wvLivePhoneFilters button:first-child{
+  font-size:15px;min-height:44px;font-weight:700}
+ body.wv-mobile-portrait .wvLiveCategorySheet{
+  display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden}
+ body.wv-mobile-portrait .wvLiveCategoryRows{
+  min-height:0;flex:1 1 auto;overflow-y:auto;-webkit-overflow-scrolling:touch}
+ body.wv-mobile-portrait .wvLiveCategoryRows small,
+ body.wv-mobile-portrait .wvUnifiedShell .categoryButton small{
+  font-size:12px!important;font-weight:500}
+}
 /* ===== Preview mobile: so icones, sem botao textual ===== */
 body.wvPhoneDevice .wvUnifiedActions button.wvIconBtn,
 body.wvPhoneDevice .wvLivePhoneFilters button.wvIconBtn{
@@ -416,6 +481,12 @@ RUNTIME = """
      root.classList.contains('wvLiveDocked')||
      !root.contains(e.target))return;
   if(interactive(e.target,root)){showOsd();return}
+  var drawer=document.getElementById('wvLiveChannelDrawer');
+  if(drawer){
+   var close=drawer.querySelector('[aria-label="Fechar lista de canais"]');
+   if(close){close.click();root.classList.remove('wvPanelOpen');clearTimeout(osdTimer);
+    hideOsd();if(e.preventDefault)e.preventDefault();if(e.stopPropagation)e.stopPropagation();return}
+  }
   if(root.classList.contains('wvOsdTouch')){clearTimeout(osdTimer);hideOsd()}
   else showOsd();
  },true);
@@ -483,7 +554,12 @@ RUNTIME = """
     Em retrato o fullscreen e overlay girado fora do nativo; o
     nativo so entra em paisagem real (ai nao precisa girar). */
  var fullWanted=false,nativeLandscape=false,suppressExit=false,
-     nativeTried=false;
+     nativeTried=false,nativeWindowActive=false;
+ function setNativeWindow(active){
+  var api=window.WhoVisionNative;
+  if(!api||typeof api.setLiveFullscreen!=='function')return false;
+  try{return api.setLiveFullscreen(active)===true}catch(e){return false}
+ }
  function lockLandscape(){
   bridge(['setOrientation','requestOrientation','lockOrientation',
           'setScreenOrientation'],'landscape');
@@ -516,7 +592,7 @@ RUNTIME = """
  }
  function enterNativeLandscape(){
   var root=play();
-  if(!root||portrait()||nativeFs()||nativeTried)return;
+  if(!root||portrait()||nativeFs()||nativeTried||nativeWindowActive)return;
   nativeTried=true;
   var req=root.requestFullscreen||root.webkitRequestFullscreen||
    root.mozRequestFullScreen||root.msRequestFullscreen;
@@ -551,6 +627,7 @@ RUNTIME = """
   if(!phone())return;
   fullWanted=true;nativeLandscape=false;suppressExit=false;
   nativeTried=false;
+  nativeWindowActive=setNativeWindow(true);
   var root=play();
   document.body.classList.add('wvFsActive');
   if(root)root.classList.add('wvFsFill','wvFsTarget');
@@ -559,7 +636,7 @@ RUNTIME = """
   /* Bridge/lock podem girar a activity; se girar, o resize cai
      na paisagem real. Em retrato NAO chama requestFullscreen:
      era isso que anulava a rotacao CSS (UA !important). */
-  lockLandscape();
+  if(!nativeWindowActive)lockLandscape();
   settleLandscape();
   setTimeout(settleLandscape,400);
   setTimeout(settleLandscape,1100);
@@ -578,7 +655,8 @@ RUNTIME = """
     if(pq&&pq.catch)pq.catch(function(){});
    }
   }catch(e){}
-  unlockOrientation();
+  if(nativeWindowActive){setNativeWindow(false);nativeWindowActive=false}
+  else unlockOrientation();
   exitNative();
   setTimeout(function(){lastCheck=0;checkBuild()},300);
   [60,250,600].forEach(function(delay){
@@ -621,6 +699,17 @@ RUNTIME = """
  document.addEventListener('fullscreenchange',onFullChange);
  document.addEventListener('webkitfullscreenchange',onFullChange);
  window.addEventListener('resize',settleLandscape);
+ window.addEventListener('pagehide',function(){
+  if(nativeWindowActive){setNativeWindow(false);nativeWindowActive=false}
+ });
+ // Safety: if playback was stopped by another route, restore system bars.
+ setInterval(function(){
+  if(nativeWindowActive&&fullWanted){
+   var root=play();
+   if(root&&(root.classList.contains('hidden')||root.classList.contains('wvLiveDocked')))
+    window.wvMobileExitFull();
+  }
+ },700);
  window.addEventListener('orientationchange',function(){
   setTimeout(settleLandscape,200);
  });
@@ -809,6 +898,7 @@ def apply(html):
         ".catch(function(){clearTimeout(wvGuideLoadingTimer);"
         "if(p.isConnected&&run===serial)"
         "{title.textContent=target.name||'Ao vivo';"
+        "if(document.body.classList.contains('wvPhoneDevice')){list.hidden=true;list.removeAttribute('aria-busy');currentData=null;}"
         "msg.textContent='N\u00e3o foi poss\u00edvel carregar canais.'}})")
     # Guia rolavel por toque alem da primeira janela de 50: o scroll
     # anexa a proxima janela sem resetar posicao nem foco.
@@ -842,6 +932,24 @@ def apply(html):
         "list.scrollTop+list.clientHeight>=list.scrollHeight-240)"
         "listWindow(windowEnd,true)});\n"
         " render(available);return true\n}\nfunction liveOsdDrawerKey")
+    # Mobile: category label is data, not a string with a big count suffix.
+    html = _once(html,
+        "categoryTrigger.textContent=catTitle.textContent+(pending||pageCat&&(pageCat.next!=null||pageCat.cursor>0)?'':' '+total);",
+        "categoryTrigger.textContent=catTitle.textContent;")
+    html = _once(html,
+        "title.textContent=(data.name||'Ao vivo')+' · '+(data.total||data.groups.length)+' canais';",
+        "title.textContent=data.name||'Ao vivo';"
+        "if(document.body.classList.contains('wvPhoneDevice'))"
+        "title.appendChild(el('small','wvGuideCategoryCount',String(data.total==null?data.groups.length:data.total)+' canais'));"
+        "else title.textContent+=' · '+(data.total||data.groups.length)+' canais';"
+        "list.removeAttribute('aria-busy');list.hidden=false;")
+    # Do not allow tuning a channel from the old category while a network load is pending.
+    html = _once(html,
+        "var run=++serial;selectedCat=target.id;title.textContent=target.name||'Ao vivo';msg.textContent='';",
+        "var run=++serial;selectedCat=target.id;title.textContent=target.name||'Ao vivo';msg.textContent='';"
+        "if(document.body.classList.contains('wvPhoneDevice')){list.setAttribute('aria-busy','true');"
+        "p.classList.remove('wvGuideCatsOpen');var catsButton=p.querySelector('.wvGuideCatsBtn');"
+        "if(catsButton)catsButton.setAttribute('aria-expanded','false');}")
     # Preview/lista: 'Carregando canais...' nao sobrepoe a lista ja
     # pintada; so aparece quando ainda nao ha canal na tela.
     html = _once(
@@ -851,4 +959,20 @@ def apply(html):
         "  display(false);\n  if(cat&&!data[key]){\n"
         "   status.textContent='Carregando canais\u2026';"
         "status.hidden=!!currentGroups.length;")
+    html = _once(html,
+        "wvCatalogPosterFallback(i,slot).then(function(url){",
+        "wvCatalogPosterFallback(i,slot,false,eager?5:2).then(function(url){")
+    html = _once(html,
+        "var placeholder=homeCoverPlaceholder(slot,i),candidates=homePosterOptions(i),n=0,triedFallback=false;",
+        "var placeholder=homeCoverPlaceholder(slot,i),candidates=homePosterOptions(i),n=0,triedFallback=false;"
+        "var wvCoverRetry=0,wvCoverRev=rev,wvCoverOwner=profileDevice,wvCoverToken=token,wvCoverProfile=profileId;")
+    html = _once(html,
+        "wvMarkMissingCover(placeholder);if(onFailure)onFailure(i)",
+        "wvMarkMissingCover(placeholder);if(onFailure)onFailure(i);"
+        "if(document.body.classList.contains('wvPhoneDevice')&&homeView()&&wvCoverRetry<2){"
+        "var attempt=++wvCoverRetry;setTimeout(function(){"
+        "if(attempt!==wvCoverRetry||wvCoverRev!==rev||wvCoverOwner!==profileDevice||"
+        "wvCoverToken!==token||wvCoverProfile!==profileId||!homeView()||!wvPosterAttached(img)||img.naturalWidth>0)return;"
+        "var r=slot.getBoundingClientRect();if(r.bottom<0||r.top>innerHeight+160||r.right<0||r.left>innerWidth+80)return;"
+        "triedFallback=false;fetchFallback()},attempt===1?4500:31000)}")
     return html
