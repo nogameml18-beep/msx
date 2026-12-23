@@ -17,6 +17,7 @@ import parental_control as parental
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
+import host_routing
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
 import profile_cloud
@@ -13878,7 +13879,7 @@ ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace('</head>',TV_WEBOS_LEGACY_
 # The public portal QR contains a constant first-party address only; no ID,
 # MAC, pairing PIN, session token, or password is embedded in the TV HTML.
 ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace(
-    'WV_ENTRY_PORTAL_QR', pix_payload.qr_svg_base64('https://tv.whovision.online/admin'))
+    'WV_ENTRY_PORTAL_QR', pix_payload.qr_svg_base64('https://'+host_routing.PANEL_HOST+'/admin'))
 ASSETS['msx-tv.html'] = with_sync_screen(with_android_ota(with_movie_details(ASSETS['msx-tv.html'])))
 ASSETS['msx-tv.html'] = ASSETS['msx-tv.html'].replace('</head>', '<script>'+ARTWORK_QUEUE_SCRIPT+'</script></head>',1)
 ASSETS['tv-layout-legacy.html'] = ASSETS['msx-tv.html']
@@ -14626,6 +14627,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Vary',', '.join({'origin':'Origin','user-agent':'User-Agent'}.get(name,name) for name in vary if name))
         else:self.send_header('Cache-Control',headers.get('Cache-Control','private, no-store' if entry_path.startswith(('/api/','/admin')) and entry_path!='/api/android/version' else 'no-store'))
         self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer')
+        _https=host_routing.surface(self.headers.get('Host','')) is not None or self.headers.get('X-Forwarded-Proto','').lower()=='https'
+        for _k,_v in host_routing.security_headers(entry_path,_https).items():
+            if _k not in ('X-Content-Type-Options','Referrer-Policy') and _k.lower() not in {h.lower() for h in headers}:self.send_header(_k,_v)
         for k,v in (headers or {}).items():
             if k.lower()=='cache-control':continue
             if not private_entry or k.lower() not in ('pragma','expires','vary'):self.send_header(k,v)
@@ -16020,6 +16024,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         path=urlsplit(self.path).path
+        if self.host_gate(path):return
         if not path.startswith(TV_NATIVE_PREFIX):
             return self.send(404,{'error':'Não encontrado'})
         try:
@@ -16047,6 +16052,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         path=urlsplit(self.path).path
+        if self.host_gate(path):return
         if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
         if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
             return self.do_GET()
@@ -16542,9 +16548,35 @@ class Handler(BaseHTTPRequestHandler):
         except profile_cloud.Problem as err:
             return self.send(err.status,{'error':str(err)},headers={'Vary':'Authorization'})
 
+    def host_gate(self,path):
+        # Painel e aplicativo em domínios separados; host desconhecido
+        # (local/preview/Railway) segue sem restrição.
+        hosts=self.headers.get_all('Host',[])
+        verdict=host_routing.decision(hosts[0] if len(hosts)==1 else '',path,self.command)
+        if verdict is None:return False
+        kind,target=verdict
+        if kind=='redirect':
+            query=urlsplit(self.path).query
+            self.send(302,b'',headers={'Location':target+(('?'+query) if query else '')})
+        else:
+            self.send(404,{'error':'Não encontrado'})
+        return True
     def do_GET(self):
         try:
             path=urlsplit(self.path).path
+            if self.host_gate(path):return
+            _surface=host_routing.surface(self.headers.get('Host',''))
+            if path=='/robots.txt':return self.send(200,host_routing.ROBOTS,'text/plain; charset=utf-8')
+            if path=='/sitemap.xml':return self.send(200,host_routing.sitemap(_surface),'application/xml; charset=utf-8')
+            if path=='/' and _surface:return self.send(200,host_routing.landing_html(_surface),'text/html; charset=utf-8')
+            if path=='/download':
+                info=android_version()
+                version=info.get('versionName') or ''
+                url=info.get('apkUrl') or ''
+                detail=('Versão '+str(version)+'. ') if version else ''
+                link=('<p><a href="'+url+'">Baixar WhoVision para Android</a></p>') if url.startswith('https://') else '<p>Download temporariamente indisponível.</p>'
+                page='<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Download oficial</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#07080b;color:#f5f5f7;font:16px system-ui,Arial,sans-serif}main{max-width:560px;padding:32px;text-align:center}p{color:#b9b9c4;line-height:1.6}a{display:inline-block;padding:12px 20px;border-radius:999px;background:linear-gradient(105deg,#6d28d9,#d946ef);color:#fff;text-decoration:none;font-weight:700}</style><main><h1>Download oficial WhoVision</h1><p>'+detail+'Aplicativo oficial para Android e Fire TV. Instale apenas a partir desta página oficial.</p>'+link+'</main></html>'
+                return self.send(200,page,'text/html; charset=utf-8')
             if path=='/api/device/network-probe':return self.serve_network_probe()
             if path.startswith(TV_MEDIA_PREFIX):return self.serve_tv_media(path)
             if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
@@ -17153,6 +17185,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.body_reservation=0
 
     def _dispatch_post(self):
+        if self.host_gate(urlsplit(self.path).path):return
         if PUBLIC_ORIGINS:
             try:self.origin()
             except PermissionError:return self.send(403,{'error':'Domínio não autorizado'})
