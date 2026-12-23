@@ -579,10 +579,13 @@ class CatalogJobs:
         else:
             with self.opener(url) as stream:yield stream
 
-    def _recover_guide_sources(self,owner,revision,storage):
+    def _recover_guide_sources(self,owner,revision,storage,*,revalidate_empty=False):
         """Repair only the missing header metadata of an active legacy revision.
         Read one line, never reimport or follow streams. A valid empty header
         persists an encrypted [] marker; errors retry after a bounded cooldown.
+        With revalidate_empty, a legacy [] marker is re-read once per
+        cooldown instead of perpetuating 'no guide' forever when the
+        provider header gained url-tvg after the import.
         """
         key=(owner,revision)
         with self._guide_lock:
@@ -604,7 +607,8 @@ class CatalogJobs:
                 active=self.store._active(db,owner)
                 if not active or active['id']!=revision or self._removed_owner(db,owner):return []
                 recovered=existing(db)
-                if recovered is not None:success=True;return recovered
+                if recovered or (recovered is not None and not revalidate_empty):
+                    success=True;return recovered
                 row=db.execute('SELECT source FROM m3u_refresh_sources WHERE owner=? AND revision=?',(owner,revision)).fetchone()
                 if not row:return []
                 source=self.vault.open(row[0],'m3u:'+owner+':'+revision)
@@ -629,10 +633,17 @@ class CatalogJobs:
                 db.execute('BEGIN IMMEDIATE')
                 active=self.store._active(db,owner)
                 if not active or active['id']!=revision or active['storage_id']!=storage or self._removed_owner(db,owner):return []
-                db.execute('INSERT OR IGNORE INTO catalog_epg_sources VALUES (?,?)',
-                    (storage,self.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
+                if valid:
+                    # Revalidacao substitui o marcador [] legado.
+                    db.execute('INSERT OR REPLACE INTO catalog_epg_sources VALUES (?,?)',
+                        (storage,self.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
+                else:
+                    db.execute('INSERT OR IGNORE INTO catalog_epg_sources VALUES (?,?)',
+                        (storage,self.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
                 result=existing(db)
-            success=True
+            # Header ainda sem guia: cooldown antes de reler de novo,
+            # em vez de sucesso permanente ou leitura a cada pedido.
+            success=bool(valid) or not revalidate_empty
             return result or []
         except (ValueError,OSError,RuntimeError,sqlite3.Error,UnicodeError):
             return []
@@ -666,6 +677,11 @@ class CatalogJobs:
                         except ValueError:derived=''
                     if derived:sources=[derived]
         if sources is None and not cached_only:sources=self._recover_guide_sources(owner,revision,storage)
+        elif sources is not None and not sources and not cached_only:
+            # Marcador [] legado nao perpetua: reler so a linha do
+            # header (cooldown no recover) por url-tvg novo.
+            sources=self._recover_guide_sources(
+                owner,revision,storage,revalidate_empty=True)
         now=int(time.time() if now is None else now)
         zone=viewer_zone(timezone_name,offset_minutes)
         # Cache a fixed UTC week-shaped window even when consecutive requests
@@ -674,11 +690,18 @@ class CatalogJobs:
         diagnostics={}
         rows=self.xmltv.get(owner,revision,sources,tvg_id,names,start,end,diagnostics=diagnostics,
                             **({"cached_only":True} if cached_only else {})) if sources else []
-        # Safe match diagnosis only: source count, tvg-id, rank. No URL,
-        # credential or programme content ever reaches the log.
-        _LOG.info('epg_match feeds=%s tvg_id=%r rank=%s rows=%s',
-                  diagnostics.get('feeds',0),(tvg_id or '')[:80],
-                  diagnostics.get('rank',0),len(rows))
+        # Safe match diagnosis only: source count, tvg-id, rank,
+        # reason. No URL, credential or programme content in log.
+        # Vazio sobe para WARNING (nivel padrao) com o motivo, para
+        # Band/SBT sem guia nao ficar invisivel no Railway.
+        _log=_LOG.info if rows else _LOG.warning
+        _log('epg_match channel=%r feeds=%s tvg_id=%r rank=%s rows=%s '
+             'reason=%s cached_only=%s',
+             str(names[0] if names else '')[:60],
+             diagnostics.get('feeds',0),(tvg_id or '')[:80],
+             diagnostics.get('rank',0),len(rows),
+             diagnostics.get('reason','no_source' if not sources else '?'),
+             bool(cached_only))
         if day:return day_schedule(rows,now,zone,day_count)
         return [labels(row,zone) for row in rows if row['end']>now][:8]
 

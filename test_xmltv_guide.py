@@ -120,7 +120,7 @@ class XmltvTests(unittest.TestCase):
         self.assertEqual(guide.cache,{})
         self.assertFalse(guide.revoked_flights)
 
-    def test_empty_header_is_negatively_marked_and_never_refetched(self):
+    def test_empty_header_marker_revalidates_with_cooldown(self):
         from catalog_jobs import CatalogJobs
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -134,8 +134,13 @@ class XmltvTests(unittest.TestCase):
             try:
                 jobs.enqueue('device',source);self.assertTrue(jobs.process_one())
                 rev=jobs.store.summary('device')['version']
+                # Marcador [] legado revalida so a linha do header
+                # uma vez por cooldown (nao perpetua sem guia, nao
+                # rele a lista a cada pedido).
                 self.assertEqual(jobs.m3u_epg('device',rev,1),[])
-                self.assertEqual(calls,[source])
+                self.assertEqual(calls,[source,source])
+                self.assertEqual(jobs.m3u_epg('device',rev,1),[])
+                self.assertEqual(calls,[source,source])
                 with jobs.store.connect() as db:db.execute('DELETE FROM catalog_epg_sources')
                 self.assertEqual(jobs.m3u_epg('device',rev,1),[])
                 self.assertEqual(jobs.m3u_epg('device',rev,1),[])

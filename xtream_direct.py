@@ -14,6 +14,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import threading
@@ -40,6 +41,7 @@ SAFE_ID = re.compile(r'^[0-9]{1,18}$')
 SAFE_EXT = re.compile(r'^[a-zA-Z0-9]{1,8}$')
 
 _ACTOR_SCAN_SLOTS = threading.BoundedSemaphore(2)
+_LOG = logging.getLogger(__name__)
 
 def source_from_m3u(url):
     """Recognize only standard Xtream URL; return None for ordinary M3U."""
@@ -381,7 +383,13 @@ class XtreamDirect:
                 elif len(raw)<=self.cache_bytes:
                     while self.cache and self.used+len(raw)>self.cache_bytes:
                         _,(_,evicted)=self.cache.popitem(last=False);self.used-=len(evicted);self.metrics['evictions']+=1
-                    self.cache[key]=(time.monotonic(),raw);self.used+=len(raw)
+                    stamp=time.monotonic()
+                    if action in ('get_simple_data_table','get_short_epg') \
+                            and not self._guide_listings(parsed):
+                        # EPG vazio transitorio nao fica 12 min no
+                        # cache: expira em ~45s e revalida a fonte.
+                        stamp-=720-45
+                    self.cache[key]=(stamp,raw);self.used+=len(raw)
                 flight['raw']=raw
             success=True
             return parsed
@@ -1093,7 +1101,7 @@ class XtreamDirect:
                     continue
         return result
 
-    def _xmltv_programs(self,owner,revision,source,item,now=None):
+    def _xmltv_programs(self,owner,revision,source,item,now=None,diagnostics=None):
         raw=item.get('_provider_metadata',{})
         tvg_id=next((str(raw[k]).strip()[:512] for k in ('epg_channel_id','tvg_id','tvg-id') if isinstance(raw.get(k),(str,int)) and str(raw[k]).strip()),'')
         names=tuple(dict.fromkeys(v[:512] for v in (raw.get('tvg_name'),raw.get('tvg-name'),raw.get('name'),item['name']) if isinstance(v,str) and v.strip()))
@@ -1101,7 +1109,8 @@ class XtreamDirect:
         url=source['base']+'/xmltv.php?'+urlencode(source['auth'])
         now=int(time.time() if now is None else now)
         start=(now//86400-1)*86400
-        return self.xmltv.get(owner,revision,[url],tvg_id,names,start,start+10*86400)
+        return self.xmltv.get(owner,revision,[url],tvg_id,names,start,start+10*86400,
+                              diagnostics=diagnostics)
 
     def epg(self,owner,revision,source,category,ident,*,now=None):
         item=self.resolve_item(owner,revision,source,'live',category,ident,provider_metadata=True)
@@ -1141,10 +1150,23 @@ class XtreamDirect:
                 'end_label':str(entry.get('end') or entry.get('stop') or '')[:40]})
         # Expired short results or only future programmes cannot represent the
         # actual current channel. One shared XMLTV feed lookup can fill gaps.
+        diagnostics={}
         if not any(row['start']<=now<row['end'] for row in results.values()):
-            for row in self._xmltv_programs(owner,revision,source,item,now):
+            for row in self._xmltv_programs(owner,revision,source,item,now,
+                                            diagnostics=diagnostics):
                 if row['end']>now:results.setdefault((row['start'],row['end']),labels(row,timezone.utc))
-        return sorted(results.values(),key=lambda row:(row['start'],row['end']))[:8]
+        rows=sorted(results.values(),key=lambda row:(row['start'],row['end']))[:8]
+        if not rows:
+            # Diagnostico seguro (sem URL/credencial): canal sem
+            # guia nao fica invisivel no log do servidor.
+            _LOG.warning('epg_match channel=%r feeds=%s tvg_id=%r rank=%s '
+                         'rows=0 reason=%s source=xtream',
+                         str(item.get('name') or '')[:60],
+                         diagnostics.get('feeds',1),
+                         bool(diagnostics.get('tvg_id')),
+                         diagnostics.get('rank',0),
+                         diagnostics.get('reason','no_match'))
+        return rows
 
     @staticmethod
     def _guide_zone(value):
