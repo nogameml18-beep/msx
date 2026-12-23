@@ -162,4 +162,43 @@ def apply(html):
         "if(rev===version)wvCatCacheWrite(key,data);return data})\n"
         "}",
     )
+
+    # --- Primeira pagina M3U tambem instantanea (mesmo SWR) ---
+    # Antes so o caminho Xtream (directPost) pintava do cache; a
+    # lista M3U buscava a categoria na rede a cada troca e segurava
+    # 'Carregando canais...'. So live, primeira pagina, sem busca e
+    # fora do MSX (filtro parental nao entra na chave).
+    html = _once(
+        html,
+        "function pageV3(kind,category,q,cursor,lim){"
+        "var args={token:token,version:v3.version,after:cursor||0,"
+        "limit:Math.min(WV_CLIENT_PAGE,lim||WV_CLIENT_PAGE)};"
+        "if(kind)args.kind=kind;if(category)args.category=category;"
+        "if(q)args.query=q;"
+        "if(msxCinema){args.parental_filter=true;"
+        "if(msxRestrictedLabel(category))args.adult_category=true}"
+        "return post('catalog/page',args).then(function(d)"
+        "{d.items=d.items.map(function(i)"
+        "{i.group=i.category;i.version=d.version;return i});return d})}",
+        "function pageV3(kind,category,q,cursor,lim){"
+        "var args={token:token,version:v3.version,after:cursor||0,"
+        "limit:Math.min(WV_CLIENT_PAGE,lim||WV_CLIENT_PAGE)};"
+        "if(kind)args.kind=kind;if(category)args.category=category;"
+        "if(q)args.query=q;"
+        "if(msxCinema){args.parental_filter=true;"
+        "if(msxRestrictedLabel(category))args.adult_category=true}"
+        "var version=v3.version;"
+        "function fresh(){return post('catalog/page',args)}"
+        "function paint(d){d.items=d.items.map(function(i)"
+        "{i.group=i.category;i.version=d.version;return i});return d}"
+        "var key=!msxCinema&&kind==='live'&&!q&&!(cursor||0)?"
+        "wvCatCacheKey('page',{kind:kind,category:category,after:0}):'';"
+        "if(!key)return fresh().then(paint);"
+        "var cached=wvCatCacheRead(key);"
+        "if(cached){fresh().then(function(data)"
+        "{if(rev===version)wvCatCacheWrite(key,data)},function(){});"
+        "return Promise.resolve(paint(JSON.parse(JSON.stringify(cached))))}"
+        "return fresh().then(function(data)"
+        "{if(rev===version)wvCatCacheWrite(key,data);return paint(data)})}",
+    )
     return html

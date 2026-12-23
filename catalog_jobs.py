@@ -37,7 +37,7 @@ from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, S
 from source_vault import SourceVault, PREFIX
 from catalog_stream_encoding import CatalogEncodingReader
 from parental_categories import adult_category, adult_metadata
-from xmltv_guide import XmltvGuide, viewer_zone, day_bounds, day_schedule, labels
+from xmltv_guide import XmltvGuide, viewer_zone, day_bounds, day_schedule, labels, network_hint
 
 ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
 MAX_QUEUED = 10
@@ -662,6 +662,10 @@ class CatalogJobs:
             channel=self.store.epg_channel(db,owner,revision,seq)
             if not channel:raise ValueError('Canal indisponível nesta lista')
             storage,tvg_id,names=channel
+            # Ultimo nome e a categoria da lista: so entra como rede
+            # aberta declarada (network_hint), nunca como nome solto.
+            hint=network_hint(names[-1]) if names else ''
+            names=tuple(names[:-1])+((hint,) if hint else ())
             record=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
             sources=json.loads(self.vault.open(record[0],'epg:'+owner+':'+revision)) if record else None
             if sources is not None and not sources:

@@ -25,7 +25,7 @@ from datetime import datetime, time as day_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from provider_registry import base_url, credentials
-from xmltv_guide import XmltvGuide, labels
+from xmltv_guide import XmltvGuide, labels, merge_blocks, network_hint
 
 KINDS = {'live':('get_live_categories','get_live_streams','stream_id'),
          'movie':('get_vod_categories','get_vod_streams','stream_id'),
@@ -897,7 +897,8 @@ class XtreamDirect:
             ext=str(row.get('container_extension') or 'mp4') if kind=='movie' else ''
             if kind=='movie' and not SAFE_EXT.fullmatch(ext):raise ValueError('Extensão inválida')
             logo=_poster_reference(row,kind)
-            item={'id':ident,'kind':kind,'category':category,'name':str(row.get('name') or 'Sem título'),
+            item={'id':ident,'kind':kind,'category':category,'category_name':names[category],
+                  'name':str(row.get('name') or 'Sem título'),
                   'logo':logo,'token':self._token(owner,revision,kind,ident,ext)}
             if kind=='live':item['media_format']='m3u8' if source.get('output')=='m3u8' else 'ts'
             if media_meta and kind in ('movie','series'):
@@ -1105,6 +1106,10 @@ class XtreamDirect:
         raw=item.get('_provider_metadata',{})
         tvg_id=next((str(raw[k]).strip()[:512] for k in ('epg_channel_id','tvg_id','tvg-id') if isinstance(raw.get(k),(str,int)) and str(raw[k]).strip()),'')
         names=tuple(dict.fromkeys(v[:512] for v in (raw.get('tvg_name'),raw.get('tvg-name'),raw.get('name'),item['name']) if isinstance(v,str) and v.strip()))
+        # Categoria por emissora da lista ('⚡ GLOBO SUL') declara a
+        # rede da afiliada sem nome da rede no canal.
+        hint=network_hint(item.get('category_name'))
+        if hint and hint not in names:names=names+(hint,)
         # Derive XMLTV only from the registered Xtream account, never a client URL.
         url=source['base']+'/xmltv.php?'+urlencode(source['auth'])
         now=int(time.time() if now is None else now)
@@ -1338,7 +1343,8 @@ class XtreamDirect:
             start,end=midnight[n:n+2]
             def on_day(rows):
                 return [row for row in rows if row['start']<end and row['end']>start]
-            rows,on_full,on_short,on_xml=on_day(programs),on_day(full),on_day(short),on_day(xml)
+            rows,on_full,on_short,on_xml=(merge_blocks(on_day(programs),zone),
+                on_day(full),on_day(short),on_day(xml))
             # Tomorrow can legitimately begin with a show that started today.
             has_future=bool(rows) if n else future(rows)
             full_future=bool(on_full+on_xml) if n else future(on_full+on_xml)

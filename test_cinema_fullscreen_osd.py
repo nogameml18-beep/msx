@@ -65,9 +65,9 @@ class BundleTests(unittest.TestCase):
         # lista/nav/header vazando (video 22:24: titulo gigante,
         # EPG cortado, letterbox vertical).
         style = cinema_fullscreen_osd.STYLE
-        self.assertIn('#play.wvFsLandscape .wvLiveFullHead .wvLiveName',
+        self.assertIn('#play.wvFsTarget .wvLiveFullHead .wvLiveName',
                       style)
-        self.assertIn('font-size:24px', style)
+        self.assertIn('font-size:26px', style)
         self.assertIn('body.wvPhoneDevice.wvFsActive .mobileNav', style)
         self.assertIn('#play.wvFsFill', style)
         self.assertIn('width:100vh;height:100vw', style)

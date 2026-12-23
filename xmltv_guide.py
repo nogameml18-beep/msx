@@ -64,13 +64,43 @@ _NETWORKS={'band','sbt','record','globo','gazeta','cultura'}
 _SUBBRAND={'news','sports','esporte','esportes','kids','filmes',
     'series','agro','fm','radio','internacional','world','mais',
     'play','videos','fast','on','now','prime','premium'}
+# Marcas de afiliada com nome proprio que seguem a rede aberta
+# (RBS/RPC/EPTV/NSC/Inter TV sao afiliadas Globo; o feed exato da
+# afiliada, quando existe, continua vencendo pelo rank maior).
+_AFFILIATE_NETWORK={'rbs':'globo','rpc':'globo','eptv':'globo',
+    'nsc':'globo','anhanguera':'globo','morena':'globo',
+    'liberal':'globo','verdes':'globo','mirante':'globo',
+    'asabranca':'globo','clube':'globo','fronteira':'globo'}
 
 
 def _network_base(tokens):
-    if len(tokens)>1 and tokens[0] in _NETWORKS and not any(
+    if len(tokens)>1 and not any(
             t in _SUBBRAND or t.isdigit() for t in tokens[1:]):
-        return [tokens[0]]
+        if tokens[0] in _NETWORKS:
+            return [tokens[0]]
+        if tokens[0] in _AFFILIATE_NETWORK:
+            return [_AFFILIATE_NETWORK[tokens[0]]]
+        if tokens[:2]==['inter','tv'] or tokens[:2]==['tv','anhanguera']:
+            return ['globo']
     return tokens
+
+
+def network_hint(category):
+    """Rede aberta declarada na categoria da lista, ou ''.
+
+    Categorias reais do usuario sao por emissora ('⚡ BAND',
+    '⚡ GLOBO SUL', '⚡ GLOBO CENTRO-OESTE'): a afiliada sem o nome
+    da rede no canal (RBS Santa Maria, TV Anhanguera) segue essa
+    programacao. So vale rede aberta como primeiro token e sem
+    sub-marca ('BAND NEWS' nao vira Band aberta); categoria generica
+    nunca vira palpite.
+    """
+    tokens=_canon_tokens(category) if isinstance(category,str) else []
+    if not tokens or tokens[0] not in _NETWORKS:
+        return ''
+    if any(t in _SUBBRAND for t in tokens[1:]):
+        return ''
+    return tokens[0]
 
 
 def _canon_tokens(value,*,from_id=False):
@@ -343,11 +373,32 @@ def labels(row,zone):
                 end_label=datetime.fromtimestamp(row['end'],zone).strftime('%H:%M'))
 
 
+def merge_blocks(rows,zone=None):
+    """Funde blocos consecutivos identicos (canal 24h repetido hora
+    a hora no feed) num bloco so, sem inventar programacao: titulo,
+    descricao e a janela real primeiro-inicio/ultimo-fim."""
+    merged=[]
+    for row in sorted(rows,key=lambda r:(r['start'],r['end'])):
+        last=merged[-1] if merged else None
+        if (last and last['title']==row['title']
+                and last.get('description','')==row.get('description','')
+                and row['start']<=last['end']+60):
+            if row['end']>last['end']:
+                last=dict(last,end=row['end'])
+                if zone is not None:last=labels(last,zone)
+                merged[-1]=last
+            continue
+        merged.append(labels(row,zone) if zone is not None else dict(row))
+    return merged
+
+
 def day_schedule(rows,now,zone,day_count):
     date,midnight=day_bounds(now,zone,day_count)
     def view(n):
         start,end=midnight[n:n+2]
-        found=[labels(row,zone) for row in rows if row['start']<end and row['end']>start]
+        found=merge_blocks(
+            [row for row in rows if row['start']<end and row['end']>start],
+            zone)
         future=bool(found) if n else any(row['start']>now for row in found)
         return {'status':'available' if future else 'unavailable','source':'xmltv' if found else 'none',
             'date':(date+timedelta(days=n)).isoformat(),'day_start':start,'day_end':end,'now':now,

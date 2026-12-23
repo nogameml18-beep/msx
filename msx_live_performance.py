@@ -160,7 +160,7 @@ def with_msx_live_performance(html):
         ("f.dataset.index=String(n);f.setAttribute('aria-label',label);",
          "f.dataset.index=String(n);f.id='wvMsxLiveVirtual'+n;f.tabIndex=-1;"
          "f.setAttribute('aria-label',label);"),
-        ("list.scrollTop=0;focusLiveList(selected||list.firstElementChild||back,list)",
+        ("if(!append){list.scrollTop=0;focusLiveList(selected||list.firstElementChild||back,list)}",
          "paint(selected||list.firstElementChild||back)"),
         ("msg.textContent=data.groups.length?'':'Nenhum canal nesta categoria.';listWindow(Math.max(0,watching))",
          "virtual=data.groups.length?Math.max(0,watching):-1;windowStart=windowEnd=0;"
@@ -174,8 +174,10 @@ def with_msx_live_performance(html):
          """  var next=virtual+delta;
   if(next<-1||next>=currentData.groups.length)return;
   virtual=next;scheduleVirtual()"""),
-        ("currentData=null;list.textContent='';back.focus();",
-         "currentData=null;virtual=-1;windowStart=windowEnd=0;list.textContent='';paint(back);"),
+        ("var wvGuideLoadingTimer=setTimeout(function(){if(p.isConnected&&run===serial)msg.textContent='Carregando canais\u2026'},350);\n"
+         "  if(!document.body.classList.contains('wvPhoneDevice'))back.focus();",
+         "currentData=null;virtual=-1;windowStart=windowEnd=0;list.textContent='';"
+         "msg.textContent='Carregando canais\u2026';paint(back);var wvGuideLoadingTimer=0;"),
         ("render(available);return true\n}\nfunction liveOsdDrawerKey",
          "render(available);try{list.focus({preventScroll:true})}catch(ignore){list.focus()}return true\n}\nfunction liveOsdDrawerKey"),
         ("var targets=[p.querySelector('.wvLiveDrawerHead button')].concat(Array.prototype.slice.call(p.querySelectorAll('.wvQuickChannel')));",
