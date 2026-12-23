@@ -1,0 +1,24 @@
+name: Baseline Fire TV catalog pagination
+on:
+  push:
+    branches: [test/mobile-immersive-baseline]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f822e2743d3d80c93a9495d01baa2b398f5bafe0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt playwright
+      - run: sh build_media_assets.sh
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest -v test_tv_server_first_client.LegacyPageBrowserTests.test_live_requests_only_visible_page_until_next
