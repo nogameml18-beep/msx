@@ -273,8 +273,8 @@ class HomeHeroWarmup:
         if not remembered:return
         for label,wide,field in (('poster',False,'logo'),('backdrop',True,'backdrop')):
             source=remembered.get(label)
-            if not source or not playlist_art_available(cache,[source],scope,credentials=credentials,backdrop=wide):continue
-            ref,status=select_playlist_art(cache,[source],scope,credentials=credentials,backdrop=wide)
+            if not source or not playlist_art_available(cache,[source],scope,credentials=credentials,backdrop=wide,series_poster=kind=='series' and not wide):continue
+            ref,status=select_playlist_art(cache,[source],scope,credentials=credentials,backdrop=wide,series_poster=kind=='series' and not wide)
             if status!='playlist' or not ref:continue
             row[field if not ref.startswith('/api/device/artwork-thumb/') else ('backdrop_thumb' if wide else 'thumb')]=ref
             row[label+'_source']='tmdb_fallback'
@@ -294,7 +294,7 @@ class HomeHeroWarmup:
             wide=playlist_candidates(row,backdrop=True)
             poster=playlist_candidates(row)
             if ((wide and playlist_art_available(cache,wide,scope,credentials=credentials,backdrop=True)) or
-                    (poster and playlist_art_available(cache,poster,scope,credentials=credentials))):
+                    (poster and playlist_art_available(cache,poster,scope,credentials=credentials,series_poster=kind=='series'))):
                 available+=1
                 if available>=6:return False
                 continue
@@ -303,7 +303,7 @@ class HomeHeroWarmup:
             choices=[]
             for source,is_wide in ((wide,True),(poster,False)):
                 if not source:continue
-                _,status=select_playlist_art(cache,source,scope,credentials=credentials,backdrop=is_wide,verify=False)
+                _,status=select_playlist_art(cache,source,scope,credentials=credentials,backdrop=is_wide,verify=False,series_poster=kind=='series' and not is_wide)
                 if status!='none':choices.append((source,is_wide))
             if choices:
                 candidates.append((row,choices))
@@ -325,7 +325,7 @@ class HomeHeroWarmup:
                 for row,choices in candidates:
                     if choices:
                         source,is_wide=choices[0]
-                        select_playlist_art(cache,source,scope,credentials=credentials,backdrop=is_wide,verify=True)
+                        select_playlist_art(cache,source,scope,credentials=credentials,backdrop=is_wide,verify=True,series_poster=kind=='series' and not is_wide)
                         # Another active list image must take priority. Check
                         # its cache status on a subsequent bounded poll.
                         continue
@@ -339,8 +339,8 @@ class HomeHeroWarmup:
                         for label,wide in (('backdrop',True),('poster',False)):
                             source=public_tmdb_art(found.get(label),backdrop=wide)
                             if not source:continue
-                            _,status=select_playlist_art(cache,[source],scope,credentials=credentials,backdrop=wide,verify=True)
-                            if status=='playlist' and playlist_art_available(cache,[source],scope,credentials=credentials,backdrop=wide):
+                            _,status=select_playlist_art(cache,[source],scope,credentials=credentials,backdrop=wide,verify=True,series_poster=kind=='series' and not wide)
+                            if status=='playlist' and playlist_art_available(cache,[source],scope,credentials=credentials,backdrop=wide,series_poster=kind=='series' and not wide):
                                 verified[label]=source
                     self.remember(scope,kind,row,verified)
             finally:

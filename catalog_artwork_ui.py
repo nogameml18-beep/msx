@@ -109,7 +109,7 @@ ARTWORK_QUEUE_SCRIPT = r"""
 CATALOG_POSTER_FALLBACK_SCRIPT = r"""
 /* BEGIN CATALOG POSTER FALLBACK */
 var wvCatalogPosterScope=null;
-function wvCatalogPosterFallback(i,node,providerOnly,rank){
+function wvCatalogPosterFallback(i,node,providerOnly,rank,heroArtwork){
  var version=rev,sourceToken=token,device=profileDevice,profile=profileId;
  function current(){
   return !!(active&&version&&rev===version&&token===sourceToken&&profileDevice===device&&
@@ -121,6 +121,7 @@ function wvCatalogPosterFallback(i,node,providerOnly,rank){
     (i.version&&i.version!==version))return Promise.resolve('');
  var req={token:sourceToken,version:version,parental_filter:true,artwork_only:true};
  if(providerOnly)req.provider_artwork=true;
+ if(heroArtwork&&!providerOnly)req.hero_artwork=true;
  if(i.direct&&i.id!=null){req.id=String(i.id);req.category=String(i.category==null?'':i.category);}
  else if(i.seq&&i.version===version)req.seq=i.seq;
  else if(wvNativeVodLegacy(i))req.legacy_index=i._wvLegacyIndex;
@@ -128,7 +129,7 @@ function wvCatalogPosterFallback(i,node,providerOnly,rank){
  var scope=wvCatalogPosterScope;
  if(!scope||!scope.current())scope=wvCatalogPosterScope={current:current,cache:Object.create(null),keys:[]};
  var path=i.kind==='series'?'msx/series/details':'movie/details',
-     key=[i.kind,req.category,req.id,req.seq,req.legacy_index,!!providerOnly].join('|'),
+     key=[i.kind,req.category,req.id,req.seq,req.legacy_index,!!providerOnly,!!heroArtwork].join('|'),
      row=scope.cache[key],now=Date.now();
  if(!row||row.until<=now){
   if(row){var at=scope.keys.indexOf(key);if(at>=0)scope.keys.splice(at,1);}
@@ -140,7 +141,8 @@ function wvCatalogPosterFallback(i,node,providerOnly,rank){
    entry.promise=queue.offer({valid:eligible,priority:function(){return entry.rank;},load:function(){
     return boundedCheck(path,req,6000);
    }}).then(function(data){
-    var src=current()&&data?homeArtSize(data.poster,'poster'):'';
+    var src=current()&&data?(heroArtwork?{backdrop:homeArtSize(data.backdrop,'backdrop'),poster:homeArtSize(data.poster,'poster')}:homeArtSize(data.poster,'poster')):'';
+    if(heroArtwork&&src&&!src.backdrop&&!src.poster)src='';
     entry.until=Date.now()+(src?360000:data&&data.artwork_pending?4000:data?30000:4000);
     entry.nodes=[];return src;
    });

@@ -110,13 +110,18 @@ class PremiumHomeHttpTests(unittest.TestCase):
         jpeg=io.BytesIO()
         Image.new('RGB',(640,360),'#2a1366').save(jpeg,'JPEG')
         self.jpeg=jpeg.getvalue()
+        # The valid-series-poster contract needs portrait artwork. Landscape
+        # episode stills now have a separate explicit rejection regression.
+        series_jpeg=io.BytesIO()
+        Image.new('RGB',(400,600),'#2a1366').save(series_jpeg,'JPEG')
+        self.series_jpeg=series_jpeg.getvalue()
         self.fetched=[]
         def fetch(target):
             self.fetched.append(target.geturl())
             if target.path.endswith('/gone-film-123.jpg'):
                 from artwork_thumbs import ArtworkFailure
                 raise ArtworkFailure(404)
-            return self.jpeg,'image/jpeg'
+            return (self.series_jpeg if '/series/' in target.path else self.jpeg),'image/jpeg'
         self.cache=HomeCache()
         self.hero=HomeHeroWarmup(clock=lambda:time.monotonic()*100)
         self.stack.callback(self.hero.workers.shutdown)
