@@ -174,8 +174,7 @@ const button={id:'wvLiveFavorite',tagName:'BUTTON',parentNode:play};
 function textBtn(text){return{tagName:'BUTTON',textContent:text,
  classList:classList(),attrs:{},style:{},
  setAttribute(k,v){this.attrs[k]=v}}}
-const previewBtns=[textBtn('☆ Favoritar'),textBtn('Guia do dia'),
- textBtn('Tela cheia'),textBtn('Buscar')];
+const previewBtns=[textBtn('Buscar')];
 const voltarBtn=textBtn('VOLTAR menu');
 const options={id:'wvLiveOptions',attrs:{},
  removeAttribute(k){delete this.attrs[k]},
@@ -218,7 +217,7 @@ function assert(cond,msg){if(!cond){console.error('FAIL '+msg);process.exit(1)}}
     wv-mobile-portrait/wvUnifiedLive. */
  assert(previewBtns.every(b=>b.classList.contains('wvIconBtn')),
   'botoes textuais viram icones');
- assert(previewBtns[2].attrs['aria-label']==='Tela cheia',
+ assert(previewBtns[0].attrs['aria-label']==='Pesquisar canais',
   'rotulo acessivel mantido');
  assert(voltarBtn.style.display==='none','VOLTAR menu some no celular');
  window.wvMobileEnterFull();

@@ -772,11 +772,10 @@ class CatalogJobs:
             db.execute('BEGIN')
             channel=self.store.epg_channel(db,owner,revision,seq)
             if not channel:raise ValueError('Canal indisponível nesta lista')
-            storage,tvg_id,names=channel
-            # Ultimo nome e a categoria da lista: so entra como rede
-            # aberta declarada (network_hint), nunca como nome solto.
-            hint=network_hint(names[-1]) if names else ''
-            names=tuple(names[:-1])+((hint,) if hint else ())
+            storage,tvg_id,names,category=channel
+            # Hint NAO entra como nome: 'band' como nome casava exato
+            # com todas as afiliadas e o empate zerava o EPG.
+            hint=network_hint(category)
             record=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
             sources=json.loads(self.vault.open(record[0],'epg:'+owner+':'+revision)) if record else None
             if sources is not None and not sources:
@@ -804,6 +803,7 @@ class CatalogJobs:
         start=(now//86400-1)*86400;end=start+10*86400
         diagnostics={}
         rows=self.xmltv.get(owner,revision,sources,tvg_id,names,start,end,diagnostics=diagnostics,
+                            hint=hint,
                             **({"cached_only":True} if cached_only else {})) if sources else []
         # Safe match diagnosis only: source count, tvg-id, rank,
         # reason. No URL, credential or programme content in log.

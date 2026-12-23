@@ -55,7 +55,8 @@ _CITY_UF=(('sao paulo','sp'),('rio de janeiro','rj'),('belo horizonte','mg'),
     ('campo grande','ms'),('cuiaba','mt'),('aracaju','se'),
     ('porto velho','ro'),('rio branco','ac'),('macapa','ap'),
     ('boa vista','rr'),('palmas','to'),('sao luis','ma'))
-_BRAND_ALIAS={'recordtv':'record','bandtv':'band','redetv':'rede'}
+_BRAND_ALIAS={'recordtv':'record','bandtv':'band','redetv':'rede',
+    'bandeirantes':'band'}
 _ID_NOISE={'br','pt','hd','fhd','uhd','sd','4k','8k','hevc','24h','fonte'}
 # Redes abertas BR: afiliada com nome proprio ou cidade nao-capital
 # (Band Tribuna/Arapuan/Taroba/RBATV/Campinas/Goiania/Minas, SBT
@@ -123,6 +124,14 @@ def _canon_tokens(value,*,from_id=False):
         joined=re.sub(r'(?:^| )'+city+r'(?=$| )',' '+uf,joined)
     tokens=[_BRAND_ALIAS.get(t,t) for t in joined.split()]
     if len(tokens)>1 and tokens[-1]=='rio':tokens[-1]='rj'
+    # 'Rede SBT'/'Rede Bandeirantes'(->band): 'rede' e decoracao.
+    if len(tokens)>1 and tokens[0]=='rede' and tokens[1] in _NETWORKS:
+        tokens=tokens[1:]
+    # Numero do canal nao e marca: '13 Band RJ', 'Band RJ 13.1'.
+    if len(tokens)>2 and tokens[0].isdigit() and tokens[1] in _NETWORKS:
+        tokens=tokens[1:]
+    if len(tokens)>2 and tokens[0] in _NETWORKS and tokens[1] in _UF:
+        while len(tokens)>2 and tokens[-1].isdigit():tokens.pop()
     if len(tokens)>1:
         stripped=[t for t in tokens if t!='tv']
         if stripped:tokens=stripped
@@ -164,7 +173,7 @@ def _forms(names):
     }
 
 
-def match_rank(tvg_id,names,cid,displays):
+def match_rank(tvg_id,names,cid,displays,hint=''):
     """Evidence rank for one feed channel; 0 means no safe match.
 
     Exact ID > case-insensitive ID > ID tokens (Band.br==band-sp forms)
@@ -174,20 +183,28 @@ def match_rank(tvg_id,names,cid,displays):
     conflicting explicit region (SP requested, RJ candidate) blocks the
     weak base tiers so a wrong affiliate is never shown.
     """
-    return _rank(tvg_id,_forms(names),cid,_forms(displays))
+    return _rank(tvg_id,_forms(names),cid,_forms(displays),hint)
 
 
-def _rank(tvg_id,req,cid,cand):
+def _rank(tvg_id,req,cid,cand,hint=''):
     tvg_id=tvg_id.strip() if isinstance(tvg_id,str) else ''
     if tvg_id and cid==tvg_id:return 2
     if tvg_id and cid and cid.casefold()==tvg_id.casefold():return 1.5
     req_id,cand_id=id_key(tvg_id),id_key(cid)
     if req_id and req_id==cand_id:return 1.25
-    if req['norm']&cand['norm']:return 1
-    if req['regional']&cand['regional']:return .75
-    if req['variant']&cand['variant']:return .5
-    if req_id and req_id in cand['regional']:return .45
-    if cand_id and cand_id in req['regional']:return .45
+    # Nome generico so da rede ('Band' de tvg-name/hint antigo) nao e
+    # evidencia exata quando o pedido tem praca: todas as afiliadas
+    # com display 'Band' empatariam em 1 e o _pick zerava o guia.
+    specific={n.split()[0] for n in req['regional']
+              if len(n.split())>1 and n.split()[0] in _NETWORKS}
+    def strong(forms):
+        hits=req[forms]&cand[forms]
+        return bool(hits-specific)
+    if strong('norm'):return 1
+    if strong('regional'):return .75
+    if strong('variant'):return .5
+    if req_id and req_id in cand['regional'] and req_id not in specific:return .45
+    if cand_id and cand_id in req['regional'] and cand_id not in specific:return .45
     req_regions={r for r in (_region(n.split()) for n in req['regional'])}
     if req_id:req_regions.add(_region(req_id.split()))
     cand_regions={r for r in (_region(n.split()) for n in cand['regional'])}
@@ -205,6 +222,13 @@ def _rank(tvg_id,req,cid,cand):
     req_base,cand_base=_id_base(tvg_id),_id_base(cid)
     if req_base and req_base in cand['base']:return .25
     if cand_base and cand_base in req['base']:return .25
+    # Rede declarada na categoria (network_hint) e a evidencia mais
+    # fraca: so entra sem nenhum match de nome/id, prefere o feed
+    # nacional (sem praca) ao regional, e nunca vence praca explicita.
+    subbrand=any(t in _SUBBRAND for n in req['regional'] for t in n.split()[1:])
+    if hint and not subbrand and hint in _NETWORKS and (
+            hint in cand['base'] or cand_base==hint):
+        return .18 if cand_regions else .22
     return 0
 
 
@@ -242,7 +266,7 @@ def _clean(value, limit=MAX_TEXT):
     return ''.join(c for c in value if c.isprintable() or c in '\r\n\t').strip()[:limit]
 
 
-def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, with_match=False, sink=None):
+def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, with_match=False, sink=None, hint=''):
     """Read XMLTV in chunks, retaining only an unambiguous channel's schedule.
 
     XMLTV channel declarations precede programmes per the XMLTV DTD. Exact
@@ -272,8 +296,8 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             current={'channel':cid,'names':[]}
         elif depth==2 and tag=='programme':
             cid=attrs.get('channel','').strip()
-            if cid and cid not in candidates and len(candidates)<256:
-                rank=_rank(tvg_id,req,cid,_forms([]))
+            if cid and cid not in candidates and len(candidates)<1024:
+                rank=_rank(tvg_id,req,cid,_forms([]),hint)
                 if rank:candidates[cid]=[rank,{}]
             if cid and (sink is not None and sink.enabled or cid in candidates):
                 first,last=stamp(attrs.get('start')),stamp(attrs.get('stop'))
@@ -297,8 +321,8 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             cid=current['channel']
             if tag=='channel' and cid:
                 if sink is not None:sink.channel(cid,current['names'])
-                rank=_rank(tvg_id,req,cid,_forms(current['names']))
-                if rank and (cid in candidates or len(candidates)<256):
+                rank=_rank(tvg_id,req,cid,_forms(current['names']),hint)
+                if rank and (cid in candidates or len(candidates)<1024):
                     entry=candidates.setdefault(cid,[rank,{}])
                     entry[0]=max(entry[0],rank)
             elif tag=='programme' and current['title']:
@@ -439,9 +463,11 @@ class FeedIndex:
                 PRIMARY KEY(cid,start,end)) WITHOUT ROWID;
         ''')
         self.channel_rows=[];self.name_rows=[];self.programme_rows=[]
+        self.seen_cids=set()
 
     def channel(self,cid,names):
         if not self.enabled:return
+        self.seen_cids.add(cid)
         self.channel_rows.append((cid,id_key(cid),_id_base(cid)))
         self.name_rows.extend((normalized_name(n),variant_name(n),regional_name(n),base_name(n),cid)
                               for n in names if normalized_name(n))
@@ -449,6 +475,11 @@ class FeedIndex:
 
     def programme(self,cid,row):
         if not self.enabled:return
+        if cid not in self.seen_cids:
+            # Feed so com <programme> (sem <channel>): o cid tambem e
+            # evidencia e precisa ser achavel no indice.
+            self.seen_cids.add(cid)
+            self.channel_rows.append((cid,id_key(cid),_id_base(cid)))
         self.programme_rows.append((cid,row['start'],row['end'],row['title'],row['description']))
         if len(self.programme_rows)>=500:self.flush()
 
@@ -480,7 +511,7 @@ class FeedIndex:
         try:self.close()
         except Exception:pass
 
-    def lookup(self,tvg_id,names):
+    def lookup(self,tvg_id,names,hint=''):
         tvg_id=tvg_id.strip() if isinstance(tvg_id,str) else ''
         req=_forms(names)
         with closing(sqlite3.connect(self.path)) as db:
@@ -503,12 +534,18 @@ class FeedIndex:
                 collect('SELECT cid FROM channels WHERE idbase IN ({})',[_id_base(tvg_id)])
                 collect('SELECT DISTINCT cid FROM names WHERE regional IN ({})',[id_key(tvg_id)])
                 collect('SELECT DISTINCT cid FROM names WHERE base IN ({})',[_id_base(tvg_id)])
-            for field in ('name','variant','regional','base'):
-                collect('SELECT DISTINCT cid FROM names WHERE '+field+' IN ({}) LIMIT 300',
+            for field in ('name','variant','regional'):
+                collect('SELECT DISTINCT cid FROM names WHERE '+field+' IN ({})',
                         req['norm' if field=='name' else field])
-            collect('SELECT cid FROM channels WHERE idkey IN ({}) LIMIT 300',req['regional'])
-            collect('SELECT cid FROM channels WHERE idbase IN ({}) LIMIT 300',req['base'])
-            if len(found)>300:return [],0
+            collect('SELECT cid FROM channels WHERE idkey IN ({})',req['regional'])
+            # Evidencia forte ja achada: candidatos so-base (rank<=.32)
+            # nao vencem e nao podem estourar o teto e zerar o guia.
+            if len(found)<300:
+                collect('SELECT DISTINCT cid FROM names WHERE base IN ({})',
+                        req['base']|({hint} if hint else set()))
+                collect('SELECT cid FROM channels WHERE idbase IN ({})',
+                        req['base']|({hint} if hint else set()))
+            if len(found)>5000:return [],0
             active={}
             for cid in found:
                 forms={'norm':set(),'variant':set(),'regional':set(),'base':set()}
@@ -516,7 +553,7 @@ class FeedIndex:
                         'SELECT name,variant,regional,base FROM names WHERE cid=?',(cid,)):
                     forms['norm'].add(name);forms['variant'].add(variant)
                     forms['regional'].add(regional);forms['base'].add(base)
-                rank=_rank(tvg_id,req,cid,forms)
+                rank=_rank(tvg_id,req,cid,forms,hint)
                 if not rank:continue
                 rows=rows_for(cid)
                 if rows:active[cid]=(rank,{(r['start'],r['end']):r for r in rows})
@@ -565,15 +602,15 @@ class XmltvGuide:
         while len(self.cache)>256 or self.weight>4*1024*1024:
             self.weight-=self.cache.popitem(last=False)[1][2]
 
-    def _lookup(self,owner,revision,feed,tvg_id,names,start,end,*,cached_only=False,refresh=False):
+    def _lookup(self,owner,revision,feed,tvg_id,names,start,end,*,cached_only=False,refresh=False,hint=''):
         scope=(owner,revision,hashlib.sha256(feed.encode()).digest(),start,end)
-        key=(*scope,tvg_id,tuple(names))
+        key=(*scope,tvg_id,tuple(names),hint)
         with self.lock:
             now=time.monotonic();self._prune(now)
             entry=self.feeds.get(scope)
             if entry and entry[1] and (not refresh or entry[0]>now):
                 self.feeds.move_to_end(scope)
-                return entry[1].lookup(tvg_id,names)
+                return entry[1].lookup(tvg_id,names,hint)
             if refresh and entry and entry[1] is None:return [],0
             cached=self.cache.get(key)
             if not refresh and cached and cached[0]>now:
@@ -593,24 +630,24 @@ class XmltvGuide:
             if not wait.wait(18):return [],0
             with self.lock:
                 entry=self.feeds.get(scope)
-                if entry and entry[1]:return entry[1].lookup(tvg_id,names)
+                if entry and entry[1]:return entry[1].lookup(tvg_id,names,hint)
                 cached=self.cache.get(key)
                 if cached and cached[0]>time.monotonic():return cached[1]
                 oversized=entry and entry[1] is None
             # A feed larger than the bounded index can still answer each
             # authorized channel. Don't mistake another channel's result
             # for a permanent absence.
-            return self._lookup(owner,revision,feed,tvg_id,names,start,end) if oversized else ([],0)
+            return self._lookup(owner,revision,feed,tvg_id,names,start,end,hint=hint) if oversized else ([],0)
         rows=[];rank=0;index=None;complete=False
         try:
             if build and shutil.disk_usage(tempfile.gettempdir()).free>=256*1024*1024:
                 try:index=FeedIndex()
                 except (OSError,sqlite3.Error):index=None
             with self.opener(feed) as stream:
-                rows,rank=parse_stream(stream,tvg_id,names,start=start,end=end,with_match=True,sink=index)
+                rows,rank=parse_stream(stream,tvg_id,names,start=start,end=end,with_match=True,sink=index,hint=hint)
             if index:
                 index=index.finish()
-                if index:rows,rank=index.lookup(tvg_id,names)
+                if index:rows,rank=index.lookup(tvg_id,names,hint)
             complete=True
         except (ValueError,OSError,RuntimeError,sqlite3.Error):
             rows=[];rank=0
@@ -660,12 +697,12 @@ class XmltvGuide:
                 self.discard_revision(owner,revision)
                 break
 
-    def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False,diagnostics=None):
+    def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False,diagnostics=None,hint=''):
         # diagnostics (optional dict) receives only safe match metadata:
         # feed count, tvg-id presence and rank. Never a feed URL.
         fallback=[];fallback_rank=0
         for feed in feeds[:MAX_FEEDS]:
-            rows,rank=self._lookup(owner,revision,feed,tvg_id,names,start,end,cached_only=cached_only)
+            rows,rank=self._lookup(owner,revision,feed,tvg_id,names,start,end,cached_only=cached_only,hint=hint)
             if rank>fallback_rank and rows:
                 fallback,fallback_rank=rows,rank
                 if rank>=1.5:break

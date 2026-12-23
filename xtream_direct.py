@@ -1109,15 +1109,16 @@ class XtreamDirect:
         names=tuple(dict.fromkeys(v[:512] for v in (raw.get('tvg_name'),raw.get('tvg-name'),raw.get('name'),item['name']) if isinstance(v,str) and v.strip()))
         # Categoria por emissora da lista ('⚡ GLOBO SUL') declara a
         # rede da afiliada sem nome da rede no canal.
+        # Hint fora dos nomes (ver catalog_jobs.m3u_epg): evidencia fraca.
         hint=network_hint(item.get('category_name'))
-        if hint and hint not in names:names=names+(hint,)
         # Derive XMLTV only from the registered Xtream account, never a client URL.
         url=source['base']+'/xmltv.php?'+urlencode(source['auth'])
         now=int(time.time() if now is None else now)
         start=(now//86400-1)*86400
         feeds=self.xmltv_sources(owner,revision,source) if self.xmltv_sources else [url]
         return self.xmltv.get(owner,revision,feeds,tvg_id,names,start,start+10*86400,
-                              diagnostics=diagnostics,**({'cached_only':True} if cached_only else {}))
+                              diagnostics=diagnostics,hint=hint,
+                              **({'cached_only':True} if cached_only else {}))
 
     def epg(self,owner,revision,source,category,ident,*,now=None):
         item=self.resolve_item(owner,revision,source,'live',category,ident,provider_metadata=True)

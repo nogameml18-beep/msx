@@ -243,7 +243,8 @@ RUNTIME = """
   if(typeof wvMsxHost!=='undefined'&&wvMsxHost)return;
   var play=document.getElementById('play');
   if(!play||!play.classList.contains('wvLiveMode'))return;
-  if(e.target.closest&&e.target.closest('button,#wvLiveChannelDrawer,#wvQualityDialog,#wvEpgFull'))return;
+  if(e.target.closest&&e.target.closest('button,#wvLiveChannelDrawer,#wvQualityDialog,#wvEpgFull,#wvLiveZoom,#wvLiveDiagnostics,#wvDayGuide,.wvUnifiedDialog'))return;
+  if(document.getElementById('wvLiveChannelDrawer')||document.getElementById('wvQualityDialog')||document.getElementById('wvEpgFull')||document.getElementById('wvLiveZoom')||document.getElementById('wvLiveDiagnostics')||document.getElementById('wvDayGuide'))return;
   if(!e.target.closest||!e.target.closest('#play .player'))return;
   if(typeof liveControlMode!=='function')return;
   if(liveControlMode()){if(typeof leaveLiveControls==='function')leaveLiveControls();}

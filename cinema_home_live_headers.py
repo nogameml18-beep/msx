@@ -202,9 +202,6 @@ RUNTIME = """
  document.addEventListener('webkitfullscreenchange',onFullChange);
  /* Icones premium: handlers intactos, texto vira rotulo acessivel. */
  var ICONS=[
-  [/Favoritar|Favoritado/,'\\u2605','Favoritar canal'],
-  [/Guia do dia/,'\\u25A4','Guia do dia'],
-  [/Tela cheia/,'\\u2922','Tela cheia'],
   [/^Buscar$/,'\\u2315','Pesquisar canais']
  ];
  function iconify(){
@@ -374,11 +371,6 @@ def apply(html):
         html,
         "var expand=btn('⤢',function(){promote()},'wvPreviewExpand');",
         "var expand=btn('⤢',function(){promote(typeof wvIsMobile==='function'&&wvIsMobile())},'wvPreviewExpand');",
-    )
-    html = _once(
-        html,
-        "var mobileFull=btn('Tela cheia',function(){if(wvIsMobile()&&selected&&selectedRaw)promote()});",
-        "var mobileFull=btn('Tela cheia',function(){if(wvIsMobile()&&selected&&selectedRaw)promote(true)});",
     )
     # Fullscreen real + paisagem ao promover (mobile); sair ao demote.
     html = _once(

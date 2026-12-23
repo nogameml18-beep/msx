@@ -261,8 +261,8 @@ def apply(html):
         "aside.appendChild(btn('VOLTAR menu',function(){menu(true)}));",
     )
 
-    # Rodapé do preview: ★ Favoritar / ★ Favoritado (fluxo de favorito
-    # existente, local + nuvem, intacto).
+    # fav nao e mais anexado ao layout (sem botoes flutuantes), mas o
+    # texto continua sendo a ancora do patch MSX de favoritos.
     html = _once(
         html,
         "var fav=btn('☆ Favoritar',function(){if(!selectedRaw)return;toggleFav(selectedRaw);"

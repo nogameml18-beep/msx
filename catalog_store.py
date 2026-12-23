@@ -1206,10 +1206,12 @@ class CatalogStore:
             (active['storage_id'],seq)).fetchone()
         if not row:return None
         fields=json.loads(row['info']) if row['info'] else {}
-        # Categoria da lista vai junto: afiliada sem nome da rede
+        # Categoria vai SEPARADA dos nomes: afiliada sem nome da rede
         # (RBS Santa Maria em '⚡ GLOBO SUL') casa pela rede declarada
-        # na categoria (network_hint, so rede aberta, sem palpite).
-        return active['storage_id'],row['tvg_id'],tuple(dict.fromkeys(n for n in (fields.get('tvg_name'),row['name'],row['category']) if isinstance(n,str) and n.strip()))
+        # (network_hint). Dedup com a categoria descartava o nome
+        # regional quando tvg_name==category ('BAND'/'Band RJ HD').
+        names=tuple(dict.fromkeys(n for n in (fields.get('tvg_name'),row['name']) if isinstance(n,str) and n.strip()))
+        return active['storage_id'],row['tvg_id'],names,row['category']
 
     def item_metadata(self,owner,revision,seq,*,kind=None):
         """Read the current catalog membership and its private provider fields."""
