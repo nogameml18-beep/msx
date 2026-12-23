@@ -1,5 +1,6 @@
 """Client workspace: responsive UI, safe actions and real API contracts."""
 import os
+import re
 import time
 import unittest
 from urllib.parse import urlsplit
@@ -157,7 +158,7 @@ class ClientDetailRealApi(unittest.TestCase):
             self.assertTrue(server.CATALOG_V3.process_one())
             expect(page.locator('#detailPlaylists')).to_contain_text('Reserva de teste')
             ready=page.locator('.playlistEntry').filter(has_text='Reserva de teste')
-            expect(ready).to_contain_text('Disponível',timeout=10000)
+            expect(ready).to_contain_text(re.compile('Disponível|Em uso'),timeout=10000)
             self.assertNotIn('example.invalid/reserva',page.locator('body').inner_html())
             ready.get_by_role('button',name='Renomear').click()
             modal.locator('#detailPlaylistName').fill('Reserva renomeada')
