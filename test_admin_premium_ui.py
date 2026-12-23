@@ -42,7 +42,7 @@ class AdminPremiumUi(unittest.TestCase):
                         expect(page.locator('#accountRole')).to_have_text('Administrador' if role=='admin' else 'Revendedor')
                         expect(page.locator('#nav button')).to_have_count(4)
                         def layout():
-                            self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'),page.locator('h1').inner_text())
+                            self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'),page.locator('#page h1').inner_text())
                             for b in page.locator('#nav button').all():
                                 self.assertGreaterEqual(b.bounding_box()['height'],44)
                             if width<=700:
