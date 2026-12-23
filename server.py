@@ -2,7 +2,7 @@ import base64
 import logging
 import os, json, sqlite3, secrets, hashlib, hmac, re, time, threading, socket, ipaddress, http.client, ssl
 from pathlib import Path
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs, unquote, quote
 from http.cookies import CookieError, SimpleCookie
@@ -14466,10 +14466,33 @@ def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, pare
     return result
 
 
+def warm_home_posters(catalog,device,owner,revision,kind,rows):
+    from home_curator import HOME_HERO_WARMUP
+    scope=(device,owner,revision)
+    stamp=artwork_session_stamp(scope)
+    def current():
+        if not stamp or artwork_session_stamp(scope)!=stamp or catalog.selected_owner(device)!=owner:return False
+        with catalog.store.connect() as media:
+            active=catalog._active(media,owner)
+            if not active or active['id']!=revision:return False
+        with connect() as db:
+            row=db.execute('SELECT expires,blocked FROM devices WHERE code=?',(device,)).fetchone()
+            return bool(row and not row['blocked'] and row['expires']>int(time.time())
+                        and not credits.device_financial_blocked(db,device,int(time.time())))
+    direct=catalog.direct_source(owner)
+    credentials=tuple(direct[1].get('auth',{}).values()) if direct and direct[0]==revision else ()
+    return HOME_HERO_WARMUP.request_posters(ARTWORK_THUMBS,scope,kind,rows,credentials=credentials,valid=current)
+
+
 def home_background(catalog, owner, revision, mode, kind, *, parental_filter=False):
     # Home ranking uses only the active list. TMDB must never be fetched merely
     # for popularity ranks when the list already supplies its own artwork.
     return home_candidates(catalog,owner,revision,mode,kind,tokenize=False,parental_filter=parental_filter,provider_artwork=True), None
+
+def opening_home(catalog,device,owner,revision,mode,kind):
+    rows,ttl=home_background(catalog,owner,revision,mode,kind,parental_filter=True)
+    with suppress(Exception):warm_home_posters(catalog,device,owner,revision,kind,rows)
+    return rows,ttl
 
 
 EPISODE_RESPONSE_LIMIT=1_800_000
@@ -17938,6 +17961,7 @@ class Handler(BaseHTTPRequestHandler):
                             if poster:item['poster_url']=poster
                             if backdrop:item['backdrop_url']=backdrop
                         if fast:
+                            with suppress(Exception):warm_home_posters(CATALOG_V3,device['code'],owner,revision,kind,originals)
                             hero_refreshing=HOME_HERO_WARMUP.request(ARTWORK_THUMBS,hero_scope,kind,originals,
                                     credentials=home_private_credentials,metadata=MOVIE_METADATA)
                     elif fast:
@@ -18291,9 +18315,12 @@ class Handler(BaseHTTPRequestHandler):
                         if d.get('home_warmup') is True and d.get('supports_v3') is True and (a['mode']!='xtream' or d.get('supports_xtream') is True):
                             revision,mode=a['id'],a['mode']
                             parental_filter=True
+                            catalog.warm_playlist_guide(owner,revision)
                             for kind in ('movie','series'):
-                                HOME_CACHE.request((owner,revision,mode+':family' if parental_filter else mode,kind),
-                                                   lambda kind=kind:home_background(catalog,owner,revision,mode,kind,parental_filter=parental_filter))
+                                warm,_,_=HOME_CACHE.request((owner,revision,mode+':family',kind),
+                                    lambda kind=kind,device=r['code']:opening_home(catalog,device,owner,revision,mode,kind))
+                                if warm:
+                                    with suppress(Exception):warm_home_posters(catalog,r['code'],owner,revision,kind,warm)
                     elif allowed and r['playlist']=='[]' and not catalog.playlist_rows(r['code']) and not catalog.primary_removed(r['code']):
                         result['provider_login']=True
                 if status=='active' and d.get('catalog'):

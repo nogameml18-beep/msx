@@ -242,6 +242,44 @@ class HomeHeroWarmup:
         self.recent=OrderedDict()
         self.fallback=OrderedDict()
         self.workers=ThreadPoolExecutor(max_workers=2,thread_name_prefix='home-hero-verify')
+        self.poster_workers=ThreadPoolExecutor(max_workers=2,thread_name_prefix='home-poster-warm')
+        self.poster_active=set()
+        self.poster_recent=OrderedDict()
+
+    def request_posters(self,cache,scope,kind,rows,*,credentials=(),valid=lambda:True):
+        from artwork_thumbs import playlist_candidates, select_playlist_art, playlist_art_available
+        from media_delivery import thumbnail_enabled, EGRESS
+        from parental_categories import adult_category, adult_metadata
+        if not thumbnail_enabled() or not EGRESS.allows(1):return False
+        key=(*scope,kind)
+        # Admission happens before any image/cache scan. Repeated status polls
+        # do not add a second job or touch the origin.
+        with self.lock:
+            if key in self.poster_active or len(self.poster_active)>=4 or self.clock()<self.poster_recent.get(key,-1):return False
+            self.poster_active.add(key)
+            self.poster_recent[key]=self.clock()+30
+            self.poster_recent.move_to_end(key)
+            while len(self.poster_recent)>128:self.poster_recent.popitem(last=False)
+        def work():
+            try:
+                if not valid():return
+                # Only the two ten-title opening rails are eagerly prepared.
+                # Other catalogue covers resolve on demand with the same cache.
+                family=[row for row in rows if row.get('kind')==kind and not (
+                    row.get('adult') or adult_category(row.get('category_name') or row.get('category','')) or adult_metadata(row))]
+                for row in top10(family,kind):
+                    if not valid() or not EGRESS.allows(1):break
+                    sources=playlist_candidates(row)
+                    if sources and not playlist_art_available(cache,sources,scope,credentials=credentials,series_poster=kind=='series'):
+                        select_playlist_art(cache,sources,scope,credentials=credentials,verify=True,series_poster=kind=='series')
+            finally:
+                with self.lock:
+                    self.poster_active.discard(key)
+        try:self.poster_workers.submit(work)
+        except RuntimeError:
+            with self.lock:self.poster_active.discard(key)
+            return False
+        return True
 
     @staticmethod
     def fallback_key(scope,kind,row):

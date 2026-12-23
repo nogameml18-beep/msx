@@ -159,6 +159,7 @@ class XtreamDirect:
         self.opener=opener
         self.xmltv=XmltvGuide(opener)
         self.guide_opener=None
+        self.xmltv_sources=None
         self.account_opener=account_opener or opener
         self.catalog_opener=None
         self.snapshot_lookup=None
@@ -1102,7 +1103,7 @@ class XtreamDirect:
                     continue
         return result
 
-    def _xmltv_programs(self,owner,revision,source,item,now=None,diagnostics=None):
+    def _xmltv_programs(self,owner,revision,source,item,now=None,diagnostics=None,*,cached_only=False):
         raw=item.get('_provider_metadata',{})
         tvg_id=next((str(raw[k]).strip()[:512] for k in ('epg_channel_id','tvg_id','tvg-id') if isinstance(raw.get(k),(str,int)) and str(raw[k]).strip()),'')
         names=tuple(dict.fromkeys(v[:512] for v in (raw.get('tvg_name'),raw.get('tvg-name'),raw.get('name'),item['name']) if isinstance(v,str) and v.strip()))
@@ -1114,8 +1115,9 @@ class XtreamDirect:
         url=source['base']+'/xmltv.php?'+urlencode(source['auth'])
         now=int(time.time() if now is None else now)
         start=(now//86400-1)*86400
-        return self.xmltv.get(owner,revision,[url],tvg_id,names,start,start+10*86400,
-                              diagnostics=diagnostics)
+        feeds=self.xmltv_sources(owner,revision,source) if self.xmltv_sources else [url]
+        return self.xmltv.get(owner,revision,feeds,tvg_id,names,start,start+10*86400,
+                              diagnostics=diagnostics,**({'cached_only':True} if cached_only else {}))
 
     def epg(self,owner,revision,source,category,ident,*,now=None):
         item=self.resolve_item(owner,revision,source,'live',category,ident,provider_metadata=True)
@@ -1123,6 +1125,11 @@ class XtreamDirect:
         def query(action,**params):
             try:return self._cached(owner,revision,source,action,**params)
             except (OSError,ValueError):return None
+        # A warmed real XMLTV guide avoids one provider request per channel.
+        if self.xmltv_sources:
+            warm=self._xmltv_programs(owner,revision,source,item,now,cached_only=True)
+            if any(row['start']<=now<row['end'] for row in warm):
+                return [labels(row,timezone.utc) for row in warm if row['end']>now][:8]
         data=query('get_short_epg',stream_id=item['id'],limit=8)
         provider_zone=self._guide_provider_zone(data)
         checked=False
@@ -1323,16 +1330,23 @@ class XtreamDirect:
             return result
 
         def future(rows):return any(row['start']>now for row in rows)
-        full=parse(query('get_simple_data_table',stream_id=item['id']))
+        warmed=[]
+        if self.xmltv_sources:
+            warmed=[labels(row,zone) for row in self._xmltv_programs(owner,revision,source,item,now,cached_only=True)
+                    if row['start']<day_end and row['end']>day_start]
+        ready=(any(row['start']<=now<row['end'] for row in warmed)
+               and future([row for row in warmed if row['start']<midnight[1]])
+               and (count<2 or any(row['end']>midnight[1] for row in warmed)))
+        full=[] if ready else parse(query('get_simple_data_table',stream_id=item['id']))
         short=[]
-        if (not future([row for row in full if row['start']<midnight[1]])
+        if not ready and (not future([row for row in full if row['start']<midnight[1]])
             or not any(row['start']<=now<row['end'] for row in full)
             or count>=2 and not any(row['end']>midnight[1] for row in full)):
             short=parse(query('get_short_epg',stream_id=item['id'],limit=8))
-        xml=[]
-        if (not any(row['start']<=now<row['end'] for row in full+short)
-            or not future([row for row in full+short if row['start']<midnight[1]])
-            or count>=2 and not any(row['end']>midnight[1] for row in full+short)):
+        xml=warmed
+        if not ready and (not any(row['start']<=now<row['end'] for row in full+short+xml)
+            or not future([row for row in full+short+xml if row['start']<midnight[1]])
+            or count>=2 and not any(row['end']>midnight[1] for row in full+short+xml)):
             xml=[labels(row,zone) for row in self._xmltv_programs(owner,revision,source,item,now)
                  if row['start']<day_end and row['end']>day_start]
         unique={}

@@ -434,10 +434,12 @@ class CatalogJobs:
         self.opener=opener
         self.xmltv=XmltvGuide(self._open_xmltv)
         self._guide_lock=threading.Lock();self._guide_pending={};self._guide_retry=OrderedDict()
+        self._guide_warm_lock=threading.Lock();self._guide_warming={};self._guide_warm_recent=OrderedDict()
         self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
                                  if opener is open_catalog else opener)
         self.direct.xmltv=self.xmltv
         self.direct.guide_opener=lambda url:self._open_xmltv(url,allow_public_redirects=False)
+        self.direct.xmltv_sources=self._direct_guide_feeds
         self.complete_xtream=complete_xtream
         if complete_xtream:self.direct.catalog_opener=self._open_xtream_catalog_page
         self.xtream_preparer=XtreamPreparer()
@@ -462,6 +464,9 @@ class CatalogJobs:
         self._startup_prune_pending=False
         with self.store.connect() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS catalog_direct_epg (
+                    owner TEXT PRIMARY KEY, revision TEXT NOT NULL, source TEXT NOT NULL, feeds TEXT
+                );
                 CREATE TABLE IF NOT EXISTS catalog_epg_sources (
                     version INTEGER PRIMARY KEY REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
                     source TEXT NOT NULL
@@ -654,6 +659,112 @@ class CatalogJobs:
                     self._guide_retry.move_to_end(key)
                     while len(self._guide_retry)>128:self._guide_retry.popitem(last=False)
                 self._guide_pending.pop(key).set()
+
+    def _remember_direct_guide(self,db,owner,revision,source=None,previous=None):
+        # Explicit M3U imports can be optimized into Xtream. Retain the
+        # original authorized header URL encrypted, not as a browser field.
+        if previous and source is None:
+            old=db.execute('SELECT source FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,previous)).fetchone()
+            if old:source=self.vault.open(old[0],'direct-guide:'+owner+':'+previous)
+        db.execute('DELETE FROM catalog_direct_epg WHERE owner=?',(owner,))
+        if source:
+            db.execute('INSERT INTO catalog_direct_epg VALUES (?,?,?,NULL)',
+                (owner,revision,self.vault.seal(source,'direct-guide:'+owner+':'+revision)))
+
+    def _direct_guide_feeds(self,owner,revision,source):
+        default=source['base']+'/xmltv.php?'+urlencode(source['auth'])
+        with self.store.connect() as db:
+            row=db.execute('SELECT feeds FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+            feeds=json.loads(self.vault.open(row[0],'direct-guide-feeds:'+owner+':'+revision)) if row and row[0] else []
+        return list(dict.fromkeys(feeds+[default]))[:8]
+
+    def _warm_direct_sources(self,owner,revision,source,valid):
+        with self.store.connect() as db:
+            row=db.execute('SELECT source,feeds FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+        if row is None and valid():
+            # Existing Xtream-optimized M3U revisions predate the original
+            # header field. Their registered get.php account can expose the
+            # same guide; recover just the standard header, never the list.
+            legacy=source['base']+'/get.php?'+urlencode({**source['auth'],
+                    'type':'m3u_plus','output':source.get('output') or 'mpegts'})
+            with self.store.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                active=self._active(db,owner)
+                if active and active['id']==revision:
+                    db.execute('INSERT OR IGNORE INTO catalog_direct_epg VALUES (?,?,?,NULL)',
+                        (owner,revision,self.vault.seal(legacy,'direct-guide:'+owner+':'+revision)))
+                    row=db.execute('SELECT source,feeds FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+        if row and row[1] is None and valid():
+            original=self.vault.open(row[0],'direct-guide:'+owner+':'+revision)
+            try:
+                with self._open_xmltv(original) as stream:
+                    limit=min(65536,budget('M3U_MAX_LINE_BYTES'))
+                    first=stream.readline(limit+1)
+                    if len(first)>limit:raise ValueError('Cabeçalho M3U inválido')
+                    header=clean_provider_text(first.decode('utf-8'))
+                    if not re.match(r'^#EXTM3U(?:\s|$)',header):raise ValueError('Cabeçalho M3U inválido')
+                    candidates=m3u_epg_sources(header,getattr(stream,'source_url',None) or original)
+                feeds=[]
+                for url in candidates:
+                    try:validate_url(url)
+                    except ValueError:continue
+                    feeds.append(url)
+                with self.store.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    active=self._active(db,owner)
+                    if active and active['id']==revision:
+                        db.execute('UPDATE catalog_direct_epg SET feeds=? WHERE owner=? AND revision=?',
+                            (self.vault.seal(json.dumps(feeds),'direct-guide-feeds:'+owner+':'+revision),owner,revision))
+            except (OSError,ValueError,RuntimeError,sqlite3.Error):pass
+        return self._direct_guide_feeds(owner,revision,source)
+
+    def warm_playlist_guide(self,owner,revision):
+        # Schedule pre-indexing once per selected revision/window, not per channel.
+        if self.stop.is_set():return False
+        key=(owner,revision)
+        with self._guide_warm_lock:
+            now=time.monotonic()
+            if key in self._guide_warming or len(self._guide_warming)>=2 or self._guide_warm_recent.get(key,0)>now:return False
+            def valid():
+                if self.stop.is_set():return False
+                with self.store.connect() as db:
+                    active=self._active(db,owner)
+                    return bool(active and active['id']==revision)
+            def work():
+                try:
+                    if not valid():return
+                    with self.store.connect() as db:
+                        active=self._active(db,owner)
+                        if not active or active['id']!=revision:return
+                        if active['mode']=='m3u':
+                            storage=active['storage_id']
+                            row=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
+                            feeds=json.loads(self.vault.open(row[0],'epg:'+owner+':'+revision)) if row else None
+                        else:feeds=None
+                    if active['mode']=='xtream':
+                        direct=self.direct_source(owner)
+                        if not direct or direct[0]!=revision:return
+                        feeds=self._warm_direct_sources(owner,revision,direct[1],valid)
+                    elif not feeds:
+                        feeds=self._recover_guide_sources(owner,revision,storage,revalidate_empty=feeds is not None)
+                    if feeds and valid():
+                        start=(int(time.time())//86400-1)*86400
+                        self.xmltv.prefetch(owner,revision,feeds,start,start+10*86400,valid=valid)
+                except (OSError,ValueError,RuntimeError,sqlite3.Error):
+                    pass  # Optional guide failure must never block the authorized catalogue.
+                finally:
+                    with self._guide_warm_lock:
+                        self._guide_warming.pop(key,None)
+                        self._guide_warm_recent[key]=time.monotonic()+60
+                        self._guide_warm_recent.move_to_end(key)
+                        while len(self._guide_warm_recent)>128:self._guide_warm_recent.popitem(last=False)
+            worker=threading.Thread(target=work,name='wv-guide-warm',daemon=True)
+            self._guide_warming[key]=worker
+            try:worker.start()
+            except RuntimeError:
+                self._guide_warming.pop(key,None)
+                return False
+        return True
 
     def m3u_epg(self,owner,revision,seq,*,day=False,timezone_name=None,offset_minutes=None,day_count=1,now=None,cached_only=False):
         if type(seq) is not int or seq<1:raise ValueError('Canal inválido')
@@ -1111,6 +1222,7 @@ class CatalogJobs:
         db.execute("""INSERT INTO media.catalog_active(owner,version) VALUES (?,?)
             ON CONFLICT(owner) DO UPDATE SET version=excluded.version""",(device,row[0]))
         db.execute('DELETE FROM media.direct_playlists WHERE owner=?',(device,))
+        db.execute('DELETE FROM media.catalog_direct_epg WHERE owner=?',(device,))
         db.execute('DELETE FROM media.direct_views WHERE owner=?',(device,))
         db.execute('DELETE FROM media.removed_primary WHERE device=?',(device,))
         db.execute("""INSERT INTO media.m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner)
@@ -1192,6 +1304,7 @@ class CatalogJobs:
             db.execute("INSERT OR IGNORE INTO catalog_deleted_direct_revisions "
                        "SELECT owner,revision FROM direct_playlists WHERE owner=?",(ident,))
         db.execute('DELETE FROM direct_playlists WHERE owner=?',(ident,))
+        db.execute('DELETE FROM catalog_direct_epg WHERE owner=?',(ident,))
         delete_snapshot(db,ident)
         db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(ident,))
         db.execute('DELETE FROM direct_views WHERE owner=?',(ident,))
@@ -2001,6 +2114,7 @@ class CatalogJobs:
             def publish(db,count):
                 self.check_space(db=db)
                 db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
+                db.execute('DELETE FROM catalog_direct_epg WHERE owner=?',(owner,))
                 db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
                 delete_snapshot(db,owner)
                 db.execute("""INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner)
@@ -2039,6 +2153,7 @@ class CatalogJobs:
                 db.execute("""INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner)
                     DO UPDATE SET revision=excluded.revision,source=excluded.source""",
                     (owner,revision,self.vault.seal(json.dumps(direct),'direct:'+owner+':'+revision)))
+                self._remember_direct_guide(db,owner,revision,source)
                 for table,fields in (
                     ('xtream_sync_meta','digest,summary'),
                     ('xtream_sync_pages','action,params,payload'),
@@ -2056,6 +2171,7 @@ class CatalogJobs:
         self.direct.invalidate(owner)
         self.xmltv.invalidate(owner,revision)
         self._invalidate_artwork(owner,revision)
+        if self.worker:self.warm_playlist_guide(owner,revision)
         try:self.store.collect_inactive(max_batches=12,batch_size=1500)
         except (sqlite3.Error,OSError):pass  # the revision already committed
         return True
@@ -2348,6 +2464,7 @@ class CatalogJobs:
                         db.execute('DELETE FROM m3u_refresh_sources WHERE owner=?',(job['owner'],))
                         db.execute('DELETE FROM direct_views WHERE owner=?',(job['owner'],))
                         db.execute('INSERT INTO direct_playlists VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(job['owner'],revision,self.vault.seal(json.dumps(direct),'direct:'+job['owner']+':'+revision)))
+                        self._remember_direct_guide(db,job['owner'],revision,source if explicit_m3u else None,previous=refresh_base)
                         self._apply_published_playlist(db,job)
                         self._publish_activation_intent(db,job)
                         counts=None
@@ -2365,6 +2482,7 @@ class CatalogJobs:
                     self.direct.invalidate(job['owner'])
                     self.xmltv.invalidate(job['owner'],revision)
                     self._invalidate_artwork(job['owner'],revision)
+                    if self.worker:self.warm_playlist_guide(job['owner'],revision)
                     if staged is not None:
                         with contextlib.suppress(Exception):
                             wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
@@ -2388,6 +2506,7 @@ class CatalogJobs:
                     db.execute('INSERT INTO catalog_epg_sources VALUES (?,?)',
                         (published['storage_id'],self.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
                     db.execute('DELETE FROM direct_playlists WHERE owner=?',(owner,))
+                    db.execute('DELETE FROM catalog_direct_epg WHERE owner=?',(owner,))
                     db.execute('DELETE FROM direct_views WHERE owner=?',(owner,))
                     delete_snapshot(db,owner)
                     db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(owner,revision,self.vault.seal(source,'m3u:'+owner+':'+revision)))
@@ -2424,6 +2543,7 @@ class CatalogJobs:
                 self.direct.invalidate(job['owner'])
                 self.xmltv.invalidate(job['owner'],revision)
                 self._invalidate_artwork(job['owner'],revision)
+                if self.worker:self.warm_playlist_guide(job['owner'],revision)
                 with contextlib.suppress(Exception):
                     wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
                     log_import_complete('m3u_fallback' if configured_m3u_fallback else 'm3u',
@@ -2515,4 +2635,6 @@ class CatalogJobs:
     def close(self):
         self.stop.set();self.wake.set()
         if self.worker:self.worker.join(timeout=2)
+        with self._guide_warm_lock:workers=list(self._guide_warming.values())
+        for worker in workers:worker.join(timeout=.5)
         self.xmltv.close()

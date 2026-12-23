@@ -21,7 +21,9 @@ MAX_PROGRAMMES = 4096
 MAX_CHANNELS = 100_000
 MAX_TEXT = 4000
 FEED_INDEX_BYTES=48*1024*1024
-FEED_INDEX_COUNT=2
+FEED_INDEX_COUNT=MAX_FEEDS
+FEED_FRESH_SECONDS=1800
+FEED_STALE_SECONDS=7200
 
 
 def normalized_name(value):
@@ -531,7 +533,7 @@ class XmltvGuide:
 
     def _prune(self,now):
         for key,(expiry,index) in list(self.feeds.items()):
-            if expiry<=now:
+            if expiry<=now and (not index or expiry+FEED_STALE_SECONDS<=now):
                 self.feeds.pop(key)
                 if index:index.close()
 
@@ -563,23 +565,24 @@ class XmltvGuide:
         while len(self.cache)>256 or self.weight>4*1024*1024:
             self.weight-=self.cache.popitem(last=False)[1][2]
 
-    def _lookup(self,owner,revision,feed,tvg_id,names,start,end,*,cached_only=False):
+    def _lookup(self,owner,revision,feed,tvg_id,names,start,end,*,cached_only=False,refresh=False):
         scope=(owner,revision,hashlib.sha256(feed.encode()).digest(),start,end)
         key=(*scope,tvg_id,tuple(names))
         with self.lock:
             now=time.monotonic();self._prune(now)
             entry=self.feeds.get(scope)
-            if entry and entry[1]:
+            if entry and entry[1] and (not refresh or entry[0]>now):
                 self.feeds.move_to_end(scope)
                 return entry[1].lookup(tvg_id,names)
+            if refresh and entry and entry[1] is None:return [],0
             cached=self.cache.get(key)
-            if cached and cached[0]>now:
+            if not refresh and cached and cached[0]>now:
                 self.cache.move_to_end(key)
                 return cached[1]
             if cached_only or entry and entry[1] is False:return [],0
             # Sentinel means the guide exceeds our budget or origin is down;
             # selected-channel fallback remains bounded, with no repeated build.
-            build=entry is None
+            build=entry is None or bool(refresh and entry and entry[1] and entry[0]<=now)
             flight=scope if build else key
             wait=self.pending.get(flight)
             if wait is None:
@@ -621,14 +624,41 @@ class XmltvGuide:
                     if index:index.close()
                 else:
                     if build:
-                        self.feeds[scope]=(time.monotonic()+(600 if complete else 45),index if complete else False)
-                        self.feeds.move_to_end(scope)
-                        while len(self.feeds)>FEED_INDEX_COUNT:
-                            _,(_,old)=self.feeds.popitem(last=False)
-                            if old:old.close()
+                        previous=self.feeds.get(scope)
+                        # A slow/failed provider refresh cannot erase the last
+                        # real guide. Stale rows still have actual UTC times.
+                        if complete and index or not(previous and previous[1]):
+                            if previous and previous[1] and previous[1] is not index:previous[1].close()
+                            self.feeds[scope]=(time.monotonic()+(FEED_FRESH_SECONDS if complete else 45),index if complete else False)
+                            self.feeds.move_to_end(scope)
+                            while len(self.feeds)>FEED_INDEX_COUNT:
+                                _,(_,old)=self.feeds.popitem(last=False)
+                                if old:old.close()
                     self._remember_channel(key,rows,rank)
                 self.pending.pop(flight).set()
         return ([],0) if stale else (rows,rank)
+
+    def discard_revision(self,owner,revision):
+        """Discard precisely the retired revision; never touch a newer list."""
+        with self.lock:
+            self.revoked_flights.update(key for key in self.pending if key[:2]==(owner,revision))
+            for key,(_,index) in list(self.feeds.items()):
+                if key[:2]==(owner,revision):
+                    self.feeds.pop(key)
+                    if index:index.close()
+            for key,(_,_,weight) in list(self.cache.items()):
+                if key[:2]==(owner,revision):
+                    self.cache.pop(key);self.weight-=weight
+
+    def prefetch(self,owner,revision,feeds,start,end,*,valid=lambda:True):
+        """Build the index of every advertised feed once, without channel probes."""
+        for feed in list(dict.fromkeys(feeds))[:MAX_FEEDS]:
+            if not valid():break
+            # Empty identity indexes the complete feed, not a guessed channel.
+            self._lookup(owner,revision,feed,'',(),start,end,refresh=True)
+            if not valid():
+                self.discard_revision(owner,revision)
+                break
 
     def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False,diagnostics=None):
         # diagnostics (optional dict) receives only safe match metadata:

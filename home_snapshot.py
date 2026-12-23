@@ -67,7 +67,7 @@ def snapshot(rows, kind, disk=False):
             # Browser grants are minted after checking the active revision.
             # Keep source-only art in RAM; it can carry origin query params.
             for field in ('_relay_backdrop','_relay_logo'):
-                source=row.get(field)
+                source=row.get(field) or (row.get('backdrop') if field=='_relay_backdrop' else None)
                 if isinstance(source,str) and len(source)<=2048 and source.startswith(('http://','https://')):
                     item[field]=source
             alternatives=row.get('_provider_posters')
@@ -189,7 +189,7 @@ class HomeCache:
             elapsed=self.clock()-value['at']
             if not 0<=elapsed<=self.stale:return None
             rows=snapshot(value['rows'],key[-1],disk=True)
-            return (value['at'],rows,self.fresh if value.get('home_policy')==2 and all(r.get('logo') for r in rows) else 0) if rows else None
+            return (value['at'],rows,self.fresh if value.get('home_policy')==3 and not value.get('private_art') and all(r.get('logo') for r in rows) else 0) if rows else None
         except (OSError,ValueError,TypeError,KeyError,OverflowError):return None
 
     def _save(self,key,row,job=None):
@@ -199,7 +199,10 @@ class HomeCache:
         # An artless disk snapshot is still useful
         # as text; refresh immediately after loading it to recover richer artwork.
         tag=self._owner_tag(key[0])
-        payload=json.dumps({'purge_tag':tag,'home_policy':2,'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
+        private_art=any(r.get('_relay_backdrop') or r.get('_provider_posters') or
+                        r.get('_relay_logo') and not public_art(r['_relay_logo'])
+                        for r in row[1])
+        payload=json.dumps({'purge_tag':tag,'home_policy':3,'private_art':private_art,'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
                            ensure_ascii=False,separators=(',',':')).encode()
         if len(payload)>_MAX_BYTES:return
         temp=None
