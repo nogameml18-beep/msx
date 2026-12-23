@@ -1,0 +1,71 @@
+name: Client detail isolated validation
+on:
+  push:
+    branches: ['test/admin-client-detail-validation']
+permissions:
+  contents: read
+jobs:
+  detail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f269eeba35a332576fe3ab59dceaee90e64cf291'
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = '8a9ab2ad048379b556451610531a012944a55bb8'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sh build_media_assets.sh
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: WV_CLIENT_DETAIL_SCREENSHOTS=1 python -m unittest -v test_admin_client_detail_ui
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: client-detail-previews
+          path: client-detail-*.png
+  existing-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f269eeba35a332576fe3ab59dceaee90e64cf291'
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = '8a9ab2ad048379b556451610531a012944a55bb8'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sh build_media_assets.sh
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest -v test_admin_multiplatform_ui test_admin_multiplatform_integration test_admin_premium_ui
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f269eeba35a332576fe3ab59dceaee90e64cf291'
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = '8a9ab2ad048379b556451610531a012944a55bb8'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sh build_media_assets.sh
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest -v test_admin_multiplatform test_admin_catalog_retry test_credit_history test_credits test_customer_whatsapp test_monthly_only test_mac_admin_protection test_panel_mac_form test_catalog_api test_secure_backup test_docker_runtime
+      - run: |
+          for test in test_*.cjs; do echo "$test"; node "$test" || exit 1; done
