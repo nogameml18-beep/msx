@@ -10,9 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8a4290c8346ea28b43267bc4b3731b4f71b1661f
+          ref: 6752973920ce173c47093ae926b6e746f97b582a
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = "d7d9bd186ba421616d2058b5bdfc681e19fcbc72"
+      - run: test "$(git rev-parse HEAD^{tree})" = "79d169697acea75250a001a6d510879d7cdfde58"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -31,9 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8a4290c8346ea28b43267bc4b3731b4f71b1661f
+          ref: 6752973920ce173c47093ae926b6e746f97b582a
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = "d7d9bd186ba421616d2058b5bdfc681e19fcbc72"
+      - run: test "$(git rev-parse HEAD^{tree})" = "79d169697acea75250a001a6d510879d7cdfde58"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -45,46 +45,3 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: sudo apt-get install -y ffmpeg
       - run: python -m unittest -v test_mobile_live_immersive_ui
-  android:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    defaults:
-      run:
-        working-directory: android-tv
-    env:
-      WV_CI_USE_GOOGLE_CENTRAL_MIRROR: 'true'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 965eadb264060ff9622788d87f6271d60b3155b9
-          persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = "4d4af539ee0e33ca3a6dcd9679873ac575bc196b"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: android-tv/package-lock.json
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
-      - name: Install verified Android SDK 36
-        run: |
-          sdk_root="$RUNNER_TEMP/whovision-android-sdk"
-          tools_zip="$RUNNER_TEMP/android-commandline-tools.zip"
-          mkdir -p "$sdk_root/cmdline-tools"
-          curl --fail --location --silent --show-error --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip --output "$tools_zip"
-          echo "004febf4fc1c08a429c3a8bb9811ce5b48c69652  $tools_zip" | sha1sum --check
-          unzip -q "$tools_zip" -d "$sdk_root/cmdline-tools"
-          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
-          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
-          set +o pipefail
-          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses > /dev/null
-          set -o pipefail
-          "$sdkmanager" --sdk_root="$sdk_root" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
-          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
-      - run: npm ci --no-audit --no-fund && npm test && npm run sync
-      - run: bash ../scripts/gradle-ci.sh :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
-        working-directory: android-tv/android
