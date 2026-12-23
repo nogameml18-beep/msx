@@ -1,0 +1,169 @@
+"""Client workspace: responsive UI, safe actions and real API contracts."""
+import os
+import time
+import unittest
+from urllib.parse import urlsplit
+from playwright.sync_api import expect, sync_playwright
+from admin_v2_page import render
+import server
+import test_catalog_api as fixture
+
+
+class ClientDetailUi(unittest.TestCase):
+    def test_responsive_full_client_workspace_and_safe_playlist_operations(self):
+        now=int(time.time())
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
+            for width,height in ((320,720),(390,844),(1280,850)):
+                with self.subTest(width=width):
+                    d=dict(code='aaaaaaaaaa',name='Cliente demonstração',native_mac='02:00:00:00:12:34',platform='android_tv',
+                           category='monthly',expires=now+86400*15,last_seen_at=now-120,group_id=2,
+                           customer_whatsapp='5511999990000',notes='Revisar renovação',mac_password_protected=True,has_catalog=True)
+                    other=dict(code='bbbbbbbbbb',name='Outro cliente',native_mac='02:00:00:00:12:35',expires=0,group_id=2)
+                    rows=[dict(id=d['code'],name='Lista principal',state='ready',ready=True,selected=True,count=460,mode='m3u',
+                               url='https://private.invalid/secret'),dict(id='reserve',name='Reserva',state='ready',ready=True,selected=False,count=50,mode='xtream'),
+                          dict(id='failed',name='Lista com falha',state='failed',failure_reason='Limite HTTP 429',retry_after_seconds=0,retry_job_id='a'*32)]
+                    calls=[];errors=[]
+                    page=browser.new_page(viewport=dict(width=width,height=height),has_touch=width<700)
+                    page.on('pageerror',lambda e:errors.append(str(e)))
+                    def serve(route):
+                        path=urlsplit(route.request.url).path
+                        if path=='/admin':return route.fulfill(content_type='text/html',body=render())
+                        data=route.request.post_data_json if route.request.method=='POST' else None
+                        if data is not None: calls.append((path,data))
+                        if path=='/api/admin/clients' and data:
+                            d.update(name=data['name'],customer_whatsapp=data['customer_whatsapp'],notes=data['notes'])
+                            return route.fulfill(json=dict(ok=True))
+                        if path=='/api/admin/playlists':
+                            act=data['action']
+                            if act=='list':return route.fulfill(json=rows if data['code']==d['code'] else [])
+                            if act=='rename':next(r for r in rows if r['id']==data['playlist'])['name']=data['name']
+                            if act=='add': rows.append(dict(id='new',name=data['name'],state='ready',ready=True,count=10))
+                            if act=='remove':rows[:]=[r for r in rows if r['id']!=data['playlist']]
+                            if act=='retry':next(r for r in rows if r['id']==data['playlist']).update(state='ready',ready=True,count=9)
+                            return route.fulfill(json=dict(ok=True,state='ready'))
+                        return route.fulfill(json={
+                            '/api/admin/account':dict(role='admin',email='operator@example.test'),
+                            '/api/admin/devices':[d,other],'/api/admin/client-groups':[dict(id=2,name='Revenda teste')],
+                            '/api/admin/dashboard/summary':dict(credits=7)
+                        }.get(path,dict(ok=True)))
+                    page.route('http://whovision.invalid/**',serve)
+                    page.goto('http://whovision.invalid/admin')
+                    page.locator('[data-nav=clients]').click()
+                    page.locator('#search').fill('demonstração')
+                    expect(page.locator('.client')).to_have_count(1)
+                    page.locator('[data-client-action=detail]').click()
+                    expect(page.locator('#page h1')).to_have_text(d['name'])
+                    expect(page.locator('#nav button')).to_have_count(4)
+                    expect(page.locator('#detailIdentity')).to_contain_text(d['native_mac'])
+                    expect(page.locator('#detailIdentity')).to_contain_text('Android TV')
+                    expect(page.locator('#detailIdentity')).to_contain_text('Mensal · 30 dias')
+                    expect(page.locator('#detailSecurity')).to_contain_text('MAC protegido')
+                    expect(page.locator('#detailPlaylistCount')).to_have_text('3')
+                    expect(page.locator('#detailPlaylists .entry')).to_have_count(3)
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                    self.assertNotIn('private.invalid',page.locator('body').inner_html())
+                    self.assertFalse(any(p!='/api/admin/playlists' or data['action']!='list' for p,data in calls))
+                    if width==1280 and os.getenv('WV_CLIENT_DETAIL_SCREENSHOTS'):
+                        page.mouse.move(width-2,2);page.wait_for_timeout(200)
+                        page.screenshot(path='client-detail-desktop.png',full_page=True)
+                    if width==390 and os.getenv('WV_CLIENT_DETAIL_SCREENSHOTS'):
+                        page.mouse.move(width-2,2);page.wait_for_timeout(200)
+                        page.screenshot(path='client-detail-mobile.png')
+                        page.locator('#detailPlaylists').scroll_into_view_if_needed()
+                        page.mouse.move(width-2,2);page.wait_for_timeout(150)
+                        page.screenshot(path='client-detail-mobile-listas.png')
+                    page.locator('#detailName').fill('Cliente atualizado')
+                    page.locator('#detailNotes').fill('Nota interna')
+                    page.locator('#detailSave').click()
+                    expect(page.locator('#detailSaveStatus')).to_have_text('Dados salvos.')
+                    expect(page.locator('#page h1')).to_have_text('Cliente atualizado')
+                    self.assertIn(('/api/admin/clients',dict(action='edit',code=d['code'],name='Cliente atualizado',customer_whatsapp=d['customer_whatsapp'],notes='Nota interna')),calls)
+                    reserved=page.locator('.playlistEntry').filter(has_text='Reserva')
+                    reserved.get_by_role('button',name='Renomear').click()
+                    modal=page.locator('#operation')
+                    modal.locator('#detailPlaylistName').fill('Lista reserva')
+                    modal.get_by_role('button',name='Salvar nome').click()
+                    expect(page.locator('#detailPlaylists')).to_contain_text('Lista reserva')
+                    reserved=page.locator('.playlistEntry').filter(has_text='Lista reserva')
+                    reserved.get_by_role('button',name='Substituir URL').click()
+                    expect(modal.locator('#detailSourceUrl')).to_have_value('')
+                    modal.locator('#detailSourceUrl').fill('https://provider.invalid/nova.m3u')
+                    modal.get_by_role('button',name='Salvar nova origem').click()
+                    expect(modal).to_be_hidden()
+                    self.assertIn(('/api/admin/playlists',dict(action='refresh',code=d['code'],playlist='reserve',url='https://provider.invalid/nova.m3u',apply_on_device=False)),calls)
+                    self.assertNotIn('provider.invalid',page.locator('body').inner_html())
+                    page.locator('.playlistEntry').filter(has_text='Lista com falha').get_by_role('button',name='Reimportar').click()
+                    expect(page.locator('.playlistEntry').filter(has_text='Lista com falha')).to_contain_text('Disponível')
+                    page.locator('#detailAddPlaylist').click()
+                    modal.locator('#addedListName').fill('Adicional')
+                    modal.locator('#addedListUrl').fill('https://provider.invalid/adicional')
+                    modal.get_by_role('button',name='Adicionar lista').click()
+                    expect(page.locator('#detailPlaylistCount')).to_have_text('4')
+                    page.locator('#detailPlaylists').get_by_role('button',name='Excluir Adicional').click()
+                    expect(modal).to_contain_text('Excluir lista permanentemente')
+                    self.assertFalse(any(data['action']=='remove' for path,data in calls if path.endswith('/playlists')))
+                    modal.get_by_role('button',name='Excluir permanentemente').click()
+                    expect(page.locator('#detailPlaylistCount')).to_have_text('3')
+                    page.locator('#detailBack').click()
+                    expect(page.locator('#search')).to_have_value('demonstração')
+                    page.locator('#search').fill('Outro')
+                    page.locator('[data-client-action=detail]').click()
+                    expect(page.locator('#page h1')).to_have_text('Outro cliente')
+                    expect(page.locator('#detailPlaylistCount')).to_have_text('0')
+                    expect(page.locator('#detailPlaylists')).to_contain_text('Nenhuma lista cadastrada.')
+                    self.assertEqual(errors,[])
+                    page.close()
+            browser.close()
+
+
+class ClientDetailRealApi(unittest.TestCase):
+    setUp=fixture.ApiTests.setUp
+    tearDown=fixture.ApiTests.tearDown
+    def test_contact_and_catalog_form_preserve_license_and_use_existing_api(self):
+        origin=f'http://127.0.0.1:{self.http.server_port}'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
+            page=browser.new_page(viewport=dict(width=390,height=844))
+            d=page.request.post(origin+'/api/device/register',data={}).json()
+            page.goto(origin+'/admin')
+            page.locator('#email').fill('admin@example.invalid')
+            page.locator('#password').fill(server.PASSWORD)
+            page.locator('#loginForm button').click()
+            expect(page.locator('.metrics')).to_be_visible()
+            response=page.request.post(origin+'/api/admin/update',data=dict(action='activate',code=d['code'],
+                m3u_url='https://example.invalid/catalog',name='Registro de teste',days=30))
+            self.assertEqual(response.status,200,response.text())
+            with server.connect() as db:
+                old=tuple(db.execute('SELECT expires,blocked,playlist FROM devices WHERE code=?',(d['code'],)).fetchone())
+            page.reload();page.locator('[data-nav=clients]').click()
+            page.locator('[data-client-action=detail]').click()
+            expect(page.locator('#page h1')).to_have_text('Registro de teste')
+            page.locator('#detailName').fill('Registro atualizado')
+            page.locator('#detailNotes').fill('Teste de integração')
+            page.locator('#detailSave').click()
+            expect(page.locator('#detailSaveStatus')).to_have_text('Dados salvos.')
+            with server.connect() as db:
+                self.assertEqual(tuple(db.execute('SELECT expires,blocked,playlist FROM devices WHERE code=?',(d['code'],)).fetchone()),old)
+                self.assertEqual(db.execute('SELECT name FROM devices WHERE code=?',(d['code'],)).fetchone()[0],'Registro atualizado')
+                self.assertEqual(db.execute('SELECT notes FROM client_meta WHERE code=?',(d['code'],)).fetchone()[0],'Teste de integração')
+            page.locator('#detailAddPlaylist').click()
+            modal=page.locator('#operation')
+            modal.locator('#addedListName').fill('Reserva de teste')
+            modal.locator('#addedListUrl').fill('https://example.invalid/reserva')
+            with page.expect_response(lambda r:r.url.endswith('/api/admin/playlists') and r.status==202):
+                modal.get_by_role('button',name='Adicionar lista').click()
+            expect(modal).to_be_hidden()
+            self.assertTrue(server.CATALOG_V3.process_one())
+            expect(page.locator('#detailPlaylists')).to_contain_text('Reserva de teste')
+            ready=page.locator('.playlistEntry').filter(has_text='Reserva de teste')
+            expect(ready).to_contain_text('Disponível',timeout=10000)
+            self.assertNotIn('example.invalid/reserva',page.locator('body').inner_html())
+            ready.get_by_role('button',name='Renomear').click()
+            modal.locator('#detailPlaylistName').fill('Reserva renomeada')
+            modal.get_by_role('button',name='Salvar nome').click()
+            expect(page.locator('#detailPlaylists')).to_contain_text('Reserva renomeada')
+            self.assertTrue(any(r['name']=='Reserva renomeada' for r in server.CATALOG_V3.playlist_rows(d['code'])))
+            with server.connect() as db:
+                self.assertEqual(tuple(db.execute('SELECT expires,blocked,playlist FROM devices WHERE code=?',(d['code'],)).fetchone()),old)
+            browser.close()

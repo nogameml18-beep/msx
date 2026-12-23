@@ -118,6 +118,28 @@ main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
 @media(max-width:1100px){.dashboardLower{grid-template-columns:minmax(0,1fr)}.topContext{font-size:.7rem}.appHead{gap:10px}.balance .planChip{grid-column:1/-1}}
 @media(max-width:700px){.topContext{display:none}.appHead{gap:7px}.appHead .account{gap:0}.pageKicker{font-size:.61rem}.metric{min-height:108px}.metricIcon{width:16px;height:16px}#nav button[aria-current="page"]{box-shadow:inset 0 2px 0 #b28aff}.dashboardLower{gap:12px}}
 
+
+/* Client workspace: one screen for identity, contact, catalog and security. */
+.clientOpen{background:transparent;border:0;padding:0;min-height:48px;text-align:left;max-width:100%;border-radius:10px;min-width:0}
+.clientOpenText{display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:anywhere}
+.clientOpenText b{font-size:1.04rem;line-height:1.3}.clientOpenText small{color:var(--violet);font-size:.75rem;font-weight:600}
+.clientOpen:not(:disabled):hover{background:#242034}
+.detailTrail{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.detailTrail button{background:transparent;border-color:var(--line);font-size:.88rem}
+.detailHero{background:radial-gradient(ellipse at 100% 0,#423067 0,transparent 57%),#191b2a;border-color:#564476;display:grid;gap:18px}
+.detailHeroTop{display:flex;align-items:center;gap:13px;min-width:0}.detailAvatar{width:64px;height:64px;border-radius:18px;background:#47346c;border:1px solid #8967c1;color:#f0e8ff;display:grid;place-items:center;font-size:1.7rem;font-weight:800;flex-shrink:0}
+.detailHeroName{min-width:0;flex:1}.detailHeroName h1{font-size:clamp(1.5rem,3vw,2rem);overflow-wrap:anywhere;margin:1px 0 7px}.detailHeroName .inline{gap:6px}.detailHeroAction{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.detailFacts{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:9px}.detailFacts>div{min-width:0;padding:12px;background:#111420b3;border:1px solid #3b354f;border-radius:11px;display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}.detailFacts b{font-size:.93rem;font-weight:700}.detailFacts .mono{font-size:.82rem}.detailFacts small{font-size:.75rem}.detailFacts .copyMac{min-height:36px}
+.detailWarning{color:var(--amber);font-size:.85rem}.detailColumns{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr);gap:15px;align-items:start}.detailLeft{min-width:0}
+.detailSection{min-width:0;display:grid;gap:16px}.detailSection .sectionLabel{margin-bottom:3px}.detailSection .subtle{font-size:.84rem;margin-top:4px}
+.detailSection .form{max-width:none;gap:14px}.detailSection textarea{resize:vertical;min-height:82px}
+.detailSaveRow{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}.detailSaveRow p{font-size:.85rem;color:var(--muted);flex:1}.detailSaveRow .primary{width:auto;min-width:142px}
+.detailSecurityActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.detailSecurityActions .dangerAction{grid-column:1/-1;color:var(--red);border-color:#75465c;background:#362332}
+.playlistSection>.sectionHead{align-items:flex-start}.playlistSection>.sectionHead h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.playlistPrivacy{display:flex;gap:8px;align-items:flex-start;background:#221c36;border:1px solid #4c3b6a;border-radius:11px;padding:10px 12px;color:#ceb4ff}.playlistPrivacy small{font-size:.78rem;line-height:1.45;color:#e2d9f1}
+.playlistEntry{gap:8px!important;padding:14px!important;border-left:3px solid #8060be!important}.playlistTitle{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.playlistTitle strong{min-width:0;overflow-wrap:anywhere}.playlistActions{margin-top:7px;gap:6px}.playlistActions button{font-size:.8rem;padding:7px 10px;min-height:44px}
+@media(max-width:1100px){.detailColumns{grid-template-columns:minmax(0,1fr)}.detailHeroTop{flex-wrap:wrap}.detailHeroAction{margin-left:auto}}
+@media(max-width:700px){.detailHero{gap:13px;padding:14px}.detailTrail small{display:none}.detailAvatar{width:48px;height:48px;border-radius:13px;font-size:1.25rem}.detailHeroName h1{font-size:1.5rem}.detailHeroTop{gap:10px}.detailHeroAction{width:100%;margin:0;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}.detailHeroAction button{padding:7px 8px;font-size:.86rem}.detailFacts{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.detailFacts>div:first-child{grid-column:1/-1}.detailFacts>div{padding:10px;min-height:65px}.detailFacts .mono{font-size:.87rem}.detailColumns{gap:12px}.detailSection{gap:13px;padding:14px}.detailSaveRow .primary{width:100%}.playlistSection>.sectionHead>.primary{width:100%}.playlistActions button{flex:1 1 100px}.playlistTitle .badge{font-size:.65rem}.detailSecurityActions button{font-size:.82rem}}
+
 """
 
 BODY = """
@@ -162,7 +184,7 @@ const mac=d=>d.native_mac||d.mac||d.code;
 const platform=d=>platforms[d.platform]||(/^android/.test(d.platform||'')?(d.platform==='android_tv'?'Android TV':'Android'):'MSX');
 const dateNow=()=>Math.floor(Date.now()/1000);
 const seen=d=>Math.max(Number(d.last_seen_at||0),Number(d.seen||0));
-let page='home',account=null,devices=[],groups=[],wallet=null,network=[],summary=null;
+let page='home',account=null,devices=[],groups=[],wallet=null,network=[],summary=null,selectedClientCode=null;
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
 let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map();
 const params=new URLSearchParams(location.search);
@@ -213,7 +235,7 @@ async function load(){
  $('login').hidden=true;$('app').hidden=false;draw();
 }
 function show(next,{focus=true}={}){
- if(page!==next)readDraft();page=next;draw();
+ if(page!==next)readDraft();selectedClientCode=null;page=next;draw();
  if(focus){const h=$('page').querySelector('h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}window.scrollTo(0,0)}
 }
 function draw(){
@@ -221,7 +243,7 @@ function draw(){
  $('currentPage').textContent=pageTitles[page]||'';
  document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  if(page==='home')drawHome();
- if(page==='clients')drawClients();
+ if(page==='clients'){const d=devices.find(x=>x.code===selectedClientCode);if(d)drawClientDetail(d);else{selectedClientCode=null;drawClients()}}
  if(page==='activate')drawActivation();
  if(page==='resellers')drawResellers(epoch)
 }
@@ -284,18 +306,116 @@ function drawClients(){
 }
 function clientCard(d){
  const state=status(d),v=soon(d)?'soon':state;
- return '<article class="card client" data-client="'+esc(d.code)+'"><div class="clientHead"><div class="clientName"><span class="clientAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><h2>'+esc(d.name||'Sem nome')+'</h2></div><span class="badge" data-status="'+v+'">'+labels[v]+'</span></div>'+
+ return '<article class="card client" data-client="'+esc(d.code)+'"><div class="clientHead"><button type="button" class="clientName clientOpen" data-client-action="detail"><span class="clientAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><span class="clientOpenText"><b>'+esc(d.name||'Sem nome')+'</b><small>Abrir ficha ›</small></span></button><span class="badge" data-status="'+v+'">'+labels[v]+'</span></div>'+
   '<div class="inline clientIdentity"><span class="badge">'+esc(platform(d))+'</span><small>'+esc(group(d))+'</small></div>'+
   '<div class="inline"><span class="mono">'+esc(mac(d))+'</span><button type="button" class="copyMac" data-client-action="copy-mac" aria-label="Copiar MAC">Copiar</button></div>'+
   '<small>Validade: '+esc(date(d.expires))+'</small><div class="clientActions">'+btn('Renovar (+30d)','data-client-action="renew"',true)+
   btn('M3U','data-client-action="m3u"')+btn('WhatsApp','data-client-action="whatsapp"')+btn('⋮','data-client-action="options" aria-label="Opções do cliente"')+'</div></article>';
 }
 function drawRows(){
+ if(selectedClientCode&&page==='clients'){
+  const d=devices.find(x=>x.code===selectedClientCode);
+  if(!d){selectedClientCode=null;drawClients();return}
+  if($('detailIdentity'))$('detailIdentity').innerHTML=clientIdentityMarkup(d);
+  if($('detailSecurity'))$('detailSecurity').innerHTML=clientSecurityMarkup(d);
+  if($('detailPlaylists')?.reloadLists)$('detailPlaylists').reloadLists();
+  return
+ }
  if(!$('rows'))return;
  const rows=visibleClients(),count=Math.max(1,Math.ceil(rows.length/48));clientPage=Math.min(clientPage,count);
  $('rows').innerHTML='<p class="subtle resultCount" role="status">'+num(rows.length)+' '+(rows.length===1?'cliente':'clientes')+'</p><div class="clients">'+
   (rows.slice((clientPage-1)*48,clientPage*48).map(clientCard).join('')||empty('Nenhum cliente encontrado.'))+'</div>'+
   (count>1?'<div class="pager">'+btn('Anterior','data-client-page="-1" '+(clientPage===1?'disabled':''))+'<small>'+clientPage+' / '+count+'</small>'+btn('Próxima','data-client-page="1" '+(clientPage===count?'disabled':''))+'</div>':'');
+}
+function detailPlatform(d){
+ return Object.prototype.hasOwnProperty.call(platforms,d.platform)?platforms[d.platform]:(/^android_/.test(d.platform||'')?'Android':'Não identificada')
+}
+function clientIdentityMarkup(d){
+ const state=soon(d)?'soon':status(d);
+ const plan={monthly:'Mensal · 30 dias',annual:'Anual (histórico)',trial:'Teste grátis',unclassified:'Não definido'}[d.category]||'Não definido';
+ return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+btn(d.expires?'Renovar (+30 dias)':'Ativar mensal','data-client-action="renew"',true)+btn('WhatsApp','data-client-action="whatsapp"')+'</div></div>'+
+ '<div class="detailFacts"><div><small>MAC do dispositivo</small><div class="inline"><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
+ '<div><small>Plataforma</small><b>'+esc(detailPlatform(d))+'</b></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b></div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
+ '<div><small>Último acesso</small><b>'+esc(time(seen(d))||'Não registrado')+'</b></div></div>'+
+ (d.financial_blocked?'<p class="detailWarning">Acesso suspenso por bloqueio financeiro da revenda.</p>':'');
+}
+function clientSecurityMarkup(d){
+ return '<div class="sectionHead"><h2>Segurança e acesso</h2><span class="badge" data-status="'+(d.mac_password_protected?'active':'pending')+'">'+(d.mac_password_protected?'MAC protegido':'Sem senha do MAC')+'</span></div>'+
+ '<div class="detailSecurityActions">'+btn('Senha do MAC','data-client-action="mac-password"')+btn('Sincronização de perfis','data-client-action="cloud"')+btn(d.blocked?'Desbloquear aparelho':'Bloquear aparelho','data-client-action="block" class="dangerAction"')+'</div>';
+}
+function clientDetailMarkup(d){
+ return '<article class="stack clientDetail" data-client="'+esc(d.code)+'"><div class="detailTrail">'+btn('‹ Voltar aos clientes','id="detailBack"')+'<small>Clientes / Ficha do cliente</small></div>'+
+ '<section class="card detailHero" id="detailIdentity">'+clientIdentityMarkup(d)+'</section>'+
+ '<div class="detailColumns"><div class="stack detailLeft"><section class="card detailSection"><div class="sectionHead"><div><span class="sectionLabel">CADASTRO</span><h2>Dados do cliente</h2><p class="subtle">Informações de contato e identificação.</p></div></div>'+
+ '<form id="detailForm" class="form" autocomplete="off">'+field('detailName','Nome do cliente','text','required maxlength="100" value="'+esc(d.name||'')+'"')+
+ field('detailPhone','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.customer_whatsapp||'')+'"')+
+ '<label>Observações internas (opcional)<textarea id="detailNotes" rows="3" maxlength="1000" placeholder="Informações úteis para o atendimento">'+esc(d.notes||'')+'</textarea></label>'+
+ '<div class="detailSaveRow"><p id="detailSaveStatus" role="status" aria-live="polite"></p><button type="submit" class="primary" id="detailSave">Salvar dados</button></div></form></section>'+
+ '<section class="card detailSection" id="detailSecurity">'+clientSecurityMarkup(d)+'</section></div>'+
+ '<section class="card detailSection playlistSection"><div class="sectionHead"><div><span class="sectionLabel">CONTEÚDO</span><h2>Listas de reprodução <span id="detailPlaylistCount" class="badge" hidden></span></h2><p class="subtle">Gerencie as listas vinculadas ao aparelho.</p></div>'+btn('+ Adicionar lista','id="detailAddPlaylist"',true)+'</div>'+
+ '<div class="playlistPrivacy"><span aria-hidden="true">◈</span><small>Por segurança, as URLs atuais não são exibidas. Você pode substituir uma lista sem apagar a versão válida durante a importação.</small></div>'+
+ '<div class="rows" id="detailPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div></section></div></article>';
+}
+function openClientDetail(d){
+ readDraft();page='clients';selectedClientCode=d.code;draw();
+ const h=$('page').querySelector('h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}
+ window.scrollTo(0,0)
+}
+function drawClientDetail(d){
+ $('currentPage').textContent='Ficha do cliente';
+ $('page').innerHTML=clientDetailMarkup(d);
+ $('detailBack').onclick=()=>{const code=selectedClientCode;show('clients');const card=Array.from($('page').querySelectorAll('[data-client]')).find(n=>n.dataset.client===code);card?.querySelector('[data-client-action=detail]')?.focus()};
+ const form=$('detailForm');
+ form.onsubmit=e=>{
+  e.preventDefault();const name=$('detailName').value.trim(),phone=$('detailPhone').value.trim(),notes=$('detailNotes').value.trim();
+  if(!name){$('detailName').setCustomValidity('Informe o nome do cliente.');$('detailName').reportValidity();return}
+  const submit=$('detailSave');const feedback=$('detailSaveStatus');
+  busyButton(submit,async()=>{
+   feedback.textContent='Salvando…';
+   try{
+    await api('clients',{action:'edit',code:d.code,name,customer_whatsapp:phone,notes});
+    // No category, group, validity, credit, login or playlist change is sent.
+    try{await refresh()}catch(_){if(form.isConnected)feedback.textContent='Dados salvos. Atualize a página para conferir.';tell('Cliente atualizado.');return}
+    if(form.isConnected&&selectedClientCode===d.code){
+     const updated=devices.find(x=>x.code===d.code);
+     if(updated){$('detailName').value=updated.name||'';$('detailPhone').value=updated.customer_whatsapp||'';$('detailNotes').value=updated.notes||''}
+     drawRows();feedback.textContent='Dados salvos.';
+    }
+    tell('Cliente atualizado.');
+   }catch(err){if(form.isConnected)feedback.textContent=err.message}
+  })
+ };
+ $('detailName').oninput=()=>$('detailName').setCustomValidity('');
+ $('detailAddPlaylist').onclick=()=>addClientPlaylist(d);
+ const list=$('detailPlaylists');
+ bindPlaylistRows(d,list,()=>list.isConnected&&selectedClientCode===d.code,true);
+}
+function refreshDetailLists(d){
+ const list=$('detailPlaylists');
+ if(page==='clients'&&selectedClientCode===d.code&&list?.isConnected&&list.reloadLists){list.reloadLists();return true}
+ return false
+}
+function editPlaylistSource(d,r){
+ modal('Substituir origem da lista','<p><strong>'+esc(r.name||'Lista')+'</strong></p><p class="subtle">A versão válida será mantida até que a nova origem seja validada.</p>'+
+  field('detailSourceUrl','Nova URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"'),'Salvar nova origem',async()=>{
+   const url=normalizeUrl($('detailSourceUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
+   await api('playlists',{action:'refresh',code:d.code,playlist:r.id,url,apply_on_device:!!r.selected});
+   tell('Nova origem enviada para validação.');refreshDetailLists(d)
+ });
+ $('detailSourceUrl').oninput=()=>$('detailSourceUrl').setCustomValidity('')
+}
+function renameClientPlaylist(d,r){
+ modal('Renomear lista',field('detailPlaylistName','Nome da lista','text','required maxlength="80" value="'+esc(r.name||'')+'"'),'Salvar nome',async()=>{
+  const name=$('detailPlaylistName').value.trim();if(!name)throw Error('Informe um nome para a lista.');
+  await api('playlists',{action:'rename',code:d.code,playlist:r.id,name});tell('Nome da lista atualizado.');refreshDetailLists(d)
+ })
+}
+function blockClient(d){
+ modal(d.blocked?'Desbloquear aparelho':'Bloquear aparelho',
+  '<p>'+(d.blocked?'O acesso poderá voltar se a licença estiver válida.':'O aparelho deixa de acessar o catálogo.')+'</p>',
+  d.blocked?'Desbloquear':'Bloquear',async()=>{
+   await api('clients',{action:d.blocked?'unblock':'block',code:d.code});await refresh();drawRows();tell('Situação atualizada.');
+ });
 }
 function openActivation(d){
  activationDraft=d?{code:mac(d),name:d.name||'',phone:d.customer_whatsapp||''}:null;
@@ -441,8 +561,10 @@ function managePlaylists(d){
   btn('Adicionar lista','id="addClientPlaylist"'),'');
  const list=$('clientPlaylists');
  $('addClientPlaylist').onclick=()=>addClientPlaylist(d);
- const alive=()=>list.isConnected&&dialog.open;
- let readTimer=0,inFlight=false,lastRows='';
+ bindPlaylistRows(d,list,()=>list.isConnected&&dialog.open);
+}
+function bindPlaylistRows(d,list,alive,inline=false){
+ let readTimer=0,inFlight=false,lastRows='',queuedReload=false;
  function countdown(){
   if(!alive())return;
   let waiting=false;
@@ -455,23 +577,30 @@ function managePlaylists(d){
   if(waiting)setTimeout(countdown,1000);
  }
  function read(){
-  clearTimeout(readTimer);if(!alive()||inFlight)return;inFlight=true;
+  clearTimeout(readTimer);if(!alive())return;if(inFlight){queuedReload=true;return}inFlight=true;
   let pending=false;
   api('playlists',{action:'list',code:d.code}).then(rows=>{
-  if(!list.isConnected||!dialog.open)return;
+  if(!alive())return;
+  if(!Array.isArray(rows))throw Error('Resposta de listas inválida.');
+  if(inline&&$('detailPlaylistCount')){$('detailPlaylistCount').hidden=false;$('detailPlaylistCount').textContent=num(rows.length)}
   pending=rows.some(r=>['queued','running'].includes(r.state)||['validating','ready_partial'].includes(r.phase_status));
   const signature=JSON.stringify(rows);if(signature===lastRows)return;lastRows=signature;
   const states={queued:'Validando lista',running:'Indexando em segundo plano',failed:'Falha na importação',ready:'Concluído'};
-  list.innerHTML=rows.length?rows.map((r,i)=>'<div class="entry"><strong>'+esc(r.name||'Lista')+'</strong>'+
+  list.innerHTML=rows.length?rows.map((r,i)=>'<div class="entry'+(inline?' playlistEntry':'')+'"><div class="playlistTitle"><strong>'+esc(r.name||'Lista')+'</strong>'+
+   (inline?'<span class="badge" data-status="'+(r.state==='failed'?'expired':r.selected?'active':'pending')+'">'+(r.state==='failed'?'Falha':r.selected?'Em uso':r.ready?'Disponível':['queued','running'].includes(r.state)?'Em preparação':'Cadastrada')+'</span>':'')+'</div>'+
    '<small>'+esc(r.state==='failed'?states.failed:r.phase_status==='ready_partial'?'Prévia disponível · indexando em segundo plano':r.phase_status==='validating'?'Validando lista':r.selected?'Concluído · em uso':r.ready?'Concluído':states[r.state]||'Cadastrada')+
    (Number.isSafeInteger(r.processed)&&r.processed>0?' · '+num(r.processed)+' itens':Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
+   (inline&&r.mode?'<p><small>Formato: '+esc(r.mode==='xtream'?'Xtream':r.mode==='m3u'?'M3U':r.mode)+'</small></p>':'')+
    (r.playlist_rev?'<p><small>Revisão: '+esc(r.playlist_rev)+'</small></p>':'')+
    (r.state==='failed'?'<p><small>'+esc(r.failure_reason||'Não foi possível validar a lista')+'<span data-wait></span></small></p>':'')+
-   '<div class="inline">'+
+   '<div class="inline playlistActions">'+
+   (inline?btn('Substituir URL','data-replace-playlist="'+i+'"')+(r.id!==d.code?btn('Renomear','data-rename-playlist="'+i+'"'):''):'')+
    (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
     (Date.now()+1000*Math.max(0,Math.min(86400,Number(r.retry_after_seconds)||0)))+'" disabled'):'')+
    btn('Excluir','data-delete-playlist="'+i+'" aria-label="'+esc('Excluir '+(r.name||'lista'))+'"')+'</div></div>').join(''):
    empty('Nenhuma lista cadastrada.');
+  for(const button of list.querySelectorAll('[data-replace-playlist]'))button.onclick=()=>editPlaylistSource(d,rows[Number(button.dataset.replacePlaylist)]);
+  for(const button of list.querySelectorAll('[data-rename-playlist]'))button.onclick=()=>renameClientPlaylist(d,rows[Number(button.dataset.renamePlaylist)]);
   for(const button of list.querySelectorAll('[data-delete-playlist]'))button.onclick=()=>removeClientPlaylist(d,rows[Number(button.dataset.deletePlaylist)]);
   for(const button of list.querySelectorAll('[data-retry-playlist]'))button.onclick=async()=>{
    if(button.disabled)return;
@@ -480,12 +609,13 @@ function managePlaylists(d){
    try{
     await api('playlists',{action:'retry',code:d.code,playlist:r.id,job:r.retry_job_id});
     tell('Lista enfileirada para reimportação.');
-   }catch(err){tell(err.message)}
-   if(alive())read();
+   }catch(err){tell(err.message);if(button.isConnected){button.dataset.sending='0';button.disabled=false}}
+   if(alive()){lastRows='';read()}
   };
   countdown();
-  }).catch(err=>{if(alive()&&!lastRows)list.textContent=err.message;if(lastRows)pending=true}).finally(()=>{inFlight=false;list.removeAttribute('aria-busy');if(alive()&&pending)readTimer=setTimeout(read,2200)});
+  }).catch(err=>{if(alive()&&!lastRows){list.innerHTML=empty(err.message)+btn('Tentar novamente','data-list-reload');list.querySelector('[data-list-reload]').onclick=()=>read()}if(lastRows)pending=true}).finally(()=>{inFlight=false;list.removeAttribute('aria-busy');if(alive()&&queuedReload){queuedReload=false;read()}else if(alive()&&pending)readTimer=setTimeout(read,2200)});
  }
+ list.reloadLists=()=>{lastRows='';read()};
  read();
 }
 function addClientPlaylist(d){
@@ -496,7 +626,7 @@ function addClientPlaylist(d){
    const name=$('addedListName').value.trim();
    if(!name)throw Error('Informe um nome para a lista.');
    const url=normalizeUrl($('addedListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
-   const result=await api('playlists',{action:'add',code:d.code,name,url});tell('Lista adicionada. A validação foi iniciada.');if(result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
+   const result=await api('playlists',{action:'add',code:d.code,name,url});tell('Lista adicionada. A validação foi iniciada.');if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
   });
  $('addedListUrl').oninput=()=>$('addedListUrl').setCustomValidity('');
 }
@@ -505,7 +635,7 @@ function removeClientPlaylist(d,r){
   '<p class="subtle">Se estiver em uso, outra lista pronta será selecionada, quando houver. A sessão e os perfis do cliente serão mantidos.</p>',
   'Excluir permanentemente',async()=>{
    await api('playlists',{action:'remove',code:d.code,playlist:r.id});
-   try{await refresh();if(page==='clients')drawRows()}catch(_){}
+   try{await refresh();if(page==='clients')drawRows()}catch(_){refreshDetailLists(d)}
    tell('Lista excluída permanentemente.');
   });
 }
@@ -538,11 +668,7 @@ function options(d){
  $('clientMac').onclick=()=>setPassword(d);
  $('manageClientPlaylists').onclick=()=>managePlaylists(d);
  $('clientCloud').onclick=()=>cloudAccount(d);
- $('blockClient').onclick=()=>modal(d.blocked?'Desbloquear aparelho':'Bloquear aparelho',
-  '<p>'+(d.blocked?'O acesso poderá voltar se a licença estiver válida.':'O aparelho deixa de acessar o catálogo.')+'</p>',
-  d.blocked?'Desbloquear':'Bloquear',async()=>{
-   await api('clients',{action:d.blocked?'unblock':'block',code:d.code});await refresh();drawRows();tell('Situação atualizada.');
-  });
+ $('blockClient').onclick=()=>blockClient(d);
 }
 function cloudAccount(d){
  modal('Sincronização de perfis',
@@ -658,7 +784,7 @@ document.addEventListener('click',e=>{
   if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
  if(b.dataset.clientAction){
   const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
-  const handlers={'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d)};
+  const handlers={detail:()=>openClientDetail(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d)};
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.finance){resellerView=b.dataset.finance;draw();return}
