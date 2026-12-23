@@ -1,0 +1,14 @@
+{
+  "name": "whovision-roku-native-beta",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Native Roku SceneGraph/BrightScript beta (no publishing tools configured)",
+  "scripts": {
+    "build": "bsc --project bsconfig.json",
+    "test": "node tests/run-contract.cjs"
+  },
+  "devDependencies": {
+    "brighterscript": "0.73.10",
+    "brs": "0.45.0"
+  }
+}

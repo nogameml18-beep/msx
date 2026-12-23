@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="WhoVisionScene" extends="Scene">
+    <script type="text/brightscript" uri="pkg:/source/ApiContract.brs" />
+    <script type="text/brightscript" uri="pkg:/components/WhoVisionScene.brs" />
+    <children>
+        <Rectangle width="1920" height="1080" color="0x090810FF" />
+        <Rectangle translation="[0,0]" width="1920" height="140" color="0x141021FF" />
+        <Label translation="[88,45]" width="500" height="62" text="WhoVision" font="font:LargeBoldSystemFont" color="0xD4ACFFFF" />
+        <Label translation="[1000,57]" width="830" height="42" horizAlign="right" text="ROKU • VERSÃO DE TESTE" color="0xB9A9D2FF" font="font:MediumSystemFont" />
+        <Group id="entry" translation="[350,170]">
+            <Rectangle width="1220" height="760" color="0x1B142AFF" />
+            <Label id="entryTitle" translation="[60,50]" width="1100" height="60" text="Bem-vindo ao WhoVision" color="0xF6F0FFFF" font="font:LargeBoldSystemFont" />
+            <Label id="entryMessage" translation="[60,155]" width="1100" height="160" wrap="true" font="font:MediumSystemFont" text="Verificando conexão…" />
+            <Label id="entryCode" translation="[60,330]" width="1100" height="55" color="0xD0A7FFFF" font="font:LargeBoldSystemFont" />
+            <Label id="entryPin" translation="[60,400]" width="1100" height="45" color="0xFFFFFFFF" font="font:MediumSystemFont" />
+            <Button id="entryAction" translation="[60,510]" minWidth="440" text="Atualizar conexão" />
+        </Group>
+        <Group id="catalog" visible="false" translation="[86,167]">
+            <Rectangle width="300" height="820" color="0x151121FF" />
+            <Label translation="[18,18]" width="268" height="42" text="EXPLORAR" color="0xAE95D0FF" />
+            <LabelList id="navigation" translation="[16,72]" itemSize="[268,58]" numRows="5" itemSpacing="[0,8]" />
+            <Label translation="[18,438]" width="270" height="42" text="CATEGORIAS" color="0xAE95D0FF" />
+            <LabelList id="categories" translation="[16,498]" itemSize="[268,44]" itemSpacing="[0,4]" numRows="6" />
+            <Group translation="[330,0]">
+                <Label id="catalogTitle" width="1350" height="58" text="Início" font="font:LargeBoldSystemFont" />
+                <Label id="catalogStatus" translation="[0,60]" width="1340" height="55" wrap="true" color="0xBFAAD8FF" font="font:SmallSystemFont" />
+                <Group id="homePanel" translation="[0,134]">
+                    <Rectangle width="1366" height="554" color="0x211730FF" />
+                    <Label translation="[40,45]" width="1250" height="68" font="font:LargeBoldSystemFont" text="Seu entretenimento, em uma só tela" />
+                    <Label translation="[40,142]" width="1250" height="145" wrap="true" color="0xE1D5F2FF" font="font:MediumSystemFont" text="Sua instalação está conectada. Escolha Ao vivo, Filmes ou Séries no menu lateral para acessar a lista autorizada." />
+                    <Label translation="[40,350]" width="1250" height="100" wrap="true" color="0xAF9CCAFF" font="font:SmallSystemFont" text="Versão beta nativa: navegação e reprodução HLS/MP4 HTTPS. Recursos adicionais serão habilitados após validação." />
+                </Group>
+                <MarkupGrid id="titles" translation="[12,132]" visible="false" itemComponentName="PosterTile" itemSize="[250,276]" itemSpacing="[22,14]" numColumns="5" numRows="2" />
+                <Label id="pageHint" translation="[0,772]" width="1300" height="45" color="0xBFAAD8FF" text="Voltar: categorias • Setas: navegação" />
+                <ButtonGroup id="paging" visible="false" translation="[0,716]" layoutDirection="horiz" buttons='["Página anterior","Próxima página"]' minWidth="260" />
+            </Group>
+        </Group>
+        <Group id="selection" visible="false" translation="[310,250]">
+            <Rectangle width="1300" height="570" color="0x241837FF" />
+            <Label id="selectionTitle" translation="[55,45]" width="1190" height="145" wrap="true" color="0xFFFFFFFF" font="font:LargeBoldSystemFont" />
+            <Label id="selectionInfo" translation="[55,207]" width="1190" height="105" wrap="true" color="0xE4D0FAFF" font="font:MediumSystemFont" />
+            <Button id="selectionPlay" translation="[55,365]" text="Assistir" minWidth="320" />
+            <Button id="selectionBack" translation="[485,365]" text="Voltar" minWidth="300" />
+        </Group>
+        <Video id="video" visible="false" width="1920" height="1080" />
+        <Timer id="heartbeat" duration="30" repeat="true" />
+    </children>
+</component>

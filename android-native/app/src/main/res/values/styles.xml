@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Framework theme only; API 22 Fire OS 5 does not need AppCompat. -->
+    <style name="WVNativeTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0D0817</item>
+        <item name="android:colorAccent">#BA8AFF</item>
+        <item name="android:statusBarColor">#0D0817</item>
+        <item name="android:navigationBarColor">#0D0817</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
