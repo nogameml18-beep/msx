@@ -53,7 +53,7 @@ class TouchGuide(unittest.TestCase):
         self.assertTrue(self.jobs.process_one())
         self.use_real_media=True; self.media_idle_timeout=60
         subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=12',
-                        '-t','30','-c:v','libx264','-preset','ultrafast','-g','12','-pix_fmt','yuv420p',
+                        '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','40','-c:v','libx264','-preset','ultrafast','-c:a','aac','-g','12','-pix_fmt','yuv420p',
                         str(self.folder/'stream.ts')],check=True)
         origin=f'https://127.0.0.1:{self.http.server_port}'
         self.stack.enter_context(patch.object(server,'PUBLIC',origin))
@@ -73,11 +73,13 @@ class TouchGuide(unittest.TestCase):
             expect(trigger).to_have_text('Todos')
             trigger.tap()
             sheet=page.locator('.wvLiveCategorySheet')
-            expect(sheet.locator('.wvLiveCategoryRows small').filter(has_text='8')).to_be_visible()
+            expect(sheet.locator('.wvLiveCategoryRows small').filter(has_text='17')).to_be_visible()
             sheet.locator('.wvLiveCategoryRows button').filter(has_text='TV 1').tap()
             expect(trigger).to_have_text('TV 1')
             expect(page.locator('.channelButton').filter(has_text='ALFA 1').first).to_be_visible()
-            page.locator('.channelButton').filter(has_text='ALFA 1').first.tap()
+            trigger.tap()
+            expect(sheet.locator('.wvLiveCategoryRows button').filter(has_text='TV 1').locator('small')).to_have_text('8')
+            sheet.get_by_role('button',name='Fechar',exact=True).tap()
             expect(page.locator('.wvPreviewExpand')).to_be_visible()
             page.evaluate("window.__immersive=[]; window.WhoVisionNative={setLiveFullscreen:v=>{window.__immersive.push(v);return true}}")
             page.locator('.wvPreviewExpand').tap()
