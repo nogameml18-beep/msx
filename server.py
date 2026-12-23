@@ -15376,7 +15376,14 @@ class Handler(BaseHTTPRequestHandler):
         if selected_backdrop and ARTWORK_THUMBS.cached_status(selected_backdrop) in (404,502):
             selected_backdrop,backdrop_state=select(backdrop_candidates,True,verify=True)
         lookup=MOVIE_METADATA.series if series else MOVIE_METADATA.movie
-        tmdb=lookup(use_name,known['year']) if use_name and poster_state=='none' and backdrop_state=='none' else None
+        # Artwork priority and textual metadata completeness are independent.
+        # Only the already-authorized details request may fill missing series
+        # metadata. The artwork-only route returns above without this lookup.
+        needs_series_metadata=series and (not known['certification'] or not known['cast']
+            or (actor_requested and actor is not None and
+                not any(person.get('tmdb_person_id')==actor for person in known['cast'])))
+        tmdb=lookup(use_name,known['year']) if use_name and (
+            (poster_state=='none' and backdrop_state=='none') or needs_series_metadata) else None
         if series and tmdb:
             tmdb=dict(tmdb,title=tmdb.get('name'),original_title=tmdb.get('original_name'),
                       release_date=tmdb.get('first_air_date'))

@@ -318,6 +318,7 @@ function create(root, cb) {
   cb=cb||{};
   var item=null,details={},opt={},rows=[],active=null,track=null,port=null,statusNode=null,playButton=null,favButton=null,laterButton=null,progress=null,fill=null;
   var visible=false,touch=false,measureFrame=0,paintFrame=0,loaded=false,limitY=0,lastArrow=0,lastKey='';
+  var backChrome=null,backRow=null;
   var images=[],imageJobs=[],portraits=Object.create(null),portraitKeys=[];
   root.setAttribute('role','application');
   root.setAttribute('aria-label','Detalhes do filme');
@@ -533,14 +534,26 @@ function create(root, cb) {
     if(keepTouch&&oldCast){
       if(touch)castPos=oldCast.scrollLeft;else each(rows,function(r){if(r.cast)castPos=r.last});
     }
-    keepPortraits();cancelImages();empty(root);rows=[];active=null;loaded=false;limitY=0;
-    var chrome=add(root,node('div','wvmdTop'));
+    keepPortraits();cancelImages();
+    if(active)active.button.classList.remove('wvmdFocused');
+    rows=[];active=null;loaded=false;limitY=0;
+    // The close affordance belongs to the screen, not its asynchronous
+    // metadata. Keep the same attached DOM node and row when replacing content
+    // so an ongoing touch, keyboard focus or accessibility action still works.
+    if(backChrome&&backChrome.parentNode===root){
+      while(root.lastChild!==backChrome)root.removeChild(root.lastChild);
+      rows.push(backRow);
+      backRow.items[0].button.tabIndex=touch?0:-1;
+    }else{
+      empty(root);
+      backChrome=add(root,node('div','wvmdTop'));
+      backRow=row('back',null);
+      var back=button(backChrome,backRow,'','wvmdBack',function(){callback('back');},'detailClose');
+      back.setAttribute('aria-label','Voltar');
+    }
     port=add(root,node('div','wvmdPort'));
     track=add(port,node('div','wvmdTrack'));
     track.style.transform=position;
-    var bRow=row('back',null);
-    var back=button(chrome,bRow,'','wvmdBack',function(){callback('back');},'detailClose');
-    back.setAttribute('aria-label','Voltar');
     var hero=add(track,node('header','wvmdHero'));
     var backdrop=add(hero,node('div','wvmdBackdrop'));backdrop.setAttribute('aria-hidden','true');
     image(backdrop,[text(details.backdrop),text(item.backdrop),text(details.tmdb_backdrop)].map(function(url){return callback('image',[url,'backdrop'])||url;}),'backdrop');
@@ -732,6 +745,7 @@ function create(root, cb) {
     measureFrame=0;paintFrame=0;lastArrow=0;lastKey='';visible=false;loaded=false;root.hidden=true;cancelImages();
     if(keep)keepPortraits();else{portraits=Object.create(null);portraitKeys=[];}
     root.removeAttribute('aria-activedescendant');empty(root);active=null;rows=[];track=null;port=null;statusNode=null;
+    backChrome=null;backRow=null;
     playButton=null;favButton=null;laterButton=null;progress=null;fill=null;
     item=null;details={};opt={};
   }

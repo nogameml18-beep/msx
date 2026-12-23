@@ -389,3 +389,8 @@ https://streams.example.org/series/1.mp4
             self.assertEqual(result['backdrop_source'],'none')
             self.assertNotIn('different.jpg',str(result))
             lookup.assert_called_once()
+            lookup.reset_mock()
+            status, art, _ = self.post('/api/device/msx/series/details',dict(request,artwork_only=True,provider_artwork=True))
+            self.assertEqual(status,200,art)
+            self.assertEqual(art['poster_source'],'playlist')
+            lookup.assert_not_called()
