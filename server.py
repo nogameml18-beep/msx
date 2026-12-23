@@ -2837,7 +2837,7 @@ function androidPersistedSession(payload){
    if(response.ok)return response.json();
    if(response.status===401||response.status===404)return null;
    var retry=parseInt(response.headers.get('Retry-After')||'0',10);
-   if(response.status===403)return response.json().then(function(body){return {denied:true,state:body.state||'blocked',message:body.message||''}},function(){return {denied:true,state:'blocked'}});
+   if(response.status===403||response.status===409)return response.json().then(function(body){return {denied:true,state:body.state||'blocked',message:body.message||''}},function(){return {denied:true,state:'blocked'}});
    return {unavailable:true,retryFor:retry>0?Math.min(600,retry)*1000:0}
  }).catch(function(){return {unavailable:true}})
 }
@@ -2869,7 +2869,7 @@ function androidEntryStart(){
    androidResumeAutoLogin();token=d.token;androidSessionRemembered=token;
    wvSaveDeviceToken(token);bootBind(d);sync(true);return
   }
-  var delay=d&&d.unavailable?Math.max(15000,d.retryFor||0):15000;
+  var delay=d&&d.unavailable?Math.max(15000,d.retryFor||0):d&&d.denied?60000:15000;
   androidResumeNext=Date.now()+delay;
   if(d&&d.unavailable&&!$('wvAndroidEntryForm')._wvSubmitting){
    wvLinkedWaiting('Não foi possível confirmar o acesso agora.','O aparelho vai verificar novamente sem pedir as credenciais do provedor.','Verificando dispositivo');
@@ -14294,7 +14294,7 @@ def dns_usage(c,identity,group):
 
 def guard_dns_change(c,identity,group,data):
     action=data.get('action')
-    if action not in ('remove','edit'):return
+    if action not in ('remove','edit','toggle'):return
     config,_=migration_scope(c,identity,group)
     ident=data.get('id')
     if type(ident) is not int:raise ValueError('DNS inválido')
@@ -14303,6 +14303,14 @@ def guard_dns_change(c,identity,group,data):
         if group:raise PermissionError('DNS não autorizado')
         raise ValueError('DNS não encontrado')
     if action=='edit' and base_url(data.get('url'))==row['url']:return
+    if action=='toggle':
+        if not row['enabled']:return  # reativar sempre pode
+        # Emergency disable stays possible with lists/imports in flight (the
+        # worker rechecks and fails queued jobs), but never leave the code
+        # with zero active DNS in one click.
+        if sum(1 for r in config['servers'] if r['enabled'])<=1:
+            raise ValueError('Este é o único DNS ativo do código. Ative outro DNS antes de desativar este, ou os clientes do código ficam sem acesso.')
+        return
     usage=dns_usage(c,identity,group)
     n=usage['counts'].get(ident,0)
     if n:raise ValueError('DNS possui '+str(n)+' lista(s) vinculada(s). Migre as listas antes de alterar ou remover.')
@@ -14365,7 +14373,13 @@ def download_catalog(url):
     if port not in (80,443,8080,8443,8000,25461): raise ValueError('Porta não permitida para importação por URL; use arquivo M3U')
     try:
         addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
-        if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses): raise ValueError('Endereço de rede não público')
+        def _public(raw):
+            ip=ipaddress.ip_address(raw)
+            return ip.is_global and not ip.is_reserved and not (ip.version==6 and (
+                ip.ipv4_mapped or ip.sixtofour or ip.teredo or
+                ip in ipaddress.ip_network('64:ff9b::/96') or
+                ip in ipaddress.ip_network('64:ff9b:1::/48')))
+        if not addresses or any(not _public(a[4][0]) for a in addresses): raise ValueError('Endereço de rede não público')
         ip=addresses[0][4][0]
         # Pin connection to the validated IP; retain hostname for TLS validation.
         conn=(http.client.HTTPSConnection(u.hostname,port,timeout=12,context=ssl.create_default_context()) if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=12))
@@ -14856,6 +14870,7 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('BEGIN IMMEDIATE')
             if new_mac:self.create_android_device(db,identity,code,new_mac)
             row=self.authorize_paid_activation(db,identity,code,data)
+            credits.request_used_elsewhere(db,request,'monthly_operations')
             if db.execute('SELECT 1 FROM monthly_operations WHERE request_id=?',(request,)).fetchone():
                 return None  # existing ledger validates replay scope and returns the original expiry
             if row['blocked']:raise ValueError('Cliente bloqueado ou arquivado')
@@ -15994,7 +16009,12 @@ class Handler(BaseHTTPRequestHandler):
             if not parental.media_permitted(db,device['code'],policy.generation,adult,policy.expires,int(time.time())) or protected and policy.expires<=int(time.time()):raise parental.Locked()
         if protected and (not self.origin().startswith('https://') or not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1)):
             return self.send(503,{'error':'Reprodução protegida temporariamente indisponível','error_code':'parental_transport_unavailable'})
-        secure=protected or (request.get('tv_relay') is True or request.get('tv_protected') is True) and self.origin().startswith('https://')
+        # Omitting tv_relay must never leak the raw provider URL: on HTTPS the
+        # default is relay/direct-approved only. An explicit tv_relay=False is
+        # honored only in the operator's direct-only mode (relay fallback off),
+        # never as a client-side opt-out while the relay is available.
+        direct_only=request.get('tv_relay') is False and not media_delivery.relay_enabled()
+        secure=protected or (self.origin().startswith('https://') and not direct_only)
         url=result.get('url','')
         if secure:
             direct=media_delivery.direct_media(url)
@@ -16547,7 +16567,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif action=='reset_pin':
                     return self.send(501,{'error':'PIN parental não disponível nesta versão'})
                 elif action=='force_logout':
-                    c.execute('UPDATE devices SET force_logout_at=? WHERE code=?',(now,code))
+                    c.execute('UPDATE devices SET force_logout_at=?,tokenhash=? WHERE code=?',
+                              (now,digest(secrets.token_urlsafe(32)),code))
+                    c.execute('DELETE FROM android_session_continuity WHERE device=?',(code,))
+                    c.execute('DELETE FROM android_device_recovery WHERE device=?',(code,))
+                    c.execute('UPDATE android_device_cloud SET session_claimed_at=NULL WHERE device=?',(code,))
                 elif action in ('block','unblock'):set_block(action=='block')
                 else:raise ValueError('Ação inválida')
             else:
@@ -16923,6 +16947,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/reseller-provider':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Configurações indisponíveis no acesso delegado'})
                 try:
                     group=int(parse_qs(urlsplit(self.path).query).get('group_id',['0'])[0])
                     if not 0<=group<=2**63-1:raise ValueError()
@@ -17133,10 +17158,20 @@ class Handler(BaseHTTPRequestHandler):
                 c.execute('BEGIN IMMEDIATE')
                 now=int(time.time())
                 row=c.execute("""SELECT d.code,d.expires,d.blocked,d.playlist,
-                        COALESCE(m.archived,0) AS archived
+                        COALESCE(m.archived,0) AS archived,a.session_claimed_at,
+                        EXISTS(SELECT 1 FROM android_session_continuity s WHERE s.device=d.code) AS has_continuity,
+                        EXISTS(SELECT 1 FROM android_device_recovery r WHERE r.device=d.code) AS has_recovery
                     FROM android_device_cloud a JOIN devices d ON d.code=a.device
                     LEFT JOIN client_meta m ON m.code=d.code WHERE a.native_mac=?""",(mac,)).fetchone()
                 if not row:return self.send(404,missing)
+                if row['session_claimed_at'] or row['has_continuity'] or row['has_recovery']:
+                    # The MAC is an identifier, not proof of possession. Once a
+                    # session exists, opening by MAC alone must not rotate the
+                    # token and drop the legitimate device. Recovery code or a
+                    # panel release (force_logout) is the way back.
+                    return self.send(409,{'state':'session_active',
+                        'message':'Este MAC já tem uma sessão ativa. Use o aparelho já conectado, o código de recuperação ou peça ao painel para liberar um novo acesso.'},
+                        headers={'Cache-Control':'no-store'})
                 if row['blocked'] or row['archived'] or credits.device_financial_blocked(c,row['code'],now):
                     return self.send(403,{'state':'blocked','message':'Dispositivo bloqueado no painel.'})
                 if not row['expires']:
@@ -17152,8 +17187,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(403,{'state':'waiting','message':'Aguardando lista de reprodução.'})
                 bearer=secrets.token_urlsafe(32)
                 c.execute('UPDATE devices SET tokenhash=?,seen=? WHERE code=?',(digest(bearer),now,row['code']))
-                c.execute('DELETE FROM android_session_continuity WHERE device=?',(row['code'],))
-                c.execute('DELETE FROM android_device_recovery WHERE device=?',(row['code'],))
+                c.execute('UPDATE android_device_cloud SET session_claimed_at=? WHERE device=?',(now,row['code']))
                 result={'token':bearer,'code':row['code'],'mac':mac,'native_mac':mac}
             TV_MEDIA.release_device(row['code'])
             return self.send(200,result,headers={'Cache-Control':'no-store'})
@@ -17190,6 +17224,7 @@ class Handler(BaseHTTPRequestHandler):
                     ON CONFLICT(device) DO UPDATE SET proof_hash=excluded.proof_hash,tokenhash=excluded.tokenhash,
                        expires_at=excluded.expires_at,force_logout_at=excluded.force_logout_at""",
                     (row['code'],digest(proof),hashed,now+ttl,row['force_logout_at']))
+                c.execute('UPDATE android_device_cloud SET session_claimed_at=COALESCE(session_claimed_at,?) WHERE device=?',(now,row['code']))
             elif (row['session_tokenhash']!=hashed or row['expires_at']<=now or
                   row['issued_logout']!=row['force_logout_at'] or
                   not hmac.compare_digest(row['proof_hash'],digest(proof))):
@@ -17260,6 +17295,7 @@ class Handler(BaseHTTPRequestHandler):
                 token=secrets.token_urlsafe(32)
                 c.execute('DELETE FROM android_device_recovery WHERE device=?',(device['code'],))
                 c.execute('UPDATE devices SET tokenhash=? WHERE code=?',(digest(token),device['code']))
+                c.execute('UPDATE android_device_cloud SET session_claimed_at=? WHERE device=?',(now,device['code']))
         if not allowed:return self.send(401,refused)
         if action=='prepare':
             return self.send(200,{'recovery_code':'-'.join(code[i:i+4] for i in range(0,16,4)),
@@ -17377,7 +17413,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not target or not target['enabled']:return self.send(403,{'error':'Revenda indisponível'})
                     c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin','Acesso delegado iniciado',now))
                 new_sid=secrets.token_urlsafe(32)
-                delegated={'role':'reseller','id':target['id'],'group_id':group,'generation':target['generation'],'expires':min(original['expires'],now+1800),'delegated':True,'original_expires':original['expires']}
+                delegated={'role':'reseller','id':target['id'],'group_id':group,'generation':target['generation'],'expires':min(original['expires'],now+1800),'delegated':True,'original_expires':original['expires'],'original_email':original.get('email')}
                 with LOCK:
                     if SESSIONS.get(sid) is not original:changed=True
                     else:
@@ -17395,7 +17431,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     if SESSIONS.get(sid) is not session:changed=True
                     else:
-                        changed=False;SESSIONS.pop(sid,None);SESSIONS[new_sid]={'role':'admin','expires':session['original_expires']}
+                        changed=False;SESSIONS.pop(sid,None);SESSIONS[new_sid]={'role':'admin','email':session.get('original_email'),'expires':session['original_expires']}
                 if changed:return self.send(409,{'error':'Sessão alterada; entre novamente'})
                 return self.send(200,{'ok':True},headers={'Set-Cookie':self.session_cookie(new_sid,session['original_expires']-now)})
             _,delegated=self.raw_session()
@@ -17565,6 +17601,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/dns-migration':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Configurações indisponíveis no acesso delegado'})
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
                 group=d.get('group_id');action=d.get('action')
                 if type(group) is not int or not 0<=group<=2**63-1:raise ValueError('Revenda inválida')
@@ -17621,6 +17658,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/provider-test':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Configurações indisponíveis no acesso delegado'})
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
                 group=d.get('group_id');ident=d.get('id')
                 if type(group) is not int or not 0<=group<=2**63-1 or type(ident) is not int or ident<1:raise ValueError('Servidor inválido')
@@ -17671,6 +17709,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/reseller-provider':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Configurações indisponíveis no acesso delegado'})
                 group=d.get('group_id')
                 if type(group) is not int or not 0<=group<=2**63-1:raise ValueError('Revenda inválida')
                 with connect() as c:

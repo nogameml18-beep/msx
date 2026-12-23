@@ -82,8 +82,12 @@ def provider_url(value,credentials=(),*,tmdb=False):
         return None
     try:
         u=urlsplit(value)
+        # Covers come from provider lists; only the same ports accepted for
+        # catalog/DNS origins may be dialed. An arbitrary port in a cover URL
+        # would turn the thumbnail fetcher into an internal port scanner.
         if (u.scheme not in ('http','https') or not u.hostname or '@' in u.netloc
-                or u.fragment or u.port==0 or not u.path.startswith('/')):
+                or u.fragment or u.port not in (None,80,443,8080,8443,8000,25461)
+                or not u.path.startswith('/')):
             return None
         if u.hostname=='image.tmdb.org':return static_url(value,credentials,tmdb=tmdb)
         if u.hostname.endswith(('.internal','.local','.localhost')):return None

@@ -193,7 +193,7 @@ class AndroidCloudBackendTests(unittest.TestCase):
             server.CATALOG_V3=old
             restarted.close()
 
-    def test_panel_bound_fixed_mac_opens_directly_and_after_storage_clear(self):
+    def test_panel_bound_fixed_mac_opens_once_and_never_rotates_by_mac_alone(self):
         cookie=self.admin()
         self.activate_fixed_mac(cookie)
         first_status,first,cache=self.android_session('open',self.FIXED_MAC)
@@ -203,15 +203,14 @@ class AndroidCloudBackendTests(unittest.TestCase):
         self.assertIn('no-store',cache)
         self.assertEqual(self.post('/api/device/status',{'token':first['token']})[1]['status'],'active')
 
-        # A clean app has no bearer or continuity cookie. Its fixed MAC can open
-        # a fresh session, and the new session replaces the previous bearer.
+        # The MAC is an identifier, not proof of possession: opening again by
+        # MAC alone must not rotate the token or drop the legitimate session.
         second_status,second,_=self.android_session('open',self.FIXED_MAC)
-        self.assertEqual(second_status,200,second)
-        self.assertNotEqual(first['token'],second['token'])
-        self.assertEqual(self.post('/api/device/status',{'token':first['token']})[0],401)
-        self.assertEqual(self.post('/api/device/status',{'token':second['token']})[1]['status'],'active')
+        self.assertEqual(second_status,409,second)
+        self.assertEqual(second['state'],'session_active')
+        self.assertEqual(self.post('/api/device/status',{'token':first['token']})[1]['status'],'active')
         with server.connect() as db:
-            alias=db.execute('SELECT native_mac FROM android_device_cloud WHERE device=?',(second['code'],)).fetchone()
+            alias=db.execute('SELECT native_mac FROM android_device_cloud WHERE device=?',(first['code'],)).fetchone()
             self.assertEqual(alias['native_mac'],self.FIXED_MAC)
 
     def test_fixed_mac_entry_denies_unbound_pending_expired_and_blocked_devices(self):
@@ -241,5 +240,6 @@ class AndroidCloudBackendTests(unittest.TestCase):
         status,session,_=self.android_session('open',self.FIXED_MAC)
         self.assertEqual(status,200,session)
         server.CATALOG_V3.detach_playlist(session['code'])
-        self.assertEqual(self.android_session('open',self.FIXED_MAC)[0],403)
+        # Claimed session: MAC alone cannot reopen/rotate it either.
+        self.assertEqual(self.android_session('open',self.FIXED_MAC)[0],409)
         self.assertEqual(self.post('/api/device/status',dict(token=session['token']))[0],200)

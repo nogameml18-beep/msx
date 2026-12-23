@@ -20,6 +20,17 @@ def migrate(db):
         device TEXT PRIMARY KEY, native_mac TEXT UNIQUE, config_revision INTEGER NOT NULL DEFAULT 0,
         legacy_playlist_revision INTEGER NOT NULL DEFAULT 0
     )""")
+    columns={row[1] for row in db.execute('PRAGMA table_info(android_device_cloud)')}
+    if 'session_claimed_at' not in columns:
+        db.execute('ALTER TABLE android_device_cloud ADD COLUMN session_claimed_at INTEGER')
+        # Devices that already proved possession (continuity cookie or a
+        # recovery code) keep their session claimed; a bare MAC must not
+        # rotate their token after this migration.
+        for table in ('android_session_continuity','android_device_recovery'):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                          (table,)).fetchone():
+                db.execute(f"""UPDATE android_device_cloud SET session_claimed_at=1
+                    WHERE session_claimed_at IS NULL AND device IN (SELECT device FROM {table})""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS wv_android_cloud_device_config
         AFTER UPDATE OF name,expires,blocked,ui_mode,player_config,force_logout_at ON devices
         WHEN OLD.name IS NOT NEW.name OR OLD.expires IS NOT NEW.expires
