@@ -80,7 +80,9 @@ class LiveCategoryLoadingTests(unittest.TestCase):
                 channel=page.get_by_role('button',name='Canal Atualidade')
                 expect(channel).to_be_visible()
                 logo=channel.locator('.channelArt img')
-                expect(logo).to_have_attribute('src',re.compile(r'/api/device/artwork-thumb/'))
+                # The persisted authorized JPEG may be displayed as a blob.
+                expect(logo).to_have_attribute('src',re.compile(r'(?:/api/device/artwork-thumb/|^blob:)'))
+                self.assertIn('/api/device/artwork-thumb/',logo.evaluate("img=>img._wvOriginalArtworkSrc||img.getAttribute('src')"))
                 page.wait_for_function("(id)=>[...document.querySelectorAll('.channelButton')].some(b=>b.getAttribute('aria-label')===id&&b.querySelector('img')?.naturalWidth>0)",arg='Canal Atualidade')
                 self.assertIn((8000,'variant=green'),fetched)
                 if mobile:
