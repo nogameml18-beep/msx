@@ -98,7 +98,7 @@ class VodVirtualCatalogTests(unittest.TestCase):
         self.token = device['token']
 
     def page_at(self,width,height,kind,path='/tv?from=msx'):
-        ua = ('SMART-TV Tizen MSX' if 'from=msx' in path else
+        ua = ('SMART-TV Tizen MSX' if 'from=msx' in path or path.startswith('/msx/cinema') else
               'Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36')
         page = self.browser.new_page(viewport={'width':width,'height':height}, user_agent=ua)
         select_startup_profile(page)
@@ -153,6 +153,36 @@ class VodVirtualCatalogTests(unittest.TestCase):
                     self.remote(page,groups.last)
                     expect(groups.last).to_have_attribute('aria-current','true')
                     self.assertEqual(groups.evaluate_all("(rows)=>rows.map(row=>row.dataset.vodCategory)"),['group:11','group:12'])
+                    self.assertEqual(errors,[])
+                    page.close()
+
+    def test_premium_remote_category_rows_and_dpad(self):
+        for path,width,height in (('/msx/cinema',960,540),('/msx/cinema',1920,1080),('/tv',1280,720)):
+            for kind in ('movie','series'):
+                with self.subTest(path=path,size=(width,height),kind=kind):
+                    page,root,_,errors=self.page_at(width,height,kind,path)
+                    categories=root.locator('.wvVodCategories')
+                    groups=categories.locator('[data-vod-category^="group:"]')
+                    expect(groups).to_have_count(2)
+                    first=groups.first;last=groups.last
+                    self.remote(page,first)
+                    expect(first).to_have_attribute('aria-current','true')
+                    expect(root.locator('.wvVodCard').first).to_be_visible()
+                    expect(first.locator('.wvVodCategoryCount')).to_have_text(re.compile(r'1[.,\s]?200'))
+                    self.assertEqual(first.evaluate("e=>getComputedStyle(e,'::after').content"),'"✓"')
+                    self.assertLessEqual(categories.evaluate('e=>e.scrollWidth-e.clientWidth'),1)
+                    first.focus();page.keyboard.press('ArrowDown')
+                    expect_catalog_focus(last)
+                    page.keyboard.press('Enter')
+                    expect(last).to_have_attribute('aria-current','true')
+                    expect(first).to_have_attribute('aria-current','false')
+                    expect(root.locator('.wvVodCard').first.locator('.wvVodCardTitle')).to_have_text(('Filme' if kind=='movie' else 'Série')+' 0001')
+                    self.assertNotEqual(last.locator('.wvVodCategoryCount').inner_text(),'')
+                    last.locator('.wvVodCategoryName').evaluate("e=>e.textContent='Categoria longa '+('SemEspaços'.repeat(30))")
+                    self.assertLessEqual(categories.evaluate('e=>e.scrollWidth-e.clientWidth'),1)
+                    self.assertLessEqual(last.locator('.wvVodCategoryName').evaluate('e=>e.clientHeight'),45)
+                    expect(page.locator('select[aria-label=Categoria]:visible')).to_have_count(0)
+                    expect(page.get_by_text('Mais categorias →',exact=True)).to_have_count(0)
                     self.assertEqual(errors,[])
                     page.close()
 

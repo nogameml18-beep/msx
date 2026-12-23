@@ -20,17 +20,20 @@ class CompactHome(unittest.TestCase):
     open_page = home_fixture.HomeTvProfileCacheTests.open_page
     phone = portrait_fixture.MobilePortraitTests.phone
 
-    def test_posters_without_giant_rank(self):
+    def test_posters_with_separate_visible_rank(self):
         for width,height in ((360,800),(390,844),(412,915)):
             with self.subTest(width=width):
                 page=self.phone((width,height));page.goto(self.origin+'/tv')
                 rail=page.locator('.homeRankings .rankRail').first
                 expect(rail.locator('.tile').first).to_be_visible(timeout=15000)
                 poster=rail.locator('.tile .poster').first
-                expect(poster.locator('.rank')).to_be_hidden()
+                rank=rail.locator('.tile>.rank').first
+                expect(rank).to_have_text('1')
+                expect(rank).to_be_visible()
+                self.assertLessEqual(rank.bounding_box()['x']+rank.bounding_box()['width'],poster.bounding_box()['x']+1)
                 bounds=poster.bounding_box()
                 self.assertAlmostEqual(bounds['width']/bounds['height'],2/3,delta=.05)
-                self.assertTrue(2.8 < width/bounds['width'] < 3.8)
+                self.assertTrue(3.2 < width/bounds['width'] < 4.2)
                 label=rail.locator('.tile .name').first
                 self.assertAlmostEqual(label.bounding_box()['height'],34,delta=2)
                 self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'))

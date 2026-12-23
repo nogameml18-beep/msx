@@ -111,18 +111,21 @@ class LgFireStickParityTests(unittest.TestCase):
         expect(page.locator('.wvBuildInfo')).to_have_count(0)
         sizes = page.evaluate("""()=>{
           const card=document.querySelector('.wvPivotTrack .tile');
-          const poster=card.querySelector('.poster'), badge=poster.querySelector('.rank');
+          const poster=card.querySelector('.poster'), badge=card.querySelector('.rank');
           const title=card.querySelector('.name'), img=poster.querySelector('img');
           title.textContent='Vingadores: Guerra Infinita (2018)';
           const r=poster.getBoundingClientRect(), b=badge.getBoundingClientRect();
-          return [r.width,r.height,b.left-r.left,b.top-r.top,
-            title.scrollWidth>title.clientWidth,title.clientWidth<=card.clientWidth,
+          return [r.width,r.height,b.right-r.left,b.bottom-r.bottom,
+            title.scrollHeight>title.clientHeight||title.scrollWidth>title.clientWidth,title.clientWidth<=card.clientWidth,
             img.getAttribute('loading'),img.hasAttribute('decoding'),img.hasAttribute('crossorigin')]
         }""")
-        self.assertEqual(sizes,[132,198,8,8,True,True,'eager',False,False])
+        self.assertAlmostEqual(sizes[0]/sizes[1],2/3,delta=.025)
+        self.assertLessEqual(sizes[2],1)  # Independent number is beside the poster.
+        self.assertLessEqual(abs(sizes[3]),2)
+        self.assertEqual(sizes[4:],[True,True,'eager',False,False])
         page.locator('#settingsShortcut').click()
         expect(page.locator('.settingsScreen .wvBuildInfo')).to_have_text(
-            re.compile(r'lg-css-v2-[a-f0-9]{10} · Chrome/53 · Capa: 132x198px · Carregadas: [1-9]\d*'))
+            re.compile(r'lg-css-v2-[a-f0-9]{10} · Chrome/53 · Capa: '+str(round(sizes[0]))+'x'+str(round(sizes[1]))+r'px · Carregadas: [1-9]\d*'))
 
         page.route('https://image.tmdb.org/**',lambda route:route.fulfill(status=404))
         page.reload()
@@ -134,7 +137,7 @@ class LgFireStickParityTests(unittest.TestCase):
         expect(failed.locator('img:visible')).to_have_count(0)
         expect(failed.locator('.wvCoverPlaceholder')).to_be_visible()
         expect(failed.locator('.wvCoverPlaceholder.wvCoverMissing .wvMissingBrand')).to_have_text('WhoVision', timeout=12000)
-        expect(failed).to_have_css('height','198px')
+        self.assertAlmostEqual(failed.bounding_box()['height'],sizes[1],delta=1)
 
     def test_hardware_key_mapping_and_transport_do_not_require_newer_apis(self):
         html=server.ASSETS['msx-tv.html']

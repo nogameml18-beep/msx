@@ -127,7 +127,7 @@ def apply(html):
     html = _once(
         html,
         "if(!active||!token||!homeView()||!v3||",
-        "if(!active||!token||!v3||",
+        "if(!active||!token||!v3||wvParentalViewing||wvParentalLease||",
     )
     # Teto da Cache API: primeira dobra + categorias sincronizadas.
     html = _once(
@@ -201,4 +201,113 @@ def apply(html):
         "return fresh().then(function(data)"
         "{if(rev===version)wvCatCacheWrite(key,data);return paint(data)})}",
     )
+    return improve_initial_artwork(html)
+
+# Startup uses the existing authorized revision, not a new provider request
+# for each image. Bound all prewarming by the shared six-slot queue.
+def improve_initial_artwork(html):
+    # A decoder may assign src asynchronously; a src-less visible candidate
+    # is pending artwork, not evidence of completed startup.
+    html = _once(html,
+        "var hero=job.root.querySelector('.heroActions button'),",
+        "var artPending=false,hero=job.root.querySelector('.heroActions button'),")
+    html = _once(html,
+        "if(images.length>=7)return true;",
+        "if(images.length>=12)return true;")
+    html = _once(html,
+        """if(job.seen.indexOf(img)!==-1||job.total>=7||!(img.getAttribute('src')||img.currentSrc))return;
+    job.seen.push(img);job.total++;job.queued.push(img);
+    img.setAttribute('fetchpriority','high')""",
+        """img.setAttribute('fetchpriority','high');
+    var placeholder=img._wvPosterPlaceholder;
+    if(!(img.getAttribute('src')||img.currentSrc)){
+     if(!placeholder||!placeholder.classList.contains('wvCoverMissing')){
+      artPending=true;
+      if(typeof activateDeferredPoster==='function')activateDeferredPoster(img)
+     }
+     return
+    }
+    if(job.seen.indexOf(img)!==-1||job.total>=12)return;
+    job.seen.push(img);job.total++;job.queued.push(img)""")
+    html = _once(html,
+        "(hero&&(ranks===2||settled)||settled&&!content)&&job.done===job.total",
+        "(hero&&(ranks===2||settled)||settled&&!content)&&!artPending&&job.done===job.total")
+    # Keep the absolute 6.9-second entry deadline; a solo profile formerly
+    # opened forcibly after 1.4s, even before the fast provider image arrived.
+    html = _once(html,
+        "Math.min(wvEntryRemaining(),choices.length?7000:1400)",
+        "Math.min(wvEntryRemaining(),choices.length?7000:2700)")
+    # Wait a little on a selected profile but never reset the main deadline.
+    html = _once(html,
+        "current.profileDeadline=setTimeout(function(){finish(current)},1300);",
+        "current.profileDeadline=setTimeout(function(){finish(current)},Math.min(2200,typeof wvEntryRemaining==='function'?wvEntryRemaining():2200));")
+    html = _once(html,
+        "img.width=185;img.height=278;img._wvPosterPlaceholder=placeholder;",
+        "img.width=185;img.height=278;img._wvPosterPlaceholder=placeholder;img._wvPrivateArtwork=wvParentalItem(i);")
+    html = _once(html,
+        "var version=rev,owner=profileDevice,scopeToken=token,stamp=(img._wvPosterStamp||0)+1;",
+        "var version=rev,owner=profileDevice,pid=profileId,scopeToken=token,stamp=(img._wvPosterStamp||0)+1;")
+    html = _once(html,
+        "return version===rev&&owner===profileDevice&&scopeToken===token&&stamp===img._wvPosterStamp&&",
+        "return version===rev&&owner===profileDevice&&(!img._wvPrivateArtwork||pid===profileId)&&scopeToken===token&&stamp===img._wvPosterStamp&&")
+    html = _once(html,
+        "b._wvPosterImage=poster;poster._wvPosterSrc=src;poster._wvPosterPlaceholder=placeholder;",
+        "b._wvPosterImage=poster;poster._wvPosterSrc=src;poster._wvPosterPlaceholder=placeholder;poster._wvPrivateArtwork=wvParentalItem(i);")
+    html = _once(html,
+        "drawHomeRail(rail,state);\n}",
+        """drawHomeRail(rail,state);
+ if(state.rank&&state.entries.length&&homeView()){
+  var kind=state.entries[0].kind,key=msxVodScope(kind),rows=state.entries.slice(state.priority?8:0,10);
+  // The remaining Top10 posters need not block the entry. Prepare only
+  // authorized ticket images in idle queue slots for the next scroll.
+  setTimeout(function(){if(msxVodScope(kind)===key)wvWarmCatalogPosters(rows,key,kind)},1000)
+ }
+}""")
+    html = _once(html,
+        "button._wvPosterImage=img;img._wvPosterPlaceholder=stub;",
+        "button._wvPosterImage=img;img._wvPosterPlaceholder=stub;img._wvPrivateArtwork=wvParentalItem(item);")
+    html = _once(html,
+        "img.alt='';img._wvEditorialKey=detailKey(i);",
+        "img.alt='';img._wvEditorialKey=detailKey(i);img._wvPrivateArtwork=wvParentalItem(i);")
+    # Warm both first-page catalogues using the same grants as the real TV
+    # grid and phone grid. No raw URL or page body is written to localStorage.
+    html = _once(html,
+        "function msxVodPrefetch(){",
+        """var wvInitialPosterWarm={};
+function wvWarmCatalogPosters(rows,key,kind){
+ var cache=window.WvHomeArtworkCache,queue=window.WvArtworkQueue&&window.WvArtworkQueue.shared;
+ if(!cache||!queue||!Array.isArray(rows))return;
+ function valid(){return active&&!playing&&msxVodScope(kind)===key&&homeView()&&!wvParentalViewing}
+ var seen=wvInitialPosterWarm[kind];
+ if(!seen||seen.key!==key)seen=wvInitialPosterWarm[kind]={key:key,refs:Object.create(null),count:0};
+ rows.slice(0,10).forEach(function(row){
+  if(!row||wvParentalItem(row))return;
+  var src=homeArtSize(row.poster_url||row.thumb||row.logo,'catalog-poster');
+  if(!/^\\/api\\/device\\/artwork-thumb\\/[A-Za-z0-9_-]{32}$/.test(src))return;
+  if(seen.refs[src]||seen.count>=40||!valid())return;seen.refs[src]=true;seen.count++;
+  // Older TV engines cannot use CacheStorage. Warm the same authorized
+  // server thumbnail (HTTP private revalidation) with the shared queue.
+  var warm=typeof wvHomeArtworkAvailable==='function'&&!wvHomeArtworkAvailable()?
+   queue.image(document.createElement('img'),src,valid,1,8500):
+   queue.offer({priority:1,valid:valid,load:function(){
+    return Promise.resolve(cache.resolve(src,valid,true)).then(function(hit){
+     if(hit&&hit.url){window.URL.revokeObjectURL(hit.url);return true}return false
+    })
+   }});
+  warm.then(function(ok){if(!ok){delete seen.refs[src];seen.count--}})
+ })
+}
+function msxVodPrefetch(){""")
+    html = _once(html,
+        "['movie'].forEach(function(kind){\n   var key=msxVodScope(kind)",
+        "['movie','series'].forEach(function(kind){\n   var key=msxVodScope(kind)")
+    html = _once(html,
+        "var params={token:token,version:rev,kind:kind,order:'az',offset:0,limit:WV_CLIENT_PAGE,parental_filter:true,artwork_thumbs:true};",
+        "var params={token:token,version:rev,kind:kind,order:'az',offset:0,limit:WV_CLIENT_PAGE,parental_filter:true,artwork_thumbs:true,category_keys:true};")
+    html = _once(html,
+        "if(msxVodPrimed[kind]===job&&msxVodScope(kind)===key)job.response=d;",
+        "if(msxVodPrimed[kind]===job&&msxVodScope(kind)===key&&d&&d.version===rev){job.response=d;wvWarmCatalogPosters(d.items,key,kind)}")
+    html = _once(html,
+        "msxVodIdle=setTimeout(run,2100)",
+        "msxVodIdle=setTimeout(run,800)")
     return html
