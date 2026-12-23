@@ -218,5 +218,74 @@ class OpeningIntegration(unittest.TestCase):
         finally:
             home.workers.shutdown(wait=True);warm.poster_workers.shutdown(wait=True);warm.workers.shutdown(wait=True)
 
+    def test_all_paged_movie_and_series_artwork_and_multiple_feeds(self):
+        import http.client
+        from unittest.mock import patch
+        from PIL import Image
+        from artwork_thumbs import ArtworkThumbs
+        from home_snapshot import HomeCache
+        import server,home_curator
+        now=int(time.time());url='https://provider.example/full.m3u';feeds=[f'https://epg.example/feed{i}.xml' for i in range(1,4)]
+        rows=[f'#EXTM3U x-tvg-url="{",".join(feeds)}"']
+        expected={}
+        for kind,group in [('movie','Filmes'),('series','Séries')]:
+            for n in range(1,27):
+                title=f'Fixture {kind} {n:02d}'+(' S01E01' if kind=='series' else '')
+                poster=f'https://art.example/{kind}/{n}.png';expected[(kind,n)]=poster
+                attrs=f'series-poster="{poster}"' if kind=='series' else f'tvg-logo="{poster}"'
+                rows.extend([f'#EXTINF:-1 group-title="{group}" {attrs},{title}',f'https://provider.example/{kind}/{n}.mp4'])
+        for n in range(1,4):
+            rows.extend([f'#EXTINF:-1 tvg-id="ch{n}" group-title="TV",Canal {n}',f'https://provider.example/live/{n}.ts'])
+        raw=('\n'.join(rows)+'\n').encode();guides=[];images=[];image=io.BytesIO();Image.new('RGB',(320,480),'navy').save(image,'PNG')
+        @contextlib.contextmanager
+        def opener(source):
+            if source in feeds:guides.append(source);yield io.BytesIO(guide(now,feeds.index(source)+1))
+            else:yield io.BytesIO(raw)
+        jobs=server.CATALOG_V3;jobs.opener=opener
+        st,device,_=self.post('/api/device/register',{});self.assertEqual(st,200)
+        with server.connect() as db:db.execute('UPDATE devices SET expires=? WHERE code=?',(now+3600,device['code']))
+        jobs.enqueue(device['code'],url);self.assertTrue(jobs.process_one())
+        rev=jobs.store.summary(device['code'])['version'];warm=HomeHeroWarmup();home=HomeCache()
+        cache=ArtworkThumbs(fetch=lambda u:(images.append(u.geturl()) or (image.getvalue(),'image/png')))
+        def get(path):
+            c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                c.request('GET',path);r=c.getresponse();return r.status,r.getheader('Content-Type'),r.read()
+            finally:c.close()
+        try:
+            with patch.object(server,'HOME_CACHE',home),patch.object(home_curator,'HOME_HERO_WARMUP',warm),patch.object(server,'ARTWORK_THUMBS',cache):
+                st, data,_=self.post('/api/device/status',{'token':device['token'],'home_warmup':True,'supports_v3':True,'supports_xtream':True})
+                self.assertEqual((st,data['revision']),(200,rev))
+                deadline=time.monotonic()+6
+                while time.monotonic()<deadline:
+                    if all(jobs.m3u_epg(device['code'],rev,52+n,cached_only=True,now=now) for n in range(1,4)):break
+                    time.sleep(.025)
+                for n in range(1,4):
+                    st,items,_=self.post('/api/device/catalog/epg',{'token':device['token'],'version':rev,'seq':52+n,'cached_only':True})
+                    self.assertEqual(st,200);self.assertEqual(items[0]['title'],f'Programa real {n}')
+                self.assertEqual(sorted(guides),sorted(feeds))
+                prior_ticket=None
+                for kind in ('movie','series'):
+                    after=0;seen=[]
+                    while True:
+                        st,body,_=self.post('/api/device/catalog/page',{'token':device['token'],'version':rev,'kind':kind,'limit':12,'after':after,'artwork_thumbs':True})
+                        self.assertEqual(st,200,body)
+                        for item in body['items']:
+                            self.assertTrue(item.get('thumb'),item)
+                            ticket=item['thumb'];st,mime,payload=get(ticket)
+                            self.assertEqual((st,mime),(200,'image/jpeg'))
+                            self.assertTrue(payload.startswith(b'\xff\xd8'))
+                            seen.append(item['name']);prior_ticket=ticket
+                        after=body.get('next')
+                        if not after:break
+                    self.assertEqual(len(set(seen)),26,(kind,seen))
+                self.assertEqual(set(images),set(expected.values()))
+                # Actual old artwork capability is invalid after a new catalogue.
+                replacement=jobs.store.import_stream(device['code'],io.BytesIO(b'#EXTM3U\n#EXTINF:-1 group-title="Filmes",New revision\nhttps://example.invalid/movie/new.mp4\n'))
+                self.assertNotEqual(replacement['version'],rev);self.assertEqual(get(prior_ticket)[0],404)
+                self.assertIn(self.post('/api/device/catalog/epg',{'token':device['token'],'version':rev,'seq':53,'cached_only':True})[0],(400,409))
+        finally:
+            home.workers.shutdown(wait=True);warm.poster_workers.shutdown(wait=True);warm.workers.shutdown(wait=True)
+
 if __name__=='__main__':unittest.main()
 
