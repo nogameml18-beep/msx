@@ -40,7 +40,7 @@ sub Main()
     Assert(play.endpoint="xtream/play" and play.body.item_token="opaque-item" and play.body.category="21","Xtream server play authorization")
     Assert(not play.body.DoesExist("msx_native") and not play.body.DoesExist("tv_relay"),"no pretend MSX native or requested relay")
     Assert(WVPlayRequest(token,state,{kind:"movie",token:"opaque-item",category:"21",adult:true})=invalid,"adult play rejected")
-    Assert(WVPlayRequest(token,state,{kind:"series",token:"opaque-item",category:"21",adult:false})=invalid,"series episodes are not falsely playable")
+    Assert(WVPlayRequest(token,state,{kind:"series",token:"opaque-item",category:"21",adult:false})=invalid,"series anchor is not falsely playable")
     state.catalog_mode="m3u"
     play = WVPlayRequest(token,state,{kind:"live",seq:12,adult:false})
     Assert(play.endpoint="catalog/play" and play.body.seq=12,"M3U authorized sequence")
@@ -60,6 +60,58 @@ sub Main()
         many.Push({name:"Item",seq:n})
     end for
     Assert(WVSanitizeItems(many,"movie").Count()=36,"bounded native rendering")
+    state.catalog_mode="xtream"
+    series={kind:"series",id:"11",category:"25",token:"series-token",name:"Série teste",adult:false}
+    epReq=WVEpisodesRequest(token,state,series)
+    Assert(epReq.endpoint="xtream/episodes" and epReq.body.item_token="series-token" and epReq.body.parental_filter,"Xtream authorized series episodes")
+    mockedEpisodes=[{id:"101",series_id:"11",kind:"episode",season:"1",episode:"1",name:"Piloto",token:"ep-token"},{id:"102",series_id:"11",kind:"episode",season:"2",episode:"1",name:"Novo começo",token:"ep2-token"},{id:"999",series_id:"99",kind:"episode",season:"1",episode:"2",name:"Wrong parent",token:"foreign"},{id:"103",series_id:"11",adult:true,token:"restricted"}]
+    eps=WVSanitizeEpisodes(mockedEpisodes,state,series)
+    Assert(eps.Count()=2 and eps[0].id="101" and eps[0].category="25","only authorized series episodes inherited actual category")
+    seasons=WVSeasonRows(eps)
+    Assert(seasons.seasons.Count()=2 and seasons.groups["2"][0].id="102","real seasons preserved")
+    epPlay=WVPlayRequest(token,state,eps[0])
+    Assert(epPlay.endpoint="xtream/play" and epPlay.body.kind="episode" and epPlay.body.item_token="ep-token" and epPlay.body.category="25","signed episode auth")
+    Assert(WVPlayRequest(token,state,{kind:"episode",token:"x",category:"25"})=invalid,"missing parent rejected")
+    resolve=WVResolveRequest(token,state,series)
+    Assert(resolve.endpoint="xtream/resolve" and resolve.body.kind="series" and resolve.body.id="11","refresh only authorized series anchor")
+    state.catalog_mode="m3u"
+    series={kind:"series",id:"7",seq:7,category:"| Série",name:"Série teste",adult:false}
+    epReq=WVEpisodesRequest(token,state,series)
+    Assert(epReq.endpoint="catalog/episodes" and epReq.body.seq=7,"M3U anchor reference")
+    mockedM3u={version:state.revision,items:[{id:8,seq:8,version:state.revision,kind:"series",season:"1",episode:"1",name:"Piloto"},{id:9,seq:9,version:"stale",kind:"series",season:"1",episode:"2",name:"Outro"},{id:10,seq:10,version:state.revision,kind:"series",adult:true}]}
+    eps=WVSanitizeEpisodes(mockedM3u,state,series)
+    Assert(eps.Count()=1 and eps[0].seq=8 and eps[0].kind="episode","M3U exact episode sequence")
+    epPlay=WVPlayRequest(token,state,eps[0])
+    Assert(epPlay.endpoint="catalog/play" and epPlay.body.seq=8,"M3U episode seq playback")
+    Assert(WVSanitizeEpisodes({version:"wrong",items:[]},state,series)=invalid,"stale episode revision refused")
+    guideRows=[{title:"Agora",start:100,end:200},{title:"Depois",start:200,end:300}]
+    window=WVGuideWindow(guideRows,150)
+    Assert(window.current.title="Agora" and window.next.title="Depois" and window.percent=50,"real elapsed EPG percentage")
+    empty=WVGuideWindow([],150)
+    Assert(empty.current=invalid and empty.next=invalid,"no fictional EPG")
+    guideReq=WVGuideRequest(token,state,{kind:"live",seq:3,adult:false})
+    Assert(guideReq.endpoint="catalog/epg" and guideReq.body.seq=3,"actual M3U EPG")
+    state.catalog_mode="xtream"
+    guideReq=WVGuideRequest(token,state,{kind:"live",id:"5",category:"21",adult:false})
+    Assert(guideReq.endpoint="xtream/epg" and guideReq.body.id="5" and guideReq.body.category="21","actual Xtream EPG")
+    Assert(WVGuideRequest(token,state,{kind:"live",id:"5",category:"21",adult:true})=invalid,"no adult EPG")
+    account="0123456789abcdef0123456789abcdef"
+    recordKey=account+account
+    state.revision=account
+    cloudData={account:account,records:[{kind:"profile",profile:"kids",value:{name:"Crianças",avatar:1}},{kind:"favorite",profile:"kids",key:recordKey,updated_at:1234,value:true,item:{name:"Filme aprovado",kind:"movie",id:"15",category:"21",version:state.revision}},{kind:"favorite",profile:"kids",key:recordKey,value:true,item:{name:"Adulto",kind:"movie",id:"16",category:"21",adult:true,version:state.revision}}],conflicts:[]}
+    cloud=WVCloudSnapshot(cloudData,state)
+    Assert(cloud.profiles.Count()=2 and cloud.profiles[0].id="principal" and cloud.profiles[1].id="kids","actual cloud profile plus server default principal")
+    Assert(cloud.records.Count()=1 and cloud.records[0].item.id="15","cloud family record filtering")
+    row={kind:"movie",id:"15",category:"21",adult:false}
+    existing=WVCloudRecord(state,cloud,"kids","favorite",row)
+    Assert(existing.updated_at=1234,"matching exact profile and content key")
+    change=WVFavoriteChange(state,cloud,"kids",row,false)
+    Assert(change.account=account and change.changes[0].key=recordKey and change.changes[0].base_updated_at=1234 and change.changes[0].value=false,"favorite versioned mutation")
+    Assert(WVFavoriteChange(state,cloud,"foreign",row,true)=invalid,"unknown profile cannot write")
+    progress=WVProgressChange(state,cloud,"kids",row,120,600,false)
+    Assert(progress.changes[0].kind="progress" and progress.changes[0].value.position=120 and progress.changes[0].value.duration=600,"actual checkpoint bounds")
+    Assert(WVProgressChange(state,cloud,"kids",row,601,600,false)=invalid,"out of bounds checkpoint denied")
+    Assert(WVProgressChange(state,cloud,"kids",{kind:"live",id:"1",category:"2"},120,600,false)=invalid,"live has no VOD progress")
     if m.failures = 0
         print "CONTRACT PASS"
     else

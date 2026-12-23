@@ -2,10 +2,20 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const root = path.resolve(__dirname, "..");
 const cli = process.env.WV_BRS_PATH || require.resolve("brs/bin/cli.js");
-const result = spawnSync(process.execPath, [cli, path.join(root, "source/ApiContract.brs"), path.join(root, "tests/contract.brs")], {cwd: root, encoding: "utf8"});
+// The off-device interpreter scans components recursively by default; after
+// npm ci it trips on XML fixtures inside dependencies. Pure contract tests
+// do not require SceneGraph components. Isolate the pkg filesystem root.
+const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wv-roku-contract-"));
+let result;
+try {
+  result = spawnSync(process.execPath, [cli, "-r", pkgRoot, path.join(root, "source/ApiContract.brs"), path.join(root, "tests/contract.brs")], {cwd: pkgRoot, encoding: "utf8"});
+} finally {
+  fs.rmSync(pkgRoot, {recursive: true, force: true});
+}
 assert.equal(result.status, 0, result.stderr);
 assert.match(result.stdout, /CONTRACT PASS/, result.stdout);
 assert.doesNotMatch(result.stdout, /FAIL:/, result.stdout);

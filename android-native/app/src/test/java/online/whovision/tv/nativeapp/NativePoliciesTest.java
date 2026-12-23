@@ -5,6 +5,12 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NativePoliciesTest {
+    @Test public void firstGenerationFireOnly() {
+        assertTrue(NativeDisplay.firstGenFire("Amazon","AFTM"));
+        assertFalse(NativeDisplay.firstGenFire("Amazon","AFTMM"));
+        assertFalse(NativeDisplay.firstGenFire("Google","AFTM"));
+    }
+
     @Test public void responsiveColumnsAndFireDetectionStayBounded() {
         assertEquals(2, NativeDisplay.columns(260, false));
         assertEquals(3, NativeDisplay.columns(320, false));

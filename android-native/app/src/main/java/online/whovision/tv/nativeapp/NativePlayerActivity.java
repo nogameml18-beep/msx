@@ -28,6 +28,8 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
 
@@ -123,7 +125,15 @@ public final class NativePlayerActivity extends Activity {
         });
         AudioAttributes audio = new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build();
-        player = new ExoPlayer.Builder(this)
+        DefaultTrackSelector selector=new DefaultTrackSelector(this);
+        // First-generation AFTM officially supports up to 1080p30; prefer AVC
+        // and never deliberately choose an out-of-bounds video rendition.
+        if(NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL)){
+            selector.setParameters(selector.buildUponParameters().setMaxVideoSize(1920,1080)
+                .setMaxVideoFrameRate(30).setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+                .setExceedVideoConstraintsIfNecessary(false).setExceedRendererCapabilitiesIfNecessary(false));
+        }
+        player = new ExoPlayer.Builder(this).setTrackSelector(selector)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(checked))
             .setAudioAttributes(audio, true)
             .setHandleAudioBecomingNoisy(true)

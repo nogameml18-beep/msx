@@ -18,7 +18,7 @@
         <Group id="catalog" visible="false" translation="[86,167]">
             <Rectangle width="300" height="820" color="0x151121FF" />
             <Label translation="[18,18]" width="268" height="42" text="EXPLORAR" color="0xAE95D0FF" />
-            <LabelList id="navigation" translation="[16,72]" itemSize="[268,58]" numRows="5" itemSpacing="[0,8]" />
+            <LabelList id="navigation" translation="[16,72]" itemSize="[268,39]" numRows="8" itemSpacing="[0,4]" />
             <Label translation="[18,438]" width="270" height="42" text="CATEGORIAS" color="0xAE95D0FF" />
             <LabelList id="categories" translation="[16,498]" itemSize="[268,44]" itemSpacing="[0,4]" numRows="6" />
             <Group translation="[330,0]">
@@ -35,14 +35,47 @@
                 <ButtonGroup id="paging" visible="false" translation="[0,716]" layoutDirection="horiz" buttons='["Página anterior","Próxima página"]' minWidth="260" />
             </Group>
         </Group>
-        <Group id="selection" visible="false" translation="[310,250]">
-            <Rectangle width="1300" height="570" color="0x241837FF" />
-            <Label id="selectionTitle" translation="[55,45]" width="1190" height="145" wrap="true" color="0xFFFFFFFF" font="font:LargeBoldSystemFont" />
-            <Label id="selectionInfo" translation="[55,207]" width="1190" height="105" wrap="true" color="0xE4D0FAFF" font="font:MediumSystemFont" />
-            <Button id="selectionPlay" translation="[55,365]" text="Assistir" minWidth="320" />
-            <Button id="selectionBack" translation="[485,365]" text="Voltar" minWidth="300" />
+        <Group id="selection" visible="false" translation="[310,200]">
+            <Rectangle width="1300" height="680" color="0x241837FF" />
+            <Label id="selectionTitle" translation="[55,42]" width="1190" height="115" wrap="true" color="0xFFFFFFFF" font="font:LargeBoldSystemFont" />
+            <Label id="selectionInfo" translation="[55,165]" width="1190" height="85" wrap="true" color="0xE4D0FAFF" font="font:MediumSystemFont" />
+            <Group id="guidePanel" visible="false" translation="[55,255]">
+                <Label width="1180" height="34" text="PROGRAMAÇÃO • AGORA" color="0xD4ACFFFF" />
+                <Label id="guideCurrent" translation="[0,38]" width="1180" height="50" wrap="true" font="font:MediumBoldSystemFont" />
+                <Label id="guideTimes" translation="[0,92]" width="1180" height="30" color="0xC2ABDFFF" />
+                <Rectangle translation="[0,132]" width="1180" height="8" color="0x443052FF" />
+                <Rectangle id="guideProgress" translation="[0,132]" width="0" height="8" color="0xB77CFFFF" />
+                <Label id="guideNext" translation="[0,151]" width="1180" height="42" color="0xD8B9F3FF" />
+            </Group>
+            <Button id="selectionPlay" translation="[55,530]" text="Assistir" minWidth="330" />
+            <Button id="selectionFavorite" translation="[454,530]" text="Favoritar" minWidth="350" />
+            <Button id="selectionBack" translation="[892,530]" text="Voltar" minWidth="315" />
+        </Group>
+        <Group id="profilePanel" visible="false">
+            <Rectangle width="1920" height="1080" color="0x090810FF" />
+            <Label translation="[90,72]" width="1740" height="80" text="Quem está assistindo?" color="0xE6CCFFFF" font="font:LargeBoldSystemFont" />
+            <Label translation="[90,168]" width="1740" height="70" text="Escolha um perfil sincronizado com sua conta." color="0xBFAAD8FF" font="font:MediumSystemFont" />
+            <LabelList id="profileList" translation="[100,280]" itemSize="[800,78]" itemSpacing="[0,12]" numRows="7" />
+            <Button id="profileBack" translation="[1050,900]" text="Voltar" minWidth="350" />
+        </Group>
+        <Group id="episodePanel" visible="false">
+            <Rectangle width="1920" height="1080" color="0x090810FF" />
+            <Rectangle translation="[0,0]" width="1920" height="140" color="0x141021FF" />
+            <Label translation="[86,43]" width="420" height="58" text="WhoVision • Série" color="0xD4ACFFFF" font="font:LargeBoldSystemFont" />
+            <Label id="episodeSeriesTitle" translation="[580,43]" width="1250" height="62" horizAlign="right" font="font:LargeBoldSystemFont" />
+            <Label id="episodeStatus" translation="[86,165]" width="1748" height="70" wrap="true" color="0xD2B5F2FF" />
+            <Rectangle translation="[86,250]" width="380" height="680" color="0x1A1329FF" />
+            <Label translation="[112,276]" width="328" height="45" text="TEMPORADAS" color="0xBBA5D8FF" />
+            <LabelList id="seasonList" translation="[110,345]" itemSize="[332,62]" itemSpacing="[0,8]" numRows="8" />
+            <Rectangle translation="[500,250]" width="1334" height="680" color="0x141020FF" />
+            <Label id="episodeHeading" translation="[528,276]" width="1260" height="45" text="EPISÓDIOS" color="0xBBA5D8FF" />
+            <LabelList id="episodeList" translation="[528,345]" itemSize="[1260,68]" itemSpacing="[0,8]" numRows="7" />
+            <Button id="episodeRetry" translation="[86,957]" text="Tentar novamente" minWidth="290" visible="false" />
+            <Button id="episodeBack" translation="[480,957]" text="Voltar ao catálogo" minWidth="350" />
+            <Label translation="[1000,985]" width="800" height="42" horizAlign="right" text="OK: assistir  •  Voltar: catálogo" color="0xBBA5D8FF" />
         </Group>
         <Video id="video" visible="false" width="1920" height="1080" />
         <Timer id="heartbeat" duration="30" repeat="true" />
+        <Timer id="progressTimer" duration="15" repeat="true" />
     </children>
 </component>

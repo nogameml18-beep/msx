@@ -105,7 +105,8 @@ end function
 
 function WVPlayRequest(token as String, state as Object, row as Object) as Object
     if not WVReady(state) or WVAdult(row) then return invalid
-    if row.kind <> "movie" and row.kind <> "live" then return invalid
+    if row.kind <> "movie" and row.kind <> "live" and row.kind <> "episode" then return invalid
+    if row.kind = "episode" and WVText(row.series_id) = "" then return invalid
     body = {token: token, version: state.revision, kind: row.kind, parental_filter: true}
     if state.catalog_mode = "xtream"
         if WVText(row.token) = "" or WVText(row.category) = "" then return invalid
@@ -140,4 +141,231 @@ function WVSanitizeItems(rows as Dynamic, kind as String) as Object
         if items.Count() >= 36 then exit for
     end for
     return items
+end function
+
+function WVEpisodesRequest(token as String, state as Object, series as Object) as Object
+    if not WVReady(state) or WVAdult(series) or series.kind <> "series" then return invalid
+    body = {token:token,version:state.revision,parental_filter:true,artwork_thumbs:true}
+    if state.catalog_mode = "xtream"
+        if WVText(series.token) = "" or WVText(series.id) = "" or WVText(series.category) = "" then return invalid
+        body.item_token = series.token
+        return {endpoint:"xtream/episodes",body:body}
+    end if
+    if type(series.seq) <> "Integer" and type(series.seq) <> "roInt" then return invalid
+    if series.seq < 1 then return invalid
+    body.seq = series.seq
+    return {endpoint:"catalog/episodes",body:body}
+end function
+
+function WVResolveRequest(token as String, state as Object, row as Object) as Object
+    if not WVReady(state) or state.catalog_mode <> "xtream" or WVAdult(row) then return invalid
+    if row.kind <> "movie" and row.kind <> "live" and row.kind <> "series" then return invalid
+    if WVText(row.id) = "" or WVText(row.category) = "" then return invalid
+    return {endpoint:"xtream/resolve",body:{token:token,version:state.revision,kind:row.kind,id:WVText(row.id),category:WVText(row.category),parental_filter:true}}
+end function
+
+function WVSanitizeEpisodes(data as Dynamic, state as Object, series as Object) as Dynamic
+    if not WVReady(state) or WVAdult(series) or series.kind <> "series" then return invalid
+    raw = data
+    if state.catalog_mode = "m3u"
+        if not WVMap(data) or data.version <> state.revision then return invalid
+        raw = data.items
+    end if
+    if not WVArray(raw) then return invalid
+    episodes = []
+    seen = {}
+    for each row in raw
+        if not WVAdult(row)
+            valid = true
+            if state.catalog_mode = "xtream"
+                valid = WVText(row.series_id) = WVText(series.id) and WVText(row.token) <> "" and WVText(row.id) <> ""
+            else
+                valid = row.version = state.revision and row.kind = "series" and (type(row.seq) = "Integer" or type(row.seq) = "roInt") and row.seq > 0
+            end if
+            if valid
+                ident = WVText(row.id)
+                if state.catalog_mode = "m3u" then ident = WVText(row.seq)
+                if not seen.DoesExist(ident)
+                    seen[ident] = true
+                    season = WVText(row.season)
+                    episode = WVText(row.episode)
+                    title = WVText(row.name)
+                    if season = "" then season = "Especiais"
+                    if title = "" then title = "Episódio"
+                    parentId = WVText(series.id)
+                    if parentId = "" then parentId = WVText(series.seq)
+                    episodes.Push({kind:"episode",adult:false,id:ident,seq:row.seq,category:WVText(series.category),token:WVText(row.token),series_id:parentId,series_seq:series.seq,series_token:WVText(series.token),seriesName:WVText(series.name),group:WVText(series.group),season:season,episode:episode,name:title})
+                end if
+            end if
+        end if
+    end for
+    return episodes
+end function
+
+function WVSeasonRows(episodes as Object) as Object
+    groups = {}
+    seasons = []
+    for each row in episodes
+        name = WVText(row.season)
+        if not groups.DoesExist(name)
+            groups[name] = []
+            seasons.Push(name)
+        end if
+        groups[name].Push(row)
+    end for
+    return {seasons:seasons,groups:groups}
+end function
+
+function WVGuideRequest(token as String,state as Object,row as Object) as Object
+    if not WVReady(state) or WVAdult(row) or row.kind <> "live" then return invalid
+    body = {token:token,version:state.revision}
+    if state.catalog_mode = "xtream"
+        if WVText(row.id) = "" or WVText(row.category) = "" then return invalid
+        body.id = WVText(row.id)
+        body.category = WVText(row.category)
+        return {endpoint:"xtream/epg",body:body}
+    end if
+    if type(row.seq) <> "Integer" and type(row.seq) <> "roInt" then return invalid
+    if row.seq < 1 then return invalid
+    body.seq = row.seq
+    return {endpoint:"catalog/epg",body:body}
+end function
+
+function WVGuideWindow(rows as Dynamic,epoch as Dynamic) as Object
+    result = {current:invalid,next:invalid,percent:0}
+    if not WVArray(rows) then return result
+    for each row in rows
+        if WVMap(row) and WVText(row.title) <> ""
+            startAt = row.start
+            endAt = row.end
+            if startAt <> invalid and endAt <> invalid and endAt > startAt
+                if startAt <= epoch and epoch < endAt
+                    result.current = row
+                    result.percent = int(100*(epoch-startAt)/(endAt-startAt))
+                else if startAt >= epoch
+                    if result.next = invalid or startAt < result.next.start then result.next = row
+                end if
+            end if
+        end if
+    end for
+    return result
+end function
+
+function WVHex(value as Dynamic,length as Integer) as Boolean
+    text = WVText(value)
+    if len(text) <> length then return false
+    for i = 1 to len(text)
+        if instr(1,"0123456789abcdef",mid(text,i,1)) = 0 then return false
+    end for
+    return true
+end function
+
+function WVProfileId(value as Dynamic) as Boolean
+    text = WVText(value)
+    if len(text) < 1 or len(text) > 60 then return false
+    for i = 1 to len(text)
+        if instr(1,"abcdefghijklmnopqrstuvwxyz0123456789_-",mid(text,i,1)) = 0 then return false
+    end for
+    return true
+end function
+
+function WVCloudReference(state as Object,row as Object) as Dynamic
+    if not WVReady(state) or WVAdult(row) then return invalid
+    if row.kind <> "movie" and row.kind <> "episode" and row.kind <> "series" and row.kind <> "live" then return invalid
+    if state.catalog_mode = "xtream"
+        ref = {kind:row.kind,id:WVText(row.id),category:WVText(row.category)}
+        if ref.id = "" or ref.category = "" then return invalid
+        if row.kind = "episode"
+            if WVText(row.series_id) = "" then return invalid
+            ref.series_id = WVText(row.series_id)
+        end if
+        return ref
+    end if
+    if type(row.seq) <> "Integer" and type(row.seq) <> "roInt" then return invalid
+    if row.seq < 1 then return invalid
+    return {kind:row.kind,seq:row.seq}
+end function
+
+function WVCloudSnapshot(data as Dynamic,state as Object) as Dynamic
+    if not WVReady(state) or not WVMap(data) then return invalid
+    if not WVHex(data.account,32) or not WVArray(data.records) then return invalid
+    profiles=[]
+    records=[]
+    principal=false
+    for each record in data.records
+        if WVMap(record) and WVProfileId(record.profile)
+            if record.kind = "profile" and WVMap(record.value) and WVText(record.value.name) <> ""
+                profiles.Push({id:record.profile,name:WVText(record.value.name)})
+                if record.profile = "principal" then principal = true
+            else if (record.kind = "favorite" or record.kind = "progress") and WVMap(record.item) and record.item.version = state.revision and not WVAdult(record.item) and WVHex(record.key,64)
+                row=record.item
+                if WVCloudReference(state,row) <> invalid
+                    clean={name:WVText(row.name),kind:WVText(row.kind),adult:false,id:WVText(row.id),seq:row.seq,category:WVText(row.category),series_id:WVText(row.series_id),group:WVText(row.group),artwork:""}
+                    records.Push({kind:record.kind,profile:record.profile,key:record.key,updated_at:record.updated_at,value:record.value,item:clean})
+                end if
+            end if
+        end if
+    end for
+    if not principal then profiles.Unshift({id:"principal",name:"Principal"})
+    return {account:data.account,profiles:profiles,records:records,conflicts:data.conflicts}
+end function
+
+function WVSameRef(state as Object,a as Object,b as Object) as Boolean
+    leftRef=WVCloudReference(state,a)
+    rightRef=WVCloudReference(state,b)
+    if leftRef=invalid or rightRef=invalid or leftRef.kind<>rightRef.kind then return false
+    if state.catalog_mode="m3u" then return leftRef.seq=rightRef.seq
+    return leftRef.id=rightRef.id and leftRef.category=rightRef.category and leftRef.series_id=rightRef.series_id
+end function
+
+function WVCloudRecord(state as Object,cloud as Object,profile as String,kind as String,row as Object) as Dynamic
+    if not WVArray(cloud.records) then return invalid
+    for each record in cloud.records
+        if record.profile=profile and record.kind=kind and WVSameRef(state,record.item,row) then return record
+    end for
+    return invalid
+end function
+
+function WVFavoriteChange(state as Object,cloud as Object,profile as String,row as Object,desired as Boolean) as Dynamic
+    if not WVReady(state) or not WVHex(cloud.account,32) or not WVProfileId(profile) then return invalid
+    allowed=false
+    if WVArray(cloud.profiles)
+        for each p in cloud.profiles
+            if p.id=profile then allowed=true
+        end for
+    end if
+    if not allowed then return invalid
+    ref=WVCloudReference(state,row)
+    if ref=invalid or (row.kind<>"movie" and row.kind<>"live" and row.kind<>"series" and row.kind<>"episode") then return invalid
+    change={kind:"favorite",profile:profile,key:"",value:desired,base_updated_at:invalid,item:ref}
+    record=WVCloudRecord(state,cloud,profile,"favorite",row)
+    if record<>invalid
+        change.key=record.key
+        change.base_updated_at=record.updated_at
+    end if
+    return {version:state.revision,account:cloud.account,changes:[change]}
+end function
+
+function WVProgressChange(state as Object,cloud as Object,profile as String,row as Object,playPosition as Dynamic,dur as Dynamic,completed as Boolean) as Dynamic
+    if not WVReady(state) or not WVHex(cloud.account,32) or not WVProfileId(profile) then return invalid
+    if row.kind<>"movie" and row.kind<>"episode" then return invalid
+    if type(playPosition)<>"Integer" and type(playPosition)<>"Float" and type(playPosition)<>"Double" and type(playPosition)<>"roInt" and type(playPosition)<>"roFloat" and type(playPosition)<>"roDouble" and type(playPosition)<>"LongInteger" and type(playPosition)<>"roLongInteger" then return invalid
+    if type(dur)<>"Integer" and type(dur)<>"Float" and type(dur)<>"Double" and type(dur)<>"roInt" and type(dur)<>"roFloat" and type(dur)<>"roDouble" and type(dur)<>"LongInteger" and type(dur)<>"roLongInteger" then return invalid
+    if playPosition<0 or dur<=0 or playPosition>dur or dur>432000 then return invalid
+    allowed=false
+    if WVArray(cloud.profiles)
+        for each p in cloud.profiles
+            if p.id=profile then allowed=true
+        end for
+    end if
+    if not allowed then return invalid
+    ref=WVCloudReference(state,row)
+    if ref=invalid then return invalid
+    change={kind:"progress",profile:profile,key:"",value:{position:playPosition,duration:dur,completed:completed},base_updated_at:invalid,item:ref}
+    record=WVCloudRecord(state,cloud,profile,"progress",row)
+    if record<>invalid
+        change.key=record.key
+        change.base_updated_at=record.updated_at
+    end if
+    return {version:state.revision,account:cloud.account,changes:[change]}
 end function

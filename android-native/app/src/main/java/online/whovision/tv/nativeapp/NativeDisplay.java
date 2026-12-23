@@ -16,6 +16,9 @@ final class NativeDisplay {
         // invalid or extremely large measured size.
         return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, ((long) width * 3L + 1L) / 2L));
     }
+    static boolean firstGenFire(String manufacturer,String model) {
+        return fire(manufacturer,model)&&"AFTM".equalsIgnoreCase(model.trim());
+    }
     static boolean fire(String manufacturer, String model) {
         return manufacturer != null && "Amazon".equalsIgnoreCase(manufacturer.trim())
             && model != null && model.trim().toUpperCase(Locale.US).startsWith("AFT");

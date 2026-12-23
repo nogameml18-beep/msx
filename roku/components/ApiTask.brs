@@ -3,7 +3,7 @@ sub init()
 end sub
 
 function post(endpoint as String, body as Object) as Object
-    allowed = ["register", "status", "catalog/vod-browse", "catalog/summary", "catalog/page", "xtream/categories", "xtream/page", "catalog/play", "xtream/play"]
+    allowed = ["register", "status", "catalog/vod-browse", "catalog/summary", "catalog/page", "xtream/categories", "xtream/page", "catalog/play", "xtream/play", "catalog/episodes", "xtream/episodes", "xtream/resolve", "catalog/epg", "xtream/epg"]
     if not containsEndpoint(allowed, endpoint) then return {code: 400}
     transfer = CreateObject("roUrlTransfer")
     port = CreateObject("roMessagePort")
@@ -103,6 +103,16 @@ sub runRequest()
             result = {ok: false, code: 409, state: gate.state, message: "A lista foi alterada. Atualize a conexão."}
         else if action = "browse"
             result = browse(token, gate.state, request)
+        else if action = "guide"
+            result = getGuide(token,gate.state,request.row)
+        else if action = "cloud"
+            result = getCloud(token,gate.state)
+        else if action = "favorite"
+            result = setFavorite(token,gate.state,request)
+        else if action = "progress"
+            result = saveProgress(token,gate.state,request)
+        else if action = "episodes"
+            result = getEpisodes(token, gate.state, request.row)
         else if action = "play"
             result = authorize(token, gate.state, request.row)
         end if
@@ -161,9 +171,20 @@ function browse(token as String, state as Object, request as Object) as Object
 end function
 
 function authorize(token as String, state as Object, row as Object) as Object
+    if state.catalog_mode = "xtream" and WVText(row.token) = ""
+        row = refreshPlayable(token,state,row)
+        if row = invalid then return failure(403)
+    end if
     req = WVPlayRequest(token,state,row)
     if req = invalid then return failure(403)
     response = post(req.endpoint, req.body)
+    if response.code = 400 and state.catalog_mode = "xtream"
+        row = refreshPlayable(token,state,row)
+        if row = invalid then return failure(400)
+        req = WVPlayRequest(token,state,row)
+        if req = invalid then return failure(403)
+        response = post(req.endpoint, req.body)
+    end if
     if response.code <> 200 then return failure(response.code)
     data = response.data
     if not WVMap(data) or data.parental_adult = true then return failure(403)
@@ -171,4 +192,128 @@ function authorize(token as String, state as Object, row as Object) as Object
     format = WVFormat(url)
     if format = "" then return {ok: false, code: 422, message: "Este Roku beta reproduz somente HLS e MP4 seguros (HTTPS)."}
     return {ok: true, state: state, url: url, format: format, title: WVText(row.name)}
+end function
+
+function refreshResolved(token as String,state as Object,row as Object) as Dynamic
+    query = WVResolveRequest(token,state,row)
+    if query = invalid then return invalid
+    response = post(query.endpoint,query.body)
+    if response.code <> 200 or not WVMap(response.data) or WVAdult(response.data) then return invalid
+    if WVText(response.data.token) = "" or WVText(response.data.id) <> WVText(row.id) then return invalid
+    row.token = response.data.token
+    return row
+end function
+
+function getEpisodes(token as String,state as Object,series as Object) as Object
+    req = WVEpisodesRequest(token,state,series)
+    if req = invalid then return failure(403)
+    response = post(req.endpoint,req.body)
+    if response.code = 400 and state.catalog_mode = "xtream"
+        series = refreshResolved(token,state,series)
+        if series = invalid then return failure(400)
+        req = WVEpisodesRequest(token,state,series)
+        if req = invalid then return failure(403)
+        response = post(req.endpoint,req.body)
+    end if
+    if response.code <> 200 then return failure(response.code)
+    rows = WVSanitizeEpisodes(response.data,state,series)
+    if rows = invalid then return failure(409)
+    return {ok:true,state:state,episodes:rows}
+end function
+
+function refreshPlayable(token as String,state as Object,row as Object) as Dynamic
+    if row.kind <> "episode" then return refreshResolved(token,state,row)
+    ' Refresh an expired signed episode through the actual parent/episode
+    ' reference. Do not construct a provider URL or use an arbitrary episode ID.
+    series = {id:row.series_id,kind:"series",token:row.series_token,category:row.category,name:row.seriesName,group:row.group,adult:false}
+    series = refreshResolved(token,state,series)
+    if series = invalid then return invalid
+    req = WVEpisodesRequest(token,state,series)
+    if req = invalid then return invalid
+    req.body.episode_id = row.id
+    result = post(req.endpoint,req.body)
+    if result.code <> 200 then return invalid
+    rows = WVSanitizeEpisodes(result.data,state,series)
+    if rows = invalid or rows.Count() <> 1 then return invalid
+    if rows[0].id <> row.id then return invalid
+    return rows[0]
+end function
+
+function getGuide(token as String,state as Object,row as Object) as Object
+    req=WVGuideRequest(token,state,row)
+    if req=invalid then return failure(403)
+    response=post(req.endpoint,req.body)
+    if response.code<>200 then return failure(response.code)
+    now=CreateObject("roDateTime")
+    window=WVGuideWindow(response.data,now.AsSeconds())
+    result={ok:true,state:state,current:"",next:"",percent:0,times:""}
+    if window.current<>invalid
+        result.current=WVText(window.current.title)
+        result.percent=window.percent
+        result.times=programTime(window.current.start)+" – "+programTime(window.current.end)
+    end if
+    if window.next<>invalid then result.next=programTime(window.next.start)+" · "+WVText(window.next.title)
+    return result
+end function
+
+function programTime(epoch as Dynamic) as String
+    date=CreateObject("roDateTime")
+    date.FromSeconds(epoch)
+    date.ToLocalTime()
+    return right("0"+date.GetHours().ToStr(),2)+":"+right("0"+date.GetMinutes().ToStr(),2)
+end function
+
+function cloudExchange(token as String,state as Object,body as Dynamic) as Object
+    if not WVReady(state) or (not WVHex(state.revision,32) and not WVHex(state.revision,64)) then return failure(400)
+    transfer=CreateObject("roUrlTransfer")
+    port=CreateObject("roMessagePort")
+    transfer.SetMessagePort(port)
+    transfer.SetCertificatesFile("common:/certs/ca-bundle.crt")
+    transfer.EnablePeerVerification(true)
+    transfer.EnableHostVerification(true)
+    transfer.SetUrl("https://tv.whovision.online/api/device/profile-cloud?version="+state.revision)
+    transfer.AddHeader("Authorization","Bearer "+token)
+    transfer.AddHeader("Accept","application/json")
+    transfer.AddHeader("Content-Type","application/json")
+    if body=invalid
+        started=transfer.AsyncGetToString()
+    else
+        started=transfer.AsyncPostFromString(FormatJson(body))
+    end if
+    if not started then return failure(0)
+    response=wait(15000,port)
+    if type(response)<>"roUrlEvent"
+        transfer.AsyncCancel()
+        return failure(0)
+    end if
+    code=response.GetResponseCode()
+    if code<>200 then return failure(code)
+    raw=response.GetString()
+    if len(raw)>3000000 then return failure(413)
+    cloud=WVCloudSnapshot(ParseJson(raw),state)
+    if cloud=invalid then return failure(502)
+    return {ok:true,state:state,cloud:cloud}
+end function
+
+function getCloud(token as String,state as Object) as Object
+    return cloudExchange(token,state,invalid)
+end function
+
+function setFavorite(token as String,state as Object,request as Object) as Object
+    if not WVMap(request.cloud) or not WVMap(request.row) then return failure(400)
+    body=WVFavoriteChange(state,request.cloud,WVText(request.profile),request.row,request.desired)
+    if body=invalid then return failure(403)
+    result=cloudExchange(token,state,body)
+    if result.ok and WVArray(result.cloud.conflicts) and result.cloud.conflicts.Count()>0
+        result.message="Favorito atualizado em outro aparelho; consulte o estado atual."
+    end if
+    return result
+end function
+
+
+function saveProgress(token as String,state as Object,request as Object) as Object
+    if not WVMap(request.cloud) or not WVMap(request.row) then return failure(400)
+    body=WVProgressChange(state,request.cloud,WVText(request.profile),request.row,request.position,request.duration,request.completed)
+    if body=invalid then return failure(403)
+    return cloudExchange(token,state,body)
 end function

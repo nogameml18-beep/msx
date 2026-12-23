@@ -1,5 +1,5 @@
 sub init()
-    for each id in ["entry","entryTitle","entryMessage","entryCode","entryPin","entryAction","catalog","navigation","categories","catalogTitle","catalogStatus","homePanel","titles","paging","pageHint","selection","selectionTitle","selectionInfo","selectionPlay","selectionBack","video","heartbeat"]
+    for each id in ["entry","entryTitle","entryMessage","entryCode","entryPin","entryAction","catalog","navigation","categories","catalogTitle","catalogStatus","homePanel","titles","paging","pageHint","selection","selectionTitle","selectionInfo","selectionPlay","selectionFavorite","selectionBack","guidePanel","guideCurrent","guideTimes","guideProgress","guideNext","profilePanel","profileList","profileBack","episodePanel","episodeSeriesTitle","episodeStatus","seasonList","episodeHeading","episodeList","episodeRetry","episodeBack","video","heartbeat","progressTimer"]
         m[id] = m.top.findNode(id)
     end for
     m.top.backgroundColor = "0x090810FF"
@@ -9,9 +9,18 @@ sub init()
     m.titles.observeField("itemSelected","onTitle")
     m.paging.observeField("buttonSelected","onPage")
     m.selectionPlay.observeField("buttonSelected","onPlay")
+    m.selectionFavorite.observeField("buttonSelected","onFavorite")
+    m.profileList.observeField("itemSelected","onProfile")
+    m.profileBack.observeField("buttonSelected","closeProfiles")
     m.selectionBack.observeField("buttonSelected","closeSelection")
+    m.seasonList.observeField("itemSelected","onSeason")
+    m.episodeList.observeField("itemSelected","onEpisode")
+    m.episodeRetry.observeField("buttonSelected","retryEpisodes")
+    m.episodeBack.observeField("buttonSelected","closeEpisodes")
     m.video.observeField("state","onVideoState")
+    m.video.observeField("duration","onResumeDuration")
     m.heartbeat.observeField("fire","onHeartbeat")
+    m.progressTimer.observeField("fire","onProgressTimer")
     m.heartbeat.control = "start"
     m.state = {status: "unknown"}
     m.serial = 0
@@ -24,9 +33,26 @@ sub init()
     m.categoryRows = [{id:"",name:"Todos",adult:false}]
     m.category = m.categoryRows[0]
     m.selectedItem = invalid
+    m.catalogIndex = 0
+    m.episodeIndex = 0
+    m.seasonIndex = 0
+    m.episodeRows = []
+    m.seriesItem = invalid
+    m.playReturn = "catalog"
+    m.cloud = invalid
+    m.profileId = ""
+    m.profileName = ""
+    m.cloudIntent = ""
+    m.resumePosition = 0
+    m.guideSerial = 0
+    m.personalRows = []
+    m.pendingPlayItem=invalid
+    m.playItem=invalid
+    m.pendingProgress=invalid
+    m.progressConflict=false
     m.playing = false
     m.screen = "entry"
-    m.navigation.content = labels(["Início","Ao vivo","Filmes","Séries","Atualizar"])
+    m.navigation.content = labels(["Início","Ao vivo","Filmes","Séries","Favoritos","Continuar assistindo","Perfis","Atualizar"])
     m.categories.content = labels(["Todos"])
     m.entryAction.setFocus(true)
     request({action:"connect"})
@@ -70,6 +96,13 @@ sub onApiResult()
     if not WVMap(result) or result.serial <> m.serial then return
     m.busy = false
     if not result.ok
+        if result.action="progress"
+            ' Never let a failed/contested bookmark block playback or overwrite
+            ' another device's newer record. A license status error is handled below.
+            m.pendingProgress=invalid
+            m.progressConflict=true
+            if result.code<>401 and result.code<>403 and result.code<>409 then return
+        end if
         if result.state <> invalid then m.state = result.state
         if result.code = 401 or result.code = 403 or result.code = 409 or (m.playing and result.action = "status")
             stopVideo()
@@ -79,6 +112,16 @@ sub onApiResult()
             showEntry(result.message)
         else if result.action = "play" and m.screen = "selection"
             m.selectionInfo.text = result.message
+        else if (result.action = "cloud" or result.action = "favorite") and m.screen = "selection"
+            m.selectionInfo.text = result.message
+        else if (result.action = "episodes" or result.action = "play") and m.screen = "episodes"
+            m.episodeStatus.text = result.message
+            if result.action = "episodes"
+                m.episodeRetry.visible = true
+                m.episodeRetry.setFocus(true)
+            else if m.episodeRows.Count() > 0
+                restoreEpisodeFocus()
+            end if
         else
             m.catalogStatus.text = result.message
         end if
@@ -92,17 +135,39 @@ sub onApiResult()
         return
     end if
     if previous.revision <> invalid and previous.revision <> m.state.revision
+        m.cloud = invalid
+        m.pendingProgress=invalid
+        m.profileId = ""
+        m.profileName = ""
         stopVideo()
         showHome()
         return
     end if
-    if result.action = "browse" and m.screen = "catalog" and m.kind <> "" and result.kind = m.kind
+    if result.action = "progress"
+        m.cloud=result.cloud
+        if WVArray(m.cloud.conflicts) and m.cloud.conflicts.Count()>0
+            m.progressConflict=true
+            m.pendingProgress=invalid
+        end if
+    else if result.action = "cloud"
+        m.cloud = result.cloud
+        onCloudLoaded()
+    else if result.action = "favorite"
+        m.cloud = result.cloud
+        if m.screen = "selection"
+            refreshFavoriteButton()
+            if result.message <> invalid then m.selectionInfo.text = result.message
+        end if
+    else if result.action = "browse" and m.screen = "catalog" and m.kind <> "" and result.kind = m.kind
         applyBrowse(result)
-    else if result.action = "play" and m.screen = "selection"
+    else if result.action = "episodes" and m.screen = "episodes"
+        applyEpisodes(result)
+    else if result.action = "play" and (m.screen = "selection" or m.screen = "episodes")
         playVideo(result)
     else if m.screen = "entry"
         showHome()
     end if
+    flushProgress()
 end sub
 
 sub showEntry(message as String)
@@ -110,6 +175,8 @@ sub showEntry(message as String)
     m.entry.visible = true
     m.catalog.visible = false
     m.selection.visible = false
+    m.episodePanel.visible = false
+    m.profilePanel.visible = false
     m.video.visible = false
     m.entryTitle.text = "Conecte seu WhoVision"
     status = WVText(m.state.status)
@@ -142,11 +209,14 @@ sub showHome()
     m.entry.visible = false
     m.catalog.visible = true
     m.selection.visible = false
+    m.episodePanel.visible = false
+    m.profilePanel.visible = false
     m.homePanel.visible = true
     m.titles.visible = false
     m.paging.visible = false
     m.catalogTitle.text = "Início"
     m.catalogStatus.text = "Conectado • Lista autorizada pelo serviço"
+    if m.profileName <> "" then m.catalogStatus.text = "Perfil: "+m.profileName+" • Conectado"
     m.categories.content = labels(["Todos"])
     m.navigation.setFocus(true)
 end sub
@@ -158,6 +228,15 @@ sub onNavigation()
         showHome()
         return
     else if selected = 4
+        selectCloud("favorites")
+        return
+    else if selected = 5
+        selectCloud("continue")
+        return
+    else if selected = 6
+        selectCloud("profiles")
+        return
+    else if selected = 7
         request({action:"status"})
         return
     end if
@@ -184,7 +263,7 @@ sub loadBrowse(loadCategories as Boolean)
 end sub
 
 sub onCategory()
-    if m.busy or m.kind = "" then return
+    if m.busy or m.kind = "" or m.kind = "favorites" or m.kind = "continue" then return
     i = m.categories.itemSelected
     if i < 0 or i >= m.categoryRows.Count() then return
     m.category = m.categoryRows[i]
@@ -244,7 +323,11 @@ sub onPage()
     else
         return
     end if
-    loadBrowse(false)
+    if m.kind = "favorites" or m.kind = "continue"
+        applyPersonal()
+    else
+        loadBrowse(false)
+    end if
 end sub
 
 sub onTitle()
@@ -252,29 +335,40 @@ sub onTitle()
     index = m.titles.itemSelected
     if index < 0 or index >= m.items.Count() then return
     m.selectedItem = m.items[index]
+    m.catalogIndex = index
+    if m.selectedItem.kind = "series"
+        openEpisodes(m.selectedItem)
+        return
+    end if
     m.screen = "selection"
     m.selection.visible = true
     m.selectionTitle.text = m.selectedItem.name
     m.selectionInfo.text = "Reprodução nativa segura • HLS ou MP4"
-    m.selectionPlay.visible = m.kind <> "series"
-    if m.kind = "series"
-        m.selectionInfo.text = "Temporadas e episódios ainda não estão disponíveis nesta versão beta."
-        m.selectionBack.setFocus(true)
+    m.selectionPlay.visible = true
+    m.resumePosition = 0
+    if m.selectedItem.resumePosition <> invalid
+        m.resumePosition = m.selectedItem.resumePosition
+        m.selectionPlay.text = "Continuar"
     else
-        m.selectionPlay.setFocus(true)
+        m.selectionPlay.text = "Assistir"
     end if
+    m.guidePanel.visible = m.selectedItem.kind = "live"
+    if m.guidePanel.visible then loadGuide()
+    refreshFavoriteButton()
+    m.selectionPlay.setFocus(true)
 end sub
 
 sub onPlay()
     if m.busy or m.selectedItem = invalid then return
     m.selectionInfo.text = "Verificando autorização…"
+    m.pendingPlayItem=m.selectedItem
     request({action:"play", row:m.selectedItem})
 end sub
 
 sub closeSelection()
     m.screen = "catalog"
     m.selection.visible = false
-    m.titles.setFocus(true)
+    restoreCatalogFocus()
 end sub
 
 sub playVideo(result as Object)
@@ -282,10 +376,16 @@ sub playVideo(result as Object)
     item.title = result.title
     item.url = result.url
     item.streamFormat = result.format
+    m.playReturn = m.screen
+    m.playItem=m.pendingPlayItem
+    m.progressConflict=false
+    m.pendingProgress=invalid
+    m.progressTimer.control="start"
     m.video.content = item
     m.video.visible = true
     m.catalog.visible = false
     m.selection.visible = false
+    m.episodePanel.visible = false
     m.screen = "video"
     m.playing = true
     m.video.setFocus(true)
@@ -295,19 +395,34 @@ end sub
 sub stopVideo()
     if not m.playing then return
     m.playing = false
+    m.progressTimer.control="stop"
     m.video.control = "stop"
     m.video.content = invalid
     m.video.visible = false
-    m.catalog.visible = true
-    m.screen = "catalog"
-    m.titles.setFocus(true)
+    if m.playReturn = "episodes"
+        m.catalog.visible = false
+        m.episodePanel.visible = true
+        m.screen = "episodes"
+        restoreEpisodeFocus()
+    else
+        m.catalog.visible = true
+        m.screen = "catalog"
+        restoreCatalogFocus()
+    end if
 end sub
 
 sub onVideoState()
     if not m.playing then return
+    onResumeDuration()
+    if m.video.state = "paused" then captureProgress(false)
     if m.video.state = "finished" or m.video.state = "error"
+        captureProgress(m.video.state = "finished")
         stopVideo()
-        m.catalogStatus.text = "Reprodução encerrada. Se necessário, escolha outro conteúdo."
+        if m.screen = "episodes"
+            m.episodeStatus.text = "Reprodução encerrada. Selecione outro episódio."
+        else
+            m.catalogStatus.text = "Reprodução encerrada. Se necessário, escolha outro conteúdo."
+        end if
     end if
 end sub
 
@@ -315,10 +430,17 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
     if key = "back"
         if m.screen = "video"
+            captureProgress(false)
             stopVideo()
             return true
         else if m.screen = "selection"
             closeSelection()
+            return true
+        else if m.screen = "profiles"
+            closeProfiles()
+            return true
+        else if m.screen = "episodes"
+            closeEpisodes()
             return true
         else if m.screen = "catalog" and m.kind <> ""
             showHome()
@@ -327,8 +449,50 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         return false
     end if
     if m.screen = "selection"
-        if key = "right" then m.selectionBack.setFocus(true):return true
-        if key = "left" and m.selectionPlay.visible then m.selectionPlay.setFocus(true):return true
+        if key = "right" and m.selectionPlay.hasFocus()
+            m.selectionFavorite.setFocus(true)
+            return true
+        else if key = "right" and m.selectionFavorite.hasFocus()
+            m.selectionBack.setFocus(true)
+            return true
+        else if key = "left" and m.selectionBack.hasFocus()
+            m.selectionFavorite.setFocus(true)
+            return true
+        else if key = "left" and m.selectionFavorite.hasFocus()
+            m.selectionPlay.setFocus(true)
+            return true
+        end if
+    end if
+    if m.screen = "profiles"
+        if key = "right" then m.profileBack.setFocus(true):return true
+        if key = "left" then m.profileList.setFocus(true):return true
+        return false
+    end if
+    if m.screen = "episodes"
+        if key = "right" and m.seasonList.hasFocus() and m.episodeRows.Count() > 0
+            m.episodeList.setFocus(true)
+            return true
+        else if key = "left" and m.episodeList.hasFocus()
+            m.seasonList.setFocus(true)
+            return true
+        else if key = "down" and (m.seasonList.hasFocus() or m.episodeList.hasFocus())
+            m.episodeBack.setFocus(true)
+            return true
+        else if key = "up" and m.episodeBack.hasFocus()
+            if m.episodeRows.Count() > 0
+                m.episodeList.setFocus(true)
+            else if m.episodeRetry.visible
+                m.episodeRetry.setFocus(true)
+            end if
+            return true
+        else if key = "left" and m.episodeBack.hasFocus() and m.episodeRetry.visible
+            m.episodeRetry.setFocus(true)
+            return true
+        else if key = "right" and m.episodeRetry.hasFocus()
+            m.episodeBack.setFocus(true)
+            return true
+        end if
+        return false
     end if
     if m.screen <> "catalog" or m.kind = "" then return false
     if key = "right"
@@ -365,4 +529,331 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         end if
     end if
     return false
+end function
+
+sub restoreCatalogFocus()
+    if m.items.Count() > 0
+        if m.catalogIndex >= m.items.Count() then m.catalogIndex = 0
+        m.titles.jumpToItem = m.catalogIndex
+        m.titles.setFocus(true)
+    else
+        m.categories.setFocus(true)
+    end if
+end sub
+
+sub openEpisodes(series as Object)
+    m.seriesItem = series
+    m.screen = "episodes"
+    m.catalog.visible = false
+    m.selection.visible = false
+    m.episodePanel.visible = true
+    m.episodeSeriesTitle.text = series.name
+    m.episodeStatus.text = "Carregando temporadas e episódios autorizados…"
+    m.episodeHeading.text = "EPISÓDIOS"
+    m.seasonList.content = labels([])
+    m.episodeList.content = labels([])
+    m.episodeRows = []
+    m.seasonIndex = 0
+    m.episodeIndex = 0
+    m.episodeRetry.visible = false
+    m.episodeBack.setFocus(true)
+    request({action:"episodes",row:series})
+end sub
+
+sub retryEpisodes()
+    if m.busy or m.seriesItem = invalid then return
+    openEpisodes(m.seriesItem)
+end sub
+
+sub closeEpisodes()
+    m.episodePanel.visible = false
+    m.catalog.visible = true
+    m.screen = "catalog"
+    restoreCatalogFocus()
+end sub
+
+sub applyEpisodes(result as Object)
+    if not WVArray(result.episodes) then return
+    m.seasonsModel = WVSeasonRows(result.episodes)
+    seasonNames = []
+    for each season in m.seasonsModel.seasons
+        label = season
+        if season <> "Especiais" then label = "Temporada " + season
+        seasonNames.Push(label)
+    end for
+    m.episodeRetry.visible = false
+    m.seasonList.content = labels(seasonNames)
+    m.episodeStatus.text = m.seasonsModel.seasons.Count().ToStr() + " temporada(s) • " + result.episodes.Count().ToStr() + " episódio(s)"
+    if m.seasonsModel.seasons.Count() = 0
+        m.episodeStatus.text = "Nenhum episódio autorizado disponível."
+        m.episodeBack.setFocus(true)
+        return
+    end if
+    showSeason(0)
+    m.seasonList.setFocus(true)
+end sub
+
+sub showSeason(index as Integer)
+    if index < 0 or index >= m.seasonsModel.seasons.Count() then return
+    m.seasonIndex = index
+    season = m.seasonsModel.seasons[index]
+    m.episodeRows = m.seasonsModel.groups[season]
+    episodeNames = []
+    for each row in m.episodeRows
+        prefix = ""
+        if row.episode <> "" then prefix = "E" + row.episode + " · "
+        episodeNames.Push(prefix + row.name)
+    end for
+    m.episodeList.content = labels(episodeNames)
+    m.episodeHeading.text = "Temporada " + season
+    if season = "Especiais" then m.episodeHeading.text = "Especiais"
+    m.episodeIndex = 0
+end sub
+
+sub onSeason()
+    if m.busy or m.screen <> "episodes" or m.seasonsModel = invalid then return
+    i = m.seasonList.itemSelected
+    if i < 0 or i >= m.seasonsModel.seasons.Count() then return
+    showSeason(i)
+    if m.episodeRows.Count() > 0 then m.episodeList.setFocus(true)
+end sub
+
+sub onEpisode()
+    if m.busy or m.screen <> "episodes" then return
+    i = m.episodeList.itemSelected
+    if i < 0 or i >= m.episodeRows.Count() then return
+    m.episodeIndex = i
+    m.resumePosition = 0
+    if m.episodeRows[i].resumePosition <> invalid then m.resumePosition = m.episodeRows[i].resumePosition
+    m.episodeStatus.text = "Verificando autorização do episódio…"
+    m.pendingPlayItem=m.episodeRows[i]
+    request({action:"play",row:m.episodeRows[i]})
+end sub
+
+sub restoreEpisodeFocus()
+    if m.episodeRows.Count() > 0
+        if m.episodeIndex >= m.episodeRows.Count() then m.episodeIndex = 0
+        m.seasonList.jumpToItem = m.seasonIndex
+        m.episodeList.jumpToItem = m.episodeIndex
+        m.episodeList.setFocus(true)
+    else
+        m.episodeBack.setFocus(true)
+    end if
+end sub
+
+
+sub loadGuide()
+    m.guideCurrent.text = "Consultando programação…"
+    m.guideTimes.text = ""
+    m.guideNext.text = ""
+    m.guideProgress.width = 0
+    m.guideSerial = m.guideSerial + 1
+    m.guideTask = CreateObject("roSGNode","ApiTask")
+    m.guideTask.observeField("result","onGuideResult")
+    m.guideTask.request = {action:"guide",revision:m.state.revision,row:m.selectedItem,serial:m.guideSerial}
+    m.guideTask.control="run"
+end sub
+
+sub onGuideResult()
+    if m.screen<>"selection" or not m.guidePanel.visible or m.guideTask=invalid then return
+    result=m.guideTask.result
+    if not WVMap(result) or result.serial<>m.guideSerial then return
+    if not result.ok
+        m.guideCurrent.text="Programação indisponível"
+        return
+    end if
+    m.guideCurrent.text=result.current
+    if result.current="" then m.guideCurrent.text="Programação atual indisponível"
+    m.guideTimes.text=result.times
+    m.guideProgress.width=1180*result.percent/100
+    m.guideNext.text=""
+    if result.next<>"" then m.guideNext.text="A SEGUIR · "+result.next
+end sub
+
+sub selectCloud(intent as String)
+    if m.busy then return
+    m.cloudIntent=intent
+    request({action:"cloud"})
+end sub
+
+sub onCloudLoaded()
+    if m.cloud=invalid then return
+    validProfile=false
+    for each profile in m.cloud.profiles
+        if profile.id=m.profileId then validProfile=true
+    end for
+    if validProfile and m.cloudIntent<>"profiles"
+        if m.cloudIntent="favorite-selection"
+            refreshFavoriteButton()
+        else
+            openPersonal(m.cloudIntent)
+        end if
+    else
+        showProfiles()
+    end if
+end sub
+
+sub showProfiles()
+    m.screen="profiles"
+    m.catalog.visible=false
+    m.selection.visible=false
+    m.episodePanel.visible=false
+    m.profilePanel.visible=true
+    names=[]
+    for each profile in m.cloud.profiles
+        names.Push(profile.name)
+    end for
+    m.profileList.content=labels(names)
+    m.profileList.setFocus(true)
+end sub
+
+sub onProfile()
+    i=m.profileList.itemSelected
+    if i<0 or i>=m.cloud.profiles.Count() then return
+    profile=m.cloud.profiles[i]
+    if m.profileId<>profile.id then m.pendingProgress=invalid
+    m.profileId=profile.id
+    m.profileName=profile.name
+    m.profilePanel.visible=false
+    intent=m.cloudIntent
+    if intent="favorite-selection"
+        m.screen="selection"
+        m.catalog.visible=true
+        m.selection.visible=true
+        refreshFavoriteButton()
+        m.selectionFavorite.setFocus(true)
+    else if intent="favorites" or intent="continue"
+        openPersonal(intent)
+    else
+        showHome()
+    end if
+end sub
+
+sub closeProfiles()
+    m.profilePanel.visible=false
+    if m.cloudIntent="favorite-selection"
+        m.screen="selection"
+        m.catalog.visible=true
+        m.selection.visible=true
+        m.selectionFavorite.setFocus(true)
+    else
+        showHome()
+    end if
+end sub
+
+sub refreshFavoriteButton()
+    m.selectionFavorite.visible=true
+    if m.profileId="" or m.cloud=invalid
+        m.selectionFavorite.text="Escolher perfil"
+        return
+    end if
+    record=WVCloudRecord(m.state,m.cloud,m.profileId,"favorite",m.selectedItem)
+    if record<>invalid and record.value=true
+        m.selectionFavorite.text="Remover favorito"
+    else
+        m.selectionFavorite.text="Favoritar"
+    end if
+end sub
+
+sub onFavorite()
+    if m.busy or m.selectedItem=invalid then return
+    if m.profileId="" or m.cloud=invalid
+        selectCloud("favorite-selection")
+        return
+    end if
+    record=WVCloudRecord(m.state,m.cloud,m.profileId,"favorite",m.selectedItem)
+    desired=true
+    if record<>invalid and record.value=true then desired=false
+    request({action:"favorite",profile:m.profileId,cloud:cloudContext("favorite",m.selectedItem),row:m.selectedItem,desired:desired})
+end sub
+
+sub openPersonal(kind as String)
+    m.kind=kind
+    m.screen="catalog"
+    m.catalog.visible=true
+    m.homePanel.visible=false
+    m.selection.visible=false
+    m.profilePanel.visible=false
+    m.titles.visible=true
+    m.categories.content=labels(["Todos"])
+    m.categoryRows=[{id:"",name:"Todos",adult:false}]
+    m.category=m.categoryRows[0]
+    m.cursor=0
+    m.history=[]
+    m.personalRows=[]
+    if kind="favorites"
+        m.catalogTitle.text="Favoritos"
+    else
+        m.catalogTitle.text="Continuar assistindo"
+    end if
+    for each record in m.cloud.records
+        if record.profile=m.profileId
+            if kind="favorites" and record.kind="favorite" and record.value=true
+                m.personalRows.Push(record.item)
+            else if kind="continue" and record.kind="progress" and WVMap(record.value)
+                if record.value.completed<>true and record.value.position>=10 and record.value.duration>record.value.position+5
+                    row=record.item
+                    row.resumePosition=record.value.position
+                    m.personalRows.Push(row)
+                end if
+            end if
+        end if
+    end for
+    applyPersonal()
+end sub
+
+sub applyPersonal()
+    items=[]
+    finish=m.cursor+36
+    if finish>m.personalRows.Count() then finish=m.personalRows.Count()
+    if finish>m.cursor
+        for i=m.cursor to finish-1
+            items.Push(m.personalRows[i])
+        end for
+    end if
+    nextCursor=invalid
+    if finish<m.personalRows.Count() then nextCursor=finish
+    applyBrowse({items:items,categories:[],next:nextCursor})
+    if m.profileName<>"" then m.catalogStatus.text=m.profileName+" • "+m.catalogStatus.text
+end sub
+
+sub onProgressTimer()
+    if m.playing then captureProgress(false)
+end sub
+
+sub captureProgress(completed as Boolean)
+    if m.progressConflict or m.profileId="" or m.cloud=invalid or m.playItem=invalid or not m.playing then return
+    if m.playItem.kind<>"movie" and m.playItem.kind<>"episode" then return
+    position=m.video.position
+    duration=m.video.duration
+    if position=invalid or duration=invalid or duration<=0 or position<0 or position>duration then return
+    if position<5 and not completed then return
+    if completed then position=duration
+    m.pendingProgress={row:m.playItem,position:position,duration:duration,completed:completed,profile:m.profileId,revision:m.state.revision}
+    flushProgress()
+end sub
+
+sub flushProgress()
+    if m.busy or m.progressConflict or m.pendingProgress=invalid or m.cloud=invalid or m.profileId="" or not WVReady(m.state) then return
+    checkpoint=m.pendingProgress
+    m.pendingProgress=invalid
+    if checkpoint.profile<>m.profileId or checkpoint.revision<>m.state.revision then return
+    request({action:"progress",row:checkpoint.row,position:checkpoint.position,duration:checkpoint.duration,completed:checkpoint.completed,profile:checkpoint.profile,cloud:cloudContext("progress",checkpoint.row)})
+end sub
+
+
+sub onResumeDuration()
+    if m.playing and m.video.state = "playing" and m.resumePosition > 0
+        if m.video.duration > m.resumePosition
+            m.video.seek = m.resumePosition
+            m.resumePosition = 0
+        end if
+    end if
+end sub
+
+function cloudContext(kind as String,row as Object) as Object
+    records=[]
+    record=WVCloudRecord(m.state,m.cloud,m.profileId,kind,row)
+    if record<>invalid then records.Push(record)
+    return {account:m.cloud.account,profiles:m.cloud.profiles,records:records}
 end function
