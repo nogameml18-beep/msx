@@ -358,3 +358,34 @@ class ActorFilmographyHttpTests(unittest.TestCase):
             self.assertNotIn('art.example.net',str(row))
             self.assertEqual(self.post(url,{**payload,'actor_name':'Stranger'})[0],404)
             tmdb.assert_called_once_with('Átora')
+
+
+class SeriesMetadataWithArtworkHttpTests(unittest.TestCase):
+    setUp=fixture.ApiTests.setUp
+    tearDown=fixture.ApiTests.tearDown
+    post=fixture.ApiTests.post
+
+    def test_provider_series_poster_does_not_suppress_missing_metadata(self):
+        import io
+        _, device, _ = self.post('/api/device/register', {})
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=4000000000 WHERE code=?',(device['code'],))
+        source=b'''#EXTM3U
+#EXTINF:-1 group-title="Series" series-cover="https://covers.example.org/show.jpg",Example Show (2024) S01E01
+https://streams.example.org/series/1.mp4
+'''
+        revision=server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(source))['version']
+        request={'token':device['token'],'version':revision,'seq':1,'parental_filter':True}
+        tmdb={'id':55,'name':'Example Show','first_air_date':'2024-01-01',
+              'poster_path':'/different.jpg','backdrop_path':'/different-backdrop.jpg',
+              'credits':{'cast':[{'id':37,'name':'Ada','character':'Lead'}]},
+              'content_ratings':{'results':[{'iso_3166_1':'BR','rating':'16'}]}}
+        with patch.object(server.MOVIE_METADATA,'series',return_value=tmdb) as lookup:
+            status, result, _ = self.post('/api/device/msx/series/details',request)
+            self.assertEqual(status,200,result)
+            self.assertEqual(result['poster_source'],'playlist')
+            self.assertEqual(result['certification'],'16')
+            self.assertEqual(result['cast'][0]['tmdb_person_id'],37)
+            self.assertEqual(result['backdrop_source'],'none')
+            self.assertNotIn('different.jpg',str(result))
+            lookup.assert_called_once()

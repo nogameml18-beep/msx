@@ -41,6 +41,28 @@ class MovieDetailsUITests(unittest.TestCase):
         page.evaluate('args=>film.show(...args)',
                       [dict(id='77', name='Nome local'), details, opts or {}])
 
+    def test_async_metadata_keeps_the_existing_back_control_attached(self):
+        for touch,width,height in ((True,360,800),(True,390,844),(False,1280,720)):
+            with self.subTest(touch=touch,width=width):
+                page=self.open(width,height,touch=touch)
+                self.show(page,{'title':'Cinema'})
+                back=page.locator('#detailClose')
+                back.evaluate("button=>window.initialBack=button")
+                if touch:
+                    back.focus()
+                else:
+                    page.keyboard.press('ArrowUp')
+                page.evaluate("film.patch({overview:'Sinopse carregada',cast:[{name:'Ada'}]})")
+                expect(page.locator('#detailSynopsis')).to_have_text('Sinopse carregada')
+                self.assertTrue(back.evaluate("button=>button===window.initialBack && button.isConnected"))
+                if touch:
+                    expect(back).to_be_focused()
+                    back.tap()
+                else:
+                    expect(back).to_have_class('wvmdBack wvmdFocused')
+                    page.keyboard.press('Enter')
+                self.assertEqual(page.evaluate("actions.map(a=>a[0])"),['back'])
+
     def test_complete_screen_and_real_actions(self):
         for size in [(960,540),(1280,720),(1920,1080)]:
             with self.subTest(size=size):
