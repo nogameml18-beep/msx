@@ -1587,6 +1587,9 @@ class CatalogJobs:
             # checked again against the current scoped DNS list by the worker.
             urls=[scoped_dns_origin(origin_hint,urls)]
         if not urls:raise ValueError('Provedor sem DNS disponível')
+        # One DNS only (first enabled, or the hinted origin): never spray the
+        # customer's credential across every registered server.
+        urls=urls[:1]
         auth,output=credentials(user,password,output)
         request={'type':'provider','group':group,'auth':auth,'output':output,'urls':urls}
         if detached:

@@ -20,8 +20,15 @@ def base_url(value):
         if '.' not in host or host=='localhost' or host.endswith(('.local','.localhost','.internal','.home','.lan')):
             raise ValueError('Use um domínio público')
     else:
-        if not address.is_global:raise ValueError('Endereço privado não permitido')
+        if not public_ip(address):raise ValueError('Endereço privado não permitido')
     return u.scheme+'://'+u.netloc.lower()
+
+def public_ip(address):
+    """Globally routable, excluding translation forms embedding private IPv4."""
+    return bool(address.is_global and not address.is_reserved and
+        not (address.version==6 and (address.ipv4_mapped or address.sixtofour or
+             address.teredo or address in ipaddress.ip_network('64:ff9b::/96') or
+             address in ipaddress.ip_network('64:ff9b:1::/48'))))
 
 def credentials(user,password,output):
     if not all(isinstance(x,str) and 1<=len(x)<=256 and not any(ord(c)<32 for c in x) for x in (user,password)):
@@ -185,12 +192,19 @@ class ProviderRegistry:
         auth,output=credentials(user,password,output)
         urls=[s['url'] for s in config['servers'] if s['enabled']]
         if not urls:raise ValueError('Provedor sem DNS disponível')
-        return {'type':'provider','auth':auth,'output':output,'urls':urls}
+        # Credentials go to exactly one DNS: the first enabled in panel order.
+        # Spraying them across every registered DNS leaks the customer's
+        # account to any other server on the list.
+        return {'type':'provider','auth':auth,'output':output,'urls':urls[:1]}
 
 def resolve(request,opener,*,stop_on=None):
-    """Use only registered origins; check Xtream user_info before building M3U."""
+    """Use only registered origins; check Xtream user_info before building M3U.
+
+    Only the first URL is ever contacted, even for jobs queued before this
+    rule: the credential must not be tried against every registered DNS.
+    """
     auth=request['auth']
-    for base in request['urls']:
+    for base in list(request['urls'])[:1]:
         try:
             with opener(base+'/player_api.php?'+urlencode(auth)) as stream:
                 chunks=[];size=0

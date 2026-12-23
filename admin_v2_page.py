@@ -207,6 +207,7 @@ let page='home',account=null,devices=[],groups=[],wallet=null,network=[],summary
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
 let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map();
 let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
+let detailDraft=null,settingsDraft=null,sessionExpired=false;
 const params=new URLSearchParams(location.search);
 // SPA history: every page pushes a state; back/forward and deep links
 // restore the right tab. A home guard entry means the first "back" on the
@@ -236,7 +237,7 @@ function pushHistory(){
  history.pushState(state,'',urlFor(state));
 }
 function applyState(state){
- if(page!==state.page)readDraft();
+ captureWork();closeDialogs();
  page=state.page;selectedClientCode=state.client||null;
  if(state.resellerView)resellerView=state.resellerView;
  detailFromList=false;
@@ -268,8 +269,30 @@ async function api(path,data){
  if(data!==undefined)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
  const response=await wvMacPasswordFetch('/api/admin/'+path,options);
  const result=await response.json();
- if(!response.ok){const e=new Error(result.error||'Não foi possível concluir.');e.status=response.status;throw e}
+ if(!response.ok){
+  if(response.status===401&&path!=='login'&&account)showSessionExpired();
+  const e=new Error(result.error||'Não foi possível concluir.');e.status=response.status;throw e}
  return result
+}
+function showSessionExpired(){
+ if(sessionExpired)return;sessionExpired=true;
+ captureWork();closeDialogs();account=null;
+ $('app').hidden=true;$('login').hidden=false;
+ $('loginMsg').textContent='Sessão expirada. Entre novamente para continuar de onde parou.';
+ $('email').focus();
+}
+function closeDialogs(){
+ for(const id of ['operation','waDialog']){
+  const dialog=$(id);
+  if(dialog&&dialog.open&&!dialog.querySelector('button.primary:disabled'))dialog.close();
+ }
+}
+function captureWork(){
+ readDraft();
+ if($('detailForm')&&selectedClientCode)
+  detailDraft={code:selectedClientCode,name:$('detailName').value,phone:$('detailPhone').value,notes:$('detailNotes').value};
+ if($('settingsAlias')||$('newServerUrl'))
+  settingsDraft={alias:$('settingsAlias')?.value||'',label:$('newServerLabel')?.value||'',url:$('newServerUrl')?.value||''};
 }
 function normalizeUrl(input){
  const raw=input.value.trim();
@@ -288,7 +311,8 @@ const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(String(value
 const el=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e};
 function readDraft(){
  if(page!=='activate'||!$('activationCode'))return;
- activationDraft={code:$('activationCode').value,name:$('customer').value};
+ activationDraft={code:$('activationCode').value,name:$('customer').value,
+  phone:$('activationWhatsApp')?.value||''};
  // Playlist URLs and passwords are never retained off the form.
 }
 async function refresh(){
@@ -297,10 +321,10 @@ async function refresh(){
 }
 async function load(){
  account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';$('accountRole').textContent=account.role==='admin'?'Administrador':'Revendedor';
- $('login').hidden=true;$('app').hidden=false;draw();
+ sessionExpired=false;$('login').hidden=true;$('app').hidden=false;draw();
 }
 function show(next,{focus=true,historyMode='push'}={}){
- if(page!==next)readDraft();
+ captureWork();closeDialogs();
  const same=page===next&&!selectedClientCode;
  selectedClientCode=null;page=next;detailFromList=false;
  if(historyMode==='push'&&!same)pushHistory();
@@ -412,7 +436,7 @@ function clientIdentityMarkup(d){
 }
 function clientSecurityMarkup(d){
  return '<div class="sectionHead"><h2>Segurança e acesso</h2><span class="badge" data-status="'+(d.mac_password_protected?'active':'pending')+'">'+(d.mac_password_protected?'MAC protegido':'Sem senha do MAC')+'</span></div>'+
- '<div class="detailSecurityActions">'+btn('Senha do MAC','data-client-action="mac-password"')+btn('Sincronização de perfis','data-client-action="cloud"')+btn(d.blocked?'Desbloquear aparelho':'Bloquear aparelho','data-client-action="block" class="dangerAction"')+'</div>';
+ '<div class="detailSecurityActions">'+btn('Senha do MAC','data-client-action="mac-password"')+btn('Sincronização de perfis','data-client-action="cloud"')+btn('Liberar novo acesso Android','data-client-action="release-android"')+btn(d.blocked?'Desbloquear aparelho':'Bloquear aparelho','data-client-action="block" class="dangerAction"')+'</div>';
 }
 function clientDetailMarkup(d){
  return '<article class="stack clientDetail" data-client="'+esc(d.code)+'"><div class="detailTrail">'+btn('‹ Voltar aos clientes','id="detailBack"')+'<small>Clientes / Ficha do cliente</small></div>'+
@@ -435,6 +459,10 @@ function openClientDetail(d){
 function drawClientDetail(d){
  $('currentPage').textContent='Ficha do cliente';
  $('page').innerHTML=clientDetailMarkup(d);
+ if(detailDraft&&detailDraft.code===d.code){
+  $('detailName').value=detailDraft.name;$('detailPhone').value=detailDraft.phone;
+  $('detailNotes').value=detailDraft.notes;
+ }
  $('detailBack').onclick=()=>{const code=selectedClientCode;
   if(detailFromList){pendingFocusClient=code;history.back();return}
   show('clients');Array.from($('page').querySelectorAll('[data-client]')).find(n=>n.dataset.client===code)?.querySelector('[data-client-action=detail]')?.focus()};
@@ -447,6 +475,7 @@ function drawClientDetail(d){
    feedback.textContent='Salvando…';
    try{
     await api('clients',{action:'edit',code:d.code,name,customer_whatsapp:phone,notes});
+    detailDraft=null;
     // No category, group, validity, credit, login or playlist change is sent.
     try{await refresh()}catch(_){if(form.isConnected)feedback.textContent='Dados salvos. Atualize a página para conferir.';tell('Cliente atualizado.');return}
     if(form.isConnected&&selectedClientCode===d.code){
@@ -482,6 +511,14 @@ function renameClientPlaylist(d,r){
   const name=$('detailPlaylistName').value.trim();if(!name)throw Error('Informe um nome para a lista.');
   await api('playlists',{action:'rename',code:d.code,playlist:r.id,name});tell('Nome da lista atualizado.');refreshDetailLists(d)
  })
+}
+function releaseAndroid(d){
+ modal('Liberar novo acesso Android',
+  '<p>A sessão atual deste aparelho será encerrada e o próximo acesso pelo MAC fixo poderá entrar. Use quando o cliente limpar os dados ou trocar de aparelho.</p>',
+  'Liberar novo acesso',async()=>{
+   await api(actionPath(d,'force_logout'),{action:'force_logout'});
+   tell('Novo acesso Android liberado.');
+ });
 }
 function blockClient(d){
  modal(d.blocked?'Desbloquear aparelho':'Bloquear aparelho',
@@ -522,8 +559,7 @@ function drawActivation(){
   at.pendingActivationId=null;
   if(at.requestKey!==key){at.requestKey=key;at.requestId=requestId()}
   p.request_id=at.requestId;
-  $('activationStatus').textContent='Registrando a solicitação…';
-  busyButton($('activate'),async()=>{
+  const proceed=()=>busyButton($('activate'),async()=>{
    try{
     const result=await api('monthly',p);at.requestKey=null;activationDraft=null;
     const msg=result.catalog_sync?'Lista enviada. A ativação será concluída automaticamente após a validação.':
@@ -535,10 +571,21 @@ function drawActivation(){
     }
     tell(msg);
    }catch(err){
-    if(!at.isConnected)return;
-    $('activationStatus').textContent=err.message;
+    if(at.isConnected)$('activationStatus').textContent=err.message;
+    throw err;
    }
-  })
+  });
+  const existing=findPanelDevice(devices,id);
+  if(existing&&status(existing)==='active'){
+   modal('MAC já ativo',
+    '<p><strong>'+esc(existing.name||mac(existing))+'</strong> ('+esc(mac(existing))+
+    ') já está ativo até '+esc(date(existing.expires))+
+    '. Continuar renova por mais 30 dias e substitui a lista atual pela nova URL.</p>',
+    'Renovar e substituir lista',async()=>{await proceed()});
+   return;
+  }
+  $('activationStatus').textContent='Registrando a solicitação…';
+  proceed().catch(()=>{});
  };
  if($('claim'))$('claim').onclick=claim;
 }
@@ -734,8 +781,9 @@ function options(d){
   field('editName','Nome do cliente','text','required maxlength="100" value="'+esc(d.name||'')+'"')+
   field('editWhatsApp','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.customer_whatsapp||'')+'"'),
   'Salvar cliente',async()=>{
-   await api('clients',{action:'edit',code:d.code,name:$('editName').value,customer_whatsapp:$('editWhatsApp').value,
-    group_id:d.group_id??null,category:d.category||'unclassified',contact:d.contact||'',notes:d.notes||''});
+   // Only the edited fields are sent: resending the stale snapshot
+   // (group/category/contact/notes) would undo a transfer made meanwhile.
+   await api('clients',{action:'edit',code:d.code,name:$('editName').value,customer_whatsapp:$('editWhatsApp').value});
    await refresh();drawRows();tell('Cliente atualizado.');
   });
  $('clientMac').onclick=()=>setPassword(d);
@@ -809,7 +857,9 @@ function applySettingsResult(result){
 async function settingsAction(payload,button){
  const body={...payload};
  if(settingsOwner){const cfg=settingsConfig();body.group_id=cfg?cfg.group_id:Number(settingsOwner);}
- const run=async()=>{applySettingsResult(await api('settings',body));renderSettings();};
+ const run=async()=>{applySettingsResult(await api('settings',body));
+  if(payload.action==='add'||payload.action==='alias')settingsDraft=null;
+  renderSettings();};
  if(button)await busyButton(button,run);else await run();
 }
 function drawSettings(epoch){
@@ -876,13 +926,18 @@ function renderSettings(){
   '</div></article>').join('');
  const dnsCard='<section class="card stack"><div class="sectionHead"><div><span class="sectionLabel">SERVIDORES DNS</span><h2>Servidores</h2></div>'+
   '<small>'+num(servers.length)+' cadastrado'+(servers.length===1?'':'s')+' · '+num(activeServers)+' ativo'+(activeServers===1?'':'s')+'</small></div>'+
-  '<p class="subtle">A ordem abaixo é a ordem de tentativa no aplicativo. Servidores desativados não são usados.</p>'+
+  '<p class="subtle">O primeiro servidor ativo é o usado no aplicativo; a credencial do cliente não é tentada nos demais. Servidores desativados não são usados.</p>'+
   '<div class="rows">'+(serverRows||empty('Nenhum servidor DNS cadastrado. Adicione o primeiro abaixo.'))+'</div>'+
   '<form id="addServerForm" class="form" autocomplete="off"><h3>Adicionar servidor</h3>'+
   field('newServerLabel','Nome do servidor','text','maxlength="80" placeholder="Ex.: Principal"')+
   field('newServerUrl','Endereço (DNS/URL)','text','required maxlength="500" inputmode="url" spellcheck="false" placeholder="http://servidor:8080"')+
   '<p id="addServerStatus" role="status"></p><button class="primary" id="addServer">Adicionar servidor</button></form></section>';
  body.innerHTML=ownerSelect+'<div class="settingsGrid"><div class="stack">'+codeCard+connectCard+'</div>'+dnsCard+'</div>';
+ if(settingsDraft){
+  if($('settingsAlias')&&settingsDraft.alias)$('settingsAlias').value=settingsDraft.alias;
+  if($('newServerLabel'))$('newServerLabel').value=settingsDraft.label;
+  if($('newServerUrl'))$('newServerUrl').value=settingsDraft.url;
+ }
  if($('settingsOwner'))$('settingsOwner').onchange=()=>{settingsOwner=$('settingsOwner').value;renderSettings()};
  $('newServerUrl').oninput=()=>$('newServerUrl').setCustomValidity('');
  $('aliasForm').onsubmit=e=>{e.preventDefault();
@@ -919,6 +974,16 @@ async function settingsButton(button){
   if(action==='remove'){
    modal('Remover servidor DNS','<p>Remover <strong>'+esc(server.label||'este servidor')+'</strong> ('+esc(server.url||'')+')? Os clientes deixarão de usar este servidor.</p>',
     'Remover servidor',async()=>{await settingsAction({action:'remove',id:server.id});tell('Servidor removido.');});
+   return;
+  }
+  if(action==='toggle'&&server.enabled){
+   const active=(cfg.servers||[]).filter(r=>r.enabled).length;
+   modal('Desativar servidor DNS',
+    '<p>Desativar <strong>'+esc(server.label||'este servidor')+'</strong> ('+esc(server.url||'')+
+    ')? Os clientes deste código deixam de usar este servidor.</p>'+
+    (active<=1?'<p data-error>Este é o único DNS ativo do código: sem outro ativo, os clientes ficam sem acesso.</p>':''),
+    'Desativar servidor',async()=>{
+     await settingsAction({action:'toggle',id:server.id});tell('Servidor desativado.');});
    return;
   }
   if(action==='toggle')await settingsAction({action:'toggle',id:server.id},button);
@@ -1003,7 +1068,7 @@ document.addEventListener('click',e=>{
   if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
  if(b.dataset.clientAction){
   const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
-  const handlers={detail:()=>openClientDetail(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d)};
+  const handlers={detail:()=>openClientDetail(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d),'release-android':()=>releaseAndroid(d)};
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.settingsAction){settingsButton(b);return}

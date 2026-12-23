@@ -141,6 +141,21 @@ def init(db):
 
 
 
+# panel_activation_receipts is the queue receipt of the monthly route itself,
+# so it is deliberately not a foreign route here.
+_REQUEST_TABLES=("monthly_operations","trial_operations","annual_credit_operations",
+                 "invoice_payments","reseller_credit_ledger")
+
+def request_used_elsewhere(db,request,own_table):
+    """A request_id is a global idempotency key: reusing it on another route
+    must never execute a second, different operation."""
+    for table in _REQUEST_TABLES:
+        if table==own_table:continue
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                          (table,)).fetchone():continue
+        if db.execute("SELECT 1 FROM "+table+" WHERE request_id=?",(request,)).fetchone():
+            raise ValueError("Identificador já utilizado em outra operação")
+
 def parent_of(db, group):
     row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
     return row[0] if row else None
@@ -201,6 +216,7 @@ def adjust(db, data, actor, now, *, event_type=None, device_code=None, customer_
         if (prior["group_id"], prior["delta"], prior["reason"], prior["actor"]) != (group, delta, reason, actor):
             raise ValueError("Identificador já utilizado em outra operação")
         return {"ok": True, "id": prior["id"], "balance": balance(db, group), "replayed": True}
+    request_used_elsewhere(db,request,"reseller_credit_ledger")
     account = db.execute("SELECT enabled FROM reseller_accounts WHERE group_id=?", (group,)).fetchone()
     if not account:
         raise ValueError("Conta de revenda não encontrada")
@@ -263,6 +279,7 @@ def operation(db, data, actor, now, reseller_group=None):
         result.pop("root_balance",None)
         if reseller_group is None:result["unlimited"]=True
         return dict(result,replayed=True)
+    request_used_elsewhere(db,request,"annual_credit_operations")
     key="annual-"+hashlib.sha256(request.encode()).hexdigest()
     if kind in ("transfer","collect"):
         delta=qty if kind=="transfer" else -qty
@@ -280,7 +297,7 @@ def operation(db, data, actor, now, reseller_group=None):
         result=adjust(db,dict(group_id=group,delta=delta,request_id=key,reason="Licença anual: "+code),actor,now,
                       event_type="renewal" if row["category"]=="annual" else "activation_annual",
                       device_code=code,customer_name=row["name"],event_note=reason)
-        expires=(now if row["category"]=="trial" else max(now,row["expires"]))+365*86400
+        expires=max(now,row["expires"])+365*86400
         db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
         db.execute("UPDATE client_meta SET category='annual' WHERE code=?",(code,))
         result["expires"]=expires
@@ -334,14 +351,8 @@ def provider_config(db,group):
         "servers":[dict(r) for r in db.execute("SELECT id,url,label,position,enabled FROM reseller_dns WHERE group_id=? ORDER BY position,id",(group,))]}
 
 def scoped_dns(value):
-    url=base_url(value)
-    host=urlsplit(url).hostname.rstrip(".").lower()
-    try:address=ipaddress.ip_address(host)
-    except ValueError:
-        if "." not in host or host.endswith((".local",".localhost",".internal",".home",".lan")) or host=="localhost":raise ValueError("Use um domínio público")
-    else:
-        if not address.is_global:raise ValueError("Endereço privado não permitido")
-    return url
+    # base_url already rejects private and NAT64/translation addresses.
+    return base_url(value)
 
 def provider_change(db,group,data,actor,now):
     config=provider_config(db,group)
@@ -474,10 +485,11 @@ def monthly_activate(db,data,actor,now,group=None):
     if previous:
         if previous["fingerprint"]!=fingerprint:raise ValueError("Identificador já utilizado")
         return {"ok":True,"expires":previous["expires"],"replayed":True}
+    request_used_elsewhere(db,request,"monthly_operations")
     if row["blocked"] or row["archived"]:raise ValueError("Cliente bloqueado ou arquivado")
     if row["group_id"] is not None and financial_blocked(db,row["group_id"],now):raise PermissionError("Rede com bloqueio financeiro mensal")
     before=monthly_memberships(db,code,now)
-    expires=(now if row["category"]=="trial" else max(now,row["expires"]))+30*86400
+    expires=max(now,row["expires"])+30*86400
     db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
     if name is not None:db.execute("UPDATE devices SET name=? WHERE code=?",(name.strip(),code))
     db.execute("INSERT INTO client_meta(code,category) VALUES (?,'monthly') ON CONFLICT(code) DO UPDATE SET category='monthly'",(code,))
@@ -566,6 +578,7 @@ def trial_activate(db,data,actor,now,group=None):
         if existing["code"]==code and existing["request_id"]==request and existing["actor"]==actor and existing["group_id"]==row["group_id"]:
             return {"ok":True,"expires":existing["expires"],"replayed":True}
         raise ValueError("Este dispositivo já utilizou o teste gratuito ou identificador repetido")
+    request_used_elsewhere(db,request,"trial_operations")
     if row["expires"] or row["blocked"] or row["archived"] or row["category"]!="unclassified":
         raise ValueError("Teste disponível somente para dispositivos novos, sem licença anterior")
     expires=now+TRIAL_DAYS*86400
@@ -734,6 +747,7 @@ def billing_change(db,viewer,data,now):
         if existing:
             if (existing["invoice_id"],existing["amount_cents"],existing["method"],existing["reference"])!=(ident,amount,method,reference.strip()):raise ValueError("Identificador já utilizado")
             return {"ok":True,"replayed":True}
+        request_used_elsewhere(db,request,"invoice_payments")
         if method=="pix":
             for bank_id in re.findall(r'E[A-Za-z0-9]{31}',reference):
                 if db.execute("SELECT 1 FROM pix_reconciliations WHERE bank_id=?",(bank_id,)).fetchone() or db.execute("SELECT 1 FROM invoice_payments WHERE method='pix' AND instr(reference,?)>0",(bank_id,)).fetchone():

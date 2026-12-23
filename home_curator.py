@@ -43,7 +43,12 @@ def valid_art(value):
         if not url.hostname or url.username or url.password:return False
         name=url.hostname.rstrip('.').lower()
         if name in ('localhost','localhost.localdomain') or name.endswith(('.local','.localhost','.internal')) or '.' not in name:return False
-        try:return ipaddress.ip_address(name).is_global
+        try:
+            address=ipaddress.ip_address(name)
+            return bool(address.is_global and not address.is_reserved and
+                not (address.version==6 and (address.ipv4_mapped or address.sixtofour or
+                     address.teredo or address in ipaddress.ip_network('64:ff9b::/96') or
+                     address in ipaddress.ip_network('64:ff9b:1::/48'))))
         except ValueError:return True
     except ValueError:return False
 

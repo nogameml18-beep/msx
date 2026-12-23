@@ -13,7 +13,7 @@ const fixtures = [
  {code:'pending', name:'Cliente pendente', expires:0},
 ];
 const nodes = new Map();
-const ctx = vm.createContext({URLSearchParams, location:{pathname:'/admin',search:''}, document:{getElementById(id){if(!nodes.has(id))nodes.set(id,{});return nodes.get(id)}, addEventListener(){}}, fixtures, setTimeout, clearTimeout});
+const ctx = vm.createContext({URLSearchParams,window:{addEventListener(){}},history:{replaceState(){},pushState(){},back(){}}, location:{pathname:'/admin',search:''}, document:{getElementById(id){if(!nodes.has(id))nodes.set(id,{});return nodes.get(id)}, addEventListener(){}}, fixtures, setTimeout, clearTimeout});
 // Render the real UI with the authenticated, already-scoped device list. No backend calls.
 vm.runInContext(script.replace(/load\(\)\.catch\(\(\)=>\{\}\);\s*$/, ''),ctx);
 vm.runInContext("account={role:'reseller'}; devices=fixtures; summary={credits:7}; drawHome()",ctx);

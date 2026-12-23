@@ -9,7 +9,7 @@ from catalog_jobs import CatalogJobs
 from provider_registry import base_url
 
 class ProviderTests(unittest.TestCase):
-    def test_fallback_and_persistent_code(self):
+    def test_single_dns_credential_and_persistent_code(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'catalog.sqlite3'
             calls=[]
@@ -35,16 +35,26 @@ class ProviderTests(unittest.TestCase):
             self.assertRegex(code,r'^\d{6}$')
             self.assertEqual(CatalogJobs(path,opener=fake).provider.config()['code'],code)
             with self.assertRaises(ValueError):j.enqueue_provider('tv','wrong','fake+user','fake&pass','mpegts')
+            # The credential goes to the first enabled DNS only; it is never
+            # sprayed across every registered server when that one rejects it.
+            job=j.enqueue_provider('tv',code,'fake+user','fake&pass','mpegts')
+            self.assertTrue(j.process_one())
+            state=j.status('tv',job['id'])
+            self.assertEqual(state['state'],'failed')
+            self.assertEqual(calls,[('first.example','/player_api.php')])
+            self.assertNotIn('source',state)
+            # Panel disables the rejecting DNS; the next attempt uses the next
+            # enabled server, still exactly one.
+            calls.clear()
+            p.change({'action':'toggle','id':cfg['servers'][0]['id']})
             job=j.enqueue_provider('tv',code,'fake+user','fake&pass','mpegts')
             self.assertTrue(j.process_one())
             state=j.status('tv',job['id'])
             self.assertEqual((state['state'],state['count']),('ready',0))
-            self.assertEqual(calls,[('first.example','/player_api.php')]+[('second.example','/player_api.php')]*5)
-            self.assertNotIn('source',state)
+            self.assertEqual(calls,[('second.example','/player_api.php')]*5)
             self.assertIn('Xtream',state['message'])
             self.assertEqual(j.store.summary('tv')['count'],0)
             self.assertEqual(j.direct_source('tv')[1]['base'],'http://second.example')
-            p.change({'action':'toggle','id':cfg['servers'][0]['id']})
             p.change({'action':'alias','alias':'newvision'})
             self.assertEqual(p.request('newvision','u','p','m3u8')['urls'],['http://second.example'])
             p.change({'action':'move','id':cfg['servers'][1]['id'],'direction':'up'})

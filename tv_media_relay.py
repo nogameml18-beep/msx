@@ -89,8 +89,12 @@ def public_addresses(host,port,resolve=None):
         raise ValueError('Origem de mídia indisponível') from None
     if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local or ip.is_unspecified for ip in ips):
         raise ValueError('Origem de mídia não pública')
-    # Reject IPv4-mapped IPv6 addresses explicitly.
-    if any(getattr(ip,'ipv4_mapped',None) is not None for ip in ips):
+    # Reject translation/tunnelling forms explicitly: NAT64 (64:ff9b::/96 and
+    # local-use 64:ff9b:1::/48), 6to4, Teredo and IPv4-mapped addresses can
+    # embed a private IPv4 target while looking global to is_global.
+    if any(ip.version==6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo or
+            ip in ipaddress.ip_network('64:ff9b::/96') or
+            ip in ipaddress.ip_network('64:ff9b:1::/48')) for ip in ips):
         raise ValueError('Origem de mídia não pública')
     return str(ips[0])
 
