@@ -14,7 +14,7 @@ instalação em aparelho de cliente ocorre automaticamente.
 
 ## Funcionalidades da prévia
 
-Tela nativa de vínculo por MAC, catálogo real autenticado com categorias, páginas, capas, Top 10 e reprodução Media3 HTTPS; layout automático por tamanho e tipo de aparelho. Ainda não há paridade integral: perfis de nuvem, favoritos, retomada, EPG, futebol, recuperação de conta e fontes HTTP precisam de implementação e homologação. O identificador do pacote debug é separado e precisa de vínculo próprio para usar uma lista autorizada.
+Tela nativa de vínculo por MAC, catálogo real autenticado com categorias, páginas, capas, Top 10 e reprodução Media3 HTTPS; layout automático por tamanho e tipo de aparelho. A fase 2 inclui seleção de perfis e presença, favoritos sincronizados, checkpoint de VOD/retomada, programação real nos canais, folha de categorias nativa e temporadas. Ainda não há paridade integral: futebol, recuperação de conta, PIN/controle parental completo (a prévia exclui conteúdo restrito), fontes HTTP, detalhes enriquecidos e homologação continuam pendentes. O identificador do pacote debug é separado e precisa de vínculo próprio para usar uma lista autorizada.
 
 ## Compilar
 
@@ -60,6 +60,13 @@ minSdk 22 — **não** contornar a exigência de SDK mínimo de dependências co
 - Android 16: edge-to-edge exige tratamento de insets. O opt-out temporário
   de predictive back preserva navegação durante a prévia; validar e migrar
   para APIs modernas de Back quando a navegação estiver pronta.
+- Cache de capas: memória e disco limitados, reaproveitados apenas no
+  escopo autorizado (sessão, lista/revisão e perfil quando informado).
+  A identidade opaca de um ticket de imagem pode mudar sem mudança de
+  capa; nesse caso o cliente solicita novamente a imagem real. Não se
+  associa uma capa antiga a outro título por nome/URL da lista. Para
+  reaproveitar entre tickets seria necessário um identificador de arte
+  estável e verificável fornecido pelo servidor, não uma heurística.
 - Fire TV Stick 1ª geração / AFTM: **teste físico obrigatório**. A instalação
   prevista pelo minSdk não demonstra capacidade de decodificar todos os
   formatos. Testar Wi-Fi, limite de memória, 720p/1080p, HLS/TS e MP4
@@ -69,11 +76,13 @@ minSdk 22 — **não** contornar a exigência de SDK mínimo de dependências co
 - Fire OS 5/6/7/8/14/16 devem ser avaliados com dispositivos representativos,
   respeitando diferenças de TLS, certificados, decodificadores e rede.
 - **Fire TV Vega OS não é Android**. Este APK não cobre Fire TVs que usam
-  Vega; precisam de uma versão própria, com VPKG. Confirmar o modelo/OS
+  Vega; precisam de uma versão própria, com VPKG. Exemplos: 4K Select (AFTCA002), HD 2026 (AFTCL001), 4K 3ª geração 2026 (AFTCR001). Confirmar o modelo/OS
   na seleção de dispositivos Amazon, sem anunciar compatibilidade universal.
 
+O VPKG ainda não foi criado: o ambiente de desenvolvimento atual não dispõe do VDT oficial e não satisfaz o requisito de sistema Linux suportado, espaço e simulador. Desenvolver e testar em Ubuntu 20.04/22.04/24.04 x86_64 ou macOS compatível, com o SDK oficial e aparelho Vega. Usar armazenamento protegido da plataforma, foco D-pad e API nativa de mídia; não reaproveitar APK ou gravar credenciais em AsyncStorage.
+
 Referências oficiais:
-[Fire OS Overview](https://developer.amazon.com/docs/fire-tv/fire-os-overview),
+[Instalar Vega SDK](https://developer.amazon.com/docs/vega/latest/install-vega-sdk), [Identificação dos dispositivos](https://developer.amazon.com/docs/device-specs/identify-fire-tv-devices), [Fire OS Overview](https://developer.amazon.com/docs/fire-tv/fire-os-overview),
 [Fire OS 16](https://developer.amazon.com/docs/fire-tv/fire-os-16),
 [Requisitos multimídia Fire TV](https://developer.amazon.com/docs/fire-tv/multimedia-app-requirements),
 [Android 16: mudanças de comportamento](https://developer.android.com/about/versions/16/behavior-changes-16),

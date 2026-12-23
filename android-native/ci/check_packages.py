@@ -38,7 +38,8 @@ def check_manifest(path, package, debug=False):
         need(forbidden not in permissions, f'{path}: forbidden permission {forbidden}')
     features = {e.get(ANDROID + 'name'):e.get(ANDROID + 'required')
                 for e in root.findall('uses-feature')}
-    for feature in ('android.software.leanback','android.hardware.touchscreen','android.hardware.faketouch'):
+    for feature in ('android.software.leanback','android.hardware.touchscreen','android.hardware.faketouch',
+                    'android.hardware.screen.landscape','android.hardware.screen.portrait'):
         need(features.get(feature) == 'false', f'{path}: feature should be optional: {feature}')
     activities = {e.get(ANDROID + 'name'): e for e in app.findall('activity')}
     need(MAIN in activities and PLAYER in activities, f'{path}: native entry points missing')

@@ -1,32 +1,256 @@
 package online.whovision.tv.nativeapp;
+
+import android.app.ActivityManager;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.LruCache;
 import android.widget.ImageView;
+
 import java.io.*;
+import java.lang.ref.WeakReference;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.*;
 
-/** Bounds queues, payload and decoded pixels; disk only real trusted artwork. */
+/** Bounded, session-scoped real artwork; never holds a recycled view or Activity alive. */
 final class NativeImages {
-    private final File cache;private final ThreadPoolExecutor io=new ThreadPoolExecutor(3,3,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(72),new ThreadPoolExecutor.DiscardPolicy());
-    private final LruCache<String,Bitmap> ram=new LruCache<String,Bitmap>(6*1024*1024){@Override protected int sizeOf(String k,Bitmap v){return v.getByteCount();}};
-    private volatile String scope="";
-    NativeImages(Context c){cache=new File(c.getCacheDir(),"wv-native-art");cache.mkdirs();}
-    void scope(String value){if(!value.equals(scope)){boolean invalidate=!scope.isEmpty();scope=value;ram.evictAll();io.getQueue().clear();if(invalidate)synchronized(cache){File[] files=cache.listFiles();if(files!=null)for(File f:files)f.delete();}}}
-    void clear(){scope("");synchronized(cache){File[] files=cache.listFiles();if(files!=null)for(File f:files)f.delete();}}
-    void close(){scope("");io.shutdownNow();}
-    static String allowed(String candidate){try{if(candidate.startsWith("/api/device/artwork-thumb/"))candidate=NativeApi.ORIGIN+candidate;URI u=new URI(candidate);if(!"https".equals(u.getScheme())||u.getUserInfo()!=null||u.getFragment()!=null||(u.getPort()!=-1&&u.getPort()!=443)||u.getQuery()!=null)return "";if("tv.whovision.online".equals(u.getHost())&&u.getPath().matches("/api/device/artwork-thumb/[A-Za-z0-9_-]{32}"))return u.toString();if("image.tmdb.org".equals(u.getHost())&&u.getPath().matches("/t/p/(?:w[0-9]{2,4}|original)/[A-Za-z0-9_.-]{3,150}"))return u.toString();}catch(Exception bad){}return "";}
-    void show(ImageView image,String candidate){String src=allowed(candidate),session=scope;String key=hash(session+"|"+src);image.setTag(key);image.setImageDrawable(null);if(src.isEmpty()||session.isEmpty())return;Bitmap known=ram.get(key);if(known!=null){image.setImageBitmap(known);return;}io.execute(()->{if(!session.equals(scope))return;Bitmap bitmap=load(key,src,session);if(bitmap!=null&&session.equals(scope)){ram.put(key,bitmap);image.post(()->{if(key.equals(image.getTag())&&session.equals(scope))image.setImageBitmap(bitmap);});}});}
-    private Bitmap load(String key,String src,String session){File f=new File(cache,key);byte[] data=null;synchronized(cache){if(f.exists())try{data=read(new FileInputStream(f));f.setLastModified(System.currentTimeMillis());}catch(IOException ignored){f.delete();}}
-        try{if(data==null){HttpURLConnection c=(HttpURLConnection)new URL(src).openConnection();try{c.setInstanceFollowRedirects(false);c.setConnectTimeout(6500);c.setReadTimeout(8500);if(c.getResponseCode()!=200||c.getContentLength()>524288)return null;data=read(c.getInputStream());}finally{c.disconnect();}}
-            BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(data,0,data.length,o);if(o.outWidth<=0||o.outHeight<=0||((long)o.outWidth)*o.outHeight>24000000)return null;o.inSampleSize=1;while(o.outWidth/o.inSampleSize>600||o.outHeight/o.inSampleSize>900)o.inSampleSize*=2;o.inJustDecodeBounds=false;Bitmap b=BitmapFactory.decodeByteArray(data,0,data.length,o);if(b!=null&&session.equals(scope))synchronized(cache){if(!f.exists()){try(FileOutputStream out=new FileOutputStream(f)){out.write(data);}trim();}}return b;
-        }catch(Exception ignored){return null;}}
-    private void trim(){File[] files=cache.listFiles();if(files==null)return;Arrays.sort(files,(a,b)->Long.compare(a.lastModified(),b.lastModified()));long total=0;for(File f:files)total+=f.length();for(File f:files){if(total<=8*1024*1024)break;total-=f.length();f.delete();}}
-    private static byte[] read(InputStream input)throws IOException{try(InputStream in=input;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))>=0){if(out.size()+n>524288)throw new IOException("Imagem excede limite");out.write(b,0,n);}return out.toByteArray();}}
-    private static String hash(String text){try{byte[] d=MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));StringBuilder s=new StringBuilder();for(byte b:d)s.append(String.format(java.util.Locale.US,"%02x",b&255));return s.toString();}catch(Exception ex){throw new IllegalStateException(ex);}}
+    private static final Object FILE_LOCK = new Object();
+    private static final int MAX_BYTES = 512 * 1024;
+    private static final int DISK_BYTES = 8 * 1024 * 1024;
+    private static final long MAX_PIXELS = 24_000_000L;
+    private static final String MARKER = ".scope";
+
+    private static final class Scope {
+        final String hash;
+        Scope(String hash) { this.hash = hash; }
+    }
+
+    private final File cache;
+    private final ThreadPoolExecutor io;
+    private final LruCache<String, Bitmap> ram;
+    private final int decodeWidth, decodeHeight;
+    private volatile Scope active;
+    private boolean closed;
+
+    NativeImages(Context context) {
+        cache = new File(context.getCacheDir(), "wv-native-art");
+        cache.mkdirs();
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        boolean lowRam = (manager != null && manager.isLowRamDevice())
+            || Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L;
+        decodeWidth = lowRam ? 400 : 600;
+        decodeHeight = lowRam ? 600 : 900;
+        int workers = lowRam ? 2 : 3;
+        io = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(lowRam ? 48 : 72), new ThreadPoolExecutor.DiscardPolicy());
+        ram = new LruCache<String, Bitmap>((lowRam ? 4 : 6) * 1024 * 1024) {
+            @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
+        };
+    }
+
+    synchronized void scope(String value) {
+        if (closed) return;
+        if (value == null || value.isEmpty()) { clear(); return; }
+        String marker = hash(value);
+        if (active != null && marker.equals(active.hash)) return;
+        // Each scope switch gets a unique object even if A -> B -> A, so
+        // a stale in-flight request cannot paint or repopulate the new cache.
+        active = new Scope(marker);
+        ram.evictAll();
+        io.getQueue().clear();
+        synchronized (FILE_LOCK) {
+            if (!marker.equals(readMarker())) {
+                eraseDisk();
+                cache.mkdirs();
+                try (FileOutputStream out = new FileOutputStream(new File(cache, MARKER))) {
+                    out.write(marker.getBytes(StandardCharsets.US_ASCII));
+                } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    synchronized void clear() {
+        active = null;
+        ram.evictAll();
+        io.getQueue().clear();
+        synchronized (FILE_LOCK) { eraseDisk(); }
+    }
+
+    synchronized void close() {
+        // Normal lifecycle destruction stops jobs but preserves a disk cache
+        // for the same authorized scope on next launch. A new scope or
+        // explicit logout clears it instead.
+        closed = true;
+        active = null;
+        ram.evictAll();
+        io.getQueue().clear();
+        io.shutdownNow();
+    }
+
+    static String allowed(String candidate) {
+        try {
+            if (candidate == null || candidate.length() > 2048) return "";
+            if (candidate.startsWith("/api/device/artwork-thumb/")) candidate = NativeApi.ORIGIN + candidate;
+            URI uri = new URI(candidate);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null
+                || uri.getRawFragment() != null || (uri.getPort() != -1 && uri.getPort() != 443)
+                || uri.getRawQuery() != null) return "";
+            String path = uri.getRawPath();
+            if (path == null) return "";
+            if ("tv.whovision.online".equalsIgnoreCase(uri.getHost())
+                && path.matches("/api/device/artwork-thumb/[A-Za-z0-9_-]{32}")) return uri.toString();
+            if ("image.tmdb.org".equalsIgnoreCase(uri.getHost())
+                && path.matches("/t/p/(?:w[0-9]{2,4}|original)/[A-Za-z0-9_.-]{3,150}")) return uri.toString();
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    void show(ImageView image, String candidate) {
+        String src = allowed(candidate);
+        Scope scope = active;
+        String key = scope == null ? "" : hash(scope.hash + "|" + src);
+        image.setTag(key);
+        image.setImageDrawable(null);
+        if (scope == null || src.isEmpty()) return;
+        Bitmap known = ram.get(key);
+        if (known != null && scope == active) {
+            image.setImageBitmap(known);
+            return;
+        }
+        WeakReference<ImageView> target = new WeakReference<>(image);
+        io.execute(() -> {
+            if (scope != active || target.get() == null) return;
+            Bitmap bitmap = load(key, src, scope);
+            synchronized (this) {
+                if (bitmap == null || scope != active) return;
+                ram.put(key, bitmap);
+            }
+            ImageView current = target.get();
+            if (current != null) current.post(() -> {
+                ImageView view = target.get();
+                if (view != null && key.equals(view.getTag()) && scope == active) view.setImageBitmap(bitmap);
+            });
+        });
+    }
+
+    private Bitmap load(String key, String src, Scope scope) {
+        File f = new File(cache, key);
+        byte[] data = null;
+        synchronized (FILE_LOCK) {
+            if (scope != active) return null;
+            if (scope.hash.equals(readMarker()) && f.isFile()) {
+                try {
+                    data = read(new FileInputStream(f));
+                    f.setLastModified(System.currentTimeMillis());
+                } catch (IOException ignored) { f.delete(); }
+            }
+        }
+        if (data != null) {
+            Bitmap cached = decode(data);
+            if (cached != null) return cached;
+            synchronized (FILE_LOCK) {
+                if (scope == active && scope.hash.equals(readMarker())) f.delete();
+            }
+        }
+        if (scope != active || Thread.currentThread().isInterrupted()) return null;
+        try {
+            HttpURLConnection connection = (HttpURLConnection) new URL(src).openConnection();
+            try {
+                connection.setInstanceFollowRedirects(false);
+                connection.setUseCaches(false);
+                connection.setConnectTimeout(6500);
+                connection.setReadTimeout(8500);
+                connection.setRequestProperty("Accept", "image/*");
+                if (connection.getResponseCode() != 200 || connection.getContentLength() > MAX_BYTES) return null;
+                data = read(connection.getInputStream());
+            } finally { connection.disconnect(); }
+            if (scope != active) return null;
+            Bitmap bitmap = decode(data);
+            if (bitmap != null) {
+                synchronized (FILE_LOCK) {
+                    if (scope == active && scope.hash.equals(readMarker()) && !f.exists()) {
+                        try (FileOutputStream out = new FileOutputStream(f)) { out.write(data); }
+                        catch (IOException ignored) { f.delete(); }
+                        trim();
+                    }
+                }
+            }
+            return bitmap;
+        } catch (Exception ignored) { return null; }
+    }
+
+    private Bitmap decode(byte[] data) {
+        try {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, options);
+            if (options.outWidth <= 0 || options.outHeight <= 0
+                || (long) options.outWidth * options.outHeight > MAX_PIXELS) return null;
+            options.inSampleSize = 1;
+            while (options.outWidth / options.inSampleSize > decodeWidth
+                || options.outHeight / options.inSampleSize > decodeHeight) options.inSampleSize *= 2;
+            options.inJustDecodeBounds = false;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, options);
+        } catch (RuntimeException | OutOfMemoryError ignored) { return null; }
+    }
+
+    /** The marker contains only a cryptographic scope digest, not any token. */
+    private String readMarker() {
+        File marker = new File(cache, MARKER);
+        if (!marker.isFile() || marker.length() != 64) return "";
+        try (InputStream in = new FileInputStream(marker)) {
+            byte[] value = new byte[64];
+            int offset = 0;
+            while (offset < value.length) {
+                int count = in.read(value, offset, value.length - offset);
+                if (count <= 0) return "";
+                offset += count;
+            }
+            return new String(value, StandardCharsets.US_ASCII);
+        } catch (IOException ignored) { return ""; }
+    }
+
+    private void eraseDisk() {
+        File[] files = cache.listFiles();
+        if (files != null) for (File f : files) if (f.isFile()) f.delete();
+    }
+
+    private void trim() {
+        File[] files = cache.listFiles(f -> f.isFile() && !MARKER.equals(f.getName()));
+        if (files == null) return;
+        Arrays.sort(files, (a,b) -> Long.compare(a.lastModified(), b.lastModified()));
+        long total = 0;
+        for (File f : files) total += f.length();
+        for (File f : files) {
+            if (total <= DISK_BYTES) break;
+            long bytes = f.length();
+            if (f.delete()) total -= bytes;
+        }
+    }
+
+    private static byte[] read(InputStream input) throws IOException {
+        try (InputStream in = input; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] bytes = new byte[8192];
+            int count;
+            while ((count = in.read(bytes)) >= 0) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException("Consulta encerrada");
+                if (out.size() + count > MAX_BYTES) throw new IOException("Imagem excede limite");
+                out.write(bytes, 0, count);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static String hash(String text) {
+        try {
+            byte[] value = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder result = new StringBuilder(64);
+            for (byte b : value) result.append(String.format(Locale.US, "%02x", b & 255));
+            return result.toString();
+        } catch (Exception ex) { throw new IllegalStateException(ex); }
+    }
 }

@@ -44,14 +44,15 @@ final class NativeApi {
         final String token, revision, mode, code;
         final long expires;
         Session(String token, JSONObject status) throws IOException {
-            if(!BEARER.matcher(token).matches() || !"active".equals(status.optString("status")))throw new IOException("Dispositivo sem licença ativa");
-            if(!status.optBoolean("catalog_v3") || status.optBoolean("playlist_detached") || status.optString("revision").isEmpty())throw new IOException("Aguardando lista compatível e autorizada");
+            if(!BEARER.matcher(token).matches())throw new ApiError(401,"invalid");if(!"active".equals(status.optString("status")))throw new ApiError(403,status.optString("status","blocked"));
+            if(!status.optBoolean("catalog_v3") || status.optBoolean("playlist_detached") || status.optString("revision").isEmpty())throw new ApiError(409,"waiting");
             String m=status.optString("catalog_mode");if(!m.equals("xtream")&&!m.equals("m3u"))throw new IOException("Catálogo incompatível");
             this.token=token;this.revision=status.optString("revision");this.mode=m;this.code=status.optString("code");this.expires=status.optLong("expires");
         }
     }
-    Session status(String mac,String token)throws Exception {
-        JSONObject s=transport.call("/api/device/status",json("token",token,"native_mac",mac,"catalog",false,"supports_v3",true,"supports_xtream",true,"entry_diagnostics",true,"home_warmup",true),null);
+    Session status(String mac,String token)throws Exception {return status(mac,token,true);}
+    Session status(String mac,String token,boolean warm)throws Exception {
+        JSONObject s=transport.call("/api/device/status",json("token",token,"native_mac",mac,"catalog",false,"supports_v3",true,"supports_xtream",true,"entry_diagnostics",true,"home_warmup",warm),null);
         return new Session(token,s);
     }
     Session open(String mac)throws Exception {
@@ -64,6 +65,18 @@ final class NativeApi {
     JSONObject call(Session s,String path,Object... args)throws Exception {
         JSONObject body=json(args);body.put("token",s.token);body.put("version",s.revision);
         return transport.call("/api/device/"+path,body,null);
+    }
+    JSONObject profileCloud(Session s,JSONObject changes)throws Exception {
+        if(!s.revision.matches("[a-f0-9]{32}|[a-f0-9]{64}"))throw new IOException("Revisão incompatível");
+        return transport.call("/api/device/profile-cloud?version="+s.revision,changes,s.token);
+    }
+    JSONObject profilePresence(Session s,String profile,String instance,String action)throws Exception {
+        return transport.call("/api/device/profile-cloud/presence",json("version",s.revision,"profile",profile,"session",instance,"action",action),s.token);
+    }
+    JSONArray epg(Session s,JSONObject item)throws Exception {
+        JSONObject result=s.mode.equals("xtream")?call(s,"xtream/epg","kind","live","category",item.optString("category"),"id",item.optString("id"),"day",true):
+            call(s,"catalog/epg","seq",item.optInt("seq",-1),"day",true);
+        return array(result,"items","epg","programs");
     }
     JSONObject home(Session s,String kind)throws Exception {return call(s,"catalog/home","kind",kind,"home_fast",true,"artwork_thumbs",true,"parental_filter",true);}
     JSONObject vod(Session s,String kind,String category,String catKey,String query,int after)throws Exception {
@@ -88,7 +101,11 @@ final class NativeApi {
         JSONObject r;
         if(s.mode.equals("xtream")){
             String grant=item.optString("token");if(grant.isEmpty())grant=item.optString("item_token");
-            if(grant.isEmpty())grant=call(s,"xtream/resolve","kind",kind,"category",item.optString("category"),"id",item.optString("id")).optString("token");
+            if(grant.isEmpty()&&kind.equals("episode")){
+                JSONObject series=json("category",item.optString("category"),"id",item.optString("series_id"));
+                JSONArray es=array(episodes(s,series),"episodes","items");
+                for(int n=0;n<es.length();n++){JSONObject ep=es.optJSONObject(n);if(ep!=null&&item.optString("id").equals(ep.optString("id"))){grant=ep.optString("token",ep.optString("item_token"));break;}}
+            }else if(grant.isEmpty())grant=call(s,"xtream/resolve","kind",kind,"category",item.optString("category"),"id",item.optString("id")).optString("token");
             if(grant.isEmpty())throw new IOException("Não foi possível autorizar o título");
             r=call(s,"xtream/play","item_token",grant,"category",item.optString("category"),"relay_hls",false,"tv_relay",false,"live_open",kind.equals("live"));
         }else{int seq=item.optInt("seq",-1);if(seq<0)throw new IOException("Título sem identificador");r=call(s,"catalog/play","seq",seq,"relay_hls",false,"tv_relay",false,"live_open",kind.equals("live"));}

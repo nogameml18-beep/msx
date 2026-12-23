@@ -1,24 +1,317 @@
 package online.whovision.tv.nativeapp;
+
 import android.app.Activity;
+import android.app.UiModeManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ResultReceiver;
+import android.os.SystemClock;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Toast;
+
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
 
-/** Native Media3 screen. Never launches an external browser or an installer. */
+import java.io.IOException;
+
+/** Native Media3 screen. No external browser, installer or unsafe transport. */
 public final class NativePlayerActivity extends Activity {
-    private PlayerView view;private ExoPlayer player;private long saved=0;private boolean failed=false;
-    @Override public void onCreate(Bundle state){super.onCreate(state);view=new PlayerView(this);view.setBackgroundColor(android.graphics.Color.BLACK);view.setUseController(true);view.setControllerAutoShow(true);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);setContentView(view);hideBars();if(state!=null)saved=state.getLong("position",0);}
-    private void hideBars(){getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);}
-    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)hideBars();}
-    @Override protected void onStart(){super.onStart();String value=getIntent().getStringExtra("url");Uri url=value==null?Uri.EMPTY:Uri.parse(value);if(!"https".equals(url.getScheme())||url.getHost()==null||url.getUserInfo()!=null){Toast.makeText(this,"Transmissão segura indisponível",Toast.LENGTH_LONG).show();finish();return;}player=new ExoPlayer.Builder(this).build();view.setPlayer(player);player.addListener(new Player.Listener(){@Override public void onPlayerError(PlaybackException error){if(!failed){failed=true;Toast.makeText(NativePlayerActivity.this,"Não foi possível reproduzir esta fonte.",Toast.LENGTH_LONG).show();}}});player.setMediaItem(MediaItem.fromUri(url));if(saved>0&&!getIntent().getBooleanExtra("live",false))player.seekTo(saved);player.setPlayWhenReady(true);player.prepare();view.requestFocus();}
-    @Override public boolean dispatchKeyEvent(android.view.KeyEvent key){if(player!=null&&key.getAction()==android.view.KeyEvent.ACTION_DOWN){int code=key.getKeyCode();if(code==android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE){if(player.isPlaying())player.pause();else player.play();return true;}}return super.dispatchKeyEvent(key);}
-    @Override protected void onStop(){if(player!=null){saved=player.getCurrentPosition();view.setPlayer(null);player.release();player=null;}super.onStop();}
-    @Override protected void onSaveInstanceState(Bundle out){out.putLong("position",player==null?saved:player.getCurrentPosition());super.onSaveInstanceState(out);}
+    private static final long CHECKPOINT_MS = 15000L;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private PlayerView view;
+    private ExoPlayer player;
+    private ResultReceiver progressReceiver;
+    private long saved, lastDuration, lastSeekAt, lastSentAt, lastSentPosition = -1, lastSentDuration;
+    private int interceptedDpadKey = KeyEvent.KEYCODE_UNKNOWN;
+    private boolean resumePlay = true, failed, live, tv, validSource, foreground;
+    private final Runnable checkpoint = new Runnable() {
+        @Override public void run() {
+            if (!foreground || player == null) return;
+            if (player.isPlaying()) publishProgress();
+            handler.postDelayed(this, CHECKPOINT_MS);
+        }
+    };
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        String raw = getIntent().getStringExtra("url");
+        validSource = NativeMediaPolicy.https(raw);
+        if (!validSource) {
+            Toast.makeText(this, "Transmissão segura indisponível", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        live = getIntent().getBooleanExtra("live", false);
+        tv = isTv();
+        saved = live ? 0 : Math.max(0L, getIntent().getLongExtra("resume_ms", 0L));
+        if (state != null) {
+            saved = live ? 0 : Math.max(0L, state.getLong("position", saved));
+            lastDuration = Math.max(0L, state.getLong("duration", 0L));
+            resumePlay = state.getBoolean("resume_play", true);
+        }
+        progressReceiver = getIntent().getParcelableExtra("progress_receiver");
+        view = new PlayerView(this);
+        view.setBackgroundColor(Color.BLACK);
+        view.setUseController(true);
+        view.setControllerAutoShow(true);
+        view.setControllerShowTimeoutMs(tv ? 3500 : 5000);
+        view.setControllerAnimationEnabled(!tv);
+        view.setControllerHideOnTouch(true);
+        view.setFocusable(true);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setContentView(view);
+        hideBars();
+    }
+
+    private boolean isTv() {
+        UiModeManager mode = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+        return (mode != null && mode.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION)
+            || NativeDisplay.fire(Build.MANUFACTURER, Build.MODEL)
+            || getPackageManager().hasSystemFeature("android.software.leanback");
+    }
+
+    private void hideBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.systemBars());
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && validSource) hideBars();
+    }
+
+    private void initialize() {
+        if (!validSource || isFinishing() || player != null) return;
+        failed = false;
+        // Reject insecure HLS playlists/segments and downgrade redirects even
+        // on API 22, where networkSecurityConfig is not available.
+        DefaultHttpDataSource.Factory https = new DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(false).setConnectTimeoutMs(10000).setReadTimeoutMs(12000);
+        ResolvingDataSource.Factory checked = new ResolvingDataSource.Factory(https, spec -> {
+            if (!NativeMediaPolicy.https(spec.uri.toString())) throw new IOException("Transmissão não segura");
+            return spec;
+        });
+        AudioAttributes audio = new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build();
+        player = new ExoPlayer.Builder(this)
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(checked))
+            .setAudioAttributes(audio, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setSeekBackIncrementMs(10000).setSeekForwardIncrementMs(10000).build();
+        view.setPlayer(player);
+        player.addListener(new Player.Listener() {
+            @Override public void onPlayerError(PlaybackException error) {
+                if (!failed) {
+                    failed = true;
+                    Toast.makeText(NativePlayerActivity.this,
+                        "Não foi possível reproduzir esta fonte. Tente novamente.", Toast.LENGTH_LONG).show();
+                    view.showController();
+                }
+            }
+            @Override public void onPlayWhenReadyChanged(boolean playing, int reason) {
+                // UI pause is an immediate cloud checkpoint, not only the timer.
+                if (foreground && !playing && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                    publishProgress();
+            }
+        });
+        MediaItem.Builder item = new MediaItem.Builder().setUri(Uri.parse(getIntent().getStringExtra("url")));
+        String mime = NativeMediaPolicy.mime(getIntent().getStringExtra("mime"));
+        if (mime != null) item.setMimeType(mime);
+        player.setMediaItem(item.build());
+        if (!live && saved > 0) player.seekTo(saved);
+        player.setPlayWhenReady(false);
+        player.prepare();
+        if (tv) {
+            view.requestFocus();
+            view.showController();
+        }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (Build.VERSION.SDK_INT > 23) initialize();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (Build.VERSION.SDK_INT <= 23) initialize();
+        if (player == null) return;
+        foreground = true;
+        player.setPlayWhenReady(resumePlay);
+        handler.removeCallbacks(checkpoint);
+        handler.postDelayed(checkpoint, CHECKPOINT_MS);
+    }
+
+    @Override protected void onPause() {
+        foreground = false;
+        handler.removeCallbacks(checkpoint);
+        if (player != null) {
+            resumePlay = player.getPlayWhenReady();
+            publishProgress();
+            player.pause();
+        }
+        // Fire OS 5/API 22 has limited decoder resources. Release during
+        // pause, not only Stop, following Media3's older-device lifecycle.
+        if (Build.VERSION.SDK_INT <= 23) release();
+        super.onPause();
+    }
+
+    @Override protected void onStop() {
+        release();
+        super.onStop();
+    }
+
+    private void release() {
+        handler.removeCallbacks(checkpoint);
+        if (player != null) {
+            publishProgress();
+            view.setPlayer(null);
+            player.release();
+            player = null;
+        }
+    }
+
+    private void publishProgress() {
+        if (player == null || live) return;
+        long duration = player.getDuration();
+        if (!NativeMediaPolicy.validProgress(live, player.isCurrentMediaItemSeekable(), duration)) return;
+        saved = NativeMediaPolicy.position(player.getCurrentPosition(), duration);
+        lastDuration = duration;
+        // Activity result has only authorized playback position, never URL,
+        // token or any provider credentials.
+        Intent result = new Intent().putExtra("position_ms", saved).putExtra("duration_ms", lastDuration);
+        setResult(Activity.RESULT_OK, result);
+        long now = SystemClock.elapsedRealtime();
+        if (progressReceiver != null && (saved != lastSentPosition || lastDuration != lastSentDuration
+                || now - lastSentAt >= 1000L)) {
+            lastSentPosition = saved; lastSentDuration = lastDuration; lastSentAt = now;
+            Bundle progress = new Bundle();
+            progress.putLong("position_ms", saved);
+            progress.putLong("duration_ms", lastDuration);
+            try { progressReceiver.send(Activity.RESULT_OK, progress); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void togglePlay() {
+        if (player.getPlayWhenReady()) {
+            player.pause();
+        } else {
+            if (failed) {
+                failed = false;
+                player.prepare(); // User-initiated retry; never switches source.
+            }
+            player.play();
+        }
+        view.showController();
+    }
+
+    private void seek(boolean forward, int repeats) {
+        long now = SystemClock.elapsedRealtime();
+        if (repeats > 0 && now - lastSeekAt < 180L) return;
+        lastSeekAt = now;
+        if (!live && player.isCurrentMediaItemSeekable()) {
+            if (forward) player.seekForward(); else player.seekBack();
+        }
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent key) {
+        if (player != null) {
+            int code = key.getKeyCode(), repeats = key.getRepeatCount();
+            boolean down = key.getAction() == KeyEvent.ACTION_DOWN;
+            // A hidden-controller key-down may reveal the Media3 controller.
+            // Consume its matching key-up rather than activating the now
+            // focused button a second time.
+            if (code == interceptedDpadKey) {
+                if (!down) interceptedDpadKey = KeyEvent.KEYCODE_UNKNOWN;
+                else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    seek(code == KeyEvent.KEYCODE_DPAD_RIGHT, repeats);
+                return true;
+            }
+            switch (code) {
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                    if (down && repeats == 0) togglePlay();
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                    if (down && repeats == 0 && !player.getPlayWhenReady()) togglePlay();
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    if (down && repeats == 0 && player.getPlayWhenReady()) togglePlay();
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_STOP:
+                    if (down && repeats == 0) { publishProgress(); finish(); }
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                case KeyEvent.KEYCODE_MEDIA_REWIND:
+                    if (down) seek(code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, repeats);
+                    return true;
+                default:
+                    if (tv && !view.isControllerFullyVisible()) {
+                        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                            if (down && repeats == 0) { interceptedDpadKey = code; togglePlay(); }
+                            return true;
+                        }
+                        if (!live && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                            if (down) { interceptedDpadKey = code; seek(code == KeyEvent.KEYCODE_DPAD_RIGHT, repeats); }
+                            return true;
+                        }
+                    }
+            }
+        }
+        return super.dispatchKeyEvent(key);
+    }
+
+    @Override public void onBackPressed() {
+        publishProgress();
+        super.onBackPressed();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        if (player != null && !live) {
+            long duration = player.getDuration();
+            if (NativeMediaPolicy.validProgress(false, player.isCurrentMediaItemSeekable(), duration)) {
+                saved = NativeMediaPolicy.position(player.getCurrentPosition(), duration);
+                lastDuration = duration;
+            }
+        }
+        out.putLong("position", saved);
+        out.putLong("duration", lastDuration);
+        out.putBoolean("resume_play", foreground && player != null ? player.getPlayWhenReady() : resumePlay);
+        super.onSaveInstanceState(out);
+    }
+
+    @Override protected void onDestroy() {
+        release();
+        progressReceiver = null;
+        super.onDestroy();
+    }
 }
