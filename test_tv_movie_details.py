@@ -56,7 +56,8 @@ class MovieDetailBrowserTests(unittest.TestCase):
             self.main.update(cast=[{'id':n,'name':f'Integrante do Elenco {n}','character':f'Personagem {n}',
                                     'photo':ART if n%2 else ''} for n in range(1,13)],
                              related_category=[dict(self.related,id=str(n),name=f'Título relacionado {n}')
-                                               for n in range(4,16)])
+                                               for n in range(4,16)],
+                             related_year=[dict(self.related,id='99',name='Outro lançamento')])
         actor_rows=[self.related]
         if actor_art_cases:
             self.main['cast']=[dict(MAIN['cast'][0]),dict(MAIN['cast'][1],photo=ART)]
@@ -137,14 +138,14 @@ class MovieDetailBrowserTests(unittest.TestCase):
         expect(detail.locator('.wvmdPortrait img').first).to_have_css('object-position','50% 20%')
         expect(detail.get_by_role('heading',name='Elenco',exact=True)).to_be_visible()
         expect(detail.get_by_role('heading',name=re.compile(r'^Mais em.+Lançamentos',re.I))).to_be_visible()
-        expect(detail.get_by_role('heading',name=re.compile(r'^Lançados em.+2025',re.I))).to_be_visible()
+        expect(detail.get_by_role('heading',name=re.compile(r'^Lançados em.+2025',re.I))).to_have_count(0)
         expect(detail.get_by_role('heading',name='Sobre o filme',exact=True)).to_be_visible()
         expect(detail.locator('#detailSynopsis')).to_contain_text(MAIN['overview'])
         expect(detail).to_contain_text('Aurora Borealis')
         expect(detail).to_contain_text('Estúdio Norte')
         expect(detail).to_contain_text('Lúcia Norte')
         expect(detail).to_contain_text('Reino Unido, Estados Unidos')
-        expect(detail.locator('.wvmdRelated .wvmdLoaded')).to_have_count(2)
+        expect(detail.locator('.wvmdRelated .wvmdLoaded')).to_have_count(1)
         expect(detail.locator('.wvmdRelated .wvmdPoster').nth(1)).to_have_text('VI')
         self.assertTrue(detail.locator('.wvmdBelow .wvmdSection').evaluate_all(
             '(sections)=>sections.every((s,i)=>!i||sections[i-1].getBoundingClientRect().bottom<=s.getBoundingClientRect().top)'))
@@ -392,3 +393,17 @@ class MovieDetailBrowserTests(unittest.TestCase):
         expect(detail).to_be_hidden()
         expect(page.locator('.vodCategories .categoryButton[aria-pressed=true]')).to_contain_text('Lançamentos')
         page.close()
+
+    def test_premium_movie_detail_responsive_touch_and_deduplicated_rails(self):
+        for size in ((320,640),(360,800),(390,844),(412,915),(844,390),(768,1024),(1024,768)):
+            with self.subTest(size=size):
+                page=self.film_page(mobile=True,size=size if size[1]>size[0] else None)
+                if size[0]>size[1]:page.set_viewport_size({'width':size[0],'height':size[1]})
+                detail=self.open_detail(page,True)
+                root=detail.locator('#wvMovieDetails')
+                expect(root).to_have_class(re.compile('wvmdTouch'))
+                expect(detail.locator('.wvmdRelated')).to_have_count(2)
+                expect(detail.get_by_role('heading',name=re.compile(r'^Lançados em.+2025'))).to_have_count(0)
+                self.assertTrue(root.evaluate("""el=>{const p=el.querySelector('.wvmdPort'),r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&p.scrollWidth<=p.clientWidth+1}"""))
+                self.assertTrue(detail.locator('#detailPlay').evaluate('e=>e.getBoundingClientRect().height>=44'))
+                page.close()

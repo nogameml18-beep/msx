@@ -31,7 +31,8 @@ class MobileCatalogPolishTests(unittest.TestCase):
                     grid = page.locator('.vodGrid')
                     card = grid.locator('.tile').first
                     expect(card).to_be_visible()
-                    expect(categories).to_have_css('scrollbar-width', 'none')
+                    expect(categories).to_have_css('overflow-y', 'auto')
+                    expect(page.locator('select[aria-label=Categoria]:visible')).to_have_count(0)
                     expect(grid).to_have_css('gap', '10px')
                     self.assertEqual(len(grid.evaluate('e=>getComputedStyle(e).gridTemplateColumns').split()), 3)
                     box = card.locator('.poster').bounding_box()

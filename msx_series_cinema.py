@@ -212,19 +212,7 @@ function wvSeriesRefresh(s){
  }
  if(rating>0&&rating<=10)bar.appendChild(el('span','wvSeriesRating','★ '+rating.toFixed(1).replace('.',',')));
  $('detailTitle').textContent=title.replace(/\s*[([](?:19|20)\d{2}[)\]]\s*$/,'');
- var backdrop=homeArtSize(m.backdrop||homeSnapshotSafeArt(i,'backdrop'),'backdrop');
- if(backdrop&&s._wvBackdrop!==backdrop){
-  s._wvBackdrop=backdrop;
-  var preload=new Image();
-  preload.onload=function(){
-   if(wvMsxSeriesState===s&&s._wvBackdrop===backdrop)
-    $('detailArt').style.backgroundImage='url('+JSON.stringify(backdrop)+')'
-  };
-  preload.onerror=function(){
-   if(wvMsxSeriesState===s&&s._wvBackdrop===backdrop){s._wvBackdrop='';$('detailArt').style.backgroundImage=''}
-  };
-  preload.src=backdrop
- }else if(!backdrop){s._wvBackdrop='';$('detailArt').style.backgroundImage=''}
+ wvSeriesDetailArtwork(i,m,function(){return wvMsxSeriesState===s&&wvSeriesDetached(s)},function(){wvMsxSeriesMeasure()});
  $('detailSynopsis').textContent=m.overview||i.plot||i.synopsis||'';
  wvSeriesButtonState(s);wvMsxSeriesMeasure()
 }
@@ -261,10 +249,14 @@ function wvSeriesCards(section,rows,open){
  })
 }
 function wvSeriesRelated(s){
- var m=s.meta||{},root=el('div','wvSeriesRelatedRoot');
+ var m=s.meta||{},root=el('div','wvSeriesRelatedRoot'),seen=Object.create(null);
  [['category',m.related_category,'Mais em '+(m.category_name||s.item.group||'Séries')],
   ['year',m.related_year,'Lançados em '+m.year]].forEach(function(spec){
-  var rows=(spec[1]||[]).filter(function(row){return row.kind==='series'&&row.version===rev&&(row.direct||row.seq)});
+  var rows=(spec[1]||[]).filter(function(row){
+   if(!row||row.kind!=='series'||row.version!==rev||!(row.direct||row.seq))return false;
+   var key=row.direct?'id:'+String(row.id):'seq:'+String(row.seq);
+   if(seen[key])return false;seen[key]=true;return true
+  });
   if(!rows.length)return;
   var section=el('section','wvSeriesRelated');section.dataset.rail=spec[0];section.appendChild(el('h2','',spec[2]));
   wvSeriesCards(section,rows,function(row,b){
@@ -420,6 +412,7 @@ function wvMsxSeriesStart(i){
   track.style.transform=track.style.webkitTransform='translate3d(0,'+(-s.y)+'px,0)';
   s.node=document.getElementById(old.nodeId)
  }
+ if($('detailArt'))$('detailArt')._wvSeriesArtOwner=null;
  wvSeriesFocusRoot(s);wvSeriesRefresh(s);s.playLabel();
  if(!s.metaDone)wvMsxSeriesMetadata(i);
  // Discover the episode list only when it is requested. Existing progress
@@ -524,7 +517,7 @@ function wvSeriesFetchEpisodes(s){
   return seasons
  }):wvIndexedSeries(i)?wvIndexedSeriesEpisodes(i).then(function(rows){
   rows.forEach(function(e){
-   e.episode_data={episode_number:Number(e.episode),episode_title:e.episode_title||e.name||''};
+   e.episode_data={episode_number:Number(e.episode),episode_title:wvParityEpisodeTitle(e.episode_title||e.name,e.seriesName||e.series_title)};
    (seasons[e.season]||(seasons[e.season]=[])).push(e)
   });
   return seasons
