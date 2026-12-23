@@ -484,7 +484,8 @@ RUNTIME = """
   var drawer=document.getElementById('wvLiveChannelDrawer');
   if(drawer){
    var close=drawer.querySelector('[aria-label="Fechar lista de canais"]');
-   if(close){close.click();root.classList.remove('wvPanelOpen');clearTimeout(osdTimer);
+   if(close){if(typeof drawer._wvDismissTouch==='function')drawer._wvDismissTouch();else close.click();
+    root.classList.remove('wvPanelOpen');clearTimeout(osdTimer);
     hideOsd();if(e.preventDefault)e.preventDefault();if(e.stopPropagation)e.stopPropagation();return}
   }
   if(root.classList.contains('wvOsdTouch')){clearTimeout(osdTimer);hideOsd()}
@@ -940,6 +941,15 @@ def apply(html):
         "if(wanted.some(function(node,index){return current[index]!==node}))"
         "{wanted.forEach(function(node){actions.appendChild(node)})}return;}\n"
         "  ORDER.forEach(function(id){")
+    html = _once(html,
+        "back.setAttribute('aria-label','Fechar lista de canais');",
+        "back.setAttribute('aria-label','Fechar lista de canais');"
+        "p._wvDismissTouch=function(){closeLiveGuide(false);leaveLiveControls()};")
+    html = _once(html,
+        "if(liveControlMode()){leaveLiveControls();return}if(liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.demote())return;",
+        "if(liveControlMode()){leaveLiveControls();"
+        "if(!document.body.classList.contains('wvFsActive'))return}"
+        "if(liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.demote())return;")
     # Mobile: category label is data, not a string with a big count suffix.
     html = _once(html,
         "categoryTrigger.textContent=catTitle.textContent+(pending||pageCat&&(pageCat.next!=null||pageCat.cursor>0)?'':' '+total);",
