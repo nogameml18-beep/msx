@@ -55,6 +55,22 @@ _CITY_UF=(('sao paulo','sp'),('rio de janeiro','rj'),('belo horizonte','mg'),
     ('boa vista','rr'),('palmas','to'),('sao luis','ma'))
 _BRAND_ALIAS={'recordtv':'record','bandtv':'band','redetv':'rede'}
 _ID_NOISE={'br','pt','hd','fhd','uhd','sd','4k','8k','hevc','24h','fonte'}
+# Redes abertas BR: afiliada com nome proprio ou cidade nao-capital
+# (Band Tribuna/Arapuan/Taroba/RBATV/Campinas/Goiania/Minas, SBT
+# interior, Record interior) segue a programacao de rede; o feed
+# nacional e a fonte real dela. Sub-marca (Band News, Record News,
+# Band Sports) e canal numerado NUNCA colapsam na rede aberta.
+_NETWORKS={'band','sbt','record','globo','gazeta','cultura'}
+_SUBBRAND={'news','sports','esporte','esportes','kids','filmes',
+    'series','agro','fm','radio','internacional','world','mais',
+    'play','videos','fast','on','now','prime','premium'}
+
+
+def _network_base(tokens):
+    if len(tokens)>1 and tokens[0] in _NETWORKS and not any(
+            t in _SUBBRAND or t.isdigit() for t in tokens[1:]):
+        return [tokens[0]]
+    return tokens
 
 
 def _canon_tokens(value,*,from_id=False):
@@ -88,7 +104,7 @@ def regional_name(value):
 def base_name(value):
     tokens=_canon_tokens(value)
     if len(tokens)>1 and tokens[-1] in _UF:tokens.pop()
-    return ' '.join(tokens)
+    return ' '.join(_network_base(tokens))
 
 
 def id_key(value):
@@ -99,7 +115,7 @@ def id_key(value):
 def _id_base(value):
     tokens=id_key(value).split()
     if len(tokens)>1 and tokens[-1] in _UF:tokens.pop()
-    return ' '.join(tokens)
+    return ' '.join(_network_base(tokens))
 
 
 def _region(tokens):
@@ -146,7 +162,14 @@ def _rank(tvg_id,req,cid,cand):
     if cand_id:cand_regions.add(_region(cand_id.split()))
     req_regions.discard(None);cand_regions.discard(None)
     if req_regions and cand_regions and not req_regions&cand_regions:return 0
-    if req['base']&cand['base']:return .3
+    if req['base']&cand['base']:
+        # Afiliada sem praca explicita (Band Tribuna) segue a rede:
+        # o feed nacional vence o regional de outra praca em vez de
+        # empatar e virar ambiguidade vazia. Pedido com praca e feed
+        # nacional continua casando (programacao de rede).
+        if not req_regions and cand_regions:return .28
+        if not req_regions and not cand_regions:return .32
+        return .3
     req_base,cand_base=_id_base(tvg_id),_id_base(cid)
     if req_base and req_base in cand['base']:return .25
     if cand_base and cand_base in req['base']:return .25

@@ -67,7 +67,7 @@ class BundleTests(unittest.TestCase):
         style = cinema_fullscreen_osd.STYLE
         self.assertIn('#play.wvFsLandscape .wvLiveFullHead .wvLiveName',
                       style)
-        self.assertIn('font-size:26px', style)
+        self.assertIn('font-size:24px', style)
         self.assertIn('body.wvPhoneDevice.wvFsActive .mobileNav', style)
         self.assertIn('#play.wvFsFill', style)
         self.assertIn('width:100vh;height:100vw', style)
@@ -230,14 +230,20 @@ function assert(cond,msg){if(!cond){console.error('FAIL '+msg);process.exit(1)}}
  assert(document.body.classList.contains('wvFsActive'),
   'UI de fundo escondida');
  await new Promise(r=>setTimeout(r,50));
- assert(order[0]==='fs'&&order[1]==='lock:landscape',
-  'lock depois do fullscreen: '+order.join(','));
+ /* Retrato: overlay girado FORA do fullscreen nativo (a UA
+    stylesheet impoe transform:none !important em :fullscreen,
+    era a causa do vertical pos-#190); lock tentado sem fs. */
+ assert(order[0]==='lock:landscape'&&!order.includes('fs'),
+  'sem fullscreen nativo em retrato: '+order.join(','));
+ assert(!document.fullscreenElement,'elemento girado fora do :fullscreen');
  assert(play.classList.contains('wvOsdTouch'),'OSD visivel ao entrar');
  /* Aparelho girou de verdade: rotacao CSS sai sozinha. */
  global.innerWidth=800;global.innerHeight=400;
  handlers.resize();
  assert(!play.classList.contains('wvFsLandscape'),
   'rotacao sai quando paisagem real');
+ await new Promise(r=>setTimeout(r,50));
+ assert(order.includes('fs'),'fullscreen nativo entra na paisagem real');
  global.innerWidth=400;global.innerHeight=800;
  handlers.resize();
  assert(play.classList.contains('wvFsLandscape'),
@@ -253,7 +259,7 @@ function assert(cond,msg){if(!cond){console.error('FAIL '+msg);process.exit(1)}}
  assert(!play.classList.contains('wvFsFill'),'sair restaura preview');
  assert(!document.body.classList.contains('wvFsActive'),
   'sair restaura UI');
- assert(order.includes('unlock')&&order.includes('exitfs'),
+ assert(order.includes('unlock'),
   'sair restaura orientacao: '+order.join(','));
  await new Promise(r=>setTimeout(r,450));
  assert(order.includes('replace:/tv?v=abcdef0123&from=msx'),
