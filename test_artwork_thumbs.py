@@ -32,8 +32,9 @@ class ArtworkThumbTests(unittest.TestCase):
         payload=cache.render(grant)
         with Image.open(io.BytesIO(payload)) as converted:
             self.assertEqual(converted.format,'JPEG')
-            self.assertLessEqual(converted.width,320)
-            self.assertLessEqual(converted.height,480)
+            self.assertLessEqual(converted.width,480)
+            self.assertLessEqual(converted.height,720)
+            self.assertGreater(converted.width,320)
         self.assertEqual(cache.render(grant),payload)
         fetch.assert_called_once()
         now[0]+=thumbs.TICKET_AGE+1

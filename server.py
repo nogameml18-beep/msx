@@ -40,6 +40,7 @@ from cinema_premium_categories import apply as with_cinema_premium_categories
 from cinema_premium_details import apply as with_cinema_premium_details
 from cinema_atualizacao_geral import apply as with_cinema_atualizacao_geral
 from cinema_mobile_live_sheet import apply as with_cinema_mobile_live_sheet
+from cinema_capas_todas import apply as with_cinema_capas_todas
 from tv_parity_catalog import apply as with_tv_parity_catalog
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -14010,6 +14011,9 @@ ASSETS['msx-tv.html'] = with_cinema_premium_details(ASSETS['msx-tv.html'])
 # Atualização geral visual (Top 10 referência + app inteiro): por último.
 ASSETS['msx-tv.html'] = with_cinema_atualizacao_geral(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_cinema_mobile_live_sheet(ASSETS['msx-tv.html'])
+# Capas todas/bonitas/inteiras: retry, cache amplo e aquecedor em
+# segundo plano (mesmo bundle Android/MSX, paridade).
+ASSETS['msx-tv.html'] = with_cinema_capas_todas(ASSETS['msx-tv.html'])
 
 
 
@@ -16398,8 +16402,14 @@ class Handler(BaseHTTPRequestHandler):
                         'SELECT 1 FROM removed_primary WHERE device=?',(device,)).fetchone()
                         and revision=='legacy:'+str(row['legacy_counter'])+':'+str(row['force_logout_at']))
                 return bool(catalog and catalog['id']==revision)
-        if not permitted() or not self.rate(('artwork-thumb',device),150,60):
+        if not permitted():
             return self.send(404,b'','text/plain')
+        # Antes 150/min devolvendo 404: rolar a grade ou aquecer as
+        # capas estourava o teto e o cliente tratava 404 como capa
+        # inexistente (perdida). Ticket já exige aparelho autorizado;
+        # teto amplo contra abuso e 429 honesto para o retry/backoff.
+        if not self.rate(('artwork-thumb',device),900,60):
+            return self.send(429,b'','text/plain',headers={'Retry-After':'5'})
         status,thumbnail=ARTWORK_THUMBS.render_status(grant)
         if not permitted() or ARTWORK_THUMBS.grant(ticket)!=grant:return self.send(404,b'','text/plain')
         if status!=200:return self.send(status,b'','text/plain')

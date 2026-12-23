@@ -261,7 +261,7 @@ class InstantCacheClient(unittest.TestCase):
         cls.legacy = server.ASSETS['tv-layout-legacy.html']
 
     def test_module_only_in_tv_and_cinema(self):
-        for marker in ('wvCatCacheKey', 'naturalHeight*1.08', '8388608'):
+        for marker in ('wvCatCacheKey', 'naturalHeight*1.08', '100663296'):
             self.assertIn(marker, self.tv)
             self.assertIn(marker, self.cinema)
             self.assertNotIn(marker, self.legacy)

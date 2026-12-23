@@ -76,7 +76,9 @@ def direct_artwork(value,credentials=(),*,backdrop=False):
         return ''
     if parsed.hostname=='image.tmdb.org':
         tmdb=_TMDB.fullmatch(parsed.path)
-        return ('https://image.tmdb.org/t/p/'+('w780' if backdrop else 'w185')+'/'+tmdb[1]) if tmdb else ''
+        # w185 borrava na grade (tile ~120-250px CSS, DPR 2-3); w500
+        # é o pôster bonito sem baixar o original.
+        return ('https://image.tmdb.org/t/p/'+('w780' if backdrop else 'w500')+'/'+tmdb[1]) if tmdb else ''
     return value if _approved(parsed,_IMAGE,'WV_DIRECT_ARTWORK_ORIGINS') else ''
 
 

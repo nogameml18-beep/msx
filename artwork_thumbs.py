@@ -17,7 +17,7 @@ import socket
 import ssl
 import threading
 import time
-from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
 from home_snapshot import public_art
 from tv_media_relay import public_addresses
@@ -25,25 +25,35 @@ from media_delivery import EGRESS, thumbnail_enabled, direct_artwork
 
 PREFIX='/api/device/artwork-thumb/'
 TOKEN=re.compile(r'[A-Za-z0-9_-]{32}')
-MAX_INPUT=5*1024*1024
-MAX_PIXELS=12_000_000
-MAX_RESULT=480*1024
-POSTER_SIZE=(320,480)
+MAX_INPUT=8*1024*1024
+MAX_PIXELS=16_000_000
+MAX_RESULT=700*1024
+# Qualidade real de capa: 320x480 borrava em TV 1080p/4K e em celular
+# com DPR 2-3 (tile de ~120-250px CSS). 480x720 cobre a grade sem
+# baixar o original inteiro; thumbnail() nunca faz upscale.
+POSTER_SIZE=(480,720)
 # A distinct cache key prevents legacy accepted stills from being reused as series posters.
-SERIES_POSTER_SIZE=(400,600)
-# A new role key invalidates old landscape JPEGs previously accepted for films.
-MOVIE_POSTER_SIZE=(360,540)
+SERIES_POSTER_SIZE=(500,750)
+# A distinct role key invalidates old landscape JPEGs previously accepted for films.
+MOVIE_POSTER_SIZE=(488,732)
 BACKDROP_SIZE=(1280,720)
 
 def artwork_disk_limit():
-    raw=os.environ.get('WV_ARTWORK_CACHE_MB','64')
+    # Catálogo real tem dezenas de milhares de títulos (ex.: 21.602
+    # filmes + 7.672 séries): 64MB/4.096 itens expulsava a capa antes
+    # da próxima abertura. O teto continua limitado e configurável.
+    raw=os.environ.get('WV_ARTWORK_CACHE_MB','256')
     try:mb=int(raw)
-    except ValueError:mb=64
-    return min(256,max(8,mb))*1024*1024
+    except ValueError:mb=256
+    return min(1024,max(8,mb))*1024*1024
 TICKET_AGE=900
 CACHE_AGE=86400
-FAILURE_AGE={404:12,502:4,429:15}
-FORMATS={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP','image/avif':'AVIF'}
+# Falha nunca é definitiva: 429/503 nem entram no cache (o cliente
+# tenta de novo com backoff e o host pode liberar); 404/502 expiram
+# rápido para a próxima tentativa buscar a capa real de novo.
+FAILURE_AGE={404:12,502:5}
+FORMATS={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP','image/avif':'AVIF',
+         'image/gif':'GIF','image/bmp':'BMP','image/x-ms-bmp':'BMP','image/tiff':'TIFF'}
 
 
 def static_url(value,credentials=(),*,tmdb=False):
@@ -78,8 +88,22 @@ def provider_url(value,credentials=(),*,tmdb=False):
     Every network hop still requires fresh public DNS validation and IP pinning.
     """
     if (not isinstance(value,str) or not value or len(value)>2048 or
-            re.search(r'[\x00-\x20\x7f-\x9f\\]',value)):
+            re.search(r'[\x00-\x1f\x7f-\x9f\\]',value)):
         return None
+    # Listas reais trazem capa com espaço e acento latin1/UTF-8 sem
+    # percent-encoding (ex.: ".../Ação e Aventura.jpg"). O outro app
+    # abre porque o carregador de imagem codifica; rejeitar aqui
+    # apagava a capa. Codifica caminho/query preservando os
+    # separadores e o % já válido, sem afrouxar host/credencial.
+    try:
+        raw=urlsplit(value)
+        if raw.hostname and not raw.hostname.isascii():
+            host=raw.hostname.encode('idna').decode('ascii')
+            netloc=host+(':'+str(raw.port) if raw.port else '')
+            value=urlunsplit((raw.scheme,netloc,raw.path,raw.query,raw.fragment))
+    except (TypeError,ValueError,UnicodeError):
+        return None
+    value=quote(value,safe=":/?#[]@!$&'()*+,;=%-._~")
     try:
         u=urlsplit(value)
         # Covers come from provider lists; only the same ports accepted for
@@ -118,13 +142,27 @@ def routable(ip):
 _REDIRECTS={301,302,303,307,308}
 
 
+def inflate_artwork(raw,encoding):
+    """Hosts de capa atrás de CDN às vezes gzipam mesmo com
+    Accept-Encoding: identity; rejeitar apagava a capa. Descomprime
+    com teto rígido de saída (anti zip-bomb)."""
+    import zlib
+    try:
+        inflater=zlib.decompressobj(31 if encoding=='gzip' else -15)
+        out=inflater.decompress(raw,MAX_INPUT+1)
+        if len(out)>MAX_INPUT or inflater.unconsumed_tail:raise ArtworkFailure(502)
+        return out
+    except zlib.error:
+        raise ArtworkFailure(502)
+
+
 def download(u,credentials=()):
     deadline=time.monotonic()+7
     try:
         return _download_once(u,credentials,deadline)
     except ArtworkFailure as exc:
         delay=exc.retry_after
-        if delay is None:raise
+        if delay is None or exc.status==429:raise
     except (TimeoutError,ConnectionResetError):
         delay=.25
     # A second attempt gets only the original request's remaining budget.
@@ -163,7 +201,10 @@ def _download_once(u,credentials,deadline):
                     if u is None:raise ArtworkFailure(502)
                     continue
                 if response.status in (404,410):raise ArtworkFailure(404)
-                if response.status==429:raise ArtworkFailure(429)
+                if response.status==429:
+                    hint=response.getheader('Retry-After')
+                    wait=max(1,int(hint)) if hint and re.fullmatch(r'[0-9]{1,3}',hint) else 15
+                    raise ArtworkFailure(429,wait)
                 if response.status in (408,425):raise ArtworkFailure(503)
                 if response.status in (502,503,504):
                     hint=response.getheader('Retry-After')
@@ -171,15 +212,20 @@ def _download_once(u,credentials,deadline):
                     raise ArtworkFailure(502,wait)
                 if response.status!=200:raise ArtworkFailure(502)
                 kind=response.headers.get_content_type()
-                if kind not in FORMATS and kind!='application/octet-stream':raise ArtworkFailure(502)
-                if response.getheader('Content-Encoding','identity').lower()!='identity':raise ArtworkFailure(502)
+                if kind not in FORMATS and kind!='application/octet-stream' and not kind.startswith('image/'):
+                    raise ArtworkFailure(502)
+                encoding=response.getheader('Content-Encoding','identity').lower()
+                if encoding not in ('identity','gzip','deflate'):raise ArtworkFailure(502)
                 length=response.getheader('Content-Length')
                 if length is not None and (not re.fullmatch(r'[0-9]{1,9}',length) or int(length)>MAX_INPUT):
                     raise ArtworkFailure(502)
                 data=bytearray()
                 while len(data)<=MAX_INPUT and time.monotonic()<deadline:
                     chunk=response.read1(min(65536,MAX_INPUT+1-len(data)))
-                    if not chunk:return bytes(data),kind
+                    if not chunk:
+                        raw=bytes(data)
+                        if encoding!='identity':raw=inflate_artwork(raw,encoding)
+                        return raw,kind
                     data.extend(chunk)
                 raise ArtworkFailure(502)
         finally:connection.close()
@@ -187,26 +233,48 @@ def _download_once(u,credentials,deadline):
 
 
 def resize(data,mime,size):
-    from PIL import Image
-    formats=(FORMATS[mime],) if mime in FORMATS else tuple(FORMATS.values())
-    with Image.open(BytesIO(data),formats=formats) as image:
-        if image.width<1 or image.height<1 or image.width*image.height>MAX_PIXELS or getattr(image,'is_animated',False):return None
+    from PIL import Image,ImageOps
+    formats=(FORMATS[mime],) if mime in FORMATS else tuple(dict.fromkeys(FORMATS.values()))
+    with Image.open(BytesIO(data),formats=formats) as opened:
+        orig_w,orig_h=opened.width,opened.height
+        if orig_w<1 or orig_h<1 or orig_w*orig_h>MAX_PIXELS or getattr(opened,'is_animated',False):return None
+        orientation=opened.getexif().get(274) if hasattr(opened,'getexif') else None
+        # Proporção real (com rotação EXIF 5-8 largura/altura trocam).
+        real_w,real_h=(orig_h,orig_w) if orientation in (5,6,7,8) else (orig_w,orig_h)
         if size in (SERIES_POSTER_SIZE,MOVIE_POSTER_SIZE):
             # Validate the original bytes, never crop a landscape/still into
             # a fake portrait. Nearly square legitimate film covers remain
             # acceptable; logos and tiny episode thumbnails are not VOD art.
             ratio=1.0 if size==SERIES_POSTER_SIZE else 1.08
-            if image.width>image.height*ratio or image.width<64 or image.height<96:return None
+            if real_w>real_h*ratio or real_w<64 or real_h<96:return None
+        # Capa JPEG já no tamanho da grade: entrega os bytes originais
+        # (qualidade máxima, sem recompressão nem custo de CPU que
+        # enfileirava as outras capas). Só sem rotação EXIF pendente.
+        if (mime=='image/jpeg' and orientation in (None,1)
+                and real_w<=int(size[0]*1.2) and real_h<=int(size[1]*1.2)
+                and len(data)<=MAX_RESULT):
+            return data
+        # Decode JPEG já reduzido: capa 2000x3000 não precisa virar
+        # bitmap inteiro para gerar 480x720 (CPU da fila de capas).
+        try:opened.draft('RGB',(size[0]*2,size[1]*2))
+        except Exception:pass
+        image=ImageOps.exif_transpose(opened)
         image.thumbnail(size,Image.Resampling.LANCZOS,reducing_gap=2)
         output=BytesIO()
         # JPEG travels more reliably across older TVs and strips source metadata.
-        rgb=image.convert('RGB')
+        # Transparência compõe sobre o fundo escuro do card, não preto puro.
+        if image.mode in ('RGBA','LA','PA') or (image.mode=='P' and 'transparency' in image.info):
+            rgba=image.convert('RGBA')
+            rgb=Image.new('RGB',rgba.size,(21,21,34))
+            rgb.paste(rgba,mask=rgba.split()[3])
+        else:
+            rgb=image.convert('RGB')
         # Higher definition for normal photos; pathological noisy images still
         # fit the hard wire cap without converting them into a missing cover.
         for factor in (1,.8,.6):
             if factor!=1:
                 rgb.thumbnail((max(1,int(size[0]*factor)),max(1,int(size[1]*factor))),Image.Resampling.LANCZOS,reducing_gap=2)
-            for quality in (86,80,72,64):
+            for quality in (90,86,80,72):
                 output.seek(0);output.truncate()
                 rgb.save(output,'JPEG',quality=quality,optimize=False,progressive=False)
                 if 0<output.tell()<=MAX_RESULT:return output.getvalue()
@@ -257,11 +325,11 @@ class ArtworkDisk:
 
     def trim(self,db,keep=None):
         count,total=db.execute('SELECT COUNT(*),COALESCE(SUM(COALESCE(length(jpeg),0)+length(protected)),0) FROM artwork').fetchone()
-        if count<=4096 and total<=self.max_bytes:return
+        if count<=32768 and total<=self.max_bytes:return
         victims=[]
         for ticket,weight in db.execute('SELECT ticket,COALESCE(length(jpeg),0)+length(protected) FROM artwork WHERE ticket<>? ORDER BY touched,ticket',(keep or '',)):
             victims.append((ticket,));count-=1;total-=weight
-            if count<=4000 and total<=self.max_bytes*9//10:break
+            if count<=30000 and total<=self.max_bytes*9//10:break
         db.executemany('DELETE FROM artwork WHERE ticket=?',victims)
 
     def issue(self,url,size,scope,credentials):
@@ -321,10 +389,15 @@ class ArtworkDisk:
 
 
 class ArtworkThumbs:
-    def __init__(self, *, capacity=1024, bytes_limit=8*1024*1024, fetch=None, clock=time.monotonic, persistent_path=None, stamp=None, disk_bytes=None):
+    def __init__(self, *, capacity=4096, bytes_limit=16*1024*1024, fetch=None, clock=time.monotonic, persistent_path=None, stamp=None, disk_bytes=None):
         self.lock=threading.Lock()
-        self.slots=threading.BoundedSemaphore(5)
-        self.admitted=threading.BoundedSemaphore(12)
+        # Antes: 5 slots + 12 admitidos; uma rajada de 120 capas
+        # (grade + aquecimento + detalhes) recebia 108x 503 imediato
+        # e o cliente marcava a capa como perdida. Fila maior com
+        # espera limitada absorve a rajada sem derrubar o host.
+        self.slots=threading.BoundedSemaphore(8)
+        self.admitted=threading.BoundedSemaphore(48)
+        self.host_cooldown={}
         self.tickets=OrderedDict()
         self.by_content={}
         self.cache=OrderedDict()
@@ -411,7 +484,7 @@ class ArtworkThumbs:
                 if previous:self.used-=len(previous[2] or b'')
                 self.cache[key]=(self.clock()+CACHE_AGE,200,disk_result)
                 self.used+=len(disk_result)
-                while self.used>self.bytes_limit or len(self.cache)>96:
+                while self.used>self.bytes_limit or len(self.cache)>256:
                     self.used-=len(self.cache.popitem(last=False)[1][2] or b'')
             return 200,disk_result
         with self.lock:
@@ -428,7 +501,7 @@ class ArtworkThumbs:
         response=(503,None)
         acquired=False
         try:
-            acquired=self.slots.acquire(timeout=2.5)
+            acquired=self.slots.acquire(timeout=6)
             if acquired:
                 try:response=self._convert(url,size,credentials)
                 except ImportError:
@@ -442,7 +515,7 @@ class ArtworkThumbs:
                     with self.lock:
                         self.cache[key]=(self.clock()+ttl,status,result)
                         self.used+=len(result or b'')
-                        while self.used>self.bytes_limit or len(self.cache)>96:
+                        while self.used>self.bytes_limit or len(self.cache)>256:
                             self.used-=len(self.cache.popitem(last=False)[1][2] or b'')
             return response
         finally:
@@ -474,9 +547,27 @@ class ArtworkThumbs:
     def _convert(self,url,size,credentials):
         target=provider_url(url,credentials,tmdb=True)
         if not target:return 502,None
+        # Host que responde 429 repetido entra em cooldown: insistir
+        # em todas as capas do mesmo host só prolonga o bloqueio.
+        # Um 429 isolado não bloqueia a capa alternativa do mesmo
+        # host. 429 não é cacheado como falha da capa; o cliente
+        # tenta de novo com backoff depois do Retry-After.
+        with self.lock:
+            row=self.host_cooldown.get(target.hostname)
+            if row and row[0]>self.clock():return 429,None
+            if row and row[0] and row[0]<=self.clock():
+                self.host_cooldown.pop(target.hostname,None)
         try:
             raw=self.fetch(target) if self.fetch is not None else download(target,credentials)
         except ArtworkFailure as error:
+            if error.status==429:
+                wait=error.retry_after if isinstance(error.retry_after,(int,float)) and error.retry_after>0 else 15
+                with self.lock:
+                    if len(self.host_cooldown)>=256:self.host_cooldown.clear()
+                    until,strikes,last=self.host_cooldown.get(target.hostname,(0,0,0))
+                    strikes=strikes+1 if self.clock()-last<60 else 1
+                    until=self.clock()+min(wait,300) if strikes>=3 else 0
+                    self.host_cooldown[target.hostname]=(until,strikes,self.clock())
             return error.status,None
         except (OSError,TimeoutError,http.client.HTTPException):
             # Temporary transport loss cannot authorize a different poster.
@@ -485,7 +576,7 @@ class ArtworkThumbs:
             # Invalid DNS/authority or malformed response. Never log secrets.
             return 502,None
         try:
-            if not raw or len(raw[0])>MAX_INPUT or (raw[1] not in FORMATS and raw[1]!='application/octet-stream'):
+            if not raw or len(raw[0])>MAX_INPUT or (raw[1] not in FORMATS and raw[1]!='application/octet-stream' and not str(raw[1]).startswith('image/')):
                 return 502,None
             result=resize(*raw,size)
             return (200,result) if result else (502,None)
