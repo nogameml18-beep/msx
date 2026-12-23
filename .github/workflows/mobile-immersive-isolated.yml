@@ -10,9 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 62ccee6381aff3391f37fa59380b75a4eacd26ad
+          ref: 2dad9166081d1b887b04425a61919e9421f33d61
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = "c53dd1675933c8e38a7c7aef5f8c4437ec678ed8"
+      - run: test "$(git rev-parse HEAD^{tree})" = "710da02441b2b687cdf4902ef85a36e134933481"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -34,9 +34,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 62ccee6381aff3391f37fa59380b75a4eacd26ad
+          ref: 2dad9166081d1b887b04425a61919e9421f33d61
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = "c53dd1675933c8e38a7c7aef5f8c4437ec678ed8"
+      - run: test "$(git rev-parse HEAD^{tree})" = "710da02441b2b687cdf4902ef85a36e134933481"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
