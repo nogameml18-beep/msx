@@ -75,7 +75,8 @@ jobs:
         with:
           node-version: '22'
       - run: sh build_media_assets.sh
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
       - run: python -m unittest -v test_admin_multiplatform test_admin_catalog_retry test_credit_history test_credits test_customer_whatsapp test_monthly_only test_mac_admin_protection test_panel_mac_form test_catalog_api test_secure_backup test_docker_runtime
       - run: |
           for test in test_*.cjs; do echo "$test"; node "$test" || exit 1; done
