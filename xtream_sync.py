@@ -430,6 +430,14 @@ def _normalized(kind,row,names,adults,category):
             'container_extension','tmdb_id','cast','actors','director','resolution','width','height',
             'video_codec','audio_codec')
     core={key:row[key] for key in fields if key in row}
+    if kind=='live':
+        # Snapshot preserva a identidade EPG da lista: sem
+        # epg_channel_id/tvg_name o fallback XMLTV enfraquece e o
+        # canal so casa por nome generico.
+        for key in ('epg_channel_id','tvg_name','tvg_id'):
+            value=row.get(key)
+            if isinstance(value,(str,int)) and str(value).strip():
+                core[key]=str(value).strip()[:512]
     if adult_metadata(row):core['is_adult']=True
     if kind!='live':
         # Preserve the same optional native playback hints, not arbitrary

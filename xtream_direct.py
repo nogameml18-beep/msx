@@ -1334,9 +1334,9 @@ class XtreamDirect:
             return result
 
         def future(rows):return any(row['start']>now for row in rows)
-        warmed=[]
+        warmed=[];diagnostics={}
         if self.xmltv_sources:
-            warmed=[labels(row,zone) for row in self._xmltv_programs(owner,revision,source,item,now,cached_only=True)
+            warmed=[labels(row,zone) for row in self._xmltv_programs(owner,revision,source,item,now,diagnostics=diagnostics,cached_only=True)
                     if row['start']<day_end and row['end']>day_start]
         ready=(any(row['start']<=now<row['end'] for row in warmed)
                and future([row for row in warmed if row['start']<midnight[1]])
@@ -1351,7 +1351,7 @@ class XtreamDirect:
         if not ready and (not any(row['start']<=now<row['end'] for row in full+short+xml)
             or not future([row for row in full+short+xml if row['start']<midnight[1]])
             or count>=2 and not any(row['end']>midnight[1] for row in full+short+xml)):
-            xml=[labels(row,zone) for row in self._xmltv_programs(owner,revision,source,item,now)
+            xml=[labels(row,zone) for row in self._xmltv_programs(owner,revision,source,item,now,diagnostics=diagnostics)
                  if row['start']<day_end and row['end']>day_start]
         unique={}
         for program in full+short+xml:
@@ -1371,6 +1371,15 @@ class XtreamDirect:
                 'date':(date+timedelta(days=n)).isoformat(),'day_start':start,'day_end':end,'now':now,
                 'future_available':has_future,'programs':rows}
         result=view_day(0)
+        # Drawer Programacao Hoje/Amanha tambem loga o reason seguro
+        # (sem URL/credencial), como preview/grade/fullscreen.
+        _log=_LOG.info if programs else _LOG.warning
+        _log('epg_match channel=%r feeds=%s tvg_id=%r rank=%s rows=%s '
+             'reason=%s source=xtream_day',
+             str(item.get('name') or '')[:60],
+             diagnostics.get('feeds',1),bool(diagnostics.get('tvg_id')),
+             diagnostics.get('rank',0),len(programs),
+             'ok' if programs else diagnostics.get('reason','no_match'))
         if count>=2:
             result['days']=[]
             for offset in range(count):

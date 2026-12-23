@@ -730,10 +730,14 @@ class CatalogJobs:
             except (OSError,ValueError,RuntimeError,sqlite3.Error):pass
         return self._direct_guide_feeds(owner,revision,source)
 
-    def warm_playlist_guide(self,owner,revision):
+    def warm_playlist_guide(self,owner,revision,window_start=None):
         # Schedule pre-indexing once per selected revision/window, not per channel.
+        # A chave inclui a janela: restart ou virada de janela (21h
+        # Bahia) reaquece mesmo com warm recente da janela anterior.
         if self.stop.is_set():return False
-        key=(owner,revision)
+        if window_start is None:
+            window_start=(int(time.time())//86400-1)*86400
+        key=(owner,revision,window_start)
         with self._guide_warm_lock:
             now=time.monotonic()
             if key in self._guide_warming or len(self._guide_warming)>=2 or self._guide_warm_recent.get(key,0)>now:return False
@@ -743,6 +747,7 @@ class CatalogJobs:
                     active=self._active(db,owner)
                     return bool(active and active['id']==revision)
             def work():
+                answered=True
                 try:
                     if not valid():return
                     with self.store.connect() as db:
@@ -760,14 +765,15 @@ class CatalogJobs:
                     elif not feeds:
                         feeds=self._recover_guide_sources(owner,revision,storage,revalidate_empty=feeds is not None)
                     if feeds and valid():
-                        start=(int(time.time())//86400-1)*86400
-                        self.xmltv.prefetch(owner,revision,feeds,start,start+10*86400,valid=valid)
+                        answered=self.xmltv.prefetch(owner,revision,feeds,window_start,window_start+10*86400,valid=valid)
                 except (OSError,ValueError,RuntimeError,sqlite3.Error):
                     pass  # Optional guide failure must never block the authorized catalogue.
                 finally:
                     with self._guide_warm_lock:
                         self._guide_warming.pop(key,None)
-                        self._guide_warm_recent[key]=time.monotonic()+60
+                        # Falha de fetch (cooldown/erro) revalida logo;
+                        # warm ok nao repete por 60s.
+                        self._guide_warm_recent[key]=time.monotonic()+(60 if answered else 10)
                         self._guide_warm_recent.move_to_end(key)
                         while len(self._guide_warm_recent)>128:self._guide_warm_recent.popitem(last=False)
             worker=threading.Thread(target=work,name='wv-guide-warm',daemon=True)
@@ -809,6 +815,13 @@ class CatalogJobs:
             sources=self._recover_guide_sources(
                 owner,revision,storage,revalidate_empty=True)
         now=int(time.time() if now is None else now)
+        if cached_only:
+            # Grade so le cache, mas dispara o warm (deduplicado por
+            # revisao/janela) da fonte cadastrada na lista: restart ou
+            # virada de janela nao zera a grade ate abrir o preview.
+            start=(now//86400-1)*86400
+            with contextlib.suppress(Exception):
+                self.warm_playlist_guide(owner,revision,window_start=start)
         zone=viewer_zone(timezone_name,offset_minutes)
         # Cache a fixed UTC week-shaped window even when consecutive requests
         # have different seconds; slice the real rows to viewer-local days.
@@ -1251,7 +1264,7 @@ class CatalogJobs:
                 DO UPDATE SET revision=excluded.revision,payload=excluded.payload""",
                        (job['id'],revision,json.dumps(fold.payload(),ensure_ascii=False,separators=(',',':'))))
 
-    def publish_activation(self,db,device,staged,url):
+    def publish_activation(self,db,device,staged,url,epg_sources=None):
         """Called only with the license DB transaction and attached catalog."""
         if db.execute("SELECT 1 FROM media.import_jobs WHERE owner=? AND state IN ('queued','running')",
                       (device,)).fetchone():
@@ -1274,6 +1287,18 @@ class CatalogJobs:
             DO UPDATE SET revision=excluded.revision,source=excluded.source""",(device,revision,source))
         db.execute("""INSERT INTO media.device_playlist_choice VALUES (?,?)
             ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist""",(device,device))
+        if epg_sources is not None:
+            # Ativacao sincrona pelo painel: captura url-tvg/x-tvg-url
+            # (ou xmltv.php derivado do get.php) do cabecalho da lista
+            # enviada, cifrado como na importacao assincrona. Lista sem
+            # guia grava [] real, sem fonte inventada.
+            valid=[]
+            for guide_url in epg_sources:
+                try:validate_url(guide_url)
+                except ValueError:continue
+                valid.append(guide_url)
+            db.execute('INSERT OR REPLACE INTO media.catalog_epg_sources VALUES (?,?)',
+                (row[0],self.vault.seal(json.dumps(valid),'epg:'+device+':'+revision)))
 
     def detach_playlist(self,device):
         with self.store.connect() as db:

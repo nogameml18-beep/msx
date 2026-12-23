@@ -7461,9 +7461,10 @@ function liveUnifiedGrid(c){
    if(priority&&entry.promise){var queued=gradeQueue.findIndex(function(j){return j.entry===entry});if(queued>=0){var task=gradeQueue.splice(queued,1)[0];task.priority=true;gradeQueue.unshift(task)}}
    return entry.promise||Promise.resolve(entry.rows)
   }
-  // Visible M3U rows read ONLY the already downloaded feed index. They
-  // never independently download XMLTV or recover legacy header metadata.
-  if(!priority&&!item.direct&&!m3uGuideWarmed)return Promise.resolve([]);
+  // Grade M3U le so o indice (cached_only), mas o pedido dispara o
+  // warm da fonte da lista no servidor: restart/virada de janela nao
+  // zera a grade ate abrir o preview, e vazia revalida em 12s.
+  // Mesma fonte no Android e no MSX (catalog/epg).
   var keys=Object.keys(gradeEpg);if(keys.length>=100){keys.filter(function(key){return !gradeEpg[key].promise}).sort(function(a,b){return gradeEpg[a].at-gradeEpg[b].at}).slice(0,keys.length-90).forEach(function(key){delete gradeEpg[key]})}
   entry={rows:[],at:t,cachedOnly:!priority&&!item.direct};gradeEpg[groupKey]=entry;
   entry.promise=new Promise(function(done){var task={key:groupKey,item:item,entry:entry,done:done,priority:priority};if(priority)gradeQueue.unshift(task);else gradeQueue.push(task)});
@@ -7474,7 +7475,7 @@ function liveUnifiedGrid(c){
    var job=gradeQueue.shift();if(!job.priority&&Date.now()-gradeSince>=60000){gradeSince=Date.now();gradeCount=0}
    if(!job.priority&&gradeCount>=22){job.entry.promise=null;job.done([]);delete gradeEpg[job.key];continue}
    if(!job.priority)gradeCount++;gradeBusy++;
-   (function(j){liveGuideRequest(j.item,j.entry.cachedOnly?{cached_only:true}:null,8000,gradeController&&gradeController.signal).then(normalizeLiveInfo,function(){return []}).then(function(rows){gradeBusy--;j.entry.rows=rows;j.entry.at=Date.now();j.entry.promise=null;j.done(rows);if(valid())pumpGradeEpg()})})(job)
+   (function(j){liveGuideRequest(j.item,j.entry.cachedOnly?{cached_only:true}:null,8000,gradeController&&gradeController.signal).then(normalizeLiveInfo,function(){return []}).then(function(rows){gradeBusy--;j.entry.rows=rows;j.entry.at=Date.now();j.entry.promise=null;j.done(rows);if(valid()){pumpGradeEpg();if(!rows.length&&j.entry.cachedOnly&&!playing)setTimeout(scheduleRows,12500)}})})(job)
   }
  }
  function paintRow(b){
@@ -7490,7 +7491,7 @@ function liveUnifiedGrid(c){
    Array.prototype.forEach.call(channels.querySelectorAll('.channelButton'),function(button){
     if(!button._wvGroup)return;var r=button.getBoundingClientRect();if(r.bottom<=frame.top||r.top>=frame.bottom)return;
     var group=button._wvGroup,row=group.selected||group.primary,entry=gradeEpg[itemKey(row)];paintRow(button);
-    if(!row.direct&&!m3uGuideWarmed||selected&&selected.key===group.key||count>=8||entry&&(entry.promise||clock-entry.at<60000))return;
+    if(selected&&selected.key===group.key||count>=8||entry&&(entry.promise||clock-entry.at<60000))return;
     count++;gradeRequest(group.key,row,false).then(function(){if(valid()&&button.isConnected&&button._wvGroup.key===group.key)paintRow(button)})
    });
    if(count>=8)scheduleRows()
@@ -15000,6 +15001,7 @@ class Handler(BaseHTTPRequestHandler):
             return row
         staged=None
         published=False
+        guide_sources=[]
         deletion_revision=catalog.primary_deletion_revision(code) if url and catalog else None
         if url:
             with connect() as db:
@@ -15036,6 +15038,7 @@ class Handler(BaseHTTPRequestHandler):
                         scope=final.scheme+'://'+final.hostname.lower()+':'+str(final_port)
                         staged=catalog.store.import_stream(code,stream,lambda _:catalog.check_space(),
                             scope=scope,stage_only=True,source_url=actual,
+                            epg_sources=guide_sources.extend,
                             stage_guard=lambda db:catalog.require_primary_deletion_revision(db,code,deletion_revision))
                 except Exception as e:
                     failure=catalog._import_error_code(e)
@@ -15056,7 +15059,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not replayed:
                     if staged:
                         self.check_reseller_catalog_url(identity,url,c)
-                        catalog.publish_activation(c,code,staged,url)
+                        catalog.publish_activation(c,code,staged,url,epg_sources=guide_sources)
                     elif not (catalog and catalog.has_saved_playlist(c,code)) and not (
                         row['legacy'] and (not catalog or not c.execute(
                             'SELECT 1 FROM media.removed_primary WHERE device=?',(code,)).fetchone())):
@@ -15075,6 +15078,12 @@ class Handler(BaseHTTPRequestHandler):
                     except sqlite3.Error:
                         pass  # recover() handles abandoned loading versions at startup.
                 catalog.wake.set()
+                if published:
+                    # Aquece o EPG da lista recem-publicada (url-tvg/
+                    # xmltv.php capturados na ativacao) sem bloquear a
+                    # resposta do painel.
+                    with suppress(Exception):
+                        catalog.warm_playlist_guide(code,staged['version'])
 
     def read_body(self,limit):
         lengths=self.headers.get_all('Content-Length',[])
