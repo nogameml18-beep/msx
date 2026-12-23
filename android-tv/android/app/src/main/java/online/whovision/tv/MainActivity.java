@@ -9,11 +9,16 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private boolean backPending;
+    private boolean liveFullscreen;
+    private int priorBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT;
 
     static boolean isTelevision(Context context) {
         UiModeManager manager = context.getSystemService(UiModeManager.class);
@@ -38,7 +43,7 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    private static boolean allowedTvPage(String url) {
+    static boolean allowedTvPage(String url) {
         if (url == null) return false;
         Uri page = Uri.parse(url);
         int port = page.getPort();
@@ -47,6 +52,43 @@ public class MainActivity extends BridgeActivity {
             && (port == -1 || port == 443) && page.getUserInfo() == null
             && "/tv".equals(page.getPath())
             && !"msx".equals(page.getQueryParameter("from"));
+    }
+
+    // A real Android window mode, not a CSS-rotated portrait WebView.
+    // The bridge only allows the trusted main /tv document on phones.
+    void setLiveFullscreen(boolean enabled) {
+        if (isFinishing() || isDestroyed() || isTelevision(this) || liveFullscreen == enabled) return;
+        WebView web = getBridge() == null ? null : getBridge().getWebView();
+        if (enabled && (web == null || !allowedTvPage(web.getUrl()))) return;
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (enabled) priorBarsBehavior = controller.getSystemBarsBehavior();
+        liveFullscreen = enabled;
+        setRequestedOrientation(enabled ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        if (enabled) {
+            applyLiveWindowMode();
+        } else {
+            controller.setSystemBarsBehavior(priorBarsBehavior);
+            controller.show(WindowInsetsCompat.Type.systemBars());
+        }
+    }
+
+    private void applyLiveWindowMode() {
+        if (!liveFullscreen || isTelevision(this)) return;
+        WebView web = getBridge() == null ? null : getBridge().getWebView();
+        if (web == null || !allowedTvPage(web.getUrl())) {
+            setLiveFullscreen(false);
+            return;
+        }
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        controller.hide(WindowInsetsCompat.Type.systemBars());
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && liveFullscreen) applyLiveWindowMode();
     }
 
     private void sendBackToPage() {

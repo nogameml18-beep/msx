@@ -21,6 +21,15 @@ import java.util.Set;
 
 @CapacitorPlugin(name = "Playback")
 public class PlaybackPlugin extends Plugin {
+    static final String LIVE_WINDOW_SCRIPT = """
+        api.setLiveFullscreen = enabled => {
+            if (typeof enabled !== 'boolean') return false;
+            window.wvLiveWindow.postMessage(enabled ? 'enter' : 'exit');
+            return true;
+        };
+        // A new top-level document always starts in the normal phone layout.
+        api.setLiveFullscreen(false);
+        """;
     private AppUpdater updater;
     private JavaScriptReplyProxy pending;
     private long playbackLaunch;
@@ -133,6 +142,16 @@ public class PlaybackPlugin extends Plugin {
                     || uri.getHost() == null || uri.getUserInfo() != null) return;
                 getActivity().startActivity(new Intent(getActivity(), PlayerActivity.class).setData(uri));
             });
+        if (canMessage && !MainActivity.isTelevision(getContext()))
+            WebViewCompat.addWebMessageListener(web, "wvLiveWindow", origins,
+                (view, message, origin, mainFrame, reply) -> {
+                    if (!mainFrame || message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING
+                            || !MainActivity.allowedTvPage(view.getUrl())) return;
+                    String mode = message.getData();
+                    if (!"enter".equals(mode) && !"exit".equals(mode)) return;
+                    if (getActivity() instanceof MainActivity activity && !MainActivity.isTelevision(activity))
+                        activity.setLiveFullscreen("enter".equals(mode));
+                });
         if (canMessage) installPlayer(web, origins);
         String version = "{versionCode:" + BuildConfig.VERSION_CODE
             + ",versionName:" + org.json.JSONObject.quote(BuildConfig.VERSION_NAME)
@@ -177,6 +196,7 @@ public class PlaybackPlugin extends Plugin {
                     return true;
                 };
                 """ : "")
+            + (canMessage && !MainActivity.isTelevision(getContext()) ? LIVE_WINDOW_SCRIPT : "")
             + update
             + "api.getDeviceMac = function getDeviceMac(){return " + mac + ";};"
             + "api.getPlatform = function getPlatform(){return " + platform + ";};}"
