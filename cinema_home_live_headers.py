@@ -86,7 +86,7 @@ body.wv-mobile-portrait.wvUnifiedLive:not(.wvUnifiedMenu) .stage>.top{
 body.wv-mobile-portrait.wvUnifiedLive.wvLiveHeaderPeek .stage>.top{
  transform:none;pointer-events:auto}
 body.wv-mobile-portrait.wvUnifiedLive .stage{padding-top:0!important}
-body.wvPhoneDevice.wvUnifiedLive .wvUnifiedShell aside .wvLiveContextAside,
+body.wvPhoneDevice.wvUnifiedLive .wvLiveContextAside,
 body.wv-mobile-portrait.wvUnifiedLive .wvLiveContext{display:none!important}
 /* ===== Icones premium no lugar dos botoes textuais (mobile) ===== */
 body.wv-mobile-portrait.wvUnifiedLive .wvUnifiedShell .wvUnifiedActions{
@@ -128,7 +128,21 @@ RUNTIME = """
 /* Home/Ao Vivo/headers premium mobile. ES5, sem blur. */
 (function(){
  function phone(){
-  try{return typeof wvIsMobile==='function'&&wvIsMobile()}catch(e){return false}
+  /* wvIsMobile vive no IIFE do script principal: sem o export
+     window.wvIsMobile (apply abaixo) este runtime nunca a via e
+     wvPhoneDevice/icones/fullscreen nunca ligavam. Deteccao
+     propria robusta como segunda via, valida em paisagem. */
+  try{
+   if(document.body.classList.contains('wvPhoneDevice'))return true;
+   if(typeof window.wvIsMobile==='function'&&window.wvIsMobile())
+    return true;
+   var ua=navigator.userAgent||'';
+   var tv=/(?:Smart[ -]?TV|Android TV|Google TV|Tizen|Web0S|WebOS|NetCast|HbbTV|\\bAFT\\w*)/i.test(ua);
+   var coarse=!!(window.matchMedia&&
+    matchMedia('(pointer: coarse)').matches);
+   var small=Math.min(window.innerWidth||0,window.innerHeight||0)<=900;
+   return !tv&&coarse&&small;
+  }catch(e){return false}
  }
  /* Aparelho sticky: a classe mobile cai ao girar para paisagem;
     wvPhoneDevice mantem as regras de fullscreen estaveis. */
@@ -217,7 +231,8 @@ RUNTIME = """
   }
   /* VOLTAR menu some no mobile (retorno por gesto/botao/nav). */
   Array.prototype.forEach.call(
-   document.querySelectorAll('.wvUnifiedShell aside button'),function(b){
+   document.querySelectorAll(
+    '.wvLiveContextAside button,.wvUnifiedShell aside button'),function(b){
     if(/VOLTAR/i.test(b.textContent||''))b.style.display='none';
    });
   /* OSD: rotulo textual vira aria-label (so icone visivel). */
@@ -293,6 +308,17 @@ def _once(html, old, new):
 def apply(html):
     html = _once(html, '</head>', STYLE + '</head>')
     html = _once(html, '</body>', RUNTIME + '</body>')
+
+    # wvIsMobile vive no IIFE do script principal; os runtimes
+    # anexados em </body> nao a enxergam sem export. Sem isto,
+    # wvPhoneDevice/icones/fullscreen mobile nunca ligavam
+    # (video do usuario pos-#189: botoes textuais + vertical).
+    html = _once(
+        html,
+        "function wvIsMobile(){return !!(wvPhoneQuery&&wvPhoneQuery.matches)}",
+        "function wvIsMobile(){return !!(wvPhoneQuery&&wvPhoneQuery.matches)}"
+        "window.wvIsMobile=wvIsMobile;",
+    )
 
     # --- Home nunca trava sem uma lane (retry longo + revalidacao) ---
     html = _once(

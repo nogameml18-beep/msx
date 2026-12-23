@@ -32,6 +32,15 @@ class BundleTests(unittest.TestCase):
             self.assertNotIn(marker, self.legacy)
         self.assertNotIn('backdrop-filter', cinema_fullscreen_osd.STYLE)
 
+    def test_mobile_detection_exported_to_attached_runtimes(self):
+        # Causa raiz pos-#189: wvIsMobile vive no IIFE principal e
+        # os runtimes em </body> nunca a viam; wvPhoneDevice,
+        # icones e fullscreen mobile nunca ligavam no aparelho.
+        self.assertIn('window.wvIsMobile=wvIsMobile', self.tv)
+        self.assertIn('window.wvIsMobile=wvIsMobile', self.cinema)
+        self.assertNotIn('window.wvIsMobile', self.legacy)
+        self.assertIn('.wvLiveContextAside button', self.tv)
+
     def test_build_hash_embedded(self):
         self.assertIn('content="%s"' % server.TV_BUILD, self.tv)
         self.assertIn('content="%s"' % server.MSX_CINEMA_BUILD, self.cinema)
@@ -52,6 +61,16 @@ class BundleTests(unittest.TestCase):
         self.assertIn('setOrientation', runtime)
         self.assertIn('wvFsLandscape', cinema_fullscreen_osd.STYLE)
         self.assertIn('rotate(90deg)', cinema_fullscreen_osd.STYLE)
+        # Geometria de paisagem no elemento girado + fundo sem
+        # lista/nav/header vazando (video 22:24: titulo gigante,
+        # EPG cortado, letterbox vertical).
+        style = cinema_fullscreen_osd.STYLE
+        self.assertIn('#play.wvFsLandscape .wvLiveFullHead .wvLiveName',
+                      style)
+        self.assertIn('font-size:26px', style)
+        self.assertIn('body.wvPhoneDevice.wvFsActive .mobileNav', style)
+        self.assertIn('#play.wvFsFill', style)
+        self.assertIn('width:100vh;height:100vw', style)
         self.assertIn('screen.orientation.unlock()', runtime)
         # Nosso runtime roda depois do anterior e substitui as funcoes.
         self.assertGreater(self.tv.rindex('wvMobileEnterFull=function'),
@@ -142,7 +161,9 @@ class HttpTests(unittest.TestCase):
 HARNESS = r"""
 const order=[];const handlers={};
 function classList(){const s=new Set();return{
- add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c)}}
+ add:(...cs)=>cs.forEach(c=>s.add(c)),
+ remove:(...cs)=>cs.forEach(c=>s.delete(c)),
+ contains:c=>s.has(c)}}
 const play={id:'play',tagName:'SECTION',classList:classList(),
  contains:n=>n===video||n===button||n===play,
  requestFullscreen:function(){order.push('fs');
@@ -150,6 +171,12 @@ const play={id:'play',tagName:'SECTION',classList:classList(),
 const video={id:'video',tagName:'VIDEO',parentNode:play,paused:false,
  error:null,readyState:4,play:()=>Promise.resolve()};
 const button={id:'wvLiveFavorite',tagName:'BUTTON',parentNode:play};
+function textBtn(text){return{tagName:'BUTTON',textContent:text,
+ classList:classList(),attrs:{},style:{},
+ setAttribute(k,v){this.attrs[k]=v}}}
+const previewBtns=[textBtn('☆ Favoritar'),textBtn('Guia do dia'),
+ textBtn('Tela cheia'),textBtn('Buscar')];
+const voltarBtn=textBtn('VOLTAR menu');
 const options={id:'wvLiveOptions',attrs:{},
  removeAttribute(k){delete this.attrs[k]},
  setAttribute(k,v){this.attrs[k]=v}};
@@ -166,6 +193,8 @@ global.document={body:{classList:classList()},hidden:false,
  fullscreenElement:null,webkitFullscreenElement:null,
  getElementById:id=>({play:play,video:video,wvLiveOptions:options}[id]||null),
  querySelector:()=>button,
+ querySelectorAll:sel=>sel.indexOf('wvUnifiedActions')>=0
+  ?previewBtns:[voltarBtn],
  addEventListener:(t,f)=>{handlers[t]=f},
  exitFullscreen:()=>{order.push('exitfs');
   document.fullscreenElement=null;return Promise.resolve()}};
@@ -174,7 +203,7 @@ global.location={pathname:'/tv',search:'?from=msx',
  replace:u=>order.push('replace:'+u)};
 const store={};
 global.sessionStorage={getItem:k=>store[k]||null,
- setItem:(k,v)=>{store[k]=v}};
+ setItem:(k,v)=>{store[k]=v},removeItem:k=>{delete store[k]}};
 global.XMLHttpRequest=function(){};
 XMLHttpRequest.prototype.open=function(m,u){this.url=u};
 XMLHttpRequest.prototype.setRequestHeader=function(){};
@@ -185,14 +214,34 @@ XMLHttpRequest.prototype.send=function(){
 __RUNTIME__
 function assert(cond,msg){if(!cond){console.error('FAIL '+msg);process.exit(1)}}
 (async()=>{
+ /* Icones do preview + VOLTAR menu fora, sem depender de
+    wv-mobile-portrait/wvUnifiedLive. */
+ assert(previewBtns.every(b=>b.classList.contains('wvIconBtn')),
+  'botoes textuais viram icones');
+ assert(previewBtns[2].attrs['aria-label']==='Tela cheia',
+  'rotulo acessivel mantido');
+ assert(voltarBtn.style.display==='none','VOLTAR menu some no celular');
  window.wvMobileEnterFull();
+ /* Paisagem forcada IMEDIATA em retrato (400x800), sem esperar
+    lock rejeitar nem timeout: nada de letterbox vertical. */
+ assert(play.classList.contains('wvFsLandscape'),
+  'paisagem imediata em retrato');
+ assert(play.classList.contains('wvFsFill'),'fundo 100% video');
+ assert(document.body.classList.contains('wvFsActive'),
+  'UI de fundo escondida');
  await new Promise(r=>setTimeout(r,50));
  assert(order[0]==='fs'&&order[1]==='lock:landscape',
   'lock depois do fullscreen: '+order.join(','));
  assert(play.classList.contains('wvOsdTouch'),'OSD visivel ao entrar');
- await new Promise(r=>setTimeout(r,600));
+ /* Aparelho girou de verdade: rotacao CSS sai sozinha. */
+ global.innerWidth=800;global.innerHeight=400;
+ handlers.resize();
+ assert(!play.classList.contains('wvFsLandscape'),
+  'rotacao sai quando paisagem real');
+ global.innerWidth=400;global.innerHeight=800;
+ handlers.resize();
  assert(play.classList.contains('wvFsLandscape'),
-  'fallback paisagem em retrato');
+  'retrato de novo volta a girar');
  handlers.click({target:video});
  assert(!play.classList.contains('wvOsdTouch'),'toque esconde OSD');
  handlers.click({target:video});
@@ -201,9 +250,12 @@ function assert(cond,msg){if(!cond){console.error('FAIL '+msg);process.exit(1)}}
  assert(play.classList.contains('wvOsdTouch'),'icone mantem OSD');
  window.wvMobileExitFull();
  assert(!play.classList.contains('wvFsLandscape'),'sair remove rotacao');
+ assert(!play.classList.contains('wvFsFill'),'sair restaura preview');
+ assert(!document.body.classList.contains('wvFsActive'),
+  'sair restaura UI');
  assert(order.includes('unlock')&&order.includes('exitfs'),
   'sair restaura orientacao: '+order.join(','));
- handlers.visibilitychange();
+ await new Promise(r=>setTimeout(r,450));
  assert(order.includes('replace:/tv?v=abcdef0123&from=msx'),
   'bundle novo recarrega versionado: '+order.join(','));
  console.log('OK '+order.join(','));
