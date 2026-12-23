@@ -11,9 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '3e98f02f0a1938cd9da27da87ce6bbedb7ddabde'
+          ref: 'cd58e262759a7998b877f5fc562184a9442bec56'
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = '0a449e76fc56e60ea98534eb3085ead2595943be'
+      - run: test "$(git rev-parse HEAD^{tree})" = 'c38ec1c9ea96ac1fbc3c994d117a931b6f042fe7'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -39,8 +39,8 @@ jobs:
           - ref: '3a2794668d6660a5e3112aefafe8492807c2fb7c'
             tree: 'ef77f86978c0545c721fc0cd772624f372ae0e2d'
             label: baseline
-          - ref: '3e98f02f0a1938cd9da27da87ce6bbedb7ddabde'
-            tree: '0a449e76fc56e60ea98534eb3085ead2595943be'
+          - ref: 'cd58e262759a7998b877f5fc562184a9442bec56'
+            tree: 'c38ec1c9ea96ac1fbc3c994d117a931b6f042fe7'
             label: premium
     name: Existing browser (${{ matrix.label }})
     steps:
@@ -65,9 +65,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '3e98f02f0a1938cd9da27da87ce6bbedb7ddabde'
+          ref: 'cd58e262759a7998b877f5fc562184a9442bec56'
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD^{tree})" = '0a449e76fc56e60ea98534eb3085ead2595943be'
+      - run: test "$(git rev-parse HEAD^{tree})" = 'c38ec1c9ea96ac1fbc3c994d117a931b6f042fe7'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
