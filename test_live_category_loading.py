@@ -65,7 +65,7 @@ class LiveCategoryLoadingTests(unittest.TestCase):
                 if mobile:
                     page.locator('#mobileNav [data-nav=live]').tap()
                     trigger=page.locator('.wvLivePhoneFilters button').first
-                    expect(trigger).to_have_text('Todos',timeout=15000)
+                    expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('Todos',timeout=15000)
                     expect(page.get_by_role('button',name='Canal Real 01')).to_be_visible()
                     self.assertLessEqual(len(requested),3,'startup must not drain all 55 categories')
                     trigger.tap()
@@ -201,7 +201,7 @@ class LiveCategoryLoadingTests(unittest.TestCase):
         expect(page.get_by_role('button',name='Canal 001')).to_be_visible()
         retry.tap()
         expect(page.get_by_role('button',name='Canal 037')).to_be_visible()
-        expect(trigger).to_have_text('Pacote Grande')
+        expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('Pacote Grande')
         self.assertEqual(cursors,[0,36,36,36])
         page.close()
 

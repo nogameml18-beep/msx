@@ -141,7 +141,7 @@ def apply(html):
   categoryTrigger.setAttribute('aria-label','Categoria: '+label+(count!==''?', '+count+' canais':''));
  }
  function updateCounts(){\n  Object.keys(catButtons)""")
-    once("if(target.textContent!==value)target.textContent=value}\n  })\n }\n function catButton", "if(mobileLive)value=value===''?'…':displayLiveCount(value);if(target.textContent!==value)target.textContent=value}\n  });paintMobileTrigger()\n }\n function catButton")
+    once("if(target.textContent!==value)target.textContent=value}\n  })\n }\n function catButton", "if(mobileLive)value=value===''?'…':displayLiveCount(value);if(target.textContent!==value)target.textContent=value;if(mobileLive&&target.parentNode){var label=target.parentNode.querySelector('.wvLiveSheetName');if(label)target.parentNode.setAttribute('aria-label',label.textContent+(value&&value!=='…'?' '+value:''))}}\n  });paintMobileTrigger()\n }\n function catButton")
     once("categoryTrigger.textContent=catTitle.textContent;", "if(mobileLive)paintMobileTrigger();else categoryTrigger.textContent=catTitle.textContent;")
     once("if(d.live_index===true&&typeof d.count==='number'){cat.total=d.count;cat.sourceCount=d.source_count;cat.indexed=true}", "if(d.live_index===true&&typeof d.count==='number'){cat.total=d.count;cat.sourceCount=d.source_count;cat.indexed=true}if(cat.synthetic&&d.category_counts){cats.forEach(function(entry){var n=d.category_counts[entry.id];if(typeof n==='number'&&isFinite(n)&&n>=0)entry.total=n});updateCounts()}")
 
@@ -177,7 +177,7 @@ def apply(html):
     var name=key==='all'?'Todos':key==='fav'?'Favoritos':key==='recent'?'Recentes':cat.name;
     var b=btn('',function(){closeDialog();if(wvBackEnabled())mobileFilter=key!=='all';setMode(key,name)});
     b.appendChild(el('span','wvLiveSheetName',name));b.setAttribute('aria-pressed',String(key===mode));b.dataset.category=key;
-    var n=original._wvCount.textContent;counts[key]=el('small','',n===''?'…':displayLiveCount(n));b.appendChild(counts[key]);rows.appendChild(b)
+    var n=original._wvCount.textContent;counts[key]=el('small','',n===''?'…':displayLiveCount(n));b.appendChild(counts[key]);b.setAttribute('aria-label',name+(n&&n!=='…'?' '+displayLiveCount(n):''));rows.appendChild(b)
    });
    sheet.addEventListener('click',function(e){if(e.target===sheet){e.stopPropagation();closeDialog()}});
    function stopBleed(e){if(!rows.contains(e.target)&&e.cancelable)e.preventDefault()}
