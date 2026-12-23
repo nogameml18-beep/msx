@@ -1,0 +1,27 @@
+name: Android OTA prompt isolated validation
+on:
+  push:
+    branches: [test/android-ota-startup-validation]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 06c1d1bdb58c72abb04551fcf4c0657bf0a61de6
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = "8a1e45ff3dfb0aa65e1bd3390a140e8e1ec58b5a"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt playwright
+      - run: sh build_media_assets.sh
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest -v test_android_ota test_android_ota_ui
+      - run: node test_android_ota_web.cjs
+      - run: for t in test_*.cjs; do echo "$t"; node "$t" || exit 1; done
