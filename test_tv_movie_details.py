@@ -384,14 +384,14 @@ class MovieDetailBrowserTests(unittest.TestCase):
         category.tap()
         expect(detail).to_be_hidden()
         expect(page.locator('#mobileNav [data-nav=movie]')).to_have_attribute('aria-current','page')
-        expect(page.locator('.vodCategories .categoryButton[aria-pressed=true]')).to_contain_text('Lançamentos')
+        expect(page.locator('.wvCompactCategoryTrigger')).to_contain_text('Lançamentos')
         first=page.locator('.vodGrid .tile').first
         expect(first).to_be_visible()
         first.tap()
         expect(detail).to_be_visible()
         self.code(page,4)  # Android physical back key.
         expect(detail).to_be_hidden()
-        expect(page.locator('.vodCategories .categoryButton[aria-pressed=true]')).to_contain_text('Lançamentos')
+        expect(page.locator('.wvCompactCategoryTrigger')).to_contain_text('Lançamentos')
         page.close()
 
     def test_premium_movie_detail_responsive_touch_and_deduplicated_rails(self):

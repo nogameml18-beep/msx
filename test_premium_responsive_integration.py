@@ -51,10 +51,13 @@ def run():
        if menu.count() and menu.is_visible():menu.click()
        else:page.keyboard.press('Escape')
       expect(nav.first).to_be_visible();nav.first.click()
+      if touch:
+       trigger=page.locator('.wvCompactCategoryTrigger');expect(trigger).to_have_attribute('aria-expanded','false');trigger.click()
       cat=page.get_by_role('button',name=re.compile(r'Coleção 55(?:\D|$)',re.I)).first
       # A category panel may scroll automatically; click returns to the selected content.
       expect(cat).to_be_attached()
       cat.scroll_into_view_if_needed();cat.click()
+      if touch:expect(trigger).to_have_attribute('aria-expanded','false')
       chosen=page.get_by_role('button',name=f'Obra {label} 55',exact=True).first
       expect(chosen).to_be_visible()
       assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'),(route,w,h,kind,'overflow catalog')

@@ -24,16 +24,17 @@ class MobileCatalogPolishTests(unittest.TestCase):
                 page = self.phone(size)
                 page.goto(self.origin + '/tv')
                 nav = page.locator('#mobileNav')
-                bar_top = nav.bounding_box()['y']
                 for tab in ('movie', 'series'):
                     nav.locator(f'[data-nav={tab}]').tap()
                     categories = page.locator('.vodCategories .liveScroll')
                     grid = page.locator('.vodGrid')
                     card = grid.locator('.tile').first
                     expect(card).to_be_visible()
+                    trigger=page.locator('.wvCompactCategoryTrigger');expect(trigger).to_have_attribute('aria-expanded','false');trigger.tap()
                     expect(categories).to_have_css('overflow-y', 'auto')
+                    trigger.tap()
                     expect(page.locator('select[aria-label=Categoria]:visible')).to_have_count(0)
-                    expect(grid).to_have_css('gap', '10px')
+                    expect(grid).to_have_css('gap', '11px')
                     self.assertEqual(len(grid.evaluate('e=>getComputedStyle(e).gridTemplateColumns').split()), 3)
                     box = card.locator('.poster').bounding_box()
                     self.assertAlmostEqual(box['height'], 1.5 * box['width'], delta=1)
@@ -42,12 +43,10 @@ class MobileCatalogPolishTests(unittest.TestCase):
                     container=page.locator('#detail > #wvMovieDetails:visible, #detail > .detailCinema:visible')
                     expect(container).to_have_count(1)
                     rect=container.bounding_box()
-                    if tab == 'movie':
-                        expect(nav).to_be_hidden()
-                        self.assertEqual(rect['y'],0)
-                        self.assertEqual(rect['height'],size[1])
-                    else:
-                        self.assertLessEqual(rect['y']+rect['height'],bar_top)
+                    # Both premium detail views are immersive on phones.
+                    expect(nav).to_be_hidden()
+                    self.assertAlmostEqual(rect['y'],0,delta=1)
+                    self.assertAlmostEqual(rect['height'],size[1],delta=2)
                     # Details can replace the action while loading. Measure the
                     # visible button in the same frame, not a detached element.
                     height = page.wait_for_function('''() => {

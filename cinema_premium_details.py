@@ -99,6 +99,8 @@ body.wvMsxSeries #detail .wvMsxSeriesTrack #detailPlay{background-color:#7040b5;
 #wvMovieDetails.wvmdTouch button:focus-visible{outline:2px solid #ca9cff;outline-offset:1px}
 #wvMovieDetails.wvmdTouch .wvmdRelated:focus-visible .wvmdPoster{outline:2px solid #ca9cff;outline-offset:-2px}
 body:not(.wvMsxSeries) #detail.wvSeriesDetail.wvPremiumSeriesTouch button:focus{outline:none}
+body:not(.wvMsxSeries) #detail.wvSeriesDetail.wvPremiumSeriesTouch #detailPlay,
+#wvMovieDetails.wvmdTouch #detailPlay{min-height:48px}
 body:not(.wvMsxSeries) #detail.wvSeriesDetail.wvPremiumSeriesTouch button:focus-visible{outline:2px solid #ca9cff;outline-offset:1px}
 #wvMovieDetails.wvmdTouch .wvmdTop{height:54px;height:calc(54px + env(safe-area-inset-top,0px))}
 #wvMovieDetails.wvmdTouch .wvmdPort{top:54px;top:calc(54px + env(safe-area-inset-top,0px))}

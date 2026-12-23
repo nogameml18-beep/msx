@@ -78,6 +78,63 @@ CSS = r"""<style>
 }
 </style>"""
 
+COMPACT_CSS = r"""<style id="wv-compact-mobile-vod">
+/* A compact, touch-first catalogue; the remote-TV shell is untouched. */
+#content .wvCompactCatalog{width:100%;min-width:0;box-sizing:border-box;color:#f5f2fb}
+#content .wvCompactHead{display:flex;align-items:baseline;flex-wrap:wrap;margin:0 0 14px;min-width:0}
+#content .wvCompactHead h1{font-size:26px;line-height:1.16;margin:0 10px 0 0;font-weight:800;letter-spacing:-.45px}
+#content .wvCompactTotal{font-size:13px;font-weight:500;color:#b1a9bc;white-space:normal;line-height:1.4}
+#content .wvCompactCategoryTrigger{display:flex;align-items:center;box-sizing:border-box;width:100%;min-width:0;
+ min-height:61px;padding:10px 12px;border-radius:14px;background:#1b1723;border:1px solid #3a304b;text-align:left;color:#fff;margin:0 0 14px}
+#content .wvCompactCategoryIcon{width:28px;height:28px;flex:0 0 28px;margin-right:12px;color:#c69aff}
+#content .wvCompactCategoryIcon svg{display:block;width:100%;height:100%}
+#content .wvCompactCategoryCopy{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center}
+#content .wvCompactCategoryLabel{font-size:11px;font-weight:700;letter-spacing:.085em;color:#b4a8c3;margin:0 0 3px}
+#content .wvCompactCategoryName{font-size:16px;font-weight:750;white-space:normal;overflow-wrap:break-word;word-break:break-word;line-height:1.23}
+#content .wvCompactCategoryQty{font-size:13px;font-weight:700;color:#bdb2cc;white-space:nowrap;margin-left:10px;flex-shrink:0}
+#content .wvCompactChevron{font-size:20px;font-weight:bold;margin-left:10px;color:#d7b9ff;flex-shrink:0;line-height:1}
+#content .wvCompactCategoryTrigger[aria-expanded=true]{margin-bottom:7px;border-color:#925edb}
+#content .wvCompactCategoryTrigger[aria-expanded=true] .wvCompactChevron{transform:rotate(180deg)}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel{display:block;position:static;margin:0 0 14px;width:100%;max-width:none}
+#content .wvCompactCategoryPanelSlot[hidden],#content .wvCompactSortMenu[hidden]{display:none!important}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryFilter .categoryFilter{width:100%;max-width:none;flex:1}
+#content .wvCompactResults{display:flex;align-items:center;justify-content:space-between;min-width:0;flex-wrap:wrap;margin:2px 0 11px}
+#content .wvCompactResultsCopy{display:flex;align-items:baseline;flex-wrap:wrap;flex:1 1 130px;min-width:0;margin-right:8px}
+#content .wvCompactResultsName{font-size:15px;font-weight:750;overflow-wrap:break-word;word-break:break-word;margin-right:6px}
+#content .wvCompactResultsCount{font-size:13px;color:#aca5b3;line-height:1.4}
+#content .wvCompactSort{min-height:44px;flex:0 0 auto;border:0;border-radius:10px;background:#181420;color:#d8c4f0;
+ display:flex;align-items:center;justify-content:center;padding:8px 10px;font-size:13px;font-weight:700}
+#content .wvCompactSort svg{width:16px;height:16px;margin-right:6px;color:#bc9ce7}
+#content .wvCompactSortMenu{display:flex;flex-wrap:wrap;margin:-1px -3px 10px}
+#content .wvCompactSortMenu button{min-height:44px;margin:3px;background:#211b2d;border:1px solid #3d3153;border-radius:8px;padding:7px 10px;font-size:13px}
+#content .wvCompactSortMenu button[aria-pressed=true]{background:#542591;border-color:#c497ff;color:#fff}
+#content .wvCompactStatus{color:#bcb1ce;font-size:13px;margin:8px 0;line-height:1.4}
+#content .wvCompactStatus[hidden]{display:none!important}
+body #content .wvCompactCatalog .wvCompactGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-gap:11px;
+ gap:11px;padding:0;margin:0;width:100%;min-width:0;max-width:100%;align-items:start}
+body #content .wvCompactCatalog .wvCompactGrid .tile{display:block;position:relative;width:100%;height:auto;min-width:0;
+ padding:0;margin:0;background:#15121d;border:0;border-radius:12px;overflow:hidden;color:#fff}
+body #content .wvCompactCatalog .wvCompactGrid .tile .poster{position:relative;display:block;box-sizing:content-box;
+ width:100%;height:0!important;min-height:0!important;max-height:none!important;padding:0 0 150%!important;
+ background:#1e182b;border-radius:12px;overflow:hidden;aspect-ratio:auto}
+body #content .wvCompactCatalog .wvCompactGrid .tile .poster img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
+body #content .wvCompactCatalog .wvCompactGrid .tile .poster .wvCoverPlaceholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:9px;font-size:12px;line-height:1.3}
+body #content .wvCompactCatalog .wvCompactGrid .tile .poster .wvCoverPlaceholder[hidden]{display:none!important}
+body #content .wvCompactCatalog .wvCompactGrid .tile>.name{display:none!important}
+#content .wvCompactGrid .wvCompactYear,#content .wvCompactGrid .wvCompactNew{position:absolute;z-index:2;
+ top:7px;right:7px;border-radius:6px;background:rgba(12,12,18,.76);color:#fff;font-size:11px;
+ line-height:1.15;font-weight:800;padding:4px 6px;pointer-events:none}
+#content .wvCompactGrid .wvCompactNew{right:auto;left:7px;background:#773db8;font-size:10px}
+body.wv-screen-touch #content .wvCompactGrid .tile:focus{outline:none}
+body.wv-screen-touch #content .wvCompactGrid .tile:focus-visible{outline:2px solid #d4a7ff;outline-offset:-2px}
+#content .wvCompactPager{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;margin:14px 0 8px}
+#content .wvCompactPager button{min-height:45px;margin:3px;padding:10px 14px;background:#23192f;border:1px solid #493263;border-radius:10px;font-size:13px}
+#content .wvCompactPager .wvCompactNext{background:#5d2a9a;color:white;border-color:#8650c9;font-weight:700}
+@media (min-width:650px){body #content .wvCompactCatalog .wvCompactGrid{grid-template-columns:repeat(4,minmax(0,1fr));grid-gap:13px;gap:13px}}
+@media (min-width:900px){body #content .wvCompactCatalog .wvCompactGrid{grid-template-columns:repeat(5,minmax(0,1fr));grid-gap:14px;gap:14px}}
+@media (max-width:350px){body #content .wvCompactCatalog .wvCompactGrid{grid-gap:8px;gap:8px}#content .wvCompactHead h1{font-size:23px}}
+</style>"""
+
 HELPER = r"""
 // All category data remains revision/profile bound. No pseudo-category for a
 // manual page change; batches are rendered automatically for huge lists.
@@ -161,8 +218,127 @@ function wvPremiumCategoryPanel(kind,rows,selected,pick,valid){
 }
 """
 
+COMPACT_JS = r"""
+// Stable per-list/profile touch browse state. The existing TV virtual grid,
+// generic search, native MSX JSON, and playback flows do not enter this view.
+var wvCompactVodMemory=Object.create(null);
+function wvCompactVodTouch(){
+ return !wvMsxHost&&(wvPremiumTouchCatalog()||document.body.classList.contains('wv-mobile-portrait'))
+}
+function wvCompactCount(n){return typeof n==='number'&&isFinite(n)&&n>=0?n.toLocaleString('pt-BR'):''}
+function wvCompactIcon(kind){
+ var svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS('http://www.w3.org/2000/svg','path');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.9');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true');
+ path.setAttribute('d',kind==='sort'?'M3 6h18M6 12h12M10 18h4':'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM7 8h10M7 12h10M7 16h6');svg.appendChild(path);return svg
+}
+function wvCompactVodCard(row,kind,direct,version,cats){
+ var cat=cats.filter(function(x){return String(x.id)===String(row.category)})[0],item=Object.assign({},row,{
+  kind:kind,direct:direct,version:version,category:String(row.category==null?'':row.category),
+  adult:row.adult===true||!!(cat&&cat.adult),group:row.category_name||(cat&&cat.name)||row.group||''});
+ var card=tile(item,0,{eager:false}),poster=card.querySelector('.poster'),y=String(row.year||''),caption=card.querySelector('.name');
+ if(caption&&caption.parentNode===card)card.removeChild(caption);
+ if(!/^(?:18|19|20|21)\d{2}$/.test(y)){
+  var matched=String(row.name||'').match(/[[(]((?:19|20)\d{2})[)\]]/);y=matched?matched[1]:''
+ }
+ if(y&&Number(y)>=1888&&Number(y)<=new Date().getFullYear()+5)poster.appendChild(el('small','wvCompactYear',y));
+ var added=Number(row.added_at),now=Date.now()/1000;
+ if(added>0&&added<=now&&now-added<=30*86400){var badge=el('small','wvCompactNew','NOVO');badge.setAttribute('aria-label','Adicionado nos últimos 30 dias');poster.appendChild(badge)}
+ return card
+}
+function wvCompactVod(c,valid,kind){
+ var version=v3.version,direct=!!v3.direct,scope=msxVodScope(kind),state=wvCompactVodMemory[kind];
+ if(!state||state.scope!==scope)state=wvCompactVodMemory[kind]={scope:scope,order:'az',cats:[],catalogTotal:null,partial:false};
+ var selected=String(group||''),root=el('section','wvCompactCatalog'),head=el('div','wvCompactHead'),
+ heading=el('h1','',kind==='movie'?'Filmes':'Séries'),headTotal=el('span','wvCompactTotal',''),
+ trigger=btn('',toggleCategories,'wvCompactCategoryTrigger'),icon=el('span','wvCompactCategoryIcon'),copy=el('span','wvCompactCategoryCopy'),
+ catLabel=el('span','wvCompactCategoryLabel','CATEGORIA'),catName=el('strong','wvCompactCategoryName','Todos'),
+ catCount=el('span','wvCompactCategoryQty',''),chevron=el('span','wvCompactChevron','⌄'),slot=el('div','wvCompactCategoryPanelSlot'),
+ results=el('div','wvCompactResults'),resultsCopy=el('div','wvCompactResultsCopy'),resultsName=el('strong','wvCompactResultsName','Todos'),
+ resultsCount=el('span','wvCompactResultsCount',''),sortButton=btn('',toggleSort,'wvCompactSort'),
+ sortMenu=el('div','wvCompactSortMenu'),status=el('p','wvCompactStatus','Carregando catálogo…'),
+ grid=el('div','grid vodGrid wvCompactGrid'),pager=el('div','wvCompactPager'),listData=null,sortOpen=false,catPanel=null;
+ var orderLabels={az:'A–Z',za:'Z–A',year:'Ano',recent:'Recentes'};
+ c.textContent='';c.appendChild(root);root.dataset.kind=kind;head.appendChild(heading);head.appendChild(headTotal);root.appendChild(head);
+ icon.appendChild(wvCompactIcon('category'));trigger.appendChild(icon);copy.appendChild(catLabel);copy.appendChild(catName);trigger.appendChild(copy);trigger.appendChild(catCount);
+ chevron.setAttribute('aria-hidden','true');trigger.appendChild(chevron);trigger.setAttribute('aria-expanded','false');trigger.setAttribute('aria-controls','wvCompactCategoryPanel');
+ root.appendChild(trigger);slot.id='wvCompactCategoryPanel';slot.hidden=true;root.appendChild(slot);
+ resultsCopy.appendChild(resultsName);resultsCopy.appendChild(resultsCount);results.appendChild(resultsCopy);results.appendChild(sortButton);root.appendChild(results);
+ sortMenu.id='wvCompactSortMenu';sortMenu.setAttribute('role','group');sortMenu.setAttribute('aria-label','Opções de ordenação');sortMenu.hidden=true;root.appendChild(sortMenu);
+ status.setAttribute('role','status');status.setAttribute('aria-live','polite');root.appendChild(status);
+ grid.setAttribute('aria-label','Títulos do catálogo');root.appendChild(grid);root.appendChild(pager);
+ function alive(){return valid()&&v3&&v3.version===version&&msxVodScope(kind)===scope&&root.isConnected}
+ function rowFor(id){return state.cats.filter(function(row){return String(row.id)===id})[0]}
+ function setCompactSummary(data){
+  var row=rowFor(selected),label=row?wvPremiumCategoryName(row.name,kind):selected||'Todos',whole=wvCompactCount(state.catalogTotal),
+      shown=wvCompactCount(data&&data.total),num=selected?wvCompactCount(row&&row.count):whole;
+  if(data&&data.partial_all&&selected===''){whole='';num=''}
+  if(shown&&selected)num=shown;
+  headTotal.textContent=whole?whole+' títulos':'';
+  catName.textContent=label;catCount.textContent=num;
+  trigger.setAttribute('aria-label','Categoria: '+label+(num?', '+num+' títulos':''));
+  resultsName.textContent=label;resultsCount.textContent=data?(data.partial_all?'Catálogo parcial':shown?shown+' títulos':''):(num?num+' títulos':'');
+ }
+ function toggleCategories(){
+  if(!alive())return;
+  if(!slot.hidden){slot.hidden=true;trigger.setAttribute('aria-expanded','false');return}
+  if(sortOpen)toggleSort();
+  slot.hidden=false;trigger.setAttribute('aria-expanded','true');
+  if(catPanel)return;
+  if(!state.cats.length){slot.appendChild(el('p','caption','Carregando categorias…'));return}
+  drawCategoryPanel();
+ }
+ function drawCategoryPanel(){
+  if(!alive()||slot.hidden)return;
+  slot.textContent='';var rows=[{id:'',name:'Todos',count:state.catalogTotal}].concat(state.cats);
+  catPanel=wvPremiumCategoryPanel(kind,rows,selected,function(row){
+   function select(){
+    if(!alive())return;
+    if(wvBackEnabled())wvBackFilter=row.id?current:'';
+    group=String(row.id||'');resetPage();vodFocus='category';render();window.scrollTo(0,0)
+   }
+   if(row.adult||wvParentalItem(row)||msxRestrictedLabel(row.name))wvParentalRequire(select,alive);else select()
+  },alive);slot.appendChild(catPanel);
+ }
+ function drawSort(){
+  sortButton.textContent='';sortButton.appendChild(wvCompactIcon('sort'));sortButton.appendChild(el('span','',orderLabels[state.order]));
+  sortButton.setAttribute('aria-label','Ordenação: '+orderLabels[state.order]);sortButton.setAttribute('aria-expanded',String(sortOpen));sortButton.setAttribute('aria-controls','wvCompactSortMenu');
+  sortMenu.textContent='';
+  ['az','za','year','recent'].forEach(function(key){
+   var b=btn(orderLabels[key],function(){
+    if(!alive())return;state.order=key;resetPage();vodFocus='order';render();window.scrollTo(0,0)
+   });b.setAttribute('aria-pressed',String(key===state.order));sortMenu.appendChild(b)
+  })
+ }
+ function toggleSort(){if(!alive())return;if(!slot.hidden)toggleCategories();sortOpen=!sortOpen;sortMenu.hidden=!sortOpen;sortButton.setAttribute('aria-expanded',String(sortOpen))}
+ function showPage(data){
+  if(!alive())return;if(!data||data.version!==version||!Array.isArray(data.items))throw Error('Catálogo atualizado; tente novamente');
+  listData=data;state.cats=Array.isArray(data.categories)?data.categories:state.cats;
+  state.cats.forEach(function(row){row.adult=!!row.adult||wvParentalItem(row)||msxRestrictedLabel(row.name)});
+  state.catalogTotal=typeof data.catalog_total==='number'?data.catalog_total:null;state.partial=data.partial_all===true;
+  if(!slot.hidden){catPanel=null;drawCategoryPanel()}
+  setCompactSummary(data);grid.textContent='';pager.textContent='';grid.removeAttribute('aria-busy');trigger.removeAttribute('aria-busy');
+  data.items.forEach(function(row){var card=wvCompactVodCard(row,kind,direct,version,state.cats);grid.appendChild(card);if(row.adult)wvParentalViewing=true});
+  if(data.items.length)status.hidden=true;else{status.hidden=false;status.textContent=data.partial_all?'Lista geral indisponível. Escolha uma categoria.':'Nenhum título nesta categoria.'}
+  if(history.length)pager.appendChild(btn('← Anterior',function(){if(alive()){after=history.pop();render();window.scrollTo(0,0)}}));
+  if(data.next!==null&&typeof data.next==='number')pager.appendChild(btn('Próxima página →',function(){if(alive()){history.push(after);after=data.next;render();window.scrollTo(0,0)}},'wvCompactNext'));
+  if(typeof wvMovieCategoryPending!=='undefined'&&wvMovieCategoryPending&&selected===String(wvMovieCategoryPending.id))wvMovieCategoryPending=null
+ }
+ function load(){
+  grid.setAttribute('aria-busy','true');status.hidden=false;status.textContent='Carregando catálogo…';
+  var params={token:token,version:version,kind:kind,order:state.order,offset:after||0,limit:WV_CLIENT_PAGE,parental_filter:true,artwork_thumbs:true,category_keys:true},cat=rowFor(selected);
+  if(selected){params.category=selected;if(cat&&cat.cat_key)params.cat_key=cat.cat_key;if(cat&&cat.adult&&wvParentalCanOpen())params.adult_category=true}
+  boundedCheck('catalog/vod-browse',params,15000).then(showPage).catch(function(error){
+   if(!alive())return;grid.removeAttribute('aria-busy');status.hidden=false;status.textContent='Não foi possível carregar o catálogo. ';
+   status.appendChild(btn('Tentar novamente',load));
+  })
+ }
+ drawSort();setCompactSummary(null);load()
+}
+"""
+
 DIRECT = r"""
 function vodCinema(c,valid,kind){
+ if(wvCompactVodTouch()){wvCompactVod(c,valid,kind);return}
  var shell=el('div','vodCinema'),main=el('section','vodMain'),heading=el('h1','',kind==='series'?'Séries':'Filmes'),focus=vodFocus;vodFocus='';
  var header=el('div','vodHeader'),headingBox=el('div','vodHeading');
  headingBox.appendChild(el('span','vodEyebrow',kind==='series'?'SÉRIES':'FILMES'));headingBox.appendChild(heading);header.appendChild(headingBox);
@@ -238,15 +414,20 @@ def apply(html):
         a=html.index(start)
         b=html.index(end,a+len(start))
         html=html[:a]+new+html[b:]
-    replace('</head>',CSS+'</head>')
+    replace('</head>',CSS+COMPACT_CSS+'</head>')
     # Insert the panel constructor before callers, replacing direct-mode modal.
-    span('function vodCinema(c,valid,kind){','var livePreview=null,livePreviewSerial=',HELPER+DIRECT)
+    span('function vodCinema(c,valid,kind){','var livePreview=null,livePreviewSerial=',HELPER+COMPACT_JS+DIRECT)
     # The virtual TV browser is optimized for remotes. Coarse-pointer phones
     # and tablets keep the touch catalogue in landscape as well.
     replace("!document.body.classList.contains('wv-screen-touch')&&(current==='movie'||current==='series')){mountMsxVod",
             "!document.body.classList.contains('wv-screen-touch')&&!wvPremiumTouchCatalog()&&(current==='movie'||current==='series')){mountMsxVod")
+    replace("if(current==='home'&&!query){c.textContent='';vodHome(c,valid,false);return}\nvar kind=current==='sport'?",
+            "if(current==='home'&&!query){c.textContent='';vodHome(c,valid,false);return}\nif(!query&&(current==='movie'||current==='series')&&wvCompactVodTouch()){wvCompactVod(c,valid,current);return}\nvar kind=current==='sport'?")
     # M3U catalog: use the provider-declared raw name and optional stable key.
     span("var bar=el('div','toolbar'),sel=el('select');sel.setAttribute('aria-label','Categoria');var names=Object.create(null);groups.forEach", "pageV3(kind,group,query,after,60).then(function(d){", M3U)
+    # The compact inline pickers close before the Android/HTML Back action changes screen.
+    replace(" var mobileVod=msxVodCurrent();\n if(mobileVod&&mobileVod.closeSearch())",
+            " var compactOpen=$('content').querySelector('.wvCompactCategoryTrigger[aria-expanded=true],.wvCompactSort[aria-expanded=true]');\n if(compactOpen){compactOpen.click();if(usableFocus(compactOpen))compactOpen.focus();wvBackToast(true);return 'handled'}\n var mobileVod=msxVodCurrent();\n if(mobileVod&&mobileVod.closeSearch())")
     # Keep item pagination (not category pagination) and artwork behavior.
     a=html.index('pageV3(kind,group,query,after,60).then(function(d){',html.index('function renderV3(returnLive){'))
     b=html.index('var mediaRequests=new Set()',a)
