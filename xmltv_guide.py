@@ -566,7 +566,14 @@ class XmltvGuide:
                 fallback,fallback_rank=rows,rank
                 if rank>=1.5:break
         if diagnostics is not None:
+            # reason enumerado e seguro (sem URL/credencial): separa
+            # sem fonte, so-cache, sem match e ok no log do servidor.
+            if not feeds:reason='no_source'
+            elif fallback:reason='ok'
+            elif cached_only:reason='cached_only_empty'
+            else:reason='no_match'
             diagnostics.update(feeds=len(feeds[:MAX_FEEDS]),
                 tvg_id=bool(isinstance(tvg_id,str) and tvg_id.strip()),
-                rank=fallback_rank,rows=len(fallback))
+                rank=fallback_rank,rows=len(fallback),reason=reason,
+                cached_only=bool(cached_only))
         return [dict(row) for row in fallback]

@@ -674,11 +674,18 @@ class CatalogJobs:
         diagnostics={}
         rows=self.xmltv.get(owner,revision,sources,tvg_id,names,start,end,diagnostics=diagnostics,
                             **({"cached_only":True} if cached_only else {})) if sources else []
-        # Safe match diagnosis only: source count, tvg-id, rank. No URL,
-        # credential or programme content ever reaches the log.
-        _LOG.info('epg_match feeds=%s tvg_id=%r rank=%s rows=%s',
-                  diagnostics.get('feeds',0),(tvg_id or '')[:80],
-                  diagnostics.get('rank',0),len(rows))
+        # Safe match diagnosis only: source count, tvg-id, rank,
+        # reason. No URL, credential or programme content in log.
+        # Vazio sobe para WARNING (nivel padrao) com o motivo, para
+        # Band/SBT sem guia nao ficar invisivel no Railway.
+        _log=_LOG.info if rows else _LOG.warning
+        _log('epg_match channel=%r feeds=%s tvg_id=%r rank=%s rows=%s '
+             'reason=%s cached_only=%s',
+             str(names[0] if names else '')[:60],
+             diagnostics.get('feeds',0),(tvg_id or '')[:80],
+             diagnostics.get('rank',0),len(rows),
+             diagnostics.get('reason','no_source' if not sources else '?'),
+             bool(cached_only))
         if day:return day_schedule(rows,now,zone,day_count)
         return [labels(row,zone) for row in rows if row['end']>now][:8]
 
