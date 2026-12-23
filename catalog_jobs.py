@@ -8,7 +8,7 @@ import logging
 import math
 import os
 import re
-from provider_registry import ProviderRegistry, resolve, base_url
+from provider_registry import ProviderRegistry, resolve, base_url, PROVIDER_PORTS
 import http.client
 import ipaddress
 import shutil
@@ -39,7 +39,7 @@ from catalog_stream_encoding import CatalogEncodingReader
 from parental_categories import adult_category, adult_metadata
 from xmltv_guide import XmltvGuide, viewer_zone, day_bounds, day_schedule, labels, network_hint
 
-ALLOWED_PORTS = (80,443,8080,8443,8000,25461)
+ALLOWED_PORTS = PROVIDER_PORTS
 MAX_QUEUED = 10
 BOOTSTRAP_FOLD = 24
 BOOTSTRAP_GROUPS = 24
@@ -254,12 +254,12 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                 if on_status is not None:
                     try:on_status(response.status,response.getheader('Retry-After'))
                     except Exception as error:
-                        error.catalog_host=SyncTransport._host(url)
+                        error.catalog_host=SyncTransport._scope(url)
                         raise
                 if 300<=response.status<400:raise CatalogFetchError('redirect_blocked',response.status)
                 if response.status in (408,429) or 500<=response.status<600:
                     error=TemporaryCatalogError('Origem do catálogo indisponível',response.status,response.getheader('Retry-After'))
-                    error.catalog_host=SyncTransport._host(url)
+                    error.catalog_host=SyncTransport._scope(url)
                     raise error
                 raise CatalogHTTPStatus(response.status)
             encoding=response.getheader('Content-Encoding','identity').strip().lower()
@@ -2005,7 +2005,7 @@ class CatalogJobs:
                     return None,None,None
                 url=request['url']
             validate_url(url)
-            host=SyncTransport._host(url)
+            host=SyncTransport._scope(url)
         except (ValueError,UnicodeError):
             return None,None,None
         cooldown=db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',(host,)).fetchone()
@@ -2017,7 +2017,7 @@ class CatalogJobs:
         validate_url(url)
         with self.store.connect() as db:
             row=db.execute('SELECT cooldown_until FROM catalog_host_cooldown WHERE host=?',
-                           (SyncTransport._host(url),)).fetchone()
+                           (SyncTransport._scope(url),)).fetchone()
         return max(0,math.ceil(row[0]-time.time())) if row else 0
 
     def _panel_failure(self,db,owner):

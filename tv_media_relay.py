@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import http.client
 import ipaddress
+import os
 import re
 import select
 import secrets
@@ -12,6 +13,7 @@ import socket
 import ssl
 import threading
 import time
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit, parse_qs
@@ -54,17 +56,37 @@ START_SECONDS=90
 SESSION_BYTES=24*1024*1024*1024
 NATIVE_SESSION_BYTES=128*1024*1024*1024
 HOURLY_BYTES=128*1024*1024*1024
-MAX_SESSIONS=64
+def _env_cap(name,default,low,high):
+    try:return max(low,min(high,int(os.environ.get(name,''))))
+    except ValueError:return default
+
+# Relay capacity is fair, not a single global cliff: a global ceiling sized
+# for >1k concurrent viewers, per-device/owner/host inflight caps so one
+# client cannot starve the rest, and a bounded FIFO queue (backpressure)
+# instead of instant rejection. All caps are operator-tunable by env.
+MAX_SESSIONS=_env_cap('WV_RELAY_MAX_SESSIONS',384,16,8192)
+MAX_INFLIGHT=_env_cap('WV_RELAY_MAX_INFLIGHT',192,8,4096)
+PER_DEVICE_INFLIGHT=_env_cap('WV_RELAY_PER_DEVICE_INFLIGHT',8,1,64)
+PER_OWNER_INFLIGHT=_env_cap('WV_RELAY_PER_OWNER_INFLIGHT',24,1,512)
+PER_HOST_INFLIGHT=_env_cap('WV_RELAY_PER_HOST_INFLIGHT',96,1,2048)
+MAX_OWNER_SESSIONS=_env_cap('WV_RELAY_MAX_OWNER_SESSIONS',32,2,1024)
+RELAY_QUEUE_WAIT=2.5
+RELAY_QUEUE_MAX=512
 MAX_REFS=4096
 ATTRIBUTE = re.compile(r'([A-Z0-9-]+)=("[^"\r\n]*"|[^,"\r\n]+)(,|$)')
-PLAYLIST_URI_TAGS={'#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF','#EXT-X-IMAGE-STREAM-INF'}
+PLAYLIST_URI_TAGS={'#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF','#EXT-X-IMAGE-STREAM-INF',
+                   '#EXT-X-RENDITION-REPORT'}
 HLS_TYPES={'application/vnd.apple.mpegurl','application/x-mpegurl','audio/mpegurl','audio/x-mpegurl'}
 TS_TYPES={'video/mp2t','video/mpegts','application/mp2t'}
 MEDIA_HEADERS=3*204+3
+# LL-HLS tags carry URIs that must be rewritten like any other reference:
+# partial segments, preload hints and rendition reports. EXT-X-SKIP is a
+# delta-update marker with no URI and passes through. Variable definition
+# and content steering stay rejected (they can smuggle unvalidated URIs).
 URI_TAGS={'#EXT-X-KEY','#EXT-X-MAP','#EXT-X-MEDIA','#EXT-X-I-FRAME-STREAM-INF',
-          '#EXT-X-SESSION-KEY','#EXT-X-SESSION-DATA'} | PLAYLIST_URI_TAGS
-UNSUPPORTED={'#EXT-X-DEFINE','#EXT-X-CONTENT-STEERING','#EXT-X-PART','#EXT-X-PRELOAD-HINT',
-             '#EXT-X-RENDITION-REPORT','#EXT-X-SKIP'}
+          '#EXT-X-SESSION-KEY','#EXT-X-SESSION-DATA',
+          '#EXT-X-PART','#EXT-X-PRELOAD-HINT'} | PLAYLIST_URI_TAGS
+UNSUPPORTED={'#EXT-X-DEFINE','#EXT-X-CONTENT-STEERING'}
 TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
 RESOURCE=re.compile(r'[a-f0-9]{32}\.(?:bin|'+('|'.join(NATIVE_TYPES))+r')')
 
@@ -183,13 +205,31 @@ class MediaLimit(RuntimeError):
         super().__init__('Limite do transporte atingido')
 
 class HlsSessions:
-    def __init__(self,clock=time.monotonic):
+    def __init__(self,clock=time.monotonic,*,max_sessions=None,max_inflight=None,
+                 per_device_inflight=None,per_owner_inflight=None,
+                 per_host_inflight=None,max_owner_sessions=None,queue_wait=None):
         self.clock=clock
         # These capabilities live only as long as their in-memory sessions.
         self._ticket_key=secrets.token_bytes(32)
         self.lock=threading.Lock()
+        self.condition=threading.Condition(self.lock)
         self.sessions={}
         self.inflight=0
+        self.inflight_device=Counter()
+        self.inflight_owner=Counter()
+        self.inflight_host=Counter()
+        self.waiters=deque()
+        self.max_sessions=MAX_SESSIONS if max_sessions is None else max_sessions
+        self.max_inflight=MAX_INFLIGHT if max_inflight is None else max_inflight
+        self.per_device_inflight=(PER_DEVICE_INFLIGHT if per_device_inflight is None
+                                  else per_device_inflight)
+        self.per_owner_inflight=(PER_OWNER_INFLIGHT if per_owner_inflight is None
+                                 else per_owner_inflight)
+        self.per_host_inflight=(PER_HOST_INFLIGHT if per_host_inflight is None
+                                else per_host_inflight)
+        self.max_owner_sessions=(MAX_OWNER_SESSIONS if max_owner_sessions is None
+                                 else max_owner_sessions)
+        self.queue_wait=RELAY_QUEUE_WAIT if queue_wait is None else queue_wait
         self.hour=clock()
         self.used=0
 
@@ -278,8 +318,18 @@ class HlsSessions:
             # Keep separate grants so their order cannot invalidate fullscreen.
             mine=[key for key,old in self.sessions.items() if old.device==device and old.native==native]
             if len(mine)>=(2 if native else 6):self._drop(mine[0])
-            if len(self.sessions)>=MAX_SESSIONS:
-                raise RuntimeError('Limite de sessões')
+            # Per-owner ceiling: evict that owner's oldest never-started
+            # grant before rejecting, so one account cannot fill the relay.
+            owned=[key for key,old in self.sessions.items() if old.owner==owner]
+            if len(owned)>=self.max_owner_sessions:
+                stale=next((k for k in owned if self.sessions[k].start_by is not None),None)
+                if stale is None:raise RuntimeError('Limite de sessões')
+                self._drop(stale)
+            if len(self.sessions)>=self.max_sessions:
+                stale=next((k for k,old in self.sessions.items()
+                            if old.start_by is not None),None)
+                if stale is None:raise RuntimeError('Limite de sessões')
+                self._drop(stale)
             path=self._resource(row,ticket,url,manifest,suffix=suffix)
             row.root=path.rsplit('/',1)[-1]
             self.sessions[row.key]=row
@@ -345,6 +395,71 @@ class HlsSessions:
             row.used+=n
             self.used+=n
 
+    @staticmethod
+    def _host_key(url):
+        try:
+            u=urlsplit(url)
+            return (u.hostname or '').rstrip('.').lower(),u.port or (443 if u.scheme=='https' else 80)
+        except ValueError:
+            return '',0
+
+    def _slot_available(self,row,host):
+        return (self.inflight<self.max_inflight
+                and self.inflight_device[row.device]<self.per_device_inflight
+                and self.inflight_owner[row.owner]<self.per_owner_inflight
+                and self.inflight_host[host]<self.per_host_inflight)
+
+    def _acquire_slot(self,row,host):
+        """Bounded fair queue: wait briefly for a slot instead of failing.
+
+        A waiter proceeds when its caps allow and no earlier waiter could
+        also proceed, so a client blocked by its own per-device/owner/host
+        cap never blocks unrelated clients behind it.
+        """
+        ticket=object()
+        deadline=time.monotonic()+self.queue_wait
+        with self.condition:
+            if len(self.waiters)>=RELAY_QUEUE_MAX:
+                raise RuntimeError('Transporte ocupado')
+            self.waiters.append((ticket,row,host))
+            try:
+                while True:
+                    earlier=[]
+                    for other,other_row,other_host in self.waiters:
+                        if other is ticket:break
+                        earlier.append((other_row,other_host))
+                    eligible=self._slot_available(row,host) and all(
+                        not self._slot_available(other_row,other_host)
+                        for other_row,other_host in earlier)
+                    if eligible:
+                        for entry in list(self.waiters):
+                            if entry[0] is ticket:self.waiters.remove(entry);break
+                        self.inflight+=1
+                        self.inflight_device[row.device]+=1
+                        self.inflight_owner[row.owner]+=1
+                        self.inflight_host[host]+=1
+                        return
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:
+                        raise RuntimeError('Transporte ocupado')
+                    self.condition.wait(min(remaining,.25))
+            finally:
+                for entry in list(self.waiters):
+                    if entry[0] is ticket:
+                        self.waiters.remove(entry)
+                        self.condition.notify_all()
+                        break
+
+    def _release_slot(self,row,host):
+        with self.condition:
+            self.inflight-=1
+            for counter,key in ((self.inflight_device,row.device),
+                                (self.inflight_owner,row.owner),
+                                (self.inflight_host,host)):
+                counter[key]-=1
+                if counter[key]<=0:del counter[key]
+            self.condition.notify_all()
+
     @contextlib.contextmanager
     def lease(self,ticket,ident,authorize,*,native=False):
         key=self.key(ticket)
@@ -355,10 +470,9 @@ class HlsSessions:
             row=self.sessions.get(key)
             if not row or row.native!=native or ident not in row.refs:
                 raise PermissionError('Sessão inválida')
-            if self.inflight>=16:
-                raise RuntimeError('Transporte ocupado')
-            self.inflight+=1
             url,manifest=row.refs[ident]
+        host=self._host_key(url)
+        self._acquire_slot(row,host)
         try:
             if not authorize(row):
                 raise PermissionError('Sessão inválida')
@@ -372,8 +486,7 @@ class HlsSessions:
                 row.start_by=None
             yield row,url,manifest
         finally:
-            with self.lock:
-                self.inflight-=1
+            self._release_slot(row,host)
 
 def rewrite_manifest(data,base,register):
     if len(data)>MANIFEST_MAX:
@@ -463,6 +576,29 @@ def retry_after_seconds(headers, now=None):
                 if date.tzinfo is not None:delays.append(max(0,date.timestamp()-now))
             except (TypeError,ValueError,OverflowError,OSError):pass
     return max(delays,default=0)
+
+
+_LL_HLS_PARAMS={'_HLS_msn':re.compile(r'[0-9]{1,15}'),
+                '_HLS_part':re.compile(r'[0-9]{1,9}'),
+                '_HLS_skip':re.compile(r'YES|v2')}
+
+def ll_hls_query(query):
+    """Validate an LL-HLS blocking-reload/delta query for upstream forwarding.
+
+    Only _HLS_msn/_HLS_part/_HLS_skip with bounded values may reach the
+    provider; anything else is rejected instead of forwarded blindly.
+    """
+    if not query:return ''
+    if len(query)>200:raise ValueError('Consulta LL-HLS inválida')
+    seen={}
+    for pair in query.split('&'):
+        name,sep,value=pair.partition('=')
+        pattern=_LL_HLS_PARAMS.get(name)
+        if not sep or pattern is None or name in seen or not pattern.fullmatch(value):
+            raise ValueError('Consulta LL-HLS inválida')
+        seen[name]=value
+    return '&'.join(f'{name}={seen[name]}' for name in
+                    ('_HLS_msn','_HLS_part','_HLS_skip') if name in seen)
 
 
 class DownstreamDisconnect:
@@ -560,7 +696,10 @@ class SegmentConnections:
         with self.lock:
             now=self.clock()
             self._expire(now)
-            if len(self.idle)>=16:self.idle.pop(0)[2].close()
+            same=[entry for entry in self.idle if entry[0]==key]
+            if len(same)>=8:
+                self.idle.remove(same[0]);same[0][2].close()
+            if len(self.idle)>=64:self.idle.pop(0)[2].close()
             self.idle.append((key,now+4,conn))
             self._schedule_reap()
 

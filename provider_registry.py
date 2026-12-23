@@ -6,13 +6,20 @@ import time
 import ipaddress
 from urllib.parse import urlsplit, urlencode
 
+# Typical Xtream/IPTV panel and stream ports, including Cloudflare-fronted
+# panels (2052/2053/2082/2083/2086/2087/2095/2096). This is an allowlist,
+# not "any port": database/admin/cache ports stay rejected, and every
+# dialer still pins a validated public IP (no internal/metadata SSRF).
+PROVIDER_PORTS=(80,443,2052,2053,2082,2083,2086,2087,2095,2096,8000,8001,
+                8080,8081,8082,8443,8880,9000,10000,25461,25462,25463)
+
 def base_url(value):
     if not isinstance(value,str) or not 1<=len(value)<=512 or any(c.isspace() or ord(c)<32 for c in value):
         raise ValueError('DNS inválido')
     try:
         u=urlsplit(value); port=u.port
     except ValueError:raise ValueError('DNS inválido') from None
-    if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ('','/') or port not in (None,80,443,8080,8443,8000,25461):
+    if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ('','/') or port not in (None,)+PROVIDER_PORTS:
         raise ValueError('Informe somente HTTP(S), domínio e porta permitida')
     host=u.hostname.rstrip('.').lower()
     try:address=ipaddress.ip_address(host)

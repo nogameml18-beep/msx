@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunspli
 from home_snapshot import public_art
 from tv_media_relay import public_addresses
 from media_delivery import EGRESS, thumbnail_enabled, direct_artwork
+from provider_registry import PROVIDER_PORTS
 
 PREFIX='/api/device/artwork-thumb/'
 TOKEN=re.compile(r'[A-Za-z0-9_-]{32}')
@@ -110,7 +111,7 @@ def provider_url(value,credentials=(),*,tmdb=False):
         # catalog/DNS origins may be dialed. An arbitrary port in a cover URL
         # would turn the thumbnail fetcher into an internal port scanner.
         if (u.scheme not in ('http','https') or not u.hostname or '@' in u.netloc
-                or u.fragment or u.port not in (None,80,443,8080,8443,8000,25461)
+                or u.fragment or u.port not in (None,)+PROVIDER_PORTS
                 or not u.path.startswith('/')):
             return None
         if u.hostname=='image.tmdb.org':return static_url(value,credentials,tmdb=tmdb)
@@ -552,11 +553,16 @@ class ArtworkThumbs:
         # Um 429 isolado não bloqueia a capa alternativa do mesmo
         # host. 429 não é cacheado como falha da capa; o cliente
         # tenta de novo com backoff depois do Retry-After.
+        # Scope by credential identity: one account's 429 on a shared
+        # provider host must not block every other account's covers.
+        # Public sources (no credentials, e.g. TMDB) keep one shared scope.
+        cooldown_key=(target.hostname,
+                      hashlib.sha256(repr(tuple(credentials)).encode()).hexdigest())
         with self.lock:
-            row=self.host_cooldown.get(target.hostname)
+            row=self.host_cooldown.get(cooldown_key)
             if row and row[0]>self.clock():return 429,None
             if row and row[0] and row[0]<=self.clock():
-                self.host_cooldown.pop(target.hostname,None)
+                self.host_cooldown.pop(cooldown_key,None)
         try:
             raw=self.fetch(target) if self.fetch is not None else download(target,credentials)
         except ArtworkFailure as error:
@@ -564,10 +570,10 @@ class ArtworkThumbs:
                 wait=error.retry_after if isinstance(error.retry_after,(int,float)) and error.retry_after>0 else 15
                 with self.lock:
                     if len(self.host_cooldown)>=256:self.host_cooldown.clear()
-                    until,strikes,last=self.host_cooldown.get(target.hostname,(0,0,0))
+                    until,strikes,last=self.host_cooldown.get(cooldown_key,(0,0,0))
                     strikes=strikes+1 if self.clock()-last<60 else 1
                     until=self.clock()+min(wait,300) if strikes>=3 else 0
-                    self.host_cooldown[target.hostname]=(until,strikes,self.clock())
+                    self.host_cooldown[cooldown_key]=(until,strikes,self.clock())
             return error.status,None
         except (OSError,TimeoutError,http.client.HTTPException):
             # Temporary transport loss cannot authorize a different poster.
