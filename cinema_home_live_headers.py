@@ -255,7 +255,7 @@ RUNTIME = """
  }
  /* Header Ao Vivo: gesto na borda superior mostra por alguns
     segundos; primeiro voltar do aparelho tambem mostra. */
- var peekTimer=0,touchY=null;
+ var peekTimer=0,touchY=null,peekUsed=false;
  function peek(){
   document.body.classList.add('wvLiveHeaderPeek');
   clearTimeout(peekTimer);
@@ -280,16 +280,22 @@ RUNTIME = """
    var body=document.body;
    if(body.classList.contains('wvPhoneDevice')&&
       body.classList.contains('wvUnifiedLive')&&
-      !body.classList.contains('wvLiveHeaderPeek')&&
       !document.fullscreenElement&&
       !document.querySelector('#wvLiveChannelDrawer,#wvEpgFull,#wvDayGuide')){
-    peek();return 'handled';
+    if(body.classList.contains('wvLiveHeaderPeek')){
+     body.classList.remove('wvLiveHeaderPeek');clearTimeout(peekTimer);
+    }else if(!peekUsed){
+     // First back only reveals the header; a later back must leave even
+     // if the peek already auto-hid, instead of peeking forever.
+     peekUsed=true;peek();return 'handled';
+    }
    }
    return original.apply(this,arguments);
   };
   wrapBack.done=true;
  }
- setInterval(function(){markPhone();iconify();wrapBack();},700);
+ setInterval(function(){markPhone();iconify();wrapBack();
+  if(!document.body.classList.contains('wvUnifiedLive'))peekUsed=false;},700);
  markPhone();
 })();
 </script>
@@ -395,7 +401,7 @@ def apply(html):
     # Programacao (EPG) dentro do elemento fullscreen.
     html = _once(
         html,
-        " document.body.appendChild(panel);scheduleFocus(close);",
-        " (playing?$('play'):document.body).appendChild(panel);scheduleFocus(close);",
+        " (playing?($('play').querySelector('.player')||$('play')):document.body).appendChild(panel);scheduleFocus(close);",
+        " (playing?($('play').querySelector('.player')||$('play')):document.body).appendChild(panel);scheduleFocus(close);",
     )
     return html

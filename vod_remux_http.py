@@ -123,15 +123,24 @@ class RelayAccess:
         return digest(repr((row.owner or row.device,url.hostname,url.port or (443 if url.scheme=='https' else 80))))
 
     @staticmethod
-    def playback_host_key(upstream):
-        hostname=urlsplit(upstream).hostname
-        return digest('media-host:'+hostname.rstrip('.').lower().encode('idna').decode('ascii'))
+    def playback_host_key(row,upstream):
+        # Owner-scoped: one account's provider 429 must not block every
+        # other account that happens to share the provider hostname.
+        url=urlsplit(upstream)
+        hostname=url.hostname.rstrip('.').lower().encode('idna').decode('ascii')
+        port=url.port or (443 if url.scheme=='https' else 80)
+        return digest(repr(('media-host',row.owner or row.device,hostname,port)))
 
     def playback_host_check(self,key,*,upstream=None,catalog_connect=None):
         self.provider_check(key)
         if upstream and catalog_connect:
-            from xtream_sync import media_host_retry_after
-            try:remaining=media_host_retry_after(catalog_connect,upstream)
+            from xtream_sync import SyncTransport, media_host_retry_after
+            try:
+                remaining=media_host_retry_after(catalog_connect,upstream,scope=key)
+                credential=SyncTransport._credential_scope(upstream)
+                if credential:
+                    remaining=max(remaining,media_host_retry_after(
+                        catalog_connect,upstream,scope=credential))
             except sqlite3.Error:return  # keep the process-local gate usable
             if remaining>0:raise ProviderLimited(remaining)
 
@@ -151,8 +160,13 @@ class RelayAccess:
                          if len(self.cooldowns)>=1024 and key not in self.cooldowns
                          else self._rate_limited(key,error))
             if upstream and catalog_connect:
-                from xtream_sync import note_media_host_throttle
-                try:note_media_host_throttle(catalog_connect,upstream,limited.remaining)
+                from xtream_sync import SyncTransport, note_media_host_throttle
+                try:
+                    note_media_host_throttle(catalog_connect,upstream,limited.remaining,scope=key)
+                    credential=SyncTransport._credential_scope(upstream)
+                    if credential:
+                        note_media_host_throttle(catalog_connect,upstream,
+                                                 limited.remaining,scope=credential)
                 except sqlite3.Error:pass
             raise limited from None
 
@@ -432,7 +446,7 @@ class RemuxHttp:
         try:
             with self.grant(h,tickets,ref,owner,live=True) as (row,upstream):
                 source=self.source_key(row,upstream)
-                provider=self.access.playback_host_key(upstream)
+                provider=self.access.playback_host_key(row,upstream)
             self.access.provider_check(provider)
             with self.prepare(source,owner,0,attempt,'live') as start, self.lock:
                 if self.starts.get(owner) is not start or self._is_cancelled(owner,attempt):

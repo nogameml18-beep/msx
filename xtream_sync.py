@@ -13,7 +13,7 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from weakref import WeakValueDictionary
 
 from parental_categories import adult_category, adult_metadata
@@ -169,9 +169,13 @@ def _persist_host_deadline(connect, host, now, delay, *, media=False):
     return until
 
 
-def media_host_retry_after(connect, url):
-    """Use the durable import cooldown without a SQLite read per HLS segment."""
-    host=SyncTransport._host(url)
+def media_host_retry_after(connect, url, *, scope=None):
+    """Use the durable cooldown without a SQLite read per HLS segment.
+
+    Scoped by the authorized account (scope) when the caller knows it, so
+    one account's 429 never blocks another account on the same host.
+    """
+    host=scope or SyncTransport._scope(url)
     with _MEDIA_HOST_LOCK:
         recent=_MEDIA_HOST_CACHE.get((connect,host))
         if recent and recent[1]>time.monotonic():
@@ -185,15 +189,17 @@ def media_host_retry_after(connect, url):
     return max(0,_known_media_deadline(connect,host,until,observed_at=observed_at)-time.time())
 
 
-def note_media_host_throttle(connect,url,delay):
-    return _persist_host_deadline(connect,SyncTransport._host(url),time.time(),delay,media=True)
+def note_media_host_throttle(connect,url,delay,*,scope=None):
+    return _persist_host_deadline(connect,scope or SyncTransport._scope(url),
+                                  time.time(),delay,media=True)
 
 
 class SyncTransport:
-    """Serialize the entire body by hostname, not by device or credentials.
+    """Serialize and cool down by credential scope, not hostname alone.
 
-    SQLite deadlines survive restarts. The FIFO and pacing apply to all jobs
-    in the existing single-process catalog worker. No playback changes.
+    Two accounts on the same provider host must not block each other: the
+    scope is host:port plus a hash of the credential identity (never the
+    raw credential). SQLite deadlines survive restarts.
     """
 
     def __init__(self, connect, opener, *, on_wait=None, cancelled=None,
@@ -217,12 +223,34 @@ class SyncTransport:
             raise ValueError('Host de catálogo inválido')
         return hostname.rstrip('.').lower().encode('idna').decode('ascii')
 
+    @staticmethod
+    def _scope(url):
+        """host:port + hashed credential identity; never raw credentials."""
+        parsed = urlsplit(url)
+        host = SyncTransport._host(url)
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        identity = ''
+        if query.get('username') or query.get('password'):
+            identity = query.get('username','') + '\0' + query.get('password','')
+        else:
+            parts = [part for part in parsed.path.split('/') if part]
+            if len(parts) >= 3 and parts[0] in ('live','movie','series'):
+                identity = parts[1] + '\0' + parts[2]
+        digest = hashlib.sha256(identity.encode()).hexdigest()[:32] if identity else 'public'
+        return f'{host}:{port}#{digest}'
+
+    @staticmethod
+    def _credential_scope(url):
+        scope = SyncTransport._scope(url)
+        return None if scope.endswith('#public') else scope
+
     def _until(self, host):
         with self.connect() as db:
             return _read_host_deadline(db,host)
 
     def cooldown(self, url):
-        return max(0, math.ceil(self._until(self._host(url))-self.wall_time()))
+        return max(0, math.ceil(self._until(self._scope(url))-self.wall_time()))
 
     def _remember(self, host, delay):
         return _persist_host_deadline(self.connect,host,self.wall_time(),delay)
@@ -279,7 +307,7 @@ class SyncTransport:
 
     @contextlib.contextmanager
     def redirect_guard(self,url):
-        host=self._host(url)
+        host=self._scope(url)
         with _SYNC_SLOTS_LOCK:
             slot=_SYNC_SLOTS.get(host)
             if slot is None:
@@ -300,7 +328,7 @@ class SyncTransport:
 
     @contextlib.contextmanager
     def open(self, url, *, fallback=False, route='m3u', background=True, **kwargs):
-        host = self._host(url)
+        host = self._scope(url)
         route = route if route in _SYNC_ROUTES else 'm3u'
         with _SYNC_SLOTS_LOCK:
             slot = _SYNC_SLOTS.get(host)

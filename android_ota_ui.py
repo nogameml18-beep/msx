@@ -26,7 +26,19 @@ SCRIPT = r"""
 /* BEGIN ANDROID OTA */
 window.WhoVisionServerUpdateUi=true;
 var wvOta={busy:false,release:null,message:'',progress:null,watching:false,installing:false,
- lastAuto:0,prompted:0,autoPending:false,focus:null,autoTimer:0};
+ lastAuto:0,prompted:0,autoPending:false,focus:null,autoTimer:0,watchdog:0};
+function wvOtaArmWatchdog(ms){
+ if(typeof setTimeout!=='function')return;
+ if(typeof clearTimeout==='function')clearTimeout(wvOta.watchdog);
+ wvOta.watchdog=setTimeout(function(){
+  if(!wvOta.installing)return;
+  // Native callback never arrived: free busy so the user can retry
+  // instead of leaving the update wedged until the app restarts.
+  wvOta.busy=wvOta.installing=false;wvOta.progress=null;
+  wvOta.message='A atualização não respondeu. Confira a conexão e tente novamente.';
+  wvOtaPaint()
+ },ms)
+}
 function wvOtaCode(value){
  return typeof value==='number'&&isFinite(value)&&Math.floor(value)===value&&value>0&&value<=2100000000
 }
@@ -152,6 +164,7 @@ function wvOtaAutoStart(){
 function wvOtaInstall(){
  if(wvOta.busy||!wvOta.release||!wvOtaVersion())return;
  wvOta.busy=wvOta.installing=true;wvOta.progress=0;wvOta.message='Iniciando download…';wvOtaPaint();
+ wvOtaArmWatchdog(90000);
  try{
   if(window.WhoVisionNative.downloadAndInstallUpdate(wvOta.release.url,wvOta.release.sha)!==true)throw Error('installer')
  }catch(ignore){wvOtaStatus({detail:{state:'error'}})}
@@ -160,14 +173,18 @@ function wvOtaStatus(event){
  if(!wvOta.installing||!event||!event.detail)return;
  var detail=event.detail,state=detail.state;
  if(state==='downloading'){
+  wvOtaArmWatchdog(90000);
   var progress=typeof detail.progress==='number'&&isFinite(detail.progress)?
     Math.max(0,Math.min(100,Math.round(detail.progress))):null;
   wvOta.progress=progress;wvOta.message=progress===null?'Baixando atualização…':'Baixando atualização… '+progress+'%'
  }else if(state==='permission_required'){
+  wvOtaArmWatchdog(300000);
   wvOta.progress=100;wvOta.message='Autorize a instalação nas configurações do Android e volte ao WhoVision.'
  }else if(state==='installing'){
+  wvOtaArmWatchdog(300000);
   wvOta.progress=100;wvOta.message='Confirme a instalação no Android.'
  }else if(state==='error'||state==='invalid'||state==='denied'||state==='cancelled'){
+  if(typeof clearTimeout==='function')clearTimeout(wvOta.watchdog);
   wvOta.busy=wvOta.installing=false;wvOta.progress=null;
   wvOta.message=state==='denied'?'Permita instalar apps desta fonte no Android e tente novamente.':
    state==='invalid'?'O pacote da atualização não pôde ser verificado.':

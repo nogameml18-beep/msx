@@ -47,7 +47,7 @@ import credits
 import customer_whatsapp as customer_wa
 import mac_admin_password as mac_password
 from mac_admin_password_page import apply as with_mac_password
-from provider_registry import credentials, resolve, base_url
+from provider_registry import credentials, resolve, base_url, PROVIDER_PORTS
 import pix_payload
 import operational_diagnostics
 import http_delivery
@@ -1594,7 +1594,10 @@ body #play .wvLiveFullBack:focus,body.wv-tv-focus #play .wvLiveFullBack.tv-focus
 .wvLiveHints > * + *{margin-left:18px}
 .wvLiveHints span+span{border-left:1px solid #694c82;padding-left:17px}
 #play:not(.wvLiveControlMode) .wvLiveHintOpen,#play.wvLiveControlMode .wvLiveHintClosed{display:none}
-.wvLivePop{position:absolute;z-index:11;bottom:194px;right:4vw;width:420px;max-width:87%;padding:16px;border:1px solid #714ba2;background:#140f21;border-radius:12px;color:#faf5ff;box-shadow:none}
+#play .player{position:relative}
+.wvLivePop{position:absolute;z-index:11;bottom:194px;right:4vw;width:420px;max-width:87%;max-height:calc(100% - 220px);overflow:auto;box-sizing:border-box;padding:16px;border:1px solid #714ba2;background:#140f21;border-radius:12px;color:#faf5ff;box-shadow:none}
+#wvLiveChannelDrawer{box-sizing:border-box;overflow:hidden}
+.wvQualityDialog{box-sizing:border-box}
 .wvLivePop h2{margin:0 0 8px;font-size:26px}
 #wvLiveChannelDrawer{position:absolute;left:auto;right:0;top:0;bottom:0;z-index:12;border-radius:0;border:0;border-left:1px solid #713fa2;width:440px;max-width:50%;padding:18px}
 .wvLiveDrawerHead{display:flex;align-items:center}
@@ -5673,7 +5676,7 @@ function retryPlayback(){if(!active||!playing||!chosen||retryBusy||wvWebVodRetry
  function directToken(){if(item.kind==='episode'&&item.series_id)return requestDirect('resolve',{kind:'series',category:item.category,id:item.series_id}).then(function(d){return requestDirect('episodes',{item_token:d.token,episode_id:item.id})}).then(function(rows){var ep=rows.find(function(e){return String(e.id)===String(item.id)});if(!ep)throw Error('Episódio indisponível.');return ep.token});if(item.kind==='episode')return Promise.resolve(item.token);return requestDirect('resolve',{kind:item.kind,category:item.category,id:item.id}).then(function(d){return d.token})}
  boundedCheck('status',{token:deviceToken,catalog:false,supports_v3:true,supports_xtream:true},8000).then(function(d){if(!valid())return null;if(d.status!=='active'||d.revision!==revision){stop();lastMedia={};sync(true);return null}if(item.direct)return directToken().then(function(t){if(!valid())return null;return requestDirect('play',Object.assign({item_token:t,category:item.category,vod_auto:!cinemaOnly&&item.kind!=='live',relay_ts:cinemaOnly&&item.kind!=='live',relay_hls:cinemaOnly},wvNativeVodParams(item)))});if(item.seq&&item.version)return boundedCheck('catalog/play',Object.assign({token:deviceToken,version:item.version,seq:item.seq,relay_ts:cinemaOnly&&item.kind!=='live',relay_hls:cinemaOnly},wvNativeVodParams(item)),30000);if(wvNativeVodSupported(item)&&wvNativeVodLegacy(item))return boundedCheck('catalog/play',
  {token:deviceToken,version:revision,msx_native:true,legacy_index:item._wvLegacyIndex},30000);
- return {url:item.url}}).then(function(d){if(!d||!valid())return;wvNativeVodRemember(item,d);retryBusy=false;$('playRetry').disabled=false;if(wvNativeVodPrefer(item)&&wvNativeVodLaunch(item,true))return;if(typeof d.url!=='string'||!/^https?:\/\//i.test(d.url))throw Error('Transmissão indisponível');item.url=d.url;item.relayTicket=d.relay_ticket;if(item.kind!=='live'){item.alternatives=d.alternatives;item.vodPrimary=d.url;item.vodTried=[]}if(item.viewTicket&&d.view_ticket)item.viewTicket=d.view_ticket;resumeSeek=item.kind==='live'?0:retryPosition;resumeReady=false;startFullMedia(d.url,undefined,preferredUrl)}).catch(function(e){if(!valid())return;retryBusy=false;lastMedia.failure=e.code===401||e.code===403?'AUTH':e.code===409?'REVISION':'SERVICE';$('playRetry').disabled=false;show('playRetry',true);$('playMsg').textContent='Não foi possível reabrir a transmissão. Tente novamente ou volte ao catálogo.';if(item.kind==='live'&&cinemaOnly)mediaLoadingState(v,'failed','Não foi possível reconectar.');if(e.code===401||e.code===403){sync(true);return}
+ return liveUrlOnlyAuthorize(item)}).then(function(d){if(!d||!valid())return;wvNativeVodRemember(item,d);retryBusy=false;$('playRetry').disabled=false;if(wvNativeVodPrefer(item)&&wvNativeVodLaunch(item,true))return;if(typeof d.url!=='string'||!/^https?:\/\//i.test(d.url))throw Error('Transmissão indisponível');item.url=d.url;item.relayTicket=d.relay_ticket;if(item.kind!=='live'){item.alternatives=d.alternatives;item.vodPrimary=d.url;item.vodTried=[]}if(item.viewTicket&&d.view_ticket)item.viewTicket=d.view_ticket;resumeSeek=item.kind==='live'?0:retryPosition;resumeReady=false;startFullMedia(d.url,undefined,preferredUrl)}).catch(function(e){if(!valid())return;retryBusy=false;lastMedia.failure=e.code===401||e.code===403?'AUTH':e.code===409?'REVISION':'SERVICE';$('playRetry').disabled=false;show('playRetry',true);$('playMsg').textContent='Não foi possível reabrir a transmissão. Tente novamente ou volte ao catálogo.';if(item.kind==='live'&&cinemaOnly)mediaLoadingState(v,'failed','Não foi possível reconectar.');if(e.code===401||e.code===403){sync(true);return}
  // A brief API outage during reconnection is not a license rejection.
  // VOD shares the same two-attempt budget as media recovery.
  if((e.timeout===true||e.name==='TypeError'||[408,500,502,503,504].indexOf(e.code)>=0)&&autoRetryCount<2){
@@ -6800,7 +6803,7 @@ function liveUnifiedAuthorize(i,valid,override){
  }
  function xt(t){var args={item_token:t,category:i.category,relay_hls:true},format=override||livePlayerFormat();if(format!=='auto')args.live_output=format;return req('xtream/play',args)}
  function resolve(){return req('xtream/resolve',{kind:'live',category:i.category,id:i.id}).then(function(d){return xt(d.token)})}
- var opening=i.direct?(i.token?xt(i.token).catch(function(e){if(valid()&&e.code===400)return resolve();throw e}):resolve()):i.seq?req('catalog/play',{seq:i.seq,relay_hls:true}):Promise.resolve({url:i.url});
+ var opening=i.direct?(i.token?xt(i.token).catch(function(e){if(valid()&&e.code===400)return resolve();throw e}):resolve()):i.seq?req('catalog/play',{seq:i.seq,relay_hls:true}):liveUrlOnlyAuthorize(i);
  return opening.then(function(d){
   var choice=liveUnifiedMemory.levels[itemKey(i)];
   if(!valid()||!d||!d.url||!choice||choice.mode!=='native')return d;
@@ -7006,23 +7009,24 @@ function liveUnifiedGrid(c){
    if(!valid()||!playing||!managed||!selectedRaw)return false;
    if(liveUnavailable)return retryManaged();
    var v=$('video'),item=selectedRaw,device=token,grant=liveReloadGrant(v,item);
-   // Stop local decoding immediately without sending a competing stop request
-   // for a grant which the relay is about to rotate atomically.
-   startLiveReconnect(item);resetAttempt(false);cancelMediaRequests();
-   if(grant)v._wvTvRelay=null;
-   detachMedia(v);
-   var gen=playbackGeneration,preferLibrary=v._wvMetric&&/\.js$/.test(v._wvMetric.format);
-   externalPending=false;failureCount=0;faultStreak=Object.create(null);forceAttempt=Object.create(null);recentHealthy=0;healthText='';renderHealth();
-   function current(){return valid()&&managed&&playbackGeneration===gen&&selectedRaw===item}
+   var gen0=playbackGeneration,preferLibrary=v._wvMetric&&/\.js$/.test(v._wvMetric.format);
+   function current(){return valid()&&managed&&playbackGeneration===gen0&&selectedRaw===item}
    if(!item.url){attempt(item);return true}
+   // Renew/reauthorize first: the current stream keeps playing until the
+   // fresh grant is ready, so a failed renewal is not a black screen.
+   healthText='Reconectando transmissão…';renderHealth();
    renewLiveMedia(item,grant).then(function(media){
     if(!current()){if(grant)liveUnifiedRelease(media,device);return}
+    startLiveReconnect(item);resetAttempt(false);cancelMediaRequests();
+    if(grant)v._wvTvRelay=null;
+    detachMedia(v);
+    externalPending=false;failureCount=0;faultStreak=Object.create(null);forceAttempt=Object.create(null);recentHealthy=0;healthText='';renderHealth();
     item.url=media.url;if(item._wvNativeMaster&&media.master)item._wvNativeMaster=media.master;
-    liveOsdAttempt(item);attach(item,gen,preferLibrary)
+    liveOsdAttempt(item);attach(item,playbackGeneration,preferLibrary)
    }).catch(function(){
     if(grant)releaseTvRelay(grant);
     // Stale or superseded tickets can be reauthorized without a catalog or EPG reload.
-    if(current())attempt(item)
+    if(current()){resetAttempt(false);failureCount=0;attempt(item)}
    });return true
   },
   health:function(){return reconnectTimer?'reconectando':unwatch?'vigia ativo':'vigia aguardando'},scheduleGroups:scheduleGroups,shortGuide:function(i){return liveExtendedSchedule(i).then(function(result){return result?liveExtendedPrograms(result):gradeRequest(liveUnifiedGroupKey(i),i,true)})},
@@ -7542,6 +7546,22 @@ function liveUnifiedGrid(c){
    var video=$('video');if(video.paused&&video._wvMetric&&video._wvMetric.failure==='AUTOPLAY'){var promise=video.play();if(promise&&promise.catch)promise.catch(function(){});return}
    promote();return
   }
+  var firstRaw=variantOrder(g)[0],videoEl=$('video');
+  var preserving=!!(playing&&asFull&&selected&&selected.key!==g.key&&selectedRaw&&selectedRaw.url&&firstRaw&&!videoEl.paused&&!videoEl.error&&videoEl.readyState>1);
+  if(preserving){
+   var oldKey=selected.key,oldChosen=chosen;
+   healthText='Abrindo '+g.name+'…';renderHealth();
+   liveUnifiedAuthorize(firstRaw,function(){return valid()&&playing&&selected&&selected.key===oldKey&&chosen===oldChosen}).then(function(d){
+    if(!valid()||!playing||!selected||selected.key!==oldKey||chosen!==oldChosen){liveUnifiedRelease(d,token);return}
+    if(!d||!d.url)throw Error('Transmissão indisponível');
+    proceed(d)
+   }).catch(function(){
+    if(valid()&&playing&&selected&&selected.key===oldKey){healthText='Não foi possível abrir '+g.name+'. Canal atual mantido.';renderHealth()}
+   });
+   return
+  }
+  proceed(null);
+  function proceed(authorized){
   pendingNativeChannel=null;clearLiveReconnect();formatOverride=null;liveStarted=performance.now();var stamp=++channelStamp;resetAttempt(true);externalPending=false;managed=true;failureCount=0;faultStreak=Object.create(null);forceAttempt=Object.create(null);recentHealthy=0;healthText='';liveUnavailable=false;liveRetryNotBefore=0;selected=g;session.lastChannel=g.key;
   closeDayGuide(false);title.textContent=g.name;
   if(activeRow&&activeRow!==button){activeRow.classList.remove('selected');activeRow.setAttribute('aria-pressed','false')}
@@ -7555,8 +7575,9 @@ function liveUnifiedGrid(c){
   selectedRaw=liveUnifiedItem(g,raw);if(!asFull)showDocked();
   onScreenItem(selectedRaw);renderHealth();
   // Resolve playback first; EPG runs independently and never gates /play.
-  attempt(raw);
+  attempt(raw,authorized);
   playEPG(raw,stamp)
+  }
  }
  function adoptAuthorized(item){
   if(!managed||!valid())return false;
@@ -7574,7 +7595,7 @@ function liveUnifiedGrid(c){
   attach(item,gen,false);
   playEPG(item,++channelStamp);return true
  }
- function attempt(raw){
+ function attempt(raw,authorized){
   var gen=playbackGeneration,deviceToken=token;
   function current(){return valid()&&managed&&gen===playbackGeneration}
   if(!current())return;
@@ -7583,7 +7604,7 @@ function liveUnifiedGrid(c){
   mediaLoadingState($('video'),'opening',failureCount?'Reconectando ('+failureCount+'/3)…':'Aguardando sinal de vídeo…');
   // Warm only the selected format, concurrently with authorization. No extra upstream probes.
   warmLiveMediaEngine(raw,formatOverride||livePlayerFormat(),!!forceAttempt[itemKey(raw)]);
-  liveUnifiedAuthorize(raw,current,formatOverride).then(function(d){
+  (authorized?Promise.resolve(authorized):liveUnifiedAuthorize(raw,current,formatOverride)).then(function(d){
    if(!current()){liveUnifiedRelease(d,deviceToken);return}
    if(!d||!d.url){recover(raw,gen,'NETWORK');return}
    var item=Object.assign(liveUnifiedItem(selected,raw),{url:d.url,headers:d.headers||raw.headers,viewTicket:d.view_ticket,relayTicket:d.relay_ticket,_wvNativeMaster:d._wvNativeMaster,_wvNativeLevel:d._wvNativeLevel});
@@ -7957,7 +7978,7 @@ function openLiveQuality(){
  var heading=el('h2','','Selecionar qualidade');heading.id='wvQualityTitle';panel.appendChild(heading);
  var summary=el('p','caption','Buscando qualidades…');summary.setAttribute('role','status');panel.appendChild(summary);
  var list=el('div','wvQualityChoices');panel.appendChild(list);
- var cancel=btn('Cancelar',function(){closeLiveQuality(true)});panel.appendChild(cancel);$('play').appendChild(panel);
+ var cancel=btn('Cancelar',function(){closeLiveQuality(true)});panel.appendChild(cancel);($('play').querySelector('.player')||$('play')).appendChild(panel);
  var searchDone=false,searchFailed=false,renderKey='',nativeLevels=[],nativeProbed=false,nativeLoading=false,nativeUnavailable=false;
  function valid(){
   return $('wvQualityDialog')===panel&&active&&playing&&chosen===item&&token===scope.token&&rev===scope.version&&profileDevice===scope.device&&profileId===scope.profile
@@ -8062,7 +8083,7 @@ function switchLiveQuality(item,nativeChoice){
  var v=$('video'),old=chosen,deviceToken=token,version=rev,pid=profileId,device=profileDevice,serial=++playSerial,liveStarted=performance.now();
  liveQualitySwitching=true;cancelLivePendingZap();cancelMediaRequests();clearPlaybackRetry();closeLiveGuide(false);closeLiveEpg(false);
  var managedSwitch=liveUnifiedView&&liveUnifiedView.valid()&&old._wvUnifiedKey;
- if(managedSwitch)liveUnifiedView.cancelForExternal();else beginFullLoading(v,item.name);detachMedia(v);leaveLiveControls();$('playMsg').textContent='Abrindo '+item.name+'…';
+ beginFullLoading(v,item.name);leaveLiveControls();$('playMsg').textContent='Abrindo '+item.name+'…';
  function valid(){return active&&playing&&chosen===old&&serial===playSerial&&token===deviceToken&&rev===version&&profileId===pid&&profileDevice===device}
  function request(path,args){
   if(!valid())return Promise.reject(Error('Seleção alterada'));
@@ -8070,7 +8091,7 @@ function switchLiveQuality(item,nativeChoice){
  }
  function authorize(t){var args={item_token:t,category:item.category,relay_hls:true},format=livePlayerFormat();if(format!=='auto')args.live_output=format;return request('xtream/play',args)}
  function resolve(){return request('xtream/resolve',{kind:'live',category:item.category,id:item.id}).then(function(d){return authorize(d.token)})}
- var opening=item.direct?(item.token?authorize(item.token).catch(function(e){if(valid()&&e.code===400)return resolve();throw e}):resolve()):request('catalog/play',{seq:item.seq,relay_hls:true});
+ var opening=item.direct?(item.token?authorize(item.token).catch(function(e){if(valid()&&e.code===400)return resolve();throw e}):resolve()):item.seq?request('catalog/play',{seq:item.seq,relay_hls:true}):liveUrlOnlyAuthorize(item);
  var fresh=null,controller=nativeChoice&&typeof AbortController==='function'?new AbortController():null;
  opening.then(function(d){
   if(!valid())return;
@@ -8117,7 +8138,7 @@ function stepLiveZap(delta){if(!liveZapValid())return false;var base=liveZapPend
 function lastLiveZap(){if(!liveZapLast||!liveZapValid())return false;return queueLiveZap(liveZapLast,liveZapLastRows)}
 function commitLiveZap(){if(liveZapBusy||!liveZapPending||!liveZapValid())return;var item=liveZapPending;liveZapPending=null;if(itemKey(item)===itemKey(chosen)&&!$('video').paused&&!$('video').error)return;
  if(liveUnifiedView&&liveUnifiedView.valid()&&chosen._wvUnifiedKey){closeLiveGuide(false);closeLiveEpg(false);liveUnifiedView.switchFull(item);return}
- var epoch=liveZapEpoch,previous=chosen,deviceToken=token,revision=rev,profile=profileId,device=profileDevice;cancelMediaRequests();liveZapTarget=item;liveZapBusy=true;closeLiveGuide(false);closeLiveEpg(false);clearPlaybackRetry();clearCinemaIdle();var serial=++playSerial,v=$('video');beginFullLoading(v,item.name);detachMedia(v);$('playMsg').textContent='Abrindo '+item.name+'…';function valid(){return active&&playing&&epoch===liveZapEpoch&&serial===playSerial&&token===deviceToken&&rev===revision&&profileId===profile&&profileDevice===device}function request(action,args){if(!valid())return Promise.reject(Error('Canal alterado'));return boundedCheck('xtream/'+action,Object.assign({token:deviceToken,version:revision},args),15000)}function authorize(t){var args={item_token:t,category:item.category,relay_hls:true},format=livePlayerFormat();if(format!=='auto')args.live_output=format;return request('play',args)}function resolve(){return request('resolve',{kind:'live',category:item.category,id:item.id}).then(function(d){return authorize(d.token)})}var opening=item.direct?(item.token?authorize(item.token).catch(function(e){if(valid()&&e.code===400)return resolve();throw e}):resolve()):boundedCheck('catalog/play',{token:deviceToken,version:revision,seq:item.seq,relay_hls:true},15000);opening.then(function(d){if(!valid())return;liveZapBusy=false;liveZapTarget=null;if(liveZapPending){commitLiveZap();return}if(!d||typeof d.url!=='string')throw Error('Transmissão indisponível');if(itemKey(previous)!==itemKey(item)){liveZapLast=liveZapRows.find(function(r){return itemKey(r)===itemKey(previous)})||null;liveZapLastRows=liveZapRows}if(item._wvZapRows)liveZapRows=item._wvZapRows;delete item._wvZapRows;play(Object.assign({},item,{url:d.url,viewTicket:d.view_ticket,relayTicket:d.relay_ticket}));}).catch(function(e){if(!valid())return;liveZapBusy=false;liveZapTarget=null;if(liveZapPending){commitLiveZap();return}if(itemKey(previous)!==itemKey(item)){liveZapLast=liveZapRows.find(function(r){return itemKey(r)===itemKey(previous)})||null;liveZapLastRows=liveZapRows}if(item._wvZapRows)liveZapRows=item._wvZapRows;delete item._wvZapRows;chosen=Object.assign({},item);$('playTitle').textContent=item.name;startLiveInfo(chosen);if(e&&(e.timeout||e.name==='TypeError'||[408,500,502,503,504].indexOf(e.code)>=0)){autoRetryCount=1;show('playRetry',false);mediaLoadingState(v,'opening','Reconectando transmissão…');$('playMsg').textContent='';retryPlayback();return}mediaLoadingState(v,'failed','Canal indisponível. Tente novamente.');show('playRetry',true);$('playMsg').textContent='Não foi possível abrir este canal.'})}
+ var epoch=liveZapEpoch,previous=chosen,deviceToken=token,revision=rev,profile=profileId,device=profileDevice;cancelMediaRequests();liveZapTarget=item;liveZapBusy=true;closeLiveGuide(false);closeLiveEpg(false);clearPlaybackRetry();clearCinemaIdle();var serial=++playSerial,v=$('video');beginFullLoading(v,item.name);$('playMsg').textContent='Abrindo '+item.name+'…';function valid(){return active&&playing&&epoch===liveZapEpoch&&serial===playSerial&&token===deviceToken&&rev===revision&&profileId===profile&&profileDevice===device}function request(action,args){if(!valid())return Promise.reject(Error('Canal alterado'));return boundedCheck('xtream/'+action,Object.assign({token:deviceToken,version:revision},args),15000)}function authorize(t){var args={item_token:t,category:item.category,relay_hls:true},format=livePlayerFormat();if(format!=='auto')args.live_output=format;return request('play',args)}function resolve(){return request('resolve',{kind:'live',category:item.category,id:item.id}).then(function(d){return authorize(d.token)})}var opening=item.direct?(item.token?authorize(item.token).catch(function(e){if(valid()&&e.code===400)return resolve();throw e}):resolve()):item.seq?boundedCheck('catalog/play',{token:deviceToken,version:revision,seq:item.seq,relay_hls:true},15000):liveUrlOnlyAuthorize(item);opening.then(function(d){if(!valid())return;liveZapBusy=false;liveZapTarget=null;if(liveZapPending){commitLiveZap();return}if(!d||typeof d.url!=='string')throw Error('Transmissão indisponível');if(itemKey(previous)!==itemKey(item)){liveZapLast=liveZapRows.find(function(r){return itemKey(r)===itemKey(previous)})||null;liveZapLastRows=liveZapRows}if(item._wvZapRows)liveZapRows=item._wvZapRows;delete item._wvZapRows;play(Object.assign({},item,{url:d.url,viewTicket:d.view_ticket,relayTicket:d.relay_ticket}));}).catch(function(e){if(!valid())return;liveZapBusy=false;liveZapTarget=null;if(liveZapPending){commitLiveZap();return}if(previous&&previous.url&&!v.paused&&!v.error&&v.readyState>1){chosen=previous;$('playTitle').textContent=previous.name;startLiveInfo(previous);mediaLoadingState(v,'ready');$('playMsg').textContent='Não foi possível abrir '+item.name+'. Canal atual mantido.';return}if(itemKey(previous)!==itemKey(item)){liveZapLast=liveZapRows.find(function(r){return itemKey(r)===itemKey(previous)})||null;liveZapLastRows=liveZapRows}if(item._wvZapRows)liveZapRows=item._wvZapRows;delete item._wvZapRows;chosen=Object.assign({},item);$('playTitle').textContent=item.name;startLiveInfo(chosen);if(e&&(e.timeout||e.name==='TypeError'||[408,500,502,503,504].indexOf(e.code)>=0)){autoRetryCount=1;show('playRetry',false);mediaLoadingState(v,'opening','Reconectando transmissão…');$('playMsg').textContent='';retryPlayback();return}mediaLoadingState(v,'failed','Canal indisponível. Tente novamente.');show('playRetry',true);$('playMsg').textContent='Não foi possível abrir este canal.'})}
 function focusLiveList(button,container){if(!button)return;try{button.focus({preventScroll:true})}catch(e){button.focus()}if(container){var r=button.getBoundingClientRect(),p=container.getBoundingClientRect();if(r.top<p.top)container.scrollTop-=p.top-r.top+3;else if(r.bottom>p.bottom)container.scrollTop+=r.bottom-p.bottom+3}}
 function liveCatalogRemote(e,key){if(liveUnifiedView&&liveUnifiedView.valid())return liveUnifiedView.key(e,key);if(playing||!cinemaOnly||current!=='live'&&current!=='sport'||!$('detail').classList.contains('hidden')||!$('settingsModal').classList.contains('hidden'))return false;var a=document.activeElement,shell=a&&a.closest('.liveCinema');if(!shell)return false;var col=a.closest('.liveCategories,.liveChannels,.livePreview');if(!col)return false;if(key==='Enter'&&e.repeat&&a.tagName==='BUTTON')return true;if(!/^Arrow/.test(key))return false;var list=col.querySelector('.liveScroll'),targets=focusTargets(col),idx=targets.indexOf(a);if(key==='ArrowUp'||key==='ArrowDown'){if(!list)return false;var next=targets[idx+(key==='ArrowDown'?1:-1)];if(next)focusLiveList(next,list);else if(key==='ArrowUp'&&idx===0){var nav=$('topNav').querySelector('[data-nav='+current+']');if(usableFocus(nav))nav.focus()}return true}var sibling=key==='ArrowRight'?col.nextElementSibling:col.previousElementSibling;if(sibling){var target=sibling.querySelector('.channelButton.selected,.categoryButton.selected')||focusTargets(sibling)[0];if(target)focusLiveList(target,sibling.querySelector('.liveScroll'));return true}return false}
 // Shared numeric and named keys for TV WebViews with or without KeyEvent.
@@ -8274,7 +8295,7 @@ function openLiveSchedule(item,opener){
  head.appendChild(heading);head.appendChild(channel);head.appendChild(close);
  panel.appendChild(head);panel.appendChild(tabs);panel.appendChild(status);panel.appendChild(list);
  panel.appendChild(el('p','wvScheduleTips','← → Dia   ·   ↑ ↓ Programas   ·   VOLTAR Fechar'));
- document.body.appendChild(panel);scheduleFocus(close);
+ (playing?($('play').querySelector('.player')||$('play')):document.body).appendChild(panel);scheduleFocus(close);
  function valid(){return $('wvEpgFull')===panel&&active&&token===auth&&rev===revision&&profileDevice===device&&profileId===profile}
  function render(next,preferProgram){
   if(!valid()||!days.length)return;
@@ -8407,7 +8428,7 @@ function liveOsdSetZoom(value){
 function liveOsdPanel(id,title,opener){
  var panel=el('section','wvLivePop'),head=el('h2','',title);panel.id=id;head.id=id+'Title';
  panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');panel.setAttribute('aria-labelledby',head.id);
- panel._wvReturnFocus=opener;panel.appendChild(head);$('play').appendChild(panel);clearCinemaIdle();return panel
+ panel._wvReturnFocus=opener;panel.appendChild(head);($('play').querySelector('.player')||$('play')).appendChild(panel);clearCinemaIdle();return panel
 }
 function closeLiveOsdCard(id,restore){
  var p=$(id);if(!p)return false;
@@ -8458,12 +8479,21 @@ function openLiveDiagnostics(opener){
  p._wvTimer=setInterval(draw,1000);draw();return true
 }
 function liveReloadGrant(v,item){
- var grant=v._wvTvRelay,url=item&&item.url;
- if(!grant||!url||tvRelayTicket(url)!==grant.ticket)return null;
+ var grant=v&&v._wvTvRelay,url=item&&item.url,ticket=url&&tvRelayTicket(url);
+ // Url-only items (favorites/recents/legacy rows) have no stored grant on
+ // the video element; the relay ticket in the URL itself is the grant
+ // reference and the server reauthorizes it against this device token.
+ if(!ticket)return null;
  try{
-  var ident=new URL(url).pathname.split('/').pop();
-  return /^[a-f0-9]{32}\.(?:ts|m3u8)$/.test(ident)?{ticket:grant.ticket,token:grant.token,resource:ident}:null
+  var ident=new URL(url,location.href).pathname.split('/').pop();
+  return /^[a-f0-9]{32}\.(?:ts|m3u8)$/.test(ident)?{ticket:ticket,token:grant&&grant.ticket===ticket?grant.token:token,resource:ident}:null
  }catch(e){return null}
+}
+function liveUrlOnlyAuthorize(item){
+ var grant=liveReloadGrant(null,item);
+ if(grant)return renewLiveMedia(item,grant);
+ if(item&&item.url)return Promise.resolve({url:item.url});
+ return Promise.reject(Error('Transmissão indisponível'))
 }
 function renewLiveMedia(item,grant){
  if(!grant)return Promise.resolve({url:item.url});
@@ -8771,11 +8801,11 @@ function startLiveInfo(i){
  var reload=liveOsdControl('wvLiveReload','reload','Recarregar','↻',function(){
   if(liveUnifiedView&&liveUnifiedView.valid()&&liveUnifiedView.reloadFull&&liveUnifiedView.reloadFull())return;
   var i=chosen,v=$('video'),device=token,serial=++playSerial,grant=liveReloadGrant(v,i);
-  startLiveReconnect(i);if(grant)v._wvTvRelay=null;detachMedia(v);cancelMediaRequests();clearPlaybackRetry();
   function current(){return liveOsdInFull()&&chosen===i&&serial===playSerial&&token===device}
   if(!i.url){retryPlayback();return}
   renewLiveMedia(i,grant).then(function(media){
    if(!current()){if(grant)liveUnifiedRelease(media,device);return}
+   startLiveReconnect(i);if(grant)v._wvTvRelay=null;detachMedia(v);cancelMediaRequests();clearPlaybackRetry();
    i.url=media.url;if(i._wvNativeMaster&&media.master)i._wvNativeMaster=media.master;
    liveOsdAttempt(i);startFullMedia(i.url)
   }).catch(function(){if(grant)releaseTvRelay(grant);if(current())retryPlayback()})
@@ -14375,7 +14405,7 @@ def download_catalog(url):
     u=urlsplit(url)
     if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.fragment or len(url)>4000: raise ValueError('URL M3U inválida')
     port=u.port or (443 if u.scheme=='https' else 80)
-    if port not in (80,443,8080,8443,8000,25461): raise ValueError('Porta não permitida para importação por URL; use arquivo M3U')
+    if port not in PROVIDER_PORTS: raise ValueError('Porta não permitida para importação por URL; use arquivo M3U')
     try:
         addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
         def _public(raw):
@@ -16061,7 +16091,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(429,{'error':'Aguarde antes de consultar outro formato'})
                 access=vod_remux_http.relay_access(self.server)
                 catalog_connect=CATALOG_V3.store.connect if CATALOG_V3 is not None else None
-                with access.playback_host(access.playback_host_key(url),upstream=url,catalog_connect=catalog_connect), \
+                with access.playback_host(access.playback_host_key(SimpleNamespace(owner=owner,device=device['code']),url),upstream=url,catalog_connect=catalog_connect), \
                      upstream(url,live=True) as (response,_):
                     fmt=sniff_format(response)
                 detected=fmt is not None
@@ -16191,7 +16221,7 @@ class Handler(BaseHTTPRequestHandler):
     def serve_tv_media(self,path):
         if not media_delivery.relay_enabled() or not media_delivery.EGRESS.allows(1):
             return self.send(503,media_delivery.direct_only_error())
-        from tv_media_relay import PREFIX,NATIVE_TYPES,upstream,rewrite_manifest,bounded_read,MANIFEST_MAX,MEDIA_MAX,browser_range,native_range,stream_media,OriginFailure,stream_failure_reason,low_latency_socket,native_file_response,DownstreamDisconnect
+        from tv_media_relay import PREFIX,NATIVE_TYPES,upstream,rewrite_manifest,bounded_read,MANIFEST_MAX,MEDIA_MAX,browser_range,native_range,stream_media,OriginFailure,stream_failure_reason,low_latency_socket,native_file_response,DownstreamDisconnect,ll_hls_query
         native=path.startswith(TV_NATIVE_PREFIX)
         head=self.command=='HEAD'
         parts=path[len(TV_NATIVE_PREFIX if native else PREFIX):].split('/')
@@ -16221,7 +16251,9 @@ class Handler(BaseHTTPRequestHandler):
                 if len(origins)>1 or len(sites)>1 or origins and origins[0]!=self.origin() or any(s.lower()=='cross-site' for s in sites):
                     return fail(403,'CORS_REJECTED','Origem não autorizada')
         except (PermissionError,ValueError):return fail(403,'HOST_REJECTED','Origem não autorizada')
-        if len(parts)!=2 or urlsplit(self.path).query:return fail(400,'REFERENCE_REJECTED','Requisição HLS inválida')
+        if len(parts)!=2:return fail(400,'REFERENCE_REJECTED','Requisição HLS inválida')
+        try:ll_query=ll_hls_query(urlsplit(self.path).query)
+        except ValueError:return fail(400,'REFERENCE_REJECTED','Requisição HLS inválida')
         ranges=self.headers.get_all('Range',[])
         if len(ranges)>1:return fail(416,'RANGE_REJECTED','Intervalo inválido')
         header=ranges[0] if ranges else None
@@ -16231,6 +16263,11 @@ class Handler(BaseHTTPRequestHandler):
         layer=None
         try:
             with TV_MEDIA.lease(parts[0],parts[1],self.authorized_tv_media,native=native) as (row,url,manifest), ExitStack() as relay_access:
+                if ll_query and not manifest:return fail(400,'REFERENCE_REJECTED','Requisição HLS inválida')
+                if ll_query:
+                    # LL-HLS blocking reload / delta update: forward only the
+                    # validated _HLS_* parameters to the authorized origin.
+                    url=url+('&' if '?' in url else '?')+ll_query
                 ext=parts[1].rsplit('.',1)[-1]
                 live_ts=not native and ext=='ts'
                 progressive_vod=native and parts[1]==row.root and ext in NATIVE_TYPES and not manifest
@@ -16290,9 +16327,9 @@ class Handler(BaseHTTPRequestHandler):
                     access=vod_remux_http.relay_access(self.server)
                     root_url=row.refs[row.root][0]
                     catalog_connect=CATALOG_V3.store.connect if CATALOG_V3 is not None else None
-                    root_key=access.playback_host_key(root_url)
+                    root_key=access.playback_host_key(row,root_url)
                     relay_access.enter_context(access.playback_host(root_key,upstream=root_url,catalog_connect=catalog_connect))
-                    url_key=access.playback_host_key(url)
+                    url_key=access.playback_host_key(row,url)
                     if url_key!=root_key:
                         relay_access.enter_context(access.playback_host(url_key,upstream=url,catalog_connect=catalog_connect))
                 socket_opts=dict(on_socket=track_media_socket,off_socket=untrack_media_socket)

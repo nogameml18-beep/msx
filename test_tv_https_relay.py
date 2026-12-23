@@ -363,20 +363,34 @@ class TvHttpsRelayTests(unittest.TestCase):
             self.assertGreaterEqual(int(headers['Retry-After']), 10)
             self.assertNotIn(b'media-fixture', body)
         self.assertEqual(self.fixture_requests, [('/rate.m3u8', None)])
-        from xtream_sync import SyncTransport
-        ingestion=SyncTransport(self.jobs.store.connect,None)
-        self.assertGreaterEqual(ingestion.cooldown(self.source),10)
+        # Cooldown is scoped to this account/list, not the hostname: the
+        # persisted owner scope carries the provider deadline.
+        from types import SimpleNamespace
+        from vod_remux_http import RelayAccess
+        from xtream_sync import media_host_retry_after
+        key=RelayAccess.playback_host_key(
+            SimpleNamespace(owner=self.device['code'],device=self.device['code']),
+            self.source+'/rate.m3u8')
+        self.assertGreaterEqual(
+            media_host_retry_after(self.jobs.store.connect,
+                                   self.source+'/rate.m3u8',scope=key),10)
 
     def test_ingestion_host_cooldown_prevents_new_media_request(self):
+        # Credential-scoped ingestion cooldown blocks media for the same
+        # provider account (credentials in the stream path), without
+        # blocking other accounts on the same host.
         from xtream_sync import SyncTransport
         ingestion=SyncTransport(self.jobs.store.connect,None)
+        self.m3u=(f'#EXTM3U\n#EXTINF:-1 group-title="TV",HLS conta\n'
+                  f'{self.source}/live/user/fake/2.m3u8\n').encode()
         version,items=self.setup_m3u()
-        program=next(i for i in items if i['name']=='HLS local')
+        program=next(i for i in items if i['name']=='HLS conta')
         path=self.play('catalog',version,seq=program['seq'])
         first_status,_,_=self.exchange('GET',path)
         self.assertEqual(first_status,200)
         before=self.fixture_requests[:]
-        ingestion._remember(ingestion._host(self.source),17)
+        ingestion._remember(
+            ingestion._scope(self.source+'/live/user/fake/2.m3u8'),17)
         self.assertEqual(self.exchange('GET',path)[0],429)
         self.assertEqual(self.fixture_requests,before)
 
