@@ -94,7 +94,17 @@ RUNTIME = """
    Decoracao em runtime para nao tocar nas ancoras de construcao do
    OSD/drawer que o modulo MSX exige intactas. ES5, sem blur. */
 (function(){
- var modes=[['Inteira','contain'],['Preencher','cover'],['Esticar','fill']];
+ /* Celular: so Inteira/Preencher (Esticar deformava grotesco em
+    retrato/paisagem forcada). TV/MSX mantem os tres modos. */
+ var phone=false;
+ try{
+  var ua=navigator.userAgent||'';
+  var tv=/(?:Smart[ -]?TV|Android TV|Google TV|Tizen|Web0S|WebOS|NetCast|HbbTV|\\bAFT\\w*)/i.test(ua);
+  var coarse=!!(window.matchMedia&&matchMedia('(pointer: coarse)').matches);
+  phone=!tv&&coarse&&Math.min(window.innerWidth||0,window.innerHeight||0)<=900;
+ }catch(e){}
+ var modes=phone?[['Inteira','contain'],['Preencher','cover']]
+  :[['Inteira','contain'],['Preencher','cover'],['Esticar','fill']];
  var index=0;
  try{var saved=localStorage.getItem('wv_live_aspect');
   for(var i=0;i<modes.length;i++)if(modes[i][0]===saved)index=i;}catch(e){}

@@ -1,51 +1,45 @@
-"""Fullscreen mobile horizontal + OSD tocavel + anti-cache (v2).
+"""Fullscreen mobile horizontal + OSD tocavel + anti-cache (v3).
 
-Evidencia fresca do usuario (video 2026-12-22 22:24, pos-deploy do
-PR #189 confirmado em /api/build): Ao Vivo mobile Band SP ainda com
-botoes textuais Favoritar/Guia do dia/Tela cheia e VOLTAR menu;
-expandir continua VERTICAL em retrato, video letterbox no meio,
-titulo gigante, 'Programacao ind...' cortado, dica de controle
-remoto, sem icones tocaveis; EPG indisponivel em Band/SBT.
+Evidencia fresca do usuario (video 2026-12-22 22:53, pos-merge e
+deploy do PR #190 confirmados, bundle novo no aparelho: icones
+premium, OSD tocavel, qualidade e guia funcionando): expandir
+continua VERTICAL retrato, video 16:9 letterbox no meio com faixas
+pretas enormes, titulo/OSD em geometria retrato, EPG indisponivel
+em Band/SBT/Record, guia estreito com titulo cortado e dicas de
+controle remoto, OSD quebrando em duas linhas.
 
-Diagnostico:
-- Versao no aparelho: o documento vivo era anterior ao #187/#189.
-  O auto-update do #189 so existe DENTRO do bundle novo: documento
-  antigo aberto antes do deploy nao tem checkBuild nenhum e o
-  WebView do APK o mantem vivo ao fechar/abrir sem novo GET.
-  Nenhum codigo novo alcanca esse documento; ele so sai com
-  recarregamento real. Por isso esta versao (a) checa muito mais
-  cedo e com mais gatilhos para as proximas atualizacoes, (b) nao
-  deixa a guarda anti-loop bloquear para sempre e (c) torna o
-  comportamento correto mesmo se o bundle novo rodar num aparelho
-  onde as heuristicas antigas falhavam.
-- Heuristicas frageis do caminho novo: wvIsMobile() so e verdade
-  em retrato (max-width 900 + portrait + coarse); icones/headers
-  dependiam de body.wv-mobile-portrait + wvUnifiedLive +
-  wvPhoneDevice ao mesmo tempo. Se qualquer classe faltasse, os
-  botoes textuais voltavam e o fullscreen nao girava.
-- Fullscreen esperava o lock rejeitar (ou 500/1300ms) para girar
-  por CSS; se o lock 'resolve' sem girar (activity retrato do
-  APK) ou o requestFullscreen e no-op sem evento, a tela ficava
-  vertical com a UI de fundo e fontes de retrato.
+Causa exata de a paisagem forcada do #190 nao girar: ele girava o
+proprio #play por CSS e em seguida mandava esse mesmo elemento
+para o fullscreen nativo. A UA stylesheet do Fullscreen API impoe
+no elemento :fullscreen `transform:none !important;
+width:100% !important; height:100% !important;
+position:fixed !important; inset:0 !important` -- UA !important
+vence qualquer regra do autor, entao elemento em fullscreen
+nativo retrato NUNCA gira por CSS. O lock de orientacao nao gira
+a activity retrato do APK e nada saia do fullscreen nativo:
+reproduzido em harness executavel com os scripts do bundle juntos
+(order=fs,lock:landscape com o elemento girado em :fullscreen).
 
 Correcoes (bundle /tv + /msx/cinema; legado Windows/Roku intacto):
-- Deteccao de celular robusta e sticky (coarse + menor dimensao
-  <= 900 + UA nao-TV), valida tambem em paisagem.
-- Expandir: paisagem forcada por CSS IMEDIATA em retrato (video
-  preenchendo, guia/EPG/OSD dentro, geometria de paisagem nas
-  fontes/paddings), fundo 100% preto sem lista/nav/header
-  vazando; fullscreen nativo + lock tentados em seguida e a
-  rotacao sai sozinha se o aparelho girar de verdade. Sair
-  restaura retrato, preview e orientacao.
-- OSD por toque: icones visiveis ao entrar, toque mostra/esconde,
-  auto-oculta em 4,5s, handlers reais existentes.
-- Botoes textuais do preview viram icones premium aqui tambem
-  (idempotente, seletores amplos, escopo so celular): Favoritar,
-  Guia do dia, Tela cheia, Buscar; VOLTAR menu some no celular.
-- Auto-update: primeira checagem em ~1,2s, throttle curto,
-  gatilhos de navegacao/toque, retry apos adiar por fullscreen,
-  guarda anti-loop com validade (nao bloqueia a sessao inteira)
-  e limpa quando a versao confere. Nunca apaga caches locais.
+- Expandir no celular em retrato = overlay paisagem girado FORA
+  do fullscreen nativo (video preenchendo a largura paisagem,
+  OSD/titulo/guia em geometria paisagem, fundo preto sem UI
+  vazando). Bridge/lock tentados; se o aparelho girar de verdade,
+  a rotacao CSS sai e o fullscreen nativo paisagem entra com
+  lock. Se algum caminho colocar o elemento em fullscreen nativo
+  retrato, saimos dele na hora mantendo o overlay girado. Sair
+  restaura retrato/preview/orientacao sem rebuffer forcado.
+- Guia em paisagem: drawer proporcional, cabecalho com wrap
+  (titulo da categoria e botao Categorias inteiros), sem dicas
+  de controle remoto no toque, nomes em ate duas linhas.
+- OSD em uma linha: agora/a seguir lado a lado com ellipsis,
+  sem sobreposicao Consultando/Programacao indisponivel.
+- EPG cliente: cache vazio (snapshot/grade) revalida em ~20s em
+  vez de segurar 'indisponivel' por 60s; servidor casa afiliadas
+  de rede aberta e revalida fonte legada vazia (xmltv_guide.py,
+  catalog_jobs.py, xtream_direct.py). Zero programacao inventada.
+- Deteccao de celular robusta e sticky, OSD por toque, icones
+  premium no preview e auto-update do bundle (v2) mantidos.
 Sem backdrop-filter, ES5.
 """
 
@@ -71,21 +65,49 @@ body.wvPhoneDevice #play.wvFsLandscape{
  width:100vh;height:100vw;background:#000;overflow:hidden;
  transform:translate(-50%,-50%) rotate(90deg);transform-origin:center}
 /* Geometria de paisagem dentro do elemento girado: fontes e
-   paddings de retrato (titulo gigante, EPG cortado) nao valem. */
+   paddings de retrato (titulo gigante, EPG cortado) nao valem.
+   vh/vw aqui sao do retrato: usar % do elemento girado. */
+body.wvPhoneDevice #play.wvFsLandscape .player{height:100%}
 body.wvPhoneDevice #play.wvFsLandscape .wvLiveFullHead{
- padding:12px 28px 30px}
+ padding:10px 24px 26px}
 body.wvPhoneDevice #play.wvFsLandscape .wvLiveFullHead .wvLiveName{
- font-size:26px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveCategory{font-size:13px}
+ font-size:24px}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveCategory{font-size:12px}
 body.wvPhoneDevice #play.wvFsLandscape .premiumTransport{
- padding:10px 28px 8px}
+ padding:8px 24px 6px}
+/* OSD em uma linha: agora/a seguir lado a lado, ellipsis limpo,
+   sem 'Consultando...' sobrepondo 'Programacao indis...'. */
 body.wvPhoneDevice #play.wvFsLandscape .wvLivePrograms{
- max-width:none;grid-gap:22px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveProgram{font-size:17px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveActions{margin-top:10px}
+ display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);
+ grid-gap:24px;max-width:none;align-items:start}
+body.wvPhoneDevice #play.wvFsLandscape .wvLivePrograms>div{min-width:0}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveProgram{
+ display:block;font-size:16px;white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveActions{
+ flex-wrap:nowrap;margin-top:8px}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveControl{
+ min-width:56px;max-width:60px}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveControlIcon{
+ width:50px;height:50px;font-size:22px}
+/* Guia em paisagem: drawer proporcional, titulo inteiro. */
 body.wvPhoneDevice #play.wvFsLandscape #wvLiveChannelDrawer{
- width:380px;max-width:55%}
-body.wvPhoneDevice #play.wvFsLandscape .wvLivePop{right:28px;bottom:170px}
+ width:min(400px,48%);max-width:48%;padding:14px 16px}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveDrawerHead{
+ flex-wrap:wrap;row-gap:8px}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveDrawerHead h2{
+ flex:1 1 130px;min-width:130px;font-size:22px}
+body.wvPhoneDevice #play.wvFsLandscape .wvGuideCatsBtn{flex:0 0 auto}
+body.wvPhoneDevice #play.wvFsLandscape .wvGuideCats{max-height:52%}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveDrawerName strong{
+ white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;
+ -webkit-line-clamp:2;font-size:16px}
+body.wvPhoneDevice #play.wvFsLandscape .wvQuickChannel{min-height:52px}
+body.wvPhoneDevice #play.wvFsLandscape .wvLivePop{
+ right:24px;bottom:150px;width:360px;max-width:46%}
+/* Toque nao usa controle remoto: dicas somem no celular. */
+body.wvPhoneDevice #wvLiveChannelDrawer .caption,
+body.wvPhoneDevice #play.wvLiveMode .wvLiveHints{display:none}
 /* ===== OSD mobile: icones visiveis e tocaveis ===== */
 body.wvPhoneDevice #play.wvLiveMode.wvOsdTouch .wvLiveActions{
  display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;
@@ -227,8 +249,14 @@ RUNTIME = """
   if(root.classList.contains('wvOsdTouch')){clearTimeout(osdTimer);hideOsd()}
   else showOsd();
  },true);
- /* ===== Fullscreen horizontal ===== */
- var fullWanted=false,sawNative=false;
+ /* ===== Fullscreen horizontal =====
+    Regra de ouro (causa do bug pos-#190): elemento em :fullscreen
+    nativo tem transform:none !important da UA stylesheet, entao
+    NUNCA girar por CSS o elemento que esta em fullscreen nativo.
+    Em retrato o fullscreen e overlay girado fora do nativo; o
+    nativo so entra em paisagem real (ai nao precisa girar). */
+ var fullWanted=false,nativeLandscape=false,suppressExit=false,
+     nativeTried=false;
  function lockLandscape(){
   bridge(['setOrientation','requestOrientation','lockOrientation',
           'setScreenOrientation'],'landscape');
@@ -247,55 +275,76 @@ RUNTIME = """
     screen.orientation.unlock();
   }catch(e){}
  }
- /* Paisagem forcada ja na entrada em retrato; sai sozinha se o
-    aparelho girar de verdade (lock nativo funcionou). */
- function settleLandscape(){
-  var root=play();
-  if(!root)return;
-  if(fullWanted&&portrait())root.classList.add('wvFsLandscape');
-  else root.classList.remove('wvFsLandscape');
+ function nativeFs(){
+  return document.fullscreenElement||document.webkitFullscreenElement;
  }
- window.wvMobileEnterFull=function(){
-  if(!phone())return;
-  fullWanted=true;sawNative=false;
-  var root=play();
-  document.body.classList.add('wvFsActive');
-  if(root)root.classList.add('wvFsFill');
-  settleLandscape();
-  showOsd();
-  var req=root&&(root.requestFullscreen||
-   root.webkitRequestFullscreen||root.mozRequestFullScreen||
-   root.msRequestFullscreen);
-  if(req){
-   try{
-    var p=req.call(root,{navigationUI:'hide'});
-    if(p&&p.then)p.then(lockLandscape,function(){lockLandscape()});
-    else setTimeout(lockLandscape,300);
-   }catch(e){
-    try{
-     var p2=req.call(root);
-     if(p2&&p2.then)p2.then(lockLandscape,function(){lockLandscape()});
-     else setTimeout(lockLandscape,300);
-    }catch(e2){lockLandscape()}
-   }
-  }else lockLandscape();
-  setTimeout(settleLandscape,400);
-  setTimeout(settleLandscape,1100);
- };
- window.wvMobileExitFull=function(){
-  fullWanted=false;sawNative=false;
-  clearTimeout(osdTimer);hideOsd();
-  var root=play();
-  if(root)root.classList.remove('wvFsLandscape','wvFsFill');
-  document.body.classList.remove('wvFsActive');
-  unlockOrientation();
+ function exitNative(){
   try{
-   if(document.fullscreenElement||document.webkitFullscreenElement){
+   if(nativeFs()){
     var exit=document.exitFullscreen||document.webkitExitFullscreen||
      document.mozCancelFullScreen||document.msExitFullscreen;
     if(exit){var p=exit.call(document);if(p&&p.catch)p.catch(function(){})}
    }
   }catch(e){}
+ }
+ function enterNativeLandscape(){
+  var root=play();
+  if(!root||portrait()||nativeFs()||nativeTried)return;
+  nativeTried=true;
+  var req=root.requestFullscreen||root.webkitRequestFullscreen||
+   root.mozRequestFullScreen||root.msRequestFullscreen;
+  if(!req){lockLandscape();return}
+  try{
+   var p=req.call(root,{navigationUI:'hide'});
+   if(p&&p.then)p.then(lockLandscape,function(){lockLandscape()});
+   else setTimeout(lockLandscape,300);
+  }catch(e){
+   try{
+    var p2=req.call(root);
+    if(p2&&p2.then)p2.then(lockLandscape,function(){lockLandscape()});
+    else setTimeout(lockLandscape,300);
+   }catch(e2){lockLandscape()}
+  }
+ }
+ /* Maquina de estados: retrato = overlay girado sem nativo;
+    paisagem real = sem rotacao CSS + nativo com lock. */
+ function settleLandscape(){
+  var root=play();
+  if(!root||!fullWanted)return;
+  if(portrait()){
+   nativeTried=false;nativeLandscape=false;
+   root.classList.add('wvFsLandscape');
+   if(nativeFs()){suppressExit=true;exitNative()}
+  }else{
+   root.classList.remove('wvFsLandscape');
+   enterNativeLandscape();
+  }
+ }
+ window.wvMobileEnterFull=function(){
+  if(!phone())return;
+  fullWanted=true;nativeLandscape=false;suppressExit=false;
+  nativeTried=false;
+  var root=play();
+  document.body.classList.add('wvFsActive');
+  if(root)root.classList.add('wvFsFill');
+  showOsd();
+  /* Bridge/lock podem girar a activity; se girar, o resize cai
+     na paisagem real. Em retrato NAO chama requestFullscreen:
+     era isso que anulava a rotacao CSS (UA !important). */
+  lockLandscape();
+  settleLandscape();
+  setTimeout(settleLandscape,400);
+  setTimeout(settleLandscape,1100);
+ };
+ window.wvMobileExitFull=function(){
+  fullWanted=false;nativeLandscape=false;suppressExit=false;
+  nativeTried=false;
+  clearTimeout(osdTimer);hideOsd();
+  var root=play();
+  if(root)root.classList.remove('wvFsLandscape','wvFsFill');
+  document.body.classList.remove('wvFsActive');
+  unlockOrientation();
+  exitNative();
   setTimeout(function(){lastCheck=0;checkBuild()},300);
   [60,250,600].forEach(function(delay){
    setTimeout(function(){
@@ -308,18 +357,29 @@ RUNTIME = """
   });
  };
  function onFullChange(){
-  var active=document.fullscreenElement||document.webkitFullscreenElement;
-  if(active&&fullWanted){
-   sawNative=true;lockLandscape();setTimeout(settleLandscape,350);
-  }else if(!active&&fullWanted&&sawNative){
-   /* Saiu pelo gesto/botao do sistema: fecha pelo caminho normal. */
-   fullWanted=false;sawNative=false;
+  if(!fullWanted)return;
+  if(nativeFs()){
+   if(portrait()){
+    /* Outro caminho colocou o elemento girado em fullscreen
+       nativo retrato: sai do nativo e mantem o overlay. */
+    suppressExit=true;exitNative();settleLandscape();
+   }else{
+    nativeLandscape=true;lockLandscape();
+   }
+  }else if(suppressExit){
+   suppressExit=false;settleLandscape();
+  }else if(nativeLandscape&&!portrait()){
+   /* Gesto/botao do sistema saiu do fullscreen paisagem:
+      fecha pelo caminho normal (demote/preview). */
+   fullWanted=false;nativeLandscape=false;nativeTried=false;
    var root=play();
    if(root)root.classList.remove('wvFsLandscape','wvFsFill');
    document.body.classList.remove('wvFsActive');
    unlockOrientation();
    var back=document.querySelector('#play .wvLiveFullBack');
    if(back)back.click();
+  }else{
+   nativeLandscape=false;settleLandscape();
   }
  }
  document.addEventListener('fullscreenchange',onFullChange);
@@ -401,9 +461,57 @@ def _once(html, old, new):
     return html.replace(old, new, 1)
 
 
+def _counted(html, old, new, count):
+    if html.count(old) != count:
+        raise ValueError('Fullscreen/OSD anchor changed: ' + old[:90])
+    return html.replace(old, new)
+
+
 def apply(html):
     html = _once(
         html, '</head>',
         '<meta name="wv-build" content="WV_BUILD_HASH">' + STYLE + '</head>')
     html = _once(html, '</body>', RUNTIME + '</body>')
+
+    # EPG: snapshot vazio nao segura 'Programacao indisponivel' por
+    # 60s -- revalida ja (a fonte pode ter aquecido); com programa
+    # real o snapshot continua instantaneo.
+    html = _once(
+        html,
+        "if(liveInfoSnapshot&&sameLiveInfoScope(liveInfoSnapshot.scope,i)"
+        "&&Date.now()-liveInfoSnapshot.at<60000)"
+        "{liveInfoRows=liveInfoSnapshot.rows;waiting=false;"
+        "lastRequest=liveInfoSnapshot.at}",
+        "if(liveInfoSnapshot&&sameLiveInfoScope(liveInfoSnapshot.scope,i)"
+        "&&liveInfoSnapshot.rows.length"
+        "&&Date.now()-liveInfoSnapshot.at<60000)"
+        "{liveInfoRows=liveInfoSnapshot.rows;waiting=false;"
+        "lastRequest=liveInfoSnapshot.at}",
+    )
+    # Refetch do OSD: vazio revalida em 20s, com guia mantem 60s.
+    html = _once(
+        html,
+        "if(liveGuideReference(i)&&Date.now()-lastRequest>=60000"
+        "&&!liveInfoRows.some(function(row){return row.end>Date.now()/1000}))"
+        "fetchGuide()",
+        "if(liveGuideReference(i)"
+        "&&Date.now()-lastRequest>=(liveInfoRows.length?60000:20000)"
+        "&&!liveInfoRows.some(function(row){return row.end>Date.now()/1000}))"
+        "fetchGuide()",
+    )
+    # Grade/lista: entrada vazia expira em 20s (nao perpetua o
+    # vazio legado); entrada com programa mantem 60s.
+    html = _counted(
+        html,
+        "entry&&(entry.promise||t-entry.at<60000)",
+        "entry&&(entry.promise||t-entry.at<(entry.rows.length?60000:20000))",
+        1,
+    )
+    html = _counted(
+        html,
+        "entry&&(entry.promise||clock-entry.at<60000)",
+        "entry&&(entry.promise||clock-entry.at<"
+        "(entry.rows.length?60000:20000))",
+        1,
+    )
     return html
