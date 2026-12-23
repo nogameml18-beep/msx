@@ -1,0 +1,45 @@
+name: Playlist EPG and source artwork isolated validation
+on:
+  push:
+    branches: [test/m3u-epg-artwork-ready-validation]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 058615cf00bda5e51286fb70117e1e159d1a049e
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = "f15839115067a9e6b042cdcb00e3bb6e68d4f4ee"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt playwright
+      - run: sh build_media_assets.sh
+      - run: python -m unittest -v test_playlist_ready_art_epg test_xmltv_guide test_xtream_direct test_home_snapshot test_home_curator test_artwork_thumbs test_artwork_persistence test_catalog_api test_catalog_store test_catalog_playlist_tombstones test_secure_backup test_docker_runtime
+      - run: for t in test_*.cjs; do echo "$t"; node "$t" || exit 1; done
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 058615cf00bda5e51286fb70117e1e159d1a049e
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = "f15839115067a9e6b042cdcb00e3bb6e68d4f4ee"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt playwright
+      - run: sh build_media_assets.sh
+      - run: python -m playwright install --with-deps chromium
+      - run: sudo apt-get install -y ffmpeg
+      - run: python -m unittest -v test_mobile_live_immersive_ui test_tv_home_profile_cache.HomeTvProfileCacheTests.test_same_origin_first_fold_jpeg_survives_page_close_without_network test_tv_home_profile_cache.HomeTvProfileCacheTests.test_confirmed_replacement_discards_snapshot_before_new_summary
