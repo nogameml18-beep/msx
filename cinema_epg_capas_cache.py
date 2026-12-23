@@ -99,8 +99,8 @@ def apply(html):
             "img.style.visibility='visible'}};",
         ),
         "img.onload=function(){if(img._wvFireSuspended)return;"
-        "if((i.kind==='series'&&img.naturalWidth>img.naturalHeight)||"
-        "(i.kind==='movie'&&img.naturalWidth>img.naturalHeight*1.2)){"
+        "if((i.kind==='series'||i.kind==='movie')&&(img.naturalWidth<64||img.naturalHeight<96||"
+        "(i.kind==='series'?img.naturalWidth>img.naturalHeight:img.naturalWidth>img.naturalHeight*1.08))){"
         "img.style.visibility='hidden';if(typeof img.onerror==='function')img.onerror();return}"
         "placeholder.hidden=true;img.style.visibility='visible'};",
     )
@@ -114,12 +114,27 @@ def apply(html):
             "frame.classList.remove('wvCoverFrameMissing');poster.style.visibility='visible'}};",
         ),
         "poster.onload=function(){if(!poster.naturalWidth)return;"
-        "if((i.kind==='series'&&poster.naturalWidth>poster.naturalHeight)||"
-        "poster.naturalWidth>poster.naturalHeight*1.2){poster.style.visibility='hidden';"
+        "if((i.kind==='series'||i.kind==='movie')&&(poster.naturalWidth<64||poster.naturalHeight<96||"
+        "(i.kind==='series'?poster.naturalWidth>poster.naturalHeight:poster.naturalWidth>poster.naturalHeight*1.08))){poster.style.visibility='hidden';"
         "if(typeof poster.onerror==='function')poster.onerror();return}"
         "placeholder.hidden=true;frame.classList.remove('wvCoverFrameMissing');"
         "poster.style.visibility='visible'};",
     )
+
+    html = _once(html,
+        "function missing(){if(!wvPosterAttached(img)||img.naturalWidth>0)return;wvMarkMissingCover(placeholder);if(onFailure)onFailure(i)}",
+        "function missing(){if(!wvPosterAttached(img)||(img.naturalWidth>0&&img.style.visibility==='visible'))return;wvMarkMissingCover(placeholder);if(onFailure)onFailure(i);"
+        "if(!homeView())wvRetryCatalogPoster(i,img,slot,function(){triedFallback=false;n=0;fetchFallback()})}")
+    html = _once(html,
+        "if(url&&!candidates.some(function(row){return row.url===url})){wvSchedulePoster(img,url,eager?5:2);return}",
+        "if(url&&(img._wvCatalogRetry||!candidates.some(function(row){return row.url===url}))){wvSchedulePoster(img,url,eager?5:2);return}")
+    html = _once(html,
+        "function missing(){if(wvPosterAttached(poster)&&valid()&&!poster.naturalWidth){wvMarkMissingCover(placeholder);frame.classList.add('wvCoverFrameMissing')}}",
+        "function missing(){if(wvPosterAttached(poster)&&valid()&&!(poster.naturalWidth&&poster.style.visibility==='visible')){wvMarkMissingCover(placeholder);frame.classList.add('wvCoverFrameMissing');"
+        "wvRetryCatalogPoster(i,poster,b,function(){if(valid()){fallback=false;recover()}})}}")
+    html = _once(html,
+        "if(url){url=homeArtSize(url,'catalog-poster')}if(url&&url!==src){src=url;wvSchedulePoster(poster,url,6)}else missing()",
+        "if(url){url=homeArtSize(url,'catalog-poster')}if(url&&(url!==src||poster._wvCatalogRetry)){src=url;wvSchedulePoster(poster,url,6)}else missing()")
 
     # --- Cache API de capas tambem fora da Home (categorias) ---
     # O escopo continua exigindo sessao/revisao/titular atuais; so sai a

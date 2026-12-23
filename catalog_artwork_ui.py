@@ -109,6 +109,25 @@ ARTWORK_QUEUE_SCRIPT = r"""
 CATALOG_POSTER_FALLBACK_SCRIPT = r"""
 /* BEGIN CATALOG POSTER FALLBACK */
 var wvCatalogPosterScope=null;
+// Generic catalogue and search cards may enter before their provider grants
+// finish warming. Retry only a visible, still-authorized poster, never the
+// whole catalogue and never after navigation/profile/playlist change.
+function wvRetryCatalogPoster(i,img,node,recover){
+ if(!i||!img||!node||typeof recover!=='function'||wvParentalItem(i)||img._wvCatalogRetryTimer)return;
+ var attempts=Number(img._wvCatalogRetry)||0;
+ if(attempts>=2)return;
+ var version=rev,sourceToken=token,device=profileDevice,profile=profileId;
+ img._wvCatalogRetryTimer=setTimeout(function(){
+  img._wvCatalogRetryTimer=0;
+  if(!active||version!==rev||sourceToken!==token||device!==profileDevice||profile!==profileId||
+     !wvPosterAttached(img)||!wvPosterAttached(node)||img._wvPosterFlight||img.naturalWidth>0&&img.style.visibility==='visible')return;
+  var r=node.getBoundingClientRect(),width=window.innerWidth||document.documentElement.clientWidth,
+      height=window.innerHeight||document.documentElement.clientHeight;
+  if(r.bottom< -100||r.top>height+120||r.right< -64||r.left>width+64)return;
+  img._wvCatalogRetry=attempts+1;node._wvRetryArtwork=true;recover()
+ },attempts?14000:1800)
+}
+
 function wvCatalogPosterFallback(i,node,providerOnly,rank,heroArtwork){
  var version=rev,sourceToken=token,device=profileDevice,profile=profileId;
  function current(){
@@ -130,7 +149,9 @@ function wvCatalogPosterFallback(i,node,providerOnly,rank,heroArtwork){
  if(!scope||!scope.current())scope=wvCatalogPosterScope={current:current,cache:Object.create(null),keys:[]};
  var path=i.kind==='series'?'msx/series/details':'movie/details',
      key=[i.kind,req.category,req.id,req.seq,req.legacy_index,!!providerOnly,!!heroArtwork].join('|'),
-     row=scope.cache[key],now=Date.now();
+     row=scope.cache[key],now=Date.now(),retry=node._wvRetryArtwork===true;
+ if(retry)node._wvRetryArtwork=false;
+ if(row&&retry&&row.until!==Infinity)row.until=now-1;
  if(!row||row.until<=now){
   if(row){var at=scope.keys.indexOf(key);if(at>=0)scope.keys.splice(at,1);}
   while(scope.keys.length>=180)delete scope.cache[scope.keys.shift()];
@@ -139,11 +160,11 @@ function wvCatalogPosterFallback(i,node,providerOnly,rank,heroArtwork){
   (function(entry){
    function eligible(){return current()&&entry.nodes.some(connected);}
    entry.promise=queue.offer({valid:eligible,priority:function(){return entry.rank;},load:function(){
-    return boundedCheck(path,req,6000);
+    return boundedCheck(path,req,10000);
    }}).then(function(data){
     var src=current()&&data?(heroArtwork?{backdrop:homeArtSize(data.backdrop,'backdrop'),poster:homeArtSize(data.poster,'poster')}:homeArtSize(data.poster,'poster')):'';
     if(heroArtwork&&src&&!src.backdrop&&!src.poster)src='';
-    entry.until=Date.now()+(src?360000:data&&data.artwork_pending?4000:data?30000:4000);
+    entry.until=Date.now()+(data&&data.artwork_pending?1800:src?360000:data?12000:1800);
     entry.nodes=[];return src;
    });
   })(row);

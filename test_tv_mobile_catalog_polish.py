@@ -169,7 +169,7 @@ class MobileCatalogPolishTests(unittest.TestCase):
                 expect(channel_list.locator('.channelButton').first).to_be_visible()
                 box = preview.bounding_box()
                 self.assertAlmostEqual(box['width'] / box['height'], 16/9, delta=.06)
-                self.assertGreaterEqual(page.locator('#wvMobileLiveFull').bounding_box()['height'], 48)
+                self.assertGreaterEqual(page.locator('.wvPreviewExpand').bounding_box()['height'], 48)
                 categories = page.locator('.wvUnifiedShell .liveCategories .liveScroll')
                 expect(categories).to_be_hidden()
                 filters = page.locator('.wvLivePhoneFilters')

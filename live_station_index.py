@@ -119,9 +119,13 @@ def xtream_adult(row,names):
     return adult_metadata(row) or any(adult_category(names.get(str(value).strip(),'')) for value in membership)
 
 
-def list_window(rows, names, category, parental_filter, start, limit):
+def list_window(rows, names, category, parental_filter, start, limit, category_counts=None):
     """Compatibility for legacy Xtream accounts without a managed SQLite index."""
     groups={};sources=0
+    # On an all-channel first page, the source is already being scanned.
+    # Accumulate distinct stations per declared category in that same scan,
+    # including aliases, rather than issuing one upstream request per category.
+    category_keys={} if category_counts is not None and category is None else None
     for row in rows:
         if not isinstance(row,dict):continue
         primary=str(row.get('category_id','')).strip()
@@ -133,9 +137,17 @@ def list_window(rows, names, category, parental_filter, start, limit):
         if not re.fullmatch(r'[0-9]{1,18}',str(row.get('stream_id',''))):continue
         key,priority=station_meta(row.get('name') or 'Sem título',names[cat])
         if not key:continue
+        if category_keys is not None:
+            for member in set(members):
+                member_key=key if member==cat else station_meta(row.get('name') or 'Sem título',names[member])[0]
+                if member_key:category_keys.setdefault(member,set()).add(member_key)
         group=groups.setdefault(key,[]);sources+=1
         group.append((priority,sources,dict(row,_wv_adult=xtream_adult(row,names)),cat));group.sort(key=lambda entry:entry[:2])
         del group[MAX_VARIANTS:]
+    if category_keys is not None:
+        category_counts.update({category:len(category_keys.get(category,()))
+                                for category,label in names.items()
+                                if not parental_filter or not adult_category(label)})
     start=max(0,int(start));limit=min(36,max(1,int(limit)))
     selected=[]
     for key,group in list(groups.items())[start:start+limit]:

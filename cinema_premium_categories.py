@@ -215,14 +215,32 @@ body #content .wvCompactCategoryPanelSlot .wvPremiumCategoryRows .wvPremiumCateg
 body #content .wvCompactCatalog .wvCompactGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-gap:11px;
  gap:11px;padding:0;margin:0;width:100%;min-width:0;max-width:100%;align-items:start}
 body #content .wvCompactCatalog .wvCompactGrid .tile{display:block;position:relative;width:100%;height:auto;min-width:0;
- padding:0;margin:0;background:#15121d;border:0;border-radius:12px;overflow:hidden;color:#fff}
+ padding:0;margin:0;background:transparent;border:0;border-radius:12px;overflow:visible;color:#fff}
 body #content .wvCompactCatalog .wvCompactGrid .tile .poster{position:relative;display:block;box-sizing:content-box;
  width:100%;height:0!important;min-height:0!important;max-height:none!important;padding:0 0 150%!important;
  background:#1e182b;border-radius:12px;overflow:hidden;aspect-ratio:auto}
 body #content .wvCompactCatalog .wvCompactGrid .tile .poster img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
 body #content .wvCompactCatalog .wvCompactGrid .tile .poster .wvCoverPlaceholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:9px;font-size:12px;line-height:1.3}
 body #content .wvCompactCatalog .wvCompactGrid .tile .poster .wvCoverPlaceholder[hidden]{display:none!important}
-body #content .wvCompactCatalog .wvCompactGrid .tile>.name{display:none!important}
+/* The compact touch grid uses the same true title as the card activation
+   and keeps exactly two lines reserved even for single-line titles. */
+body #content .wvCompactCatalog .wvCompactGrid .tile>.name{
+ display:block!important;display:-webkit-box!important;-webkit-box-orient:vertical!important;
+ -webkit-line-clamp:2!important;box-sizing:border-box!important;
+ width:100%!important;min-width:0!important;max-width:100%!important;
+ height:34px!important;min-height:34px!important;max-height:34px!important;
+ margin:7px 0 3px!important;padding:0 1px!important;
+ color:#f3eff9!important;font-size:13px!important;font-weight:650!important;
+ line-height:17px!important;letter-spacing:0!important;text-align:left!important;
+ white-space:normal!important;overflow-wrap:break-word!important;word-break:break-word;
+ overflow:hidden!important;text-overflow:ellipsis!important
+}
+@media(max-width:350px){
+ body #content .wvCompactCatalog .wvCompactGrid .tile>.name{
+  font-size:12px!important;line-height:16px!important;height:32px!important;
+  min-height:32px!important;max-height:32px!important
+ }
+}
 #content .wvCompactGrid .wvCompactYear,#content .wvCompactGrid .wvCompactNew{position:absolute;z-index:2;
  top:7px;right:7px;border-radius:6px;background:rgba(12,12,18,.76);color:#fff;font-size:11px;
  line-height:1.15;font-weight:800;padding:4px 6px;pointer-events:none}
@@ -343,11 +361,22 @@ function wvCompactVodCard(row,kind,direct,version,cats){
   kind:kind,direct:direct,version:version,category:String(row.category==null?'':row.category),
   adult:row.adult===true||!!(cat&&cat.adult),group:row.category_name||(cat&&cat.name)||row.group||''});
  var card=tile(item,0,{eager:false}),poster=card.querySelector('.poster'),y=String(row.year||''),caption=card.querySelector('.name');
- if(caption&&caption.parentNode===card)card.removeChild(caption);
+ // Keep the shared .name node, full aria-label and original item identity.
  if(!/^(?:18|19|20|21)\d{2}$/.test(y)){
   var matched=String(row.name||'').match(/[[(]((?:19|20)\d{2})[)\]]/);y=matched?matched[1]:''
  }
- if(y&&Number(y)>=1888&&Number(y)<=new Date().getFullYear()+5)poster.appendChild(el('small','wvCompactYear',y));
+ if(y&&Number(y)>=1888&&Number(y)<=new Date().getFullYear()+5){
+  poster.appendChild(el('small','wvCompactYear',y));
+  // Year appears in the actual badge, not a second time under the cover.
+  // Remove only that matching, explicitly bracketed metadata year at the
+  // end or before provider edition markers; leave literal years untouched.
+  if(caption){
+   var full=String(caption.textContent||''),labels='(?:4K|UHD|2160P|FHD|FULL[ -]?HD|1080P|HD|720P|SD|480P|DUB(?:LADO)?|LEG(?:ENDADO)?|L|HDR10?|HEVC|H[.]?26[45])',
+    suffix=new RegExp('\\s*(?:\\('+y+'\\)|\\['+y+'\\])(?=\\s*(?:(?:\\[\\s*'+labels+'\\s*\\]|\\(\\s*'+labels+'\\s*\\)|'+labels+'\\b)\\s*)*$)','i'),
+    shown=full.replace(suffix,' ').replace(/\s+/g,' ').trim();
+   if(shown)caption.textContent=shown
+  }
+ }
  var added=Number(row.added_at),now=Date.now()/1000;
  if(added>0&&added<=now&&now-added<=30*86400){var badge=el('small','wvCompactNew','NOVO');badge.setAttribute('aria-label','Adicionado nos últimos 30 dias');poster.appendChild(badge)}
  return card

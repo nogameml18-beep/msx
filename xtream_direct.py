@@ -435,6 +435,7 @@ class XtreamDirect:
 
     def _station_page(self,owner,revision,source,category,offset,limit,parental_filter,relay_art):
         from live_station_index import list_window
+        category_counts={} if category is None and int(offset or 0)==0 else None
         snapshot=self.snapshot_live_index(owner,revision,category,offset,limit,parental_filter) if self.snapshot_live_index else None
         if snapshot is None:
             names={row['id']:row['name'] for row in self.categories(owner,revision,source,'live')}
@@ -442,7 +443,7 @@ class XtreamDirect:
             args={'category_id':category} if category is not None else {}
             result=self._cached(owner,revision,source,KINDS['live'][1],**args)
             if isinstance(result,IndexedRows):result=result.rows()
-            snapshot=list_window(result,names,category,parental_filter,offset,limit)
+            snapshot=list_window(result,names,category,parental_filter,offset,limit,category_counts)
         selected,count,sources,nxt=snapshot
         items=[]
         for row,cat,label,key in selected:
@@ -455,7 +456,9 @@ class XtreamDirect:
             if re.fullmatch(r'[0-9]{1,8}',number):item['number']=number
             if relay_art:_with_provider_artwork(item,row,source)
             items.append(item)
-        return {'version':revision,'items':items,'count':count,'source_count':sources,'next':nxt,'live_index':True}
+        result={'version':revision,'items':items,'count':count,'source_count':sources,'next':nxt,'live_index':True}
+        if category_counts is not None and category_counts:result['category_counts']=category_counts
+        return result
 
     def page(self,owner,revision,source,kind,category,*,offset=0,limit=60,query='',order='provider',parental_filter=False,relay_art=False,live_index=False):
         if kind=='live' and live_index and not query and order=='provider':

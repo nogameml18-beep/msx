@@ -129,6 +129,30 @@ def lookup_title(value,year=''):
     return ' '.join(re.findall(r'[^\W_]+',value))
 
 
+def artwork_detail_matches(item,detail):
+    """The caller queried this exact authorized provider ID, never a title scan.
+    Refuse contradictory identity/year metadata before accepting its poster.
+    """
+    if not isinstance(detail,dict) or not detail:return False
+    kind=item.get('kind')
+    ident=detail.get('series_id' if kind=='series' else 'stream_id')
+    if ident not in (None,'') and str(ident)!=str(item.get('id')):return False
+    props=item.get('_provider_metadata')
+    props=props if isinstance(props,dict) else {}
+    def year(row):
+        return known_year({'name':row.get('name') or row.get('title'),
+            'year':row.get('year') or row.get('releaseDate') or row.get('releasedate')
+                    or row.get('release_date') or row.get('first_air_date')})
+    left_year=year(item) or year(props);right_year=year(detail)
+    if left_year and right_year and left_year!=right_year:return False
+    def aliases(row,known):
+        return {key for field in ('name','title','original_name','original_title','series_title')
+                if (key:=lookup_title(row.get(field),known))}
+    left=aliases(item,left_year)|aliases(props,left_year)
+    right=aliases(detail,right_year or left_year)
+    return not left or not right or bool(left&right)
+
+
 def actor_title(value):
     value=_TAG_GROUP.sub(' ',folded(value)).strip()
     # When tags follow the release year, remove them before peeling

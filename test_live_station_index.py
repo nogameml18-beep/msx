@@ -35,6 +35,18 @@ class LiveStationIndexTests(unittest.TestCase):
         self.assertNotEqual(station_meta('Premiere 1 HD')[0],station_meta('Premiere 2 HD')[0])
 
 
+    def test_direct_fallback_counts_distinct_stations_all_categories(self):
+        from live_station_index import list_window
+        names={'1':'Abertos','2':'Notícias','3':'Adultos','4':'Vazio'}
+        rows=[{'stream_id':'1','category_id':'1','category_ids':['2'],'name':'RedeTV HD'},
+              {'stream_id':'2','category_id':'1','category_ids':['2'],'name':'RedeTV FHD'},
+              {'stream_id':'3','category_id':'2','name':'Canal Noticias HD'},
+              {'stream_id':'4','category_id':'3','name':'Bloqueado HD'}]
+        counts={}
+        _,total,sources,_=list_window(rows,names,None,True,0,36,counts)
+        self.assertEqual((total,sources),(2,3))
+        self.assertEqual(counts,{'1':1,'2':2,'4':0})
+
     def test_xtream_published_snapshot_uses_same_station_paging_without_provider_calls(self):
         import contextlib
         import sqlite3

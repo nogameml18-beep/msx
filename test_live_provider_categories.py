@@ -80,7 +80,8 @@ https://example.invalid/live/source/5.m3u8
                 preview=page.locator('.wvPreviewIdentity h2')
                 expect(preview).to_have_text('Canal Horizonte') # First real channel in playlist order.
                 trigger=page.locator('.wvLivePhoneFilters button').first
-                expect(trigger).to_have_text('Todos 5')
+                expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('Todos')
+                expect(trigger.locator('.wvLiveCategoryTriggerCount')).to_have_text('5')
                 trigger.tap()
                 modal=page.get_by_role('dialog',name='Categorias de canais')
                 hbo_before=modal.get_by_role('button',name='| HBO / + & 3',exact=True)
@@ -92,7 +93,8 @@ https://example.invalid/live/source/5.m3u8
 
                 hbo_identity=hbo_before.element_handle()
                 self.assertEqual(requested,[None])
-                expect(trigger).to_have_text('Todos 5')
+                expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('Todos')
+                expect(trigger.locator('.wvLiveCategoryTriggerCount')).to_have_text('5')
                 hbo=modal.get_by_role('button',name='| HBO / + & 3',exact=True)
                 self.assertTrue(hbo.evaluate('(button, original)=>button===original',hbo_identity))
                 event=modal.get_by_role('button',name='CANAIS | 4K UHD 2',exact=True)
@@ -100,7 +102,8 @@ https://example.invalid/live/source/5.m3u8
                 expect(event.locator('small')).to_have_text('2')
                 hbo.tap()
                 expect(page.locator('.liveChannels .channelButton')).to_have_count(2)
-                expect(trigger).to_have_text('| HBO / + & 2')
+                expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('| HBO / + &')
+                expect(trigger.locator('.wvLiveCategoryTriggerCount')).to_have_text('2')
                 trigger.tap()
                 modal.get_by_role('button',name='| Filmes Legendados 1',exact=True).tap()
                 expect(page.locator('.liveChannels .channelButton')).to_have_count(1)
@@ -151,7 +154,8 @@ https://example.invalid/live/source/5.m3u8
                 # The raw catalogue intentionally retains every distinct source.
                 # The grid counts the five actual station groups, not eight streams.
                 if mobile:
-                    expect(page.locator('.wvLivePhoneFilters button').first).to_have_text('Todos 5')
+                    expect(page.locator('.wvLivePhoneFilters button').first.locator('.wvLiveCategoryTriggerName')).to_have_text('Todos')
+                    expect(page.locator('.wvLivePhoneFilters button').first.locator('.wvLiveCategoryTriggerCount')).to_have_text('5')
                 else:
                     expect(page.locator('.categoryButton[data-category="all"] small')).to_have_text('5')
                 page.close()
@@ -203,7 +207,8 @@ https://example.invalid/live/source/8.m3u8
         page.goto(self.origin+'/tv')
         page.locator('#mobileNav [data-nav=live]').tap()
         trigger=page.locator('.wvLivePhoneFilters button').first
-        expect(trigger).to_have_text('Todos 2')
+        expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('Todos')
+        expect(trigger.locator('.wvLiveCategoryTriggerCount')).to_have_text('2')
         trigger.tap()
         modal=page.get_by_role('dialog',name='Categorias de canais')
         modal.get_by_role('button',name='| HBO 1',exact=True).tap()
@@ -211,7 +216,8 @@ https://example.invalid/live/source/8.m3u8
         expect(page.get_by_role('button',name='Tentar novamente',exact=True)).to_be_visible()
         trigger.tap()
         modal.get_by_role('button',name='Todos 2',exact=True).tap()
-        expect(trigger).to_have_text('Todos 2')
+        expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('Todos')
+        expect(trigger.locator('.wvLiveCategoryTriggerCount')).to_have_text('2')
         expect(page.locator('.liveChannels .channelButton')).to_have_count(2)
         expect(page.get_by_text('Não foi possível carregar os canais.')).to_have_count(0)
 
