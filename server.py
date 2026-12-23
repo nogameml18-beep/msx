@@ -37,6 +37,7 @@ from cinema_epg_capas_cache import apply as with_cinema_epg_capas_cache
 from cinema_fullscreen_osd import apply as with_cinema_fullscreen_osd
 from cinema_premium_categories import apply as with_cinema_premium_categories
 from cinema_premium_details import apply as with_cinema_premium_details
+from cinema_atualizacao_geral import apply as with_cinema_atualizacao_geral
 from tv_parity_catalog import apply as with_tv_parity_catalog
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -14001,6 +14002,8 @@ ASSETS['msx-tv.html'] = with_cinema_epg_capas_cache(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_cinema_fullscreen_osd(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_cinema_premium_categories(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_cinema_premium_details(ASSETS['msx-tv.html'])
+# Atualização geral visual (Top 10 referência + app inteiro): por último.
+ASSETS['msx-tv.html'] = with_cinema_atualizacao_geral(ASSETS['msx-tv.html'])
 
 
 
