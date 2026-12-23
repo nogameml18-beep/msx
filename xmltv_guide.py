@@ -117,7 +117,16 @@ def _canon_tokens(value,*,from_id=False):
             if token in _ID_NOISE:continue
             if token.isdigit() and kept and kept[-1] in ('h','265','264'):continue
             if token in ('h','265','264') and len(tokens)>1:continue
-            kept.append(token)
+            # Id concatenado da lista/feed ('BandSP.br', 'sbtsp',
+            # 'bandnews'): rede+UF/sub-marca sem separador continua
+            # sendo praca/sub-marca explicita, nao nome generico.
+            split=None
+            for network in _NETWORKS:
+                if token.startswith(network) and len(token)>len(network):
+                    rest=token[len(network):]
+                    if rest in _UF or rest in _SUBBRAND:
+                        split=[network,rest];break
+            kept.extend(split or [token])
         tokens=kept
     joined=' '.join(tokens)
     for city,uf in _CITY_UF:
@@ -197,6 +206,19 @@ def _rank(tvg_id,req,cid,cand,hint=''):
     # com display 'Band' empatariam em 1 e o _pick zerava o guia.
     specific={n.split()[0] for n in req['regional']
               if len(n.split())>1 and n.split()[0] in _NETWORKS}
+    # Nome generico so da rede ('Band HD', 'SBT HD'): afiliadas com
+    # display generico ('Band' em band-sp/band-rj) nao empatam com a
+    # rede nacional (id/display sem praca) e zeram o guia; a nacional
+    # vence. Sem nacional, afiliadas distintas continuam empatando
+    # (praca nao se inventa) e uma afiliada unica ainda casa.
+    generic={n for n in req['regional']
+             if len(n.split())==1 and n in _NETWORKS}-specific
+    if generic and cand['norm']&generic:
+        cand_regions={r for r in (_region(n.split())
+                                  for n in cand['regional'])}
+        if cand_id:cand_regions.add(_region(cand_id.split()))
+        cand_regions.discard(None)
+        if cand_regions:return .74
     def strong(forms):
         hits=req[forms]&cand[forms]
         return bool(hits-specific)
@@ -560,25 +582,37 @@ class FeedIndex:
             return _pick(active)
 
 
+
 class XmltvGuide:
     """Fetch once per authorized feed/window; fast indexed lookup for zapping.
     Single-flight per feed; bounded temporary indexes and per-channel fallback.
+
+    Falha transitoria de fetch (cooldown do host, rede, XML invalido)
+    nunca vira no_match nem envenena o feed: o reason distingue
+    fetch_cooldown/fetch_error/fetch_busy de no_match/no_source/
+    cached_only_empty, e o proximo pedido revalida a fonte da lista.
     """
     def __init__(self, opener):
         self.opener=opener; self.lock=threading.Lock();self.cache=OrderedDict()
         self.feeds=OrderedDict();self.slots=threading.BoundedSemaphore(2);self.pending={};self.revoked_flights=set();self.weight=0
+        # scope -> (expiry, reason, block_retry). Cooldown nao bloqueia
+        # retry (o transporte nem bate no provedor durante o cooldown);
+        # erro de fetch bloqueia so por segundos contra martelada.
+        self.failures={}
 
     def _prune(self,now):
         for key,(expiry,index) in list(self.feeds.items()):
             if expiry<=now and (not index or expiry+FEED_STALE_SECONDS<=now):
                 self.feeds.pop(key)
                 if index:index.close()
+        for key,(expiry,_,_) in list(self.failures.items()):
+            if expiry<=now:self.failures.pop(key)
 
     def close(self):
         with self.lock:
             for _,index in self.feeds.values():
                 if index:index.close()
-            self.feeds.clear();self.cache.clear();self.weight=0
+            self.feeds.clear();self.cache.clear();self.failures.clear();self.weight=0
             self.revoked_flights.update(self.pending)
 
     def invalidate(self,owner,revision=None):
@@ -588,6 +622,9 @@ class XmltvGuide:
                 if key[0]==owner and (revision is None or key[1]!=revision):
                     self.feeds.pop(key)
                     if index:index.close()
+            for key in list(self.failures):
+                if key[0]==owner and (revision is None or key[1]!=revision):
+                    self.failures.pop(key)
             for key,(_,_,weight) in list(self.cache.items()):
                 if key[0]==owner and (revision is None or key[1]!=revision):
                     self.cache.pop(key);self.weight-=weight
@@ -602,6 +639,10 @@ class XmltvGuide:
         while len(self.cache)>256 or self.weight>4*1024*1024:
             self.weight-=self.cache.popitem(last=False)[1][2]
 
+    @staticmethod
+    def _reason(rows):
+        return 'ok' if rows else 'no_match'
+
     def _lookup(self,owner,revision,feed,tvg_id,names,start,end,*,cached_only=False,refresh=False,hint=''):
         scope=(owner,revision,hashlib.sha256(feed.encode()).digest(),start,end)
         key=(*scope,tvg_id,tuple(names),hint)
@@ -610,35 +651,57 @@ class XmltvGuide:
             entry=self.feeds.get(scope)
             if entry and entry[1] and (not refresh or entry[0]>now):
                 self.feeds.move_to_end(scope)
-                return entry[1].lookup(tvg_id,names,hint)
-            if refresh and entry and entry[1] is None:return [],0
+                rows,rank=entry[1].lookup(tvg_id,names,hint)
+                return rows,rank,self._reason(rows)
+            if refresh and entry and entry[1] is None and entry[0]>now:
+                return [],0,'no_match'
             cached=self.cache.get(key)
             if not refresh and cached and cached[0]>now:
                 self.cache.move_to_end(key)
-                return cached[1]
-            if cached_only or entry and entry[1] is False:return [],0
-            # Sentinel means the guide exceeds our budget or origin is down;
-            # selected-channel fallback remains bounded, with no repeated build.
-            build=entry is None or bool(refresh and entry and entry[1] and entry[0]<=now)
-            flight=scope if build else key
-            wait=self.pending.get(flight)
-            if wait is None:
-                if not self.slots.acquire(False):return [],0
-                wait=self.pending[flight]=threading.Event();leader=True
-            else:leader=False
+                rows,rank=cached[1]
+                return rows,rank,self._reason(rows)
+            failure=self.failures.get(scope)
+            # Grade (cached_only) durante o voo do preview/warm espera o
+            # mesmo single-flight em vez de perder e ficar indisponivel.
+            wait=self.pending.get(scope) or self.pending.get(key)
+            if cached_only:
+                if wait is None:
+                    return [],0,(failure[1] if failure else 'cached_only_empty')
+                leader=False
+            else:
+                if failure and failure[2] and not refresh:
+                    return [],0,failure[1]
+                # Sentinel None = feed maior que o indice: fallback por
+                # canal, limitado, sem reconstruir o indice a cada vez.
+                build=entry is None or bool(refresh and entry and entry[1] and entry[0]<=now) or bool(refresh and entry and entry[1] is None and entry[0]<=now)
+                flight=scope if build else key
+                wait=self.pending.get(flight)
+                if wait is None:
+                    if not self.slots.acquire(False):return [],0,'fetch_busy'
+                    wait=self.pending[flight]=threading.Event();leader=True
+                else:leader=False
         if not leader:
-            if not wait.wait(18):return [],0
+            if not wait.wait(18):return [],0,'fetch_busy'
             with self.lock:
                 entry=self.feeds.get(scope)
-                if entry and entry[1]:return entry[1].lookup(tvg_id,names,hint)
+                if entry and entry[1]:
+                    rows,rank=entry[1].lookup(tvg_id,names,hint)
+                    return rows,rank,self._reason(rows)
                 cached=self.cache.get(key)
-                if cached and cached[0]>time.monotonic():return cached[1]
+                if cached and cached[0]>time.monotonic():
+                    rows,rank=cached[1]
+                    return rows,rank,self._reason(rows)
+                failure=self.failures.get(scope)
                 oversized=entry and entry[1] is None
+            if cached_only:
+                return [],0,(failure[1] if failure else 'cached_only_empty')
             # A feed larger than the bounded index can still answer each
             # authorized channel. Don't mistake another channel's result
             # for a permanent absence.
-            return self._lookup(owner,revision,feed,tvg_id,names,start,end,hint=hint) if oversized else ([],0)
-        rows=[];rank=0;index=None;complete=False
+            if oversized:
+                return self._lookup(owner,revision,feed,tvg_id,names,start,end,hint=hint)
+            return [],0,(failure[1] if failure else 'fetch_error')
+        rows=[];rank=0;index=None;complete=False;reason='fetch_error'
         try:
             if build and shutil.disk_usage(tempfile.gettempdir()).free>=256*1024*1024:
                 try:index=FeedIndex()
@@ -648,10 +711,16 @@ class XmltvGuide:
             if index:
                 index=index.finish()
                 if index:rows,rank=index.lookup(tvg_id,names,hint)
-            complete=True
-        except (ValueError,OSError,RuntimeError,sqlite3.Error):
+            complete=True;reason=self._reason(rows)
+        except Exception as error:
             rows=[];rank=0
             if index:index.close();index=None
+            if getattr(error,'code',None)=='rate_limited' or getattr(error,'status',None)==429:
+                reason='fetch_cooldown'
+            elif isinstance(error,(ValueError,OSError,RuntimeError,sqlite3.Error)):
+                reason='fetch_error'
+            else:
+                raise
         finally:
             self.slots.release()
             with self.lock:
@@ -659,21 +728,27 @@ class XmltvGuide:
                 self.revoked_flights.discard(flight)
                 if stale:
                     if index:index.close()
-                else:
+                elif complete:
+                    self.failures.pop(scope,None)
                     if build:
                         previous=self.feeds.get(scope)
-                        # A slow/failed provider refresh cannot erase the last
-                        # real guide. Stale rows still have actual UTC times.
-                        if complete and index or not(previous and previous[1]):
-                            if previous and previous[1] and previous[1] is not index:previous[1].close()
-                            self.feeds[scope]=(time.monotonic()+(FEED_FRESH_SECONDS if complete else 45),index if complete else False)
-                            self.feeds.move_to_end(scope)
-                            while len(self.feeds)>FEED_INDEX_COUNT:
-                                _,(_,old)=self.feeds.popitem(last=False)
-                                if old:old.close()
+                        if previous and previous[1] and previous[1] is not index:previous[1].close()
+                        self.feeds[scope]=(time.monotonic()+FEED_FRESH_SECONDS,index)
+                        self.feeds.move_to_end(scope)
+                        while len(self.feeds)>FEED_INDEX_COUNT:
+                            _,(_,old)=self.feeds.popitem(last=False)
+                            if old:old.close()
                     self._remember_channel(key,rows,rank)
+                else:
+                    # Sem veneno de 45s: guarda so o reason (cooldown
+                    # nao bloqueia o proximo pedido; erro bloqueia por
+                    # segundos) e preserva o ultimo guia real, se houver.
+                    block=reason!='fetch_cooldown'
+                    self.failures[scope]=(time.monotonic()+(30 if block else 10),reason,block)
+                    while len(self.failures)>256:
+                        self.failures.pop(next(iter(self.failures)))
                 self.pending.pop(flight).set()
-        return ([],0) if stale else (rows,rank)
+        return ([],0,'fetch_error') if stale else (rows,rank,reason)
 
     def discard_revision(self,owner,revision):
         """Discard precisely the retired revision; never touch a newer list."""
@@ -683,36 +758,46 @@ class XmltvGuide:
                 if key[:2]==(owner,revision):
                     self.feeds.pop(key)
                     if index:index.close()
+            for key in list(self.failures):
+                if key[:2]==(owner,revision):self.failures.pop(key)
             for key,(_,_,weight) in list(self.cache.items()):
                 if key[:2]==(owner,revision):
                     self.cache.pop(key);self.weight-=weight
 
     def prefetch(self,owner,revision,feeds,start,end,*,valid=lambda:True):
-        """Build the index of every advertised feed once, without channel probes."""
+        """Build the index of every advertised feed once, without channel probes.
+        Returns True when every feed answered (mesmo sem match)."""
+        answered=True
         for feed in list(dict.fromkeys(feeds))[:MAX_FEEDS]:
             if not valid():break
             # Empty identity indexes the complete feed, not a guessed channel.
-            self._lookup(owner,revision,feed,'',(),start,end,refresh=True)
+            _,_,reason=self._lookup(owner,revision,feed,'',(),start,end,refresh=True)
+            if reason.startswith('fetch_'):answered=False
             if not valid():
                 self.discard_revision(owner,revision)
                 break
+        return answered
 
     def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False,diagnostics=None,hint=''):
         # diagnostics (optional dict) receives only safe match metadata:
         # feed count, tvg-id presence and rank. Never a feed URL.
-        fallback=[];fallback_rank=0
+        fallback=[];fallback_rank=0;reasons=[]
         for feed in feeds[:MAX_FEEDS]:
-            rows,rank=self._lookup(owner,revision,feed,tvg_id,names,start,end,cached_only=cached_only,hint=hint)
+            rows,rank,reason=self._lookup(owner,revision,feed,tvg_id,names,start,end,cached_only=cached_only,hint=hint)
+            reasons.append(reason)
             if rank>fallback_rank and rows:
                 fallback,fallback_rank=rows,rank
                 if rank>=1.5:break
         if diagnostics is not None:
             # reason enumerado e seguro (sem URL/credencial): separa
-            # sem fonte, so-cache, sem match e ok no log do servidor.
+            # fetch (cooldown/erro/ocupado), cache, sem fonte, sem
+            # match e ok no log do servidor.
             if not feeds:reason='no_source'
             elif fallback:reason='ok'
-            elif cached_only:reason='cached_only_empty'
-            else:reason='no_match'
+            else:
+                reason=next((r for r in ('fetch_cooldown','fetch_error',
+                    'fetch_busy','cached_only_empty') if r in reasons),
+                    'no_match')
             diagnostics.update(feeds=len(feeds[:MAX_FEEDS]),
                 tvg_id=bool(isinstance(tvg_id,str) and tvg_id.strip()),
                 rank=fallback_rank,rows=len(fallback),reason=reason,

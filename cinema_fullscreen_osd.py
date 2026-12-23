@@ -819,19 +819,19 @@ def apply(html):
         "&&!liveInfoRows.some(function(row){return row.end>Date.now()/1000}))"
         "fetchGuide()",
     )
-    # Grade/lista: entrada vazia expira em 20s (nao perpetua o
+    # Grade/lista: entrada vazia expira em 12s (nao perpetua o
     # vazio legado); entrada com programa mantem 60s.
     html = _counted(
         html,
         "entry&&(entry.promise||t-entry.at<60000)",
-        "entry&&(entry.promise||t-entry.at<(entry.rows.length?60000:20000))",
+        "entry&&(entry.promise||t-entry.at<(entry.rows.length?60000:12000))",
         1,
     )
     html = _counted(
         html,
         "entry&&(entry.promise||clock-entry.at<60000)",
         "entry&&(entry.promise||clock-entry.at<"
-        "(entry.rows.length?60000:20000))",
+        "(entry.rows.length?60000:12000))",
         1,
     )
 
