@@ -61,7 +61,7 @@ class TouchGuide(unittest.TestCase):
         origin=f'https://127.0.0.1:{self.http.server_port}'
         self.stack.enter_context(patch.object(server,'PUBLIC',origin))
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(args=['--no-proxy-server'])
+            browser=pw.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None,args=['--no-proxy-server'])
             page=browser.new_page(ignore_https_errors=True,is_mobile=True,has_touch=True,
                 viewport={'width':390,'height':844},device_scale_factor=1,
                 user_agent='Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36')
@@ -73,12 +73,12 @@ class TouchGuide(unittest.TestCase):
             page.locator('#mobileNav [data-nav=live]').tap()
             expect(page.locator('.wvUnifiedShell .channelButton').first).to_be_visible()
             trigger=page.locator('.wvLivePhoneFilters button').first
-            expect(trigger).to_have_text('Todos')
+            expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('Todos')
             trigger.tap()
             sheet=page.locator('.wvLiveCategorySheet')
             expect(sheet.locator('.wvLiveCategoryRows small').filter(has_text='17')).to_be_visible()
             sheet.locator('.wvLiveCategoryRows button').filter(has_text='TV 1').tap()
-            expect(trigger).to_have_text('TV 1')
+            expect(trigger.locator('.wvLiveCategoryTriggerName')).to_have_text('TV 1')
             expect(page.locator('.channelButton').filter(has_text='ALFA 1').first).to_be_visible()
             trigger.tap()
             expect(sheet.locator('.wvLiveCategoryRows button').filter(has_text='TV 1').locator('small')).to_have_text('8')

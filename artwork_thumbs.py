@@ -31,6 +31,8 @@ MAX_RESULT=480*1024
 POSTER_SIZE=(320,480)
 # A distinct cache key prevents legacy accepted stills from being reused as series posters.
 SERIES_POSTER_SIZE=(400,600)
+# A new role key invalidates old landscape JPEGs previously accepted for films.
+MOVIE_POSTER_SIZE=(360,540)
 BACKDROP_SIZE=(1280,720)
 
 def artwork_disk_limit():
@@ -185,8 +187,12 @@ def resize(data,mime,size):
     formats=(FORMATS[mime],) if mime in FORMATS else tuple(FORMATS.values())
     with Image.open(BytesIO(data),formats=formats) as image:
         if image.width<1 or image.height<1 or image.width*image.height>MAX_PIXELS or getattr(image,'is_animated',False):return None
-        if size==SERIES_POSTER_SIZE and image.width>image.height:
-            return None  # landscape episode still/backdrop is not a series poster
+        if size in (SERIES_POSTER_SIZE,MOVIE_POSTER_SIZE):
+            # Validate the original bytes, never crop a landscape/still into
+            # a fake portrait. Nearly square legitimate film covers remain
+            # acceptable; logos and tiny episode thumbnails are not VOD art.
+            ratio=1.0 if size==SERIES_POSTER_SIZE else 1.08
+            if image.width>image.height*ratio or image.width<64 or image.height<96:return None
         image.thumbnail(size,Image.Resampling.LANCZOS,reducing_gap=2)
         output=BytesIO()
         # JPEG travels more reliably across older TVs and strips source metadata.
@@ -344,11 +350,11 @@ class ArtworkThumbs:
                     self.used-=len(payload or b'');self.cache.pop(key,None)
         self.disk_call('invalidate',owner,keep_revision)
 
-    def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False,series_poster=False):
+    def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False,series_poster=False,movie_poster=False):
         if not thumbnail_enabled() or not EGRESS.allows(1):return ''
         target=provider_url(url,credentials,tmdb=tmdb)
         if target is None:return ''
-        key=(target.geturl(),BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster else POSTER_SIZE,scope)
+        key=(target.geturl(),BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster else MOVIE_POSTER_SIZE if movie_poster else POSTER_SIZE,scope)
         stable=self.disk_call('issue',*key,credentials)
         if stable:return stable
         try:stamp=self.session_stamp(scope) if self.session_stamp else None
@@ -453,9 +459,9 @@ class ArtworkThumbs:
             if row and row[0]>self.clock():return row[1]
         return 200 if self.disk_call('status',url,size,scope) else None
 
-    def source_status(self,target,scope,*,backdrop=False,series_poster=False):
+    def source_status(self,target,scope,*,backdrop=False,series_poster=False,movie_poster=False):
         if not target:return None
-        key=(target.geturl(),BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster else POSTER_SIZE,scope)
+        key=(target.geturl(),BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster else MOVIE_POSTER_SIZE if movie_poster else POSTER_SIZE,scope)
         with self.lock:
             row=self.cache.get(key)
             if row and row[0]>self.clock():return row[1]
@@ -517,15 +523,15 @@ def playlist_candidates(item,info=None,*,backdrop=False):
     return out
 
 
-def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=False,series_poster=False):
+def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=False,series_poster=False,movie_poster=False):
     for raw in candidates[:4]:
         direct=direct_artwork(raw,credentials,backdrop=backdrop)
         target=provider_url(raw,credentials,tmdb=True) or (provider_url(direct,credentials,tmdb=True) if direct else None)
-        if cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster)==200:return True
+        if cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster,movie_poster=movie_poster)==200:return True
     return False
 
 
-def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False,series_poster=False):
+def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False,series_poster=False,movie_poster=False):
     """Prefer list images; distinguish definitive absence from pending transport.
 
     A regular catalog page only creates an opaque grant. On an explicit artwork
@@ -542,7 +548,7 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
         target=provider_url(raw,credentials,tmdb=True)
         if not target and direct:target=provider_url(direct,credentials,tmdb=True)
         if not target and not direct:continue
-        cached=cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster)
+        cached=cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster,movie_poster=movie_poster)
         if cached in (404,502):continue
         choices.append((raw,direct,target,cached))
     # A confirmed real alternate must beat a currently unverified/temporarily
@@ -561,7 +567,7 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
         # for real provider JPEG/PNG too. Explicit direct-only operation and
         # public TMDB remain direct; SVG cannot be safely decoded here.
         durable=bool(getattr(cache,'disk',None) and target and target.hostname!='image.tmdb.org' and thumbnail_enabled())
-        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True,series_poster=series_poster) if target and raster and (verify or not direct or modern or durable) else ''
+        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True,series_poster=series_poster,movie_poster=movie_poster) if target and raster and (verify or not direct or modern or durable) else ''
         ref=ticket or direct
         if not ref:
             incomplete=True

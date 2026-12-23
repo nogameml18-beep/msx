@@ -39,6 +39,7 @@ from cinema_fullscreen_osd import apply as with_cinema_fullscreen_osd
 from cinema_premium_categories import apply as with_cinema_premium_categories
 from cinema_premium_details import apply as with_cinema_premium_details
 from cinema_atualizacao_geral import apply as with_cinema_atualizacao_geral
+from cinema_mobile_live_sheet import apply as with_cinema_mobile_live_sheet
 from tv_parity_catalog import apply as with_tv_parity_catalog
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -14005,6 +14006,7 @@ ASSETS['msx-tv.html'] = with_cinema_premium_categories(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_cinema_premium_details(ASSETS['msx-tv.html'])
 # Atualização geral visual (Top 10 referência + app inteiro): por último.
 ASSETS['msx-tv.html'] = with_cinema_atualizacao_geral(ASSETS['msx-tv.html'])
+ASSETS['msx-tv.html'] = with_cinema_mobile_live_sheet(ASSETS['msx-tv.html'])
 
 
 
@@ -15451,7 +15453,7 @@ class Handler(BaseHTTPRequestHandler):
         backdrop_candidates=playlist_candidates(item,info,backdrop=True)
         def select(candidates,wide=False,verify=False):
             return select_playlist_art(ARTWORK_THUMBS,candidates,scope,
-                credentials=private,backdrop=wide,verify=verify,series_poster=series and not wide)
+                credentials=private,backdrop=wide,verify=verify,series_poster=series and not wide,movie_poster=not series and not wide)
         if artwork_only:
             # The provider-only route remains a lightweight grant issuer.
             # Explicit fallback routes prove failure from the scoped provider
@@ -15459,6 +15461,24 @@ class Handler(BaseHTTPRequestHandler):
             # disqualifies an unsolicited TMDB Hero backdrop.
             poster,poster_state=select(poster_candidates,verify=not provider_artwork)
             backdrop,backdrop_state=select(backdrop_candidates,True,verify=not provider_artwork) if hero_artwork or provider_artwork else ('','none')
+            if (not provider_artwork and not legacy and published['mode']=='xtream'
+                    and poster_state=='none'):
+                # get_vod_streams/get_series can omit the real cover_big.
+                # Resolve the already authorized identity only after the list
+                # candidates are definitively absent/invalid. Never fan out
+                # details for every normal catalogue card.
+                try:
+                    detail=catalog.direct.details(owner,revision,source,'series' if series else 'movie',
+                                                  item['category'],item['id'],provider_metadata=True)
+                except (ValueError,OSError,TypeError):
+                    detail={}
+                if movie_meta.artwork_detail_matches(item,detail) and not adult_metadata(detail):
+                    clean_detail=dict(detail,kind='series' if series else 'movie')
+                    more=[url for url in playlist_candidates(clean_detail) if url not in poster_candidates]
+                    if more:poster,poster_state=select(more,verify=True)
+                    if hero_artwork and backdrop_state=='none':
+                        more=[url for url in playlist_candidates(clean_detail,backdrop=True) if url not in backdrop_candidates]
+                        if more:backdrop,backdrop_state=select(more,True,verify=True)
             response={'poster_source':'playlist' if poster else 'none'}
             if poster:response['poster']=poster
             if backdrop:
@@ -15530,13 +15550,13 @@ class Handler(BaseHTTPRequestHandler):
         pending_backdrop=result.pop('backdrop_source')
         result['category_name']=movie_meta.text(name_group,160,private)
         result['category']=item['category'] if item.get('direct') else result['category_name']
-        def artwork(raw,backdrop=False,series_poster=False):
+        def artwork(raw,backdrop=False,series_poster=False,movie_poster=False):
             direct=media_delivery.direct_artwork(raw,private,backdrop=backdrop)
             if direct:return direct,''
             if not isinstance(raw,str):return '', ''
             fixed=movie_meta.public_tmdb_art(raw,backdrop)
             if fixed and not static_url(fixed,private,tmdb=True):return '', ''
-            grant=ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,backdrop=backdrop,tmdb=bool(fixed),series_poster=series_poster)
+            grant=ARTWORK_THUMBS.issue(fixed or raw,scope,credentials=private,backdrop=backdrop,tmdb=bool(fixed),series_poster=series_poster,movie_poster=movie_poster)
             return (('',grant) if grant else (direct or '','')) if series_poster else ('',grant)
         result['poster']=selected_poster
         result['poster_source']='playlist' if selected_poster else 'none'
@@ -15624,7 +15644,7 @@ class Handler(BaseHTTPRequestHandler):
                 for raw_art in artworks:
                     if not isinstance(raw_art,str) or raw_art in visited:continue
                     visited.add(raw_art)
-                    picture,grant=artwork(raw_art,series_poster=series and not is_actor)
+                    picture,grant=artwork(raw_art,series_poster=series and not is_actor,movie_poster=not series and not is_actor)
                     # Always use a scoped JPEG for provider-origin art in
                     # actor results. Only the public TMDB CDN may be direct.
                     if is_actor:picture=movie_meta.public_tmdb_art(picture)
@@ -15641,7 +15661,7 @@ class Handler(BaseHTTPRequestHandler):
                 # not proof that a list image is absent or broken. Preserve
                 # that distinction before stripping the private candidate.
                 _,art_state=select_playlist_art(ARTWORK_THUMBS,playlist_candidates(row),scope,
-                    credentials=private,verify=False,series_poster=series and not is_actor)
+                    credentials=private,verify=False,series_poster=series and not is_actor,movie_poster=not series and not is_actor)
                 tmdb_poster=match.poster(row) if is_actor and art_state=='none' else ''
                 if tmdb_poster and not static_url(tmdb_poster,private,tmdb=True):tmdb_poster=''
                 episode_name=movie_meta.text(row.get('name'),240,private) if series and not is_actor and row.get('seq') else ''
@@ -17995,12 +18015,12 @@ class Handler(BaseHTTPRequestHandler):
                             original=item.pop(direct_key,None)
                             item.pop(private_key,None)
                             ref,state=select_playlist_art(ARTWORK_THUMBS,candidates,scope,
-                                credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide)
+                                credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide,movie_poster=item.get('kind')=='movie' and not wide)
                             item.pop(thumb_key,None)
                             if ref:item[thumb_key if ref.startswith(ARTWORK_PREFIX) else direct_key]=ref
                             label='backdrop' if wide else 'poster'
                             item[label+'_source']='playlist' if ref else 'none'
-                            item[label+'_available']=playlist_art_available(ARTWORK_THUMBS,candidates,scope,credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide)
+                            item[label+'_available']=playlist_art_available(ARTWORK_THUMBS,candidates,scope,credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide,movie_poster=item.get('kind')=='movie' and not wide)
                             if state=='pending':item['artwork_pending']=True
                         for alias in ('_provider_posters','_provider_metadata','poster','cover','stream_icon','cover_big','movie_image','tvg-logo','backdrop_path','backdrops','fanart'):
                             item.pop(alias,None)

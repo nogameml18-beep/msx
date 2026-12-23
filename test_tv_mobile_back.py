@@ -88,7 +88,7 @@ class MobileBackTests(unittest.TestCase):
         page.wait_for_function("document.getElementById('video').getAttribute('src')?.endsWith('/test-stream.webm')")
         video = page.locator('#video')
         page.evaluate("window.priorVideo=document.getElementById('video')")
-        page.locator('#wvMobileLiveFull').tap()
+        page.locator('.wvPreviewExpand').tap()
         expect(player).not_to_have_class(re.compile('wvLiveDocked'))
         expect(player).to_be_visible()
         self.back(page)
