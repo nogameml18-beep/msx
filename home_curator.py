@@ -98,10 +98,18 @@ def item_identity(row):
 
 def article_art(item, relay_art=None):
     """Input only: actual playlist URL or opaque relay original, never a TMDB probe."""
-    from artwork_thumbs import playlist_candidates
+    from artwork_thumbs import playlist_candidates, PREFIX, TOKEN, provider_url
+    # The same title is ranked twice: once with authorized provider originals
+    # (server prewarm) and again after they become private JPEG grants. An
+    # opaque ticket is not an artless title. Otherwise the two passes warm
+    # different Top 10s, and a real list can open with nine blank cards.
+    for label,field in (('poster','thumb'),('backdrop','backdrop_thumb')):
+        if item.get(label+'_source') in ('playlist','tmdb_fallback'):
+            for ref in (item.get(field),item.get(label+'_url')):
+                if isinstance(ref,str) and ref.startswith(PREFIX) and TOKEN.fullmatch(ref[len(PREFIX):]):return 2
     candidates=playlist_candidates(item)+playlist_candidates(item,backdrop=True)
     for art in candidates:
-        if valid_art(art):return 2
+        if valid_art(art) or provider_url(art,tmdb=True):return 2
         if relay_art and relay_art(art):return 1
     return 0
 

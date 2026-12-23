@@ -86,7 +86,7 @@ ARTWORK_QUEUE_SCRIPT = r"""
       if(img.complete&&img.naturalWidth>0)loaded()
      }
      var artwork=global.WvHomeArtworkCache;
-     if(artwork&&artwork.resolve){
+     if(artwork&&artwork.resolve&&!img._wvPrivateArtwork){
       actual=null;
       /* Rank>=2 covers category tiles too: first open stores the real
          cover in the scoped Cache API, later opens are instant. */

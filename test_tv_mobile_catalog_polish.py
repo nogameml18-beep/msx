@@ -32,7 +32,7 @@ class MobileCatalogPolishTests(unittest.TestCase):
                     expect(card).to_be_visible()
                     trigger=page.locator('.wvCompactCategoryTrigger');expect(trigger).to_have_attribute('aria-expanded','false');trigger.tap()
                     expect(categories).to_have_css('overflow-y', 'auto')
-                    trigger.tap()
+                    page.get_by_role('dialog',name='Categorias do catálogo').get_by_role('button',name='Fechar categorias').tap()
                     expect(page.locator('select[aria-label=Categoria]:visible')).to_have_count(0)
                     expect(grid).to_have_css('gap', '11px')
                     self.assertEqual(len(grid.evaluate('e=>getComputedStyle(e).gridTemplateColumns').split()), 3)

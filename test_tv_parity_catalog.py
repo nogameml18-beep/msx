@@ -25,13 +25,22 @@ class CatalogParityTest(unittest.TestCase):
                 trigger=page.locator('.wvCompactCategoryTrigger')
                 expect(trigger).to_have_attribute('aria-expanded','false')
                 expect(page.locator('.wvCompactGrid .tile').first).to_be_visible()
+                grid_y=page.locator('.wvCompactGrid').bounding_box()['y']
                 trigger.tap()
                 panel=page.locator('.wvPremiumCategoryPanel:visible')
                 expect(panel).to_be_visible()
                 expect(panel.locator('[aria-pressed=true]')).to_have_count(1)
                 expect(page.locator('select[aria-label="Categoria"]:visible')).to_have_count(0)
-                expect(page.get_by_role('dialog',name='Categorias do catálogo')).to_have_count(0)
-                trigger.tap()
+                dialog=page.get_by_role('dialog',name='Categorias do catálogo')
+                expect(dialog).to_be_visible()
+                self.assertAlmostEqual(page.locator('.wvCompactGrid').bounding_box()['y'],grid_y,delta=1)
+                expect(dialog).to_have_attribute('aria-modal','true')
+                expect(panel.locator('.wvPremiumCategoryRows')).to_have_css('display','block')
+                sheet=panel.bounding_box()
+                self.assertGreaterEqual(sheet['y'],0)
+                self.assertLessEqual(sheet['y']+sheet['height'],size[1]+1)
+                self.assertLessEqual(sheet['width'],size[0]+1)
+                dialog.get_by_role('button',name='Fechar categorias').tap()
                 expect(panel).to_have_count(0)
                 card=page.locator('.vodGrid .poster').first
                 expect(card).to_be_visible()
@@ -41,12 +50,38 @@ class CatalogParityTest(unittest.TestCase):
                 self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth-innerWidth'),2)
                 page.close()
 
+    def test_sheet_outside_back_and_close_preserve_catalog(self):
+        for size in ((320,568),(390,844),(844,390)):
+            with self.subTest(size=size):
+                page=self.phone(size);page.goto(self.origin+'/tv')
+                for kind in ('movie','series'):
+                    page.locator('[data-nav='+kind+']:visible').first.tap()
+                    trigger=page.locator('.wvCompactCategoryTrigger')
+                    expect(page.locator('.wvCompactGrid .tile').first).to_be_visible()
+                    trigger.tap()
+                    dialog=page.get_by_role('dialog',name='Categorias do catálogo')
+                    panel=dialog.locator('.wvPremiumCategoryPanel')
+                    expect(panel).to_be_visible()
+                    page.touchscreen.tap(size[0]/2,max(1,panel.bounding_box()['y']/2))
+                    expect(dialog).to_be_hidden();expect(trigger).to_have_attribute('aria-expanded','false')
+                    trigger.tap();expect(dialog).to_be_visible()
+                    # Same bridge invoked by Android's onBackPressed().
+                    self.assertEqual(page.evaluate('window.WhoVisionHandleBack()'),'handled')
+                    expect(dialog).to_be_hidden()
+                    expect(page.locator('.wvCompactCatalog')).to_have_attribute('data-kind',kind)
+                    trigger.tap();expect(dialog).to_be_visible()
+                    page.keyboard.press('Escape')
+                    expect(dialog).to_be_hidden()
+                    expect(page.locator('.wvCompactCatalog')).to_have_attribute('data-kind',kind)
+                page.close()
+
     def test_all_categories_render_without_manual_paging(self):
         page=self.phone((390,844))
         selected=[]
         rows=[{'id':str(n),'cat_key':'fixture-key-'+str(n),
                'name':('SERIES | Amazon Prime Video' if n==120 else 'FILMES | Categoria '+str(n)),
                'count':n} for n in range(1,121)]
+        rows[118]['name']='FILMES | '+('CategoriaExtensaSemEspacos'*8)
         def fake_browse(route):
             payload=route.request.post_data_json
             if payload.get('kind')!='movie':
@@ -63,6 +98,7 @@ class CatalogParityTest(unittest.TestCase):
         expect(panel.locator('.wvPremiumCategoryButton')).to_have_count(121)
         expect(panel.get_by_text('Mais categorias',exact=False)).to_have_count(0)
         expect(panel.locator('.wvPremiumCategoryRows')).to_have_css('overflow-y','auto')
+        self.assertLessEqual(panel.locator('.wvPremiumCategoryRows').evaluate('e=>e.scrollWidth-e.clientWidth'),1)
         last=panel.locator('[data-category="120"]')
         expect(last.locator('.wvPremiumCategoryName')).to_have_text('SERIES | Amazon Prime Video')
         expect(last.locator('.wvPremiumCategoryBadge')).to_have_text('120')

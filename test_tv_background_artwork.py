@@ -17,7 +17,7 @@ class TvBackgroundArtworkTests(unittest.TestCase):
 const {strict:assert}=require('assert');
 let now=100,homeCameraQuiet=550,tv=true,playing=false,cinemaExitCommitted=false;
 let document={activeElement:null},performance={now:()=>now};
-let rev='r1',profileDevice='p1',token='session',window={};
+let rev='r1',profileDevice='p1',profileId='family1',token='session',window={};
 const tvEnabled=()=>tv,homeLogicalFocus=()=>document.activeElement;
 let releaseStatus;
 const homeWhenQuiet=()=>new Promise(resolve=>{releaseStatus=resolve});
@@ -79,6 +79,14 @@ function mockImg(){
  flights[0].resolve(true);await d;
  assert.equal(tvPosterPrefetch.length,1);
  flights[1].resolve(true);await e;
+ assert.equal(tvPosterPrefetch.length,0);
+ // Restricted artwork is specific to the current profile even within one device.
+ const restricted=mockImg();restricted._wvPrivateArtwork=true;
+ const privateFlight=tvWarmOffscreenPoster(restricted);
+ await Promise.resolve();
+ assert.equal(flights.length,3);assert(flights[2].valid());
+ profileId='family2';assert.equal(flights[2].valid(),false);
+ flights[2].resolve(false);await privateFlight;
  assert.equal(tvPosterPrefetch.length,0);
 })().catch(error=>{console.error(error);process.exitCode=1});
 """

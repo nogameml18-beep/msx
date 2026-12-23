@@ -6,14 +6,9 @@ recebem o mesmo visual (paridade). Somente CSS de identidade/geometria —
 nenhum fluxo, dado, botão ou regra muda: Home só Top 10 reais (+ Continue
 real), sem canais na Home, nada fictício, fullscreen/EPG/painel intactos.
 
-Top 10 (referência enviada por Kauan, layout apenas, sem marca de terceiro):
-número grande outline/vazado ao lado esquerdo do pôster 2:3 inteiro, título
-de seção premium e faixa escura com degradê sutil. A geometria anterior
-deixava o número vazar para fora do tile sem espaço reservado: o 1º card e
-o nº 10 podiam ser cortados pela borda da prateleira. Aqui a prateleira
-reserva respiro à esquerda e entre cards para o número viver inteiro ao
-lado do pôster, com o pôster sobrepondo só a borda direita do algarismo,
-como na referência.
+Top 10: número destacado em coluna própria, pôster real 2:3 e prateleiras
+independentes, sem moldura e sem vazamento de algarismos. O nó de ranking
+fica no tile, fora do clip da imagem, mantendo a informação e a ação reais.
 """
 
 STYLE = """
@@ -80,54 +75,142 @@ body .categoryButton.selected{
   radial-gradient(900px 560px at 88% 0%,rgba(139,92,246,.22),transparent 60%),
   var(--wvBg)!important}
 
-/* ===== Top 10: número outline ao lado do pôster (referência) =====
-   Faixa escura com degradê, título premium e respiro reservado para o
-   algarismo: padding-left da prateleira + gap maior absorvem o vazamento
-   do número sem cortar o 1º card nem o nº 10, em mobile/TV/MSX. */
-body.wvHome #content .homeRankings{
- background:
-  linear-gradient(100deg,rgba(24,38,92,.55) 0%,rgba(7,8,11,0) 42%,
-   rgba(7,8,11,0) 62%,rgba(88,28,92,.50) 100%),
-  var(--wvSurface);
- border:1px solid var(--wvBorder);border-radius:18px;
- padding:18px 0 10px;margin:14px var(--wvSafe,48px)}
-body.wvHome #content .homeRankings .homeSection{
- padding-left:calc(var(--wvSafe,48px) - 8px)!important;
- padding-right:calc(var(--wvSafe,48px) - 8px)!important}
-body.wvHome #content .homeRankings .rankRail{
- column-gap:calc(var(--wvGap,16px) + 22px)!important;
- padding-left:34px!important;padding-right:10px!important;
- scroll-padding-left:34px!important}
-body.wvHome #content .homeRankings .rankRail .tile .poster{
- box-shadow:0 16px 34px rgba(0,0,0,.55)!important}
-body.wvHome #content .homeRankings .rankRail .tile .rank,
-body.wvHome #content .homeRankings .rankRail .tile:nth-child(10) .rank,
-body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail .tile .rank{
- left:-52%!important;top:50%!important;transform:translateY(-52%)!important;
- font-size:calc(var(--wvCardW,184px)*.92)!important;font-weight:900!important;
- letter-spacing:-.08em!important;line-height:.9!important;
- color:transparent!important;-webkit-text-fill-color:transparent!important;
- -webkit-text-stroke:3px rgba(255,255,255,.62)!important}
-body.wvHome #content .homeRankings .rankRail .tile:nth-child(10) .rank{
- left:-74%!important;font-size:calc(var(--wvCardW,184px)*.72)!important}
-body.wvHome #content .homeRankings .rankRail .tile:focus .rank,
-body.wvHome #content .homeRankings .rankRail .tile:hover .rank{
- -webkit-text-stroke-color:#fff!important}
-body.wvHome #content .homeRankings .rankRail .tile .name{
- width:74%!important;margin-left:26%!important}
-/* Mobile retrato: faixa de ponta a ponta, número proporcional sem corte. */
-@media(max-width:900px) and (orientation:portrait){
- body.wvHome #content .homeRankings{margin:10px 10px;border-radius:16px;padding-top:14px}
- body.wvHome #content .homeRankings .homeSection{
-  padding-left:8px!important;padding-right:8px!important}
- body.wvHome #content .homeRankings .rankRail{
-  column-gap:calc(var(--wvGap,10px) + 16px)!important;padding-left:26px!important}
- body.wvHome #content .homeRankings .rankRail .tile .rank{
-  -webkit-text-stroke-width:2px!important}
+/* ===== Top 10: número dentro do próprio tile, fora do clip da capa =====
+   O layout mobile anterior ocultava .rank (display:none!important) e o
+   ranking anterior usava left negativo no interior do .poster. Este
+   módulo é a última camada do bundle: a geometria abaixo prevalece
+   explicitamente no retrato e no motor de câmera/controle remoto. */
+body.wvHome #catalog #content .wvHomeView .homeRankings{
+ background:transparent!important;border:0!important;border-radius:0!important;
+ box-shadow:none!important;padding:0!important;margin:14px 0!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .homeSection{
+ margin:0 0 18px!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .homeSection>h2{
+ margin-bottom:8px!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail{
+ --wvRankCardW:var(--wvCardW,184px);
+ grid-auto-columns:var(--wvRankCardW)!important;
+ column-gap:var(--wvGap,16px)!important;
+ scroll-padding-left:8px!important;scroll-padding-right:8px!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile{
+ position:relative!important;width:184px!important;width:var(--wvRankCardW)!important;
+ min-width:184px!important;min-width:var(--wvRankCardW)!important;
+ max-width:184px!important;max-width:var(--wvRankCardW)!important;
+ flex:0 0 184px!important;flex:0 0 var(--wvRankCardW)!important;
+ box-sizing:border-box!important;padding:0!important;margin:0!important;
+ background:transparent!important;border:0!important;overflow:visible!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile .poster{
+ position:relative!important;display:block!important;
+ width:64%!important;margin:0 0 0 36%!important;min-width:64%!important;max-width:64%!important;border-radius:9px!important;
+ height:176px!important;height:calc(var(--wvRankCardW)*.96)!important;
+ min-height:176px!important;min-height:calc(var(--wvRankCardW)*.96)!important;
+ max-height:176px!important;max-height:calc(var(--wvRankCardW)*.96)!important;
+ overflow:hidden!important;transform:none!important;background:#151522!important;
+ box-shadow:0 6px 18px rgba(0,0,0,.4)!important;aspect-ratio:auto!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile .poster:before{
+ content:none!important;display:none!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile>.rank{
+ display:block!important;position:absolute!important;z-index:2!important;
+ top:176px!important;top:calc(var(--wvRankCardW)*.96)!important;
+ left:0!important;right:auto!important;bottom:auto!important;
+ transform:translateY(-100%)!important;pointer-events:none!important;
+ width:36%!important;min-width:0!important;max-width:36%!important;
+ margin:0!important;padding:0 1px!important;border:0!important;border-radius:0!important;
+ box-sizing:border-box!important;background:transparent!important;
+ font-family:Arial,sans-serif!important;font-weight:900!important;
+ font-size:126px!important;font-size:calc(var(--wvRankCardW)*.66)!important;
+ line-height:1!important;letter-spacing:-.055em!important;text-align:center!important;
+ color:#c2a8ef!important;-webkit-text-fill-color:#9c76d6!important;
+ -webkit-text-stroke:1.5px #f2e7ff!important;text-shadow:0 3px 9px rgba(0,0,0,.8)!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile:nth-child(10)>.rank{
+ font-size:83px!important;font-size:calc(var(--wvRankCardW)*.45)!important;
+ transform:translateY(-100%) scaleX(.76)!important;
+ letter-spacing:-.09em!important;line-height:1.04!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile:focus,
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile[data-tv-focus=true]{
+ box-shadow:none!important;outline:none!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile:focus .poster,
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile[data-tv-focus=true] .poster{
+ outline:4px solid #fff!important;outline-offset:-4px!important
+}
+@media(pointer:coarse){
+ body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile:focus .poster{
+  outline:none!important
+ }
+ body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile:focus-visible .poster{
+  outline:2px solid #c4a8ff!important;outline-offset:-2px!important
+ }
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile:focus>.rank,
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile[data-tv-focus]>.rank,
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile:hover>.rank{
+ -webkit-text-fill-color:#d7bfff!important;-webkit-text-stroke-color:white!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile .name{
+ width:64%!important;min-width:0!important;max-width:64%!important;margin:6px 0 0 36%!important;
+ box-sizing:border-box!important;padding:0 1px!important;text-align:left!important;
+ display:-webkit-box!important;-webkit-box-orient:vertical!important;-webkit-line-clamp:2!important;
+ white-space:normal!important;overflow:hidden!important;overflow-wrap:break-word
+}
+/* If a real poster is unavailable, retain an accessible title in the tile
+   but avoid printing a second enormous text block over the placeholder. */
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile .wvCoverPlaceholder{
+ font-size:0!important;color:transparent!important;background:#151522!important
+}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile .wvCoverPlaceholder:after{
+ content:'';display:block;width:23px;height:33px;border:2px solid #6b567f;
+ border-radius:4px;box-sizing:border-box
+}
+@media(max-width:1024px) and (orientation:portrait){
+ body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail{
+  --wvRankCardW:calc((100vw - 68px)/2);
+  grid-auto-columns:var(--wvRankCardW)!important;
+  column-gap:10px!important;padding:6px 16px 10px!important;margin:0 -16px!important;
+  scroll-padding-left:16px!important;scroll-padding-right:16px!important;
+  scroll-snap-type:x proximity!important
+ }
+ body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile>.rank{
+  -webkit-text-stroke-width:1.25px!important
+ }
+ body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile .name{
+  font-size:13px!important;height:34px!important;min-height:34px!important;max-height:34px!important;
+  line-height:17px!important
+ }
+}
+@media(min-width:600px) and (max-width:1024px) and (orientation:portrait){
+ body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail{
+  --wvRankCardW:calc((100vw - 90px)/4)
+ }
+}
+@media(max-width:1024px) and (orientation:landscape) and (pointer:coarse){
+ body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail{
+  --wvRankCardW:calc((100vw - 152px)/4)
+ }
+}
+@media(prefers-reduced-motion:reduce){
+ body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile .poster{transition:none!important}
+}
+/* In a stalled startup, the real entry focus may be the hero or Home
+   container instead of a tile. Keep its remote feedback visible too. */
+body.wvHome #catalog #content .wvHomeLaunchFocus:focus,
+body.wvHome #catalog #content.wvHomeLaunchFocus:focus,
+body.wvHome #topNav .nav.wvHomeLaunchFocus:focus,
+body.wvHome #mobileNav .wvHomeLaunchFocus:focus{
+ outline:3px solid #fff!important;outline-offset:-3px!important
 }
 /* TV antiga/modo performance: sem sombra pesada nem animação nova. */
 body.perf-lite #content .homeRankings,body.wv-light-motion #content .homeRankings{
- background:var(--wvSurface)}
+ background:transparent!important}
 body.perf-lite #content .tile:focus,body.wv-light-motion #content .tile:focus{
  box-shadow:0 0 0 3px #07080B,0 0 0 6px #fff!important}
 @media(prefers-reduced-motion:reduce){
@@ -139,4 +222,17 @@ body.perf-lite #content .tile:focus,body.wv-light-motion #content .tile:focus{
 def apply(html):
     if html.count('</head>') != 1:
         raise ValueError('Atualização geral anchor changed: </head>')
+    # The rank is an independent visual sibling: poster clipping is solely
+    # for artwork, never the numeral. The tile still owns the same action,
+    # identity, data order and focus target.
+    old = "if(rank)poster.appendChild(el('span','rank',String(rank)))"
+    if html.count(old) != 1:
+        raise ValueError('Atualização geral rank anchor changed')
+    html = html.replace(old, "if(rank){var rankLabel=el('span','rank',String(rank));rankLabel.setAttribute('aria-hidden','true');b.appendChild(rankLabel);b.setAttribute('aria-description','Posição '+String(rank)+' no Top 10')}", 1)
+    # Stale-while-revalidate may reorder the existing nodes. Keep the
+    # spoken rank synchronized without recreating tiles or losing focus.
+    old = "if(badge&&badge.textContent!==String(n+1))badge.textContent=n+1;"
+    if html.count(old) != 1:
+        raise ValueError('Atualização geral rerank anchor changed')
+    html = html.replace(old, "if(badge){if(badge.textContent!==String(n+1))badge.textContent=n+1;node.setAttribute('aria-description','Posição '+String(n+1)+' no Top 10')}", 1)
     return html.replace('</head>', STYLE + '</head>', 1)

@@ -78,6 +78,60 @@ CSS = r"""<style>
 }
 </style>"""
 
+REMOTE_CSS = r"""<style id="wv-premium-remote-categories">
+/* MSX and Android TV keep their measured sidebar and constant-size poster
+   viewport. Only catalogue rows receive the premium treatment. */
+#content .wvVodCatalog .wvVodSidebar .wvVodCategories{
+ padding-right:4px;scrollbar-width:thin;scrollbar-color:#675083 #15111d
+}
+#content .wvVodCatalog .wvVodCategories::-webkit-scrollbar{width:5px}
+#content .wvVodCatalog .wvVodCategories::-webkit-scrollbar-thumb{background:#675083;border-radius:3px}
+#content .wvVodCatalog .wvVodSidebar .wvVodCategories .wvVodCategory{
+ box-sizing:border-box;min-width:0;max-width:100%;padding-left:7px;padding-right:7px;
+ border:1px solid #362a48;border-radius:8px;background:#1d1828;color:#f0e9fa;
+ text-align:left;box-shadow:none;white-space:normal;overflow:hidden
+}
+#content .wvVodCategories .wvVodCategory .wvVodCategoryName{
+ min-width:0;flex:1 1 auto;white-space:normal;overflow:hidden;
+ overflow-wrap:break-word;word-break:break-word;line-height:1.2;max-height:2.4em;
+ display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2
+}
+#content .wvVodCategories .wvVodCategory .wvVodCategoryCount{
+ flex:0 0 auto;margin-left:4px;padding:2px 4px;border-radius:5px;
+ background:#30233f;color:#cfbce6;font-size:.8em;line-height:1.25;white-space:nowrap
+}
+#content .wvVodCategories .wvVodCategory .wvVodCategoryCount:empty{display:none}
+#content .wvVodCategories .wvVodCategory:after{
+ content:'';flex:0 0 13px;width:13px;height:13px;box-sizing:border-box;border:1px solid #6c5c82;
+ border-radius:50%;margin-left:5px
+}
+#content .wvVodCatalog .wvVodSidebar .wvVodCategories .wvVodCategory[aria-current=true]{
+ background:#382451!important;color:#fff!important;border:1px solid #a879e2!important;font-weight:700
+}
+#content .wvVodCategories .wvVodCategory[aria-current=true] .wvVodCategoryCount{background:#68429a;color:#fff}
+#content .wvVodCategories .wvVodCategory[aria-current=true]:after{
+ content:'\2713';font-size:10px;font-weight:700;line-height:11px;text-align:center;
+ background:#b78cf1;border-color:#b78cf1;color:#1a0e2a
+}
+/* Keep the user's approved high-contrast physical-remote focus. Selection
+   (purple check) and current D-pad focus (white row) are distinct states. */
+#content .wvVodCatalog .wvVodSidebar .wvVodCategories .wvVodCategory:focus,
+#content .wvVodCatalog .wvVodSidebar .wvVodCategories .wvVodCategory.tv-focused{
+ background:#fff!important;color:#101019!important;border-color:#fff!important
+}
+#content .wvVodCategories .wvVodCategory:focus .wvVodCategoryCount,
+#content .wvVodCategories .wvVodCategory.tv-focused .wvVodCategoryCount{background:#e8dff3;color:#100b18!important}
+#content .wvVodCategories .wvVodCategory:focus:after,
+#content .wvVodCategories .wvVodCategory.tv-focused:after{border-color:#857398}
+#content .wvVodCategories .wvVodCategory[aria-current=true]:focus:after,
+#content .wvVodCategories .wvVodCategory[aria-current=true].tv-focused:after{border-color:#6e3ba5;background:#a879e2}
+@media(max-height:680px) and (orientation:landscape){
+ #content .wvVodCatalog .wvVodSidebar .wvVodCategories .wvVodCategory{padding-left:5px;padding-right:5px}
+ #content .wvVodCategories .wvVodCategory:after{flex-basis:12px;width:12px;height:12px;margin-left:3px}
+ #content .wvVodCategories .wvVodCategory[aria-current=true]:after{line-height:10px;font-size:9px}
+}
+</style>"""
+
 COMPACT_CSS = r"""<style id="wv-compact-mobile-vod">
 /* A compact, touch-first catalogue; the remote-TV shell is untouched. */
 #content .wvCompactCatalog{width:100%;min-width:0;box-sizing:border-box;color:#f5f2fb}
@@ -93,11 +147,59 @@ COMPACT_CSS = r"""<style id="wv-compact-mobile-vod">
 #content .wvCompactCategoryName{font-size:16px;font-weight:750;white-space:normal;overflow-wrap:break-word;word-break:break-word;line-height:1.23}
 #content .wvCompactCategoryQty{font-size:13px;font-weight:700;color:#bdb2cc;white-space:nowrap;margin-left:10px;flex-shrink:0}
 #content .wvCompactChevron{font-size:20px;font-weight:bold;margin-left:10px;color:#d7b9ff;flex-shrink:0;line-height:1}
-#content .wvCompactCategoryTrigger[aria-expanded=true]{margin-bottom:7px;border-color:#925edb}
+#content .wvCompactCategoryTrigger[aria-expanded=true]{border-color:#925edb}
 #content .wvCompactCategoryTrigger[aria-expanded=true] .wvCompactChevron{transform:rotate(180deg)}
-#content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel{display:block;position:static;margin:0 0 14px;width:100%;max-width:none}
+/* Modal is fixed to the viewport, never expands or displaces poster rows. */
+#content .wvCompactCategoryPanelSlot{position:fixed;left:0;right:0;top:0;bottom:0;z-index:1000;
+ display:flex;align-items:flex-end;justify-content:center;box-sizing:border-box;
+ background:rgba(3,2,8,.74);padding-top:12px;overscroll-behavior:contain;-webkit-tap-highlight-color:transparent}
 #content .wvCompactCategoryPanelSlot[hidden],#content .wvCompactSortMenu[hidden]{display:none!important}
-#content .wvCompactCategoryPanelSlot .wvPremiumCategoryFilter .categoryFilter{width:100%;max-width:none;flex:1}
+body #content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel,
+body.wv-mobile-portrait #content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel{
+ display:flex;flex-direction:column;position:relative;margin:0;
+ width:100%;max-width:620px;min-width:0;min-height:0;
+ max-height:86vh;max-height:86dvh;padding:9px 15px 12px;
+ padding-bottom:calc(12px + env(safe-area-inset-bottom,0px));
+ padding-left:calc(15px + env(safe-area-inset-left,0px));
+ padding-right:calc(15px + env(safe-area-inset-right,0px));
+ background:#15111d;border:1px solid #413254;border-bottom:0;
+ border-radius:24px 24px 0 0;box-shadow:0 -16px 64px rgba(0,0,0,.48);
+ overflow:hidden;box-sizing:border-box;text-align:left}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel:before{
+ content:'';width:44px;height:4px;flex:0 0 4px;border-radius:3px;
+ background:#675971;margin:0 auto 9px}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryHead{display:flex;flex:0 0 auto;align-items:center;margin:0 0 10px}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryHead h2{font-size:21px;letter-spacing:-.3px;margin:0}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryCount{margin-left:auto}
+#content .wvCompactCategoryPanelSlot .wvCompactCategoryClose{flex:0 0 44px;width:44px;min-height:44px;
+ background:#241b30;border:1px solid #48375e;border-radius:12px;font-size:24px;line-height:1;color:#ece3fb;margin-left:9px;padding:0}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryFilter{flex:0 0 auto}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryFilter .categoryFilter{width:100%;max-width:none;flex:1;font-size:16px;min-height:44px}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategorySelected{display:none}
+body #content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel .wvPremiumCategoryRows,
+body.wv-mobile-portrait #content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel .wvPremiumCategoryRows{
+ display:block;flex:0 1 auto;min-height:0;max-height:none;height:auto;width:100%;margin:0;
+ overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+ scrollbar-width:thin;padding:3px 3px 5px;box-sizing:border-box}
+body #content .wvCompactCategoryPanelSlot .wvPremiumCategoryRows .wvPremiumCategoryButton,
+body.wv-mobile-portrait #content .wvCompactCategoryPanelSlot .wvPremiumCategoryRows .wvPremiumCategoryButton{
+ display:flex;align-items:center;width:100%;min-width:0;min-height:52px;margin:0 0 5px;
+ padding:10px 11px;border-radius:11px;background:#1d1828;border:1px solid #352b43;
+ font-size:14px;font-weight:600;line-height:1.35;text-align:left;white-space:normal}
+body #content .wvCompactCategoryPanelSlot .wvPremiumCategoryRows .wvPremiumCategoryButton[aria-pressed=true]{
+ background:#382451;border-color:#a879e2;color:#fff}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryBadge{font-size:12px;min-width:0;padding:4px 7px}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryButton:after{content:'';display:block;box-sizing:border-box;
+ flex:0 0 19px;height:19px;border:1px solid #645670;border-radius:50%;margin-left:8px}
+#content .wvCompactCategoryPanelSlot .wvPremiumCategoryButton[aria-pressed=true]:after{
+ content:'✓';background:#aa7be3;border-color:#aa7be3;color:#160b24;text-align:center;font-size:14px;font-weight:bold;line-height:17px}
+#content .wvCompactCategoryPanelSlot .wvCompactCategoryLoading{padding:18px;color:#d9cdeb}
+@media(max-height:480px) and (orientation:landscape){
+ body #content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel{max-height:94vh;max-height:94dvh}
+ #content .wvCompactCategoryPanelSlot .wvPremiumCategoryHead{margin-bottom:4px}
+ #content .wvCompactCategoryPanelSlot .wvPremiumCategoryHead h2{font-size:18px}
+ #content .wvCompactCategoryPanelSlot .wvPremiumCategoryPanel:before{margin-bottom:4px}
+}
 #content .wvCompactResults{display:flex;align-items:center;justify-content:space-between;min-width:0;flex-wrap:wrap;margin:2px 0 11px}
 #content .wvCompactResultsCopy{display:flex;align-items:baseline;flex-wrap:wrap;flex:1 1 130px;min-width:0;margin-right:8px}
 #content .wvCompactResultsName{font-size:15px;font-weight:750;overflow-wrap:break-word;word-break:break-word;margin-right:6px}
@@ -222,6 +324,11 @@ COMPACT_JS = r"""
 // Stable per-list/profile touch browse state. The existing TV virtual grid,
 // generic search, native MSX JSON, and playback flows do not enter this view.
 var wvCompactVodMemory=Object.create(null);
+function wvCompactCategoryBack(){
+ var sheet=$('wvCompactCategoryPanel');
+ if(sheet&&!sheet.hidden&&typeof sheet._wvClose==='function'){sheet._wvClose(true);return true}
+ return false
+}
 function wvCompactVodTouch(){
  return !wvMsxHost&&(wvPremiumTouchCatalog()||document.body.classList.contains('wv-mobile-portrait'))
 }
@@ -260,8 +367,26 @@ function wvCompactVod(c,valid,kind){
  var orderLabels={az:'A–Z',za:'Z–A',year:'Ano',recent:'Recentes'};
  c.textContent='';c.appendChild(root);root.dataset.kind=kind;head.appendChild(heading);head.appendChild(headTotal);root.appendChild(head);
  icon.appendChild(wvCompactIcon('category'));trigger.appendChild(icon);copy.appendChild(catLabel);copy.appendChild(catName);trigger.appendChild(copy);trigger.appendChild(catCount);
- chevron.setAttribute('aria-hidden','true');trigger.appendChild(chevron);trigger.setAttribute('aria-expanded','false');trigger.setAttribute('aria-controls','wvCompactCategoryPanel');
+ chevron.setAttribute('aria-hidden','true');trigger.appendChild(chevron);trigger.setAttribute('aria-expanded','false');trigger.setAttribute('aria-controls','wvCompactCategoryPanel');trigger.setAttribute('aria-haspopup','dialog');
  root.appendChild(trigger);slot.id='wvCompactCategoryPanel';slot.hidden=true;root.appendChild(slot);
+ slot.setAttribute('role','dialog');slot.setAttribute('aria-modal','true');slot.setAttribute('aria-label','Categorias do catálogo');
+ slot._wvClose=closeCategories;
+ slot.addEventListener('click',function(e){if(e.target===slot){e.stopPropagation();closeCategories(true)}});
+ function preventSheetBleed(e){var port=slot.querySelector('.wvPremiumCategoryRows');if((!port||!port.contains(e.target))&&e.cancelable)e.preventDefault()}
+ slot.addEventListener('touchmove',preventSheetBleed,{passive:false});
+ slot.addEventListener('wheel',preventSheetBleed,{passive:false});
+ slot.addEventListener('keydown',function(e){
+  var key=normalizedRemoteKey(e);
+  if(key==='Escape'||key==='BrowserBack'||key==='Backspace'&&e.target.tagName!=='INPUT'){
+   e.preventDefault();e.stopImmediatePropagation();closeCategories(true);return
+  }
+  if(key==='Tab'){
+   var controls=Array.prototype.filter.call(slot.querySelectorAll('button,input'),function(n){return !n.disabled&&!n.hidden&&n.getClientRects().length});
+   var first=controls[0],last=controls[controls.length-1];
+   if(!first)return;
+   if(e.shiftKey&&document.activeElement===first||!e.shiftKey&&document.activeElement===last){e.preventDefault();e.stopPropagation();(e.shiftKey?last:first).focus()}
+  }
+ });
  resultsCopy.appendChild(resultsName);resultsCopy.appendChild(resultsCount);results.appendChild(resultsCopy);results.appendChild(sortButton);root.appendChild(results);
  sortMenu.id='wvCompactSortMenu';sortMenu.setAttribute('role','group');sortMenu.setAttribute('aria-label','Opções de ordenação');sortMenu.hidden=true;root.appendChild(sortMenu);
  status.setAttribute('role','status');status.setAttribute('aria-live','polite');root.appendChild(status);
@@ -278,14 +403,18 @@ function wvCompactVod(c,valid,kind){
   trigger.setAttribute('aria-label','Categoria: '+label+(num?', '+num+' títulos':''));
   resultsName.textContent=label;resultsCount.textContent=data?(data.partial_all?'Catálogo parcial':shown?shown+' títulos':''):(num?num+' títulos':'');
  }
+ function closeCategories(restore){
+  if(slot.hidden)return;
+  slot.hidden=true;trigger.setAttribute('aria-expanded','false');
+  if(restore&&alive()){try{trigger.focus({preventScroll:true})}catch(e){trigger.focus()}}
+ }
  function toggleCategories(){
   if(!alive())return;
-  if(!slot.hidden){slot.hidden=true;trigger.setAttribute('aria-expanded','false');return}
+  if(!slot.hidden){closeCategories(true);return}
   if(sortOpen)toggleSort();
   slot.hidden=false;trigger.setAttribute('aria-expanded','true');
-  if(catPanel)return;
-  if(!state.cats.length){slot.appendChild(el('p','caption','Carregando categorias…'));return}
-  drawCategoryPanel();
+  if(catPanel){var close=catPanel.querySelector('.wvCompactCategoryClose');if(close)close.focus();return}
+  drawCategoryPanel()
  }
  function drawCategoryPanel(){
   if(!alive()||slot.hidden)return;
@@ -293,11 +422,16 @@ function wvCompactVod(c,valid,kind){
   catPanel=wvPremiumCategoryPanel(kind,rows,selected,function(row){
    function select(){
     if(!alive())return;
+    closeCategories(false);
     if(wvBackEnabled())wvBackFilter=row.id?current:'';
     group=String(row.id||'');resetPage();vodFocus='category';render();window.scrollTo(0,0)
    }
-   if(row.adult||wvParentalItem(row)||msxRestrictedLabel(row.name))wvParentalRequire(select,alive);else select()
+   if(row.adult||wvParentalItem(row)||msxRestrictedLabel(row.name)){closeCategories(false);wvParentalRequire(select,alive)}else select()
   },alive);slot.appendChild(catPanel);
+  var close=btn('×',function(){closeCategories(true)},'wvCompactCategoryClose');
+  close.setAttribute('aria-label','Fechar categorias');catPanel.querySelector('.wvPremiumCategoryHead').appendChild(close);
+  if(!state.cats.length&&grid.getAttribute('aria-busy')==='true')catPanel.querySelector('.wvPremiumCategoryRows').appendChild(el('p','wvCompactCategoryLoading','Carregando categorias…'));
+  try{close.focus({preventScroll:true})}catch(e){close.focus()}
  }
  function drawSort(){
   sortButton.textContent='';sortButton.appendChild(wvCompactIcon('sort'));sortButton.appendChild(el('span','',orderLabels[state.order]));
@@ -327,6 +461,13 @@ function wvCompactVod(c,valid,kind){
   grid.setAttribute('aria-busy','true');status.hidden=false;status.textContent='Carregando catálogo…';
   var params={token:token,version:version,kind:kind,order:state.order,offset:after||0,limit:WV_CLIENT_PAGE,parental_filter:true,artwork_thumbs:true,category_keys:true},cat=rowFor(selected);
   if(selected){params.category=selected;if(cat&&cat.cat_key)params.cat_key=cat.cat_key;if(cat&&cat.adult&&wvParentalCanOpen())params.adult_category=true}
+  // A bounded startup prime is already authorized for this exact family
+  // list/profile, revision and first A-Z page. Consume once, without
+  // painting every card twice. Other filters/pages always fetch normally.
+  var prime=!selected&&!(after||0)&&state.order==='az'&&!wvParentalViewing?msxVodPrimed[kind]:null;
+  if(prime&&prime.scope===scope&&Date.now()-prime.at<180000&&prime.response&&prime.response.version===version&&Array.isArray(prime.response.items)&&Array.isArray(prime.response.categories)&&typeof prime.response.total==='number'&&!prime.response.partial_all){
+   delete msxVodPrimed[kind];showPage(prime.response);return
+  }
   boundedCheck('catalog/vod-browse',params,15000).then(showPage).catch(function(error){
    if(!alive())return;grid.removeAttribute('aria-busy');status.hidden=false;status.textContent='Não foi possível carregar o catálogo. ';
    status.appendChild(btn('Tentar novamente',load));
@@ -414,7 +555,13 @@ def apply(html):
         a=html.index(start)
         b=html.index(end,a+len(start))
         html=html[:a]+new+html[b:]
-    replace('</head>',CSS+COMPACT_CSS+'</head>')
+    replace('</head>',CSS+REMOTE_CSS+COMPACT_CSS+'</head>')
+    replace('var label=wvCategoryLabel(g.name);','var label=wvPremiumCategoryName(wvCategoryLabel(g.name),kind);b.title=String(g.name||label);')
+    # The shared Android/native bridge and desktop keyboard routing both close
+    # an open touch category sheet before applying the existing Back stack.
+    replace('function wvBackHandle(){','function wvBackHandle(){\n if(wvCompactCategoryBack())return \'handled\';')
+    replace('function cinemaBack(){','function cinemaBack(){\n if(wvCompactCategoryBack())return;')
+
     # Insert the panel constructor before callers, replacing direct-mode modal.
     span('function vodCinema(c,valid,kind){','var livePreview=null,livePreviewSerial=',HELPER+COMPACT_JS+DIRECT)
     # The virtual TV browser is optimized for remotes. Coarse-pointer phones

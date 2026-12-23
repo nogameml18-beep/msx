@@ -981,10 +981,10 @@ def apply(html):
     html = _once(html,
         "wvMarkMissingCover(placeholder);if(onFailure)onFailure(i)",
         "wvMarkMissingCover(placeholder);if(onFailure)onFailure(i);"
-        "if(document.body.classList.contains('wvPhoneDevice')&&homeView()&&wvCoverRetry<2){"
+        "if(homeView()&&wvCoverRetry<2){"
         "var attempt=++wvCoverRetry;setTimeout(function(){"
         "if(attempt!==wvCoverRetry||wvCoverRev!==rev||wvCoverOwner!==profileDevice||"
         "wvCoverToken!==token||wvCoverProfile!==profileId||!homeView()||!wvPosterAttached(img)||img.naturalWidth>0)return;"
         "var r=slot.getBoundingClientRect();if(r.bottom<0||r.top>innerHeight+160||r.right<0||r.left>innerWidth+80)return;"
-        "triedFallback=false;fetchFallback()},attempt===1?4500:31000)}")
+        "triedFallback=false;n=0;candidates=homePosterOptions(i);if(candidates.length)wvSchedulePoster(img,candidates[0].url,3);else fetchFallback()},attempt===1?1600:4600)}")
     return html
