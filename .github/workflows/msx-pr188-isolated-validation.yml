@@ -1,20 +1,41 @@
-name: Correções de detalhes - regressão compartilhada
+name: WhoVision - correção 540p e regressão final
 on:
   push:
     branches: ['test/msx-pr188-chromium']
 permissions:
   contents: read
 jobs:
-  shared:
+  browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: final details
+            sha: f9943b557a3cc66243f96de42017e54c99fb7ce1
+            tree: 37f907858d34e7541e27a5bffa81ffe9746f3261
+            tests: test_movie_details_ui test_tv_mobile_touch_flow test_msx_series_cinema test_msx_series_controls
+          - name: shared playback
+            sha: f9943b557a3cc66243f96de42017e54c99fb7ce1
+            tree: 37f907858d34e7541e27a5bffa81ffe9746f3261
+            tests: test_msx_editorial_art_browser test_tv_mobile_back test_msx_live_refino test_tv_movie_details
+          - name: final mobile layout
+            sha: f9943b557a3cc66243f96de42017e54c99fb7ce1
+            tree: 37f907858d34e7541e27a5bffa81ffe9746f3261
+            tests: test_tv_mobile_portrait
+          - name: baseline mobile layout
+            sha: 3a2794668d6660a5e3112aefafe8492807c2fb7c
+            tree: ef77f86978c0545c721fc0cd772624f372ae0e2d
+            tests: test_tv_mobile_portrait
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e12ae5d98b161dc2ea144cb7b7279bebf5b87485
+          ref: ${{ matrix.sha }}
           persist-credentials: false
       - name: Verify exact source tree
-        run: test "$(git rev-parse HEAD^{tree})" = "ee279ef63c6440a6a8cf164b43421179db9739bd"
+        run: test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -26,5 +47,31 @@ jobs:
           sh build_media_assets.sh
           pip install -r requirements.txt playwright
           python -m playwright install --with-deps chromium
-      - name: Validate shared surface
-        run: python -m unittest -v test_msx_editorial_art_browser test_tv_mobile_back test_msx_live_refino test_tv_movie_details
+      - name: Install FFmpeg for synthetic playback fixtures
+        if: matrix.name == 'shared playback'
+        run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          ffmpeg -version | head -1
+      - name: Test
+        run: python -m unittest -v ${{ matrix.tests }}
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f9943b557a3cc66243f96de42017e54c99fb7ce1
+          persist-credentials: false
+      - name: Verify exact source tree
+        run: test "$(git rev-parse HEAD^{tree})" = "37f907858d34e7541e27a5bffa81ffe9746f3261"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          sh build_media_assets.sh
+          pip install -r requirements.txt
+          python -m unittest -v test_movie_details test_parental_metadata test_parental_metadata_pagination test_pr189_pr188_compat test_cinema_fullscreen_osd test_msx_art_refinement test_docker_runtime
+          for f in test_*.cjs; do echo "=== $f ==="; node "$f" || exit 1; done
