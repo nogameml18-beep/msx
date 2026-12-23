@@ -1,0 +1,81 @@
+name: Admin Premium isolated validation
+on:
+  push:
+    branches: ['test/admin-premium-layout-validation']
+permissions:
+  contents: read
+jobs:
+  premium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '3e98f02f0a1938cd9da27da87ce6bbedb7ddabde'
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = '0a449e76fc56e60ea98534eb3085ead2595943be'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: WV_ADMIN_PREMIUM_SCREENSHOTS=1 python -m unittest -v test_admin_premium_ui
+      - run: node test_admin_premium.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-premium-previews
+          path: admin-premium-*.png
+  existing-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ref: '3a2794668d6660a5e3112aefafe8492807c2fb7c'
+            tree: 'ef77f86978c0545c721fc0cd772624f372ae0e2d'
+            label: baseline
+          - ref: '3e98f02f0a1938cd9da27da87ce6bbedb7ddabde'
+            tree: '0a449e76fc56e60ea98534eb3085ead2595943be'
+            label: premium
+    name: Existing browser (${{ matrix.label }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = '${{ matrix.tree }}'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sh build_media_assets.sh
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest -v test_admin_multiplatform_ui test_admin_multiplatform_integration
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '3e98f02f0a1938cd9da27da87ce6bbedb7ddabde'
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD^{tree})" = '0a449e76fc56e60ea98534eb3085ead2595943be'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sh build_media_assets.sh
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_admin_multiplatform test_admin_catalog_retry test_credit_history test_credits test_customer_whatsapp test_monthly_only test_mac_admin_protection test_panel_mac_form test_catalog_api test_secure_backup test_docker_runtime
+      - run: |
+          for test in test_*.cjs; do echo "$test"; node "$test" || exit 1; done
