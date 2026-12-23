@@ -2,6 +2,8 @@
 import re
 import secrets
 import json
+import time
+import ipaddress
 from urllib.parse import urlsplit, urlencode
 
 def base_url(value):
@@ -12,6 +14,13 @@ def base_url(value):
     except ValueError:raise ValueError('DNS inválido') from None
     if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ('','/') or port not in (None,80,443,8080,8443,8000,25461):
         raise ValueError('Informe somente HTTP(S), domínio e porta permitida')
+    host=u.hostname.rstrip('.').lower()
+    try:address=ipaddress.ip_address(host)
+    except ValueError:
+        if '.' not in host or host=='localhost' or host.endswith(('.local','.localhost','.internal','.home','.lan')):
+            raise ValueError('Use um domínio público')
+    else:
+        if not address.is_global:raise ValueError('Endereço privado não permitido')
     return u.scheme+'://'+u.netloc.lower()
 
 def credentials(user,password,output):
@@ -48,10 +57,14 @@ class ProviderRegistry:
                 CREATE TABLE IF NOT EXISTS provider_dns(id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, label TEXT NOT NULL, position INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);
                 CREATE TABLE IF NOT EXISTS provider_names(name TEXT PRIMARY KEY COLLATE NOCASE, group_id INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS provider_identity(group_id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, alias TEXT NOT NULL DEFAULT '');
+                CREATE TABLE IF NOT EXISTS provider_code_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, actor TEXT NOT NULL, created_at INTEGER NOT NULL);
             """)
+            cols=[r[1] for r in db.execute('PRAGMA table_info(provider_identity)')]
+            if 'code_changed_at' not in cols:db.execute('ALTER TABLE provider_identity ADD COLUMN code_changed_at INTEGER')
+            if 'code_changed_by' not in cols:db.execute("ALTER TABLE provider_identity ADD COLUMN code_changed_by TEXT NOT NULL DEFAULT ''")
             db.execute("INSERT OR IGNORE INTO provider_config VALUES(1,?,'whovision')",(str(100000+secrets.randbelow(900000)),))
             root=db.execute("SELECT code,alias FROM provider_config WHERE id=1").fetchone()
-            db.execute("INSERT OR IGNORE INTO provider_identity VALUES(0,?,?)",(root["code"],root["alias"]))
+            db.execute("INSERT OR IGNORE INTO provider_identity(group_id,code,alias) VALUES(0,?,?)",(root["code"],root["alias"]))
             db.execute("INSERT OR IGNORE INTO provider_names VALUES(?,0)",(root["alias"],))
             db.execute("INSERT OR IGNORE INTO provider_names VALUES('whovision',0)")
     @staticmethod
@@ -61,17 +74,17 @@ class ProviderRegistry:
         if not re.fullmatch(r'[a-z0-9]{3,20}',alias) or alias.isdigit():raise ValueError('Nome: 3 a 20 letras/números, sem espaços ou acentos, não somente números')
         return alias
     def _identity(self,db,group,legacy=''):
-        row=db.execute("SELECT code,alias FROM provider_identity WHERE group_id=?",(group,)).fetchone()
+        row=db.execute("SELECT code,alias,code_changed_at,code_changed_by FROM provider_identity WHERE group_id=?",(group,)).fetchone()
         if not row:
             for _ in range(100):
                 code=str(100000+secrets.randbelow(900000))
                 if not db.execute("SELECT 1 FROM provider_identity WHERE code=?",(code,)).fetchone():break
             else:raise ValueError('Não foi possível gerar código exclusivo')
-            db.execute("INSERT INTO provider_identity VALUES(?,?,'')",(group,code))
+            db.execute("INSERT INTO provider_identity(group_id,code,alias) VALUES(?,?,'')",(group,code))
             if legacy:
                 try:self._reserve(db,group,legacy)
                 except ValueError:pass
-            row=db.execute("SELECT code,alias FROM provider_identity WHERE group_id=?",(group,)).fetchone()
+            row=db.execute("SELECT code,alias,code_changed_at,code_changed_by FROM provider_identity WHERE group_id=?",(group,)).fetchone()
         return dict(row,aliases=[r[0] for r in db.execute("SELECT name FROM provider_names WHERE group_id=? ORDER BY rowid",(group,))])
     def _reserve(self,db,group,value):
         alias=self._alias(value)
@@ -91,7 +104,7 @@ class ProviderRegistry:
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             return {group:self._identity(db,group,legacy) for group,legacy in groups}
-    def identity_change(self,group,action,value,legacy=''):
+    def identity_change(self,group,action,value,legacy='',actor_is_admin=False,actor='',now=None):
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             self._identity(db,group,legacy)
@@ -99,8 +112,15 @@ class ProviderRegistry:
             elif action=='code':
                 if not isinstance(value,str) or not re.fullmatch(r'[0-9]{6}',value) or value.startswith('0'):raise ValueError('Código deve ter seis dígitos, sem zero inicial')
                 if db.execute("SELECT 1 FROM provider_identity WHERE code=? AND group_id!=?",(value,group)).fetchone():raise ValueError('Código já utilizado')
-                db.execute("UPDATE provider_identity SET code=? WHERE group_id=?",(value,group))
-                if group==0:db.execute("UPDATE provider_config SET code=? WHERE id=1",(value,))
+                current=self._identity(db,group)
+                if current['code']!=value:
+                    moment=int(time.time()) if now is None else int(now)
+                    changed=current.get('code_changed_at')
+                    if not actor_is_admin and changed and moment<int(changed)+30*86400:
+                        raise PermissionError('Código já alterado. Nova alteração a partir de '+time.strftime('%d/%m/%Y',time.gmtime(int(changed)+30*86400-10800))+'.')
+                    db.execute("UPDATE provider_identity SET code=?,code_changed_at=?,code_changed_by=? WHERE group_id=?",(value,moment,actor or ('admin' if actor_is_admin else 'reseller:'+str(group)),group))
+                    db.execute("INSERT INTO provider_code_audit(group_id,actor,created_at) VALUES (?,?,?)",(group,actor or ('admin' if actor_is_admin else 'reseller:'+str(group)),moment))
+                    if group==0:db.execute("UPDATE provider_config SET code=? WHERE id=1",(value,))
             else:raise ValueError('Ação inválida')
             return self._identity(db,group)
     def find_identity(self,value):
@@ -111,10 +131,12 @@ class ProviderRegistry:
     def config(self):
         with self.store.connect() as db:
             config=dict(db.execute('SELECT code,alias FROM provider_config WHERE id=1').fetchone())
+            ident=db.execute('SELECT code_changed_at,code_changed_by FROM provider_identity WHERE group_id=0').fetchone()
+            config.update(dict(ident) if ident else {'code_changed_at':None,'code_changed_by':''})
             config['aliases']=[r[0] for r in db.execute("SELECT name FROM provider_names WHERE group_id=0 ORDER BY rowid")]
             config['servers']=[dict(r) for r in db.execute('SELECT id,url,label,position,enabled FROM provider_dns ORDER BY position,id')]
             return config
-    def change(self,d):
+    def change(self,d,actor_is_admin=True,actor='admin',now=None):
         action=d.get('action')
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -124,8 +146,15 @@ class ProviderRegistry:
                 code=d.get('code')
                 if not isinstance(code,str) or not re.fullmatch(r'[1-9][0-9]{5}',code):raise ValueError('Código deve ter seis dígitos')
                 if db.execute("SELECT 1 FROM provider_identity WHERE code=? AND group_id!=0",(code,)).fetchone():raise ValueError('Código já utilizado')
-                db.execute("UPDATE provider_identity SET code=? WHERE group_id=0",(code,))
-                db.execute("UPDATE provider_config SET code=? WHERE id=1",(code,))
+                current=self._identity(db,0)
+                if current['code']!=code:
+                    moment=int(time.time()) if now is None else int(now)
+                    changed=current.get('code_changed_at')
+                    if not actor_is_admin and changed and moment<int(changed)+30*86400:
+                        raise PermissionError('Código já alterado. Nova alteração a partir de '+time.strftime('%d/%m/%Y',time.gmtime(int(changed)+30*86400-10800))+'.')
+                    db.execute("UPDATE provider_identity SET code=?,code_changed_at=?,code_changed_by=? WHERE group_id=0",(code,moment,actor))
+                    db.execute("INSERT INTO provider_code_audit(group_id,actor,created_at) VALUES (0,?,?)",(actor,moment))
+                    db.execute("UPDATE provider_config SET code=? WHERE id=1",(code,))
             elif action=='add':
                 url=base_url(d.get('url'));label=str(d.get('label',''))[:80]
                 if db.execute('SELECT count(*) FROM provider_dns').fetchone()[0]>=20:raise ValueError('Limite de 20 DNS')

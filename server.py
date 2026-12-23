@@ -14230,6 +14230,25 @@ def guard_dns_change(c,identity,group,data):
     if usage['pending']:raise ValueError('Aguarde as importações em andamento antes de alterar ou remover DNS.')
     if usage['unknown']:raise ValueError('Há listas sem origem verificável. Revise as listas antigas antes de alterar ou remover DNS.')
 
+
+def provider_code_window(identity_row,is_admin,now):
+    changed=(identity_row or {}).get('code_changed_at')
+    nxt=int(changed)+30*86400 if changed else None
+    return {'code_changed_at':changed,'next_code_change_at':nxt if nxt and nxt>now else None,
+        'can_change_code':bool(is_admin or not nxt or nxt<=now)}
+
+def settings_payload(c,identity,group,now):
+    is_admin=identity['role']=='admin'
+    if group:
+        result=credits.provider_config(c,group)
+        result.update(CATALOG_V3.provider.identity(group,result['alias']))
+    else:
+        result={'group_id':0}
+        result.update(CATALOG_V3.provider.config())
+    result.update(provider_code_window(result,is_admin,now))
+    result['role']=identity['role']
+    return result
+
 def scoped_provider_urls(code,group):
     with connect() as c:
         r=c.execute("""SELECT d.expires,d.blocked,d.playlist,COALESCE(m.archived,0) AS archived,
@@ -16499,6 +16518,26 @@ class Handler(BaseHTTPRequestHandler):
                     start['tvUrl']=self.origin()+versioned_entry
                 start['parameter']='content:request:interaction:'+entry+'@'+plugin
                 return self.send(200,start)
+            if path=='/api/admin/settings':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Configurações indisponíveis no acesso delegado'})
+                if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
+                now=int(time.time())
+                with connect() as c:
+                    c.execute('BEGIN')
+                    if identity['role']=='reseller':
+                        active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not active:return self.send(401,{'error':'Sessão inválida'})
+                        result=settings_payload(c,identity,active['group_id'],now)
+                        result['resellers']=[]
+                    else:
+                        provision_provider_identities()
+                        result=settings_payload(c,identity,0,now)
+                        rows=c.execute("""SELECT a.group_id,g.name FROM reseller_accounts a
+                            JOIN client_groups g ON g.id=a.group_id ORDER BY g.name""").fetchall()
+                        result['resellers']=[dict(settings_payload(c,identity,r['group_id'],now),name=r['name']) for r in rows]
+                return self.send(200,result,headers={'Cache-Control':'no-store'})
             if path=='/api/admin/provider':
                 if not self.auth():return self.send(401,{'error':'Entre no painel'})
                 if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
@@ -16652,6 +16691,9 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/admin/resellers':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,ASSETS['admin.html'],'text/html; charset=utf-8')
+            if path=='/admin/settings':
+                if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
+                return self.send(200,ASSETS['admin.html'],'text/html; charset=utf-8')
             if path=='/admin/credits':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,ASSETS['admin.html'],'text/html; charset=utf-8')
@@ -16676,7 +16718,7 @@ class Handler(BaseHTTPRequestHandler):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
                 if group:result.update(CATALOG_V3.provider.identity(group,result['alias']))
                 else:result.update(CATALOG_V3.provider.config())
-                result['can_change_code']=identity['role']=='admin'
+                result.update(provider_code_window(result,identity['role']=='admin',int(time.time())))
                 with connect() as c:result['usage']=dns_usage(c,identity,group)
                 return self.send(200,result)
             if path=='/admin/reseller':
@@ -17377,6 +17419,32 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:accepted=False
                 return self.send(200,{'accepted':accepted,'elapsed_ms':int((time.monotonic()-started)*1000),
                     'message':'Servidor aceitou as credenciais' if accepted else 'Servidor indisponível ou credenciais não aceitas'})
+            if path=='/api/admin/settings':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Configurações indisponíveis no acesso delegado'})
+                if CATALOG_V3 is None:return self.send(503,{'error':'Provedor indisponível'})
+                group=d.get('group_id',identity.get('group_id') or 0)
+                if type(group) is not int or not 0<=group<=2**63-1:raise ValueError('Revenda inválida')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    if identity['role']=='reseller':
+                        active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not active:return self.send(401,{'error':'Sessão inválida'})
+                        if group!=active['group_id']:return self.send(403,{'error':'Provedor não autorizado'})
+                    guard_dns_change(c,identity,group,d)
+                    actor='admin' if identity['role']=='admin' else 'reseller:'+str(group)
+                    if group==0:
+                        CATALOG_V3.provider.change(d,actor_is_admin=identity['role']=='admin',actor=actor,now=now)
+                    elif d.get('action') in ('alias','code'):
+                        base=credits.provider_config(c,group)
+                        CATALOG_V3.provider.identity_change(group,d['action'],d.get(d['action']),base['alias'],
+                            actor_is_admin=identity['role']=='admin',actor=actor,now=now)
+                        c.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,actor,'Provedor: '+d['action'],now))
+                    else:
+                        credits.provider_change(c,group,d,actor,now)
+                    result=settings_payload(c,identity,group,now)
+                return self.send(200,result,headers={'Cache-Control':'no-store'})
             if path=='/api/admin/reseller-provider':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -17397,16 +17465,16 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(200,result)
                     actor='admin' if identity['role']=='admin' else 'reseller:'+str(group)
                     if d.get('action') in ('alias','code'):
-                        if d.get('action')=='code' and identity['role']!='admin':return self.send(403,{'error':'Somente o administrador altera o código'})
                         result=credits.provider_config(c,group)
                         action=d['action']
-                        ident=CATALOG_V3.provider.identity_change(group,action,d.get(action),result['alias'])
+                        ident=CATALOG_V3.provider.identity_change(group,action,d.get(action),result['alias'],
+                            actor_is_admin=identity['role']=='admin',actor=actor,now=now)
                         c.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(group,actor,'Provedor: '+action,now))
                     else:
                         result=credits.provider_change(c,group,d,actor,now)
                         ident=CATALOG_V3.provider.identity(group,result['alias'])
                     result.update(ident)
-                    result['can_change_code']=identity['role']=='admin'
+                    result.update(provider_code_window(result,identity['role']=='admin',now))
                     result['usage']=dns_usage(c,identity,group)
                 return self.send(200,result)
             if path=='/api/reseller/signup':

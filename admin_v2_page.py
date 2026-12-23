@@ -138,6 +138,24 @@ main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
 .playlistPrivacy{display:flex;gap:8px;align-items:flex-start;background:#221c36;border:1px solid #4c3b6a;border-radius:11px;padding:10px 12px;color:#ceb4ff}.playlistPrivacy small{font-size:.78rem;line-height:1.45;color:#e2d9f1}
 .playlistEntry{gap:8px!important;padding:14px!important;border-left:3px solid #8060be!important}.playlistTitle{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.playlistTitle strong{min-width:0;overflow-wrap:anywhere}.playlistActions{margin-top:7px;gap:6px}.playlistActions button{font-size:.8rem;padding:7px 10px;min-height:44px}
 @media(max-width:1100px){.detailColumns{grid-template-columns:minmax(0,1fr)}.detailHeroTop{flex-wrap:wrap}.detailHeroAction{margin-left:auto}}
+.navShort{display:none}
+.settingsGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.providerCode{font-family:ui-monospace,Consolas,monospace;font-size:clamp(2rem,7vw,3.1rem);font-weight:800;letter-spacing:.06em;line-height:1.15;overflow-wrap:anywhere;color:#fff}
+.codeFacts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:9px}
+.codeFacts>div{min-width:0;padding:11px;background:#111420b3;border:1px solid #3b354f;border-radius:11px;display:flex;flex-direction:column;gap:5px;overflow-wrap:anywhere}
+.aliasChips{display:flex;flex-wrap:wrap;gap:6px}
+.connectSteps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.connectStep{min-width:0;padding:13px;background:#111521;border:1px solid var(--line);border-radius:12px;display:grid;gap:6px;align-content:start;overflow-wrap:anywhere}
+.stepNum{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#513376;border:1px solid #a274d2;color:#fff;font-weight:800}
+.serverRow{display:grid;gap:8px}
+.serverHead{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap}
+.serverUrl{font-family:ui-monospace,Consolas,monospace;font-size:.86rem;overflow-wrap:anywhere;color:#e6dbff}
+.serverActions{display:flex;flex-wrap:wrap;gap:6px}
+.serverActions button{font-size:.83rem;padding:7px 11px}
+button.danger{color:var(--red);border-color:#75465c;background:#362332}
+.settingsForms{display:grid;gap:14px}
+@media(max-width:900px){.settingsGrid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.navFull{display:none}.navShort{display:inline}#nav button{font-size:.68rem;padding:5px 1px;gap:2px}.connectSteps{grid-template-columns:minmax(0,1fr)}.serverActions button{flex:1 1 auto}}
 @media(max-width:700px){.detailHero{gap:13px;padding:14px}.detailTrail small{display:none}.detailAvatar{width:48px;height:48px;border-radius:13px;font-size:1.25rem}.detailHeroName h1{font-size:1.5rem}.detailHeroTop{gap:10px}.detailHeroAction{width:100%;margin:0;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}.detailHeroAction button{padding:7px 8px;font-size:.86rem}.detailFacts{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.detailFacts>div:first-child{grid-column:1/-1}.detailFacts>div{padding:10px;min-height:65px}.detailFacts .mono{font-size:.87rem}.detailColumns{gap:12px}.detailSection{gap:13px;padding:14px}.detailSaveRow .primary{width:100%}.playlistSection>.sectionHead>.primary{width:100%}.playlistActions button{flex:1 1 100px}.playlistTitle .badge{font-size:.65rem}.detailSecurityActions button{font-size:.82rem}}
 
 """
@@ -156,6 +174,7 @@ BODY = """
 <button type="button" data-nav="clients"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M6 16c0-3 6-3 6 0m2-6h4m-4 4h4"/></svg></span>Clientes</button>
 <button type="button" data-nav="activate" class="activate"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg></span>Ativar</button>
 <button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
+<button type="button" data-nav="settings" aria-label="Configurações"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2-2.1 2.1m-10 10-2.1 2.1"/></svg></span><span class="navFull">Configurações</span><span class="navShort">Ajustes</span></button>
 </nav>
 <header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="logout">Sair</button></header>
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
@@ -171,7 +190,7 @@ SCRIPT = r"""
 const $=id=>document.getElementById(id);
 const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
 const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
-const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas'};
+const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',settings:'Configurações'};
 const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
 const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações']];
 const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido'};
@@ -187,10 +206,56 @@ const seen=d=>Math.max(Number(d.last_seen_at||0),Number(d.seen||0));
 let page='home',account=null,devices=[],groups=[],wallet=null,network=[],summary=null,selectedClientCode=null;
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
 let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map();
+let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
 const params=new URLSearchParams(location.search);
-const routeView=location.pathname==='/admin/monthly'?'activate':
- ['/admin/resellers','/admin/credits'].includes(location.pathname)||params.get('view')==='groups'?'resellers':'';
-if(routeView)page=routeView;
+// SPA history: every page pushes a state; back/forward and deep links
+// restore the right tab. A home guard entry means the first "back" on the
+// home screen stays in the panel; leaving is only via the Sair button.
+function routeState(){
+ const path=location.pathname,q=new URLSearchParams(location.search);
+ if(path==='/admin/monthly')return{page:'activate'};
+ if(path==='/admin/resellers')return{page:'resellers',resellerView:'network'};
+ if(path==='/admin/credits')return{page:'resellers',resellerView:'history'};
+ if(path==='/admin/settings')return{page:'settings'};
+ const view=q.get('view');
+ if(view==='settings')return{page:'settings'};
+ if(view==='clients')return{page:'clients',client:q.get('client')||null};
+ if(view==='activate')return{page:'activate'};
+ if(view==='resellers'||view==='groups')return{page:'resellers',resellerView:q.get('finance')==='history'?'history':'network'};
+ return{page:'home'};
+}
+function urlFor(state){
+ if(state.page==='clients')return '/admin?view=clients'+(state.client?'&client='+encodeURIComponent(state.client):'');
+ if(state.page==='activate')return '/admin/monthly';
+ if(state.page==='resellers')return state.resellerView==='history'?'/admin/credits':'/admin/resellers';
+ if(state.page==='settings')return '/admin/settings';
+ return '/admin';
+}
+function pushHistory(){
+ const state={wv:1,page,client:selectedClientCode,resellerView};
+ history.pushState(state,'',urlFor(state));
+}
+function applyState(state){
+ if(page!==state.page)readDraft();
+ page=state.page;selectedClientCode=state.client||null;
+ if(state.resellerView)resellerView=state.resellerView;
+ detailFromList=false;
+ if(account){draw();window.scrollTo(0,0);
+  if(pendingFocusClient&&page==='clients'&&!selectedClientCode){
+   const code=pendingFocusClient;pendingFocusClient=null;
+   Array.from($('page').querySelectorAll('[data-client]')).find(n=>n.dataset.client===code)?.querySelector('[data-client-action=detail]')?.focus();
+  }
+ }
+}
+window.addEventListener('popstate',e=>applyState(e.state?.wv?e.state:{wv:1,client:null,...routeState()}));
+(function seedHistory(){
+ const initial={wv:1,client:null,resellerView:'network',...routeState()};
+ page=initial.page;selectedClientCode=initial.client||null;resellerView=initial.resellerView||'network';
+ const initialUrl=location.pathname+location.search;
+ history.replaceState({wv:1,page:'home',client:null,resellerView:'network'},'','/admin');
+ history.pushState({wv:1,page:'home',client:null,resellerView:'network'},'','/admin');
+ if(initial.page!=='home')history.pushState(initial,'',initialUrl);
+})();
 if(params.has('code')&&page==='activate')activationDraft={code:params.get('code')};
 function status(d){return d.blocked||d.financial_blocked?'blocked':!d.expires?'pending':d.expires<=dateNow()?'expired':'active'}
 function soon(d){return status(d)==='active'&&d.expires<=dateNow()+259200}
@@ -234,18 +299,24 @@ async function load(){
  account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';$('accountRole').textContent=account.role==='admin'?'Administrador':'Revendedor';
  $('login').hidden=true;$('app').hidden=false;draw();
 }
-function show(next,{focus=true}={}){
- if(page!==next)readDraft();selectedClientCode=null;page=next;draw();
+function show(next,{focus=true,historyMode='push'}={}){
+ if(page!==next)readDraft();
+ const same=page===next&&!selectedClientCode;
+ selectedClientCode=null;page=next;detailFromList=false;
+ if(historyMode==='push'&&!same)pushHistory();
+ draw();
  if(focus){const h=$('page').querySelector('h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}window.scrollTo(0,0)}
 }
 function draw(){
  const epoch=++version;
  $('currentPage').textContent=pageTitles[page]||'';
+ document.title=(selectedClientCode?'Ficha do cliente':pageTitles[page]||'Painel')+' · WhoVision';
  document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  if(page==='home')drawHome();
  if(page==='clients'){const d=devices.find(x=>x.code===selectedClientCode);if(d)drawClientDetail(d);else{selectedClientCode=null;drawClients()}}
  if(page==='activate')drawActivation();
  if(page==='resellers')drawResellers(epoch)
+ if(page==='settings')drawSettings(epoch)
 }
 function openClients(value='all',search='',owner=''){
  filter=value;query=search;groupFilter=owner;clientPage=1;show('clients')
@@ -357,14 +428,16 @@ function clientDetailMarkup(d){
  '<div class="rows" id="detailPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div></section></div></article>';
 }
 function openClientDetail(d){
- readDraft();page='clients';selectedClientCode=d.code;draw();
+ readDraft();page='clients';selectedClientCode=d.code;detailFromList=true;pushHistory();draw();
  const h=$('page').querySelector('h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}
  window.scrollTo(0,0)
 }
 function drawClientDetail(d){
  $('currentPage').textContent='Ficha do cliente';
  $('page').innerHTML=clientDetailMarkup(d);
- $('detailBack').onclick=()=>{const code=selectedClientCode;show('clients');const card=Array.from($('page').querySelectorAll('[data-client]')).find(n=>n.dataset.client===code);card?.querySelector('[data-client-action=detail]')?.focus()};
+ $('detailBack').onclick=()=>{const code=selectedClientCode;
+  if(detailFromList){pendingFocusClient=code;history.back();return}
+  show('clients');Array.from($('page').querySelectorAll('[data-client]')).find(n=>n.dataset.client===code)?.querySelector('[data-client-action=detail]')?.focus()};
  const form=$('detailForm');
  form.onsubmit=e=>{
   e.preventDefault();const name=$('detailName').value.trim(),phone=$('detailPhone').value.trim(),notes=$('detailNotes').value.trim();
@@ -419,7 +492,7 @@ function blockClient(d){
 }
 function openActivation(d){
  activationDraft=d?{code:mac(d),name:d.name||'',phone:d.customer_whatsapp||''}:null;
- page='activate';show('activate')
+ show('activate')
 }
 function drawActivation(){
  const d=activationDraft||{};
@@ -709,6 +782,152 @@ function whatsapp(d){
   dlg.showModal();$('waQuickNumber').focus();
  };
 }
+
+function settingsConfig(){
+ if(!settingsData)return null;
+ if(settingsOwner)return (settingsData.resellers||[]).find(r=>String(r.group_id)===settingsOwner)||null;
+ return settingsData;
+}
+function fmtWhen(value){
+ if(value==null||value==='')return '';
+ const n=Number(value);
+ const d=Number.isFinite(n)&&n>0?new Date(n>1e12?n:n*1000):new Date(value);
+ return isNaN(d)?'':d.toLocaleString('pt-BR');
+}
+function dnsUrl(input){
+ let raw=input.value.trim();
+ if(raw&&!/^https?:\/\//i.test(raw))raw='http://'+raw;
+ input.value=raw;
+ return normalizeUrl(input);
+}
+function applySettingsResult(result){
+ if(!result||typeof result!=='object')return;
+ if(Array.isArray(result.resellers)||result.role){settingsData=result;}
+ else{const cfg=settingsConfig();if(cfg)Object.assign(cfg,result);else settingsData=result;}
+ if(settingsOwner&&!(settingsData.resellers||[]).some(r=>String(r.group_id)===settingsOwner))settingsOwner='';
+}
+async function settingsAction(payload,button){
+ const body={...payload};
+ if(settingsOwner){const cfg=settingsConfig();body.group_id=cfg?cfg.group_id:Number(settingsOwner);}
+ const run=async()=>{applySettingsResult(await api('settings',body));renderSettings();};
+ if(button)await busyButton(button,run);else await run();
+}
+function drawSettings(epoch){
+ $('page').innerHTML='<div class="stack">'+heading('Configurações','Código do provedor e servidores DNS.')+
+  '<div id="settingsBody" class="stack" aria-live="polite"><p class="card">Carregando configurações…</p></div></div>';
+ api('settings').then(data=>{
+  if(epoch!==version||!$('settingsBody'))return;
+  settingsData=data;
+  if(settingsOwner&&!(data.resellers||[]).some(r=>String(r.group_id)===settingsOwner))settingsOwner='';
+  renderSettings();
+ }).catch(err=>{
+  if(epoch!==version||!$('settingsBody'))return;
+  $('settingsBody').innerHTML='<section class="card stack"><p data-error>'+esc(err.message)+'</p>'+btn('Tentar novamente','id="settingsRetry"')+'</section>';
+  $('settingsRetry').onclick=()=>drawSettings(version);
+ });
+}
+function renderSettings(){
+ const body=$('settingsBody');if(!body)return;
+ const cfg=settingsConfig();
+ if(!cfg){body.innerHTML=empty('Configuração não encontrada.');return}
+ const isAdmin=account.role==='admin';
+ const servers=(Array.isArray(cfg.servers)?cfg.servers:[]).slice().sort((a,b)=>(a.position??0)-(b.position??0));
+ const activeServers=servers.filter(s=>s.enabled).length;
+ const canChange=isAdmin||!!cfg.can_change_code;
+ const changedAt=fmtWhen(cfg.code_changed_at);
+ const nextAt=fmtWhen(cfg.next_code_change_at);
+ const aliases=(Array.isArray(cfg.aliases)?cfg.aliases:[]).filter(a=>a&&a!==cfg.alias);
+ const ownerSelect=isAdmin&&Array.isArray(settingsData.resellers)&&settingsData.resellers.length?
+  '<section class="card"><label>Configuração de<select id="settingsOwner">'+
+  opt('','Minha configuração (administrador)',settingsOwner)+
+  settingsData.resellers.map(r=>opt(r.group_id,(r.name||'Revenda')+(r.code?' · '+r.code:''),settingsOwner)).join('')+
+  '</select></label><small>Escolha uma revenda para ver e alterar o código e os servidores dela.</small></section>':'';
+ const codeCard='<section class="card stack"><div class="sectionHead"><div><span class="sectionLabel">CÓDIGO DO PROVEDOR</span><h2>Código de acesso</h2></div>'+
+  (cfg.code?btn('Copiar código','data-settings-action="copy-code"'):'')+'</div>'+
+  '<p class="providerCode" id="providerCode">'+esc(cfg.code||'—')+'</p>'+
+  (cfg.alias?'<p>Alias: <b>'+esc(cfg.alias)+'</b></p>':'<p class="subtle">Sem alias definido.</p>')+
+  (aliases.length?'<div class="aliasChips" aria-label="Outros aliases">'+aliases.map(a=>'<span class="badge">'+esc(a)+'</span>').join('')+'</div>':'')+
+  '<div class="codeFacts"><div><small>Última alteração do código</small><b>'+esc(changedAt||'Nunca alterado')+'</b></div>'+
+  '<div><small>Próxima janela de troca</small><b>'+esc(cfg.can_change_code?'Disponível agora':nextAt||'—')+'</b></div></div>'+
+  '<div class="settingsForms"><form id="aliasForm" class="form" autocomplete="off">'+
+  field('settingsAlias','Alias do provedor','text','maxlength="60" value="'+esc(cfg.alias||'')+'" placeholder="Nome curto opcional"')+
+  '<p id="aliasStatus" role="status"></p><button class="primary" id="aliasSave">Salvar alias</button></form>'+
+  '<form id="codeForm" class="form" autocomplete="off">'+
+  field('settingsNewCode','Novo código do provedor','text','required maxlength="60" '+(canChange?'':'disabled')+' placeholder="Digite o novo código"')+
+  (canChange?(isAdmin&&!cfg.can_change_code?'<small>Como administrador, você pode trocar este código a qualquer momento'+(nextAt?'; a janela da revenda abre em '+esc(nextAt):'')+'.</small>':'<small>A troca está liberada.</small>')
+   :'<small data-error>Troca bloqueada no momento.'+(nextAt?' Você poderá trocar novamente em '+esc(nextAt)+'.':'')+'</small>')+
+  '<p id="codeStatus" role="status"></p><button class="primary" id="codeChange" '+(canChange?'':'disabled')+'>Trocar código</button></form></div></section>';
+ const connectCard='<section class="card stack"><div><span class="sectionLabel">NO APLICATIVO</span><h2>Como o cliente conecta</h2>'+
+  '<p class="subtle">Na tela de conexão do app, o cliente informa três dados:</p></div><div class="connectSteps">'+
+  '<div class="connectStep"><span class="stepNum">1</span><b>Código do provedor</b><small>O código '+(cfg.code?'<b>'+esc(cfg.code)+'</b>':'acima')+', que aponta para os servidores DNS desta configuração.</small></div>'+
+  '<div class="connectStep"><span class="stepNum">2</span><b>Usuário</b><small>O usuário da conta do cliente no servidor.</small></div>'+
+  '<div class="connectStep"><span class="stepNum">3</span><b>Senha</b><small>A senha dessa mesma conta. Código, usuário e senha precisam ser os três corretos.</small></div>'+
+  '</div></section>';
+ const serverRows=servers.map((server,index)=>
+  '<article class="entry serverRow"><div class="serverHead"><div><strong>'+esc(server.label||'Servidor DNS')+'</strong>'+
+  '<span class="serverUrl">'+esc(server.url||'')+'</span></div>'+
+  '<span class="badge" data-status="'+(server.enabled?'active':'pending')+'">'+(server.enabled?'Ativo':'Desativado')+'</span></div>'+
+  '<div class="serverActions">'+
+  btn('↑ Subir','data-settings-action="move-up" data-server-id="'+esc(server.id)+'" aria-label="Subir ' +esc(server.label||server.url)+'" '+(index===0?'disabled':''))+
+  btn('↓ Descer','data-settings-action="move-down" data-server-id="'+esc(server.id)+'" aria-label="Descer '+esc(server.label||server.url)+'" '+(index===servers.length-1?'disabled':''))+
+  btn('Editar','data-settings-action="edit" data-server-id="'+esc(server.id)+'"')+
+  btn(server.enabled?'Desativar':'Ativar','data-settings-action="toggle" data-server-id="'+esc(server.id)+'"')+
+  btn('Remover','data-settings-action="remove" data-server-id="'+esc(server.id)+'" class="danger"')+
+  '</div></article>').join('');
+ const dnsCard='<section class="card stack"><div class="sectionHead"><div><span class="sectionLabel">SERVIDORES DNS</span><h2>Servidores</h2></div>'+
+  '<small>'+num(servers.length)+' cadastrado'+(servers.length===1?'':'s')+' · '+num(activeServers)+' ativo'+(activeServers===1?'':'s')+'</small></div>'+
+  '<p class="subtle">A ordem abaixo é a ordem de tentativa no aplicativo. Servidores desativados não são usados.</p>'+
+  '<div class="rows">'+(serverRows||empty('Nenhum servidor DNS cadastrado. Adicione o primeiro abaixo.'))+'</div>'+
+  '<form id="addServerForm" class="form" autocomplete="off"><h3>Adicionar servidor</h3>'+
+  field('newServerLabel','Nome do servidor','text','maxlength="80" placeholder="Ex.: Principal"')+
+  field('newServerUrl','Endereço (DNS/URL)','text','required maxlength="500" inputmode="url" spellcheck="false" placeholder="http://servidor:8080"')+
+  '<p id="addServerStatus" role="status"></p><button class="primary" id="addServer">Adicionar servidor</button></form></section>';
+ body.innerHTML=ownerSelect+'<div class="settingsGrid"><div class="stack">'+codeCard+connectCard+'</div>'+dnsCard+'</div>';
+ if($('settingsOwner'))$('settingsOwner').onchange=()=>{settingsOwner=$('settingsOwner').value;renderSettings()};
+ $('newServerUrl').oninput=()=>$('newServerUrl').setCustomValidity('');
+ $('aliasForm').onsubmit=e=>{e.preventDefault();
+  settingsAction({action:'alias',alias:$('settingsAlias').value.trim()},$('aliasSave'))
+   .then(()=>tell('Alias salvo.')).catch(err=>{if($('aliasStatus'))$('aliasStatus').textContent=err.message;});};
+ $('codeForm').onsubmit=e=>{e.preventDefault();
+  const code=$('settingsNewCode').value.trim();if(!code)return;
+  modal('Trocar código do provedor','<p>O código passará a ser <strong>'+esc(code)+'</strong>. Quem usa o código atual precisará informar o novo código no aplicativo.</p>',
+   'Trocar código',async()=>{await settingsAction({action:'code',code});tell('Código do provedor atualizado.');});};
+ $('addServerForm').onsubmit=e=>{e.preventDefault();
+  const url=dnsUrl($('newServerUrl'));if(!url)return;
+  settingsAction({action:'add',label:$('newServerLabel').value.trim(),url},$('addServer'))
+   .then(()=>tell('Servidor adicionado.')).catch(err=>{if($('addServerStatus'))$('addServerStatus').textContent=err.message;});};
+}
+function editServer(server){
+ modal('Editar servidor DNS',
+  field('editServerLabel','Nome do servidor','text','maxlength="80" value="'+esc(server.label||'')+'"')+
+  field('editServerUrl','Endereço (DNS/URL)','text','required maxlength="500" inputmode="url" spellcheck="false" value="'+esc(server.url||'')+'"'),
+  'Salvar servidor',async()=>{
+   const url=dnsUrl($('editServerUrl'));if(!url)throw Error('Informe um endereço válido.');
+   await settingsAction({action:'edit',id:server.id,label:$('editServerLabel').value.trim(),url});
+   tell('Servidor atualizado.');
+  });
+ $('editServerUrl').oninput=()=>$('editServerUrl').setCustomValidity('');
+}
+async function settingsButton(button){
+ const cfg=settingsConfig();if(!cfg)return;
+ const action=button.dataset.settingsAction;
+ try{
+  if(action==='copy-code'){await clipboard(cfg.code||'');return}
+  const server=(cfg.servers||[]).find(s=>String(s.id)===button.dataset.serverId);
+  if(!server)return;
+  if(action==='edit'){editServer(server);return}
+  if(action==='remove'){
+   modal('Remover servidor DNS','<p>Remover <strong>'+esc(server.label||'este servidor')+'</strong> ('+esc(server.url||'')+')? Os clientes deixarão de usar este servidor.</p>',
+    'Remover servidor',async()=>{await settingsAction({action:'remove',id:server.id});tell('Servidor removido.');});
+   return;
+  }
+  if(action==='toggle')await settingsAction({action:'toggle',id:server.id},button);
+  else if(action==='move-up')await settingsAction({action:'move',id:server.id,direction:'up'},button);
+  else if(action==='move-down')await settingsAction({action:'move',id:server.id,direction:'down'},button);
+  else return;
+  tell('Configurações atualizadas.');
+ }catch(err){tell(err.message)}
+}
 function drawResellers(epoch){
  const sw='<div class="switch" aria-label="Financeiro">'+btn('Revendedores','data-finance="network" aria-pressed="'+(resellerView==='network')+'"')+
   btn('Extrato','data-finance="history" aria-pressed="'+(resellerView==='history')+'"')+'</div>';
@@ -787,7 +1006,8 @@ document.addEventListener('click',e=>{
   const handlers={detail:()=>openClientDetail(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d)};
   handlers[b.dataset.clientAction]?.();return
  }
- if(b.dataset.finance){resellerView=b.dataset.finance;draw();return}
+ if(b.dataset.settingsAction){settingsButton(b);return}
+ if(b.dataset.finance){if(resellerView===b.dataset.finance)return;resellerView=b.dataset.finance;pushHistory();draw();return}
  if(b.dataset.historyPage){historyPage+=Number(b.dataset.historyPage);draw();return}
  if(b.dataset.delegate){
   const w=network.find(x=>String(x.group_id)===b.dataset.delegate);
