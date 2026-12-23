@@ -462,6 +462,7 @@ class CatalogJobs:
         self.activation_commit=None
         self._next_bootstrap_prune=0.0
         self._startup_prune_pending=False
+        self.quarantined_sources=0
         with self.store.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS catalog_direct_epg (
@@ -532,8 +533,6 @@ class CatalogJobs:
                     job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
                     revision TEXT NOT NULL
                 );
-                CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_owner ON import_jobs(owner)
-                  WHERE state IN ('queued','running');
                 CREATE INDEX IF NOT EXISTS import_job_queue ON import_jobs(state,created);
                 CREATE TABLE IF NOT EXISTS device_playlists (
                     id TEXT PRIMARY KEY, device TEXT NOT NULL, name TEXT NOT NULL,
@@ -562,6 +561,19 @@ class CatalogJobs:
                 );
             """)
             db.execute('BEGIN IMMEDIATE')
+            # Banco legado pode ter duplicados pendentes por dono: dedupe
+            # (mantém o mais recente) ANTES do índice único, senão o boot
+            # entra em crash-loop e nenhum catálogo é servido.
+            db.execute("""UPDATE import_jobs SET state='failed',source='',
+                message='Importação duplicada removida na inicialização',updated=?
+                WHERE state IN ('queued','running') AND id NOT IN (
+                    SELECT id FROM import_jobs j WHERE state IN ('queued','running')
+                    AND NOT EXISTS (SELECT 1 FROM import_jobs newer
+                        WHERE newer.owner=j.owner AND newer.state IN ('queued','running')
+                        AND (newer.created>j.created
+                             OR (newer.created=j.created AND newer.rowid>j.rowid))))""",(int(time.time()),))
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_owner
+                ON import_jobs(owner) WHERE state IN ('queued','running')""")
             android_cloud.migrate_catalog(db)
             migrate_snapshot(db)
             retry_columns={r['name'] for r in db.execute('PRAGMA table_info(catalog_import_retry)')}
@@ -821,20 +833,53 @@ class CatalogJobs:
         return [labels(row,zone) for row in rows if row['end']>now][:8]
 
     def _protect_existing_sources(self):
-        # Validate the key for existing encrypted rows and upgrade older plaintext
-        # source records atomically. No active catalog is removed or reimported.
+        # Valida a chave nas linhas cifradas e promove registros legados em
+        # texto puro, em lotes (nunca fetchall de todas as fontes em RAM).
+        # Fonte corrompida ou chave rotacionada NÃO derruba o boot: o job é
+        # quarentenado, a origem de refresh é descartada e a linha direta
+        # publicada é preservada para diagnóstico/reparo (health degradado).
+        quarantined=0
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            for row in db.execute("SELECT id,owner,source FROM import_jobs WHERE source<>''").fetchall():
-                context='job:'+row['owner']+':'+row['id']
-                if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
-                else:db.execute('UPDATE import_jobs SET source=? WHERE id=?',(self.vault.seal(row['source'],context),row['id']))
-            for row in db.execute('SELECT owner,revision,source FROM direct_playlists').fetchall():
-                context='direct:'+row['owner']+':'+row['revision']
-                if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
-                else:db.execute('UPDATE direct_playlists SET source=? WHERE owner=?',(self.vault.seal(row['source'],context),row['owner']))
-            for row in db.execute('SELECT owner,revision,source FROM m3u_refresh_sources').fetchall():
-                self.vault.open(row['source'],'m3u:'+row['owner']+':'+row['revision'])
+            cursor=db.execute("SELECT id,owner,source FROM import_jobs WHERE source<>''")
+            while True:
+                rows=cursor.fetchmany(500)
+                if not rows:break
+                for row in rows:
+                    context='job:'+row['owner']+':'+row['id']
+                    try:
+                        if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
+                        else:db.execute('UPDATE import_jobs SET source=? WHERE id=?',(self.vault.seal(row['source'],context),row['id']))
+                    except ValueError:
+                        quarantined+=1
+                        db.execute("UPDATE import_jobs SET state='failed',source='',"
+                                   "message='Fonte protegida ilegível; envie a lista novamente',updated=? WHERE id=?",
+                                   (int(time.time()),row['id']))
+            cursor=db.execute('SELECT owner,revision,source FROM direct_playlists')
+            while True:
+                rows=cursor.fetchmany(500)
+                if not rows:break
+                for row in rows:
+                    context='direct:'+row['owner']+':'+row['revision']
+                    try:
+                        if row['source'].startswith(PREFIX):self.vault.open(row['source'],context)
+                        else:db.execute('UPDATE direct_playlists SET source=? WHERE owner=?',(self.vault.seal(row['source'],context),row['owner']))
+                    except ValueError:
+                        quarantined+=1
+            cursor=db.execute('SELECT owner,revision,source FROM m3u_refresh_sources')
+            while True:
+                rows=cursor.fetchmany(500)
+                if not rows:break
+                for row in rows:
+                    try:
+                        self.vault.open(row['source'],'m3u:'+row['owner']+':'+row['revision'])
+                    except ValueError:
+                        quarantined+=1
+                        db.execute('DELETE FROM m3u_refresh_sources WHERE owner=? AND revision=?',
+                                   (row['owner'],row['revision']))
+        self.quarantined_sources=quarantined
+        if quarantined:
+            print(json.dumps({'event':'source_quarantine','level':'error','count':quarantined}),flush=True)
     @staticmethod
     def _removed_owner(db,owner):
         if owner is None:return True
@@ -2200,6 +2245,34 @@ class CatalogJobs:
         if not db.execute("SELECT 1 FROM import_jobs WHERE id=? AND owner=? AND state='running'",(job['id'],job['owner'])).fetchone():
             raise ValueError('Lista alterada; importação cancelada')
 
+    @staticmethod
+    def _shrink_rejected(previous,new):
+        """Refresh vazio/encolhido não apaga catálogo bom publicado."""
+        if not previous:
+            return False
+        prev_total=sum(previous.values());new_total=sum(new.values())
+        if prev_total>=50 and (new_total==0 or new_total*2<prev_total):
+            return True
+        return any(count>=50 and new.get(kind,0)*5<count for kind,count in previous.items())
+    def _previous_counts(self,db,owner):
+        row=db.execute("""SELECT s.summary FROM xtream_sync_meta s
+            JOIN direct_playlists d ON d.owner=s.owner AND d.revision=s.revision
+            WHERE s.owner=?""",(owner,)).fetchone()
+        if row:
+            try:
+                counts=json.loads(row[0]).get('counts') or {}
+                return {kind:int(counts.get(kind,0)) for kind in ('live','movie','series')}
+            except (ValueError,TypeError):
+                return None
+        active=self.store._active(db,owner)
+        if not active:
+            return None
+        counts={kind:0 for kind in ('live','movie','series')}
+        for row in db.execute('SELECT kind,SUM(count) AS n FROM catalog_groups WHERE version=? GROUP BY kind',
+                              (active['storage_id'],)):
+            if row['kind'] in counts:
+                counts[row['kind']]=int(row['n'] or 0)
+        return counts
     def process_one(self):
         # One import at a time per service. Single-process worker is required.
         if not self.guard.acquire(blocking=False):return False
@@ -2209,6 +2282,7 @@ class CatalogJobs:
             self._flush_storage_failures()
             job=None
             previous_revision=None
+            previous_counts=None
             try:
                 with self.store.connect() as db:
                     db.execute('BEGIN IMMEDIATE')
@@ -2220,6 +2294,7 @@ class CatalogJobs:
                     with self._storage_lock:self._active_import=(job['owner'],cancelled,job['id'])
                     previous=self._active(db,job['owner'])
                     previous_revision=previous['id'] if previous else ''
+                    previous_counts=self._previous_counts(db,job['owner']) if previous else None
                     db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
                     self._write_import_progress(db,job['id'],'connecting')
                     db.execute('DELETE FROM catalog_import_retry WHERE expires<=?',(int(time.time()),))
@@ -2422,8 +2497,10 @@ class CatalogJobs:
                                     detail_progress=xtream_counts,batch_progress=xtream_batch,transport=xtream_transport,
                                     fallback_on_rate_limit=explicit_m3u,auth_verified=bool(matched),preview_progress=preview,
                                     db=db,owner=job['owner'],revision=revision,guard=guard_index,prioritize_home=prioritize_home,allow_m3u_fast_path=explicit_m3u)
+                            if self._shrink_rejected(previous_counts,staged.counts):
+                                raise CatalogSyncError('incomplete',diagnostic='catalog_shrink',stage='parse')
                         except CatalogSyncError as limited:
-                            if not explicit_m3u or not (isinstance(limited,SyncRateLimit) and limited.allow_m3u or getattr(limited,'diagnostic',None) in ('api_unsupported','m3u_stream_preferred')):raise
+                            if not explicit_m3u or not (isinstance(limited,SyncRateLimit) and limited.allow_m3u or limited.code=='incomplete' or getattr(limited,'diagnostic',None) in ('api_unsupported','m3u_stream_preferred','catalog_shrink')):raise
                             if getattr(limited,'diagnostic',None)!='m3u_stream_preferred':
                                 log_import_failure('fetch',limited,getattr(limited,'diagnostic',None) or 'upstream_429')
                             else:_LOG.info('catalog_sync route=m3u strategy=single_stream_expensive_categories')
@@ -2487,7 +2564,7 @@ class CatalogJobs:
                         with contextlib.suppress(Exception):
                             wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
                             log_import_complete('xtream',staged.total,started,job['created'],cooldown=wait)
-                    try:self.store.collect_inactive()
+                    try:self.store.collect_inactive(max_batches=12,batch_size=1500)
                     except Exception:pass  # Published revision is already committed; maintenance cannot mark it failed.
                     return True
                 self.check_space()
@@ -2496,6 +2573,16 @@ class CatalogJobs:
                     self._require_running_import(db,job)
                     self.check_space(db=db)
                     owner=job['owner'];published=self.store._active(db,owner);revision=published['id']
+                    if previous_counts:
+                        new_counts={kind:0 for kind in ('live','movie','series')}
+                        for row in db.execute('SELECT kind,SUM(count) AS n FROM catalog_groups WHERE version=? GROUP BY kind',
+                                              (published['storage_id'],)):
+                            if row['kind'] in new_counts:
+                                new_counts[row['kind']]=int(row['n'] or 0)
+                        if self._shrink_rejected(previous_counts,new_counts):
+                            raise CatalogIntegrityError(sum(previous_counts.values()),
+                                sum(new_counts.values()),
+                                max(0,sum(previous_counts.values())-sum(new_counts.values())))
                     valid=[]
                     for url in guide_sources:
                         try:validate_url(url)
@@ -2596,7 +2683,7 @@ class CatalogJobs:
                              previous_revision,not_before))
                     if code!='upstream_429' or not retry_source:
                         db.execute('DELETE FROM android_pending_playlist_apply WHERE job=?',(job['id'],))
-            try:self.store.collect_inactive()
+            try:self.store.collect_inactive(max_batches=12,batch_size=1500)
             except Exception:pass  # Retry maintenance on the next import/startup.
             return True
         finally:

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from catalog_store import CatalogStore, classify
+from catalog_store import CatalogStore, KIND_EPOCH, classify
 from home_curator import rank
 
 CASES = [
@@ -86,7 +86,7 @@ class KindIsolationTests(unittest.TestCase):
                 self.assertIsNone(store.playback_url('other',old['version'],1))
                 with store.connect() as db:
                     self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
-                    self.assertEqual(db.execute('SELECT kind_epoch FROM catalog_versions').fetchone()[0],1)
+                    self.assertEqual(db.execute('SELECT kind_epoch FROM catalog_versions').fetchone()[0],KIND_EPOCH)
 
     def test_invalid_url_is_conservative(self):
         for url in ('https://[broken/movie/x.mp4','ftp://provider.example/movie/x.mp4',

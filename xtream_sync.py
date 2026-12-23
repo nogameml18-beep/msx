@@ -370,10 +370,13 @@ def _categories(kind,raw,previous,byte_limit):
     size=0
     max_categories=budget('XTREAM_MAX_CATEGORIES')
     for entry in raw:
+        # Uma categoria inválida isolada não derruba o catálogo inteiro;
+        # itens dela são descartados na ingestão com o mesmo limiar.
+        if not isinstance(entry,dict):continue
         try:ident=category_identifier(kind,entry.get('category_id'))
-        except ValueError:raise CatalogSyncError('incomplete') from None
+        except ValueError:continue
         name=entry.get('category_name')
-        if not isinstance(name,str) or not name.strip():raise CatalogSyncError('incomplete')
+        if not isinstance(name,str) or not name.strip():continue
         expected=_expected(entry)
         item=dict(category_id=ident,category_name=name)
         if expected is not None:item['stream_count']=expected
@@ -656,13 +659,23 @@ class XtreamPreparer:
             sizes=dict.fromkeys(categories,0)
             checkpoint=stage.checkpoint()
             seen_preview=set();preview_done=False
+            skipped={'total':0,'by_cat':{}}
 
             def ingest(rows,category=None):
                 nonlocal preview_done
                 batch=[]
                 batch_bytes=0
                 for raw in rows:
-                    for key,ident,row in _normalized(kind,raw,categories,adults,category):
+                    try:
+                        normalized=list(_normalized(kind,raw,categories,adults,category))
+                    except InvalidArray:
+                        # Um item inválido isolado é descartado (limiar
+                        # conferido no fim do tipo); massa inválida falha.
+                        skipped['total']+=1
+                        if category is not None:
+                            skipped['by_cat'][category]=skipped['by_cat'].get(category,0)+1
+                        continue
+                    for key,ident,row in normalized:
                         if preview_progress and not preview_done and visibility[key]==1 and not adult_metadata(row) and len(seen_preview)<40 and ident not in seen_preview:
                             accepted=preview_progress(kind,row['name'],categories[key]['category_name'],
                                              row.get('stream_icon') or row.get('cover'))
@@ -689,11 +702,15 @@ class XtreamPreparer:
                 def reset_bulk():
                     stage.reset(kind,checkpoint)
                     sizes.update(dict.fromkeys(categories,0))
+                    skipped['total']=0;skipped['by_cat']={}
 
                 if all(total is not None for total in expected.values()):
                     try:
                         query(item_action,consume=ingest,optional_bulk=True,reset=reset_bulk)
-                        verified=sizes==expected
+                        missing=sum(max(0,expected[key]-sizes[key]) for key in categories)
+                        verified=(all(sizes[key]<=expected[key] for key in categories)
+                                  and missing<=skipped['total']
+                                  and skipped['total']<=max(2,(sum(expected.values()))//200))
                     except _UnsupportedBulk:
                         pass
                     if not verified:reset_bulk()
@@ -705,9 +722,13 @@ class XtreamPreparer:
                         def reset_page():
                             stage.reset(kind,before_page,category=key)
                             sizes[key]=0
+                            skipped['total']-=skipped['by_cat'].pop(key,0)
                         query(item_action,category_id=key,consume=lambda rows:ingest(rows,key),reset=reset_page)
-                        if expected[key] is not None and sizes[key]!=expected[key]:
+                        if expected[key] is not None and not (
+                                expected[key]-skipped['by_cat'].get(key,0)<=sizes[key]<=expected[key]):
                             raise CatalogSyncError('incomplete',stage='parse')
+            if skipped['total']>max(2,(sum(sizes.values())+skipped['total'])//200):
+                raise CatalogSyncError('incomplete',stage='parse')
             counts[kind]=stage.total-checkpoint[1]
             category_counts[kind]=sizes
             for key,row in categories.items():row['stream_count']=sizes[key]
