@@ -1,33 +1,20 @@
-name: PR 188 and 189 - mobile failure baseline comparison
+name: Reproduzir falhas de detalhes - teste isolado
 on:
   push:
     branches: ['test/msx-pr188-chromium']
 permissions:
   contents: read
 jobs:
-  compare:
+  reproduce:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: production-187
-            sha: cc397ef145eea086157e944c0eeb436849927fe9
-          - name: standalone-188
-            sha: bb78ac6366b6b8aa45deb1813c7cc98ba357e1cc
-          - name: corrected-189
-            sha: 2eafd40f2822bf0ec447cc2bca3d3504f39497e2
-          - name: combined
-            sha: 5c31d8043ad0dba2b4d5d15707626014b5802c2b
-    name: Mobile baseline - ${{ matrix.name }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.sha }}
+          ref: a34b35ca95f0f0b1302b3b58cc8ba046574c9c6b
           persist-credentials: false
-      - name: Verify revision
-        run: test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+      - name: Verify exact source tree
+        run: test "$(git rev-parse HEAD^{tree})" = "c40455d42ce3e7268f57538b98ac0f8c8c8855f7"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -39,5 +26,8 @@ jobs:
           sh build_media_assets.sh
           pip install -r requirements.txt playwright
           python -m playwright install --with-deps chromium
-      - name: Reproduce exact mobile first-tap case
-        run: python -m unittest -v test_tv_mobile_touch_flow.MobileTouchFlowTests.test_first_tap_backdrops_and_touch_only_settings
+      - name: Reproduce detached back button
+        run: python -m unittest -v test_movie_details_ui.MovieDetailsUITests.test_async_metadata_keeps_the_existing_back_control_attached
+      - name: Reproduce missing metadata
+        if: always()
+        run: python -m unittest -v test_movie_details.SeriesMetadataWithArtworkHttpTests
