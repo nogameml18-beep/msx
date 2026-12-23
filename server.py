@@ -14638,8 +14638,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.command!='HEAD':self.wfile.write(body)
         except (BrokenPipeError,ConnectionResetError,TimeoutError):self.close_connection=True
     def origin(self):
+        # Domínios oficiais separados (painel x app): a origem é a do Host
+        # exato da requisição. Sem isto, PUBLIC (domínio único do app)
+        # fazia o POST do login em painel.* comparar Origin painel com
+        # origem tv e recusar com 'Origem não autorizada'.
+        hosts=self.headers.get_all('Host',[])
+        if len(hosts)==1 and host_routing.surface(hosts[0]):
+            return 'https://'+host_routing.normalize_host(hosts[0])
         if PUBLIC_ORIGINS:
-            hosts=self.headers.get_all('Host',[])
             host=hosts[0].lower() if len(hosts)==1 else ''
             if host.endswith(':443'):host=host[:-4]
             if host not in PUBLIC_ORIGINS:raise PermissionError('Domínio não autorizado')
