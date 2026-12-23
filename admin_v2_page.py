@@ -19,6 +19,68 @@ main{grid-area:main;width:min(1150px,100%);padding:24px clamp(16px,3.4vw,48px) 5
 .switch{display:flex;gap:7px}.rows{display:grid;gap:8px}.entry{border-bottom:1px solid var(--line);padding:8px 2px;overflow-wrap:anywhere}.entry strong{display:block}.historyFilters{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
 dialog{border-radius:14px;border:1px solid #655378;color:var(--ink);background:var(--panel);width:min(92vw,460px);max-height:85vh;padding:18px;overflow:auto}dialog::backdrop{background:rgba(4,3,9,.76)}dialog h2{margin:0 0 7px}dialog .actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:13px}dialog .form{margin:0}#toast{position:fixed;bottom:16px;right:16px;max-width:min(92vw,460px);padding:11px 15px;z-index:20;border-radius:9px;border:1px solid #7f5da9;background:#372650;color:white;box-shadow:0 8px 24px #08040e99}#toast:empty{display:none}[data-error]{color:var(--red)}
 @media(max-width:900px){.clients{grid-template-columns:minmax(0,1fr)}}@media(max-width:700px){#app{display:grid;grid-template:"head" auto "main" 1fr / minmax(0,1fr)}.appHead{padding:9px 16px}.mobileBrand{display:block}.identity{font-size:.83rem}.navBrand{display:none}#nav{position:fixed;z-index:10;inset:auto 0 0;height:auto;flex-direction:row;justify-content:space-around;padding:5px 6px calc(5px + env(safe-area-inset-bottom,0px));border:0;border-top:1px solid var(--line);gap:4px}#nav button{flex:1;justify-content:center;flex-direction:column;gap:3px;text-align:center;font-size:.76rem;padding:6px 3px;min-height:48px}.navIcon{font-size:1.22em}main{padding-bottom:calc(83px + env(safe-area-inset-bottom,0px))}#toast{bottom:calc(73px + env(safe-area-inset-bottom,0px));right:8px} .appHead small.identity{display:none}}
+
+/* Premium administration: no external assets, no changes to API or billing. */
+:root{--bg:#0b0d15;--panel:#151824;--line:#2c3040;--muted:#b1b5c7;--violet:#c6acff;--ink:#f6f5fb;--strong:#7447cc;--green:#92e4b3;--amber:#ffd48b;--red:#ffacbd;font-size:16px}
+body{background:var(--bg);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+button{transition:background-color .15s,border-color .15s;color:var(--ink);background:#222637;border-color:#3b4053}
+button.primary{background:#7040c5;border-color:#996cf0}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:2px solid #c6acff;outline-offset:3px}
+input,select,textarea{background:#0e111c;border-color:#454b60;border-radius:10px}
+input::placeholder{color:#959aae}label{color:#e8e6f2}
+h1{font-size:clamp(1.65rem,3vw,2rem);letter-spacing:-.04em}h2{letter-spacing:-.02em}
+#app{grid-template:"nav head" auto "nav main" 1fr / 224px minmax(0,1fr)}
+#nav{background:#11131e;padding:22px 14px;gap:6px}
+.navBrand{padding:9px 10px 24px}.navBrand small{display:block;margin-top:5px;font-size:.65rem;letter-spacing:.12em;font-weight:700}
+.brand{font-size:1.42rem;letter-spacing:-.06em}
+#nav button{border-radius:11px;padding:10px 12px;min-height:48px}
+#nav button[aria-current="page"]{background:#2d2149;border-color:#7252b5;color:#fff}
+#nav button.activate{background:#6640b4;border-color:#9067d5}
+.appHead{background:#11131e;padding:12px clamp(18px,3vw,40px);min-height:65px}
+.account{display:flex;flex:1;min-width:0;align-items:center;gap:12px}
+.accountRole{font-size:.78rem;color:#e6dbff;font-weight:700;background:#2d2244;border:1px solid #574079;border-radius:999px;padding:4px 10px;white-space:nowrap}
+.identity{display:block;color:var(--muted)}
+#logout{margin-left:auto;padding:7px 16px}
+main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
+.stack{gap:18px}.pageHead{align-items:center}.pageHead p{font-size:.92rem}
+.card{border-radius:18px;padding:clamp(14px,2vw,23px);box-shadow:0 3px 12px #05070d26}
+.dashboardOverview{display:grid;grid-template-columns:minmax(190px,.85fr) minmax(0,2.15fr);gap:14px;align-items:stretch}
+.balance{display:flex;flex-direction:column;justify-content:space-between;gap:20px;min-width:0;min-height:180px;background:linear-gradient(145deg,#292044,#1a182a 65%);border-color:#5d448a}
+.sectionLabel{display:block;color:#d0bfff;letter-spacing:.1em;font-size:.67rem;font-weight:750;margin-bottom:9px}
+.balance strong{font-size:clamp(1.65rem,3vw,2.5rem);overflow-wrap:anywhere;letter-spacing:-.045em}
+.dashboardStats{min-width:0;display:flex;flex-direction:column;gap:10px}
+.sectionHead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.sectionHead small{font-size:.78rem}
+.metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;flex:1}
+.metric{background:#171b29;border:1px solid #34394d;border-top:2px solid #777c9b;border-radius:12px;min-height:104px;padding:12px;justify-content:space-between;gap:3px}
+.metric .metricLabel{font-size:.82rem;font-weight:700;line-height:1.25}.metric strong{font-size:1.75rem;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.metric small{font-size:.7rem;line-height:1.3}
+.metric[data-filter="active"]{border-top-color:#69b98d}.metric[data-filter="soon"]{border-top-color:#dbac65}
+.metric[data-filter="expired"],.metric[data-filter="blocked"]{border-top-color:#ce7082}.metric[data-filter="blocked"] strong{color:var(--red)}
+.metric[data-filter="all"]{border-top-color:#a488e8}.metric[data-filter="all"] strong{color:var(--violet)}
+.recent{gap:0}.recent button{padding:12px 8px;border-radius:7px}.recent button+button{border-radius:0;border-top-color:var(--line)}
+.searchCard{display:grid;gap:12px;padding:16px}.searchFields{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}
+.searchFields>label:only-child{grid-column:1/-1}.filterbar{flex-wrap:wrap;overflow:visible;padding:3px 0;gap:7px}
+.filterbar button{min-height:40px;padding:6px 13px}.filterbar button[aria-pressed="true"],.switch button[aria-pressed="true"]{background:#48316d;border-color:#ab87ef}
+.resultCount{padding:0 2px 8px;font-size:.86rem}
+.client{padding:16px;min-width:0}.clientHead h2{font-size:1.04rem;line-height:1.35}.clientIdentity{margin:9px 0}
+.badge{font-size:.72rem;background:#262536;border-color:#47445e;padding:3px 8px}
+.badge[data-status="active"]{background:#16312a;border-color:#37664f}
+.badge[data-status="soon"]{background:#3b2f1c;border-color:#70542c}
+.badge[data-status="expired"],.badge[data-status="blocked"]{background:#392331;border-color:#78465a}
+.clientActions{border-top:1px solid var(--line);padding-top:12px;margin-top:12px;grid-template-columns:minmax(0,1.5fr) minmax(0,.9fr) minmax(0,1.15fr) 44px}
+.clientActions button{font-size:.8rem;line-height:1.25;min-width:0}
+.form{max-width:680px}.form .primary{min-height:48px}.secondaryLink{display:flex;flex-direction:column;gap:3px;max-width:680px}.secondaryLink a{font-weight:700}
+.switch{width:fit-content;max-width:100%;padding:4px;background:#111520;border:1px solid var(--line);border-radius:13px}.switch button{border-radius:9px;border-color:transparent;background:transparent}
+.rows .entry{background:#111521;border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:5px}.entry .actions{margin-top:5px}
+.empty{grid-column:1/-1}dialog{background:#191c2b;border-color:#655384;border-radius:18px;padding:20px;box-shadow:0 18px 70px #0008;max-height:85vh}
+#login{background:radial-gradient(ellipse at 50% 0%,#25203c 0%,#0b0d15 60%)}.login-card{padding:28px;gap:20px;border-color:#453660;box-shadow:0 14px 48px #0005}
+@media(hover:hover){button:not(:disabled):hover{border-color:#9276cc;background:#30304a}button.primary:not(:disabled):hover{background:#8053d8}#nav button.activate:hover{background:#8053d8}}
+@media(max-width:1100px){.dashboardOverview{grid-template-columns:minmax(0,1fr)}.balance{min-height:132px;gap:10px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}.balance>small{grid-column:1/-1}.balance strong{margin:0}.clients{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){#app{grid-template:"head" auto "main" 1fr / minmax(0,1fr)}.appHead{padding:10px 14px;min-height:60px}.appHead .account{justify-content:flex-end}.accountRole{font-size:.67rem;padding:4px 7px}.appHead .identity{display:none}.mobileBrand{font-size:1.2rem}#logout{padding:5px 10px;font-size:.83rem;min-height:44px}#nav{padding:5px 6px calc(5px + env(safe-area-inset-bottom,0px));gap:4px;height:auto;box-shadow:0 -5px 24px #05060c55}#nav button{min-height:51px;padding:5px 3px;font-size:.76rem;gap:3px;min-width:0}main{padding:19px 14px calc(88px + env(safe-area-inset-bottom,0px))}.pageHead{gap:8px}.pageHead>.primary{min-height:42px}.stack{gap:13px}.dashboardOverview{gap:12px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.metric{min-height:97px;padding:10px}.metric strong{font-size:1.55rem}.metric small{font-size:.72rem}.searchFields{grid-template-columns:minmax(0,1fr);gap:10px}.searchCard{padding:13px}.filterbar button{min-height:44px;padding-inline:10px}.clientActions{grid-template-columns:minmax(0,1.45fr) minmax(0,.85fr) minmax(0,1.05fr) 44px;gap:5px}.client{padding:13px}.recent button{padding:10px 3px}.recent small{font-size:.75rem}.login-card{padding:23px}}
+@media(max-width:355px){.mobileBrand{font-size:1.1rem}.accountRole{font-size:.65rem;padding:3px 6px}.clientActions{grid-template-columns:repeat(2,minmax(0,1fr))}.clientActions button{min-height:44px}.balance{min-height:120px}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+
 """
 
 BODY = """
@@ -30,13 +92,13 @@ BODY = """
 </form></section>
 <div id="app" hidden>
 <nav id="nav" aria-label="Navegação do painel">
-<div class="brand navBrand">Who<b>Vision</b></div>
+<div class="navBrand"><div class="brand">Who<b>Vision</b></div><small>PAINEL DE CONTROLE</small></div>
 <button type="button" data-nav="home"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10l9-7 9 7v10H4V10m5 10v-7h6v7"/></svg></span>Início</button>
 <button type="button" data-nav="clients"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M6 16c0-3 6-3 6 0m2-6h4m-4 4h4"/></svg></span>Clientes</button>
 <button type="button" data-nav="activate" class="activate"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg></span>Ativar</button>
 <button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
 </nav>
-<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><small class="identity" id="accountEmail"></small><button type="button" id="logout">Sair</button></header>
+<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="logout">Sair</button></header>
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
 </div>
 <dialog id="operation" aria-labelledby="operationTitle"></dialog>
@@ -50,7 +112,7 @@ SCRIPT = r"""
 const $=id=>document.getElementById(id);
 const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
 const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
-const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados']];
+const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
 const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações']];
 const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido'};
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -109,7 +171,7 @@ async function refresh(){
  devices=ds.filter(d=>!d.archived);groups=gs;summary=stats;
 }
 async function load(){
- account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';
+ account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';$('accountRole').textContent=account.role==='admin'?'Administrador':'Revendedor';
  $('login').hidden=true;$('app').hidden=false;draw();
 }
 function show(next,{focus=true}={}){
@@ -130,12 +192,15 @@ function openClients(value='all',search='',owner=''){
 function drawHome(){
  const raw=summary?.credits;
  const balance=account.role==='admin'?'Ilimitado':Number.isFinite(raw)?num(raw):'—';
- const metrics=[['active','Ativos',devices.filter(d=>status(d)==='active').length],['soon','Vencendo em 3 dias',devices.filter(soon).length],['expired','Vencidos',devices.filter(d=>status(d)==='expired').length]];
+ const counts={all:devices.length,active:0,soon:0,expired:0,blocked:0,pending:0};
+ for(const d of devices){const state=status(d);counts[state]++;if(soon(d))counts.soon++}
+ const metrics=[['all','Total de clientes','Todos os aparelhos'],['active','Ativos','Com validade vigente'],['soon','Vencendo em 3 dias','Incluídos nos ativos'],['expired','Vencidos','Validade encerrada'],['blocked','Bloqueados','Acesso suspenso'],['pending','Pendentes','Sem validade definida']];
  const recent=devices.filter(d=>seen(d)>0).slice().sort((a,b)=>seen(b)-seen(a)).slice(0,6);
  $('page').innerHTML='<div class="stack">'+heading('Início','Acompanhe clientes, acessos e validade.',btn('+ Ativar mensal','id="quickActivate"',true))+
-  '<section class="card balance"><h2>Saldo de créditos</h2><strong>'+esc(balance)+'</strong><small>Carteira da conta. Plano mensal acompanha limites e faturamento.</small></section>'+
-  '<div class="metrics">'+metrics.map(([f,n,v])=>'<button class="metric" type="button" data-filter="'+f+'"><span>'+n+'</span><strong>'+num(v)+'</strong></button>').join('')+'</div>'+
-  '<section class="card"><h2>Últimos acessos</h2><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section></div>';
+  '<div class="dashboardOverview"><section class="card balance"><div><span class="sectionLabel">CARTEIRA DA CONTA</span><h2>Saldo de créditos</h2></div><strong>'+esc(balance)+'</strong><small>Plano mensal de 30 dias</small></section>'+
+  '<section class="dashboardStats" aria-label="Situação dos clientes"><div class="sectionHead"><h2>Visão geral</h2><small>Toque para consultar</small></div>'+
+  '<div class="metrics">'+metrics.map(([f,n,detail])=>'<button class="metric" type="button" data-filter="'+f+'"><span class="metricLabel">'+n+'</span><strong>'+num(counts[f])+'</strong><small>'+detail+'</small></button>').join('')+'</div></section></div>'+
+  '<section class="card accessCard"><div class="sectionHead"><h2>Últimos acessos</h2><small>Até 6 aparelhos</small></div><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section></div>';
  $('quickActivate').onclick=()=>{activationDraft=null;show('activate')};
 }
 function visibleClients(){
@@ -148,9 +213,9 @@ function visibleClients(){
 }
 function drawClients(){
  $('page').innerHTML='<div class="stack">'+heading('Clientes','Encontre um aparelho pelo nome, MAC ou revenda.')+
-  '<label>Buscar cliente<input id="search" type="search" placeholder="Nome, MAC ou revenda" autocomplete="off" value="'+esc(query)+'"></label>'+
-  '<div class="filterbar" aria-label="Situação">'+choice.map(([v,t])=>btn(t,'data-filter="'+v+'" aria-pressed="'+(v===filter)+'"')).join('')+'</div>'+
-  (account.role==='admin'?'<label>Revenda<select id="groupFilter">'+opt('','Todas as revendas',groupFilter)+opt('owner','WhoVision',groupFilter)+groups.map(g=>opt(g.id,g.name,groupFilter)).join('')+'</select></label>':'')+
+  '<section class="card searchCard"><div class="searchFields"><label>Buscar cliente<input id="search" type="search" placeholder="Nome, MAC ou revenda" autocomplete="off" value="'+esc(query)+'"></label>'+
+  (account.role==='admin'?'<label>Revenda<select id="groupFilter">'+opt('','Todas as revendas',groupFilter)+opt('owner','WhoVision',groupFilter)+groups.map(g=>opt(g.id,g.name,groupFilter)).join('')+'</select></label>':'')+'</div>'+
+  '<div class="filterbar" aria-label="Situação">'+choice.map(([v,t])=>btn(t,'data-filter="'+v+'" aria-pressed="'+(v===filter)+'"')).join('')+'</div></section>'+
   '<div id="rows"></div></div>';
  $('search').oninput=()=>{query=$('search').value;clientPage=1;if(!searchFrame)searchFrame=requestAnimationFrame(()=>{searchFrame=0;drawRows()})};
  if($('groupFilter'))$('groupFilter').onchange=()=>{groupFilter=$('groupFilter').value;clientPage=1;drawRows()};
@@ -161,13 +226,13 @@ function clientCard(d){
  return '<article class="card client" data-client="'+esc(d.code)+'"><div class="clientHead"><h2>'+esc(d.name||'Sem nome')+'</h2><span class="badge" data-status="'+v+'">'+labels[v]+'</span></div>'+
   '<div class="inline clientIdentity"><span class="badge">'+esc(platform(d))+'</span><small>'+esc(group(d))+'</small></div>'+
   '<div class="inline"><span class="mono">'+esc(mac(d))+'</span><button type="button" class="copyMac" data-client-action="copy-mac" aria-label="Copiar MAC">Copiar</button></div>'+
-  '<small>Validade: '+esc(date(d.expires))+'</small><div class="clientActions">'+btn('Renovar (+30d)','data-client-action="renew"')+
+  '<small>Validade: '+esc(date(d.expires))+'</small><div class="clientActions">'+btn('Renovar (+30d)','data-client-action="renew"',true)+
   btn('M3U','data-client-action="m3u"')+btn('WhatsApp','data-client-action="whatsapp"')+btn('⋮','data-client-action="options" aria-label="Opções do cliente"')+'</div></article>';
 }
 function drawRows(){
  if(!$('rows'))return;
  const rows=visibleClients(),count=Math.max(1,Math.ceil(rows.length/48));clientPage=Math.min(clientPage,count);
- $('rows').innerHTML='<p class="subtle">'+num(rows.length)+' '+(rows.length===1?'cliente':'clientes')+'</p><div class="clients">'+
+ $('rows').innerHTML='<p class="subtle resultCount" role="status">'+num(rows.length)+' '+(rows.length===1?'cliente':'clientes')+'</p><div class="clients">'+
   (rows.slice((clientPage-1)*48,clientPage*48).map(clientCard).join('')||empty('Nenhum cliente encontrado.'))+'</div>'+
   (count>1?'<div class="pager">'+btn('Anterior','data-client-page="-1" '+(clientPage===1?'disabled':''))+'<small>'+clientPage+' / '+count+'</small>'+btn('Próxima','data-client-page="1" '+(clientPage===count?'disabled':''))+'</div>':'');
 }
@@ -185,7 +250,7 @@ function drawActivation(){
   '<details><summary>Mais opções</summary>'+field('activationWhatsApp','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.phone||'')+'"')+
   field('newMacPassword','Senha do MAC (opcional)','password','minlength="8" maxlength="128" autocomplete="new-password"')+'</details>'+
   '<p id="activationStatus" role="status"></p><button class="primary" id="activate">Ativar mensal (30 dias)</button></form>'+
-  '<p><a href="/admin/trial">Liberar teste grátis</a></p>'+
+  '<p class="card secondaryLink"><a href="/admin/trial">Liberar teste grátis</a><small>Configure um acesso de avaliação.</small></p>'+
   (account.role==='reseller'?'<section class="card">'+btn('Vincular TV com código','id="claim"')+'</section>':'')+'</div>';
  const code=$('activationCode'),url=$('m3uUrl');
  url.oninput=()=>url.setCustomValidity('');
