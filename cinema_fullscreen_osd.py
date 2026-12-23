@@ -196,7 +196,7 @@ body.wvPhoneDevice #play.wvFsTarget .wvGuideCatsBtn{
  display:block;flex:0 0 100%;min-height:32px;padding:5px 8px;margin:2px 0 0;
  background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.14)}
 body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer{
- width:44%;max-width:44%;min-width:0;padding:10px 12px;
+ width:44%;max-width:44%;min-width:0;max-height:100%;padding:10px 12px;
  background:rgba(16,13,23,.96);border-left:1px solid #49345f;overflow:visible}
 body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer.wvGuideCatsOpen .wvGuideCats{
  flex:1 1 auto;min-height:0;max-height:none;margin:6px 0;overflow:auto}
@@ -932,6 +932,14 @@ def apply(html):
         "list.scrollTop+list.clientHeight>=list.scrollHeight-240)"
         "listWindow(windowEnd,true)});\n"
         " render(available);return true\n}\nfunction liveOsdDrawerKey")
+    html = _once(html,
+        "  ORDER.forEach(function(id){",
+        "  if(phone()){var wanted=ORDER.map(function(id){return document.getElementById(id)})"
+        ".filter(function(node){return node&&node.parentNode===actions});"
+        "var current=Array.prototype.filter.call(actions.children,function(node){return wanted.indexOf(node)>=0});"
+        "if(wanted.some(function(node,index){return current[index]!==node}))"
+        "{wanted.forEach(function(node){actions.appendChild(node)})}return;}\n"
+        "  ORDER.forEach(function(id){")
     # Mobile: category label is data, not a string with a big count suffix.
     html = _once(html,
         "categoryTrigger.textContent=catTitle.textContent+(pending||pageCat&&(pageCat.next!=null||pageCat.cursor>0)?'':' '+total);",
