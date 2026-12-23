@@ -382,9 +382,10 @@ class BundleHarnessTests(unittest.TestCase):
         style = cinema_fullscreen_osd.STYLE
         # Drawer proporcional na paisagem girada, titulo inteiro,
         # sem dicas de controle remoto no toque, OSD em uma linha.
-        self.assertIn('#play.wvFsLandscape #wvLiveChannelDrawer', style)
+        self.assertIn('#play.wvFsTarget #wvLiveChannelDrawer', style)
         self.assertIn('.wvLiveDrawerHead', style)
-        self.assertIn('flex-wrap:wrap', style)
+        # Cabecalho do guia em uma linha (wrap cortava a lista).
+        self.assertIn('flex-wrap:nowrap', style)
         self.assertIn('#wvLiveChannelDrawer .caption', style)
         self.assertIn('.wvLivePrograms', style)
         self.assertNotIn('backdrop-filter', style)

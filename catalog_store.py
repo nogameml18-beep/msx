@@ -1200,13 +1200,16 @@ class CatalogStore:
     def epg_channel(self,db,owner,revision,seq):
         active=self._active(db,owner)
         if not active or active['id']!=revision:return None
-        row=db.execute('''SELECT m.tvg_id,m.name,p.info FROM catalog_items i
+        row=db.execute('''SELECT m.tvg_id,m.name,i.category,p.info FROM catalog_items i
             JOIN shared_metadata m ON i.meta_id=m.id LEFT JOIN catalog_provider_metadata p
             ON p.version=i.version AND p.seq=i.seq WHERE i.version=? AND i.seq=? AND i.kind='live' ''',
             (active['storage_id'],seq)).fetchone()
         if not row:return None
         fields=json.loads(row['info']) if row['info'] else {}
-        return active['storage_id'],row['tvg_id'],tuple(dict.fromkeys(n for n in (fields.get('tvg_name'),row['name']) if isinstance(n,str) and n.strip()))
+        # Categoria da lista vai junto: afiliada sem nome da rede
+        # (RBS Santa Maria em '⚡ GLOBO SUL') casa pela rede declarada
+        # na categoria (network_hint, so rede aberta, sem palpite).
+        return active['storage_id'],row['tvg_id'],tuple(dict.fromkeys(n for n in (fields.get('tvg_name'),row['name'],row['category']) if isinstance(n,str) and n.strip()))
 
     def item_metadata(self,owner,revision,seq,*,kind=None):
         """Read the current catalog membership and its private provider fields."""

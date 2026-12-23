@@ -1,4 +1,21 @@
-"""Fullscreen mobile horizontal + OSD tocavel + anti-cache (v3).
+"""Fullscreen mobile horizontal + OSD tocavel + anti-cache (v4).
+
+Rodada layout/botoes (video 2026-12-22 23:27, pos-#191 no ar +
+video do layout-alvo do usuario): 1a expansao caia num OSD antigo
+vertical, guia/qualidade cortados no girado, rotulos soltos,
+botoes sem responder, EPG vazio gigante. Causas: re-toque no canal
+selecionado chamava promote() sem webOnly (player nativo retrato)
+enquanto o icone expandir girava; dentro do elemento girado as
+regras base usavam vw/vh do retrato (eixos trocados) e cortavam
+drawer/dialogos/toast; cabecalho do guia quebrava e comia a lista;
+troca de canal desanexava o stream antes da autorizacao (preto).
+Correcoes: um caminho so no celular (promote web sempre), layout-
+alvo em %/px do paisagem (topo voltar/categoria/titulo +
+Inteira/PiP, programa+A SEGUIR, fileira circular com rotulo incl.
+Canal anterior/Zoom/Qualidade/Aspecto/Recarregar/Diagnostico),
+guia direito inteiro rolavel por toque com categorias/contagem e
+loading discreto, painel aberto esconde o OSD de fundo, qualidade
+por toque, EPG vazio discreto, troca sem detach prematuro.
 
 Evidencia fresca do usuario (video 2026-12-22 22:53, pos-merge e
 deploy do PR #190 confirmados, bundle novo no aparelho: icones
@@ -64,47 +81,191 @@ body.wvPhoneDevice #play.wvFsLandscape{
  position:fixed;top:50%;left:50%;right:auto;bottom:auto;z-index:1001;
  width:100vh;height:100vw;background:#000;overflow:hidden;
  transform:translate(-50%,-50%) rotate(90deg);transform-origin:center}
-/* Geometria de paisagem dentro do elemento girado: fontes e
-   paddings de retrato (titulo gigante, EPG cortado) nao valem.
-   vh/vw aqui sao do retrato: usar % do elemento girado. */
-body.wvPhoneDevice #play.wvFsLandscape .player{height:100%}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveFullHead{
- padding:10px 24px 26px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveFullHead .wvLiveName{
- font-size:24px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveCategory{font-size:12px}
-body.wvPhoneDevice #play.wvFsLandscape .premiumTransport{
- padding:8px 24px 6px}
-/* OSD em uma linha: agora/a seguir lado a lado, ellipsis limpo,
-   sem 'Consultando...' sobrepondo 'Programacao indis...'. */
-body.wvPhoneDevice #play.wvFsLandscape .wvLivePrograms{
- display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);
- grid-gap:24px;max-width:none;align-items:start}
-body.wvPhoneDevice #play.wvFsLandscape .wvLivePrograms>div{min-width:0}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveProgram{
- display:block;font-size:16px;white-space:nowrap;overflow:hidden;
+/* ===== Layout-alvo paisagem (wvFsTarget: girado ou paisagem real) =====
+   Geometria em %/px do elemento paisagem (904x407 no aparelho):
+   nenhuma unidade vw/vh aqui dentro, pois no retrato elas sao os
+   eixos trocados e cortavam guia/qualidade/toast. Topo: voltar +
+   AO VIVO/categoria/numero + titulo, Inteira/PiP a direita.
+   Embaixo: programa atual + A SEGUIR e fileira circular com rotulo. */
+body.wvPhoneDevice #play.wvFsTarget .player{height:100%}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveFullHead{
+ padding:12px 20px 34px;align-items:flex-start;z-index:4}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveIdentity{
+ flex:1 1 auto;min-width:0}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveCategory{
+ font-size:11px;letter-spacing:.12em;font-weight:800;color:#d8cdea;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveFullHead .wvLiveName{
+ font-size:26px;line-height:1.12;white-space:nowrap;overflow:hidden;
  text-overflow:ellipsis}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveActions{
- flex-wrap:nowrap;margin-top:8px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveControl{
- min-width:56px;max-width:60px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveControlIcon{
- width:50px;height:50px;font-size:22px}
-/* Guia em paisagem: drawer proporcional, titulo inteiro. */
-body.wvPhoneDevice #play.wvFsLandscape #wvLiveChannelDrawer{
- width:min(400px,48%);max-width:48%;padding:14px 16px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveDrawerHead{
- flex-wrap:wrap;row-gap:8px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveDrawerHead h2{
- flex:1 1 130px;min-width:130px;font-size:22px}
-body.wvPhoneDevice #play.wvFsLandscape .wvGuideCatsBtn{flex:0 0 auto}
-body.wvPhoneDevice #play.wvFsLandscape .wvGuideCats{max-height:52%}
-body.wvPhoneDevice #play.wvFsLandscape .wvLiveDrawerName strong{
+body.wvPhoneDevice #play.wvFsTarget .wvLiveFullBack{
+ width:44px;height:44px;flex:0 0 auto}
+body.wvPhoneDevice #play.wvFsTarget .wvFsAspectPill{
+ flex:0 0 auto;min-height:40px;padding:8px 16px;border-radius:999px;
+ background:rgba(7,8,11,.55);border:1px solid rgba(255,255,255,.35);
+ color:#fff;font-size:14px;font-weight:800;pointer-events:auto}
+body.wvPhoneDevice #play.wvFsTarget .wvFsPipBtn{
+ flex:0 0 auto;width:44px;height:44px;border-radius:50%;padding:0;
+ background:rgba(7,8,11,.55);border:1px solid rgba(255,255,255,.35);
+ color:#fff;font-size:18px;pointer-events:auto}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveScreenAction{display:none!important}
+body.wvPhoneDevice #play.wvFsTarget .premiumTransport{
+ padding:34px 20px 10px;z-index:3}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveInfo{
+ background:transparent;border:0;padding:0;margin:0}
+body.wvPhoneDevice #play.wvFsTarget .wvLivePrograms{
+ display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);
+ grid-gap:20px;max-width:64%;align-items:start}
+body.wvPhoneDevice #play.wvFsTarget .wvLivePrograms>div{min-width:0}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveLabel{
+ font-size:10px;letter-spacing:.14em;font-weight:900;color:#ff8f9d}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveNext .wvLiveLabel{color:#b9b2c9}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveProgram{
+ display:block;font-size:15px;line-height:1.3;white-space:nowrap;
+ overflow:hidden;text-overflow:ellipsis}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveProgress{
+ height:3px;margin-top:5px;border-radius:2px}
+body.wvPhoneDevice #play.wvFsTarget .wvLivePrograms.wvEpgEmpty{
+ max-width:42%}
+body.wvPhoneDevice #play.wvFsTarget .wvEpgEmpty .wvLiveNext{display:none}
+body.wvPhoneDevice #play.wvFsTarget .wvEpgEmpty .wvLiveProgram{
+ font-size:13px;color:#cfc6e6}
+body.wvPhoneDevice #play.wvFsTarget.wvOsdTouch .wvLiveActions,
+body.wvPhoneDevice #play.wvFsTarget.wvLiveControlMode .wvLiveActions{
+ display:flex;flex-wrap:nowrap;gap:8px;margin-top:10px;
+ align-items:flex-start;justify-content:flex-start;overflow:visible}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveActions>*+*{margin-left:0}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControl{
+ width:76px;min-width:76px;max-width:76px;flex:0 0 auto;padding:0;
+ background:transparent;border:0;color:#fff;display:flex;
+ flex-direction:column;align-items:center;pointer-events:auto}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControl[hidden]{display:none}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlIcon{
+ width:48px;height:48px;font-size:21px;border-radius:50%;
+ display:flex;align-items:center;justify-content:center;
+ background:rgba(7,8,11,.55);border:1px solid rgba(255,255,255,.35)}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlIcon svg{
+ width:22px;height:22px}
+body.wvPhoneDevice #play.wvFsTarget #wvQualityButton .wvLiveControlIcon{
+ font-size:13px;font-weight:900}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlLabel{
+ display:block;font-size:11px;line-height:1.2;margin-top:4px;
+ white-space:nowrap;color:#fff}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlValue{
+ display:block;font-size:11px;line-height:1.2;min-height:13px;
+ max-width:76px;white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis;color:#d8bdea}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControl:active .wvLiveControlIcon,
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControl:focus .wvLiveControlIcon{
+ background:#fff;color:#07080B;border-color:#fff}
+/* Painel aberto (guia/qualidade/programacao/zoom/diagnostico):
+   OSD de fundo some, sem sobreposicao com o drawer. */
+body.wvPhoneDevice #play.wvPanelOpen .premiumTransport,
+body.wvPhoneDevice #play.wvPanelOpen .wvLiveFullHead{
+ visibility:hidden!important;pointer-events:none!important}
+/* Guia lateral direito inteiro, rolavel por toque. */
+body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer{
+ width:min(380px,44%);max-width:44%;top:0;bottom:0;right:0;left:auto;
+ height:100%;padding:12px 14px;display:flex;flex-direction:column;
+ box-sizing:border-box;z-index:12}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead{
+ display:flex;flex-wrap:nowrap;align-items:center;gap:8px;flex:0 0 auto}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead>*+*{margin-left:0}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead h2{
+ flex:1 1 auto;min-width:0;font-size:17px;line-height:1.2;margin:0;
  white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;
- -webkit-line-clamp:2;font-size:16px}
-body.wvPhoneDevice #play.wvFsLandscape .wvQuickChannel{min-height:52px}
-body.wvPhoneDevice #play.wvFsLandscape .wvLivePop{
- right:24px;bottom:150px;width:360px;max-width:46%}
+ -webkit-line-clamp:2;overflow:hidden}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead button{
+ flex:0 0 auto;min-width:38px;min-height:38px}
+body.wvPhoneDevice #play.wvFsTarget .wvGuideCatsBtn{
+ min-height:38px;padding:6px 12px;font-size:13px}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerHead .wvGuideArrow{
+ display:none}
+body.wvPhoneDevice #play.wvFsTarget .wvGuideCats{
+ max-height:46%;overflow-y:auto;-webkit-overflow-scrolling:touch;
+ touch-action:pan-y;flex:0 1 auto}
+body.wvPhoneDevice #play.wvFsTarget .wvGuideCat{
+ min-height:44px;font-size:14px}
+body.wvPhoneDevice #play.wvFsTarget .wvGuideCat span{
+ flex:1 1 auto;min-width:0;white-space:normal;line-height:1.25}
+body.wvPhoneDevice #play.wvFsTarget .wvGuideCat small{flex:0 0 auto}
+body.wvPhoneDevice #play.wvFsTarget .wvQuickStatus{
+ flex:0 0 auto;margin:6px 0 0;font-size:13px;min-height:0}
+body.wvPhoneDevice #play.wvFsTarget .wvQuickStatus:empty{display:none}
+body.wvPhoneDevice #play.wvFsTarget .wvQuickRows{
+ flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;
+ -webkit-overflow-scrolling:touch;touch-action:pan-y;
+ scroll-padding:6px;padding-right:2px}
+body.wvPhoneDevice #play.wvFsTarget .wvQuickChannel{
+ min-height:54px;padding:8px 10px;flex-shrink:0;width:100%;
+ box-sizing:border-box}
+body.wvPhoneDevice #play.wvFsTarget .wvQuickNumber{
+ flex:0 0 28px;font-size:13px;text-align:center}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerLogo{
+ flex:0 0 44px;height:34px;line-height:34px}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerName{
+ flex:1 1 auto;min-width:0}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerName strong{
+ white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;
+ -webkit-line-clamp:2;font-size:15px;line-height:1.25;overflow:hidden}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveDrawerProgram{
+ display:block;font-size:12px;white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis;color:#b9b2c9}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveWatching{
+ position:static;flex:0 0 auto;margin-left:6px;font-size:10px;
+ padding:2px 6px;border-radius:4px}
+/* Qualidade/zoom/diagnostico: dialogo inteiro, toque direto. */
+body.wvPhoneDevice #play.wvFsTarget .wvQualityDialog{
+ position:absolute;top:12px;bottom:12px;right:20px;left:auto;
+ width:min(340px,42%);max-width:42%;max-height:calc(100% - 24px);
+ margin:0;padding:14px;overflow-y:auto;
+ -webkit-overflow-scrolling:touch;touch-action:pan-y;z-index:13;
+ box-sizing:border-box}
+body.wvPhoneDevice #play.wvFsTarget .wvQualityDialog h2{
+ font-size:18px;margin:0 0 6px}
+body.wvPhoneDevice #play.wvFsTarget .wvQualityDialog .caption{
+ font-size:13px;margin:0 0 10px}
+body.wvPhoneDevice #play.wvFsTarget .wvQualityChoices{gap:6px}
+body.wvPhoneDevice #play.wvFsTarget .wvQualityChoices button{
+ width:100%;min-height:46px;padding:10px 12px;font-size:15px;
+ text-align:left;box-sizing:border-box}
+body.wvPhoneDevice #play.wvFsTarget .wvQualityDialog>button{
+ width:100%;min-height:44px;margin-top:8px}
+body.wvPhoneDevice #play.wvFsTarget .wvLivePop{
+ right:20px;bottom:110px;width:min(340px,42%);max-width:42%;
+ max-height:calc(100% - 24px);overflow-y:auto;
+ -webkit-overflow-scrolling:touch;touch-action:pan-y;padding:14px;
+ box-sizing:border-box}
+body.wvPhoneDevice #play.wvFsTarget .wvLivePop h2{font-size:18px}
+body.wvPhoneDevice #play.wvFsTarget .wvLivePop .caption{display:none}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveZoomValues button{
+ min-width:48px;min-height:48px;font-size:20px}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveStats{
+ font-size:13px;max-height:240px;overflow-y:auto;
+ -webkit-overflow-scrolling:touch}
+/* Drawer Programacao Hoje/Amanha inteiro a direita. */
+body.wvPhoneDevice #play.wvFsTarget .wvSchedulePanel{
+ position:absolute;top:0;right:0;bottom:0;height:100%;
+ width:min(420px,48%);max-width:48%;padding:14px;box-sizing:border-box;
+ z-index:13}
+body.wvPhoneDevice #play.wvFsTarget .wvScheduleHeader h2{font-size:20px}
+body.wvPhoneDevice #play.wvFsTarget .wvScheduleChannel{font-size:14px}
+body.wvPhoneDevice #play.wvFsTarget .wvScheduleClose{min-height:42px}
+body.wvPhoneDevice #play.wvFsTarget .wvScheduleDays{
+ overflow-x:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x}
+body.wvPhoneDevice #play.wvFsTarget .wvScheduleDays button{min-height:40px}
+body.wvPhoneDevice #play.wvFsTarget .wvSchedulePrograms{
+ overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;
+ min-height:0}
+body.wvPhoneDevice #play.wvFsTarget .wvScheduleProgram{min-height:52px}
+body.wvPhoneDevice #play.wvFsTarget .wvScheduleTips{display:none}
+/* Toasts/reconexao dentro da area segura girada. */
+body.wvPhoneDevice #play.wvFsTarget .wvLiveToast{
+ left:20px;bottom:132px;max-width:60%;font-size:14px;z-index:14}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveReconnect{
+ top:64px;right:20px;max-width:55%;font-size:14px;z-index:14}
+body.wvPhoneDevice #play.wvFsTarget #playMsg{
+ left:20px;right:auto;bottom:150px;max-width:50%;text-align:left}
 /* Toque nao usa controle remoto: dicas somem no celular. */
 body.wvPhoneDevice #wvLiveChannelDrawer .caption,
 body.wvPhoneDevice #play.wvLiveMode .wvLiveHints{display:none}
@@ -219,8 +380,17 @@ RUNTIME = """
   clearTimeout(osdTimer);
   osdTimer=setTimeout(hideOsd,4500);
  }
+ function panelOpen(){
+  return !!(document.getElementById('wvLiveChannelDrawer')||
+   document.getElementById('wvQualityDialog')||
+   document.getElementById('wvEpgFull')||
+   document.getElementById('wvLiveZoom')||
+   document.getElementById('wvLiveDiagnostics'));
+ }
  function hideOsd(){
   var root=play();if(!root)return;
+  if(panelOpen()){clearTimeout(osdTimer);
+   osdTimer=setTimeout(hideOsd,4500);return}
   root.classList.remove('wvOsdTouch');
   var group=document.getElementById('wvLiveOptions');
   if(group&&!root.classList.contains('wvLiveControlMode'))
@@ -249,6 +419,63 @@ RUNTIME = """
   if(root.classList.contains('wvOsdTouch')){clearTimeout(osdTimer);hideOsd()}
   else showOsd();
  },true);
+ /* ===== Layout-alvo: Inteira/PiP no topo, painel sem sobreposicao,
+    EPG vazio discreto (idempotente, roda no intervalo do iconify) ===== */
+ function decorateTarget(){
+  if(!phone())return;
+  var root=play();if(!root)return;
+  if(panelOpen())root.classList.add('wvPanelOpen');
+  else root.classList.remove('wvPanelOpen');
+  var programs=root.querySelector&&root.querySelector('.wvLivePrograms');
+  if(programs){
+   var now=programs.querySelector&&programs.querySelector('.wvLiveProgram');
+   var empty=!now||/indispon|Consultando/.test(now.textContent||'');
+   if(empty)programs.classList.add('wvEpgEmpty');
+   else programs.classList.remove('wvEpgEmpty');
+  }
+  var head=document.getElementById('wvLiveFullHead');
+  if(!head)return;
+  var aspect=document.getElementById('wvLiveAspect');
+  var value=aspect&&aspect.querySelector('.wvLiveControlValue');
+  var pill=head.querySelector&&head.querySelector('.wvFsAspectPill');
+  if(!pill){
+   pill=document.createElement('button');
+   pill.type='button';pill.className='wvFsAspectPill';
+   pill.setAttribute('aria-label','Aspecto da tela');
+   pill.addEventListener('click',function(){
+    var b=document.getElementById('wvLiveAspect');
+    if(b)b.click();decorateTarget();
+   });
+   head.appendChild(pill);
+  }
+  if(aspect&&!aspect._wvPillSync){
+   aspect._wvPillSync=true;
+   aspect.addEventListener('click',function(){
+    setTimeout(decorateTarget,0)});
+  }
+  var label=value&&value.textContent?value.textContent:'Inteira';
+  if(pill.textContent!==label)pill.textContent=label;
+  var video=document.getElementById('video');
+  if(video&&document.pictureInPictureEnabled&&
+     typeof video.requestPictureInPicture==='function'&&
+     !(head.querySelector&&head.querySelector('.wvFsPipBtn'))){
+   video.removeAttribute('disablepictureinpicture');
+   var pip=document.createElement('button');
+   pip.type='button';pip.className='wvFsPipBtn';
+   pip.textContent='\u29C9';
+   pip.setAttribute('aria-label','Picture in picture');
+   pip.addEventListener('click',function(){
+    var v=document.getElementById('video');
+    if(!v||!v.requestPictureInPicture)return;
+    try{
+     var q=document.pictureInPictureElement?
+      document.exitPictureInPicture():v.requestPictureInPicture();
+     if(q&&q.catch)q.catch(function(){});
+    }catch(e){}
+   });
+   head.appendChild(pip);
+  }
+ }
  /* ===== Fullscreen horizontal =====
     Regra de ouro (causa do bug pos-#190): elemento em :fullscreen
     nativo tem transform:none !important da UA stylesheet, entao
@@ -326,7 +553,8 @@ RUNTIME = """
   nativeTried=false;
   var root=play();
   document.body.classList.add('wvFsActive');
-  if(root)root.classList.add('wvFsFill');
+  if(root)root.classList.add('wvFsFill','wvFsTarget');
+  decorateTarget();
   showOsd();
   /* Bridge/lock podem girar a activity; se girar, o resize cai
      na paisagem real. Em retrato NAO chama requestFullscreen:
@@ -341,8 +569,15 @@ RUNTIME = """
   nativeTried=false;
   clearTimeout(osdTimer);hideOsd();
   var root=play();
-  if(root)root.classList.remove('wvFsLandscape','wvFsFill');
+  if(root)root.classList.remove(
+   'wvFsLandscape','wvFsFill','wvFsTarget','wvPanelOpen');
   document.body.classList.remove('wvFsActive');
+  try{
+   if(document.pictureInPictureElement&&document.exitPictureInPicture){
+    var pq=document.exitPictureInPicture();
+    if(pq&&pq.catch)pq.catch(function(){});
+   }
+  }catch(e){}
   unlockOrientation();
   exitNative();
   setTimeout(function(){lastCheck=0;checkBuild()},300);
@@ -373,7 +608,8 @@ RUNTIME = """
       fecha pelo caminho normal (demote/preview). */
    fullWanted=false;nativeLandscape=false;nativeTried=false;
    var root=play();
-   if(root)root.classList.remove('wvFsLandscape','wvFsFill');
+   if(root)root.classList.remove(
+    'wvFsLandscape','wvFsFill','wvFsTarget','wvPanelOpen');
    document.body.classList.remove('wvFsActive');
    unlockOrientation();
    var back=document.querySelector('#play .wvLiveFullBack');
@@ -443,7 +679,7 @@ RUNTIME = """
  }
  setTimeout(checkBuild,1200);
  setInterval(checkBuild,120000);
- setInterval(iconify,700);
+ setInterval(function(){iconify();decorateTarget()},700);
  document.addEventListener('visibilitychange',function(){
   if(!document.hidden){checkBuild();iconify()}
  });
@@ -514,4 +750,105 @@ def apply(html):
         "(entry.rows.length?60000:20000))",
         1,
     )
+
+    # --- Um caminho so de fullscreen no celular ---
+    # Causa da 1a expansao no OSD antigo vertical: re-toque no canal
+    # ja selecionado (e canal pendente pos-autorizacao) chamava
+    # promote() sem webOnly, caindo no player nativo Media3 em
+    # retrato; o icone expandir chamava promote(true) e girava.
+    # No celular todo promote e web (overlay girado); TV/MSX mantem
+    # o caminho nativo/foco atual.
+    html = _once(html, "promote();return",
+                 "promote(wvIsMobile());return")
+    html = _once(html, "if(promote()&&!managed)return",
+                 "if(promote(wvIsMobile())&&!managed)return")
+    # Troca de canal sem tela preta longa: nao desanexa o stream
+    # atual antes da autorizacao do novo; o attach do novo canal
+    # desanexa/libera o anterior. Sem stream atual, detach normal.
+    html = _once(
+        html, "var stamp=++channelStamp;resetAttempt(true);",
+        "var stamp=++channelStamp;"
+        "resetAttempt(!($('video').currentSrc&&!$('video').error));")
+    # Qualidade no celular e toque direto, sem dica de controle.
+    html = _once(
+        html, "'Use \u2191 \u2193 e OK para escolher.'",
+        "(document.body.classList.contains('wvPhoneDevice')"
+        "?'Toque em uma qualidade.'"
+        ":'Use \u2191 \u2193 e OK para escolher.')")
+    # Setas de categoria do guia: classe para esconder no celular
+    # (categorias pelo botao Categorias, rolagem por toque).
+    html = _once(
+        html,
+        "var prev=btn('\u25c4',function(){p._wvCategory(-1)}),"
+        "next=btn('\u25ba',function(){p._wvCategory(1)});",
+        "var prev=btn('\u25c4',function(){p._wvCategory(-1)},'wvGuideArrow'),"
+        "next=btn('\u25ba',function(){p._wvCategory(1)},'wvGuideArrow');")
+    # Guia: trocar categoria usa o cache e mantem a lista pintada;
+    # 'Carregando canais...' so discreto se demorar de verdade.
+    html = _once(
+        html,
+        "  var run=++serial;selectedCat=target.id;"
+        "title.textContent=target.name||'Ao vivo';"
+        "msg.textContent='Carregando canais\u2026';\n"
+        "  currentData=null;list.textContent='';back.focus();\n"
+        "  available.load(target.id).then(function(data)"
+        "{if(p.isConnected&&run===serial&&data)render(data)})"
+        ".catch(function(){if(p.isConnected&&run===serial)"
+        "{title.textContent=target.name||'Ao vivo';"
+        "msg.textContent='N\u00e3o foi poss\u00edvel carregar canais.'}})",
+        "  var run=++serial;selectedCat=target.id;"
+        "title.textContent=target.name||'Ao vivo';msg.textContent='';\n"
+        "  var wvGuideLoadingTimer=setTimeout(function()"
+        "{if(p.isConnected&&run===serial)"
+        "msg.textContent='Carregando canais\u2026'},350);\n"
+        "  if(!document.body.classList.contains('wvPhoneDevice'))"
+        "back.focus();\n"
+        "  available.load(target.id).then(function(data)"
+        "{clearTimeout(wvGuideLoadingTimer);"
+        "if(p.isConnected&&run===serial&&data)render(data)})"
+        ".catch(function(){clearTimeout(wvGuideLoadingTimer);"
+        "if(p.isConnected&&run===serial)"
+        "{title.textContent=target.name||'Ao vivo';"
+        "msg.textContent='N\u00e3o foi poss\u00edvel carregar canais.'}})")
+    # Guia rolavel por toque alem da primeira janela de 50: o scroll
+    # anexa a proxima janela sem resetar posicao nem foco.
+    html = _once(
+        html,
+        " function listWindow(index){\n"
+        "  var data=currentData,size=50;"
+        "windowStart=Math.max(0,Math.min(data.groups.length-size,"
+        "Math.floor(index/size)*size));\n"
+        "  windowEnd=Math.min(data.groups.length,windowStart+size);"
+        "list.textContent='';var selected=null;",
+        " function listWindow(index,append){\n"
+        "  var data=currentData,size=50;"
+        "if(append)windowStart=windowEnd;"
+        "else{windowStart=Math.max(0,Math.min(data.groups.length-size,"
+        "Math.floor(index/size)*size));list.textContent=''}\n"
+        "  windowEnd=Math.min(data.groups.length,windowStart+size);"
+        "var selected=null;")
+    html = _once(
+        html,
+        "  list.scrollTop=0;"
+        "focusLiveList(selected||list.firstElementChild||back,list)",
+        "  if(!append){list.scrollTop=0;"
+        "focusLiveList(selected||list.firstElementChild||back,list)}")
+    html = _once(
+        html,
+        " render(available);return true\n}\nfunction liveOsdDrawerKey",
+        " list.addEventListener('scroll',function(){"
+        "if(document.body.classList.contains('wvPhoneDevice')&&"
+        "currentData&&windowEnd<currentData.groups.length&&"
+        "list.scrollTop+list.clientHeight>=list.scrollHeight-240)"
+        "listWindow(windowEnd,true)});\n"
+        " render(available);return true\n}\nfunction liveOsdDrawerKey")
+    # Preview/lista: 'Carregando canais...' nao sobrepoe a lista ja
+    # pintada; so aparece quando ainda nao ha canal na tela.
+    html = _once(
+        html,
+        "  display(false);\n  if(cat&&!data[key]){\n"
+        "   status.textContent='Carregando canais\u2026';",
+        "  display(false);\n  if(cat&&!data[key]){\n"
+        "   status.textContent='Carregando canais\u2026';"
+        "status.hidden=!!currentGroups.length;")
     return html

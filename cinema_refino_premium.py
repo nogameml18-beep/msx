@@ -153,11 +153,26 @@ RUNTIME = """
 (function(){
  var REMOVE=['wvLivePrevious','wvLiveZoomButton','wvLiveDiagButton'];
  var ORDER=['wvLiveChannels','wvLiveFavorite','wvLiveSchedule',
-            'wvQualityButton','wvLiveAspect','wvLiveReload'];
+            'wvLivePrevious','wvLiveZoomButton','wvQualityButton',
+            'wvLiveAspect','wvLiveReload','wvLiveDiagButton'];
+ function phone(){
+  /* Layout-alvo do celular mantem Canal anterior/Zoom/Diagnostico
+     na fileira (todos funcionais por toque); TV/MSX segue enxuto.
+     Deteccao propria: a classe wvPhoneDevice pode chegar depois. */
+  try{
+   if(document.body.classList.contains('wvPhoneDevice'))return true;
+   var ua=navigator.userAgent||'';
+   var tv=/(?:Smart[ -]?TV|Android TV|Google TV|Tizen|Web0S|WebOS|NetCast|HbbTV|\\bAFT\\w*)/i.test(ua);
+   var coarse=!!(window.matchMedia&&
+    matchMedia('(pointer: coarse)').matches);
+   return !tv&&coarse&&
+    Math.min(window.innerWidth||0,window.innerHeight||0)<=900;
+  }catch(e){return false}
+ }
  function tidyOsd(){
   var actions=document.querySelector('#play.wvLiveMode .wvLiveActions');
   if(!actions)return;
-  REMOVE.forEach(function(id){
+  if(!phone())REMOVE.forEach(function(id){
    var node=document.getElementById(id);
    if(node&&node.parentNode)node.parentNode.removeChild(node);
   });
