@@ -64,7 +64,7 @@ class TouchGuide(unittest.TestCase):
                 user_agent='Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36')
             page.set_default_timeout(12000)
             select_startup_profile(page)
-            page.add_init_script("localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
+            page.add_init_script("localStorage.setItem('wv_device_token',"+json.dumps(self.token)+");localStorage.setItem('wv_native_token',"+json.dumps(self.token)+")")
             page.goto(origin+'/tv')
             expect(page.locator('body')).to_have_class(re.compile('wv-mobile-portrait'))
             page.locator('#mobileNav [data-nav=live]').tap()
