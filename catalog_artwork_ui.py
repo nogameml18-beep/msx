@@ -4,8 +4,12 @@ ARTWORK_QUEUE_SCRIPT = r"""
 (function(global){
  'use strict';
  function create(limit){
-  limit=Math.max(4,Math.min(6,Math.floor(Number(limit)||5)));
-  var waiting=[],active=0,scheduled=false,maxPending=72;
+  limit=Math.max(4,Math.min(8,Math.floor(Number(limit)||6)));
+  /* Antes maxPending=72: rolar a grade criava mais capas visíveis
+     que a fila e as excedentes eram descartadas sem reativação
+     (capa sumida até sair e voltar). 240 absorve a rajada; a
+     prioridade continua protegendo o que está na tela. */
+  var waiting=[],active=0,scheduled=false,maxPending=240;
   function valid(task){
    try{return !task.valid||!!task.valid();}catch(error){return false;}
   }
@@ -98,7 +102,11 @@ ARTWORK_QUEUE_SCRIPT = r"""
   }
   return {offer:offer,image:image};
  }
- global.WvArtworkQueue={create:create,shared:create(5)};
+ /* Concorrência adaptativa: aparelho forte baixa mais capas em
+    paralelo; TV antiga fica em 4 e não trava. */
+ var cores=0;
+ try{cores=Number(global.navigator&&global.navigator.hardwareConcurrency)||0}catch(ignore){}
+ global.WvArtworkQueue={create:create,shared:create(cores>=6?8:cores>=4?6:4)};
 })(window);
 """
 
