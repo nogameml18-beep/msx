@@ -147,6 +147,12 @@ body.wvMsxSeries [data-series-focus=true]{outline:4px solid #fff!important;outli
  .wvSeriesCast button{width:149px}.wvSeriesCast .wvSeriesAvatar{width:104px;height:104px}
 }
 @media(max-height:620px){
+ /* Preserve the compact cast rail on 540p/legacy projectors. The premium
+    base styles above otherwise override the earlier compact dimensions. */
+ .wvSeriesCast button{width:90px;margin-right:9px}
+ .wvSeriesCast .wvSeriesAvatar{width:64px;height:64px}
+ .wvSeriesCast .wvSeriesName{font-size:13px}
+ .wvSeriesCast .wvSeriesCharacter{font-size:11px}
  .wvMsxSeriesTrack .wvSeriesHero{min-height:40vh}
  .wvMsxSeriesTrack #detailSynopsis{font-size:14px}
  .wvMsxSeriesTrack .heroActions button{min-height:40px;font-size:14px}
