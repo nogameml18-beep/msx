@@ -25,7 +25,8 @@ from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
 
 import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, CatalogReuseUnavailable, catalog_storage_error,
-                           playlist_revision_hash, channel_group, clean_provider_text, m3u_epg_sources)
+                           playlist_revision_hash, channel_group, clean_provider_text, m3u_epg_sources,
+                           xtream_xmltv_source)
 from catalog_limits import CatalogStoragePressure, budget, log_limit
 from xtream_index import copy_index, discard_unpublished
 from xtream_direct import XtreamDirect, source_from_m3u
@@ -652,13 +653,32 @@ class CatalogJobs:
             storage,tvg_id,names=channel
             record=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
             sources=json.loads(self.vault.open(record[0],'epg:'+owner+':'+revision)) if record else None
+            if sources is not None and not sources:
+                # Legacy empty marker: an Xtream get.php list imported
+                # before derivation existed still has its own xmltv.php.
+                # Derive from the stored source only; never refetch the list.
+                row=db.execute('SELECT source FROM m3u_refresh_sources WHERE owner=? AND revision=?',
+                               (owner,revision)).fetchone()
+                if row:
+                    derived=xtream_xmltv_source(self.vault.open(row[0],'m3u:'+owner+':'+revision))
+                    if derived:
+                        try:validate_url(derived)
+                        except ValueError:derived=''
+                    if derived:sources=[derived]
         if sources is None and not cached_only:sources=self._recover_guide_sources(owner,revision,storage)
         now=int(time.time() if now is None else now)
         zone=viewer_zone(timezone_name,offset_minutes)
         # Cache a fixed UTC week-shaped window even when consecutive requests
         # have different seconds; slice the real rows to viewer-local days.
         start=(now//86400-1)*86400;end=start+10*86400
-        rows=self.xmltv.get(owner,revision,sources,tvg_id,names,start,end,**({"cached_only":True} if cached_only else {})) if sources else []
+        diagnostics={}
+        rows=self.xmltv.get(owner,revision,sources,tvg_id,names,start,end,diagnostics=diagnostics,
+                            **({"cached_only":True} if cached_only else {})) if sources else []
+        # Safe match diagnosis only: source count, tvg-id, rank. No URL,
+        # credential or programme content ever reaches the log.
+        _LOG.info('epg_match feeds=%s tvg_id=%r rank=%s rows=%s',
+                  diagnostics.get('feeds',0),(tvg_id or '')[:80],
+                  diagnostics.get('rank',0),len(rows))
         if day:return day_schedule(rows,now,zone,day_count)
         return [labels(row,zone) for row in rows if row['end']>now][:8]
 

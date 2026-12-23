@@ -43,6 +43,130 @@ def variant_name(value):
     return result
 
 
+_UF={'ac','al','ap','am','ba','ce','df','es','go','ma','mt','ms','mg','pa',
+     'pb','pr','pe','pi','rj','rn','rs','ro','rr','sc','sp','se','to'}
+_CITY_UF=(('sao paulo','sp'),('rio de janeiro','rj'),('belo horizonte','mg'),
+    ('brasilia','df'),('salvador','ba'),('fortaleza','ce'),('curitiba','pr'),
+    ('porto alegre','rs'),('recife','pe'),('belem','pa'),('manaus','am'),
+    ('goiania','go'),('florianopolis','sc'),('vitoria','es'),('natal','rn'),
+    ('joao pessoa','pb'),('maceio','al'),('teresina','pi'),
+    ('campo grande','ms'),('cuiaba','mt'),('aracaju','se'),
+    ('porto velho','ro'),('rio branco','ac'),('macapa','ap'),
+    ('boa vista','rr'),('palmas','to'),('sao luis','ma'))
+_BRAND_ALIAS={'recordtv':'record','bandtv':'band','redetv':'rede'}
+_ID_NOISE={'br','pt','hd','fhd','uhd','sd','4k','8k','hevc','24h','fonte'}
+
+
+def _canon_tokens(value,*,from_id=False):
+    """Canonical BR channel tokens: city==UF, generic 'tv' dropped,
+    brand aliases folded. Numbered channels (HBO 2) stay distinct."""
+    text=normalized_name(value) if from_id else variant_name(value)
+    tokens=text.split()
+    if from_id:
+        kept=[]
+        for token in tokens:
+            if token in _ID_NOISE:continue
+            if token.isdigit() and kept and kept[-1] in ('h','265','264'):continue
+            if token in ('h','265','264') and len(tokens)>1:continue
+            kept.append(token)
+        tokens=kept
+    joined=' '.join(tokens)
+    for city,uf in _CITY_UF:
+        joined=re.sub(r'(?:^| )'+city+r'(?=$| )',' '+uf,joined)
+    tokens=[_BRAND_ALIAS.get(t,t) for t in joined.split()]
+    if len(tokens)>1 and tokens[-1]=='rio':tokens[-1]='rj'
+    if len(tokens)>1:
+        stripped=[t for t in tokens if t!='tv']
+        if stripped:tokens=stripped
+    return tokens
+
+
+def regional_name(value):
+    return ' '.join(_canon_tokens(value))
+
+
+def base_name(value):
+    tokens=_canon_tokens(value)
+    if len(tokens)>1 and tokens[-1] in _UF:tokens.pop()
+    return ' '.join(tokens)
+
+
+def id_key(value):
+    if not isinstance(value,str):return ''
+    return ' '.join(_canon_tokens(value,from_id=True))
+
+
+def _id_base(value):
+    tokens=id_key(value).split()
+    if len(tokens)>1 and tokens[-1] in _UF:tokens.pop()
+    return ' '.join(tokens)
+
+
+def _region(tokens):
+    return tokens[-1] if tokens and tokens[-1] in _UF else None
+
+
+def _forms(names):
+    names=[n for n in names if isinstance(n,str) and n.strip()]
+    return {
+        'norm':{n for n in map(normalized_name,names) if n},
+        'variant':{n for n in map(variant_name,names) if n},
+        'regional':{n for n in map(regional_name,names) if n},
+        'base':{n for n in map(base_name,names) if n},
+    }
+
+
+def match_rank(tvg_id,names,cid,displays):
+    """Evidence rank for one feed channel; 0 means no safe match.
+
+    Exact ID > case-insensitive ID > ID tokens (Band.br==band-sp forms)
+    > exact name > regional name (Band SP == Band Sao Paulo, Record TV
+    RJ == Record RJ) > quality variant > ID/name cross tokens > base
+    name (Band SP list vs national Band feed) > base ID tokens. A
+    conflicting explicit region (SP requested, RJ candidate) blocks the
+    weak base tiers so a wrong affiliate is never shown.
+    """
+    return _rank(tvg_id,_forms(names),cid,_forms(displays))
+
+
+def _rank(tvg_id,req,cid,cand):
+    tvg_id=tvg_id.strip() if isinstance(tvg_id,str) else ''
+    if tvg_id and cid==tvg_id:return 2
+    if tvg_id and cid and cid.casefold()==tvg_id.casefold():return 1.5
+    req_id,cand_id=id_key(tvg_id),id_key(cid)
+    if req_id and req_id==cand_id:return 1.25
+    if req['norm']&cand['norm']:return 1
+    if req['regional']&cand['regional']:return .75
+    if req['variant']&cand['variant']:return .5
+    if req_id and req_id in cand['regional']:return .45
+    if cand_id and cand_id in req['regional']:return .45
+    req_regions={r for r in (_region(n.split()) for n in req['regional'])}
+    if req_id:req_regions.add(_region(req_id.split()))
+    cand_regions={r for r in (_region(n.split()) for n in cand['regional'])}
+    if cand_id:cand_regions.add(_region(cand_id.split()))
+    req_regions.discard(None);cand_regions.discard(None)
+    if req_regions and cand_regions and not req_regions&cand_regions:return 0
+    if req['base']&cand['base']:return .3
+    req_base,cand_base=_id_base(tvg_id),_id_base(cid)
+    if req_base and req_base in cand['base']:return .25
+    if cand_base and cand_base in req['base']:return .25
+    return 0
+
+
+def _pick(active):
+    """active: {cid:(rank,bucket)}. Highest rank wins; duplicates are
+    ambiguous only when several *active* distinct schedules compete.
+    Identical schedules are the same real programming, not a guess."""
+    if not active:return [],0
+    rank=max(r for r,_ in active.values())
+    winners=[bucket for r,bucket in active.values() if r==rank]
+    if len(winners)>1:
+        signatures=[tuple(sorted((k,v['title']) for k,v in b.items())) for b in winners]
+        if len(set(signatures))>1:return [],0
+    rows=sorted(winners[0].values(),key=lambda row:(row['start'],row['end']))
+    return rows,rank
+
+
 def stamp(value):
     # XMLTV says a missing timezone denotes UTC; never infer the viewer's timezone.
     if not isinstance(value,str):return None
@@ -71,17 +195,16 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
     No external entities, custom entities, or DTD downloads are allowed.
     """
     tvg_id=tvg_id.strip() if isinstance(tvg_id,str) else ''
-    variants={n for n in map(variant_name,names) if n}
-    names={n for n in map(normalized_name,names) if n}
+    req=_forms(names)
     parser=expat.ParserCreate()
     parser.ExternalEntityRefHandler=lambda *args:1  # never retrieve external resources
     def reject(*args):raise ValueError('Entidade XMLTV não permitida')
     parser.EntityDeclHandler=reject
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     depth=0; root=False; current=None; capture=None; channel_count=0
-    aliases=set(); relaxed=set(); ci_aliases=set(); declared_exact=False; exact={}; candidates={}
+    candidates={}  # cid -> [rank, {(start,end): row}]
     def opening(tag, attrs):
-        nonlocal depth,root,current,capture,channel_count,declared_exact
+        nonlocal depth,root,current,capture,channel_count
         depth+=1
         if depth>32:raise ValueError('XMLTV profundo demais')
         if depth==1:
@@ -91,12 +214,13 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             channel_count+=1
             if channel_count>MAX_CHANNELS:raise ValueError('Limite do XMLTV atingido')
             cid=attrs.get('id','')[:512].strip()
-            if cid and cid==tvg_id:declared_exact=True
-            elif cid and tvg_id and cid.casefold()==tvg_id.casefold():ci_aliases.add(cid)
             current={'channel':cid,'names':[]}
         elif depth==2 and tag=='programme':
             cid=attrs.get('channel','').strip()
-            if cid and (sink is not None and sink.enabled or cid==tvg_id or cid in aliases or cid in relaxed or cid in ci_aliases):
+            if cid and cid not in candidates and len(candidates)<256:
+                rank=_rank(tvg_id,req,cid,_forms([]))
+                if rank:candidates[cid]=[rank,{}]
+            if cid and (sink is not None and sink.enabled or cid in candidates):
                 first,last=stamp(attrs.get('start')),stamp(attrs.get('stop'))
                 if first and last and first<last and first<end and last>start:
                     current={'channel':cid,'start':first,'end':last,'title':'','description':''}
@@ -118,15 +242,15 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             cid=current['channel']
             if tag=='channel' and cid:
                 if sink is not None:sink.channel(cid,current['names'])
-                if any(normalized_name(n) in names for n in current['names']):
-                    if len(aliases)<3:aliases.add(cid)
-                if any(variant_name(n) in variants for n in current['names']):
-                    if len(relaxed)<3:relaxed.add(cid)
+                rank=_rank(tvg_id,req,cid,_forms(current['names']))
+                if rank and (cid in candidates or len(candidates)<256):
+                    entry=candidates.setdefault(cid,[rank,{}])
+                    entry[0]=max(entry[0],rank)
             elif tag=='programme' and current['title']:
                 row={k:current[k] for k in ('title','description','start','end')}
                 if sink is not None:sink.programme(cid,row)
-                if cid==tvg_id or cid in aliases or cid in relaxed or cid in ci_aliases:
-                    bucket=exact if cid==tvg_id else candidates.setdefault(cid,{})
+                if cid in candidates:
+                    bucket=candidates[cid][1]
                     key=(current['start'],current['end'])
                     if len(bucket)>=MAX_PROGRAMMES and key not in bucket:raise ValueError('Limite de programação XMLTV atingido')
                     bucket.setdefault(key,row)
@@ -166,24 +290,9 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
     except (expat.ExpatError,zlib.error):raise ValueError('XMLTV inválido') from None
     if not root:raise ValueError('XMLTV inválido')
     # An exact ID declared without programmes in the window must not
-    # suppress the name fallback (common provider shape: programmes
-    # live under a sibling ID). Among duplicate names, only a single
-    # candidate that actually has programmes may win; several active
-    # distinct schedules stay ambiguous and return empty.
-    def pick(cids,unique=True):
-        active=[cid for cid in cids if candidates.get(cid)]
-        if unique and len(cids)!=1:return None
-        return candidates[active[0]] if len(active)==1 else None
-    rank=0; chosen={}
-    if exact:
-        rank,chosen=2,exact
-    else:
-        for cids,value,unique in ((ci_aliases,1.5,False),(aliases,1,True),(relaxed,.5,True)):
-            found=pick(cids,unique)
-            if found is not None:
-                rank,chosen=value,found
-                break
-    rows=sorted(chosen.values(),key=lambda row:(row['start'],row['end']))
+    # suppress weaker evidence (common provider shape: programmes live
+    # under a sibling ID); _pick only considers active candidates.
+    rows,rank=_pick({cid:(r,bucket) for cid,(r,bucket) in candidates.items() if bucket})
     return (rows,rank) if with_match else rows
 
 
@@ -242,9 +351,14 @@ class FeedIndex:
         self.db.execute('PRAGMA cache_size=-2048')
         self.db.execute('PRAGMA max_page_count='+str(FEED_INDEX_BYTES//4096))
         self.db.executescript('''
-            CREATE TABLE channels(cid TEXT PRIMARY KEY) WITHOUT ROWID;
-            CREATE TABLE names(name TEXT,variant TEXT,cid TEXT,PRIMARY KEY(name,cid)) WITHOUT ROWID;
+            CREATE TABLE channels(cid TEXT PRIMARY KEY,idkey TEXT,idbase TEXT) WITHOUT ROWID;
+            CREATE INDEX channel_idkey_idx ON channels(idkey,cid);
+            CREATE INDEX channel_idbase_idx ON channels(idbase,cid);
+            CREATE TABLE names(name TEXT,variant TEXT,regional TEXT,base TEXT,cid TEXT,
+                PRIMARY KEY(name,cid)) WITHOUT ROWID;
             CREATE INDEX variant_name_idx ON names(variant,cid);
+            CREATE INDEX regional_name_idx ON names(regional,cid);
+            CREATE INDEX base_name_idx ON names(base,cid);
             CREATE TABLE programmes(cid TEXT,start INTEGER,end INTEGER,title TEXT,description TEXT,
                 PRIMARY KEY(cid,start,end)) WITHOUT ROWID;
         ''')
@@ -252,8 +366,9 @@ class FeedIndex:
 
     def channel(self,cid,names):
         if not self.enabled:return
-        self.channel_rows.append((cid,))
-        self.name_rows.extend((normalized_name(n),variant_name(n),cid) for n in names if normalized_name(n))
+        self.channel_rows.append((cid,id_key(cid),_id_base(cid)))
+        self.name_rows.extend((normalized_name(n),variant_name(n),regional_name(n),base_name(n),cid)
+                              for n in names if normalized_name(n))
         if len(self.channel_rows)>=500 or len(self.name_rows)>=1000:self.flush()
 
     def programme(self,cid,row):
@@ -264,8 +379,8 @@ class FeedIndex:
     def flush(self):
         if not self.enabled:return
         try:
-            self.db.executemany('INSERT OR IGNORE INTO channels VALUES (?)',self.channel_rows)
-            self.db.executemany('INSERT OR IGNORE INTO names VALUES (?,?,?)',self.name_rows)
+            self.db.executemany('INSERT OR IGNORE INTO channels VALUES (?,?,?)',self.channel_rows)
+            self.db.executemany('INSERT OR IGNORE INTO names VALUES (?,?,?,?,?)',self.name_rows)
             self.db.executemany('INSERT OR IGNORE INTO programmes VALUES (?,?,?,?,?)',self.programme_rows)
             self.db.commit()
         except sqlite3.Error:
@@ -291,35 +406,45 @@ class FeedIndex:
 
     def lookup(self,tvg_id,names):
         tvg_id=tvg_id.strip() if isinstance(tvg_id,str) else ''
-        variants={n for n in map(variant_name,names) if n}
-        names={n for n in map(normalized_name,names) if n}
+        req=_forms(names)
         with closing(sqlite3.connect(self.path)) as db:
             def rows_for(cid):
                 return [dict(zip(('start','end','title','description'),row)) for row in db.execute(
                     'SELECT start,end,title,description FROM programmes WHERE cid=? ORDER BY start,end LIMIT ?',(cid,MAX_PROGRAMMES))]
+            # Gather every channel that could reach a positive rank, then
+            # score with the same rules as the streaming parser.
+            found=set()
+            def collect(sql,values):
+                values=[v for v in values if v]
+                if not values:return
+                found.update(row[0] for row in db.execute(
+                    sql.format(','.join('?' for _ in values)),tuple(values)))
             if tvg_id:
-                rows=rows_for(tvg_id)
-                if rows:return rows,2
-                # Case-insensitive ID below exact; declared-but-empty
-                # exact ID falls through to name matching.
-                ci=[row[0] for row in db.execute(
-                    'SELECT DISTINCT cid FROM programmes WHERE lower(cid)=lower(?) LIMIT 3',(tvg_id,))]
-                active=[cid for cid in ci if cid!=tvg_id]
-                if len(active)==1:
-                    rows=rows_for(active[0])
-                    if rows:return rows,1.5
-            def matches(field,values):
-                if not values:return []
-                return [row[0] for row in db.execute('SELECT DISTINCT cid FROM names WHERE '+field+' IN ('+','.join('?' for _ in values)+') LIMIT 4',tuple(values))]
-            for field,values,rank in (('name',names,1),('variant',variants,.5)):
-                found=matches(field,values)
-                # Duplicate names stay ambiguous (never guess a grade).
-                active=[cid for cid in found if db.execute(
-                    'SELECT 1 FROM programmes WHERE cid=? LIMIT 1',(cid,)).fetchone()]
-                if len(found)==1 and len(active)==1:
-                    rows=rows_for(active[0])
-                    if rows:return rows,rank
-            return [],0
+                collect('SELECT cid FROM channels WHERE cid IN ({})',[tvg_id])
+                found.update(row[0] for row in db.execute(
+                    'SELECT DISTINCT cid FROM programmes WHERE lower(cid)=lower(?) LIMIT 8',(tvg_id,)))
+                collect('SELECT cid FROM channels WHERE idkey IN ({})',[id_key(tvg_id)])
+                collect('SELECT cid FROM channels WHERE idbase IN ({})',[_id_base(tvg_id)])
+                collect('SELECT DISTINCT cid FROM names WHERE regional IN ({})',[id_key(tvg_id)])
+                collect('SELECT DISTINCT cid FROM names WHERE base IN ({})',[_id_base(tvg_id)])
+            for field in ('name','variant','regional','base'):
+                collect('SELECT DISTINCT cid FROM names WHERE '+field+' IN ({}) LIMIT 300',
+                        req['norm' if field=='name' else field])
+            collect('SELECT cid FROM channels WHERE idkey IN ({}) LIMIT 300',req['regional'])
+            collect('SELECT cid FROM channels WHERE idbase IN ({}) LIMIT 300',req['base'])
+            if len(found)>300:return [],0
+            active={}
+            for cid in found:
+                forms={'norm':set(),'variant':set(),'regional':set(),'base':set()}
+                for name,variant,regional,base in db.execute(
+                        'SELECT name,variant,regional,base FROM names WHERE cid=?',(cid,)):
+                    forms['norm'].add(name);forms['variant'].add(variant)
+                    forms['regional'].add(regional);forms['base'].add(base)
+                rank=_rank(tvg_id,req,cid,forms)
+                if not rank:continue
+                rows=rows_for(cid)
+                if rows:active[cid]=(rank,{(r['start'],r['end']):r for r in rows})
+            return _pick(active)
 
 
 class XmltvGuide:
@@ -431,13 +556,17 @@ class XmltvGuide:
                 self.pending.pop(flight).set()
         return ([],0) if stale else (rows,rank)
 
-    def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False):
+    def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False,diagnostics=None):
+        # diagnostics (optional dict) receives only safe match metadata:
+        # feed count, tvg-id presence and rank. Never a feed URL.
         fallback=[];fallback_rank=0
         for feed in feeds[:MAX_FEEDS]:
             rows,rank=self._lookup(owner,revision,feed,tvg_id,names,start,end,cached_only=cached_only)
-            if rank==2 and rows:
-                return [dict(row) for row in rows]
             if rank>fallback_rank and rows:
                 fallback,fallback_rank=rows,rank
-                if rank>=1.5:return [dict(row) for row in rows]
+                if rank>=1.5:break
+        if diagnostics is not None:
+            diagnostics.update(feeds=len(feeds[:MAX_FEEDS]),
+                tvg_id=bool(isinstance(tvg_id,str) and tvg_id.strip()),
+                rank=fallback_rank,rows=len(fallback))
         return [dict(row) for row in fallback]
