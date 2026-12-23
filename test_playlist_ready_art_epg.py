@@ -123,6 +123,13 @@ class ListWarmTests(unittest.TestCase):
                 self.assertIn(declared,jobs._direct_guide_feeds('OWNER','rev',config))
                 self.assertEqual(calls.count(original),1)
                 self.assertEqual(calls.count(declared),1)
+                # Simulate a converted catalogue from before the new metadata
+                # table. Reconstruct only the already-authorized get.php header.
+                with jobs.store.connect() as db:
+                    db.execute('DELETE FROM catalog_direct_epg WHERE owner=?',('OWNER',))
+                original=original+'&output=mpegts'
+                self.assertIn(declared,jobs._warm_direct_sources('OWNER','rev',config,lambda:True))
+                self.assertEqual(calls.count(original),1)
                 item={'id':'1','name':'Canal 1','category_name':'TV','_provider_metadata':{'tvg_id':'ch1'}}
                 with patch.object(jobs.direct,'resolve_item',return_value=item),patch.object(jobs.direct,'_cached') as api:
                     result=jobs.direct.epg('OWNER','rev',config,'1','1',now=now)

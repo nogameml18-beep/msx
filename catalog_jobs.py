@@ -681,6 +681,19 @@ class CatalogJobs:
     def _warm_direct_sources(self,owner,revision,source,valid):
         with self.store.connect() as db:
             row=db.execute('SELECT source,feeds FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+        if row is None and valid():
+            # Existing Xtream-optimized M3U revisions predate the original
+            # header field. Their registered get.php account can expose the
+            # same guide; recover just the standard header, never the list.
+            legacy=source['base']+'/get.php?'+urlencode({**source['auth'],
+                    'type':'m3u_plus','output':source.get('output') or 'mpegts'})
+            with self.store.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                active=self._active(db,owner)
+                if active and active['id']==revision:
+                    db.execute('INSERT OR IGNORE INTO catalog_direct_epg VALUES (?,?,?,NULL)',
+                        (owner,revision,self.vault.seal(legacy,'direct-guide:'+owner+':'+revision)))
+                    row=db.execute('SELECT source,feeds FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,revision)).fetchone()
         if row and row[1] is None and valid():
             original=self.vault.open(row[0],'direct-guide:'+owner+':'+revision)
             try:
