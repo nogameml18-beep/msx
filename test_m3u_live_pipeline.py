@@ -72,4 +72,16 @@ class LivePipelineTests(unittest.TestCase):
         result=unittest.TestResult();case.run(result)
         self.assertTrue(result.wasSuccessful(),str(result.errors+result.failures))
 
+    def test_native_alias_and_relay_http_regressions(self):
+        from test_login_alias_cliente import LoginAliasTests
+        from test_tv_https_relay import TvHttpsRelayTests
+        for case in (
+            LoginAliasTests('test_bound_alias_reuses_authorized_catalog_without_upstream_probe'),
+            LoginAliasTests('test_alias_login_both_modes_and_lifecycle'),
+            TvHttpsRelayTests('test_extensionless_ts_and_hls_relay_with_relative_redirects'),
+            TvHttpsRelayTests('test_unexpected_ts_transport_failure_logs_only_safe_stage_and_class'),
+        ):
+            result=unittest.TestResult();case.run(result)
+            self.assertTrue(result.wasSuccessful(),str(result.errors+result.failures))
+
 if __name__=='__main__':unittest.main()
