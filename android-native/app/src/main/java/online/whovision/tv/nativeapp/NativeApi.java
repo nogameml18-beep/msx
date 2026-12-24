@@ -15,6 +15,15 @@ final class NativeApi {
     interface Transport { JSONObject call(String path, JSONObject body, String bearer) throws Exception; }
     static final class ApiError extends IOException {
         final int status; final String state,errorCode,serverMessage;final int upstream;
+        // Activation diagnostics (counts only, never credentials): lets the
+        // login screen tell the truth about a linked/indexing playlist.
+        String playlistStatus="";long itemsCount=0;boolean playlistLinked=false;
+        ApiError withPlaylist(JSONObject status){
+            playlistStatus=status.optString("playlist_status");
+            itemsCount=status.optLong("items_count");
+            playlistLinked=status.optBoolean("playlist_linked")||itemsCount>0
+                ||"ready_partial".equals(playlistStatus)||"ready_complete".equals(playlistStatus);
+            return this;}
         ApiError(int status,String state){this(status,state,"","",0);}
         ApiError(int status,String state,String errorCode){this(status,state,errorCode,"",0);}
         ApiError(int status,String state,String errorCode,String serverMessage,int upstream){
@@ -67,8 +76,8 @@ final class NativeApi {
         String parentalGrant(){return parentalUnlocked()?parentalGrant:"";}
         boolean parentalFilter(){return !parentalUnlocked();}
         Session(String token, JSONObject status) throws IOException {
-            if(!BEARER.matcher(token).matches())throw new ApiError(401,"invalid");if(!"active".equals(status.optString("status")))throw new ApiError(403,status.optString("status","blocked"));
-            if(!status.optBoolean("catalog_v3") || status.optBoolean("playlist_detached") || status.optString("revision").isEmpty())throw new ApiError(409,"waiting");
+            if(!BEARER.matcher(token).matches())throw new ApiError(401,"invalid");if(!"active".equals(status.optString("status")))throw new ApiError(403,status.optString("status","blocked")).withPlaylist(status);
+            if(!status.optBoolean("catalog_v3") || status.optBoolean("playlist_detached") || status.optString("revision").isEmpty())throw new ApiError(409,"waiting").withPlaylist(status);
             String m=status.optString("catalog_mode");if(!m.equals("xtream")&&!m.equals("m3u"))throw new IOException("Catálogo incompatível");
             this.token=token;this.revision=status.optString("revision");this.mode=m;this.code=status.optString("code");this.playlist=status.optString("playlist_id");this.expires=status.optLong("expires");
         }

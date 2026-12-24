@@ -15,6 +15,16 @@ public class NativeApiTest {
         try{new NativeApi.Session(TOKEN,NativeApi.json("status","active","catalog_v3",true,"revision","r","catalog_mode","m3u","playlist_detached",true));fail("detached accepted");}catch(java.io.IOException expected){}
         try{new NativeApi((p,b,t)->{fail("bad identity sent");return null;}).open("bad");fail("bad MAC");}catch(java.io.IOException expected){}
     }
+    @Test public void pendingWithLinkedPlaylistCarriesDiagnostics() throws Exception {
+        try{new NativeApi.Session(TOKEN,NativeApi.json("status","pending","playlist_linked",true,
+            "playlist_status","ready_partial","items_count",115000));fail("pending accepted");}
+        catch(NativeApi.ApiError e){
+            assertEquals("pending",e.state);assertTrue(e.playlistLinked);
+            assertEquals("ready_partial",e.playlistStatus);assertEquals(115000,e.itemsCount);}
+        try{new NativeApi.Session(TOKEN,NativeApi.json("status","active","catalog_v3",false));
+            fail("waiting accepted");}
+        catch(NativeApi.ApiError e){assertEquals("waiting",e.state);assertFalse(e.playlistLinked);}
+    }
     @Test public void choosesOnlyRealRankedReferences() throws Exception {
         JSONArray rows=new JSONArray().put(NativeApi.json("id","2","name","Second")).put(NativeApi.json("id","1","name","First")).put(NativeApi.json("id","3","adult",true));JSONObject payload=NativeApi.json("items",rows,"shelves",NativeApi.json("top",new JSONArray().put("1").put("3").put("2").put("missing")));
         JSONArray ranked=NativeApi.ranked(payload,"top");assertEquals(2,ranked.length());assertEquals("First",ranked.getJSONObject(0).getString("name"));assertEquals("Second",ranked.getJSONObject(1).getString("name"));assertEquals(0,NativeApi.ranked(payload,"hero_candidates").length());
