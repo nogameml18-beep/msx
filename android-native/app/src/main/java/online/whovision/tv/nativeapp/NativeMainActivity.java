@@ -57,7 +57,10 @@ public final class NativeMainActivity extends Activity {
     private final android.util.LruCache<String,JSONObject> pages=new android.util.LruCache<>(4);private JSONObject[] cachedHome;
     private void clearCatalogCache(){pages.evictAll();cachedHome=null;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
     private String pageKey(String family,String category,String key,String q,int page){return new JSONArray().put(session.revision).put(family).put(category).put(key).put(q).put(page).toString();}
-    private LinearLayout root,mainArea,nav;private TextView message;private GridView grid;private JSONArray data=new JSONArray();
+    private LinearLayout root,mainArea,nav;private TextView message;private boolean activationVisible=false;
+    // While the login screen is up, re-check activation/list readiness so
+    // panel linking + activation opens the app by itself, fields intact.
+    private final Runnable activationPoll=new Runnable(){public void run(){if(session==null&&activationVisible&&!busy&&!isFinishing())connect(false,true);}};private GridView grid;private JSONArray data=new JSONArray();
     private boolean collectionOpen=false;private JSONObject livePreviewItem;private TextView livePreviewGuide,livePreviewTitle;private ImageView livePreviewArt;private android.widget.ProgressBar livePreviewBar;private Button livePreviewWatch;
     private final String[] tabs={"home","live","movie","series","sport"};private final String[] labels={"Início","Ao vivo","Filmes","Séries","Futebol"};
     private final String[] tabIcons={"⌂","▶","▣","☰","⚽"};
@@ -111,7 +114,7 @@ public final class NativeMainActivity extends Activity {
         v.setOnClickListener(x->click.run());return v;
     }
     private void showActivation(String state){
-        buildRoot();
+        activationVisible=true;main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
         ScrollView scroll=new ScrollView(this);LinearLayout box=linear(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);box.setPadding(dp(6),dp(10),dp(6),dp(16));
         scroll.addView(box);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -196,19 +199,39 @@ public final class NativeMainActivity extends Activity {
                     else if("username".equals(failure.focus))username.requestFocus();
                     else if("password".equals(failure.focus))password.requestFocus();
                     else submit.requestFocus();
+                    main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);
                 });
             }
         });
     }
-    private void connect(boolean explicit){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;clearCatalogCache();store.resume();store.save(done.token);images.scope(done.token+"|"+done.revision+"|principal");tab="home";category="";query="";showShell();load();refreshProfiles(true);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;images.clear();showActivation(state);});}});}
+    private void connect(boolean explicit){connect(explicit,false);}
+    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.save(done.token);images.scope(done.token+"|"+done.revision+"|principal");tab="home";category="";query="";showShell();load();refreshProfiles(true);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
     private void verifySession(){
         final NativeApi.Session previous=session;if(previous==null||validatingSession)return;validatingSession=true;
         io.submit(()->{try{NativeApi.Session next=api.status(mac,previous.token,false);main.post(()->{validatingSession=false;if(session!=previous||isFinishing())return;if(!previous.revision.equals(next.revision)||!previous.mode.equals(next.mode)){
             generation++;busy=false;refreshingPlaylist=false;session=next;clearCatalogCache();profiles=null;profile="principal";images.scope(next.token+"|"+next.revision+"|principal");tab="home";category="";categoryKey="";categoryName="Todos";query="";after=0;showShell();load();refreshProfiles(true);
         }});}catch(NativeApi.ApiError e){main.post(()->{validatingSession=false;if(session!=previous||isFinishing())return;if(e.status==401||e.status==403||e.status==409){generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.clear();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));}});}catch(Exception e){main.post(()->validatingSession=false);}});
     }
-    private String activationMessage(Exception e){if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;switch(a.state){case "expired":return "Licença vencida. Consulte o painel.";case "blocked":return "Dispositivo bloqueado no painel.";case "pending":return "Aguardando ativação no painel.";case "waiting":return "Aguardando lista de reprodução.";}if(a.status==404)return "MAC ainda não vinculado. Ative no painel.";if(a.status==429)return "Aguarde alguns instantes antes de consultar novamente.";}return "Não foi possível confirmar o acesso ou a lista. Verifique a conexão e tente de novo.";}
-    private void showShell(){buildRoot();LinearLayout header=linear(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);LinearLayout name=linear(LinearLayout.VERTICAL);brand(name);name.addView(text(tv?"Cinema • TV":"Cinema",12,MUTED,false));header.addView(name,new LinearLayout.LayoutParams(0,-2,1));Button global=button("⌕",false,this::globalSearchDialog);global.setContentDescription("Buscar em todo o catálogo");global.setTextSize(tv?14:12);global.setPadding(dp(5),dp(3),dp(5),dp(3));header.addView(global,new LinearLayout.LayoutParams(dp(tv?84:64),dp(48)));String profileLabel=profiles==null?"Perfil / ajustes":profiles.names.get(profile);Button profileButton=button("⚙  "+profileLabel,false,this::settings);profileButton.setTextSize(tv?16:widthDp()<350?11:13);profileButton.setMaxWidth(dp(tv?190:widthDp()<350?95:122));profileButton.setSingleLine(true);profileButton.setEllipsize(TextUtils.TruncateAt.END);profileButton.setContentDescription("Perfil e ajustes · "+profileLabel);header.addView(profileButton);root.addView(header);gap(root,10);
+    private boolean activationRetryable(Exception e){
+        if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
+            return "pending".equals(a.state)||"waiting".equals(a.state)||a.status==404||a.status==429||a.status>=500;}
+        return true;}
+    private String activationMessage(Exception e){
+        if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
+            String items=a.itemsCount>0?" ("+String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",a.itemsCount)+" itens"+("ready_partial".equals(a.playlistStatus)?", prévia disponível, indexando em segundo plano":"")+")":"";
+            switch(a.state){
+                case "expired":return "Licença vencida. Consulte o painel ou entre com código do provedor, usuário e senha.";
+                case "blocked":return "Dispositivo bloqueado no painel.";
+                case "pending":
+                    if(a.playlistLinked)return "Lista vinculada a este aparelho"+items+". Falta ativar a licença no painel — assim que ativar, o app entra sozinho. Ou entre com código do provedor, usuário e senha.";
+                    return "Aguardando ativação no painel. Assim que ativar, o app entra sozinho.";
+                case "waiting":
+                    if(a.playlistLinked)return "Lista vinculada"+items+", preparando o catálogo. O app entra sozinho quando ficar pronta.";
+                    return "Aguardando lista de reprodução. Vincule uma lista no painel ou entre com código do provedor, usuário e senha.";}
+            if(a.status==404)return "MAC ainda não vinculado. Vincule no painel ou entre com código do provedor, usuário e senha — o app entra sozinho ao vincular.";
+            if(a.status==429)return "Aguarde alguns instantes; verificando novamente sozinho…";}
+        return "Não foi possível confirmar o acesso ou a lista. Verificando novamente sozinho…";}
+    private void showShell(){activationVisible=false;main.removeCallbacks(activationPoll);buildRoot();LinearLayout header=linear(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);LinearLayout name=linear(LinearLayout.VERTICAL);brand(name);name.addView(text(tv?"Cinema • TV":"Cinema",12,MUTED,false));header.addView(name,new LinearLayout.LayoutParams(0,-2,1));Button global=button("⌕",false,this::globalSearchDialog);global.setContentDescription("Buscar em todo o catálogo");global.setTextSize(tv?14:12);global.setPadding(dp(5),dp(3),dp(5),dp(3));header.addView(global,new LinearLayout.LayoutParams(dp(tv?84:64),dp(48)));String profileLabel=profiles==null?"Perfil / ajustes":profiles.names.get(profile);Button profileButton=button("⚙  "+profileLabel,false,this::settings);profileButton.setTextSize(tv?16:widthDp()<350?11:13);profileButton.setMaxWidth(dp(tv?190:widthDp()<350?95:122));profileButton.setSingleLine(true);profileButton.setEllipsize(TextUtils.TruncateAt.END);profileButton.setContentDescription("Perfil e ajustes · "+profileLabel);header.addView(profileButton);root.addView(header);gap(root,10);
         nav=linear(LinearLayout.HORIZONTAL);int activeNav=0;for(int i=0;i<tabs.length;i++){final String t=tabs[i];Button b=button(tabIcons[i]+"  "+labels[i],tab.equals(t),()->switchTab(t));b.setId(View.generateViewId());if(tab.equals(t))activeNav=i;b.setTextSize(tv?16:widthDp()<360?11:12);b.setPadding(dp(2),dp(4),dp(2),dp(4));b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);b.setContentDescription(labels[i]);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(2),0,dp(2),0);nav.addView(b,p);}if(tv){root.addView(nav);for(int i=0;i<nav.getChildCount();i++){View child=nav.getChildAt(i);child.setNextFocusLeftId(nav.getChildAt(Math.max(0,i-1)).getId());child.setNextFocusRightId(nav.getChildAt(Math.min(nav.getChildCount()-1,i+1)).getId());}nav.getChildAt(activeNav).requestFocus();}mainArea=linear(LinearLayout.VERTICAL);root.addView(mainArea,new LinearLayout.LayoutParams(-1,0,1));if(!tv)root.addView(nav);}
     private void switchTab(String next){if(session==null)return;collectionOpen=false;generation++;busy=false;if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;categories=new JSONArray();}showShell();load();}
     private void refreshProfiles(boolean choose){
@@ -794,5 +817,5 @@ public final class NativeMainActivity extends Activity {
         if(collectionOpen){collectionOpen=false;showShell();load();return;}
         if(session!=null&&!query.isEmpty()){query="";after=0;showShell();load();return;}
         if(session!=null&&!tab.equals("home")){switchTab("home");return;}new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();}
-    @Override protected void onDestroy(){generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);io.shutdownNow();guideIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);io.shutdownNow();guideIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }
