@@ -9,30 +9,48 @@ import java.util.regex.Pattern;
 
 /** Groups authorized provider rows; never invents a stream or changes its reference. */
 final class NativeLiveGroups {
-    private static final Pattern QUALITY=Pattern.compile("(?iu)(?:[\\s|_·:/-]+|\\s*\\[|\\s*\\()((?:4K|UHD|FHD|FULL\\s*HD|HD|SD|(?:2160|1080|720|576|480|360)[PI]?))(?:\\s*[\\])])?\\s*$");
-    private static final Pattern PREFIX=Pattern.compile("(?iu)^\\s*(?:\\[(4K|UHD|FHD|FULL\\s*HD|HD|SD|1080P|720P)\\]|\\((4K|UHD|FHD|FULL\\s*HD|HD|SD|1080P|720P)\\)|(4K|UHD|FHD|FULL\\s*HD|HD|SD|1080P|720P)\\s*[|:·-])\\s*");
+    private static final String TECH="(?:FULL[\\s-]*HD|ULTRA[\\s-]*HD|(?:2160|1440|1080|720|576|540|480|360|240)\\s*[PI]|(?:4K|UHD|QHD|FHD|HD|SD)(?:26[45]|[1-9][0-9]?|[¹²³⁴⁵⁶⁷⁸⁹])?|H[. -]?26[45]|HEVC|AVC|(?:24|25|30|50|60)\\s*FPS|BACKUP|ALT)";
+    private static final Pattern TAIL=Pattern.compile("(?iu)(?:^|[\\s|:/._-]+)("+TECH+")(?:\\s*[*★☆]+)?$");
+    private static final Pattern LEAD=Pattern.compile("(?iu)^("+TECH+")(?=$|[\\s|:/,._+\\-])");
+    private static final Pattern WRAP=Pattern.compile("(?:\\[([^\\[\\]]+)\\]|\\(([^()]+)\\))(?:\\s*[*★☆]+)?$");
     private final LinkedHashMap<String,JSONObject> groups=new LinkedHashMap<>();
     final JSONArray items=new JSONArray();
-    static String quality(JSONObject item){
-        String raw=item.optString("name","").trim();Matcher m=QUALITY.matcher(raw);String value=null;if(m.find())value=m.group(1);else{Matcher prefix=PREFIX.matcher(raw);if(prefix.find())for(int i=1;i<=3;i++)if(prefix.group(i)!=null){value=prefix.group(i);break;}}if(value==null)return "Original";
-        String q=value.toUpperCase(Locale.ROOT).replaceAll("\\s+","");
-        if(q.equals("4K")||q.equals("UHD")||q.startsWith("2160"))return "4K / UHD";
-        if(q.equals("FHD")||q.equals("FULLHD")||q.startsWith("1080"))return "Full HD";
-        if(q.equals("HD")||q.startsWith("720"))return "HD";
-        if(q.equals("SD")||q.startsWith("576")||q.startsWith("480"))return "SD";
-        return q;
+    private static final class Parsed {String base;final java.util.ArrayList<String> tags=new java.util.ArrayList<>();}
+    private static void tag(Parsed q,String value){
+        String t=value.toUpperCase(Locale.ROOT).replaceAll("[.\\s-]","");
+        if("FULLHD".equals(t))t="FHD";else if("ULTRAHD".equals(t))t="UHD";else if("HEVC".equals(t))t="H265";else if("AVC".equals(t))t="H264";
+        for(int i=0;i<9;i++)t=t.replace("¹²³⁴⁵⁶⁷⁸⁹".substring(i,i+1),String.valueOf(i+1));
+        if(!q.tags.contains(t))q.tags.add(0,t);
     }
-    static String name(JSONObject item){
-        if(item==null)return "Canal";
-        String n=item.optString("_wv_channel_name",item.optString("name","Canal")).trim();
-        n=PREFIX.matcher(n).replaceFirst("");Matcher m=QUALITY.matcher(n);while(m.find()){n=n.substring(0,m.start()).trim();m=QUALITY.matcher(n);}
-        return n.isEmpty()?item.optString("name","Canal"):n;
+    private static Parsed parse(String input){
+        Parsed q=new Parsed();String source=input==null?"":input.trim().replaceAll("\\s+"," "),base=source;
+        while(!base.isEmpty()){
+            Matcher w=WRAP.matcher(base);
+            if(w.find()){
+                String inner=(w.group(1)==null?w.group(2):w.group(1)).trim();
+                java.util.ArrayList<String> pieces=new java.util.ArrayList<>();
+                while(!inner.isEmpty()){Matcher lead=LEAD.matcher(inner);if(!lead.find())break;pieces.add(lead.group(1));inner=inner.substring(lead.end()).replaceFirst("^[\\s|:/,._+\\-]+","");}
+                if(inner.isEmpty()&&!pieces.isEmpty()){for(int k=pieces.size()-1;k>=0;k--)tag(q,pieces.get(k));base=base.substring(0,w.start()).replaceFirst("[\\s|:/._-]+$","");continue;}
+            }
+            Matcher tail=TAIL.matcher(base);if(!tail.find())break;
+            tag(q,tail.group(1));base=base.substring(0,tail.start()).replaceFirst("[\\s|:/._-]+$","");
+        }
+        // Accept leading technical labels only when explicitly separated or bracketed.
+        Matcher prefix=Pattern.compile("(?iu)^\\s*(?:\\[("+TECH+")\\]|\\(("+TECH+")\\)|("+TECH+")\\s*[|:·-])\\s*").matcher(base);
+        if(prefix.find()){for(int i=1;i<=3;i++)if(prefix.group(i)!=null){tag(q,prefix.group(i));break;}base=base.substring(prefix.end()).trim();}
+        q.base=base.isEmpty()?source:base;return q;
     }
-    static String key(JSONObject item){
-        String category=item.optString("category_name",item.optString("group",item.optString("category","")));
-        return category.trim().toLowerCase(Locale.ROOT)+"|"+name(item).replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
+    static String quality(JSONObject item){if(item==null)return "Sem rótulo";Parsed q=parse(item.optString("name",""));return q.tags.isEmpty()?"Sem rótulo":androidTextJoin(q.tags);}
+    private static String androidTextJoin(java.util.List<String> labels){StringBuilder s=new StringBuilder();for(String l:labels){if(s.length()>0)s.append(" · ");s.append(l);}return s.toString();}
+    static String name(JSONObject item){if(item==null)return "Canal";return parse(item.optString("_wv_channel_name",item.optString("name","Canal"))).base;}
+    static String baseKey(JSONObject item){
+        String station=item.optString("station_key","").trim();
+        String raw=station.isEmpty()?name(item):parse(station).base;
+        return java.text.Normalizer.normalize(raw,java.text.Normalizer.Form.NFC).replaceAll("\\s+"," ").toLowerCase(Locale.ROOT).replaceAll("(^|[^a-z0-9])0+(\\d+)(?=$|[^a-z0-9])","$1$2");
     }
-    private static String identity(JSONObject row){
+    static String key(JSONObject item){return baseKey(item);}
+    static boolean sameStation(JSONObject a,JSONObject b){return a!=null&&b!=null&&(baseKey(a).equals(baseKey(b))||parse(a.optString("name")).base.equalsIgnoreCase(parse(b.optString("name")).base));}
+    static String identity(JSONObject row){
         return row.has("seq")?"m:"+row.optString("seq"):"x:"+row.optString("category")+":"+row.optString("id");
     }
     static JSONArray variants(JSONObject item){

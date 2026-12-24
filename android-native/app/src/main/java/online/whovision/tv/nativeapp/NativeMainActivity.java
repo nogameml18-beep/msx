@@ -49,6 +49,7 @@ public final class NativeMainActivity extends Activity {
     // Details and Home get their own executors: a stuck EPG/metadata call
     // on the shared single thread used to queue the synopsis forever.
     private final ExecutorService detailsIo=Executors.newSingleThreadExecutor();
+    private final ExecutorService artworkIo=Executors.newFixedThreadPool(4);private final android.util.LruCache<String,java.util.List<String>> fallbackArt=new android.util.LruCache<>(256);private final java.util.Map<String,Long> artAttempt=new java.util.HashMap<>();private final java.util.Map<String,java.util.List<Runnable>> artWaiters=new java.util.HashMap<>();
     private final ExecutorService homeIo=Executors.newFixedThreadPool(2);
     private int homeRefreshAttempts=0;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
     private final java.util.Map<String,JSONObject> continueEnriched=new java.util.HashMap<>();
@@ -69,7 +70,7 @@ public final class NativeMainActivity extends Activity {
     private int after=0,generation=0,catalogTotal=-1;private final java.util.ArrayList<Integer> pageStack=new java.util.ArrayList<>();private boolean busy=false,tv;private JSONArray categories=new JSONArray();
     private final android.util.LruCache<String,JSONObject> pages=new android.util.LruCache<>(24);private JSONObject[] cachedHome;private long cachedHomeAt=0;
     private final java.util.Map<String,Long> pageTimes=new java.util.HashMap<>();
-    private void clearCatalogCache(){stopLivePages();pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
+    private void clearCatalogCache(){stopLivePages();fallbackArt.evictAll();artAttempt.clear();artWaiters.clear();pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
     private void putPage(String key,JSONObject page){pages.put(key,page);pageTimes.put(key,System.currentTimeMillis());}
     // First page + categories survive relaunch (same revision/profile/
     // parental scope only) so Filmes/Séries/Ao vivo open instantly and
@@ -402,42 +403,46 @@ public final class NativeMainActivity extends Activity {
         TextView title=text("Sincronizando seu conteúdo",tv?30:24,WHITE,true);title.setGravity(Gravity.CENTER);center.addView(title);gap(center,12);
         entryText=text(entryMessage,tv?18:15,MUTED,false);entryText.setGravity(Gravity.CENTER);entryText.setMaxLines(4);center.addView(entryText,new LinearLayout.LayoutParams(Math.min(dp(620),dp(widthDp()-52)),-2));gap(center,18);
         entryProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);entryProgress.setMax(5);entryProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));center.addView(entryProgress,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-60)),dp(7)));gap(center,18);
-        for(String label:new String[]{"Catálogo e categorias","Capas e destaques","EPG e programação","Sinopses, elenco e TMDB"}){TextView line=text(label,14,WHITE,false);line.setGravity(Gravity.CENTER);center.addView(line);gap(center,7);}
-        gap(center,12);TextView note=text("Seu catálogo permanece no servidor. Conteúdo adicional será preparado em segundo plano.",12,MUTED,false);note.setGravity(Gravity.CENTER);center.addView(note);paintEntry();
+        paintEntry();
     }
     private void paintEntry(){if(entryText!=null)entryText.setText(entryMessage);if(entryProgress!=null){entryProgress.setIndeterminate(entryStage==0);if(entryStage>0)entryProgress.setProgress(entryStage);}}
     private void entryStep(int epoch,int stage,String label){main.post(()->{if(epoch==entryEpoch&&entryVisible){entryStage=stage;entryMessage=label;paintEntry();}});}
     private void prepareEntryPages(NativeApi.Session s,int epoch){
+        // The server already confirmed the revision. Start every family and
+        // Home concurrently; a slow catalog request cannot block profile selection.
+        final String[] families={"movie","series","live"};
+        final java.util.concurrent.atomic.AtomicReferenceArray<JSONObject> first=new java.util.concurrent.atomic.AtomicReferenceArray<>(3);
+        final java.util.concurrent.atomic.AtomicReferenceArray<JSONObject> highlights=new java.util.concurrent.atomic.AtomicReferenceArray<>(2);
+        final java.util.concurrent.CountDownLatch ready=new java.util.concurrent.CountDownLatch(5);
+        final java.util.concurrent.atomic.AtomicInteger completed=new java.util.concurrent.atomic.AtomicInteger();
+        for(int i=0;i<3;i++){final int n=i;final String family=families[i];catalogIo.submit(()->{
+            try{JSONObject page=fetchCatalog(s,family,"","","",0,NativeParity.defaultOrder(family,s.mode));first.set(n,page);
+                main.post(()->{if(session!=s||epoch!=entryEpoch||isFinishing())return;putPage(pageKey(family,"","","",0,NativeParity.defaultOrder(family,s.mode)),page);persistFirstPage(family,page);warmArt(NativeApi.array(page,"items"));});
+                int done=completed.incrementAndGet();entryStep(epoch,Math.min(4,1+done),"Sincronizando catálogo · "+done+"/5");
+            }catch(Exception ignored){}finally{ready.countDown();}
+        });}
+        for(int i=0;i<2;i++){final int n=i;final String kind=i==0?"movie":"series";homeIo.submit(()->{
+            try{JSONObject page=api.home(s,kind);highlights.set(n,page);main.post(()->{if(session!=s||epoch!=entryEpoch||isFinishing())return;warmArt(NativeApi.ranked(page,"top",kind));
+                if(highlights.get(0)!=null&&highlights.get(1)!=null){JSONObject[] h={highlights.get(0),highlights.get(1)};cachedHome=h;cachedHomeAt=0;persistHome(h);}
+            });int done=completed.incrementAndGet();entryStep(epoch,Math.min(4,1+done),"Sincronizando catálogo · "+done+"/5");}catch(Exception ignored){}finally{ready.countDown();}
+        });}
         entryTask=entryIo.submit(()->{
-            final String[] families={"movie","series","live"};JSONObject[] first=new JSONObject[3];
-            java.util.List<Future<JSONObject>> pending=new java.util.ArrayList<>();
-            for(String family:families)pending.add(catalogIo.submit(()->fetchCatalog(s,family,"","","",0,NativeParity.defaultOrder(family,s.mode))));
-            JSONObject[] home=null;
-            try{
-                for(int i=0;i<3;i++){first[i]=pending.get(i).get(38,TimeUnit.SECONDS);entryStep(epoch,2,"Categorias, filmes, séries e canais · "+(i+1)+"/3");}
-                home=fetchHome(s);entryStep(epoch,3,"Preparando capas e destaques…");
-            }catch(Exception failure){for(Future<?> f:pending)f.cancel(true);}
-            final JSONObject[] h=home;
-            main.post(()->{
-                if(epoch!=entryEpoch||session!=s||!entryVisible||isFinishing())return;
-                boolean all=true;for(int i=0;i<3;i++){JSONObject page=first[i];if(page==null){all=false;continue;}String family=families[i];putPage(pageKey(family,"","","",0,NativeParity.defaultOrder(family,s.mode)),page);persistFirstPage(family,page);}
-                if(h!=null){cachedHome=h;cachedHomeAt=System.currentTimeMillis();persistHome(h);}
-                if(!all){entryMessage="Algumas categorias ainda não responderam. Tentando novamente sem apagar os dados já recebidos.";paintEntry();main.postDelayed(()->{if(epoch==entryEpoch&&entryVisible&&session==s)prepareEntryPages(s,epoch);},3500);return;}
-                entryStage=4;entryMessage="Capas, guia EPG e detalhes iniciais em preparação…";paintEntry();
-                warmEntryDetails(s,first,h,epoch);
-            });
+            try{ready.await(9,TimeUnit.SECONDS);}catch(InterruptedException stop){return;}
+            final JSONObject[] pages={first.get(0),first.get(1),first.get(2)};
+            final JSONObject[] home=highlights.get(0)==null||highlights.get(1)==null?null:new JSONObject[]{highlights.get(0),highlights.get(1)};
+            main.post(()->{if(epoch!=entryEpoch||session!=s||!entryVisible||isFinishing())return;entryStage=4;entryMessage="Preparando imagens e programação…";paintEntry();warmEntryDetails(s,pages,home,epoch);});
         });
     }
     private void warmEntryDetails(NativeApi.Session s,JSONObject[] first,JSONObject[] home,int epoch){
         java.util.ArrayList<JSONObject> titles=new java.util.ArrayList<>();java.util.ArrayList<String> covers=new java.util.ArrayList<>();
-        for(int i=0;i<3;i++){JSONArray rows=NativeApi.array(first[i],"items");for(int j=0;j<Math.min(rows.length(),6);j++){JSONObject item=rows.optJSONObject(j);if(item!=null){covers.add(art(item,false));if(i<2&&j<2)titles.add(item);}}}
+        for(int i=0;i<3;i++){if(first[i]==null)continue;JSONArray rows=NativeApi.array(first[i],"items");for(int j=0;j<Math.min(rows.length(),6);j++){JSONObject item=rows.optJSONObject(j);if(item!=null){covers.add(art(item,false));if(i<2&&j<2)titles.add(item);}}}
         if(home!=null)for(int n=0;n<2;n++){JSONArray rows=NativeApi.ranked(home[n],"top",n==0?"movie":"series");for(int i=0;i<Math.min(3,rows.length());i++){JSONObject row=rows.optJSONObject(i);if(row!=null){covers.add(art(row,false));covers.add(art(row,true));titles.add(row);}}}
         Future<?> metadata=detailsIo.submit(()->{for(JSONObject t:titles){if(session!=s||Thread.currentThread().isInterrupted())return;try{JSONObject cached=entryCache.get(s,t,"meta",86400000);if(cached==null){JSONObject detail=api.metadata(s,t);entryCache.put(s,t,"meta",detail);showWarmMeta(detail);}}catch(Exception ignored){}}});
-        Future<?> guide=guideIo.submit(()->{JSONArray live=NativeApi.array(first[2],"items");for(int n=0;n<Math.min(3,live.length());n++){JSONObject item=live.optJSONObject(n);if(item!=null&&session==s)try{JSONObject epg=api.epgSchedule(s,item);entryCache.put(s,item,"epg",epg);}catch(Exception ignored){}}});
+        Future<?> guide=guideIo.submit(()->{JSONArray live=first[2]==null?new JSONArray():NativeApi.array(first[2],"items");for(int n=0;n<Math.min(3,live.length());n++){JSONObject item=live.optJSONObject(n);if(item!=null&&session==s)try{JSONObject epg=api.epgSchedule(s,item);entryCache.put(s,item,"epg",epg);}catch(Exception ignored){}}});
         entryTask=entryIo.submit(()->{
-            int loaded=images.warmInitial(covers,3500);long deadline=System.currentTimeMillis()+2500;
+            int loaded=images.warmInitial(covers,1800);long deadline=System.currentTimeMillis()+1000;
             for(Future<?> task:new Future[]{metadata,guide})try{task.get(Math.max(1,deadline-System.currentTimeMillis()),TimeUnit.MILLISECONDS);}catch(Exception ignored){}
-            final int count=loaded;main.post(()->{if(epoch==entryEpoch&&session==s&&entryVisible&&!isFinishing()){for(JSONObject page:first)warmArt(NativeApi.array(page,"items"));if(home!=null){warmArt(NativeApi.ranked(home[0],"top","movie"));warmArt(NativeApi.ranked(home[1],"top","series"));}entryStage=5;entryMessage=count>0?count+" imagens iniciais em cache · detalhes restantes em segundo plano":"Catálogo pronto · capas e detalhes continuam em segundo plano";paintEntry();main.postDelayed(()->{if(epoch!=entryEpoch||session!=s||!entryVisible)return;entryVisible=false;profileEditing=false;refreshProfiles(true);},350);}});
+            final int count=loaded;main.post(()->{if(epoch==entryEpoch&&session==s&&entryVisible&&!isFinishing()){for(JSONObject page:first)if(page!=null)warmArt(NativeApi.array(page,"items"));if(home!=null){warmArt(NativeApi.ranked(home[0],"top","movie"));warmArt(NativeApi.ranked(home[1],"top","series"));}entryStage=5;entryMessage="Catálogo autorizado · acesso liberado";paintEntry();main.postDelayed(()->{if(epoch!=entryEpoch||session!=s||!entryVisible)return;entryVisible=false;profileEditing=false;refreshProfiles(true);},180);}});
         });
     }
     private void showWarmMeta(JSONObject detail){java.util.ArrayList<String> urls=new java.util.ArrayList<>();urls.add(detail.optString("poster"));urls.add(detail.optString("backdrop"));JSONArray cast=NativeApi.array(detail,"cast");for(int i=0;i<Math.min(cast.length(),10);i++){JSONObject c=cast.optJSONObject(i);if(c!=null)urls.add(c.optString("photo"));}images.warm(urls);}
@@ -2154,20 +2159,36 @@ public final class NativeMainActivity extends Activity {
         java.util.Map<String,String> fields=new java.util.LinkedHashMap<>();
         if(item==null)return new java.util.ArrayList<>();
         for(String k:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster","backdrop_thumb","backdrop_url","backdrop","tmdb_backdrop","snapshot_logo","snapshot_backdrop","poster_source","backdrop_source"})fields.put(k,item.optString(k));
+        if(fields.get("thumb").isEmpty())fields.put("thumb",item.optString("poster_thumb"));JSONObject snap=item.optJSONObject("snapshot");if(snap!=null){if(fields.get("snapshot_logo").isEmpty())fields.put("snapshot_logo",snap.optString("logo"));if(fields.get("snapshot_backdrop").isEmpty())fields.put("snapshot_backdrop",snap.optString("backdrop"));}
         java.util.List<String> raw="live".equals(item.optString("kind"))?NativeArtwork.logoChain(fields):NativeArtwork.chain(wide,fields);
         java.util.List<String> out=new java.util.ArrayList<>();
         for(String candidate:raw){String real=NativeImages.allowed(candidate,wide);if(!real.isEmpty()&&!out.contains(real))out.add(real);}
         return out;
     }
     private String art(JSONObject item,boolean wide){java.util.List<String> chain=artworkChain(item,wide);return chain.isEmpty()?"":chain.get(0);}
+    private String stableArt(JSONObject item,boolean wide){return item.optString("kind")+"|"+item.optString("category")+"|"+item.optString("seq",item.optString("id"))+"|"+(wide?"wide":"poster");}
     private void showArt(ImageView image,JSONObject item,boolean wide,Runnable loaded){
-        NativeArtwork.Role role="live".equals(item.optString("kind"))?NativeArtwork.Role.LOGO:wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER;
-        images.showCandidates(image,artworkChain(item,wide),role,()->{
-            if(wide&&image.getDrawable()!=null){
-                int w=image.getDrawable().getIntrinsicWidth(),h=image.getDrawable().getIntrinsicHeight();
-                image.setScaleType(w>h*1.25?ImageView.ScaleType.CENTER_CROP:ImageView.ScaleType.FIT_CENTER);
-            }
-            if(loaded!=null)loaded.run();
+        if(item==null)return;NativeArtwork.Role role="live".equals(item.optString("kind"))?NativeArtwork.Role.LOGO:wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER;
+        final NativeApi.Session s=session;final String key=stableArt(item,wide);
+        Runnable success=()->{if(wide&&image.getDrawable()!=null){int w=image.getDrawable().getIntrinsicWidth(),h=image.getDrawable().getIntrinsicHeight();image.setScaleType(w>h*1.25?ImageView.ScaleType.CENTER_CROP:ImageView.ScaleType.FIT_CENTER);}if(loaded!=null)loaded.run();};
+        java.util.List<String> chain=NativeArtwork.merge(artworkChain(item,wide),fallbackArt.get(key));
+        images.showCandidates(image,chain,role,success,()->recoverArt(s,item,wide,key,role,image,success),key);
+    }
+    private void recoverArt(NativeApi.Session s,JSONObject item,boolean wide,String key,NativeArtwork.Role role,ImageView image,Runnable success){
+        if(s==null||session!=s||isFinishing()||item.optBoolean("adult")&&!s.parentalUnlocked())return;
+        final Object tag=image.getTag();final WeakReference<ImageView> ref=new WeakReference<>(image);
+        Runnable render=()->{ImageView target=ref.get();if(target==null||session!=s||!java.util.Objects.equals(tag,target.getTag()))return;
+            java.util.List<String> found=fallbackArt.get(key);if(found!=null&&!found.isEmpty())images.showCandidates(target,found,role,success,null,key);};
+        java.util.List<Runnable> waiting=artWaiters.get(key);
+        if(waiting!=null){if(waiting.size()<8)waiting.add(render);return;}
+        long now=System.currentTimeMillis();Long last=artAttempt.get(key);if(last!=null&&now-last<14000){render.run();return;}
+        if(artWaiters.size()>=96)return;if(artAttempt.size()>512)artAttempt.clear();artAttempt.put(key,now);waiting=new java.util.ArrayList<>();waiting.add(render);artWaiters.put(key,waiting);
+        artworkIo.submit(()->{java.util.List<String> result=new java.util.ArrayList<>();
+            try{JSONObject fresh=api.artwork(s,item);result=NativeArtwork.merge(result,artworkChain(fresh,wide));}catch(Exception ignored){}
+            // The catalog may have no usable provider poster; request the
+            // corresponding real details/TMDB fallback, not another title or invented image.
+            if(!"live".equals(item.optString("kind")))try{JSONObject detail=api.metadata(s,item);entryCache.put(s,item,"meta",detail);result=NativeArtwork.merge(result,artworkChain(detail,wide));}catch(Exception ignored){}
+            final java.util.List<String> found=result;main.post(()->{if(session!=s||isFinishing())return;java.util.List<Runnable> listeners=artWaiters.remove(key);if(!found.isEmpty())fallbackArt.put(key,found);if(listeners!=null)for(Runnable listener:listeners)listener.run();});
         });
     }
     private LinearLayout posterCard(JSONObject item,int w,boolean live){
@@ -2203,7 +2224,7 @@ public final class NativeMainActivity extends Activity {
             frame.addView(placeholder,new android.widget.FrameLayout.LayoutParams(-1,-1));
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             frame.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
-            if(!NativeImages.allowed(artwork).isEmpty())showArt(image,item,false,null);
+            showArt(image,item,false,null);
             String realYear=NativeWebLayout.yearBadge(item.optString("year"));
             if(!realYear.isEmpty()){
                 TextView year=text(realYear,11,WHITE,true);year.setIncludeFontPadding(false);
@@ -3014,7 +3035,7 @@ public final class NativeMainActivity extends Activity {
         String wide=art(item,true);
         int heroHeight=dp(NativeFrenteC.detailsHeroHeightDp(dialogWidthDp,tv));
         backdrop.setVisibility(View.GONE);
-        if(!tv&&!NativeImages.allowed(wide).isEmpty())showArt(backdrop,item,true,()->backdrop.setVisibility(View.VISIBLE));
+        if(!tv)showArt(backdrop,item,true,()->backdrop.setVisibility(View.VISIBLE));
         content.addView(backdrop,new LinearLayout.LayoutParams(-1,heroHeight));
         LinearLayout body=linear(LinearLayout.VERTICAL);
         body.setPadding(dp(tv?26:18),dp(18),dp(tv?26:18),dp(22));
@@ -3529,7 +3550,7 @@ public final class NativeMainActivity extends Activity {
         request(()->api.authorize(s,"live".equals(item.optString("kind"))?NativeLiveGroups.source(item):item),url->{if("live".equals(item.optString("kind")))recordRecentLive(item);Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",url);i.putExtra("title","live".equals(item.optString("kind"))?NativeLiveGroups.name(item):item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);
             i.putExtra("category",item.optString("category_name",item.optString("group",categoryName)));
             {int index=-1;if(live)for(int n=0;n<data.length();n++)if(data.optJSONObject(n)==item){index=n;break;}
-                NativeLiveSession.install(api,s,index>=0?data:new JSONArray().put(item),Math.max(0,index),pid);}long resume=0;try{if(profiles!=null&&!live)resume=profiles.resume(s,pid,item);}catch(Exception ignored){}i.putExtra("resume_ms",resume);
+                NativeLiveSession.install(api,s,index>=0?data:new JSONArray().put(item),Math.max(0,index),pid,live?categories:new JSONArray(),live?category:"",live?categoryKey:"",live?categoryName:"Todos");}long resume=0;try{if(profiles!=null&&!live)resume=profiles.resume(s,pid,item);}catch(Exception ignored){}i.putExtra("resume_ms",resume);
             playing=item;playingSession=s;playingProfile=pid;lastProgress=0;
             if(!live)i.putExtra("progress_receiver",new PlaybackReceiver(this,s,pid,item));
             startActivityForResult(i,77);});}
@@ -3557,5 +3578,5 @@ public final class NativeMainActivity extends Activity {
     @Override protected void onResume(){super.onResume();foreground=true;if(nativeUpdater!=null)nativeUpdater.resume();
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);}
     @Override protected void onPause(){foreground=false;releaseEmbeddedPreview();super.onPause();}
-    @Override protected void onDestroy(){if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

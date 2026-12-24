@@ -160,8 +160,8 @@ final class NativeFrenteC {
      */
     static List<String> osdActions(boolean live, boolean hasHolder) {
         List<String> actions = new ArrayList<>();
-        actions.add("play");
         if (!live) {
+            actions.add("play");
             actions.add("seek_back");
             actions.add("seek_forward");
         }
@@ -169,9 +169,7 @@ final class NativeFrenteC {
         if (hasHolder) actions.add("favorite");
         if (live && hasHolder) {
             actions.add("program");
-            actions.add("previous");
-            actions.add("channel_down");
-            actions.add("channel_up");
+
         }
         if (live) {
             // Réplica: áudio/legenda também ao vivo, mas só aparecem

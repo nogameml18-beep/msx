@@ -84,7 +84,8 @@ public class NativeFrenteCTest {
 
     @Test public void osdSingleOrderLiveVersusVod() {
         List<String> live = NativeFrenteC.osdActions(true, true);
-        assertEquals("play", live.get(0));
+        assertEquals("guide", live.get(0));
+        assertFalse(live.contains("play"));assertFalse(live.contains("channel_down"));assertFalse(live.contains("channel_up"));assertFalse(live.contains("previous"));
         assertTrue(live.contains("guide"));
         assertTrue(live.contains("program"));
         assertTrue(live.contains("quality"));

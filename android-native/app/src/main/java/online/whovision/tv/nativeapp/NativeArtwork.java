@@ -197,7 +197,7 @@ final class NativeArtwork {
      * itself expires 404/502 artwork failures in seconds.
      */
     static final class FailureMemo {
-        static final long TTL_MS = 90_000L;
+        static final long TTL_MS = 12_000L;
         private static final int MAX_ENTRIES = 512;
         private final LinkedHashMap<String, Long> failed =
             new LinkedHashMap<String, Long>(64, 0.75f, true);

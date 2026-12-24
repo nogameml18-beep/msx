@@ -89,4 +89,44 @@ public final class NativePlayerSmokeTest {
             NativePlayerActivity.installTestMedia(false);fixture.delete();
         }
     }
+
+    @Test public void liveGuideCategoriesAndSourceQualityMenu() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();Context target=instrumentation.getTargetContext();
+        File fixture=new File(target.getCacheDir(),"wv-player-fixture.mp4");
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-player-fixture.mp4");OutputStream out=new FileOutputStream(fixture)){byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);}
+        org.json.JSONObject premium=NativeApi.json("id","premiere","name","Premiere","count",1,"cat_key","");
+        org.json.JSONObject sport=NativeApi.json("id","sport","name","Esportes","count",1,"cat_key","");
+        org.json.JSONArray categories=new org.json.JSONArray().put(premium).put(sport);
+        org.json.JSONObject uhd=NativeApi.json("kind","live","seq",11,"name","PREMIERE 2 UHD","category","premiere");
+        org.json.JSONObject hd1=NativeApi.json("kind","live","seq",12,"name","PREMIERE 2 HD1","category","premiere");
+        org.json.JSONObject hevc=NativeApi.json("kind","live","seq",13,"name","PREMIERE 2 HD265","category","premiere");
+        org.json.JSONObject hd2=NativeApi.json("kind","live","seq",14,"name","PREMIERE 2 HD2","category","premiere");
+        NativeApi fake=new NativeApi((path,body,bearer)->{
+            if(path.endsWith("/catalog/page")){
+                if("sport".equals(body.optString("category")))return NativeApi.json("items",new org.json.JSONArray().put(NativeApi.json("kind","live","seq",20,"name","CANAL ESPORTIVO","category","sport")),"count",1);
+                return NativeApi.json("items",new org.json.JSONArray().put(uhd).put(hd1).put(hevc).put(hd2),"count",1);
+            }
+            if(path.endsWith("/catalog/epg"))return NativeApi.json("programs",new org.json.JSONArray());
+            if(path.contains("profile-cloud"))return NativeApi.json("account","fedcba9876543210fedcba9876543210","records",new org.json.JSONArray());
+            return new org.json.JSONObject();
+        });
+        NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",NativeApi.json("status","active","catalog_v3",true,"revision","0123456789abcdef0123456789abcdef","catalog_mode","m3u","code","ABCDEF1234","expires",4102444800L));
+        NativeLiveGroups grouped=new NativeLiveGroups();grouped.add(new org.json.JSONArray().put(uhd).put(hd1).put(hevc));
+        NativeLiveSession.install(fake,session,grouped.items,0,"principal",categories,"premiere","","Premiere");
+        NativePlayerActivity screen=null;NativePlayerActivity.installTestMedia(true);
+        androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+        try{
+            screen=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class).putExtra("title","PREMIERE 2").putExtra("live",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity activity=screen;
+            instrumentation.runOnMainSync(()->{View decor=activity.getWindow().getDecorView();assertNull(findByDescription(decor,"Pausar"));assertNull(findByDescription(decor,"Canal −"));assertNull(findByDescription(decor,"Canal +"));View guide=findByDescription(decor,"Guia");assertNotNull(guide);guide.performClick();});
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("Premiere")),5000));
+            instrumentation.runOnMainSync(()->{View next=findByDescription(activity.getWindow().getDecorView(),"Próxima categoria");assertNotNull(next);next.performClick();});
+            assertTrue("Real category request must show its own channel",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("CANAL ESPORTIVO")),8000));
+            instrumentation.runOnMainSync(()->activity.onBackPressed());
+            instrumentation.runOnMainSync(()->{View quality=findByDescription(activity.getWindow().getDecorView(),"Qualidade");assertNotNull(quality);quality.performClick();});
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("HD265")),5000));
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("HD2")),8000));
+            ui.pressBack();
+        }finally{if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}NativePlayerActivity.installTestMedia(false);fixture.delete();}
+    }
 }

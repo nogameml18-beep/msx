@@ -20,8 +20,8 @@ public final class NativeLiveGroupsTest {
         assertEquals(2,NativeLiveGroups.variants(group).length());
         assertEquals(11,NativeLiveGroups.source(group).optInt("seq"));
         assertEquals(12,NativeLiveGroups.variants(group).optJSONObject(1).optInt("seq"));
-        assertEquals("4K / UHD",NativeLiveGroups.quality(a));
-        assertEquals("Original",NativeLiveGroups.quality(b));
+        assertEquals("UHD",NativeLiveGroups.quality(a));
+        assertEquals("Sem rótulo",NativeLiveGroups.quality(b));
         assertEquals("PREMIERE 2",NativeLiveGroups.name(groups.items.optJSONObject(1)));
     }
     @Test public void doesNotMergeDifferentRegionsOrChannelNumbers(){
@@ -32,7 +32,14 @@ public final class NativeLiveGroupsTest {
     }
     @Test public void handlesBracketedAndNumericQuality(){
         assertEquals("CANAL 12",NativeLiveGroups.name(row(1,"CANAL 12 [1080p]","A")));
-        assertEquals("Full HD",NativeLiveGroups.quality(row(1,"CANAL 12 [1080p]","A")));
+        assertEquals("1080P",NativeLiveGroups.quality(row(1,"CANAL 12 [1080p]","A")));
         assertEquals("CANAL 12",NativeLiveGroups.name(row(1,"CANAL 12 (HD)","A")));
+    }
+    @Test public void labelsRemainDistinctAndEditorialNumbersArePreserved(){
+        NativeLiveGroups all=new NativeLiveGroups();JSONArray rows=new JSONArray();String[] tags={"4K","UHD","FHD","HD","HD1","HD2","HD265","FHD H265"};
+        for(int i=0;i<tags.length;i++)rows.put(row(i+1,"PREMIERE 2 "+tags[i],"PREMIERE"));
+        all.add(rows);assertEquals(1,all.items.length());assertEquals(8,NativeLiveGroups.variants(all.items.optJSONObject(0)).length());assertEquals("PREMIERE 2",NativeLiveGroups.name(all.items.optJSONObject(0)));
+        assertEquals("HD265",NativeLiveGroups.quality(rows.optJSONObject(6)));assertEquals("FHD · H265",NativeLiveGroups.quality(rows.optJSONObject(7)));
+        assertEquals("PREMIERE 3",NativeLiveGroups.name(row(9,"PREMIERE 3 UHD","PREMIERE")));
     }
 }

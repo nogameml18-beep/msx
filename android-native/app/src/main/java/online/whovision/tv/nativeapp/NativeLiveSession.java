@@ -33,7 +33,8 @@ final class NativeLiveSession {
     static final class Holder {
         final NativeApi api;
         final NativeApi.Session session;
-        final JSONArray channels;
+        JSONArray channels;
+        JSONArray categories=new JSONArray();String category="",catKey="",categoryName="Todos";
         final String profile;
         int index;
         Holder(NativeApi api, NativeApi.Session session, JSONArray channels, int index,
@@ -87,6 +88,10 @@ final class NativeLiveSession {
                 Math.max(0, Math.min(index, channels.length() - 1)), profile);
     }
 
+    static void install(NativeApi api, NativeApi.Session session, JSONArray channels,int index,String profile,JSONArray categories,String category,String catKey,String name){
+        install(api,session,channels,index,profile);
+        Holder h=holder;if(h!=null){h.categories=categories==null?new JSONArray():categories;h.category=category==null?"":category;h.catKey=catKey==null?"":catKey;h.categoryName=name==null?"Todos":name;}
+    }
     static Holder get() { return holder; }
 
     static void clear(Holder expected) {

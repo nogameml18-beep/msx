@@ -144,6 +144,9 @@ public class NativeArtworkTest {
             "https://image.tmdb.org/t/p/w500/no-cover.jpg", false));
         // Allowlist não afrouxa: provedor direto continua fora.
         assertEquals("", NativeImages.allowed("https://provider.example/capa.jpg", true));
+        assertEquals("https://provider.example/covers/capa.jpg",NativeImages.allowed("https://provider.example/covers/capa.jpg",false));
+        assertEquals("",NativeImages.allowed("https://provider.example/covers/capa.jpg?token=secret"));
+        assertEquals("",NativeImages.allowed("https://127.0.0.1/covers/capa.jpg"));
     }
 
     @Test public void decodeSamplingNeverBelowDisplayQuality() {

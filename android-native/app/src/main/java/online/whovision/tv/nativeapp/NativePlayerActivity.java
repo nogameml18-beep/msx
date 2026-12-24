@@ -124,7 +124,7 @@ public final class NativePlayerActivity extends Activity {
     private TextView playerState,programTitle,programNext,titleView,categoryView;
     private TextView errorDetail,timeNow,timeEnd,playCaption,favoriteCaption;
     private TextView clockTimeView,clockDateView,seekHintText;
-    private Button retryButton,fillButton,playButton,favoriteButton,speedButton;
+    private Button retryButton,fillButton,playButton,favoriteButton,speedButton,guideButton;
     private final List<TextView> aspectCaptions=new ArrayList<>();
     private final List<Button> aspectButtons=new ArrayList<>();
     private ProgressBar programBar;
@@ -134,7 +134,7 @@ public final class NativePlayerActivity extends Activity {
     private NativeLiveSession.Holder liveHolder;
     private final Map<Integer,JSONObject> selectedLiveSources=new HashMap<>();
     private JSONObject liveSource(int index,JSONObject fallback){JSONObject source=selectedLiveSources.get(index);return source==null?NativeLiveGroups.source(fallback):source;}
-    private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private final ExecutorService io=Executors.newSingleThreadExecutor();private final ExecutorService guideWork=Executors.newFixedThreadPool(2);private java.util.concurrent.Future<?> guideTask;private int guideEpoch,guideCategoryIndex;private JSONArray guideCategories=new JSONArray(),guideRows=new JSONArray();private android.widget.ListView guideList;private TextView guideTitle,guideCount;private NativeImages guideImages;
     private boolean fillScreen,osdVisible=true,wasInPip,favorite,favoriteBusy;
     private int zapGeneration,previousIndex=-1;
     private final Map<Integer,long[]> authorizedAt=new HashMap<>();
@@ -200,7 +200,7 @@ public final class NativePlayerActivity extends Activity {
             return;
         }
         live = getIntent().getBooleanExtra("live", false);
-        liveHolder=NativeLiveSession.get();
+        liveHolder=NativeLiveSession.get();if(live&&liveHolder!=null){guideImages=new NativeImages(this);guideImages.scope(liveHolder.session.token+"|"+liveHolder.session.revision+"|"+liveHolder.session.playlist);}
         preferences=new NativePlaybackPrefs(this,liveHolder==null?"preview":liveHolder.session.code,liveHolder==null?"principal":liveHolder.profile);
         fillScreen=live&&preferences.cover();
         tv = isTv();
@@ -527,7 +527,7 @@ public final class NativePlayerActivity extends Activity {
                         NativeFrenteC.seekCaption(true,10),()->seek(true,0)));
                     break;
                 case "guide":
-                    row.addView(circular("☰","Guia",this::toggleGuide));
+                    Button[] gOut=new Button[1];row.addView(circular("☰","Guia",this::toggleGuide,gOut));guideButton=gOut[0];
                     break;
                 case "favorite": {
                     Button[] favOut=new Button[1];
@@ -584,7 +584,7 @@ public final class NativePlayerActivity extends Activity {
                 default:break;
             }
         }
-        scroll.addView(row,new HorizontalScrollView.LayoutParams(-2,-2));
+        scroll.setFillViewport(true);scroll.addView(row,new HorizontalScrollView.LayoutParams(-2,-2));
         osdBar.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
         stage.addView(osdBar,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         // Scrim: tapping the playing screen closes any floating panel,
@@ -799,7 +799,7 @@ public final class NativePlayerActivity extends Activity {
         }else{
             // Back to fullscreen: restore landscape, bars and OSD cleanly.
             forceLandscape();hideBars();showOsd();
-            if(tv&&playButton!=null)playButton.requestFocus();
+            if(tv){if(playButton!=null)playButton.requestFocus();else if(guideButton!=null)guideButton.requestFocus();}
         }
     }
     private void toggleFill(){
@@ -828,46 +828,93 @@ public final class NativePlayerActivity extends Activity {
         return header;
     }
     private void closePanels(){
-        panelKind="";
+        if("guia".equals(panelKind)){guideEpoch++;if(guideTask!=null){guideTask.cancel(true);guideTask=null;}}panelKind="";
         if(guidePanel!=null)guidePanel.setVisibility(View.GONE);
         if(panelScrim!=null)panelScrim.setVisibility(View.GONE);
         if(osdBar!=null&&osdVisible)osdBar.setVisibility(View.VISIBLE);
         pokeOsd();
     }
+    private JSONArray availableGuideCategories(){
+        JSONArray all=new JSONArray().put(NativeApi.json("id","","name","Todos","count",-1));
+        if(liveHolder!=null)for(int n=0;n<liveHolder.categories.length();n++){JSONObject c=liveHolder.categories.optJSONObject(n);if(c!=null&&!NativeApi.categoryId(c).isEmpty()&&(liveHolder.session.parentalUnlocked()||!c.optBoolean("adult")))all.put(c);}
+        return all;
+    }
+    private int chooseInitialGuideCategory(){
+        if(liveHolder==null)return 0;
+        for(int i=0;i<guideCategories.length();i++){JSONObject c=guideCategories.optJSONObject(i);if(c!=null&&NativeApi.categoryId(c).equals(liveHolder.category)&&c.optString("cat_key").equals(liveHolder.catKey))return i;}
+        return 0;
+    }
     private void toggleGuide(){
         if(guidePanel==null||liveHolder==null)return;
         if(guidePanel.getVisibility()==View.VISIBLE){closePanels();return;}
-        panelKind="guia";
-        guidePanel.removeAllViews();
-        guidePanel.addView(panelHeader("Guia de canais · Ao vivo"));
-        final JSONArray channels=new JSONArray();for(int i=0;i<liveHolder.channels.length();i++)channels.put(liveHolder.channels.optJSONObject(i));
-        final android.widget.ListView list=new android.widget.ListView(this);
-        list.setVerticalScrollBarEnabled(false);list.setDivider(null);list.setDividerHeight(dp(6));
-        list.setSelector(shape(0x00000000,12,Color.WHITE));list.setDrawSelectorOnTop(tv);
-        list.setAdapter(new android.widget.BaseAdapter(){
-            public int getCount(){return channels.length();}
-            public Object getItem(int p){return channels.optJSONObject(p);}
-            public long getItemId(int p){return p;}
-            public View getView(int p,View old,android.view.ViewGroup parent){
-                JSONObject channel=channels.optJSONObject(p);boolean watching=p==liveHolder.index;
-                LinearLayout row=new LinearLayout(NativePlayerActivity.this);row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);row.setBackground(controlBackground(watching));row.setPadding(dp(12),dp(10),dp(12),dp(10));
-                LinearLayout copy=new LinearLayout(NativePlayerActivity.this);copy.setOrientation(LinearLayout.VERTICAL);
-                TextView name=label(NativeLiveGroups.name(channel),tv?16:14,Color.WHITE,watching);name.setSingleLine(true);name.setEllipsize(TextUtils.TruncateAt.END);copy.addView(name);
-                String cat=channel==null?"":channel.optString("category_name",channel.optString("group","")).trim();
-                if(!cat.isEmpty()&&!cat.equalsIgnoreCase(NativeLiveGroups.name(channel))){TextView sub=label(cat,11,0xffcfcae5,false);sub.setSingleLine(true);copy.addView(sub);}
-                row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
-                if(watching){TextView badge=label("ASSISTINDO",10,Color.WHITE,true);badge.setPadding(dp(7),dp(3),dp(7),dp(3));badge.setBackground(shape(0xffa21d3b,8,0));row.addView(badge);}
+        panelKind="guia";guideCategories=availableGuideCategories();guideCategoryIndex=chooseInitialGuideCategory();guidePanel.removeAllViews();
+        LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);
+        Button left=action("◀",false,()->cycleGuideCategory(-1));left.setContentDescription("Categoria anterior");
+        header.addView(left,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        LinearLayout text=new LinearLayout(this);text.setOrientation(LinearLayout.VERTICAL);text.setPadding(dp(8),0,dp(5),0);
+        guideTitle=label("Todos",tv?20:16,Color.WHITE,true);guideTitle.setSingleLine(true);guideTitle.setEllipsize(TextUtils.TruncateAt.END);text.addView(guideTitle);
+        guideCount=label("",12,0xffc8b4e9,false);text.addView(guideCount);header.addView(text,new LinearLayout.LayoutParams(0,-2,1));
+        Button right=action("▶",false,()->cycleGuideCategory(1));right.setContentDescription("Próxima categoria");header.addView(right,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        Button cats=action("Categorias",false,this::guideCategoryDialog);cats.setPadding(dp(8),0,dp(8),0);
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,dp(44));cp.leftMargin=dp(5);header.addView(cats,cp);guidePanel.addView(header);
+        View gap=new View(this);guidePanel.addView(gap,new LinearLayout.LayoutParams(1,dp(8)));
+        guideList=new android.widget.ListView(this);guideList.setVerticalScrollBarEnabled(false);guideList.setDivider(null);guideList.setDividerHeight(dp(6));guideList.setSelector(shape(0x00000000,10,Color.WHITE));guideList.setDrawSelectorOnTop(tv);
+        guideList.setAdapter(new android.widget.BaseAdapter(){
+            public int getCount(){return guideRows.length();}
+            public Object getItem(int n){return guideRows.optJSONObject(n);}
+            public long getItemId(int n){return n;}
+            public View getView(int n,View old,android.view.ViewGroup parent){
+                JSONObject channel=guideRows.optJSONObject(n);boolean watching=NativeLiveGroups.sameStation(channel,liveHolder.current());
+                LinearLayout row=new LinearLayout(NativePlayerActivity.this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setBackground(shape(watching?0xff34204f:0xe61d1928,10,watching?0xffab75f6:0xff40324f));row.setPadding(dp(8),dp(7),dp(8),dp(7));row.setMinimumHeight(dp(56));
+                TextView number=label(String.format(Locale.ROOT,"%02d",n+1),14,0xffc9aaf2,false);number.setGravity(Gravity.CENTER);row.addView(number,new LinearLayout.LayoutParams(dp(31),-2));
+                android.widget.ImageView logo=new android.widget.ImageView(NativePlayerActivity.this);logo.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);logo.setBackground(shape(0xff241b33,7,0));row.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(35)));
+                if(channel!=null&&guideImages!=null){java.util.ArrayList<String> urls=new java.util.ArrayList<>();for(String field:new String[]{"logo","thumb","snapshot_logo","poster_url"})urls.add(channel.optString(field));guideImages.showCandidates(logo,urls,NativeArtwork.Role.LOGO,null,null,channel.optString("kind")+"|"+channel.optString("category")+"|"+channel.optString("seq",channel.optString("id"))+"|poster");}
+                TextView name=label(NativeLiveGroups.name(channel),tv?16:14,Color.WHITE,watching);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.leftMargin=dp(8);row.addView(name,np);
+                if(watching){TextView badge=label("ASSISTINDO",10,0xffe2c2ff,true);badge.setPadding(dp(4),dp(2),dp(4),dp(2));row.addView(badge);}
                 row.setContentDescription(NativeLiveGroups.name(channel)+(watching?" · assistindo":""));return row;
             }
         });
-        list.setOnItemClickListener((parent,row,p,id)->{closePanels();zapTo(p);});
-        guidePanel.addView(list,new LinearLayout.LayoutParams(-1,0,1));list.setSelection(liveHolder.index);
-        panelScrim.setVisibility(View.VISIBLE);
-        guidePanel.setVisibility(View.VISIBLE);
-        if(osdBar!=null)osdBar.setVisibility(View.GONE);
-        handler.removeCallbacks(hideOsd);
-        if(tv)list.requestFocus();
+        guideList.setOnItemClickListener((parent,row,n,id)->selectGuideChannel(n));
+        guidePanel.addView(guideList,new LinearLayout.LayoutParams(-1,0,1));
+        panelScrim.setVisibility(View.VISIBLE);guidePanel.setVisibility(View.VISIBLE);if(osdBar!=null)osdBar.setVisibility(View.GONE);handler.removeCallbacks(hideOsd);
+        JSONArray snapshot=new JSONArray();for(int n=0;n<liveHolder.channels.length();n++)snapshot.put(liveHolder.channels.optJSONObject(n));
+        guideRows=snapshot;updateGuideTitle(false);notifyGuide();for(int n=0;n<guideRows.length();n++)if(NativeLiveGroups.sameStation(guideRows.optJSONObject(n),liveHolder.current())){guideList.setSelection(n);break;}
+        if(tv)guideList.requestFocus();
+        if(guideCategories.length()==1){final NativeLiveSession.Holder h=liveHolder;guideWork.submit(()->{try{JSONArray result=h.api.liveCategories(h.session);handler.post(()->{if(liveHolder==h&&"guia".equals(panelKind)){h.categories=result;guideCategories=availableGuideCategories();guideCategoryIndex=chooseInitialGuideCategory();updateGuideTitle(false);}});}catch(Exception ignored){}});}
+    }
+    private void notifyGuide(){if(guideList!=null&&guideList.getAdapter() instanceof android.widget.BaseAdapter)((android.widget.BaseAdapter)guideList.getAdapter()).notifyDataSetChanged();}
+    private void updateGuideTitle(boolean loading){if(guideTitle==null)return;JSONObject c=guideCategories.optJSONObject(guideCategoryIndex);guideTitle.setText(c==null?"Todos":NativeApi.categoryName(c));guideCount.setText(guideRows.length()+(loading?"+":"")+" canais");}
+    private void cycleGuideCategory(int direction){if(guideCategories.length()>1)openGuideCategory((guideCategoryIndex+direction+guideCategories.length())%guideCategories.length());}
+    private void guideCategoryDialog(){
+        if(guideCategories.length()==0)return;
+        String[] names=new String[guideCategories.length()];for(int n=0;n<names.length;n++)names[n]=NativeApi.categoryName(guideCategories.optJSONObject(n));
+        new AlertDialog.Builder(this).setTitle("Categorias do Ao vivo").setSingleChoiceItems(names,guideCategoryIndex,(dialog,n)->{dialog.dismiss();openGuideCategory(n);}).setNegativeButton("Voltar",null).show();
+    }
+    private void openGuideCategory(int selected){
+        if(liveHolder==null||!"guia".equals(panelKind)||selected<0||selected>=guideCategories.length())return;
+        guideCategoryIndex=selected;final int epoch=++guideEpoch;if(guideTask!=null)guideTask.cancel(true);
+        final JSONObject cat=guideCategories.optJSONObject(selected);final String id=NativeApi.categoryId(cat),key=cat.optString("cat_key");final NativeLiveSession.Holder h=liveHolder;
+        final NativeLiveGroups groups=new NativeLiveGroups();guideRows=groups.items;updateGuideTitle(true);notifyGuide();
+        guideTask=guideWork.submit(()->{int cursor=0;java.util.HashSet<Integer> visited=new java.util.HashSet<>();
+            while(!Thread.currentThread().isInterrupted()&&visited.add(cursor)){
+                try{JSONObject page=h.api.live(h.session,id,key,cursor,"provider");final JSONArray rows=NativeApi.family(NativeApi.array(page,"items"),h.session.parentalUnlocked());Object next=page.opt("next");final boolean complete=!(next instanceof Number)||visited.contains(next instanceof Number?((Number)next).intValue():-1);
+                    handler.post(()->{if(epoch!=guideEpoch||liveHolder!=h||!"guia".equals(panelKind))return;groups.add(rows);notifyGuide();updateGuideTitle(!complete);});
+                    if(complete)return;cursor=((Number)next).intValue();
+                }catch(Exception error){handler.post(()->{if(epoch==guideEpoch&&"guia".equals(panelKind)&&guideCount!=null)guideCount.setText("Toque em Categorias para tentar novamente");});return;}
+            }
+        });
+    }
+    private void selectGuideChannel(int n){
+        JSONObject item=guideRows.optJSONObject(n);if(item==null||liveHolder==null||player==null)return;
+        if(NativeLiveGroups.sameStation(item,liveHolder.current())){closePanels();return;}
+        final NativeLiveSession.Holder h=liveHolder;final JSONObject cat=guideCategories.optJSONObject(guideCategoryIndex);
+        final JSONArray selectedRows=guideRows;final int generation=++zapGeneration;final JSONObject source=NativeLiveGroups.source(item);
+        closePanels();
+        io.submit(()->{try{String url=h.api.authorize(h.session,source);handler.post(()->{
+            if(generation!=zapGeneration||liveHolder!=h||player==null||isFinishing())return;
+            h.channels=selectedRows;h.category=cat==null?"":NativeApi.categoryId(cat);h.catKey=cat==null?"":cat.optString("cat_key");h.categoryName=cat==null?"Todos":NativeApi.categoryName(cat);
+            authorizedUrl.clear();authorizedAt.clear();selectedLiveSources.clear();h.index=n;applyZap(h,n,item,url,generation);previousIndex=-1;
+        });}catch(Exception e){handler.post(()->{if(generation==zapGeneration&&!isFinishing())Toast.makeText(this,"Canal indisponível; a transmissão atual foi preservada.",Toast.LENGTH_LONG).show();});}});
     }
 
     // ---- H2: episódios/próximo/relacionados/velocidade (VOD) ----
@@ -1268,7 +1315,7 @@ public final class NativePlayerActivity extends Activity {
         final JSONObject item=holder.current();
         io.submit(()->{
             try{
-                JSONArray rows=holder.api.epg(holder.session,item);
+                JSONArray rows=holder.api.epg(holder.session,liveSource(holder.index,item));
                 long now=System.currentTimeMillis()/1000;
                 long[] starts=new long[rows.length()],ends=new long[rows.length()];
                 for(int n=0;n<rows.length();n++){JSONObject r=rows.optJSONObject(n);
@@ -1327,7 +1374,7 @@ public final class NativePlayerActivity extends Activity {
         programLoading=true;programFailed=false;
         io.submit(()->{
             try{
-                JSONObject schedule=holder.api.epgSchedule(holder.session,item);
+                JSONObject schedule=holder.api.epgSchedule(holder.session,liveSource(holder.index,item));
                 JSONArray rows=NativeApi.array(schedule,"items","epg","programs");
                 JSONArray days=NativeApi.array(schedule,"days");
                 long now=System.currentTimeMillis()/1000;
@@ -1594,7 +1641,7 @@ public final class NativePlayerActivity extends Activity {
         });
     }
     private void qualityDialog(){
-        if(player==null||trackSelector==null)return;
+        if(player==null||trackSelector==null)return;if(live){liveQualityDialog();return;}
         List<Integer> heights=new ArrayList<>();
         for(Tracks.Group group:player.getCurrentTracks().getGroups()){
             if(group.getType()!=C.TRACK_TYPE_VIDEO)continue;
@@ -1602,37 +1649,41 @@ public final class NativePlayerActivity extends Activity {
         }
         int[] raw=new int[heights.size()];for(int i=0;i<heights.size();i++)raw[i]=heights.get(i);
         int[] options=NativeParity.qualityOptions(raw);
-        JSONObject item=live&&liveHolder!=null?liveHolder.current():null;
-        JSONArray sources=NativeLiveGroups.variants(item);
         android.app.Dialog dialog=new android.app.Dialog(this);dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(18),dp(14),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
-        panel.addView(label("Qualidade",tv?24:21,Color.WHITE,true));panel.addView(label(sources.length()>1?"Fontes disponíveis na lista":"Resoluções disponíveis na transmissão",13,0xffcfcae5,false));
-        ScrollView scroll=hiddenScroll();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);scroll.addView(rows);
-        panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        if(sources.length()>1){
-            JSONObject current=liveSource(liveHolder.index,item);
-            rows.addView(action("Automática (fonte original)",false,()->{dialog.dismiss();switchLiveQuality(NativeLiveGroups.source(item),"Automática");}),new LinearLayout.LayoutParams(-1,dp(48)));
-            java.util.HashSet<String> shown=new java.util.HashSet<>();
-            for(int i=0;i<sources.length();i++){
-                JSONObject source=sources.optJSONObject(i);if(source==null)continue;
-                String name=NativeLiveGroups.quality(source);if(!shown.add(name))continue;
-                boolean active=source==current;
-                Button choice=action(name+(active?"  ✓":""),active,()->{dialog.dismiss();switchLiveQuality(source,name);});
-                rows.addView(choice,new LinearLayout.LayoutParams(-1,dp(48)));
-            }
-            if(options.length>1)rows.addView(label("Resolução da fonte atual",13,0xffcfcae5,true));
-        }
-        if(sources.length()<=1||options.length>1){
-            rows.addView(action("Automática (recomendada)",false,()->{dialog.dismiss();resetVideoConstraints();showOsd();}),new LinearLayout.LayoutParams(-1,dp(48)));
-            for(int height:options){
-                String title=NativeParity.qualityLabel(height);
-                rows.addView(action(title,false,()->{dialog.dismiss();trackSelector.setParameters(trackSelector.buildUponParameters().setMaxVideoSize(Integer.MAX_VALUE,height));showOsd();}),new LinearLayout.LayoutParams(-1,dp(48)));
-            }
-        }
+        panel.addView(label("Qualidade",tv?24:21,Color.WHITE,true));panel.addView(label("Resoluções disponíveis na transmissão",13,0xffcfcae5,false));
+        ScrollView scroll=hiddenScroll();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        rows.addView(action("Automática (recomendada)",false,()->{dialog.dismiss();resetVideoConstraints();showOsd();}),new LinearLayout.LayoutParams(-1,dp(48)));
+        for(int height:options){String title=NativeParity.qualityLabel(height);rows.addView(action(title,false,()->{dialog.dismiss();trackSelector.setParameters(trackSelector.buildUponParameters().setMaxVideoSize(Integer.MAX_VALUE,height));showOsd();}),new LinearLayout.LayoutParams(-1,dp(48)));}
         panel.addView(action("Voltar",false,dialog::dismiss),new LinearLayout.LayoutParams(-1,dp(48)));
         dialog.setContentView(panel);dialog.setOnDismissListener(d->showOsd());dialog.show();
         if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             dialog.getWindow().setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(32)),Math.min(dp(420),getResources().getDisplayMetrics().heightPixels-dp(32)));}
+    }
+    /** Live quality is a separate provider channel, never a guessed resolution or forced HLS track. */
+    private void liveQualityDialog(){
+        if(liveHolder==null||liveHolder.current()==null){Toast.makeText(this,"Nenhuma fonte alternativa disponível.",Toast.LENGTH_SHORT).show();return;}
+        final NativeLiveSession.Holder h=liveHolder;final int index=h.index;final JSONObject item=h.current();
+        final JSONObject current=liveSource(index,item);
+        final java.util.LinkedHashMap<String,JSONObject> choices=new java.util.LinkedHashMap<>();
+        JSONArray initial=NativeLiveGroups.variants(item);for(int i=0;i<initial.length();i++){JSONObject row=initial.optJSONObject(i);if(row!=null)choices.put(NativeLiveGroups.identity(row),row);}
+        if(current!=null)choices.put(NativeLiveGroups.identity(current),current);
+        android.app.Dialog dialog=new android.app.Dialog(this);dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(18),dp(14),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
+        panel.addView(label("Qualidade",tv?24:21,Color.WHITE,true));TextView status=label("Consultando fontes disponíveis na lista…",13,0xffcfcae5,false);panel.addView(status);
+        ScrollView scroll=hiddenScroll();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        Runnable draw=()->{rows.removeAllViews();Map<String,Integer> counts=new HashMap<>(),positions=new HashMap<>();for(JSONObject v:choices.values()){String l=NativeLiveGroups.quality(v);counts.put(l,counts.containsKey(l)?counts.get(l)+1:1);}
+            for(JSONObject source:choices.values()){String quality=NativeLiveGroups.quality(source);String title="Sem rótulo".equals(quality)?source.optString("name","Fonte da lista"):quality;int position=positions.containsKey(quality)?positions.get(quality)+1:1;positions.put(quality,position);if(counts.get(quality)>1)title+=" · Fonte "+position;
+                final String shown=title;boolean active=current!=null&&NativeLiveGroups.identity(source).equals(NativeLiveGroups.identity(current));
+                Button button=action(shown+(active?"  ✓":""),active,()->{dialog.dismiss();if(!active||player==null||failed)switchLiveQuality(source,shown);});
+                button.setContentDescription(shown+" · "+source.optString("name")+(active?" · selecionada":""));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48));lp.bottomMargin=dp(5);rows.addView(button,lp);}
+        };
+        draw.run();panel.addView(action("Voltar",false,dialog::dismiss),new LinearLayout.LayoutParams(-1,dp(48)));
+        dialog.setContentView(panel);dialog.setOnDismissListener(d->showOsd());dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);dialog.getWindow().setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(32)),Math.min(dp(420),getResources().getDisplayMetrics().heightPixels-dp(32)));}
+        guideWork.submit(()->{try{JSONArray found=h.api.liveVariants(h.session,item);handler.post(()->{if(!dialog.isShowing()||liveHolder!=h||h.index!=index)return;
+            for(int i=0;i<found.length();i++){JSONObject row=found.optJSONObject(i);if(row!=null)choices.put(NativeLiveGroups.identity(row),row);}status.setText(choices.size()+" fontes da lista");draw.run();});
+        }catch(Exception e){handler.post(()->{if(dialog.isShowing())status.setText("Fontes carregadas · "+choices.size());});}});
     }
     // ---- Áudio/Legenda: only real tracks from the stream; buttons appear
     // only when the stream actually carries those tracks. ----
@@ -1998,6 +2049,7 @@ public final class NativePlayerActivity extends Activity {
         if (player != null) {
             int code = key.getKeyCode(), repeats = key.getRepeatCount();
             boolean down = key.getAction() == KeyEvent.ACTION_DOWN;
+            if("guia".equals(panelKind)&&guideList!=null&&guideList.hasFocus()&&(code==KeyEvent.KEYCODE_DPAD_LEFT||code==KeyEvent.KEYCODE_DPAD_RIGHT)){if(down&&repeats==0)cycleGuideCategory(code==KeyEvent.KEYCODE_DPAD_LEFT?-1:1);return true;}
             if(down&&(code==KeyEvent.KEYCODE_DPAD_LEFT||code==KeyEvent.KEYCODE_DPAD_RIGHT
                     ||code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_DPAD_DOWN
                     ||code==KeyEvent.KEYCODE_DPAD_CENTER))pokeOsd();
@@ -2052,7 +2104,7 @@ public final class NativePlayerActivity extends Activity {
                                     ||code==KeyEvent.KEYCODE_ENTER))togglePlay();
                             else{
                                 showOsd();
-                                if(tv&&playButton!=null)playButton.requestFocus();
+                                if(tv){if(playButton!=null)playButton.requestFocus();else if(guideButton!=null)guideButton.requestFocus();}
                                 if(!live&&(code==KeyEvent.KEYCODE_DPAD_LEFT
                                         ||code==KeyEvent.KEYCODE_DPAD_RIGHT))
                                     seek(code==KeyEvent.KEYCODE_DPAD_RIGHT,repeats);
@@ -2097,7 +2149,7 @@ public final class NativePlayerActivity extends Activity {
         release();
         if(liveHolder!=null)NativeLiveSession.clear(liveHolder);
         liveHolder=null;
-        io.shutdownNow();
+        if(guideTask!=null)guideTask.cancel(true);guideWork.shutdownNow();if(guideImages!=null)guideImages.close();io.shutdownNow();
         progressReceiver = null;
         super.onDestroy();
     }

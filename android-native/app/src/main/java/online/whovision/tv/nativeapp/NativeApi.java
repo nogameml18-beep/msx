@@ -299,6 +299,35 @@ final class NativeApi {
             return call(s,"xtream/page","kind","live","category",emptyToNull(category),"cat_key",emptyToNull(catKey),"after",Math.max(0,after),"limit",36,"order",order,"live_index",true,"artwork_thumbs",true,"parental_filter",s.parentalFilter());
         return call(s,"catalog/page","kind","live","category",emptyToNull(category),"cat_key",emptyToNull(catKey),"after",Math.max(0,after),"limit",36,"live_index",true,"artwork_thumbs",true,"parental_filter",s.parentalFilter());
     }
+    /** Fresh artwork for the exact existing playback reference; never accept raw URL from devices. */
+    JSONObject artwork(Session s,JSONObject item)throws Exception {
+        String kind=item.optString("kind");
+        if(!kind.matches("movie|series|live")||item.optBoolean("adult")&&s.parentalFilter())throw new IOException("Arte indisponível");
+        if("xtream".equals(s.mode)){
+            JSONObject resolved=call(s,"xtream/resolve","kind",kind,"category",item.optString("category"),"id",item.optString("id"),"artwork",true,"artwork_thumbs",true,"parental_filter",s.parentalFilter());
+            JSONObject row=resolved.optJSONObject("item");return row==null?resolved:row;
+        }
+        int seq=item.optInt("seq",-1);if(seq<0)throw new IOException("Referência indisponível");
+        JSONObject page=call(s,"catalog/page","after",Math.max(0,seq-1),"limit",1,"artwork_thumbs",true,"parental_filter",s.parentalFilter());
+        JSONArray rows=array(page,"items");
+        for(int n=0;n<rows.length();n++){JSONObject row=rows.optJSONObject(n);if(row!=null&&row.optInt("seq",-1)==seq)return row;}
+        return new JSONObject();
+    }
+    /** Query real raw source rows (rather than only the station-window variant cap). */
+    JSONArray liveVariants(Session s,JSONObject item)throws Exception{
+        String base=NativeLiveGroups.name(item);if(base.isEmpty()||base.length()>180)return new JSONArray();
+        JSONArray out=new JSONArray();java.util.HashSet<String> refs=new java.util.HashSet<>(),cursors=new java.util.HashSet<>();
+        Object cursor="xtream".equals(s.mode)?null:0;
+        for(int n=0;n<8;n++){
+            JSONObject page;
+            if("xtream".equals(s.mode))page=call(s,"xtream/search","kind","live","query",base,"cursor",cursor,"limit",100,"parental_filter",s.parentalFilter(),"artwork_thumbs",true);
+            else page=call(s,"catalog/page","kind","live","query",base,"category",emptyToNull(item.optString("category")),"after",cursor,"limit",100,"parental_filter",s.parentalFilter(),"artwork_thumbs",true);
+            JSONArray rows=family(array(page,"items"),s.parentalUnlocked());
+            for(int j=0;j<rows.length();j++){JSONObject row=rows.optJSONObject(j);if(row!=null&&"live".equals(row.optString("kind"))&&NativeLiveGroups.sameStation(item,row)&&refs.add(NativeLiveGroups.identity(row)))out.put(row);}
+            Object next=page.opt("next");if(next==null||next==JSONObject.NULL)next=page.opt("cursor");
+            if(next==null||next==JSONObject.NULL||!(next instanceof Number||next instanceof String)||!cursors.add(String.valueOf(next)))break;cursor=next;
+        }return out;
+    }
     JSONArray liveCategories(Session s)throws Exception {
         if(s.mode.equals("xtream")){JSONObject d=call(s,"xtream/categories","kind","live","category_keys",true,"parental_filter",s.parentalFilter());return array(d,"categories","items");}
         JSONArray rows=array(call(s,"catalog/summary","parental_filter",s.parentalFilter(),"category_keys",true),"groups","items"),out=new JSONArray();

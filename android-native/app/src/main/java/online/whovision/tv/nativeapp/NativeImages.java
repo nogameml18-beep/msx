@@ -25,8 +25,8 @@ final class NativeImages {
         testArtwork=source;
     }
     private static final Object FILE_LOCK = new Object();
-    private static final int MAX_BYTES = 1536 * 1024;
-    private static final int DISK_BYTES = 48 * 1024 * 1024;
+    private static final int MAX_BYTES = 8 * 1024 * 1024;
+    private final long diskLimit;
     private static final long MAX_PIXELS = 24_000_000L;
     private static final String MARKER = ".scope";
 
@@ -36,7 +36,7 @@ final class NativeImages {
     }
 
     private final File cache;
-    private final ThreadPoolExecutor io;
+    private final ThreadPoolExecutor io,visibleIo;
     private final LruCache<String, Bitmap> ram;
     private final NativeArtwork.FailureMemo failures=new NativeArtwork.FailureMemo();
     private final int decodeWidth, decodeHeight;
@@ -51,13 +51,15 @@ final class NativeImages {
             || Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L;
         decodeWidth = lowRam ? 500 : 780;
         decodeHeight = lowRam ? 750 : 1170;
-        int workers = lowRam ? 2 : 4;
+        int workers = lowRam ? 2 : 6;diskLimit=(lowRam?96L:256L)*1024*1024;
+        int visibleWorkers=lowRam?2:5;
+        visibleIo=new ThreadPoolExecutor(visibleWorkers,visibleWorkers,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(256),new ThreadPoolExecutor.DiscardOldestPolicy());
         // Warm-up must queue every cover of the page/home, not silently
         // discard past a tiny queue: deep bounded queue, oldest scope
         // jobs are dropped on scope switch instead.
         io = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(2048), new ThreadPoolExecutor.DiscardOldestPolicy());
-        ram = new LruCache<String, Bitmap>((lowRam ? 10 : 24) * 1024 * 1024) {
+        ram = new LruCache<String, Bitmap>((lowRam ? 12 : 36) * 1024 * 1024) {
             @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
         };
     }
@@ -71,7 +73,7 @@ final class NativeImages {
         // a stale in-flight request cannot paint or repopulate the new cache.
         active = new Scope(marker);
         ram.evictAll();failures.clear();
-        io.getQueue().clear();
+        io.getQueue().clear();visibleIo.getQueue().clear();
         synchronized (FILE_LOCK) {
             if (!marker.equals(readMarker())) {
                 eraseDisk();
@@ -86,7 +88,7 @@ final class NativeImages {
     synchronized void clear() {
         active = null;
         ram.evictAll();
-        io.getQueue().clear();
+        io.getQueue().clear();visibleIo.getQueue().clear();
         synchronized (FILE_LOCK) { eraseDisk(); }
     }
 
@@ -97,8 +99,8 @@ final class NativeImages {
         closed = true;
         active = null;
         ram.evictAll();
-        io.getQueue().clear();
-        io.shutdownNow();
+        io.getQueue().clear();visibleIo.getQueue().clear();
+        io.shutdownNow();visibleIo.shutdownNow();
     }
 
     static String allowed(String candidate) {
@@ -114,7 +116,9 @@ final class NativeImages {
             if ("tv.whovision.online".equalsIgnoreCase(uri.getHost())
                 && path.matches("/api/device/artwork-thumb/[A-Za-z0-9_-]{32}")) return uri.toString();
             if ("image.tmdb.org".equalsIgnoreCase(uri.getHost())
-                && path.matches("/t/p/(?:w[0-9]{2,4}|original)/[A-Za-z0-9_.-]{3,150}")) return uri.toString();
+                && path.matches("/t/p/(?:[wh][0-9]{2,4}|original)/[A-Za-z0-9_.-]{3,150}")) return uri.toString();
+            // Mirror server-approved public static image namespaces only (never raw credentials or streams).
+            String host=uri.getHost();if(host!=null&&host.matches("(?i)(?:[a-z0-9-]+\\.)+[a-z][a-z0-9-]+")&&!host.endsWith(".local")&&!host.endsWith(".internal")&&uri.getPort()==-1&&path.matches("(?i)/(?:[^/]+/){0,4}(?:art|artwork|assets|covers?|images?|posters?|static|thumbs?|uploads?)/(?:[^/]+/){0,3}[^/]+\\.(?:jpe?g|png|webp|avif)$")){boolean safe=true;for(String part:path.substring(1).split("/"))if(!part.matches("[A-Za-z0-9_.-]{1,160}")||part.equals(".")||part.equals("..")||part.matches("(?i)live|movie|series|play|stream|get|token|api|playlist|m3u|xtream|auth")){safe=false;break;}if(safe)return uri.toString();}
         } catch (Exception ignored) {}
         return "";
     }
@@ -129,40 +133,50 @@ final class NativeImages {
     /** Every candidate belongs to the server/list, not an invented poster.
      * Try cached real art immediately and move to next authorized source
      * on decoder/network/role failure. Skip temporarily failed origins. */
-    void showCandidates(ImageView image,java.util.List<String> candidates,NativeArtwork.Role role,Runnable loaded){
+    void showCandidates(ImageView image,java.util.List<String> candidates,NativeArtwork.Role role,Runnable loaded){showCandidates(image,candidates,role,loaded,null,null);}
+    void showCandidates(ImageView image,java.util.List<String> candidates,NativeArtwork.Role role,Runnable loaded,Runnable failed,String stableIdentity){
         Scope scope=active;image.setImageDrawable(null);
         java.util.List<String> urls=new java.util.ArrayList<>();
         if(candidates!=null)for(String c:candidates){String real=role==null?allowed(c):allowed(c,role==NativeArtwork.Role.BACKDROP);if(!real.isEmpty()&&!urls.contains(real))urls.add(real);}
-        String request=scope==null?"":hash(scope.hash+"|"+urls.toString()+"|"+String.valueOf(role));
-        image.setTag(request);if(scope==null||urls.isEmpty())return;
+        String stable=scope==null||stableIdentity==null||stableIdentity.isEmpty()?"":hash(scope.hash+"|item|"+stableIdentity+"|"+role);
+        String request=scope==null?"":hash(scope.hash+"|"+urls.toString()+"|"+role+"|"+stable+"|"+System.nanoTime());
+        image.setTag(request);if(scope==null)return;
+        Bitmap known=stable.isEmpty()?null:ram.get(stable);
+        if(known!=null&&(role==null||NativeArtwork.acceptable(role,known.getWidth(),known.getHeight()))){image.setImageBitmap(known);if(loaded!=null)loaded.run();return;}
         for(String src:urls){
             if(BuildConfig.DEBUG&&testArtwork!=null&&src.startsWith("https://image.tmdb.org/t/p/")&&src.contains("/wv_fixture_")){
                 Bitmap fixture=testArtwork.draw(src);if(fixture!=null){image.setImageBitmap(fixture);if(loaded!=null)loaded.run();return;}
             }
-            Bitmap known=ram.get(hash(scope.hash+"|"+src));
+            known=ram.get(hash(scope.hash+"|"+src));
             if(known!=null&&scope==active&&(role==null||NativeArtwork.acceptable(role,known.getWidth(),known.getHeight()))){
-                image.setImageBitmap(known);if(loaded!=null)loaded.run();return;
+                if(!stable.isEmpty())ram.put(stable,known);image.setImageBitmap(known);if(loaded!=null)loaded.run();return;
             }
         }
         WeakReference<ImageView> target=new WeakReference<>(image);
-        io.execute(()->{
+        visibleIo.execute(()->{
+            Bitmap cached=stable.isEmpty()?null:readStable(stable,scope);
+            if(cached!=null&&(role==null||NativeArtwork.acceptable(role,cached.getWidth(),cached.getHeight()))){ram.put(stable,cached);deliver(target,request,scope,cached,loaded);return;}
             for(String src:urls){
                 if(scope!=active||target.get()==null)return;
                 String key=hash(scope.hash+"|"+src),failureKey=key+"|"+String.valueOf(role);
                 if(failures.isFailed(failureKey,System.currentTimeMillis()))continue;
-                Bitmap bitmap=ram.get(key);
-                if(bitmap==null)bitmap=load(key,src,scope);
+                Bitmap bitmap=ram.get(key);if(bitmap==null)bitmap=load(key,src,scope);
                 if(bitmap==null||(role!=null&&!NativeArtwork.acceptable(role,bitmap.getWidth(),bitmap.getHeight()))){
-                    if(scope==active)failures.markFailed(failureKey,System.currentTimeMillis());continue;
-                }
-                synchronized(this){if(scope!=active)return;ram.put(key,bitmap);}
-                final Bitmap result=bitmap;ImageView current=target.get();
-                if(current!=null)current.post(()->{ImageView view=target.get();if(view!=null&&request.equals(view.getTag())&&scope==active){view.setImageBitmap(result);if(loaded!=null)loaded.run();}});
-                return;
+                    if(scope==active)failures.markFailed(failureKey,System.currentTimeMillis());continue;}
+                synchronized(this){if(scope!=active)return;ram.put(key,bitmap);if(!stable.isEmpty())ram.put(stable,bitmap);}
+                if(!stable.isEmpty())saveStable(stable,bitmap,scope,role==NativeArtwork.Role.LOGO);
+                deliver(target,request,scope,bitmap,loaded);return;
             }
+            if(failed!=null)deliver(target,request,scope,null,failed);
         });
     }
-
+    private void deliver(WeakReference<ImageView> ref,String request,Scope scope,Bitmap bitmap,Runnable action){
+        ImageView current=ref.get();if(current!=null)current.post(()->{ImageView v=ref.get();if(v!=null&&scope==active&&request.equals(v.getTag())){if(bitmap!=null)v.setImageBitmap(bitmap);if(action!=null)action.run();}});
+    }
+    private Bitmap readStable(String key,Scope scope){try{byte[] bytes;synchronized(FILE_LOCK){if(scope!=active||!scope.hash.equals(readMarker()))return null;File f=new File(cache,key);if(!f.isFile())return null;f.setLastModified(System.currentTimeMillis());bytes=read(new FileInputStream(f));}return decode(bytes);}catch(Exception ignored){return null;}}
+    private void saveStable(String key,Bitmap bitmap,Scope scope,boolean logo){
+        try{if(scope!=active)return;ByteArrayOutputStream bytes=new ByteArrayOutputStream();bitmap.compress(logo?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,92,bytes);if(bytes.size()>MAX_BYTES)return;synchronized(FILE_LOCK){if(scope!=active||!scope.hash.equals(readMarker())||cache.getUsableSpace()<32L*1024*1024)return;File f=new File(cache,key);if(f.isFile())return;try(FileOutputStream out=new FileOutputStream(f)){bytes.writeTo(out);}trim();}}catch(Exception ignored){}
+    }
     /** Queue every cover (deduped) so the next open is instant. */
     void warm(java.util.List<String> candidates) {
         Scope scope = active;
@@ -193,7 +207,7 @@ final class NativeImages {
         for(String src:urls){
             String key=hash(scope.hash+"|"+src);if(ram.get(key)!=null){success.incrementAndGet();done.countDown();continue;}
             if(BuildConfig.DEBUG&&testArtwork!=null&&src.contains("/wv_fixture_")){Bitmap b=testArtwork.draw(src);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}done.countDown();continue;}
-            try{io.execute(()->{try{if(scope!=active)return;Bitmap b=load(key,src,scope);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}}finally{done.countDown();}});}catch(java.util.concurrent.RejectedExecutionException ignored){done.countDown();}
+            try{visibleIo.execute(()->{try{if(scope!=active)return;Bitmap b=load(key,src,scope);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}}finally{done.countDown();}});}catch(java.util.concurrent.RejectedExecutionException ignored){done.countDown();}
         }
         try{done.await(Math.max(1,budgetMs),java.util.concurrent.TimeUnit.MILLISECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
         return success.get();
@@ -220,21 +234,24 @@ final class NativeImages {
         }
         if (scope != active || Thread.currentThread().isInterrupted()) return null;
         try {
-            HttpURLConnection connection = (HttpURLConnection) new URL(src).openConnection();
-            try {
-                connection.setInstanceFollowRedirects(false);
-                connection.setUseCaches(false);
-                connection.setConnectTimeout(6500);
-                connection.setReadTimeout(8500);
-                connection.setRequestProperty("Accept", "image/*");
-                if (connection.getResponseCode() != 200 || connection.getContentLength() > MAX_BYTES) return null;
-                data = read(connection.getInputStream());
-            } finally { connection.disconnect(); }
+            URL url=new URL(src);
+            for(int hop=0;hop<3;hop++){
+                if(allowed(url.toExternalForm()).isEmpty()||!publicImageHost(url.getHost()))return null;
+                HttpURLConnection connection=(HttpURLConnection)url.openConnection();
+                try{
+                    connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);connection.setConnectTimeout(6500);connection.setReadTimeout(15000);connection.setRequestProperty("Accept","image/*");
+                    int status=connection.getResponseCode();
+                    if(status==301||status==302||status==303||status==307||status==308){String location=connection.getHeaderField("Location");if(location==null)return null;url=new URL(url,location);continue;}
+                    if(status!=200||connection.getContentLength()>MAX_BYTES)return null;
+                    data=read(connection.getInputStream());break;
+                }finally{connection.disconnect();}
+            }
+            if(data==null)return null;
             if (scope != active) return null;
             Bitmap bitmap = decode(data);
             if (bitmap != null) {
                 synchronized (FILE_LOCK) {
-                    if (scope == active && scope.hash.equals(readMarker()) && !f.exists()) {
+                    if (scope == active && scope.hash.equals(readMarker()) && !f.exists() && cache.getUsableSpace()>32L*1024*1024) {
                         try (FileOutputStream out = new FileOutputStream(f)) { out.write(data); }
                         catch (IOException ignored) { f.delete(); }
                         trim();
@@ -245,6 +262,13 @@ final class NativeImages {
         } catch (Exception ignored) { return null; }
     }
 
+    private static boolean publicImageHost(String host){
+        if("tv.whovision.online".equalsIgnoreCase(host)||"image.tmdb.org".equalsIgnoreCase(host))return true;
+        try{for(InetAddress ip:InetAddress.getAllByName(host)){
+            byte[] a=ip.getAddress();int first=a[0]&255;
+            if(ip.isAnyLocalAddress()||ip.isLoopbackAddress()||ip.isLinkLocalAddress()||ip.isSiteLocalAddress()||ip.isMulticastAddress()||(a.length==16&&(first&254)==252)||(a.length==4&&(first==0||first==100&&(a[1]&255)>=64&&(a[1]&255)<=127||first>=224)))return false;
+        }return true;}catch(Exception ignored){return false;}
+    }
     private Bitmap decode(byte[] data) {
         try {
             BitmapFactory.Options options = new BitmapFactory.Options();
@@ -291,7 +315,7 @@ final class NativeImages {
         long total = 0;
         for (File f : files) total += f.length();
         for (File f : files) {
-            if (total <= DISK_BYTES) break;
+            if (total <= diskLimit) break;
             long bytes = f.length();
             if (f.delete()) total -= bytes;
         }
