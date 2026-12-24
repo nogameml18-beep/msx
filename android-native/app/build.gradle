@@ -4,7 +4,10 @@ plugins {
 
 // Branding (icon + TV banner) lives inside android-native so this project
 // builds from any branch, including bases without the legacy android-tv
-// tree. Never package Capacitor assets, activity classes or an updater.
+// tree. Never package Capacitor assets or legacy activity classes.
+// The native OTA client (NativeOta) is part of this app: it only
+// installs a same-package, same-signature, SHA-256-verified update
+// after the Android installer confirmation.
 
 android {
     namespace 'online.whovision.tv.nativeapp'
@@ -17,8 +20,8 @@ android {
         // Preview only. Confirm store versions and migration before release.
         // Bump versionCode on every preview handed to a device: same/lower
         // versionCode + a different debug key = "App não instalado".
-        versionCode 20
-        versionName '2.0.7-native-preview'
+        versionCode 21
+        versionName '2.0.8-native-preview'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -66,6 +69,8 @@ android {
 }
 dependencies {
     def media3Version = '1.8.0'
+    // FileProvider do OTA; mesma versao ja trazida pelo Media3.
+    implementation 'androidx.core:core:1.8.0'
     implementation "androidx.media3:media3-exoplayer:${media3Version}"
     implementation "androidx.media3:media3-exoplayer-hls:${media3Version}"
     implementation "androidx.media3:media3-datasource:${media3Version}"
