@@ -107,6 +107,7 @@ import time
 
 import admin_multiplatform as multi
 import credits
+import sub_devices
 from device_identity import device_mac, normalize_mac
 from parental_categories import adult_category
 
@@ -235,9 +236,10 @@ _clock = time.time
 
 
 class Problem(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def _reject(message='Dados de presença inválidos'):
@@ -274,6 +276,34 @@ def migrate(db):
         db.execute('ALTER TABLE player_presence ADD COLUMN app_version TEXT')
     if 'surface' not in columns:
         db.execute('ALTER TABLE player_presence ADD COLUMN surface TEXT')
+        columns.add('surface')
+    if 'sub_id' not in columns:
+        # Principal e cada sub-dispositivo têm presença própria:
+        # reconstrói com PK (device, sub_id), sub_id='' é o principal.
+        db.execute('''CREATE TABLE player_presence_new(
+            device TEXT NOT NULL, sub_id TEXT NOT NULL DEFAULT '',
+            binding TEXT NOT NULL, session_hash TEXT NOT NULL,
+            state TEXT NOT NULL, profile TEXT, platform TEXT,
+            app_version TEXT, surface TEXT, kind TEXT, title TEXT,
+            series_title TEXT, season INTEGER, episode INTEGER,
+            category TEXT, restricted INTEGER NOT NULL DEFAULT 0,
+            position_seconds REAL, duration_seconds REAL,
+            started_at INTEGER NOT NULL,
+            watching_seconds INTEGER NOT NULL DEFAULT 0,
+            last_heartbeat_at INTEGER NOT NULL,
+            PRIMARY KEY(device, sub_id))''')
+        db.execute('''INSERT INTO player_presence_new(device,sub_id,binding,
+                session_hash,state,profile,platform,app_version,surface,
+                kind,title,series_title,season,episode,category,restricted,
+                position_seconds,duration_seconds,started_at,watching_seconds,
+                last_heartbeat_at)
+            SELECT device,'',binding,session_hash,state,profile,platform,
+                app_version,surface,kind,title,series_title,season,episode,
+                category,restricted,position_seconds,duration_seconds,
+                started_at,watching_seconds,last_heartbeat_at
+            FROM player_presence''')
+        db.execute('DROP TABLE player_presence')
+        db.execute('ALTER TABLE player_presence_new RENAME TO player_presence')
     db.execute("""CREATE INDEX IF NOT EXISTS player_presence_recent
         ON player_presence(last_heartbeat_at DESC)""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS wv_player_presence_device_removed
@@ -543,22 +573,27 @@ def _execute(connect, token, rate, data):
                 COALESCE(m.archived,0) AS archived,a.native_mac
             FROM devices d LEFT JOIN client_meta m ON m.code=d.code
             LEFT JOIN android_device_cloud a ON a.device=d.code
-            WHERE d.tokenhash=?""", (hashed,)).fetchone()
+            WHERE """ + sub_devices.TOKEN_MATCH_D, (hashed, hashed)).fetchone()
         if not row:
             raise Problem(401, 'Dispositivo não autenticado')
         code = row['code']
-        if data['mac'] and data['mac'] not in (device_mac(code), row['native_mac']):
+        sub = sub_devices.by_tokenhash(db, hashed)
+        sub_id = sub['id'] if sub and sub['parent_code'] == code else ''
+        if data['mac'] and data['mac'] not in (
+                device_mac(code), row['native_mac'],
+                sub['mac'] if sub_id else None):
             raise Problem(401, 'Dispositivo não autenticado')
         if (row['blocked'] or row['archived'] or not row['expires']
                 or row['expires'] <= now
                 or credits.device_financial_blocked(db, code, now)):
             # Licença caiu no meio da sessão: some do monitoramento na hora.
-            db.execute('DELETE FROM player_presence WHERE device=? AND binding=?',
-                       (code, binding))
+            db.execute('DELETE FROM player_presence WHERE device=? AND sub_id=? AND binding=?',
+                       (code, sub_id, binding))
             db.commit()  # connect() desfaz a transação ao propagar o erro
             raise Problem(403, 'Dispositivo sem licença ativa')
         previous = db.execute(
-            'SELECT * FROM player_presence WHERE device=?', (code,)).fetchone()
+            'SELECT * FROM player_presence WHERE device=? AND sub_id=?',
+            (code, sub_id)).fetchone()
         if previous and previous['binding'] == binding:
             # platform/app_version são aditivos: heartbeat que omite os
             # campos não apaga o que o app já informou nesta sessão.
@@ -617,6 +652,27 @@ def _execute(connect, token, rate, data):
                 started_at = min(hint, now)
                 watching = now - started_at
         state = 'stopped' if data['action'] == 'stop' else data['state']
+        if state in ('playing', 'buffering') and content is not None:
+            screens_row = db.execute(
+                'SELECT screens FROM provider_account_devices WHERE device=?',
+                (code,)).fetchone()
+            screens = screens_row[0] if screens_row and \
+                type(screens_row[0]) is int and screens_row[0] >= 1 else 1
+            others = db.execute(
+                '''SELECT COUNT(*) FROM player_presence
+                   WHERE device=? AND sub_id<>? AND state IN ('playing','buffering')
+                     AND last_heartbeat_at>=?''',
+                (code, sub_id, now - ONLINE_WINDOW_SECONDS)).fetchone()[0]
+            already = bool(previous and previous['binding'] == binding
+                           and previous['state'] in ('playing', 'buffering')
+                           and now - previous['last_heartbeat_at'] <= ONLINE_WINDOW_SECONDS)
+            if not already and others >= screens:
+                raise Problem(
+                    403,
+                    f'Limite de telas simultâneas atingido: sua lista '
+                    f'permite {screens} {"tela" if screens == 1 else "telas"} '
+                    'ao mesmo tempo. Pare a reprodução em outro aparelho.',
+                    'screen_limit')
         # Surface explícita manda; omitida preserva a do mesmo conteúdo
         # (prévia segue prévia) e, em conteúdo novo, deriva do tipo.
         # Trocar prévia->tela cheia do mesmo canal só muda o rótulo:
@@ -627,12 +683,12 @@ def _execute(connect, token, rate, data):
                        if 'surface' in previous.keys() else None)
         if surface is None:
             surface = _default_surface(content)
-        db.execute("""INSERT INTO player_presence(device,binding,session_hash,state,
+        db.execute("""INSERT INTO player_presence(device,sub_id,binding,session_hash,state,
                 profile,platform,app_version,surface,kind,title,series_title,season,episode,category,
                 restricted,position_seconds,duration_seconds,started_at,
                 watching_seconds,last_heartbeat_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(device) DO UPDATE SET binding=excluded.binding,
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(device,sub_id) DO UPDATE SET binding=excluded.binding,
                 session_hash=excluded.session_hash,state=excluded.state,
                 profile=excluded.profile,platform=excluded.platform,
                 app_version=excluded.app_version,surface=excluded.surface,
@@ -645,7 +701,7 @@ def _execute(connect, token, rate, data):
                 started_at=excluded.started_at,
                 watching_seconds=excluded.watching_seconds,
                 last_heartbeat_at=excluded.last_heartbeat_at""",
-            (code, binding, session_hash, state, data['profile'],
+            (code, sub_id, binding, session_hash, state, data['profile'],
              data['platform'], data['app_version'], surface,
              content['kind'] if content else None,
              content['title'] if content else None,
@@ -658,23 +714,37 @@ def _execute(connect, token, rate, data):
              started_at, watching, now))
         # Plataforma/versão canônicas informadas pelo app autenticado também
         # valem para a ficha do cliente; apelido genérico não sobrescreve.
-        if (data['platform'] in multi.PLATFORMS
-                and data['platform'] != row['device_platform']):
-            db.execute('''UPDATE devices SET platform=?,platform_observed_at=?
-                WHERE code=?''', (data['platform'], now, code))
-        if (data['app_version']
-                and data['app_version'] != row['device_app_version']):
-            db.execute('UPDATE devices SET app_version=? WHERE code=?',
-                       (data['app_version'], code))
-        # Última atividade geral do aparelho, no máximo 1 escrita/minuto.
-        if max(row['seen'] or 0, row['last_seen_at'] or 0) < now - 60:
-            db.execute('UPDATE devices SET seen=?,last_seen_at=? WHERE code=?',
-                       (now, now, code))
+        if sub_id:
+            sub_devices.touch(db, sub_id, now,
+                              platform=data['platform']
+                              if data['platform'] in multi.PLATFORMS else None,
+                              app_version=data['app_version'])
+            if data['profile']:
+                # Perfil informado pode ser nome ("Principal") ou id;
+                # normaliza para id válido sem derrubar o heartbeat.
+                pid = re.sub(r'[^a-z0-9_-]', '-', data['profile'].lower())[:60].strip('-')
+                if pid:
+                    sub_devices.set_profile(db, sub_id, pid,
+                                            data['profile'])
+        else:
+            if (data['platform'] in multi.PLATFORMS
+                    and data['platform'] != row['device_platform']):
+                db.execute('''UPDATE devices SET platform=?,platform_observed_at=?
+                    WHERE code=?''', (data['platform'], now, code))
+            if (data['app_version']
+                    and data['app_version'] != row['device_app_version']):
+                db.execute('UPDATE devices SET app_version=? WHERE code=?',
+                           (data['app_version'], code))
+            # Última atividade geral do aparelho, no máximo 1 escrita/minuto.
+            if max(row['seen'] or 0, row['last_seen_at'] or 0) < now - 60:
+                db.execute('UPDATE devices SET seen=?,last_seen_at=? WHERE code=?',
+                           (now, now, code))
     return {'ok': True, 'online': state != 'stopped', 'server_time': now,
             'heartbeat_interval_seconds': HEARTBEAT_INTERVAL_SECONDS,
             'online_window_seconds': ONLINE_WINDOW_SECONDS,
             'started_at': started_at, 'watching_seconds': watching,
-            'last_heartbeat_at': now, 'surface': surface}
+            'last_heartbeat_at': now, 'surface': surface,
+            'sub_device_id': sub_id or None}
 
 
 def snapshot(connect, identity, status='all', limit=DEFAULT_LIMIT):
@@ -700,8 +770,13 @@ def snapshot(connect, identity, status='all', limit=DEFAULT_LIMIT):
         rows = db.execute("""SELECT p.*,d.name,d.expires,d.blocked,d.tokenhash,
                 d.platform AS device_platform,d.app_version AS device_app_version,
                 m.group_id,m.category AS plan_category,
-                g.name AS reseller_name,a.native_mac
+                g.name AS reseller_name,a.native_mac,
+                s.name AS sub_name,s.mac AS sub_mac,s.tokenhash AS sub_tokenhash,
+                s.blocked AS sub_blocked,s.revoked_at AS sub_revoked_at,
+                s.profile_name AS sub_profile_name,
+                s.profile_avatar AS sub_profile_avatar
             FROM player_presence p JOIN devices d ON d.code=p.device
+            LEFT JOIN sub_devices s ON s.id=p.sub_id AND s.parent_code=p.device
             LEFT JOIN client_meta m ON m.code=d.code
             LEFT JOIN client_groups g ON g.id=m.group_id
             LEFT JOIN android_device_cloud a ON a.device=d.code
@@ -712,7 +787,10 @@ def snapshot(connect, identity, status='all', limit=DEFAULT_LIMIT):
         for row in rows:
             # Token rotacionado/revogado (ex.: force logout) mata a presença
             # antiga mesmo dentro da janela online.
-            if row['binding'] != _hash('player-presence:' + row['tokenhash']):
+            expected = row['sub_tokenhash'] if row['sub_id'] else row['tokenhash']
+            if not expected or row['binding'] != _hash('player-presence:' + expected):
+                continue
+            if row['sub_id'] and (row['sub_blocked'] or row['sub_revoked_at']):
                 continue
             bucket = row['group_id']
             if bucket not in financial:
@@ -742,12 +820,16 @@ def snapshot(connect, identity, status='all', limit=DEFAULT_LIMIT):
                            'restricted': bool(row['restricted'])}
             items.append({
                 'device_code': row['device'],
-                'mac': row['native_mac'] or device_mac(row['device']),
+                'sub_device': ({'id': row['sub_id'], 'name': row['sub_name'],
+                                'mac': row['sub_mac']}
+                               if row['sub_id'] else None),
+                'mac': row['sub_mac'] or row['native_mac'] or device_mac(row['device']),
                 'name': row['name'], 'group_id': bucket,
                 'reseller_name': row['reseller_name'],
                 'platform': row['platform'] or row['device_platform'],
                 'app_version': row['app_version'] or row['device_app_version'],
-                'profile': row['profile'], 'online': online,
+                'profile': row['sub_profile_name'] or row['profile'],
+                'profile_id': row['profile'], 'online': online,
                 'state': row['state'],
                 'surface': (row['surface']
                             if 'surface' in row.keys() else None),

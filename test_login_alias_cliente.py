@@ -143,14 +143,17 @@ class LoginAliasTests(unittest.TestCase):
                 "AND action LIKE 'Login novo%'", (group,)).fetchall()
             self.assertTrue(audit)
 
-        # Aparelho novo entra com o login novo; a lista real é resolvida
-        # no servidor e nunca aparece na resposta.
+        # Aparelho novo entra com o login novo e vira sub-dispositivo do
+        # cliente (sem cliente novo, sem crédito, sem reimportar); a
+        # lista real é resolvida no servidor e nunca aparece na resposta.
         status, job = self.mac_connect(code, username='doctor123',
                                        password='admin123', mac=MAC2)
-        self.assertEqual(status, 202, job)
+        self.assertEqual((status, job['state']), (200, 'ready'), job)
+        self.assertEqual(job['code'], cliente)
+        self.assertIn('sub_device', job)
         self.assertNotIn('alice', json.dumps(job))
         self.assertNotIn('fixture', json.dumps(job))
-        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertIsNone(self.bound(MAC2))
 
         # O próprio aparelho do cliente também entra com o login novo.
         status, session = self.mac_connect(code, username='Doctor123',
@@ -177,7 +180,12 @@ class LoginAliasTests(unittest.TestCase):
         self.assertEqual(data['login_alias']['alias'], 'doctor123')
 
         # Único no provedor: outro cliente da mesma revenda não repete.
-        outro = self.bound(MAC2)['code']
+        self.accounts_opener({'alice': {'exp_days': 20, 'screens': 6},
+                              'bob': {'exp_days': 20, 'screens': 2}})
+        status, job = self.mac_connect(code, username='bob', mac=MAC5)
+        self.assertEqual(status, 202, job)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        outro = self.bound(MAC5)['code']
         status, data, _ = self.set_alias(admin, outro)
         self.assertEqual(status, 400, data)
         self.assertIn('já está em uso', data['error'])
@@ -193,8 +201,8 @@ class LoginAliasTests(unittest.TestCase):
         self.assertIsNone(self.bound(MAC3))
         status, job = self.mac_connect(code, username='doctor123',
                                        password='admin123', mac=MAC3)
-        self.assertEqual(status, 202, job)
-        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual((status, job['state']), (200, 'ready'), job)
+        self.assertEqual(job['code'], cliente)
 
         # Desativar: alias para de entrar e o tradicional volta.
         status, data, _ = self.post(
@@ -206,9 +214,12 @@ class LoginAliasTests(unittest.TestCase):
                                         password='admin123', mac=MAC4)
         self.assertEqual(status, 401, data)
         self.assertIsNone(self.bound(MAC4))
+        # Tradicional volta: mesma conta em aparelho novo vira
+        # sub-dispositivo do mesmo cliente, sem importar de novo.
         status, job = self.mac_connect(code, mac=MAC4)
-        self.assertEqual(status, 202, job)
-        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual((status, job['state']), (200, 'ready'), job)
+        self.assertEqual(job['code'], cliente)
+        self.assertIsNone(self.bound(MAC4))
 
         # Remover volta ao estado sem login novo.
         status, data, _ = self.post(

@@ -26,6 +26,7 @@ import movie_favorites
 import profile_cloud
 import monitoring
 import login_alias
+import sub_devices
 import msx_cinema_shell
 from msx_legacy_compat import with_legacy_compat
 from msx_intent_search import with_msx_intent_search
@@ -14395,6 +14396,7 @@ def init():
         profile_cloud.migrate(c)
         monitoring.migrate(c)
         login_alias.migrate(c)
+        sub_devices.migrate(c)
         if ADMIN_EMAIL:
             c.execute('INSERT INTO admin_identity(singleton,email) VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET email=excluded.email',(ADMIN_EMAIL,))
 
@@ -14732,6 +14734,68 @@ def provider_account_record(c,code,group,username,info,now,self_activated=False)
         (code,group,provider_account_hash(group,username),provider_screens(info),
          (info or {}).get('exp_date'),1 if self_activated else 0,now))
 
+def sub_parent_candidate(c,group,username,now):
+    """Cliente principal já vinculado a esta conta do provedor, se único.
+
+    Aparelho novo com a mesma conta vira sub-dispositivo desse cliente
+    (até 4, sem crédito), em vez de cliente novo barrado pelas telas.
+    Conta compartilhada por vários clientes é ambígua: retorna None e o
+    fluxo antigo (cliente novo + telas) decide.
+    """
+    rows=c.execute("""SELECT p.device FROM provider_account_devices p
+        JOIN devices d ON d.code=p.device
+        LEFT JOIN client_meta m ON m.code=d.code
+        WHERE p.group_id=? AND p.account_hash=? AND d.blocked=0
+          AND COALESCE(m.archived,0)=0 AND d.expires>?
+        ORDER BY d.seen DESC LIMIT 2""",
+        (group,provider_account_hash(group,username),now)).fetchall()
+    if len(rows)!=1:
+        return None
+    code=rows[0]['device']
+    if credits.device_financial_blocked(c,code,now):
+        return None
+    detached,ready=provider_catalog_state(
+        code,c.execute('SELECT playlist FROM devices WHERE code=?',
+                       (code,)).fetchone()[0])
+    return code if ready and not detached else None
+
+def sub_attach_ready(handler,parent_code,mac,d,now):
+    """Vincula/renova sub e responde sessão pronta (sem importar lista)."""
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        parent=c.execute("""SELECT d.expires,d.blocked,d.force_logout_at,
+                COALESCE(m.archived,0) AS archived
+            FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+            WHERE d.code=?""",(parent_code,)).fetchone()
+        if not parent or parent['blocked'] or parent['archived'] or \
+                credits.device_financial_blocked(c,parent_code,now):
+            return handler.send(403,{'state':'blocked',
+                'error':'Cliente principal bloqueado no painel.'})
+        if not parent['expires'] or parent['expires']<=now:
+            return handler.send(403,{'state':'expired',
+                'error':'A licença do cliente principal venceu. Renove o plano mensal no painel.'})
+        try:
+            row,token=sub_devices.attach(
+                c,parent_code,mac,now,
+                name=d.get('device_name') or d.get('name') or '',
+                platform=d.get('platform') if isinstance(d.get('platform'),str) else None,
+                app_version=d.get('app_version') if isinstance(d.get('app_version'),str) else None,
+                issued_logout_at=parent['force_logout_at'])
+        except sub_devices.Problem as e:
+            return handler.send(e.status,{'state':e.code or 'sub_device',
+                                           'error':str(e)})
+        audit_group=c.execute(
+            'SELECT COALESCE(group_id,0) FROM client_meta WHERE code=?',
+            (parent_code,)).fetchone()
+        c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                  (audit_group[0] if audit_group else 0,'sub-device',
+                   'Sub-dispositivo vinculado ao cliente '+parent_code,now))
+    return handler.send(200,{'state':'ready','token':token,'code':parent_code,
+        'mac':mac,'native_mac':mac,'sub_device':sub_devices.public(row),
+        'max_sub_devices':sub_devices.MAX_SUB_DEVICES,
+        'max_profiles':sub_devices.MAX_PROFILES},
+        headers={'Cache-Control':'no-store'})
+
 def alias_real_credentials(code):
     """Usuário/senha reais da lista selecionada do cliente, só no servidor.
 
@@ -14795,6 +14859,9 @@ def resolve_login_alias(group,d,now):
                 c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
                           (group,'login-alias','Login novo usado pelo cliente '+row['code'],now))
             d['username'],d['password']=real
+            # Dono do alias: aparelho novo vira sub-dispositivo DESTE
+            # cliente (sem crédito/importação nova), não cliente novo.
+            d['_alias_owner']=row['code']
             return real
         if isinstance(username,str) and login_alias.traditional_blocked(
                 c,group,provider_account_hash(group,username)):
@@ -15322,6 +15389,37 @@ class Handler(BaseHTTPRequestHandler):
                 LEFT JOIN provider_account_devices p ON p.device=d.code
                 WHERE ac.native_mac=?""",(mac,)).fetchone()
             financial=bool(r and credits.device_financial_blocked(c,r['code'],now))
+            sub=sub_devices.by_mac(c,mac)
+            sub_parent=None
+            if sub:
+                sub_parent=c.execute("""SELECT COALESCE(m.group_id,0) AS owner,
+                        p.account_hash FROM devices d
+                    LEFT JOIN client_meta m ON m.code=d.code
+                    LEFT JOIN provider_account_devices p ON p.device=d.code
+                    WHERE d.code=?""",(sub['parent_code'],)).fetchone()
+        if sub and sub_parent:
+            # Aparelho já é sub-dispositivo: só renova a própria sessão
+            # com a conta do cliente principal (alias dele ou tradicional
+            # da mesma lista). Outra conta não toma o aparelho.
+            if sub['blocked']:
+                return self.send(403,{'state':'sub_device_blocked',
+                    'error':'Este sub-dispositivo foi bloqueado no painel.'})
+            owner=sub_parent['owner']
+            urls,origin_hint=provider_login_scope(d['provider'],owner)
+            self.require_api_rate('provider_login','mac:'+mac)
+            resolved=self.provider_alias_resolve(owner,d,now,output)
+            if resolved is None:return
+            username,auth=resolved
+            if d.get('_alias_owner') and d['_alias_owner']!=sub['parent_code']:
+                return self.send(403,{'state':'sub_device_other_client',
+                    'error':'Este aparelho já é sub-dispositivo de outro cliente. Remova-o no painel para trocar de conta.'})
+            if not d.get('_alias_owner') and sub_parent['account_hash'] and \
+                    sub_parent['account_hash']!=provider_account_hash(owner,username):
+                return self.send(403,{'state':'sub_device_other_client',
+                    'error':'Este aparelho já é sub-dispositivo de outro cliente. Remova-o no painel para trocar de conta.'})
+            info,reply=self.provider_probe_or_reply(urls,auth,output)
+            if reply:return
+            return sub_attach_ready(self,sub['parent_code'],mac,d,now)
         if r and (r['blocked'] or r['archived'] or financial):
             return self.send(403,{'state':'blocked','error':'Dispositivo bloqueado no painel.'})
         if not r:
@@ -15333,6 +15431,16 @@ class Handler(BaseHTTPRequestHandler):
             username,auth=resolved
             info,reply=self.provider_probe_or_reply(urls,auth,output)
             if reply:return
+            # Login novo (alias) ou mesma conta já vinculada: este
+            # aparelho é sub-dispositivo do cliente principal — entra
+            # direto no catálogo dele, sem crédito, sem importar de
+            # novo e sem cair em "Vincule sua lista".
+            parent=d.get('_alias_owner')
+            if not parent:
+                with connect() as c:
+                    parent=sub_parent_candidate(c,group,username,now)
+            if parent:
+                return sub_attach_ready(self,parent,mac,d,now)
             with connect() as c:
                 c.execute('BEGIN IMMEDIATE')
                 if c.execute('SELECT 1 FROM android_device_cloud WHERE native_mac=?',(mac,)).fetchone():
@@ -15363,6 +15471,30 @@ class Handler(BaseHTTPRequestHandler):
         if r['expires'] and r['expires']<=now:
             return self.send(403,{'state':'expired','error':'A licença deste aparelho venceu. Renove o plano mensal no painel.'})
         detached,ready=provider_catalog_state(code,r['playlist'])
+        if not r['expires'] and r['playlist']=='[]' and not ready and \
+                not r['account_hash']:
+            # Aparelho pendente vazio (só registrou o MAC) entrando com
+            # login novo de um cliente ativo: vira sub-dispositivo dele
+            # em vez de ficar preso em "Vincule sua lista / lista
+            # protegida". O cadastro pendente vazio é descartado.
+            group2,urls2,_hint2=provider_scope_new_device(d['provider'])
+            self.require_api_rate('provider_login','mac:'+mac)
+            resolved2=self.provider_alias_resolve(group2,d,now,output)
+            if resolved2 is None:return
+            if d.get('_alias_owner') and d['_alias_owner']!=code:
+                username2,auth2=resolved2
+                info,reply=self.provider_probe_or_reply(urls2,auth2,output)
+                if reply:return
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    c.execute('DELETE FROM android_device_cloud WHERE device=?',(code,))
+                    c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
+                    c.execute('DELETE FROM billing_device_usage WHERE code=?',(code,))
+                    c.execute('DELETE FROM client_meta WHERE code=?',(code,))
+                    c.execute('DELETE FROM devices WHERE code=? AND expires=0 AND playlist=?',(code,'[]'))
+                return sub_attach_ready(self,d['_alias_owner'],mac,d,now)
+            # Sem alias de outro cliente: segue o fluxo normal abaixo
+            # (credencial tradicional, sem mutação do alias).
         urls,origin_hint=provider_login_scope(d['provider'],owner)
         if not ready and provider_import_pending(code):
             # Importação enfileirada (#214): aguarda sem consumir o limite
@@ -15372,6 +15504,24 @@ class Handler(BaseHTTPRequestHandler):
         resolved=self.provider_alias_resolve(owner,d,now,output)
         if resolved is None:return
         username,auth=resolved
+        if d.get('_alias_owner') and d['_alias_owner']!=code:
+            # Login novo de outro cliente neste aparelho: sem lista
+            # pronta própria, vira sub-dispositivo do dono do alias;
+            # com lista pronta própria, conflito explícito (sem tomar
+            # o aparelho nem cair em "Lista protegida").
+            if ready and not detached:
+                return self.send(403,{'state':'sub_device_other_client',
+                    'error':'Este aparelho já está vinculado a outra lista. Saia da lista atual ou peça a troca no painel.'})
+            info,reply=self.provider_probe_or_reply(urls,auth,output)
+            if reply:return
+            return sub_attach_ready(self,d['_alias_owner'],mac,d,now)
+        if not ready and not detached and CATALOG_V3.playlist_rows(code):
+            # Lista do próprio cliente ainda importando/falhada: estado
+            # real, sem enfileirar de novo ("Lista protegida") nem
+            # consumir trial/licença.
+            state='importing' if provider_import_pending(code) else 'list_not_ready'
+            return self.send(409,{'state':state,
+                'error':'Sua lista ainda está sendo importada. Aguarde a sincronização terminar.' if state=='importing' else 'Sua lista ainda não ficou pronta. Peça a reimportação no painel.'})
         if not r['expires'] or r['expires']<=now:
             # Primeiro login validado concede um teste único. Vencidos só renovam pelo painel.
             if r['expires']:
@@ -16134,7 +16284,7 @@ class Handler(BaseHTTPRequestHandler):
         with connect() as c:
             device=c.execute("""SELECT d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
                 FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                WHERE d.code=? AND d.tokenhash=?""",(row.device,row.tokenhash)).fetchone()
+                WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D""",(row.device,row.tokenhash,row.tokenhash)).fetchone()
             now=int(time.time())
             if not device or device['archived'] or device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,row.device,now):
                 return False
@@ -16186,7 +16336,7 @@ class Handler(BaseHTTPRequestHandler):
         hashed=digest(token)
         with connect() as db:
             row=db.execute("""SELECT d.code,d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
-                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE tokenhash=?""",(hashed,)).fetchone()
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE "+sub_devices.TOKEN_MATCH_D""",(hashed,hashed)).fetchone()
         if not row:return self.send(401,{'error':'Dispositivo não registrado'})
         owner=CATALOG_V3.selected_owner(row['code']) if CATALOG_V3 else None
         binding=self.parental_binding(row,owner,d.get('version')) if d.get('action')=='unlock' else None
@@ -16196,7 +16346,7 @@ class Handler(BaseHTTPRequestHandler):
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             current=db.execute("""SELECT d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
-                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND tokenhash=?""",(row['code'],hashed)).fetchone()
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D+""",(row['code'],hashed,hashed)).fetchone()
             if not current or current['archived'] or current['blocked'] or current['expires']<=now or current['force_logout_at']!=row['force_logout_at'] or credits.device_financial_blocked(db,row['code'],now):
                 return self.send(403,{'error':'Dispositivo sem licença ativa'})
             try:
@@ -16230,7 +16380,7 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as db:
                 current=db.execute("""SELECT """+fields+"""d.code,d.expires,d.blocked,d.force_logout_at,
                     COALESCE(m.archived,0) AS archived FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                    WHERE d.tokenhash=?""",(hashed,)).fetchone()
+                    WHERE "+sub_devices.TOKEN_MATCH_D""",(hashed,hashed)).fetchone()
                 if not current:return None,401
                 check=int(time.time())
                 if (current['archived'] or current['blocked'] or current['expires']<=check
@@ -16701,14 +16851,14 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('BEGIN')
             record=db.execute("""SELECT wv_digest(d.playlist) AS revision,d.force_logout_at,
                 COALESCE(m.legacy_playlist_revision,0) AS counter FROM devices d
-                LEFT JOIN android_device_cloud m ON m.device=d.code WHERE d.code=? AND d.tokenhash=?""",
-                (owner,hashed)).fetchone()
+                LEFT JOIN android_device_cloud m ON m.device=d.code WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D""",
+                (owner,hashed,hashed)).fetchone()
             if not record or record['revision']==digest('[]') or record['revision']!=version:
                 return self.send(409,{'error':'Lista alterada'})
             scope=(owner,owner,'legacy:'+str(record['counter'])+':'+str(record['force_logout_at']))
             for row in db.execute("""SELECT j.key AS position,j.value AS entry FROM devices d,
-                    json_each(d.playlist) j WHERE d.code=? AND d.tokenhash=? AND j.type='object'
-                    AND j.key>=? AND j.key<?""",(owner,hashed,after,MAX_CATALOG_ITEMS)):
+                    json_each(d.playlist) j WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D+" AND j.type='object'
+                    AND j.key>=? AND j.key<?""",(owner,hashed,hashed,after,MAX_CATALOG_ITEMS)):
                 item=json.loads(row['entry'])
                 name,category,url=item.get('name'),item.get('group'),item.get('url')
                 if not all(isinstance(s,str) for s in (name,category,url)):continue
@@ -16774,7 +16924,7 @@ class Handler(BaseHTTPRequestHandler):
             row=c.execute('''SELECT wv_digest(d.playlist) AS revision,json_extract(d.playlist,?) AS item,
                 d.force_logout_at,COALESCE(m.legacy_playlist_revision,0) AS counter
                 FROM devices d LEFT JOIN android_device_cloud m ON m.device=d.code
-                WHERE d.code=? AND d.tokenhash=?''',(f'$[{index}]',owner,hashed)).fetchone()
+                WHERE d.code=? AND '+sub_devices.TOKEN_MATCH_D+''',(f'$[{index}]',owner,hashed,hashed)).fetchone()
         if not row or row['revision']==digest('[]') or request.get('version')!=row['revision']:
             return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
         try:item=json.loads(row['item'])
@@ -16831,7 +16981,7 @@ class Handler(BaseHTTPRequestHandler):
                 return direct.playback(row.owner,row.revision,config,ref['token'])
         elif row.mode=='legacy':
             with connect() as c:
-                record=c.execute('SELECT playlist FROM devices WHERE code=? AND tokenhash=?',(row.device,row.tokenhash)).fetchone()
+                record=c.execute('SELECT playlist FROM devices d WHERE d.code=? AND '+sub_devices.TOKEN_MATCH_D,(row.device,row.tokenhash,row.tokenhash)).fetchone()
             if not record:raise PermissionError
             items=json.loads(record['playlist'])
             def fetch(term,cursor):
@@ -16960,7 +17110,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(429,{'error':'Aguarde antes de medir novamente'},headers={'Retry-After':'60'})
         with connect() as c:
             device=c.execute("""SELECT d.code,d.expires,d.blocked,COALESCE(m.archived,0) AS archived
-                  FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.tokenhash=?""",(digest(match[1]),)).fetchone()
+                  FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE "+sub_devices.TOKEN_MATCH_D""",(digest(match[1]),digest(match[1]))).fetchone()
             now=int(time.time())
             if not device or device['archived'] or device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,device['code'],now):
                 return self.send(403,{'error':'Dispositivo sem licença ativa'})
@@ -17343,8 +17493,10 @@ class Handler(BaseHTTPRequestHandler):
                 c.execute('BEGIN')
                 row=c.execute('''SELECT d.code,d.expires,d.blocked,COALESCE(m.archived,0) AS archived,a.native_mac
                     FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                    LEFT JOIN android_device_cloud a ON a.device=d.code WHERE d.tokenhash=?''',(digest(auth[1]),)).fetchone()
-                if not row or not (code and row['code']==code or alias and row['native_mac']==alias):
+                    LEFT JOIN android_device_cloud a ON a.device=d.code WHERE '''+sub_devices.TOKEN_MATCH_D,(digest(auth[1]),digest(auth[1]))).fetchone()
+                sub=sub_devices.by_tokenhash(c,digest(auth[1])) if row else None
+                if not row or not (code and row['code']==code or alias and row['native_mac']==alias
+                        or sub and sub['parent_code']==row['code'] and alias==sub['mac']):
                     return self.send(401,{'error':'Dispositivo não autenticado'})
                 self.require_api_rate('entry',row['code'])
                 allowed=bool(row['expires'] and row['expires']>now and not row['blocked'] and not row['archived'] and not credits.device_financial_blocked(c,row['code'],now))
@@ -17392,15 +17544,18 @@ class Handler(BaseHTTPRequestHandler):
                 # to that very record, never to a second device.
                 row=c.execute('''SELECT d.*, a.native_mac AS trusted_native_mac,'''+multi.parental_columns()+'''
                     FROM devices d LEFT JOIN android_device_cloud a ON a.device=d.code
-                    WHERE d.tokenhash=?''',(digest(auth[1]),)).fetchone()
+                    WHERE '''+sub_devices.TOKEN_MATCH_D,(digest(auth[1]),digest(auth[1]))).fetchone()
                 if not row:return self.send(401,{'error':'Dispositivo não autenticado'})
                 trusted=row['trusted_native_mac']
+                sub=sub_devices.by_tokenhash(c,digest(auth[1]))
+                if sub and sub['parent_code']!=row['code']:sub=None
                 if device_id:
                     # The public MAC cannot pick a record. device_id is only
                     # an opaque consistency check on the existing bearer.
-                    if row['code']!=device_id or trusted and trusted!=alias:
+                    if row['code']!=device_id or (trusted and trusted!=alias and not (sub and sub['mac']==alias)):
                         return self.send(401,{'error':'Dispositivo não autenticado'})
-                elif not (code and row['code']==code or requested_mac and trusted==requested_mac):
+                elif not (code and row['code']==code or requested_mac and trusted==requested_mac
+                        or sub and requested_mac==sub['mac']):
                     return self.send(401,{'error':'Dispositivo não autenticado'})
                 code=row['code']
                 self.require_api_rate('entry',code)
@@ -17408,10 +17563,18 @@ class Handler(BaseHTTPRequestHandler):
                 observed=now if platform is not None else row['platform_observed_at']
                 if platform is None:platform=row['platform'] if row['platform'] in multi.PLATFORMS else 'msx_generic'
                 if 'version' not in params:version=row['app_version']
-                if (platform,version,now,now,observed)!=(row['platform'],row['app_version'],row['last_seen_at'],row['seen'],row['platform_observed_at']):
+                if sub:
+                    # Plataforma/versão/último acesso do sub são dele,
+                    # não sobrescrevem a ficha do aparelho principal.
+                    sub_devices.touch(c,sub['id'],now,platform=platform,app_version=version)
+                elif (platform,version,now,now,observed)!=(row['platform'],row['app_version'],row['last_seen_at'],row['seen'],row['platform_observed_at']):
                     c.execute('UPDATE devices SET platform=?,app_version=?,last_seen_at=?,seen=?,platform_observed_at=? WHERE code=?',(platform,version,now,now,observed,code))
                     row=dict(row,platform=platform,app_version=version,last_seen_at=now,seen=now,platform_observed_at=observed)
-                result={'mac':alias if device_id else device_mac(code),'code':code,'expires':row['expires'],**multi.device_fields(row,now)}
+                result={'mac':sub['mac'] if sub else alias if device_id else device_mac(code),'code':code,'expires':row['expires'],**multi.device_fields(row,now)}
+                if sub:
+                    result.update(sub_device=sub_devices.public(sub),
+                                  max_sub_devices=sub_devices.MAX_SUB_DEVICES,
+                                  max_profiles=sub_devices.MAX_PROFILES)
                 meta=c.execute('SELECT archived FROM client_meta WHERE code=?',(code,)).fetchone()
                 if (meta and meta['archived']) or credits.device_financial_blocked(c,code,now):result['status']='blocked'
                 result['app_notice']=multi.notice(c,platform)
@@ -17421,7 +17584,7 @@ class Handler(BaseHTTPRequestHandler):
                 media_rev=0
                 if platform in ('android_tv','android_mobile'):
                     allowed=result['status']=='active'
-                    accepted=bool(alias and allowed and android_cloud.register_alias(c,code,alias))
+                    accepted=bool(alias and allowed and (sub and sub['mac']==alias or not sub and android_cloud.register_alias(c,code,alias)))
                     if device_id and allowed and not accepted:
                         return self.send(403,{'error':'Identificador Android não vinculado a esta sessão'})
                     rows,media_rev,selected,version,detached,removed=([],0,None,'',False,False)
@@ -17609,7 +17772,9 @@ class Handler(BaseHTTPRequestHandler):
             result=execute(connect,token,self.rate,body)
             return self.send(200,result,headers={'Vary':'Authorization'})
         except monitoring.Problem as err:
-            return self.send(err.status,{'error':str(err)},headers={'Vary':'Authorization'})
+            body={'error':str(err)}
+            if getattr(err,'code',None):body['error_code']=err.code;body['state']=err.code
+            return self.send(err.status,body,headers={'Vary':'Authorization'})
 
     def monitoring_panel(self):
         identity=self.identity()
@@ -18040,7 +18205,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 now=int(time.time())
                 with connect() as c:
-                    rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,(CASE WHEN json_valid(d.playlist) AND json_type(d.playlist)='array' THEN json_array_length(d.playlist) ELSE 0 END) AS playlist_count,d.seen,d.platform,d.platform_observed_at,d.app_version,d.ui_mode,d.player_config,d.last_seen_at,d.force_logout_at,(SELECT native_mac FROM android_device_cloud ac WHERE ac.device=d.code) AS native_mac,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.customer_whatsapp,'') AS customer_whatsapp,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login,EXISTS(SELECT 1 FROM device_mac_passwords p WHERE p.device=d.code) AS mac_password_protected,"+multi.parental_columns()+",pad.screens AS screens,pad.provider_expires AS provider_expires FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id LEFT JOIN provider_account_devices pad ON pad.device=d.code AND pad.group_id=COALESCE(m.group_id,0) ORDER BY d.seen DESC").fetchall()
+                    rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,(CASE WHEN json_valid(d.playlist) AND json_type(d.playlist)='array' THEN json_array_length(d.playlist) ELSE 0 END) AS playlist_count,d.seen,d.platform,d.platform_observed_at,d.app_version,d.ui_mode,d.player_config,d.last_seen_at,d.force_logout_at,(SELECT native_mac FROM android_device_cloud ac WHERE ac.device=d.code) AS native_mac,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.customer_whatsapp,'') AS customer_whatsapp,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login,EXISTS(SELECT 1 FROM device_mac_passwords p WHERE p.device=d.code) AS mac_password_protected,"+multi.parental_columns()+",pad.screens AS screens,pad.provider_expires AS provider_expires,(SELECT COUNT(*) FROM sub_devices sd WHERE sd.parent_code=d.code AND sd.revoked_at IS NULL) AS sub_count,(SELECT COUNT(*) FROM player_presence pp WHERE pp.device=d.code AND pp.sub_id<>'' AND pp.state!='stopped' AND pp.last_heartbeat_at>=CAST(strftime('%s','now') AS INTEGER)-45) AS sub_online FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id LEFT JOIN provider_account_devices pad ON pad.device=d.code AND pad.group_id=COALESCE(m.group_id,0) ORDER BY d.seen DESC").fetchall()
                     group=identity.get('group_id') if identity['role']=='reseller' else None
                     monthly_groups={r['group_id'] for r in rows if r['category']=='monthly'
                                     and (identity['role']!='reseller' or r['group_id']==group)}
@@ -18071,7 +18236,7 @@ class Handler(BaseHTTPRequestHandler):
                     lists_count=slot_counts.get(code,0)+int(code in primary_slots or (code not in removed and r['playlist_count']>0))
                     group=r['group_id']
                     suspended=r['category']=='monthly' and financial.get(group,False)
-                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),platform_observed_at=r['platform_observed_at'],screens=r['screens'] if type(r['screens']) is int and r['screens']>=1 else None,provider_expires=r['provider_expires'] if type(r['provider_expires']) is int and r['provider_expires']>0 else None,**multi.device_fields(r,now)))
+                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),platform_observed_at=r['platform_observed_at'],screens=r['screens'] if type(r['screens']) is int and r['screens']>=1 else None,sub_count=r['sub_count'],sub_online=r['sub_online'],max_sub_devices=sub_devices.MAX_SUB_DEVICES,max_profiles=sub_devices.MAX_PROFILES,provider_expires=r['provider_expires'] if type(r['provider_expires']) is int and r['provider_expires']>0 else None,**multi.device_fields(r,now)))
                 return self.send(200,result)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
@@ -19142,6 +19307,83 @@ class Handler(BaseHTTPRequestHandler):
                               (group,actor,event,now))
                     return self.send(200,{'ok':True,'login_alias':login_alias.public(row)},
                                      headers={'Cache-Control':'private, no-store'})
+            if path=='/api/admin/sub-devices':
+                # Card de sub-dispositivos + perfis na ficha do cliente:
+                # até 4 subs sem crédito e até 4 perfis por cliente.
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                action=d.get('action','get')
+                if action not in ('get','rename','block','unblock','revoke'):
+                    raise ValueError('Ação inválida')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    code=operator_device_code(c,d.get('code',''))
+                    if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
+                    r=c.execute("""SELECT COALESCE(m.group_id,0) AS owner
+                        FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+                        WHERE d.code=?""",(code,)).fetchone()
+                    if not r:return self.send(404,{'error':'Cliente não encontrado'})
+                    group=r['owner']
+                    if action!='get':
+                        self.require_mac_password(c,identity,code,d)
+                        actor='admin' if identity['role']=='admin' else 'reseller:'+str(identity['group_id'])
+                        try:
+                            if action=='rename':
+                                row=sub_devices.rename(c,code,d.get('sub_id'),d.get('name'))
+                                event='Sub-dispositivo renomeado: '+row['name']
+                            elif action in ('block','unblock'):
+                                row=sub_devices.set_blocked(c,code,d.get('sub_id'),action=='block',now)
+                                event='Sub-dispositivo '+('bloqueado' if action=='block' else 'desbloqueado')+': '+row['name']
+                            else:
+                                row=sub_devices.revoke(c,code,d.get('sub_id'),now)
+                                c.execute('DELETE FROM player_presence WHERE device=? AND sub_id=?',(code,row['id']))
+                                event='Sub-dispositivo removido: '+row['name']
+                        except sub_devices.Problem as e:
+                            return self.send(e.status,{'error':str(e)})
+                        c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                                  (group,actor,event+' (cliente '+code+')',now))
+                    subs=[]
+                    for row in sub_devices.active(c,code):
+                        pres=c.execute("""SELECT * FROM player_presence
+                            WHERE device=? AND sub_id=?""",(code,row['id'])).fetchone()
+                        presence=None
+                        if pres:
+                            online=bool(pres['state']!='stopped' and now-pres['last_heartbeat_at']<=monitoring.ONLINE_WINDOW_SECONDS)
+                            watching=None
+                            if pres['kind'] or pres['title']:
+                                watching={'kind':pres['kind'],'title':pres['title'],
+                                    'series_title':pres['series_title'],
+                                    'season':pres['season'],'episode':pres['episode'],
+                                    'category':pres['category'],'state':pres['state'],
+                                    'surface':pres['surface'],
+                                    'started_at':pres['started_at'],
+                                    'watching_seconds':pres['watching_seconds']}
+                            presence={'online':online,'watching':watching,
+                                      'profile':pres['profile'],
+                                      'last_activity_at':pres['last_heartbeat_at']}
+                        subs.append(sub_devices.public(row,presence=presence,now=now))
+                    # Perfis do cliente (máx. 4): registros da nuvem de
+                    # perfis; principal implícito quando ainda não há registro.
+                    profiles=[]
+                    member=c.execute('SELECT account FROM profile_cloud_member WHERE device=?',(code,)).fetchone()
+                    if member:
+                        for rec in c.execute("""SELECT profile,value FROM profile_cloud_record
+                                WHERE account=? AND kind='profile' AND value!='null'
+                                ORDER BY profile""",(member['account'],)):
+                            try:value=json.loads(rec['value']) or {}
+                            except (TypeError,ValueError):value={}
+                            profiles.append({'id':rec['profile'],
+                                'name':value.get('name') or rec['profile'],
+                                'avatar':value.get('avatar',0),
+                                'kids':bool(value.get('kids'))})
+                    if not any(p['id']=='principal' for p in profiles):
+                        profiles.insert(0,{'id':'principal','name':'Principal','avatar':0,'kids':False})
+                    return self.send(200,{'ok':True,'sub_devices':subs,
+                        'max_sub_devices':sub_devices.MAX_SUB_DEVICES,
+                        'profiles':profiles[:sub_devices.MAX_PROFILES],
+                        'profiles_total':len(profiles),
+                        'max_profiles':sub_devices.MAX_PROFILES},
+                        headers={'Cache-Control':'private, no-store'})
             if path=='/api/admin/provider-login':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -19163,6 +19405,37 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('INSERT INTO provider_login_allowed VALUES (?,?) ON CONFLICT(code) DO UPDATE SET group_id=excluded.group_id',(code,r['owner']))
                     else:raise ValueError('Ação inválida')
                 return self.send(200,{'ok':True})
+            if path=='/api/device/sub-device/profile':
+                # App informa o perfil em uso neste aparelho (principal
+                # ou sub) para o card do cliente no painel.
+                token=d.get('token')
+                if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):
+                    return self.send(401,{'error':'Dispositivo não registrado'})
+                profile=d.get('profile')
+                if isinstance(profile,dict):
+                    profile_id=profile.get('id');profile_name=profile.get('name');profile_avatar=profile.get('avatar')
+                else:
+                    profile_id=profile;profile_name=d.get('profile_name');profile_avatar=d.get('profile_avatar')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    sub=sub_devices.by_tokenhash(c,digest(token))
+                    if sub:
+                        parent=c.execute('SELECT force_logout_at,blocked,expires FROM devices WHERE code=?',(sub['parent_code'],)).fetchone()
+                        if not parent or parent['force_logout_at'] is not sub['issued_logout_at'] or parent['blocked'] or parent['expires']<=now:
+                            return self.send(401,{'error':'Sessão encerrada. Entre novamente.'})
+                        try:
+                            sub_devices.set_profile(c,sub['id'],profile_id,profile_name,profile_avatar)
+                        except sub_devices.Problem as e:
+                            return self.send(e.status,{'error':str(e)})
+                        sub_devices.touch(c,sub['id'],now,
+                            platform=d.get('platform') if isinstance(d.get('platform'),str) else None,
+                            app_version=d.get('app_version') if isinstance(d.get('app_version'),str) else None)
+                        return self.send(200,{'ok':True,'sub_device_id':sub['id'],
+                            'max_profiles':sub_devices.MAX_PROFILES})
+                    main=c.execute('SELECT code FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
+                    if not main:return self.send(401,{'error':'Dispositivo não registrado'})
+                    return self.send(200,{'ok':True,'sub_device_id':None,
+                        'max_profiles':sub_devices.MAX_PROFILES})
             if path in ('/api/device/provider/connect','/api/device/provider/status'):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
                 if path.endswith('/status') and 'token' not in d:
@@ -19229,6 +19502,16 @@ class Handler(BaseHTTPRequestHandler):
                     _alias_user,auth=resolved
                     info,reply=self.provider_probe_or_reply(urls,auth,output)
                     if reply:return
+                    if d.get('_alias_owner') and d['_alias_owner']!=code:
+                        if ready and not detached:
+                            return self.send(403,{'state':'sub_device_other_client',
+                                'error':'Este aparelho já está vinculado a outra lista. Saia da lista atual ou peça a troca no painel.'})
+                        sub_mac=android_cloud.normalize_native_mac(d.get('native_mac')) or device_mac(code)
+                        return sub_attach_ready(self,d['_alias_owner'],sub_mac,d,now)
+                    if not ready and not detached and CATALOG_V3.playlist_rows(code):
+                        state='importing' if provider_import_pending(code) else 'list_not_ready'
+                        return self.send(409,{'state':state,
+                            'error':'Sua lista ainda está sendo importada. Aguarde a sincronização terminar.' if state=='importing' else 'Sua lista ainda não ficou pronta. Peça a reimportação no painel.'})
                     if r['account_hash'] and r['account_hash']!=provider_account_hash(group,d['username']):
                         return self.send(403,{'error':'Este aparelho já está vinculado a outra lista. Entre com a conta da lista vinculada.'})
                     with connect() as c:
@@ -19276,11 +19559,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not ready and provider_import_pending(code):
                     return self.send(409,{'state':'importing','error':'Sua lista já está sendo importada. Aguarde a sincronização terminar.'})
                 self.require_api_rate('provider_login',code)
+                if self.provider_alias_resolve(r['owner'],d,now,d.get('output','m3u8')) is None:return
+                if d.get('_alias_owner') and d['_alias_owner']!=code:
+                    if ready and not detached:
+                        return self.send(403,{'state':'sub_device_other_client',
+                            'error':'Este aparelho já está vinculado a outra lista. Saia da lista atual ou peça a troca no painel.'})
+                    sub_mac=android_cloud.normalize_native_mac(d.get('native_mac')) or device_mac(code)
+                    return sub_attach_ready(self,d['_alias_owner'],sub_mac,d,now)
+                if not ready and not detached and CATALOG_V3.playlist_rows(code):
+                    state='importing' if provider_import_pending(code) else 'list_not_ready'
+                    return self.send(409,{'state':state,
+                        'error':'Sua lista ainda está sendo importada. Aguarde a sincronização terminar.' if state=='importing' else 'Sua lista ainda não ficou pronta. Peça a reimportação no painel.'})
                 if ready and not detached:
                     return self.send(403,{'error':'Este aparelho já tem lista vinculada. Saia da lista atual ou peça a troca no painel.'})
                 if not detached and CATALOG_V3.primary_removed(code):
                     return self.send(403,{'error':'A lista deste aparelho foi removida no painel. Peça uma nova lista a quem vendeu o acesso.'})
-                if self.provider_alias_resolve(r['owner'],d,now,d.get('output','m3u8')) is None:return
                 urls,origin_hint=provider_login_scope(d.get('provider',''),r['owner'])
                 CATALOG_V3.scoped_provider_urls=scoped_provider_urls
                 try:
@@ -19402,6 +19695,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(401,{'error':'Dispositivo não registrado'})
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
+                    sub=sub_devices.by_tokenhash(c,digest(token))
+                    if sub:
+                        # Sair no sub encerra só a sessão dele; nunca
+                        # desvincula a lista do cliente principal.
+                        sub_devices.revoke(c,sub['parent_code'],sub['id'],now)
+                        c.execute('DELETE FROM player_presence WHERE device=? AND sub_id=?',(sub['parent_code'],sub['id']))
+                        return self.send(200,{'ok':True,'sub_device_revoked':True},headers={'Cache-Control':'no-store'})
                     row=c.execute('SELECT code FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
                     if not row:return self.send(401,{'error':'Dispositivo não registrado'})
                     CATALOG_V3.detach_playlist(row['code'])
@@ -19412,16 +19712,24 @@ class Handler(BaseHTTPRequestHandler):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
                 token=str(d.get('token',''))
                 with connect() as c:
-                    device=c.execute('SELECT code,expires,blocked,force_logout_at FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
+                    device=c.execute('SELECT code,expires,blocked,force_logout_at FROM devices WHERE '+sub_devices.TOKEN_MATCH,(digest(token),digest(token))).fetchone()
                     if not device:return self.send(401,{'error':'Dispositivo não registrado'})
                     if device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,device['code'],now):return self.send(403,{'error':'Dispositivo sem licença ativa'})
-                    c.execute('UPDATE devices SET seen=? WHERE code=?',(now,device['code']))
+                    sub=sub_devices.by_tokenhash(c,digest(token))
+                    if sub and sub['parent_code']==device['code']:
+                        sub_devices.touch(c,sub['id'],now)
+                    else:
+                        sub=None
+                        c.execute('UPDATE devices SET seen=? WHERE code=?',(now,device['code']))
                 if path in ('/api/device/catalog/search','/api/device/xtream/search'):
                     self.require_api_rate('search',device['code'])
                 if path=='/api/device/catalog/vod-browse' and d.get('query'):
                     self.require_api_rate('search')
                     self.require_api_rate('search',device['code'])
                 if path=='/api/device/playlists':return self.send(200,[row for row in CATALOG_V3.playlist_rows(device['code']) if row['ready']])
+                if sub and path in ('/api/device/playlists/select','/api/device/playlists/refresh'):
+                    return self.send(403,{'state':'sub_device_read_only',
+                        'error':'Sub-dispositivo não altera a lista do cliente principal. Faça isso no aparelho principal ou no painel.'})
                 if path=='/api/device/playlists/select':return self.send(200,CATALOG_V3.select_playlist(device['code'],str(d.get('playlist',''))))
                 owner=CATALOG_V3.selected_owner(device['code'])
                 if owner is None:return self.send(409,{'error':'Nenhuma lista selecionada'})
@@ -19466,7 +19774,7 @@ class Handler(BaseHTTPRequestHandler):
                     # return newly resolved media after a known revocation.
                     checked=int(time.time())
                     with connect() as c:
-                        current=c.execute('SELECT code,expires,blocked FROM devices WHERE tokenhash=?',(digest(token),)).fetchone()
+                        current=c.execute('SELECT code,expires,blocked FROM devices WHERE '+sub_devices.TOKEN_MATCH,(digest(token),digest(token))).fetchone()
                         if not current or current['code']!=device['code']:
                             return 401,{'error':'Dispositivo não registrado'}
                         if not parental.media_permitted(c,device['code'],policy.generation,protected_adult,policy.expires,checked) or policy.enabled and protected_adult and policy.expires<=checked:raise parental.Locked()
@@ -19800,7 +20108,7 @@ class Handler(BaseHTTPRequestHandler):
                 def authorized_status(c):
                     r=c.execute("""SELECT d.*,COALESCE(m.archived,0) AS archived,m.group_id AS owner_group
                         FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                        WHERE d.tokenhash=?""",(digest(token),)).fetchone()
+                        WHERE """+sub_devices.TOKEN_MATCH_D,(digest(token),digest(token))).fetchone()
                     if not r:return None,None
                     financial=credits.device_financial_blocked(c,r['code'],now)
                     status='blocked' if r['blocked'] or r['archived'] or financial else (
@@ -19812,9 +20120,16 @@ class Handler(BaseHTTPRequestHandler):
                     r,status=authorized_status(touch)
                     if not r:return self.send(401,{'error':'Dispositivo não registrado'})
                     self.require_api_rate('entry',r['code'])
-                    touch.execute('UPDATE devices SET seen=? WHERE code=? AND tokenhash=? AND seen<?',(now,r['code'],r['tokenhash'],now))
-                    if status=='active':
-                        touch.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=excluded.first_used_at WHERE first_used_at IS NULL",(r['code'],now,now))
+                    sub=sub_devices.by_tokenhash(touch,digest(token))
+                    if sub and sub['parent_code']!=r['code']:sub=None
+                    if sub:
+                        sub_devices.touch(touch,sub['id'],now,
+                            platform=d.get('platform') if isinstance(d.get('platform'),str) else None,
+                            app_version=d.get('app_version') if isinstance(d.get('app_version'),str) else None)
+                    else:
+                        touch.execute('UPDATE devices SET seen=? WHERE code=? AND tokenhash=? AND seen<?',(now,r['code'],r['tokenhash'],now))
+                        if status=='active':
+                            touch.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=excluded.first_used_at WHERE first_used_at IS NULL",(r['code'],now,now))
                 with connect() as c:
                     if catalog is not None:c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
                     c.execute('BEGIN')
@@ -19826,7 +20141,7 @@ class Handler(BaseHTTPRequestHandler):
                     stored=c.execute('SELECT config_revision,legacy_playlist_revision,native_mac FROM android_device_cloud WHERE device=?',(r['code'],)).fetchone()
                     parental_enabled,parental_generation=parental.marker(c,r['code'])
                     config_revision,legacy_revision,trusted_mac=tuple(stored) if stored else (0,0,None)
-                    if android_mac and trusted_mac and android_mac!=trusted_mac:
+                    if android_mac and trusted_mac and android_mac!=trusted_mac and not (sub and android_mac==sub['mac']):
                         return self.send(403,{'error':'Identificador Android não vinculado a esta sessão'})
                     owner,a,legacy_playlist,stage,media_revision=r['code'],None,r['playlist'],'inactive',0
                     bootstrap_preview=None;bootstrap_ready_revision=None;bootstrap_previous_in_use=False;catalog_failure=None;fast=None;pending_selection=False;gate_pending=False
@@ -19871,8 +20186,12 @@ class Handler(BaseHTTPRequestHandler):
                     elif catalog is not None:
                         row=c.execute('SELECT revision FROM media.android_playlist_revisions WHERE device=?',(r['code'],)).fetchone()
                         if row:media_revision=row[0]
-                result={'code':r['code'],'mac':android_mac or device_mac(r['code']),'status':status,'expires':r['expires'],
-                        'revision':digest(legacy_playlist) if status=='active' else ''}
+                result={'code':r['code'],'mac':sub['mac'] if sub else android_mac or device_mac(r['code']),'status':status,'expires':r['expires'],
+                        'revision':digest(legacy_playlist) if status=='active' else '',
+                        'max_sub_devices':sub_devices.MAX_SUB_DEVICES,
+                        'max_profiles':sub_devices.MAX_PROFILES}
+                if sub:result['sub_device']=sub_devices.public(sub)
+                if status=='active':result['catalog_state']=stage
                 # Marca de quem vendeu o acesso, para o app (web/MSX) exibir
                 # sem precisar de APK novo; cliente direto do Administrador
                 # recebe a marca dele.
@@ -19936,8 +20255,8 @@ class Handler(BaseHTTPRequestHandler):
                     if owner is None:
                         # Return this device's rotating display code without changing
                         # the independent claimable-device checks in the admin action.
-                        result.update({'playlist_detached':True,'revision':'','provider_login':True})
-                        if not android_mac:result['pairing_pin']=pairing_pin(r['tokenhash'],now//300)
+                        result.update({'playlist_detached':True,'revision':'','provider_login':not sub})
+                        if not android_mac and not sub:result['pairing_pin']=pairing_pin(r['tokenhash'],now//300)
                         return self.send(200,result,headers={'Cache-Control':'no-store'})
                     if a:
                         result.update({'catalog_v3':True,'revision':a['id'],'count':a['count'],'catalog_mode':a['mode'],'playlist_id':owner})
