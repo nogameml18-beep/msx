@@ -39,11 +39,17 @@ class TvAssetVersionTests(unittest.TestCase):
 
     def test_native_json_and_plugin_never_cache_activation(self):
         origin=f'http://127.0.0.1:{self.http.server_port}'
-        for path in ('/msx/plugin.html','/msx/start.json'):
-            with self.subTest(path=path), urlopen(origin+path) as response:
-                self.assertEqual(response.headers.get_all('Cache-Control'),
-                                 ['no-store, no-cache, must-revalidate, max-age=0'])
-                self.assertEqual(response.headers['Pragma'],'no-cache')
-                self.assertEqual(response.headers['Expires'],'0')
-                self.assertEqual(response.headers['Vary'],'Origin, User-Agent')
-                self.assertNotIn('wvMediaAssetVersion',response.read().decode())
+        # Plugin sem versão: no-store. Start: cache curto (60s).
+        with urlopen(origin+'/msx/plugin.html') as response:
+            self.assertEqual(response.headers.get_all('Cache-Control'),
+                             ['no-store, no-cache, must-revalidate, max-age=0'])
+            self.assertEqual(response.headers['Pragma'],'no-cache')
+            self.assertEqual(response.headers['Expires'],'0')
+            self.assertEqual(response.headers['Vary'],'Origin, User-Agent')
+            self.assertNotIn('wvMediaAssetVersion',response.read().decode())
+        with urlopen(origin+'/msx/start.json') as response:
+            self.assertEqual(response.headers.get_all('Cache-Control'),
+                             ['private, max-age=60, must-revalidate'])
+            self.assertIsNone(response.headers['Pragma'])
+            self.assertEqual(response.headers['Vary'],'Origin, User-Agent')
+            self.assertNotIn('wvMediaAssetVersion',response.read().decode())

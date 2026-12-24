@@ -50,8 +50,9 @@ class UniversalTvMatrixTests(unittest.TestCase):
                     boot=json.load(response)
                 self.assertIn('content:request:interaction:launch@',boot['parameter'])
                 self.assertRegex(boot['parameter'],r'/msx/plugin\.html\?v=[a-f0-9]{10}$')
-                self.assertRegex(boot['tvUrl'],r'/msx/cinema\?v=[a-f0-9]{10}&from=msx$')
-                with urlopen(Request(boot['tvUrl'],headers={'User-Agent':ua})) as response:
+                self.assertEqual(set(boot),{'name','version','parameter'})
+                self.assertRegex(server.MSX_CINEMA_ENTRY,r'^/msx/cinema\?v=[a-f0-9]{10}&from=msx$')
+                with urlopen(Request(self.origin+server.MSX_CINEMA_ENTRY,headers={'User-Agent':ua})) as response:
                     body=response.read().decode()
                 self.assertNotIn('id="catalog"',body)
                 self.assertIn('href="/tv?from=msx"',body)

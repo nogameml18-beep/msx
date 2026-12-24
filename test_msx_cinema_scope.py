@@ -29,9 +29,12 @@ class MsxCinemaScopeTests(unittest.TestCase):
         self.assertNotIn('wvMsxCinemaEnhancements', self.read('/tv?from=msx')[0])
         for ua in (TIZEN, LG, 'Linux Android AFTM Media Station X'):
             start = json.loads(self.read('/msx/start.json', ua)[0])
-            path = re.search(r'/msx/cinema\?v=[a-f0-9]{10}&from=msx$', start['tvUrl'])
-            self.assertIsNotNone(path)
-            cinema, headers = self.read(path.group(0), ua)
+            # Schema oficial do start: sem tvUrl; o Cinema é a entrada
+            # versionada que o plugin abre a partir do parameter.
+            self.assertEqual(set(start), {'name', 'version', 'parameter'})
+            self.assertRegex(server.MSX_CINEMA_ENTRY,
+                             r'^/msx/cinema\?v=[a-f0-9]{10}&from=msx$')
+            cinema, headers = self.read(server.MSX_CINEMA_ENTRY, ua)
             self.assertIn('wvMsxCinemaEnhancements', cinema)
             self.assertIn("r.package!=='validated'",cinema)
             self.assertIn('no-store', headers['Cache-Control'])

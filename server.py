@@ -25,6 +25,7 @@ from android_ota_ui import apply as with_android_ota
 import movie_favorites
 import profile_cloud
 import msx_cinema_shell
+from msx_legacy_compat import with_legacy_compat
 from msx_intent_search import with_msx_intent_search
 from msx_live_performance import with_msx_live_performance
 from msx_series_cinema import apply as with_msx_series_cinema, catalog_series_title as msx_catalog_series_title
@@ -14267,6 +14268,9 @@ body.wv-tv-focus #catalog #content .wvVodCard.tv-focused .wvVodPosterFrame.wvCov
 for _cover_template in ('msx-tv.html','tv-layout-legacy.html'):
     ASSETS[_cover_template] = ASSETS[_cover_template].replace('</head>',_PREMIUM_COVER_FALLBACK_CSS+'</head>',1)
 
+# TVs antigas: polyfill ES6 + fallback TVX antes do hash de build.
+ASSETS['plugin.html']=with_legacy_compat(ASSETS['plugin.html'])
+ASSETS['msx-tv.html']=with_legacy_compat(ASSETS['msx-tv.html'])
 # The start document, interaction plugin and HTML shell must agree on a build.
 TV_BUILD = hashlib.sha256((ASSETS['msx-tv.html']+ASSETS['plugin.html']).encode()).hexdigest()[:10]
 TV_ENTRY = '/tv?v='+TV_BUILD+'&from=msx'
@@ -14291,6 +14295,33 @@ del _msx_cinema_template, _msx_plugin_template, _msx_entry_template
 
 def msx_entry(user_agent):
     return TV_ENTRY if msx_cinema_shell.excluded(user_agent) else MSX_CINEMA_ENTRY
+
+
+# Rotas públicas de entrada do Media Station X. O MSX (msx.benzac.de e os
+# aparelhos) busca start/plugin de outra origem, sem credenciais: CORS
+# aberto só nestas rotas /msx/*, nunca nas APIs autenticadas /api/*.
+MSX_START_PATH='/msx/start.json'
+MSX_PLUGIN_PATH='/msx/plugin.html'
+MSX_KNOWN_PATHS=frozenset((MSX_START_PATH,MSX_PLUGIN_PATH,
+    msx_cinema_shell.CINEMA_PATH,'/msx/cinema-bg.png'))
+# start/plugin são bytes estáticos (sem banco/catálogo): respondem mesmo
+# durante o boot, para a TV abrir em vez de receber 503 na entrada.
+MSX_BOOT_EXEMPT_PATHS=frozenset((MSX_START_PATH,MSX_PLUGIN_PATH))
+MSX_CORS_HEADERS={'Access-Control-Allow-Origin':'*',
+    'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS'}
+
+
+def msx_plugin_cache_headers(query):
+    """Plugin só é imutável com a versão exata dos bytes servidos."""
+    params=parse_qs(query,keep_blank_values=True)
+    versions=params.get('v')
+    if (versions and len(versions)==1
+            and versions[0] in (TV_BUILD,MSX_CINEMA_BUILD)
+            and set(params)<={'v','mode'}
+            and params.get('mode',[None])[0] in (None,'json')):
+        return {'Cache-Control':'public, max-age=31536000, immutable',
+                'ETag':'"'+versions[0]+'"'}
+    return {}
 
 
 
@@ -14993,6 +15024,8 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(body,str): body=body.encode()
         entry_path=urlsplit(self.path).path
         headers=dict(headers or {})
+        if entry_path.startswith('/msx/'):
+            for _k,_v in MSX_CORS_HEADERS.items():headers.setdefault(_k,_v)
         # Do not compress activation, credentials, tokens, or error responses.
         body,compressed=http_delivery.compress_catalog(entry_path,status,kind,body,self.headers.get('Accept-Encoding',''))
         if http_delivery.vary_catalog(entry_path,status,kind):
@@ -15007,8 +15040,10 @@ class Handler(BaseHTTPRequestHandler):
                 '/api/device/playlists','/api/device/playlists/select','/api/device/playlists/detach'))
         if private_entry:
             control='no-store, no-cache, must-revalidate, max-age=0'
-            self.send_header('Cache-Control','private, '+control if entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH) else control)
-            self.send_header('Pragma','no-cache');self.send_header('Expires','0')
+            explicit=headers.get('Cache-Control')
+            self.send_header('Cache-Control',explicit or ('private, '+control if entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH) else control))
+            if not explicit or 'no-store' in explicit:
+                self.send_header('Pragma','no-cache');self.send_header('Expires','0')
             vary=dict.fromkeys(('origin','user-agent'))
             for k,v in (headers or {}).items():
                 if k.lower()=='vary':
@@ -16814,6 +16849,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         path=urlsplit(self.path).path
+        if path.startswith('/msx/'):
+            gate=boot_gate(path)
+            if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
+            if path not in MSX_KNOWN_PATHS:
+                return self.send(404,{'error':'Não encontrado'})
+            # Preflight não segue redirect nem serve conteúdo: responde
+            # aqui mesmo no domínio do painel; o GET/HEAD seguinte é que
+            # redireciona para o domínio do aplicativo.
+            requested=self.headers.get('Access-Control-Request-Headers','')
+            headers=dict(MSX_CORS_HEADERS)
+            headers['Access-Control-Max-Age']='86400'
+            if requested and len(requested)<=256 and re.fullmatch(
+                    r'[A-Za-z0-9-]+(?:\s*,\s*[A-Za-z0-9-]+)*',requested):
+                headers['Access-Control-Allow-Headers']=requested
+            return self.send(204,b'','text/plain; charset=utf-8',headers)
         gate=boot_gate(path)
         if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         if self.host_gate(path):return
@@ -16844,6 +16894,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         path=urlsplit(self.path).path
+        if path.startswith('/msx/'):return self.do_GET()
         gate=boot_gate(path)
         if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         if self.host_gate(path):return
@@ -17365,6 +17416,14 @@ class Handler(BaseHTTPRequestHandler):
         # Painel e aplicativo em domínios separados; host desconhecido
         # (local/preview/Railway) segue sem restrição.
         hosts=self.headers.get_all('Host',[])
+        # Quem colar o start.json no domínio do painel cai no domínio do
+        # aplicativo (a regra genérica responderia 404 para .json).
+        if (path==MSX_START_PATH and self.command in ('GET','HEAD')
+                and len(hosts)==1 and host_routing.surface(hosts[0])=='panel'):
+            query=urlsplit(self.path).query
+            self.send(302,b'','text/plain; charset=utf-8',headers={
+                'Location':'https://'+host_routing.APP_HOST+path+(('?'+query) if query else '')})
+            return True
         verdict=host_routing.decision(hosts[0] if len(hosts)==1 else '',path,self.command)
         if verdict is None:return False
         kind,target=verdict
@@ -17449,14 +17508,18 @@ class Handler(BaseHTTPRequestHandler):
                         parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('mode')==['json'])
                 entry='home' if windows or native else 'launch'
                 plugin=self.origin()+'/msx/plugin.html'
+                # Schema oficial do start do MSX: só name/version/parameter.
                 start={'name':'WhoVision','version':'2.1.0'}
                 if native:
                     plugin+='?v='+MSX_CINEMA_BUILD+'&mode=json'
                 if entry=='launch':
                     plugin+='?v='+(TV_BUILD if versioned_entry==TV_ENTRY else MSX_CINEMA_BUILD)
-                    start['tvUrl']=self.origin()+versioned_entry
                 start['parameter']='content:request:interaction:'+entry+'@'+plugin
-                return self.send(200,start)
+                # Cache curto: o parameter muda com o build e com o
+                # User-Agent (Vary já sai em send()); nada de no-store
+                # forçando a TV a rebuscar a entrada a cada abertura.
+                return self.send(200,start,'application/json; charset=utf-8',
+                    headers={'Cache-Control':'private, max-age=60, must-revalidate'})
             if path=='/api/admin/settings':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -17799,6 +17862,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,ASSETS['tv-layout-legacy.html'],'text/html; charset=utf-8')
             files={'/':'admin.html','/admin':'admin.html','/tv':'msx-tv.html','/admin-original':'admin.html','/msx/plugin.html':'plugin.html'}
             if path in files:
+                if path==MSX_PLUGIN_PATH:
+                    cache=msx_plugin_cache_headers(urlsplit(self.path).query)
+                    if cache and http_delivery.matches_etag(
+                            self.headers.get('If-None-Match'),cache['ETag']):
+                        return self.send(304,b'','text/html; charset=utf-8',headers=cache)
+                    return self.send(200,ASSETS[files[path]],
+                        'text/html; charset=utf-8',headers=cache or None)
                 if path=='/tv':
                     etag='"'+TV_BUILD+'"'
                     if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
@@ -19823,8 +19893,9 @@ def health_payload():
     return 200,{'ok':True}
 
 def boot_gate(path):
-    """Durante o boot só /health responde; o resto é 503 honesto."""
-    if BOOT_STATE.get('state')=='ready' or path=='/health':
+    """Durante o boot só /health e a entrada MSX respondem; resto é 503."""
+    if (BOOT_STATE.get('state')=='ready' or path=='/health'
+            or path in MSX_BOOT_EXEMPT_PATHS):
         return None
     return 503,{'ok':False,'state':BOOT_STATE.get('state'),'stage':BOOT_STATE.get('stage'),
                 'error':'Servidor iniciando; tente novamente'}
