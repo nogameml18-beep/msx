@@ -46,6 +46,8 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_profiles (
         group_id INTEGER PRIMARY KEY, phone TEXT NOT NULL DEFAULT '', created_at INTEGER)""")
     _history_columns(db,"reseller_profiles",(("brand_name","TEXT NOT NULL DEFAULT ''"),))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reseller_accounts'").fetchone():
+        _history_columns(db,"reseller_accounts",(("username","TEXT"),))
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL,
         actor TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL)""")
@@ -201,7 +203,7 @@ def set_brand_name(db, group, name, actor, now):
     return name
 
 def network(db, group=None):
-    rows=db.execute("""SELECT a.group_id,g.name,a.email,a.enabled,p.parent_id,
+    rows=db.execute("""SELECT a.group_id,g.name,COALESCE(a.email,'') AS email,COALESCE(a.username,'') AS username,a.enabled,p.parent_id,
         COALESCE(aa.enabled,0) AS annual_enabled,COALESCE(ma.enabled,0) AS monthly_enabled,
         COALESCE(n.annual_active,0) AS annual_active,COALESCE(n.monthly_active,0) AS monthly_active,
         COALESCE(n.other_active,0) AS other_active,COALESCE(n.trial_active,0) AS trial_active,

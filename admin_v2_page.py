@@ -243,7 +243,7 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 BODY = """
 <section id="login"><div class="card stack login-card"><form id="loginForm" class="stack">
 <div class="brand">Who<b>Vision</b></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
-<label>E-mail<input id="email" type="email" autocomplete="username" required></label>
+<label>Usuário ou e-mail<input id="email" type="text" autocomplete="username" required placeholder="seu-usuario ou voce@exemplo.com"></label>
 <label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
 <button class="primary">Entrar</button><p id="loginMsg" role="status" data-error></p>
 </form><button type="button" data-install>Instalar WhoVision Web</button></div></section>
@@ -506,18 +506,25 @@ function openProfile(){
  const label=account.hierarchy_label||(account.role==='admin'?'Administrador':'Revenda');
  const delegated=!!account.delegated;
  modal('Meu perfil',
-  '<div class="profileHead"><strong>'+esc(account.name||label)+'</strong><small>'+esc(label)+' · '+esc(account.email||'')+'</small></div>'+
+  '<div class="profileHead"><strong>'+esc(account.name||label)+'</strong><small>'+esc(label)+' · '+esc(account.username||account.email||'')+'</small></div>'+
   (delegated?'<p class="subtle">Acesso delegado: volte à sua conta para alterar senha e marca.</p>':
+   field('profileUsername','Usuário de login','text','maxlength="32" autocomplete="username" value="'+esc(account.username||'')+'"')+
+   field('profileEmail','E-mail (opcional)','email','maxlength="254" autocomplete="email" value="'+esc(account.email||'')+'"')+
+   field('profileIdentityCurrent','Senha atual (para usuário/e-mail)','password','autocomplete="current-password"')+
+   btn('Salvar usuário/e-mail','id="profileIdentitySave"',true)+
    field('profileBrand','Nome da marca','text','maxlength="60" autocomplete="off" value="'+esc(account.brand_name||'')+'"')+
    btn('Salvar marca','id="profileBrandSave"',true)+
    field('profileCurrent','Senha atual','password','autocomplete="current-password"')+
-   field('profileNew','Nova senha (mínimo 12 caracteres)','password','autocomplete="new-password" minlength="12" maxlength="256"')+
+   field('profileNew','Nova senha (mínimo 8 caracteres)','password','autocomplete="new-password" minlength="8" maxlength="256"')+
    btn('Alterar senha','id="profilePasswordSave"',true))+
   '<p id="profileStatus" role="status"></p>'+
   '<button type="button" class="profileLogout" id="profileLogout"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sair</button>','',null);
  $('operationCancel').textContent='Fechar';
  const status=t=>{$('profileStatus').textContent=t};
  if(!delegated){
+  $('profileIdentitySave').onclick=()=>busyButton($('profileIdentitySave'),async()=>{
+   try{const r=await api('profile',{action:'identity',username:$('profileUsername').value.trim(),email:$('profileEmail').value.trim(),current_password:$('profileIdentityCurrent').value});
+    account.username=r.username;account.email=r.email;$('accountEmail').textContent=r.username||r.email;$('profileIdentityCurrent').value='';status('Usuário/e-mail salvos.')}catch(e){status(e.message)}});
   $('profileBrandSave').onclick=()=>busyButton($('profileBrandSave'),async()=>{
    try{const r=await api('profile',{action:'brand',brand_name:$('profileBrand').value.trim()});
     account.brand_name=r.brand_name;applyBrand();status('Marca salva.')}catch(e){status(e.message)}});
@@ -528,7 +535,7 @@ function openProfile(){
  $('profileLogout').onclick=()=>busyButton($('profileLogout'),async()=>{try{await api('logout',{});location.replace('/admin')}catch(e){status(e.message)}});
 }
 async function load(){
- account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';$('accountRole').textContent=account.hierarchy_label||(account.role==='admin'?'Administrador':'Revenda');applyBrand();
+ account=await api('account');await refresh();$('accountEmail').textContent=account.username||account.email||'';$('accountRole').textContent=account.hierarchy_label||(account.role==='admin'?'Administrador':'Revenda');applyBrand();
  sessionExpired=false;$('login').hidden=true;$('app').hidden=false;draw();
 }
 function show(next,{focus=true,historyMode='push'}={}){
@@ -1779,11 +1786,12 @@ async function loadNetwork(epoch){
 function newReseller(){
  const childLabel=account.role==='admin'?'Master':'Revenda';
  modal('Novo '+childLabel,field('newName','Nome','text','required maxlength="100"')+
-  field('newEmail','E-mail','email','required maxlength="254"')+
-  field('newPassword','Senha de acesso','password','required minlength="12" maxlength="128" autocomplete="new-password"'),
+  field('newUsername','Usuário de login (vazio = automático)','text','maxlength="32" autocomplete="off" placeholder="ex.: master.centro"')+
+  field('newEmail','E-mail (opcional)','email','maxlength="254" autocomplete="off"')+
+  field('newPassword','Senha de acesso (mínimo 8 caracteres)','password','required minlength="8" maxlength="256" autocomplete="new-password"'),
   'Criar '+childLabel,async()=>{
-   await api('subresellers',{name:$('newName').value,email:$('newEmail').value,password:$('newPassword').value,annual:false,monthly:true});
-   tell(childLabel+' criado com saldo inicial zero.');draw()
+   const created=await api('subresellers',{name:$('newName').value,username:$('newUsername').value.trim(),email:$('newEmail').value.trim(),password:$('newPassword').value,annual:false,monthly:true});
+   tell(childLabel+' criado. Login: '+(created.username||'')+' · saldo inicial zero.');draw()
   });
 }
 function moveCredits(w,action){
@@ -1848,7 +1856,7 @@ document.addEventListener('click',e=>{
 $('profileBtn').onclick=()=>openProfile();
 $('loginForm').onsubmit=e=>{
  e.preventDefault();busyButton(e.submitter||$('loginForm').querySelector('button'),async()=>{
-  try{await api('login',{email:$('email').value.trim(),password:$('password').value});$('loginMsg').textContent='';await load()}
+  try{await api('login',{login:$('email').value.trim(),password:$('password').value});$('loginMsg').textContent='';await load()}
   catch(err){$('loginMsg').textContent=err.message}
   finally{$('password').value=''}
  })
