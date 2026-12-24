@@ -16,14 +16,31 @@ final class NativePlaybackPrefs {
     void setEnabled(String field,boolean on){p.edit().putBoolean(key+field,on).apply();}
     boolean cover(){return "cover".equals(get("fit","contain"));}
     boolean timing(){return enabled("timing");}
+    String liveOutput(){return NativeRecoveryPolicy.normalize(get("liveOutput","auto"));}
+    String liveEngine(){String value=get("liveEngine","auto");return value.matches("auto|exo|vlc|web")?value:"auto";}
+    int liveZoom(){try{int value=Integer.parseInt(get("liveZoom","100"));return value==100||value==110||value==120||value==130||value==150?value:100;}catch(Exception ignored){return 100;}}
+    void setLiveZoom(int value){if(value==100||value==110||value==120||value==130||value==150)set("liveZoom",String.valueOf(value));}
+    void rememberLive(String playlist,String sourceFormat,String engine,String output){
+        if(playlist==null||playlist.length()>100||!engine.matches("exo|vlc|web"))return;
+        String memory=key+"liveSuccess|"+playlist+"|"+NativeRecoveryPolicy.normalize(sourceFormat);
+        p.edit().putString(memory,engine+"|"+NativeRecoveryPolicy.normalize(output)).putLong(memory+"|at",System.currentTimeMillis()).apply();
+    }
+    String rememberedLive(String playlist,String sourceFormat){
+        String memory=key+"liveSuccess|"+playlist+"|"+NativeRecoveryPolicy.normalize(sourceFormat);
+        return System.currentTimeMillis()-p.getLong(memory+"|at",0)<86400000L?p.getString(memory,""):"";
+    }
     boolean marathon(){return enabled("marathon");}
     String buffer(){return get("buffer","normal");}
     String liveMode(){return get("liveMode","auto");}
     String liveManual(){return get("liveManual","normal");}
     String liveAuto(){return System.currentTimeMillis()-p.getLong(key+"probeAt",0)<300000?get("liveAuto","normal"):"normal";}
     void recordProbe(double mbps,double rtt){p.edit().putString(key+"liveAuto",recommendation(mbps,rtt)).putLong(key+"probeAt",System.currentTimeMillis()).apply();}
+    void recordLiveOutcome(long bitsPerSecond,int stalls,long openingMs){
+        if(stalls==0&&bitsPerSecond<=0)return;
+        p.edit().putString(key+"liveAuto",NativeRecoveryPolicy.suggestBuffer(bitsPerSecond,stalls,openingMs)).putLong(key+"probeAt",System.currentTimeMillis()).apply();
+    }
     String effective(boolean live){return live?("manual".equals(liveMode())?liveManual():liveAuto()):buffer();}
-    static String label(String value){return "fast".equals(value)?"Rápido":"stable".equals(value)?"Estável":"Normal";}
+    static String label(String value){return "fast".equals(value)?"Mínimo":"stable".equals(value)?"Alto":"Normal";}
     static String recommendation(double mbps,double rtt){
         if((Double.isNaN(mbps)||Double.isInfinite(mbps))||mbps<=0)return "normal";
         if(mbps<6||rtt>=300)return "stable";

@@ -1,0 +1,45 @@
+package online.whovision.tv.nativeapp;
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class NativeRecoveryPolicyTest {
+ @Test public void preferMedia3ThenRealAlternativesWithoutChangingQuality(){
+   NativeRecoveryPolicy p=new NativeRecoveryPolicy(true,true,true,true,"auto","auto","ts");
+   assertEquals("exo",p.current().engine);assertEquals("auto",p.current().format);
+   assertEquals("m3u8",p.failure(NativeRecoveryPolicy.Fault.DECODE,0).format);
+   NativeRecoveryPolicy.Candidate next=p.failure(NativeRecoveryPolicy.Fault.DECODE,0);
+   assertEquals("vlc",next.engine);assertEquals("auto",next.format);
+   assertEquals("web",p.failure(NativeRecoveryPolicy.Fault.DECODE,0).engine);
+   assertNull(p.failure(NativeRecoveryPolicy.Fault.DECODE,0));
+ }
+ @Test public void m3uNeverInventsAnAlternateUrlAndVodNeverUsesWeb(){
+   NativeRecoveryPolicy p=new NativeRecoveryPolicy(true,false,true,true,"exo","m3u8","ts");
+   assertEquals("auto",p.current().format);assertEquals("vlc",p.failure(NativeRecoveryPolicy.Fault.DECODE,0).engine);
+   assertEquals("auto",p.current().format);
+   NativeRecoveryPolicy v=new NativeRecoveryPolicy(false,true,true,true,"web","m3u8","");
+   assertEquals("exo",v.current().engine);assertEquals("auto",v.current().format);
+   assertEquals("vlc",v.failure(NativeRecoveryPolicy.Fault.DECODE,0).engine);assertNull(v.failure(NativeRecoveryPolicy.Fault.DECODE,0));
+ }
+ @Test public void rateLimitAndRevocationNeverTriggerAnotherEngineOrFormat(){
+   for(int status:new int[]{401,403,406,429}){NativeRecoveryPolicy p=new NativeRecoveryPolicy(true,true,true,true,"auto","auto","ts");assertNull(p.failure(NativeRecoveryPolicy.Fault.NETWORK,status));}
+ }
+ @Test public void oneSameSourceReconnectOnNetworkFailureThenFallback(){
+   NativeRecoveryPolicy p=new NativeRecoveryPolicy(true,true,false,false,"exo","ts","ts");
+   assertEquals("ts",p.failure(NativeRecoveryPolicy.Fault.NETWORK,503).format);
+   assertEquals("m3u8",p.failure(NativeRecoveryPolicy.Fault.NETWORK,503).format);
+   assertNull(p.failure(NativeRecoveryPolicy.Fault.NETWORK,503));
+ }
+ @Test public void automaticBufferUsesRealMeasurements(){
+   assertEquals("normal",NativeRecoveryPolicy.suggestBuffer(-1,0,-1));
+   assertEquals("fast",NativeRecoveryPolicy.suggestBuffer(20000000,0,1500));
+   assertEquals("stable",NativeRecoveryPolicy.suggestBuffer(20000000,2,1000));
+ }
+ @Test public void secureVlcFallbackUsesTsOnlyWhenProviderOffersIt(){
+    NativeRecoveryPolicy x=new NativeRecoveryPolicy(true,true,true,true,"exo","m3u8","m3u8");
+    assertEquals("ts",x.failure(NativeRecoveryPolicy.Fault.DECODE,0).format);
+    NativeRecoveryPolicy.Candidate v=x.failure(NativeRecoveryPolicy.Fault.DECODE,0);
+    assertEquals("vlc",v.engine);assertEquals("ts",v.format);
+    NativeRecoveryPolicy m=new NativeRecoveryPolicy(true,false,true,true,"auto","auto","m3u8");
+    assertEquals("web",m.failure(NativeRecoveryPolicy.Fault.DECODE,0).engine);
+ }
+}

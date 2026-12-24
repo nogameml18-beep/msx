@@ -63,6 +63,14 @@ def check_archive(path, unsigned=False):
         need(any(re.search(r'(^|/)classes[0-9]*\.dex$', n) for n in names), f'{path}: DEX missing')
         need(not any('assets/public/' in n.lower() or n.lower().endswith('android-update.js')
                      for n in names), f'{path}: legacy web/updater assets packaged')
+        for asset in ("hls.min.js","mpegts.min.js","hls.LICENSE","mpegts.LICENSE"):
+            need(any(n.endswith("/wv-live/"+asset) or n=="assets/wv-live/"+asset for n in names),
+                 f"{path}: missing local media asset {asset}")
+        for abi in ("armeabi-v7a","arm64-v8a","x86","x86_64"):
+            need(any(n.endswith("/lib/"+abi+"/libvlc.so") or n=="lib/"+abi+"/libvlc.so" for n in names),
+                 f"{path}: VLC missing {abi}")
+        if not unsigned:
+            need(Path(path).stat().st_size < 100*1024*1024, f"{path}: exceeds installed preview OTA size limit")
         if unsigned:
             need(not any(re.match(r'META-INF/[^/]+\.(?:RSA|DSA|EC|SF)$', n, re.I)
                          for n in names), f'{path}: release must be unsigned')
@@ -88,3 +96,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

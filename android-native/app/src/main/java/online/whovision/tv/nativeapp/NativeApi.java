@@ -394,7 +394,22 @@ final class NativeApi {
         if(s.mode.equals("xtream")){JSONObject d=call(s,"xtream/resolve","kind","series","category",item.optString("category"),"id",item.optString("id"),"artwork_thumbs",true);String grant=d.optString("token");if(grant.isEmpty())throw new IOException("Temporadas indisponíveis");return call(s,"xtream/episodes","item_token",grant,"artwork_thumbs",true);}
         return call(s,"catalog/episodes","seq",item.optInt("seq",-1),"artwork_thumbs",true);
     }
-    String authorize(Session s,JSONObject item)throws Exception {
+    static final class LiveGrant {
+        final String url,output;final boolean originalFallback;
+        LiveGrant(String url,String output,boolean fallback){this.url=url;this.output=output;this.originalFallback=fallback;}
+    }
+    LiveGrant authorizeInitial(Session s,JSONObject item,String preferred)throws Exception{
+        boolean live="live".equals(item.optString("kind"));String output=live&&"xtream".equals(s.mode)?NativeRecoveryPolicy.normalize(preferred):"auto";
+        try{return new LiveGrant(authorize(s,item,output),output,false);}
+        catch(ApiError e){
+            // A provider's unsupported output can fall back to the original format.
+            // Never retry an administrative refusal, revision conflict or rate limit.
+            if(!live||"auto".equals(output)||e.revisionConflict()||NativeRecoveryPolicy.denied(e.upstream)||!(e.status==400||e.status==404||e.status==415||e.status==422))throw e;
+            return new LiveGrant(authorize(s,item,"auto"),"auto",true);
+        }
+    }
+    String authorize(Session s,JSONObject item)throws Exception {return authorize(s,item,"auto");}
+    String authorize(Session s,JSONObject item,String format)throws Exception {
         String kind=item.optString("kind");if(item.optBoolean("adult")&&s.parentalFilter())throw new IOException("Conteúdo restrito");if(!kind.equals("movie")&&!kind.equals("live")&&!kind.equals("episode"))throw new IOException("Selecione um título reproduzível");
         JSONObject r;
         if(s.mode.equals("xtream")){
@@ -405,7 +420,8 @@ final class NativeApi {
                 for(int n=0;n<es.length();n++){JSONObject ep=es.optJSONObject(n);if(ep!=null&&item.optString("id").equals(ep.optString("id"))){grant=ep.optString("token",ep.optString("item_token"));break;}}
             }else if(grant.isEmpty())grant=call(s,"xtream/resolve","kind",kind,"category",item.optString("category"),"id",item.optString("id")).optString("token");
             if(grant.isEmpty())throw new IOException("Não foi possível autorizar o título");
-            r=call(s,"xtream/play","item_token",grant,"category",item.optString("category"),"relay_hls",false,"tv_relay",false,"live_open",kind.equals("live"));
+            String output=NativeRecoveryPolicy.normalize(format);
+            r=call(s,"xtream/play","item_token",grant,"category",item.optString("category"),"relay_hls",false,"tv_relay",false,"live_open",kind.equals("live"),"live_output",kind.equals("live")&&!"auto".equals(output)?output:null);
         }else{int seq=item.optInt("seq",-1);if(seq<0)throw new IOException("Título sem identificador");r=call(s,"catalog/play","seq",seq,"relay_hls",false,"tv_relay",false,"live_open",kind.equals("live"));}
         String url=r.optString("url");if(url.isEmpty())url=r.optString("hls_url");if(url.startsWith("/"))url=ORIGIN+url;
         if(!NativeMediaPolicy.https(url))throw new IOException("Fonte segura HTTPS indisponível");return url;

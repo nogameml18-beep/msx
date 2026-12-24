@@ -23,7 +23,7 @@ final class NativeEmbeddedLive {
     private ExoPlayer player;
     private PlayerView view;
     interface State {void changed(String status,boolean visible);}
-    void open(Context context,PlayerView target,String url,NativePlaybackPrefs preferences,State state){
+    void open(Context context,PlayerView target,String url,String hint,NativePlaybackPrefs preferences,State state){
         close();if(!NativeMediaPolicy.https(url)){state.changed("Prévia indisponível",false);return;}
         view=target;
         try{
@@ -43,7 +43,7 @@ final class NativeEmbeddedLive {
             target.setResizeMode(preferences.cover()?androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM:androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
             DefaultLoadControl buffers=new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(b[0],b[1],b[2],b[3]).setPrioritizeTimeOverSizeThresholds(true).build();
-            player=new ExoPlayer.Builder(context).setTrackSelector(selector).setLoadControl(buffers)
+            player=new ExoPlayer.Builder(context,new androidx.media3.exoplayer.DefaultRenderersFactory(context).setEnableDecoderFallback(true)).setTrackSelector(selector).setLoadControl(buffers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(secure))
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
@@ -52,15 +52,18 @@ final class NativeEmbeddedLive {
             active.addListener(new Player.Listener(){
                 @Override public void onPlaybackStateChanged(int value){
                     if(player!=active)return;
-                    if(value==Player.STATE_READY)state.changed("",true);
+                    if(value==Player.STATE_READY&&active.isPlaying())state.changed("",true);
                     else if(value==Player.STATE_BUFFERING)state.changed("Carregando…",false);
                     else if(value==Player.STATE_ENDED)state.changed("Canal indisponível",false);
                 }
+                @Override public void onIsPlayingChanged(boolean playing){if(player==active&&playing)state.changed("",true);}
                 @Override public void onPlayerError(PlaybackException error){
                     if(player==active)state.changed("Prévia indisponível · toque para assistir",false);
                 }
             });
-            active.setMediaItem(MediaItem.fromUri(Uri.parse(url)));active.prepare();active.play();
+            MediaItem.Builder item=new MediaItem.Builder().setUri(Uri.parse(url));String format=NativeRecoveryPolicy.detectFormat(url,hint);
+            if("m3u8".equals(format))item.setMimeType(MimeTypes.APPLICATION_M3U8);else if("ts".equals(format))item.setMimeType("video/mp2t");
+            active.setMediaItem(item.build());active.prepare();active.play();
         }catch(RuntimeException error){close();state.changed("Prévia indisponível",false);}
     }
     void close(){

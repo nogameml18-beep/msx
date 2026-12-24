@@ -159,4 +159,20 @@ public class NativeApiTest {
         api.searchPage(xtream,"live","Canal",cursor);assertEquals(2,requests.get(3).getJSONObject("cursor").getInt("category"));
         assertTrue(requests.get(3).getBoolean("parental_filter"));
     }
+    @Test public void liveFormatIsRequestedOnlyThroughAuthorizedXtreamEndpoint()throws Exception{
+        final java.util.List<JSONObject> requests=new java.util.ArrayList<>();
+        NativeApi api=new NativeApi((path,body,bearer)->{requests.add(body);return NativeApi.json("url","https://media.example.invalid/fixture.ts");});
+        JSONObject live=NativeApi.json("kind","live","seq",2,"id","2","category","7","token","item-grant");
+        NativeApi.Session xt=new NativeApi.Session(TOKEN,status("xtream")), m3u=new NativeApi.Session(TOKEN,status("m3u"));
+        api.authorize(xt,live,"m3u8");assertEquals("m3u8",requests.get(0).getString("live_output"));
+        api.authorize(xt,live,"ts");assertEquals("ts",requests.get(1).getString("live_output"));
+        api.authorize(xt,live,"auto");assertFalse(requests.get(2).has("live_output"));
+        api.authorize(m3u,live,"m3u8");assertFalse(requests.get(3).has("live_output"));
+    }
+    @Test public void unsupportedFormatFallsBackButAuthorizationAndThrottleDoNot()throws Exception{
+        NativeApi.Session xt=new NativeApi.Session(TOKEN,status("xtream"));JSONObject live=NativeApi.json("kind","live","id","2","category","7","token","item-grant");
+        final int[] calls={0};NativeApi api=new NativeApi((path,body,bearer)->{calls[0]++;if(body.has("live_output"))throw new NativeApi.ApiError(415,"");return NativeApi.json("url","https://fixture.invalid/live.ts");});
+        NativeApi.LiveGrant g=api.authorizeInitial(xt,live,"m3u8");assertTrue(g.originalFallback);assertEquals("auto",g.output);assertEquals(2,calls[0]);
+        for(int status:new int[]{401,403,406,429}){int[] count={0};NativeApi denied=new NativeApi((path,body,bearer)->{count[0]++;throw new NativeApi.ApiError(status,"");});try{denied.authorizeInitial(xt,live,"m3u8");fail("refusal bypassed");}catch(NativeApi.ApiError expected){assertEquals(status,expected.status);}assertEquals(1,count[0]);}
+    }
 }

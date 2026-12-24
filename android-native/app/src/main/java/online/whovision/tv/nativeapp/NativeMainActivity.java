@@ -1001,14 +1001,52 @@ public final class NativeMainActivity extends Activity {
                 throw new java.io.IOException("Histórico muito grande; repita para continuar");
             },fresh->{profiles=fresh;Toast.makeText(this,"Histórico limpo",Toast.LENGTH_SHORT).show();load();})).show();
     }
+    private String engineLabel(String value){return "exo".equals(value)?"ExoPlayer (Media3)":"vlc".equals(value)?"VLC (TS ao vivo)":"web".equals(value)?"Web (somente Ao vivo)":"Automático · Media3 primeiro";}
+    private String preferredLiveFormat(NativeApi.Session s,JSONObject item){
+        if(!"xtream".equals(s.mode))return "auto";
+        NativePlaybackPrefs prefs=playbackPrefs();String selected=prefs.liveOutput();
+        if(!"auto".equals(selected))return selected;
+        String memory=prefs.rememberedLive(s.playlist,item.optString("media_format",""));
+        String[] parts=memory.split("\\|",-1);return parts.length==2?NativeRecoveryPolicy.normalize(parts[1]):"auto";
+    }
     private void playerSettings(){
         NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Player e buffer",box,540);
-        settingsRow(box,d,"Buffer",NativePlaybackPrefs.label(prefs.buffer()),()->chooseBuffer(false));
+        box.addView(text("REPRODUÇÃO",12,PURPLE,true));gap(box,10);
+        settingsRow(box,d,"Buffer",("auto".equals(prefs.liveMode())?"Automático · ":"")+NativePlaybackPrefs.label(prefs.effective(true)),()->choosePlaybackBuffer());
+        settingsRow(box,d,"Player",engineLabel(prefs.liveEngine()),()->chooseLiveEngine());
+        settingsRow(box,d,"Formato do ao vivo",NativeRecoveryPolicy.formatLabel(prefs.liveOutput())+(session!=null&&"m3u".equals(session.mode)?" · M3U mantém a fonte":""),()->chooseLiveFormat());
+        settingsRow(box,d,"Zoom do ao vivo",prefs.liveZoom()+"%",()->chooseLiveZoom());
         settingsRow(box,d,"Enquadramento do ao vivo",prefs.cover()?"Preencher tela":"Imagem completa",()->{prefs.set("fit",prefs.cover()?"contain":"cover");playerSettings();});
         settingsRow(box,d,"Tempo de abertura",prefs.timing()?"Mostrar":"Não mostrar",()->{prefs.setEnabled("timing",!prefs.timing());playerSettings();});
         settingsRow(box,d,"Maratona inteligente",prefs.marathon()?"Ativada · próximo episódio":"Desativada",()->{prefs.setEnabled("marathon",!prefs.marathon());playerSettings();});
-        box.addView(text("Motor nativo Media3. As alterações de buffer entram na próxima abertura.",12,MUTED,false));gap(box,8);
-        box.addView(button("Voltar",false,()->{d.dismiss();settings();}));displaySheet(d,540);
+        box.addView(text("Automático prioriza a fonte rápida e estável. As opções de motor e buffer são aplicadas na próxima abertura. Alternativas só são tentadas após falha.",12,MUTED,false));gap(box,8);
+        box.addView(button("Fechar",false,()->{d.dismiss();settings();}));displaySheet(d,540);
+    }
+    private void choosePlaybackBuffer(){
+        NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Buffer",box,500);
+        String current="auto".equals(prefs.liveMode())?"auto":prefs.liveManual();
+        for(String mode:new String[]{"auto","fast","normal","stable"}){
+            String label="auto".equals(mode)?"Automático (recomendado)":NativePlaybackPrefs.label(mode);
+            box.addView(button(label+(mode.equals(current)?" ✓":""),mode.equals(current),()->{
+                prefs.set("liveMode","auto".equals(mode)?"auto":"manual");if(!"auto".equals(mode)){prefs.set("liveManual",mode);prefs.set("buffer",mode);}d.dismiss();playerSettings();}));
+            gap(box,5);
+        }displaySheet(d,500);
+    }
+    private void chooseLiveEngine(){
+        NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Player",box,500);
+        for(String engine:new String[]{"auto","exo","vlc","web"}){
+            box.addView(button(engineLabel(engine)+(engine.equals(prefs.liveEngine())?" ✓":""),engine.equals(prefs.liveEngine()),()->{prefs.set("liveEngine",engine);d.dismiss();playerSettings();}));gap(box,5);
+        }
+        box.addView(text("VLC e Web dependem do formato, do aparelho e da origem autorizada. A prévia leve e filmes/séries usam Media3.",13,MUTED,false));displaySheet(d,500);
+    }
+    private void chooseLiveFormat(){
+        NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Formato do ao vivo",box,500);
+        for(String value:new String[]{"auto","m3u8","ts"}){box.addView(button(NativeRecoveryPolicy.formatLabel(value)+(value.equals(prefs.liveOutput())?" ✓":""),value.equals(prefs.liveOutput()),()->{prefs.set("liveOutput",value);d.dismiss();playerSettings();}));gap(box,6);}
+        box.addView(text("Em listas M3U a URL original é preservada. HLS ou TS só é solicitado quando o provedor Xtream oferece esse formato.",13,MUTED,false));displaySheet(d,500);
+    }
+    private void chooseLiveZoom(){
+        NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Zoom do ao vivo",box,500);
+        for(int value:new int[]{100,110,120,130,150}){box.addView(button(value+"%"+(value==prefs.liveZoom()?" ✓":""),value==prefs.liveZoom(),()->{prefs.setLiveZoom(value);d.dismiss();playerSettings();}));gap(box,6);}displaySheet(d,500);
     }
     private void chooseBuffer(boolean live){
         NativePlaybackPrefs prefs=playbackPrefs();String[] modes={"fast","normal","stable"};String current=live?prefs.liveManual():prefs.buffer();
@@ -2737,9 +2775,10 @@ public final class NativeMainActivity extends Activity {
             if(epoch!=previewEpoch||session!=s||!foreground)return;
             previewTask=previewIo.submit(()->{
                 try{
-                    String url=api.authorize(s,NativeLiveGroups.source(item));
+                    String requested=preferredLiveFormat(s,item);NativeApi.LiveGrant grant=api.authorizeInitial(s,NativeLiveGroups.source(item),requested);String url=grant.url;
+                    String formatHint="auto".equals(grant.output)?item.optString("media_format",""):grant.output;
                     main.post(()->{if(epoch!=previewEpoch||session!=s||!foreground||target!=liveMiniPlayer||isFinishing())return;
-                        embeddedLive.open(this,target,url,playbackPrefs(),(status,playing)->{
+                        embeddedLive.open(this,target,url,formatHint,playbackPrefs(),(status,playing)->{
                             if(epoch!=previewEpoch||target!=liveMiniPlayer)return;
                             if(liveMiniLogo!=null)liveMiniLogo.setVisibility(playing?View.GONE:View.VISIBLE);
                             if(liveMiniStatus!=null){liveMiniStatus.setText(status);liveMiniStatus.setVisibility(status.isEmpty()?View.GONE:View.VISIBLE);}
@@ -3662,7 +3701,8 @@ public final class NativeMainActivity extends Activity {
     }
     private void play(JSONObject item){if(session==null||busy)return;final NativeApi.Session s=session;final String pid=profile;
         releaseEmbeddedPreview();
-        request(()->api.authorize(s,"live".equals(item.optString("kind"))?NativeLiveGroups.source(item):item),url->{if("live".equals(item.optString("kind")))recordRecentLive(item);Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",url);i.putExtra("title","live".equals(item.optString("kind"))?NativeLiveGroups.name(item):item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);
+        final String liveOutput="live".equals(item.optString("kind"))?preferredLiveFormat(s,item):"auto";
+        request(()->api.authorizeInitial(s,"live".equals(item.optString("kind"))?NativeLiveGroups.source(item):item,liveOutput),grant->{if("live".equals(item.optString("kind")))recordRecentLive(item);if(grant.originalFallback)Toast.makeText(this,"Formato escolhido indisponível; usando a fonte original.",Toast.LENGTH_SHORT).show();Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",grant.url);i.putExtra("title","live".equals(item.optString("kind"))?NativeLiveGroups.name(item):item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);i.putExtra("live_output",grant.output);
             i.putExtra("category",item.optString("category_name",item.optString("group",categoryName)));
             {int index=-1;if(live)for(int n=0;n<data.length();n++)if(data.optJSONObject(n)==item){index=n;break;}
                 NativeLiveSession.install(api,s,index>=0?data:new JSONArray().put(item),Math.max(0,index),pid,live?categories:new JSONArray(),live?category:"",live?categoryKey:"",live?categoryName:"Todos");}long resume=0;try{if(profiles!=null&&!live)resume=profiles.resume(s,pid,item);}catch(Exception ignored){}i.putExtra("resume_ms",resume);

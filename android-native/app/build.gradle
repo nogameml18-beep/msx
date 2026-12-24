@@ -17,10 +17,13 @@ android {
         // Preview only. Confirm store versions and migration before release.
         // Bump versionCode on every preview handed to a device: same/lower
         // versionCode + a different debug key = "App não instalado".
-        versionCode 25
-        versionName '2.0.12-native-preview'
+        versionCode 26
+        versionName '2.0.13-native-preview'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
+
+    // Compressed native libraries keep this universal preview inside the current 100 MiB OTA limit.
+    packaging { jniLibs { useLegacyPackaging = true } }
 
     buildFeatures {
         buildConfig true
@@ -66,6 +69,8 @@ android {
 }
 dependencies {
     implementation 'androidx.core:core:1.15.0'
+    // Official pinned VLC SDK; used only for an authorized, secure live source.
+    implementation 'org.videolan.android:libvlc-all:3.7.0'
     def media3Version = '1.8.0'
     implementation "androidx.media3:media3-exoplayer:${media3Version}"
     implementation "androidx.media3:media3-exoplayer-hls:${media3Version}"
@@ -77,3 +82,15 @@ dependencies {
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
 }
+
+// Build and package pinned local media libraries; nothing is fetched from a CDN at runtime.
+// Same source/versions as the existing multiplatform Web player.
+def webLiveAssets = layout.buildDirectory.dir("generated/wvLiveAssets")
+tasks.register("prepareWebLiveAssets", Exec) {
+    inputs.file(rootProject.file("../build_media_assets.sh"))
+    outputs.dir(webLiveAssets)
+    commandLine "sh", rootProject.file("../build_media_assets.sh").absolutePath,
+        webLiveAssets.get().dir("wv-live").asFile.absolutePath
+}
+android.sourceSets.main.assets.srcDir(webLiveAssets)
+tasks.named("preBuild").configure { dependsOn("prepareWebLiveAssets") }
