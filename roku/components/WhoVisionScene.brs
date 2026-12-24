@@ -1,5 +1,5 @@
 sub init()
-    for each id in ["entry","entryTitle","entryMessage","entryCode","entryPin","entryAction","catalog","navigation","categories","catalogTitle","catalogStatus","homePanel","titles","paging","pageHint","selection","selectionTitle","selectionInfo","selectionPlay","selectionFavorite","selectionBack","guidePanel","guideCurrent","guideTimes","guideProgress","guideNext","profilePanel","profileList","profileBack","episodePanel","episodeSeriesTitle","episodeStatus","seasonList","episodeHeading","episodeList","episodeRetry","episodeBack","video","heartbeat","progressTimer"]
+    for each id in ["entry","entryTitle","entryMessage","entryCode","entryPin","entryAction","catalog","navigation","categories","catalogTitle","catalogStatus","homePanel","titles","paging","pageHint","selection","selectionTitle","selectionInfo","selectionPlay","selectionFavorite","selectionBack","guidePanel","guideCurrent","guideTimes","guideProgress","guideNext","guideFullButton","dayGuidePanel","dayGuideTitle","dayGuideStatus","dayGuideTabs","dayGuideRows","dayGuideBack","profilePanel","profileList","profileBack","episodePanel","episodeSeriesTitle","episodeStatus","seasonList","episodeHeading","episodeList","episodeRetry","episodeBack","video","heartbeat","progressTimer"]
         m[id] = m.top.findNode(id)
     end for
     m.top.backgroundColor = "0x090810FF"
@@ -10,6 +10,9 @@ sub init()
     m.paging.observeField("buttonSelected","onPage")
     m.selectionPlay.observeField("buttonSelected","onPlay")
     m.selectionFavorite.observeField("buttonSelected","onFavorite")
+    m.guideFullButton.observeField("buttonSelected","openDayGuide")
+    m.dayGuideTabs.observeField("buttonSelected","onDayTab")
+    m.dayGuideBack.observeField("buttonSelected","closeDayGuide")
     m.profileList.observeField("itemSelected","onProfile")
     m.profileBack.observeField("buttonSelected","closeProfiles")
     m.selectionBack.observeField("buttonSelected","closeSelection")
@@ -43,6 +46,13 @@ sub init()
     m.profileId = ""
     m.profileName = ""
     m.cloudIntent = ""
+    m.presenceLease=invalid
+    m.presenceSession=""
+    m.presenceBusy=false
+    m.presenceChoice=invalid
+    m.presenceConsent=false
+    m.presenceClaimed=false
+    m.presenceRecovery=false
     m.resumePosition = 0
     m.guideSerial = 0
     m.personalRows = []
@@ -52,7 +62,7 @@ sub init()
     m.progressConflict=false
     m.playing = false
     m.screen = "entry"
-    m.navigation.content = labels(["Início","Ao vivo","Filmes","Séries","Favoritos","Continuar assistindo","Perfis","Atualizar"])
+    m.navigation.content = labels(["Início","Ao vivo","Filmes","Séries","Buscar","Favoritos","Continuar assistindo","Perfis","Atualizar","Futebol / Esportes"])
     m.categories.content = labels(["Todos"])
     m.entryAction.setFocus(true)
     request({action:"connect"})
@@ -89,6 +99,9 @@ end sub
 
 sub onHeartbeat()
     if not m.busy and m.state.status <> "unregistered" then request({action:"status"})
+    if m.presenceLease<>invalid and not m.presenceBusy and WVReady(m.state)
+        if m.presenceLease.revision=m.state.revision then sendPresence("heartbeat",m.presenceLease.profile,m.presenceLease.session)
+    end if
 end sub
 
 sub onApiResult()
@@ -114,6 +127,8 @@ sub onApiResult()
             m.selectionInfo.text = result.message
         else if (result.action = "cloud" or result.action = "favorite") and m.screen = "selection"
             m.selectionInfo.text = result.message
+        else if result.action="day-guide" and m.screen="day-guide"
+            m.dayGuideStatus.text="Programação completa indisponível."
         else if (result.action = "episodes" or result.action = "play") and m.screen = "episodes"
             m.episodeStatus.text = result.message
             if result.action = "episodes"
@@ -139,6 +154,8 @@ sub onApiResult()
         m.pendingProgress=invalid
         m.profileId = ""
         m.profileName = ""
+        m.presenceLease=invalid
+        m.presenceSession=""
         stopVideo()
         showHome()
         return
@@ -158,6 +175,11 @@ sub onApiResult()
             refreshFavoriteButton()
             if result.message <> invalid then m.selectionInfo.text = result.message
         end if
+    else if result.action = "search" and m.screen = "catalog" and m.kind="search"
+        applySearch(result)
+    else if result.action = "day-guide" and m.screen = "day-guide"
+        m.guideDays=result.days
+        drawDay(0)
     else if result.action = "browse" and m.screen = "catalog" and m.kind <> "" and result.kind = m.kind
         applyBrowse(result)
     else if result.action = "episodes" and m.screen = "episodes"
@@ -177,6 +199,7 @@ sub showEntry(message as String)
     m.selection.visible = false
     m.episodePanel.visible = false
     m.profilePanel.visible = false
+    m.dayGuidePanel.visible = false
     m.video.visible = false
     m.entryTitle.text = "Conecte seu WhoVision"
     status = WVText(m.state.status)
@@ -211,6 +234,7 @@ sub showHome()
     m.selection.visible = false
     m.episodePanel.visible = false
     m.profilePanel.visible = false
+    m.dayGuidePanel.visible = false
     m.homePanel.visible = true
     m.titles.visible = false
     m.paging.visible = false
@@ -228,28 +252,40 @@ sub onNavigation()
         showHome()
         return
     else if selected = 4
-        selectCloud("favorites")
+        openSearch()
         return
     else if selected = 5
-        selectCloud("continue")
+        selectCloud("favorites")
         return
     else if selected = 6
-        selectCloud("profiles")
+        selectCloud("continue")
         return
     else if selected = 7
+        selectCloud("profiles")
+        return
+    else if selected = 8
         request({action:"status"})
         return
     end if
     kinds = ["","live","movie","series"]
-    if selected < 1 or selected > 3 then return
-    m.kind = kinds[selected]
-    m.catalogTitle.text = ["","Ao vivo","Filmes","Séries"][selected]
+    if selected = 9
+        m.kind = "sport"
+        m.catalogTitle.text = "Futebol e esportes"
+    else
+        if selected < 1 or selected > 3 then return
+        m.kind = kinds[selected]
+        m.catalogTitle.text = ["","Ao vivo","Filmes","Séries"][selected]
+    end if
     m.homePanel.visible = false
     m.titles.visible = true
     m.paging.visible = false
     m.categoryRows = [{id:"",name:"Todos",adult:false}]
     m.category = m.categoryRows[0]
     m.categories.content = labels(["Todos"])
+    if m.kind = "sport"
+        m.categoryRows = []
+        m.categories.content = labels([])
+    end if
     m.cursor = 0
     m.history = []
     m.items = []
@@ -263,7 +299,7 @@ sub loadBrowse(loadCategories as Boolean)
 end sub
 
 sub onCategory()
-    if m.busy or m.kind = "" or m.kind = "favorites" or m.kind = "continue" then return
+    if m.busy or m.kind = "" or m.kind = "favorites" or m.kind = "continue" or m.kind="search" then return
     i = m.categories.itemSelected
     if i < 0 or i >= m.categoryRows.Count() then return
     m.category = m.categoryRows[i]
@@ -276,6 +312,10 @@ sub applyBrowse(result as Object)
     if WVArray(result.categories) and result.categories.Count() > 0
         m.categoryRows = [{id:"",name:"Todos",adult:false}]
         categoryNames = ["Todos"]
+        if m.kind = "sport"
+            m.categoryRows = []
+            categoryNames = []
+        end if
         selectedId = WVText(m.category.id)
         selectedIndex = 0
         for each category in result.categories
@@ -304,9 +344,12 @@ sub applyBrowse(result as Object)
     m.catalogStatus.text = WVText(m.category.name) + " • " + m.items.Count().ToStr() + " nesta página"
     if result.partial = true then m.catalogStatus.text = "Catálogo parcial • selecione uma categoria"
     if m.items.Count() = 0 then m.catalogStatus.text = "Nenhum conteúdo disponível nesta página."
+    if m.kind = "sport" and m.categoryRows.Count()=0 then m.catalogStatus.text = "Nenhuma categoria de esportes na sua lista autorizada."
     m.paging.visible = m.history.Count() > 0 or m.nextCursor <> invalid
     if m.items.Count() > 0
         m.titles.setFocus(true)
+    else if m.kind = "sport" and m.categoryRows.Count()=0
+        m.navigation.setFocus(true)
     else
         m.categories.setFocus(true)
     end if
@@ -325,6 +368,8 @@ sub onPage()
     end if
     if m.kind = "favorites" or m.kind = "continue"
         applyPersonal()
+    else if m.kind="search"
+        loadSearch()
     else
         loadBrowse(false)
     end if
@@ -428,6 +473,7 @@ end sub
 
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
+    if m.top.dialog<>invalid then return false
     if key = "back"
         if m.screen = "video"
             captureProgress(false)
@@ -435,6 +481,9 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             return true
         else if m.screen = "selection"
             closeSelection()
+            return true
+        else if m.screen="day-guide"
+            closeDayGuide()
             return true
         else if m.screen = "profiles"
             closeProfiles()
@@ -446,9 +495,19 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             showHome()
             return true
         end if
+        if m.presenceLease<>invalid and not m.presenceBusy
+            sendPresence("release",m.presenceLease.profile,m.presenceLease.session)
+        end if
         return false
     end if
     if m.screen = "selection"
+        if key="up" and m.guidePanel.visible
+            m.guideFullButton.setFocus(true)
+            return true
+        else if key="down" and m.guideFullButton.hasFocus()
+            m.selectionPlay.setFocus(true)
+            return true
+        end if
         if key = "right" and m.selectionPlay.hasFocus()
             m.selectionFavorite.setFocus(true)
             return true
@@ -462,6 +521,22 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             m.selectionPlay.setFocus(true)
             return true
         end if
+    end if
+    if m.screen="day-guide"
+        if key="down" and m.dayGuideTabs.hasFocus()
+            m.dayGuideRows.setFocus(true)
+            return true
+        else if key="up" and m.dayGuideRows.hasFocus()
+            m.dayGuideTabs.setFocus(true)
+            return true
+        else if key="down" and m.dayGuideRows.hasFocus()
+            m.dayGuideBack.setFocus(true)
+            return true
+        else if key="up" and m.dayGuideBack.hasFocus()
+            m.dayGuideRows.setFocus(true)
+            return true
+        end if
+        return false
     end if
     if m.screen = "profiles"
         if key = "right" then m.profileBack.setFocus(true):return true
@@ -495,6 +570,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         return false
     end if
     if m.screen <> "catalog" or m.kind = "" then return false
+    if m.kind = "sport" and m.categoryRows.Count()=0 then return false
     if key = "right"
         if m.navigation.hasFocus()
             m.categories.setFocus(true)
@@ -708,9 +784,21 @@ sub showProfiles()
 end sub
 
 sub onProfile()
+    if m.presenceBusy or m.cloud=invalid then return
     i=m.profileList.itemSelected
     if i<0 or i>=m.cloud.profiles.Count() then return
     profile=m.cloud.profiles[i]
+    if m.presenceLease<>invalid and m.presenceLease.profile=profile.id and m.presenceLease.revision=m.state.revision
+        commitProfile(profile)
+        return
+    end if
+    m.presenceChoice=profile
+    m.presenceConsent=false
+    m.presenceClaimed=false
+    sendPresence("check",profile.id,m.presenceSession)
+end sub
+
+sub commitProfile(profile as Object)
     if m.profileId<>profile.id then m.pendingProgress=invalid
     m.profileId=profile.id
     m.profileName=profile.name
@@ -730,6 +818,7 @@ sub onProfile()
 end sub
 
 sub closeProfiles()
+    m.presenceChoice=invalid
     m.profilePanel.visible=false
     if m.cloudIntent="favorite-selection"
         m.screen="selection"
@@ -857,3 +946,264 @@ function cloudContext(kind as String,row as Object) as Object
     if record<>invalid then records.Push(record)
     return {account:m.cloud.account,profiles:m.cloud.profiles,records:records}
 end function
+
+sub openSearch()
+    dialog=CreateObject("roSGNode","KeyboardDialog")
+    dialog.title="Buscar conteúdo"
+    dialog.message="Digite o nome do filme, série ou canal."
+    dialog.buttons=["Buscar","Cancelar"]
+    dialog.text=WVText(m.searchQuery)
+    dialog.observeField("buttonSelected","onSearchSubmit")
+    dialog.observeField("wasClosed","searchClosed")
+    m.searchDialog=dialog
+    m.top.dialog=dialog
+end sub
+
+sub onSearchSubmit()
+    dialog=m.searchDialog
+    if dialog=invalid then return
+    i=dialog.buttonSelected
+    term=WVText(dialog.text).Trim()
+    if i=0 and len(term)>=1 and len(term)<=180
+        m.searchQuery=term
+        m.kind="search"
+        m.screen="catalog"
+        m.catalogTitle.text="Busca"
+        m.homePanel.visible=false
+        m.titles.visible=true
+        m.paging.visible=false
+        m.categories.content=labels(["Todos"])
+        m.category={id:"",name:"Todos",adult:false}
+        m.cursor=invalid
+        m.nextCursor=invalid
+        m.history=[]
+        m.items=[]
+        m.titles.content=CreateObject("roSGNode","ContentNode")
+        dialog.close=true
+        loadSearch()
+    else if i=0
+        dialog.message="Digite de 1 a 180 caracteres."
+    else
+        dialog.close=true
+    end if
+end sub
+
+sub searchClosed()
+    m.top.dialog=invalid
+    m.searchDialog=invalid
+    if not m.busy then m.navigation.setFocus(true)
+end sub
+
+sub loadSearch()
+    m.catalogStatus.text="Buscando títulos na sua lista…"
+    request({action:"search",query:m.searchQuery,cursor:m.cursor})
+end sub
+
+sub applySearch(result as Object)
+    applyBrowse(result)
+    m.catalogTitle.text="Busca: "+m.searchQuery
+    m.catalogStatus.text=m.items.Count().ToStr()+" resultado(s) nesta página."
+    if m.items.Count()=0 and m.nextCursor<>invalid
+        m.catalogStatus.text="Nenhum resultado neste trecho. Continue a busca nas próximas categorias."
+        m.paging.setFocus(true)
+    else if m.items.Count()=0
+        m.catalogStatus.text="Nenhum resultado encontrado."
+        m.navigation.setFocus(true)
+    end if
+end sub
+
+sub openDayGuide()
+    if m.busy or m.selectedItem=invalid or m.selectedItem.kind<>"live" then return
+    m.screen="day-guide"
+    m.selection.visible=false
+    m.catalog.visible=false
+    m.dayGuidePanel.visible=true
+    m.dayGuideTitle.text="Programação · "+m.selectedItem.name
+    m.dayGuideStatus.text="Consultando hoje e amanhã…"
+    m.dayGuideRows.content=labels([])
+    m.guideDays=[]
+    m.dayGuideBack.setFocus(true)
+    request({action:"day-guide",row:m.selectedItem})
+end sub
+
+sub onDayTab()
+    drawDay(m.dayGuideTabs.buttonSelected)
+end sub
+
+sub drawDay(index as Integer)
+    if m.screen<>"day-guide" then return
+    if m.guideDays=invalid or index<0 or index>=m.guideDays.Count()
+        m.dayGuideStatus.text="Programação indisponível para este dia."
+        m.dayGuideRows.content=labels([])
+        m.dayGuideTabs.setFocus(true)
+        return
+    end if
+    day=m.guideDays[index]
+    names=[]
+    for each program in day.programs
+        label=program.time+"   "+program.title
+        if program.current then label="● AGORA   "+label
+        names.Push(label)
+    end for
+    m.dayGuideRows.content=labels(names)
+    m.dayGuideStatus.text=day.date+" • "+names.Count().ToStr()+" programa(s)"
+    if day.status="partial" then m.dayGuideStatus.text=m.dayGuideStatus.text+" • horários parciais"
+    if names.Count()=0 then m.dayGuideStatus.text="Programação indisponível para este dia."
+    m.dayGuideTabs.setFocus(true)
+end sub
+
+sub closeDayGuide()
+    m.dayGuidePanel.visible=false
+    m.catalog.visible=true
+    m.selection.visible=true
+    m.screen="selection"
+    m.guideFullButton.setFocus(true)
+end sub
+
+sub sendPresence(phase as String,profile as String,session as String)
+    if m.presenceBusy or not WVReady(m.state) then return
+    m.presenceBusy=true
+    m.presenceTask=CreateObject("roSGNode","ApiTask")
+    m.presenceTask.observeField("result","onPresence")
+    m.presenceTask.request={action:"presence",phase:phase,profile:profile,session:session,revision:m.state.revision,serial:1}
+    m.presenceTask.control="run"
+end sub
+
+sub onPresence()
+    result=m.presenceTask.result
+    m.presenceBusy=false
+    if not WVMap(result) or not result.ok
+        if m.presenceRecovery then m.presenceRecovery=false
+        if m.screen="profiles" and m.presenceChoice<>invalid
+            m.presenceChoice=invalid
+            notice=CreateObject("roSGNode","Dialog")
+            notice.title="Não foi possível verificar o perfil"
+            notice.message="Tente selecionar o perfil novamente."
+            notice.buttons=["Voltar"]
+            notice.observeField("buttonSelected","closePresenceNotice")
+            notice.observeField("wasClosed","presenceNoticeClosed")
+            m.presenceNotice=notice
+            m.top.dialog=notice
+        end if
+        return
+    end if
+    if result.revision<>m.state.revision then return
+    if result.phase="release"
+        if m.presenceLease<>invalid and m.presenceLease.profile=result.profile then m.presenceLease=invalid
+        return
+    end if
+    if result.phase="heartbeat"
+        if not result.active
+            m.presenceLease=invalid
+            if m.presenceChoice=invalid and m.profileId=result.profile
+                m.presenceRecovery=true
+                sendPresence("check",result.profile,result.session)
+            end if
+        end if
+        return
+    end if
+    m.presenceSession=result.session
+    if m.presenceRecovery
+        if result.profile<>m.profileId
+            m.presenceRecovery=false
+            return
+        end if
+        if result.phase="check" and not result.conflict
+            sendPresence("claim",result.profile,result.session)
+            return
+        else if result.phase="claim" and result.active and not result.conflict
+            m.presenceLease={profile:result.profile,session:result.session,revision:result.revision}
+        else
+            ' Do not override a new peer after the current lease expired.
+            if result.phase="claim" and result.active then sendPresence("release",result.profile,result.session)
+            m.progressConflict=true
+            m.pendingProgress=invalid
+        end if
+        m.presenceRecovery=false
+        return
+    end if
+    if m.presenceChoice=invalid or m.screen<>"profiles" or result.profile<>m.presenceChoice.id
+        if result.phase="claim" and result.active then sendPresence("release",result.profile,result.session)
+        return
+    end if
+    if result.phase="check"
+        if result.conflict
+            showPresenceConflict()
+        else
+            sendPresence("claim",result.profile,result.session)
+        end if
+    else if result.phase="claim"
+        m.presenceClaimed=result.active
+        if result.conflict and not m.presenceConsent
+            showPresenceConflict()
+        else
+            acceptPresence()
+        end if
+    end if
+end sub
+
+sub showPresenceConflict()
+    dialog=CreateObject("roSGNode","Dialog")
+    dialog.title="Perfil em uso"
+    dialog.message="Este perfil está aberto em outro aparelho. Você deseja continuar mesmo assim?"
+    dialog.buttons=["Usar mesmo assim","Escolher outro"]
+    dialog.observeField("buttonSelected","onPresenceDialog")
+    dialog.observeField("wasClosed","onPresenceDialogClosed")
+    m.presenceDialog=dialog
+    m.top.dialog=dialog
+end sub
+
+sub onPresenceDialog()
+    if m.presenceDialog=invalid then return
+    if m.presenceDialog.buttonSelected=0
+        m.presenceConsent=true
+        m.presenceDialog.close=true
+        if m.presenceChoice<>invalid
+            if m.presenceClaimed
+                acceptPresence()
+            else
+                sendPresence("claim",m.presenceChoice.id,m.presenceSession)
+            end if
+        end if
+    else
+        m.presenceDialog.close=true
+    end if
+end sub
+
+sub onPresenceDialogClosed()
+    m.top.dialog=invalid
+    m.presenceDialog=invalid
+    if not m.presenceConsent
+        if m.presenceClaimed and m.presenceChoice<>invalid
+            m.presenceLease=invalid
+            sendPresence("release",m.presenceChoice.id,m.presenceSession)
+        end if
+        m.presenceChoice=invalid
+        m.presenceClaimed=false
+        if m.screen="profiles" then m.profileList.setFocus(true)
+    end if
+end sub
+
+sub acceptPresence()
+    profile=m.presenceChoice
+    if profile=invalid then return
+    if m.presenceClaimed
+        m.presenceLease={profile:profile.id,session:m.presenceSession,revision:m.state.revision}
+    else
+        m.presenceLease=invalid
+    end if
+    m.presenceChoice=invalid
+    m.presenceClaimed=false
+    commitProfile(profile)
+end sub
+
+
+sub closePresenceNotice()
+    if m.presenceNotice<>invalid then m.presenceNotice.close=true
+end sub
+
+sub presenceNoticeClosed()
+    m.top.dialog=invalid
+    m.presenceNotice=invalid
+    if m.screen="profiles" then m.profileList.setFocus(true)
+end sub

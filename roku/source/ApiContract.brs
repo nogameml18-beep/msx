@@ -369,3 +369,119 @@ function WVProgressChange(state as Object,cloud as Object,profile as String,row 
     end if
     return {version:state.revision,account:cloud.account,changes:[change]}
 end function
+
+function WVSearchRequest(token as String,state as Object,query as String,cursor as Dynamic) as Dynamic
+    if not WVReady(state) then return invalid
+    term=query.Trim()
+    if len(term)<1 or len(term)>180 then return invalid
+    body={token:token,version:state.revision,query:term,limit:36,parental_filter:true,artwork_thumbs:true}
+    if state.catalog_mode="xtream"
+        if cursor<>invalid
+            if not WVMap(cursor) then return invalid
+            if cursor.kind=invalid or cursor.category=invalid or cursor.offset=invalid then return invalid
+            if cursor.kind<0 or cursor.kind>2 or cursor.category<0 or cursor.offset<0 then return invalid
+            body.cursor={kind:cursor.kind,category:cursor.category,offset:cursor.offset}
+        end if
+        return {endpoint:"xtream/search",body:body}
+    end if
+    if cursor=invalid then cursor=0
+    if type(cursor)<>"Integer" and type(cursor)<>"roInt" then return invalid
+    if cursor<0 then return invalid
+    body.after=cursor
+    return {endpoint:"catalog/page",body:body}
+end function
+
+function WVSearchRows(rows as Dynamic) as Object
+    results=[]
+    if not WVArray(rows) then return results
+    for each row in rows
+        if WVMap(row) and not WVAdult(row)
+            kind=WVText(row.kind)
+            if kind="live" or kind="movie" or kind="series"
+                items=WVSanitizeItems([row],kind)
+                if items.Count()>0 then results.Push(items[0])
+            end if
+        end if
+        if results.Count()>=36 then exit for
+    end for
+    return results
+end function
+
+function WVDayGuideRequest(token as String,state as Object,row as Object,zone as String) as Dynamic
+    req=WVGuideRequest(token,state,row)
+    if req=invalid then return invalid
+    req.body.day=true
+    req.body.days=2
+    if len(zone)>0 and len(zone)<=80 then req.body.timezone=zone
+    return req
+end function
+
+function WVGuideDays(data as Dynamic,epoch as Dynamic) as Object
+    result=[]
+    if not WVMap(data) then return result
+    days=data.days
+    if not WVArray(days) then days=[data]
+    for each day in days
+        if WVMap(day) and WVArray(day.programs)
+            rows=[]
+            for each program in day.programs
+                if WVMap(program) and WVText(program.title)<>""
+                    if program.start<>invalid and program.end<>invalid and program.end>program.start
+                        rows.Push({title:WVText(program.title),start:program.start,end:program.end,current:program.start<=epoch and epoch<program.end})
+                    end if
+                end if
+            end for
+            result.Push({date:WVText(day.date),status:WVText(day.status),programs:rows})
+        end if
+        if result.Count()>=2 then exit for
+    end for
+    return result
+end function
+
+function WVPresenceSession(uuid as String) as String
+    value=""
+    for i=1 to len(uuid)
+        c=lcase(mid(uuid,i,1))
+        if c<>"-" then value=value+c
+    end for
+    if WVHex(value,32) then return value
+    return ""
+end function
+
+function WVPresenceRequest(state as Object,profile as String,session as String,action as String) as Dynamic
+    if not WVReady(state) or not WVProfileId(profile) or not WVHex(session,32) then return invalid
+    if not WVHex(state.revision,32) and not WVHex(state.revision,64) then return invalid
+    if action<>"check" and action<>"claim" and action<>"heartbeat" and action<>"release" then return invalid
+    return {version:state.revision,profile:profile,session:session,action:action}
+end function
+
+function WVSportCategory(row as Dynamic) as Boolean
+    if not WVMap(row) or WVAdult(row) then return false
+    if WVText(row.id) = "" or WVText(row.name) = "" then return false
+    name = WVText(row.name)
+    for each pair in [["[áàâãäÁÀÂÃÄ]","a"],["[éèêëÉÈÊË]","e"],["[íìîïÍÌÎÏ]","i"],["[óòôõöÓÒÔÕÖ]","o"],["[úùûüÚÙÛÜ]","u"],["[çÇ]","c"]]
+        rx = CreateObject("roRegex",pair[0],"")
+        name = rx.ReplaceAll(name,pair[1])
+    end for
+    name = lcase(name)
+    for each word in ["futebol","esport","sport","premiere","jogos","nba","espn","soccer"]
+        if instr(1,name,word)>0 then return true
+    end for
+    return false
+end function
+
+function WVSportCategories(rows as Dynamic) as Object
+    found=[]
+    seen={}
+    if not WVArray(rows) then return found
+    for each row in rows
+        if WVSportCategory(row)
+            id=WVText(row.id)
+            if not seen.DoesExist(id)
+                seen[id]=true
+                found.Push(WVSanitizeCategory(row))
+            end if
+        end if
+    end for
+    return found
+end function

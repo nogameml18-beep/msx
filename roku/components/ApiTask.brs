@@ -3,7 +3,7 @@ sub init()
 end sub
 
 function post(endpoint as String, body as Object) as Object
-    allowed = ["register", "status", "catalog/vod-browse", "catalog/summary", "catalog/page", "xtream/categories", "xtream/page", "catalog/play", "xtream/play", "catalog/episodes", "xtream/episodes", "xtream/resolve", "catalog/epg", "xtream/epg"]
+    allowed = ["register", "status", "catalog/vod-browse", "catalog/summary", "catalog/page", "xtream/categories", "xtream/page", "catalog/play", "xtream/play", "catalog/episodes", "xtream/episodes", "xtream/resolve", "catalog/epg", "xtream/epg", "xtream/search"]
     if not containsEndpoint(allowed, endpoint) then return {code: 400}
     transfer = CreateObject("roUrlTransfer")
     port = CreateObject("roMessagePort")
@@ -105,6 +105,12 @@ sub runRequest()
             result = browse(token, gate.state, request)
         else if action = "guide"
             result = getGuide(token,gate.state,request.row)
+        else if action = "day-guide"
+            result = getDayGuide(token,gate.state,request.row)
+        else if action = "search"
+            result = searchCatalog(token,gate.state,request)
+        else if action = "presence"
+            result = presenceExchange(token,gate.state,request)
         else if action = "cloud"
             result = getCloud(token,gate.state)
         else if action = "favorite"
@@ -133,6 +139,20 @@ function browse(token as String, state as Object, request as Object) as Object
     if not WVMap(cat) then cat = {id: "", name: "Todos"}
     cursor = request.cursor
     if type(cursor) <> "Integer" and type(cursor) <> "roInt" then return failure(400)
+    sports = kind = "sport"
+    if sports then kind = "live"
+    categories = []
+    if kind = "live" and request.loadCategories = true
+        categoryResult = liveCategories(token,state)
+        if categoryResult.ok <> true then return categoryResult
+        categories = categoryResult.categories
+        if sports
+            categories = WVSportCategories(categories)
+            if categories.Count() = 0 then return {ok:true,state:state,items:[],categories:[],next:invalid}
+            cat = categories[0]
+        end if
+    end if
+    if sports and not WVSportCategory(cat) then return failure(400)
     req = WVBrowseRequest(token,state,kind,cat,cursor)
     if req = invalid then return failure(400)
     response = post(req.endpoint, req.body)
@@ -140,34 +160,37 @@ function browse(token as String, state as Object, request as Object) as Object
     data = response.data
     if not WVMap(data) then return failure(502)
     if data.version <> state.revision or not WVArray(data.items) then return failure(409)
-    categories = []
-    if kind = "live" and request.loadCategories = true
-        query = WVCategoryRequest(token,state)
-        cr = post(query.endpoint, query.body)
-        if cr.code <> 200 then return failure(cr.code)
-        if state.catalog_mode = "m3u"
-            if not WVMap(cr.data) or cr.data.version <> state.revision or not WVArray(cr.data.groups) then return failure(409)
-            for each group in cr.data.groups
-                if WVMap(group) and group.kind = "live"
-                    group.id = group.category
-                    group.name = group.category
-                    if not WVAdult(group) then categories.Push(WVSanitizeCategory(group))
-                end if
-            end for
-        else if WVArray(cr.data)
-            for each group in cr.data
-                if not WVAdult(group) then categories.Push(WVSanitizeCategory(group))
-            end for
-        else
-            return failure(502)
-        end if
-    else if WVArray(data.categories)
+    if kind <> "live" and WVArray(data.categories)
         for each group in data.categories
             if not WVAdult(group) then categories.Push(WVSanitizeCategory(group))
         end for
     end if
     items = WVSanitizeItems(data.items,kind)
     return {ok: true, state: state, items: items, categories: categories, next: data.next, partial: data.partial_all = true}
+end function
+
+function liveCategories(token as String, state as Object) as Object
+    query = WVCategoryRequest(token,state)
+    cr = post(query.endpoint, query.body)
+    if cr.code <> 200 then return failure(cr.code)
+    categories=[]
+    if state.catalog_mode = "m3u"
+        if not WVMap(cr.data) or cr.data.version <> state.revision or not WVArray(cr.data.groups) then return failure(409)
+        for each group in cr.data.groups
+            if WVMap(group) and group.kind = "live"
+                group.id = group.category
+                group.name = group.category
+                if not WVAdult(group) then categories.Push(WVSanitizeCategory(group))
+            end if
+        end for
+    else if WVArray(cr.data)
+        for each group in cr.data
+            if not WVAdult(group) then categories.Push(WVSanitizeCategory(group))
+        end for
+    else
+        return failure(502)
+    end if
+    return {ok:true,categories:categories}
 end function
 
 function authorize(token as String, state as Object, row as Object) as Object
@@ -278,6 +301,9 @@ function cloudExchange(token as String,state as Object,body as Dynamic) as Objec
     if body=invalid
         started=transfer.AsyncGetToString()
     else
+        ' ifUrlTransfer.SetRequest overrides the default POST verb while
+        ' AsyncPostFromString supplies the JSON body. Cloud accepts PUT/PATCH.
+        transfer.SetRequest("PUT")
         started=transfer.AsyncPostFromString(FormatJson(body))
     end if
     if not started then return failure(0)
@@ -316,4 +342,75 @@ function saveProgress(token as String,state as Object,request as Object) as Obje
     body=WVProgressChange(state,request.cloud,WVText(request.profile),request.row,request.position,request.duration,request.completed)
     if body=invalid then return failure(403)
     return cloudExchange(token,state,body)
+end function
+
+function searchCatalog(token as String,state as Object,request as Object) as Object
+    cursor=request.cursor
+    budget=CreateObject("roTimespan")
+    budget.Mark()
+    for attempt=1 to 4
+        req=WVSearchRequest(token,state,WVText(request.query),cursor)
+        if req=invalid then return failure(400)
+        response=post(req.endpoint,req.body)
+        if response.code<>200 then return failure(response.code)
+        data=response.data
+        if not WVMap(data) or data.version<>state.revision or not WVArray(data.items) then return failure(409)
+        items=WVSearchRows(data.items)
+        cursor=data.next
+        if items.Count()>0 or cursor=invalid or budget.TotalMilliseconds()>12000 then exit for
+        ' Xtream scans one real category per request. Bound automatic work
+        ' and retain the opaque cursor so the user can continue large lists.
+    end for
+    return {ok:true,state:state,items:items,next:cursor,categories:[],scanned:WVText(data.scanned)}
+end function
+
+function getDayGuide(token as String,state as Object,row as Object) as Object
+    info=CreateObject("roDeviceInfo")
+    zone=info.GetTimeZone()
+    req=WVDayGuideRequest(token,state,row,zone)
+    if req=invalid then return failure(403)
+    date=CreateObject("roDateTime")
+    req.body.offset_minutes=-date.GetTimeZoneOffset()
+    response=post(req.endpoint,req.body)
+    if response.code<>200 then return failure(response.code)
+    now=CreateObject("roDateTime")
+    days=WVGuideDays(response.data,now.AsSeconds())
+    for each day in days
+        for each program in day.programs
+            program.time=programTime(program.start)+" – "+programTime(program.end)
+        end for
+    end for
+    return {ok:true,state:state,days:days}
+end function
+
+function presenceExchange(token as String,state as Object,request as Object) as Object
+    session=WVText(request.session)
+    phase=WVText(request.phase)
+    if session="" and phase="check"
+        info=CreateObject("roDeviceInfo")
+        session=WVPresenceSession(info.GetRandomUUID())
+    end if
+    body=WVPresenceRequest(state,WVText(request.profile),session,phase)
+    if body=invalid then return failure(400)
+    transfer=CreateObject("roUrlTransfer")
+    port=CreateObject("roMessagePort")
+    transfer.SetMessagePort(port)
+    transfer.SetCertificatesFile("common:/certs/ca-bundle.crt")
+    transfer.EnablePeerVerification(true)
+    transfer.EnableHostVerification(true)
+    transfer.SetUrl("https://tv.whovision.online/api/device/profile-cloud/presence")
+    transfer.AddHeader("Authorization","Bearer "+token)
+    transfer.AddHeader("Content-Type","application/json")
+    transfer.AddHeader("Accept","application/json")
+    if not transfer.AsyncPostFromString(FormatJson(body)) then return failure(0)
+    msg=wait(10000,port)
+    if type(msg)<>"roUrlEvent"
+        transfer.AsyncCancel()
+        return failure(0)
+    end if
+    code=msg.GetResponseCode()
+    if code<>200 then return failure(code)
+    data=ParseJson(msg.GetString())
+    if not WVMap(data) then return failure(502)
+    return {ok:true,profile:body.profile,session:body.session,phase:phase,revision:body.version,active:data.active=true,conflict:data.in_use=true or data.conflict=true}
 end function
