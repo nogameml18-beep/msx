@@ -24,6 +24,7 @@ import admin_pwa
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
 import profile_cloud
+import monitoring
 import msx_cinema_shell
 from msx_legacy_compat import with_legacy_compat
 from msx_intent_search import with_msx_intent_search
@@ -45,6 +46,7 @@ from cinema_premium_details import apply as with_cinema_premium_details
 from cinema_atualizacao_geral import apply as with_cinema_atualizacao_geral
 from cinema_mobile_live_sheet import apply as with_cinema_mobile_live_sheet
 from cinema_capas_todas import apply as with_cinema_capas_todas
+from cinema_watching_presence import apply as with_watching_presence
 from tv_parity_catalog import apply as with_tv_parity_catalog
 from device_identity import device_code, device_mac, operator_device_code
 import credits
@@ -14136,6 +14138,9 @@ ASSETS['msx-tv.html'] = with_cinema_mobile_live_sheet(ASSETS['msx-tv.html'])
 # Capas todas/bonitas/inteiras: retry, cache amplo e aquecedor em
 # segundo plano (mesmo bundle Android/MSX, paridade).
 ASSETS['msx-tv.html'] = with_cinema_capas_todas(ASSETS['msx-tv.html'])
+# Monitoramento do painel: heartbeat de reprodução (web/Android/MSX,
+# mesmo bundle; o snapshot legado Windows/Roku não recebe).
+ASSETS['msx-tv.html'] = with_watching_presence(ASSETS['msx-tv.html'])
 
 
 
@@ -14303,8 +14308,9 @@ def msx_entry(user_agent):
 # aparelhos) busca start/plugin de outra origem, sem credenciais: CORS
 # aberto só nestas rotas /msx/*, nunca nas APIs autenticadas /api/*.
 # Cinema from 76074b1 (#210), isolated from /tv and the interaction plugin.
-_classic_template=(BASE/'msx_classic.html').read_text(encoding='utf-8').replace(
-    'WV_CLASSIC_MEDIA',_tv_media_versions)
+_classic_template=with_watching_presence(
+    (BASE/'msx_classic.html').read_text(encoding='utf-8').replace(
+    'WV_CLASSIC_MEDIA',_tv_media_versions))
 MSX_CLASSIC_BUILD=hashlib.sha256(_classic_template.encode()).hexdigest()[:10]
 ASSETS['msx-classic.html']=_classic_template.replace('WV_CLASSIC_BUILD',MSX_CLASSIC_BUILD)
 del _classic_template
@@ -14382,6 +14388,7 @@ def init():
         c.execute("CREATE TABLE IF NOT EXISTS client_meta(code TEXT PRIMARY KEY, group_id INTEGER, category TEXT NOT NULL DEFAULT 'unclassified', contact TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0, was_blocked INTEGER NOT NULL DEFAULT 0)")
         customer_wa.migrate(c)
         profile_cloud.migrate(c)
+        monitoring.migrate(c)
         if ADMIN_EMAIL:
             c.execute('INSERT INTO admin_identity(singleton,email) VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET email=excluded.email',(ADMIN_EMAIL,))
 
@@ -15048,14 +15055,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.send_header('Content-Type',kind)
         if status!=304:self.send_header('Content-Length',str(len(body)))
         private_entry=(entry_path.startswith(('/api/device/catalog/','/api/device/xtream/','/api/device/sync/')) or entry_path=='/tv' or entry_path.startswith('/api/device/msx/') or entry_path.startswith('/api/msx/') or entry_path.startswith('/msx/') or entry_path.startswith('/api/device/profiles')
-            or entry_path.startswith('/api/android/device/') or entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH) or entry_path in (
+            or entry_path.startswith('/api/android/device/') or entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH,monitoring.PRESENCE_PATH,monitoring.WATCHING_PATH) or entry_path in (
                 '/api/device/register','/api/device/status','/api/device/bootstrap',
                 '/api/device/catalog/summary','/api/device/provider/connect','/api/device/provider/status',
                 '/api/device/playlists','/api/device/playlists/select','/api/device/playlists/detach'))
         if private_entry:
             control='no-store, no-cache, must-revalidate, max-age=0'
             explicit=headers.get('Cache-Control')
-            self.send_header('Cache-Control',explicit or ('private, '+control if entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH) else control))
+            self.send_header('Cache-Control',explicit or ('private, '+control if entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH,monitoring.PRESENCE_PATH,monitoring.WATCHING_PATH) else control))
             if not explicit or 'no-store' in explicit:
                 self.send_header('Pragma','no-cache');self.send_header('Expires','0')
             vary=dict.fromkeys(('origin','user-agent'))
@@ -17434,6 +17441,43 @@ class Handler(BaseHTTPRequestHandler):
         except profile_cloud.Problem as err:
             return self.send(err.status,{'error':str(err)},headers={'Vary':'Authorization'})
 
+    def monitoring_presence(self,body,watching=False):
+        try:
+            auth=self.headers.get_all('Authorization',[])
+            origins=self.headers.get_all('Origin',[])
+            sites=self.headers.get_all('Sec-Fetch-Site',[])
+            if (origins and origins!=[self.origin()] or len(sites)>1 or
+                    any(s.lower()=='cross-site' for s in sites)):
+                return self.send(403,{'error':'Origem não autorizada'})
+            token=auth[0][7:] if len(auth)==1 and auth[0].lower().startswith('bearer ') else ''
+            if not self.rate(('player-presence-ip',self.client_address[0]),600,60):
+                return self.send(429,{'error':'Tente novamente em instantes'})
+            if parse_qs(urlsplit(self.path).query,keep_blank_values=True):
+                raise monitoring.Problem(400,'Consulta inválida')
+            execute=monitoring.execute_watching if watching else monitoring.execute_presence
+            result=execute(connect,token,self.rate,body)
+            return self.send(200,result,headers={'Vary':'Authorization'})
+        except monitoring.Problem as err:
+            return self.send(err.status,{'error':str(err)},headers={'Vary':'Authorization'})
+
+    def monitoring_panel(self):
+        identity=self.identity()
+        if not identity:return self.send(401,{'error':'Entre no painel'})
+        subject=identity['role']+':'+str(identity.get('id') or identity.get('email') or '')
+        if not self.rate(('admin-monitoring',digest(subject)),120,60):
+            return self.send(429,{'error':'Aguarde antes de atualizar o monitoramento'})
+        try:
+            query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+            if set(query)-{'status','limit'} or any(len(v)!=1 for v in query.values()):
+                raise monitoring.Problem(400,'Consulta inválida')
+            limit=query.get('limit',[str(monitoring.DEFAULT_LIMIT)])[0]
+            if not re.fullmatch(r'[0-9]{1,4}',limit):
+                raise monitoring.Problem(400,'Consulta inválida')
+            result=monitoring.snapshot(connect,identity,query.get('status',['all'])[0],int(limit))
+            return self.send(200,result,headers={'Cache-Control':'private, no-store'})
+        except monitoring.Problem as err:
+            return self.send(err.status,{'error':str(err)})
+
     def host_gate(self,path):
         # Painel e aplicativo em domínios separados; host desconhecido
         # (local/preview/Railway) segue sem restrição.
@@ -17480,6 +17524,8 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
             if PUBLIC_ORIGINS and path!='/health':self.origin()
             if path==profile_cloud.PRESENCE_PATH:return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'POST'})
+            if path in (monitoring.PRESENCE_PATH,monitoring.WATCHING_PATH):return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'POST'})
+            if path==monitoring.PANEL_PATH:return self.monitoring_panel()
             if path==profile_cloud.PATH:return self.profile_cloud_request()
             if path=='/api/build':
                 classic=parse_qs(urlsplit(self.path).query).get('classic')==['1']
@@ -18222,6 +18268,11 @@ class Handler(BaseHTTPRequestHandler):
             if path==profile_cloud.PRESENCE_PATH:
                 if self.command!='POST':return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'POST'})
                 return self.profile_cloud_request(self.read_json(2048))
+            if path in (monitoring.PRESENCE_PATH,monitoring.WATCHING_PATH):
+                if self.command!='POST':return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'POST'})
+                return self.monitoring_presence(self.read_json(4096),path==monitoring.WATCHING_PATH)
+            if path==monitoring.PANEL_PATH:
+                return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'GET'})
             if path==profile_cloud.PATH:
                 if self.command not in ('PUT','PATCH'):
                     self.close_connection=True

@@ -194,6 +194,31 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 @media(max-width:700px){#syncCenter{bottom:calc(76px + env(safe-area-inset-bottom,0px));right:12px;width:calc(100vw - 24px)}.playlistManager{max-height:calc(100dvh - 28px)}}
 @media(prefers-reduced-motion:reduce){.syncPulse{animation:none}}
 
+/* Monitoramento em tempo real: último card da Home, atualizado sem recarregar. */
+.monitoringCard{background:radial-gradient(ellipse at 100% 0,#2e2150 0,transparent 55%),linear-gradient(150deg,#1d1a2c,#14131d 70%);border-color:#4d3d6e;border-radius:18px;box-shadow:0 10px 30px #08060d40}
+.monitoringHead{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.monitoringHead h2{font-size:1.3rem}
+.monitoringTotalBox{display:flex;align-items:center;gap:9px;padding:10px 14px;border:1px solid #3f5c4c;border-radius:13px;background:#12241b}
+.monitoringTotalBox strong{font-size:1.7rem;line-height:1;color:var(--green);font-variant-numeric:tabular-nums}
+.monitoringDot{flex:0 0 auto;width:10px;height:10px;border-radius:50%;background:#3ddc97;box-shadow:0 0 0 4px #3ddc9722;animation:monitoringPulse 1.8s ease-in-out infinite}
+@keyframes monitoringPulse{50%{box-shadow:0 0 0 8px #3ddc9714;opacity:.65}}
+.monitoringList{display:grid;gap:10px;margin-top:16px}
+.monitoringRow{display:grid;grid-template-columns:minmax(150px,.9fr) minmax(190px,1.35fr) minmax(280px,1.5fr);gap:14px;align-items:center;padding:13px 14px;border:1px solid #3b3450;border-left:3px solid #3ddc97;border-radius:14px;background:#151422;min-width:0}
+.monitoringWho{display:flex;align-items:center;gap:10px;min-width:0}.monitoringWho>div{display:grid;gap:1px;min-width:0}
+.monitoringWho b,.monitoringWhat b{overflow-wrap:anywhere}
+.monitoringWhat{display:grid;gap:3px;justify-items:start;min-width:0}
+.monitoringKind{border:1px solid #5d477d;border-radius:999px;padding:2px 8px;background:#2a2142;color:#e2cfff;font-size:.72rem;font-weight:750;white-space:nowrap}
+.monitoringMeta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0}
+.monitoringMeta>div{min-width:0;padding:8px 10px;border:1px solid #332c47;border-radius:10px;background:#100f19}
+.monitoringMeta dt{color:var(--muted);font-size:.68rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+.monitoringMeta dd{margin:2px 0 0;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.monitoringEmpty{display:grid;gap:3px;justify-items:center;text-align:center;padding:26px 16px;border:1px dashed #4a4066;border-radius:14px;background:#12111c;color:#e9e2f7}
+.monitoringError{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding:11px 13px;border:1px solid #693d4b;border-radius:12px;background:#251a22;color:#ffd7de}
+.monitoringError button{min-height:40px}
+@media(max-width:900px){.monitoringRow{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}.monitoringMeta{grid-column:1/-1}}
+@media(max-width:700px){.monitoringRow{grid-template-columns:minmax(0,1fr);gap:10px}.monitoringMeta{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.monitoringMeta>div{padding:7px}.monitoringMeta dd{font-size:.85rem}.monitoringTotalBox{padding:8px 11px}.monitoringTotalBox strong{font-size:1.4rem}}
+@media(prefers-reduced-motion:reduce){.monitoringDot{animation:none}}
+
 """
 
 BODY = """
@@ -396,7 +421,7 @@ function trackSync(code,job,label){
 
 function showSessionExpired(){
  if(sessionExpired)return;sessionExpired=true;
- captureWork();closeDialogs();account=null;clearSync();
+ captureWork();closeDialogs();account=null;clearSync();stopMonitoring();
  $('app').hidden=true;$('login').hidden=false;
  $('loginMsg').textContent='Sessão expirada. Entre novamente para continuar de onde parou.';
  $('email').focus();
@@ -459,6 +484,7 @@ function draw(){
  $('currentPage').textContent=pageTitles[page]||'';
  document.title=(selectedClientCode?'Ficha do cliente':pageTitles[page]||'Painel')+' · WhoVision';
  document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
+ if(page!=='home')stopMonitoring();
  if(page==='home')drawHome();
  if(page==='clients'){const d=devices.find(x=>x.code===selectedClientCode);if(d)drawClientDetail(d);else{selectedClientCode=null;drawClients()}}
  if(page==='activate')drawActivation();
@@ -490,6 +516,136 @@ function platformDistribution(){
   return '<div class="platformRow" data-platform-count="'+count+'"><div class="platformLabel"><span>'+esc(name)+'</span><b>'+num(count)+'</b></div><div class="chartTrack" role="img" aria-label="'+esc(name)+': '+share+'% dos aparelhos"><span style="width:'+share+'%"></span></div></div>';
  }).join('')||empty('Nenhum aparelho cadastrado.'))+'</div></section>';
 }
+// Monitoramento: consome GET /api/admin/monitoring e atualiza só o interior
+// do card (sem recarregar a página nem perder a posição de rolagem).
+let monitoringTimer=0,monitoringBusy=false,monitoringLoaded=false;
+const monitoringKinds={live:'Ao vivo',channel:'Ao vivo',ao_vivo:'Ao vivo',movie:'Filme',filme:'Filme',series:'Série',serie:'Série',episode:'Série',episodio:'Série',vod:'Vídeo',video:'Vídeo'};
+function monitoringText(value){
+ if(value&&typeof value==='object')value=value.name||value.title||value.label||'';
+ return String(value??'').trim();
+}
+function monitoringStamp(value){
+ if(value==null||value===''||typeof value==='boolean')return 0;
+ const number=Number(value);
+ if(Number.isFinite(number)&&number>0)return number>1e12?Math.floor(number/1000):Math.floor(number);
+ const parsed=Date.parse(String(value));
+ return Number.isFinite(parsed)?Math.floor(parsed/1000):0;
+}
+function monitoringClock(value){
+ const stamp=monitoringStamp(value);
+ return stamp?new Date(stamp*1000).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
+}
+function monitoringDuration(row,generated){
+ let seconds=Number(row.watching_seconds??row.watching??row.elapsed_seconds??row.duration_seconds);
+ if(!Number.isFinite(seconds)||seconds<0){
+  const start=monitoringStamp(row.started_at??row.started??row.start_at);
+  const end=monitoringStamp(row.last_activity_at??row.last_heartbeat_at??row.last_seen??row.last_activity??row.updated_at)||monitoringStamp(generated)||dateNow();
+  seconds=start?Math.max(0,end-start):NaN;
+ }
+ if(!Number.isFinite(seconds))return '—';
+ seconds=Math.floor(seconds);
+ if(seconds<60)return seconds+' s';
+ const minutes=Math.floor(seconds/60);
+ if(minutes<60)return minutes+' min';
+ const hours=Math.floor(minutes/60),rest=minutes%60;
+ return rest?hours+' h '+String(rest).padStart(2,'0')+' min':hours+' h';
+}
+const monitoringStates={playing:'Assistindo',paused:'Pausado',buffering:'Carregando',idle:'Online sem reproduzir',stopped:'Parado'};
+function monitoringKind(row,content){
+ const raw=monitoringText(content?.kind||row.kind||row.type||row.content_kind).toLowerCase();
+ return monitoringKinds[raw]||(raw?raw.charAt(0).toUpperCase()+raw.slice(1):'Conteúdo');
+}
+function monitoringRow(row,generated){
+ row=row&&typeof row==='object'?row:{};
+ const customer=monitoringText(row.customer)||monitoringText(row.customer_name)||monitoringText(row.name)||monitoringText(row.client)||'Cliente sem nome';
+ const masked=monitoringText(row.mac_masked)||monitoringText(row.masked_mac)||monitoringText(row.mac)||monitoringText(row.device);
+ const context=[monitoringText(row.profile),monitoringText(row.reseller_name)].filter(Boolean).join(' · ');
+ // Contrato real: content é objeto {kind,title,series_title,season,episode,
+ // category,restricted} ou null; o formato simples (string) segue aceito.
+ const detail=row.content&&typeof row.content==='object'?row.content:null;
+ let content=detail?monitoringText(detail.series_title)||monitoringText(detail.title):
+  monitoringText(row.content)||monitoringText(row.content_title)||monitoringText(row.title)||monitoringText(row.channel)||monitoringText(row.program);
+ if(detail?.restricted&&!content)content='Conteúdo restrito';
+ if(!content)content=detail?'Conteúdo não informado':'Nenhum conteúdo em reprodução';
+ let episode=monitoringText(row.episode)||monitoringText(row.episode_title);
+ if(detail&&(detail.season!=null||detail.episode!=null)){
+  episode=[detail.season!=null?'T'+detail.season:'',detail.episode!=null?'E'+detail.episode:''].filter(Boolean).join(' ');
+  const episodeTitle=monitoringText(detail.title);
+  if(episodeTitle&&episodeTitle!==content)episode+=(episode?' — ':'')+episodeTitle;
+ }
+ const state=monitoringStates[monitoringText(row.state).toLowerCase()]||'';
+ const chip=detail||row.kind||row.type?monitoringKind(row,detail)+(state&&state!=='Assistindo'?' · '+state:''):(state||'Online');
+ return '<article class="monitoringRow"><div class="monitoringWho"><span class="monitoringDot" aria-hidden="true"></span><div><b>'+esc(customer)+'</b>'+
+  (masked?'<small class="mono">'+esc(masked)+'</small>':'')+(context?'<small>'+esc(context)+'</small>':'')+'</div></div>'+
+  '<div class="monitoringWhat"><span class="monitoringKind">'+esc(chip)+'</span><b>'+esc(content)+'</b>'+
+  (episode?'<small>'+esc(episode)+'</small>':'')+'</div>'+
+  '<dl class="monitoringMeta"><div><dt>Assistindo há</dt><dd>'+esc(monitoringDuration(row,generated))+'</dd></div>'+
+  '<div><dt>Início</dt><dd>'+esc(monitoringClock(row.started_at??row.started??row.start_at))+'</dd></div>'+
+  '<div><dt>Última atividade</dt><dd>'+esc(monitoringClock(row.last_activity_at??row.last_heartbeat_at??row.last_seen??row.last_activity??row.updated_at))+'</dd></div></dl></article>';
+}
+function renderMonitoring(data){
+ const body=$('monitoringBody');if(!body)return;
+ const listed=Array.isArray(data)?data:Array.isArray(data?.online)?data.online:Array.isArray(data?.items)?data.items:Array.isArray(data?.sessions)?data.sessions:Array.isArray(data?.clients)?data.clients:[];
+ const rows=listed.filter(row=>!row||typeof row!=='object'||row.online!==false);
+ // Contrato real: total online é summary.online (summary.total inclui offline).
+ const declared=Number(data?.summary?.online??data?.online_count??(data?.summary?NaN:data?.total??data?.count));
+ const total=Number.isFinite(declared)&&declared>=rows.length?Math.floor(declared):rows.length;
+ const generated=data?.server_time??data?.generated_at??data?.updated_at;
+ monitoringLoaded=true;
+ if($('monitoringTotal'))$('monitoringTotal').textContent=num(total);
+ if($('monitoringTotalLabel'))$('monitoringTotalLabel').textContent=total===1?'cliente online':'clientes online';
+ if($('monitoringUpdated'))$('monitoringUpdated').textContent='Atualizado às '+
+  new Date((monitoringStamp(generated)||dateNow())*1000).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+' · atualiza a cada 10 s';
+ if($('monitoringError'))$('monitoringError').hidden=true;
+ body.innerHTML=rows.length?rows.map(row=>monitoringRow(row,generated)).join(''):
+  '<div class="monitoringEmpty"><strong>Nenhum cliente online agora.</strong><small>Quando alguém começar a assistir, aparece aqui automaticamente.</small></div>';
+}
+function monitoringFailed(){
+ // Erro limpo: aviso com retry; a lista anterior (se houver) é preservada.
+ if($('monitoringError'))$('monitoringError').hidden=false;
+ if(!monitoringLoaded&&$('monitoringBody'))$('monitoringBody').innerHTML='';
+}
+async function refreshMonitoring(){
+ if(monitoringBusy||!account||document.hidden||page!=='home'||!$('monitoringBody'))return;
+ const body=$('monitoringBody'),owner=account;monitoringBusy=true;
+ try{
+  const data=await api('monitoring?status=online&limit=500');
+  if(account!==owner||page!=='home'||$('monitoringBody')!==body)return;
+  renderMonitoring(data);
+ }catch(_){
+  if(account===owner&&page==='home'&&$('monitoringBody')===body)monitoringFailed();
+ }finally{monitoringBusy=false}
+}
+function stopMonitoring(){
+ if(monitoringTimer&&typeof clearInterval==='function')clearInterval(monitoringTimer);
+ monitoringTimer=0;
+}
+function armMonitoring(){
+ stopMonitoring();
+ if(typeof setInterval==='function')monitoringTimer=setInterval(refreshMonitoring,10000);
+}
+function startMonitoring(){
+ monitoringLoaded=false;
+ const retry=$('monitoringRetry');if(retry)retry.onclick=()=>refreshMonitoring();
+ refreshMonitoring();
+ armMonitoring();
+}
+document.addEventListener('visibilitychange',()=>{
+ // Pausa com a aba oculta e retoma (com busca imediata) ao voltar.
+ if(document.hidden){stopMonitoring();return}
+ if(account&&page==='home'&&$('monitoringBody')){refreshMonitoring();armMonitoring()}
+});
+function monitoringCard(){
+ return '<section class="card monitoringCard" id="monitoringCard" aria-labelledby="monitoringTitle">'+
+  '<div class="monitoringHead"><div><span class="sectionLabel">TEMPO REAL</span><h2 id="monitoringTitle">Monitoramento</h2>'+
+  '<small id="monitoringUpdated">Atualização automática a cada 10 s</small></div>'+
+  '<div class="monitoringTotalBox"><span class="monitoringDot" aria-hidden="true"></span><strong id="monitoringTotal">—</strong>'+
+  '<small id="monitoringTotalLabel">clientes online</small></div></div>'+
+  '<div class="monitoringError" id="monitoringError" role="alert" hidden><span>Não foi possível atualizar o monitoramento agora.</span>'+
+  '<button type="button" id="monitoringRetry">Tentar novamente</button></div>'+
+  '<div class="monitoringList" id="monitoringBody" aria-label="Clientes online agora">'+
+  '<div class="monitoringEmpty"><strong>Carregando monitoramento…</strong><small>Consultando quem está assistindo agora.</small></div></div></section>';
+}
 function drawHome(){
  const raw=summary?.credits;
  const balance=account.role==='admin'?'Ilimitado':Number.isFinite(raw)?num(raw):'—';
@@ -501,8 +657,9 @@ function drawHome(){
   '<div class="dashboardOverview"><section class="card balance"><div><span class="sectionLabel">CARTEIRA DA CONTA</span><h2>Saldo de créditos</h2></div><strong>'+esc(balance)+'</strong><small class="planChip"><span aria-hidden="true">●</span> Plano mensal · 30 dias</small></section>'+
   '<section class="dashboardStats" aria-label="Situação dos clientes"><div class="sectionHead"><h2>Visão geral</h2><small>Toque para consultar</small></div>'+
   '<div class="metrics">'+metrics.map(([f,n,detail])=>'<button class="metric" type="button" data-filter="'+f+'"><span class="metricTop"><span class="metricLabel">'+n+'</span>'+metricIcon(f)+'</span><strong>'+num(counts[f])+'</strong><small>'+detail+'</small></button>').join('')+'</div></section></div>'+
-  '<div class="dashboardLower"><section class="card accessCard"><div class="sectionHead"><h2>Últimos acessos</h2><small>Até 6 aparelhos</small></div><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section>'+platformDistribution()+'</div></div>';
+  '<div class="dashboardLower"><section class="card accessCard"><div class="sectionHead"><h2>Últimos acessos</h2><small>Até 6 aparelhos</small></div><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section>'+platformDistribution()+'</div>'+monitoringCard()+'</div>';
  $('quickActivate').onclick=()=>{activationDraft=null;show('activate')};
+ startMonitoring();
 }
 function visibleClients(){
  const q=mark(query).trim(),compact=/^[a-f0-9:\s-]+$/i.test(q)?q.replace(/[:\s-]/g,''):'';
