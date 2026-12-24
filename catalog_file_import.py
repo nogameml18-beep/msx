@@ -1,0 +1,229 @@
+"""Authenticated, bounded temporary upload of an already obtained M3U.
+
+No HTTP call to the provider is made here. Chunks are encrypted on the
+catalog volume with an ephemeral per-upload key; the ordinary catalog
+parser consumes them incrementally. A restart intentionally discards
+incomplete transfers, rather than publishing partial catalogs.
+"""
+import hashlib
+import io
+import os
+import secrets
+import shutil
+import struct
+import tempfile
+import threading
+import time
+from contextlib import suppress
+from pathlib import Path
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from catalog_limits import budget, MiB, log_limit
+
+CHUNK_BYTES = 4 * MiB
+IDLE_TTL = 20 * 60
+MAX_ACTIVE = 2
+MAX_RECORDS = 32
+
+
+def maximum_size():
+    raw = os.getenv('WV_M3U_FILE_UPLOAD_MB', '512')
+    try:
+        mb = int(raw)
+    except ValueError:
+        mb = 512
+    return min(budget('M3U_MAX_BYTES'), max(1, min(2048, mb)) * MiB)
+
+
+class UploadError(ValueError):
+    """Only constant user-safe messages may be carried here."""
+
+
+class EncryptedReader(io.RawIOBase):
+    def __init__(self, spool, cipher, total):
+        self.spool, self.cipher, self.total = spool, cipher, total
+        self.offset = 0
+        self.pending = memoryview(b'')
+
+    def readable(self):
+        return True
+
+    def readinto(self, target):
+        if not target:
+            return 0
+        if not self.pending:
+            if self.offset == self.total:
+                if self.spool.read(1):
+                    raise UploadError('Arquivo temporário inválido.')
+                return 0
+            header = self.spool.read(4)
+            if len(header) != 4:
+                raise UploadError('Arquivo recebido incompleto.')
+            n = struct.unpack('!I', header)[0]
+            if not 0 < n <= CHUNK_BYTES or self.offset + n > self.total:
+                raise UploadError('Arquivo temporário inválido.')
+            encrypted = self.spool.read(n + 16)
+            if len(encrypted) != n + 16:
+                raise UploadError('Arquivo recebido incompleto.')
+            nonce = self.offset.to_bytes(12, 'big')
+            try:
+                data = self.cipher.decrypt(nonce, encrypted, header)
+            except Exception:
+                raise UploadError('Arquivo temporário inválido.') from None
+            self.offset += n
+            self.pending = memoryview(data)
+        n = min(len(target), len(self.pending))
+        target[:n] = self.pending[:n]
+        self.pending = self.pending[n:]
+        return n
+
+
+class Uploads:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.sessions = {}
+
+    def _cleanup(self, key):
+        row = self.sessions.pop(key, None)
+        if row:
+            with suppress(Exception):
+                row['file'].close()
+
+    def _expire(self, key):
+        with self.lock:
+            row = self.sessions.get(key)
+            if not row:
+                return
+            delay = IDLE_TTL - (time.monotonic() - row['updated'])
+            if row['state'] == 'importing':
+                delay = IDLE_TTL
+            if delay <= 0:
+                self._cleanup(key)
+                return
+        self._timer(key, delay)
+
+    def _timer(self, key, delay=IDLE_TTL):
+        timer = threading.Timer(max(1, delay), self._expire, args=(key,))
+        timer.daemon = True
+        timer.start()
+
+    def create(self, sid, size, directory, import_file, check_space):
+        maximum = maximum_size()
+        if type(size) is not int or not 0 < size <= maximum:
+            if type(size) is int and size > maximum:
+                log_limit('m3u_file_bytes', size, maximum, 'bytes', stage='upload')
+            raise UploadError('Tamanho de arquivo M3U inválido ou acima do limite.')
+        with self.lock:
+            now = time.monotonic()
+            for key, row in list(self.sessions.items()):
+                if row['state'] != 'importing' and now - row['updated'] >= IDLE_TTL:
+                    self._cleanup(key)
+            if sum(r['state'] in ('uploading','importing') for r in self.sessions.values()) >= MAX_ACTIVE:
+                raise UploadError('Há outras importações de arquivo em andamento. Aguarde.')
+            if len(self.sessions) >= MAX_RECORDS:
+                completed = [(r['updated'], k) for k,r in self.sessions.items() if r['state'] in ('ready','failed')]
+                if not completed:
+                    raise UploadError('Fila de arquivos cheia. Aguarde.')
+                self._cleanup(min(completed)[1])
+            check_space()
+            # Anonymous temporary file on the volume, not a user-controlled path.
+            # A fresh ephemeral cipher is used per file, and nonces never repeat.
+            spool = tempfile.TemporaryFile(mode='w+b', dir=Path(directory))
+            key = secrets.token_urlsafe(32)
+            self.sessions[key] = dict(sid=sid, size=size, received=0, file=spool,
+                cipher=AESGCM(AESGCM.generate_key(bit_length=256)), state='uploading',
+                updated=now, import_file=import_file, check_space=check_space,
+                directory=Path(directory), last=None)
+        self._timer(key)
+        return {'ticket':key, 'chunk_bytes':CHUNK_BYTES, 'max_bytes':maximum}
+
+    def _get(self, key, sid):
+        row = self.sessions.get(key) if isinstance(key,str) and len(key)==43 else None
+        if not row or not secrets.compare_digest(row['sid'], sid):
+            raise PermissionError('Transferência não autorizada ou expirada.')
+        return row
+
+    def _view(self, row):
+        result = {k:row[k] for k in ('state','received','size')}
+        for k in ('count','playlist','message'):
+            if k in row:
+                result[k] = row[k]
+        return result
+
+    def status(self, key, sid):
+        with self.lock:
+            return self._view(self._get(key, sid))
+
+    def verify_chunk(self, key, sid):
+        with self.lock:
+            if self._get(key,sid)['state'] != 'uploading':
+                raise UploadError('Transferência não está recebendo dados.')
+
+    def append(self, key, sid, offset, data):
+        with self.lock:
+            row = self._get(key, sid)
+            if row['state'] != 'uploading' or type(offset) is not int or not 0 < len(data) <= CHUNK_BYTES:
+                raise UploadError('Bloco inválido.')
+            digest = hashlib.sha256(data).digest()
+            if row['last'] == (offset, len(data), digest):
+                return {'received':row['received']}  # lost HTTP response, exact repeat
+            if offset != row['received'] or offset+len(data) > row['size']:
+                raise UploadError('Ordem dos blocos inválida.')
+            row['check_space']()
+            if shutil.disk_usage(row['directory']).free < len(data) + 64 * MiB:
+                raise UploadError('Espaço insuficiente para receber a lista.')
+            header = struct.pack('!I',len(data))
+            ciphertext = row['cipher'].encrypt(offset.to_bytes(12,'big'),data,header)
+            try:
+                row['file'].write(header)
+                row['file'].write(ciphertext)
+                row['file'].flush()
+            except OSError:
+                self._cleanup(key)
+                raise UploadError('Não foi possível armazenar o bloco temporário.') from None
+            row['received'] += len(data)
+            row['last'] = (offset,len(data),digest)
+            row['updated'] = time.monotonic()
+            return {'received':row['received']}
+
+    def abort(self, key, sid):
+        with self.lock:
+            row = self._get(key,sid)
+            if row['state'] == 'importing':
+                raise UploadError('Importação já em processamento.')
+            self._cleanup(key)
+
+    def finish(self, key, sid):
+        with self.lock:
+            row = self._get(key,sid)
+            if row['state'] != 'uploading':
+                return self._view(row)
+            if row['received'] != row['size']:
+                raise UploadError('Arquivo ainda não recebido por completo.')
+            row['state'] = 'importing'
+            row['updated'] = time.monotonic()
+            threading.Thread(target=self._run, args=(key,row), daemon=True).start()
+            return self._view(row)
+
+    def _run(self,key,row):
+        try:
+            row['file'].seek(0)
+            with io.BufferedReader(EncryptedReader(row['file'],row['cipher'],row['size'])) as stream:
+                result = row['import_file'](stream)
+            with self.lock:
+                row.update(state='ready',count=result['count'],playlist=result['playlist'])
+        except (UploadError, PermissionError) as error:
+            with self.lock:
+                row.update(state='failed',message=str(error)[:150] if isinstance(error,UploadError) else 'Acesso alterado durante a importação.')
+        except Exception:
+            with self.lock:
+                row.update(state='failed',message='Não foi possível validar o arquivo M3U. Nenhuma lista anterior foi alterada.')
+        finally:
+            with self.lock:
+                with suppress(Exception):
+                    row['file'].close()
+                for k in ('cipher','import_file','check_space','last'):
+                    row.pop(k,None)
+                row['updated'] = time.monotonic()
+
+
+UPLOADS = Uploads()

@@ -12,7 +12,9 @@ on:
       - 'tv_media_relay.py'
       - 'playlist_sync_http.py'
       - 'xtream*.py'
+      - 'admin_v2_page.py'
       - 'test_*import*.py'
+      - 'test_m3u_file_upload*.py'
       - 'test_provider*.py'
       - 'test_docker_runtime.py'
       - '.github/workflows/m3u-runtime.yml'
@@ -32,7 +34,7 @@ jobs:
       - name: Run import, security, login, and encoding regression suites
         run: |
           set -e
-          for suite in test_docker_runtime test_provider_http406_profiles test_catalog_import_urgente test_catalog_import_urgente2 test_urgente_login test_epg_fetch_urgente test_login_406_ux test_catalog_stream_encoding; do
+          for suite in test_docker_runtime test_provider_http406_profiles test_catalog_import_urgente test_catalog_import_urgente2 test_urgente_login test_epg_fetch_urgente test_login_406_ux test_catalog_stream_encoding test_m3u_file_upload test_admin_catalog_retry test_catalog_playlist_tombstones; do
             python -m unittest -v "$suite"
           done
   runtime:
@@ -41,4 +43,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t whovision-m3u-test .
-      - run: docker run --rm --entrypoint python whovision-m3u-test -B -c 'import server, provider_http_profiles; print("Runtime imports OK")'
+      - run: docker run --rm --entrypoint python whovision-m3u-test -B -c 'import server, provider_http_profiles, catalog_file_import; print("Runtime imports OK")'
+  panel-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest -v test_m3u_file_upload_ui test_admin_client_detail_ui.ClientDetailRealApi
