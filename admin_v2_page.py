@@ -1100,14 +1100,14 @@ function editExpiry(d){
 }
 function grantMonthlyDays(w){
  let id=null,signature='';
- modal('Adicionar créditos mensais','<p><strong>'+esc(w.name)+'</strong></p>'+
-  '<div class="importNotice"><strong>Carteira pré-paga separada</strong><small>1 crédito = 30 dias. Não converte saldo anual nem permite duplicar cobrança por fatura. Novas renovações mensais da revenda com carteira ativa debitarão 30 dias.</small></div>'+
-  field('dayGrantQty','Créditos mensais','number','required min="1" max="1000000" step="1"')+
+ modal('Adicionar pré-pago mensal','<p><strong>'+esc(w.name)+'</strong></p>'+
+  '<div class="importNotice"><strong>Carteira pré-paga separada</strong><small>1 crédito pré-pago = 30 dias, debitado nas renovações mensais. É separado do saldo de créditos mensais da revenda e não permite duplicar cobrança por fatura. Novas renovações mensais da revenda com carteira ativa debitarão 30 dias.</small></div>'+
+  field('dayGrantQty','Créditos pré-pagos (1 = 30 dias)','number','required min="1" max="1000000" step="1"')+
   field('dayGrantReason','Justificativa','text','required minlength="3" maxlength="250"'),'Adicionar créditos',async()=>{
    const quantity=Number($('dayGrantQty').value),reason=$('dayGrantReason').value.trim(),key=JSON.stringify([quantity,reason]);
    if(signature!==key){signature=key;id=requestId()}
    const result=await api('monthly',{action:'credit_grant',group_id:w.group_id,quantity,reason,request_id:id});
-   tell('Créditos mensais adicionados. Saldo: '+monthlyCreditText(result.available_days));draw()
+   tell('Pré-pago mensal adicionado. Saldo: '+monthlyCreditText(result.available_days));draw()
   });
 }
 function renameClientPlaylist(d,r){
@@ -1765,13 +1765,13 @@ async function loadNetwork(epoch){
    (writable?btn(account.role==='admin'?'+ Novo Master':'+ Nova Revenda','id="newReseller"',true):'')+'</div><div class="resellerNetwork">'+(network.map(w=>{
     const direct=account.role==='admin'||Number(w.parent_id)===Number(account.group_id);
     return '<article class="resellerPremium"><div class="resellerTop"><span class="resellerAvatar" aria-hidden="true">'+esc(String(w.name||'?').slice(0,1).toUpperCase())+'</span><strong>'+esc(w.name)+'</strong><span class="badge">'+esc(w.hierarchy_label||(w.parent_id==null?'Master':'Revenda'))+'</span><span class="badge" data-status="'+(w.enabled?'active':'blocked')+'">'+(w.enabled?'Ativa':'Suspensa')+'</span></div>'+
-     '<div class="resellerBalance"><div><small>Créditos anuais</small><b>'+num(w.balance)+'</b></div>'+
-     (w.monthly_day_wallet?.enabled?'<div><small>Créditos mensais</small><b>'+esc(monthlyCreditText(w.monthly_day_wallet.available_days))+'</b><small>'+num(w.monthly_day_wallet.available_days)+' dias</small></div>':'')+'</div>'+
+     '<div class="resellerBalance"><div><small>Créditos mensais</small><b>'+num(w.monthly_credits??w.balance)+'</b></div>'+
+     (w.monthly_day_wallet?.enabled?'<div><small>Pré-pago mensal</small><b>'+esc(monthlyCreditText(w.monthly_day_wallet.available_days))+'</b><small>'+num(w.monthly_day_wallet.available_days)+' dias</small></div>':'')+'</div>'+
      (direct?'<div class="resellerMainActions"><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Gerenciar</a>'+
        (account.role==='admin'&&w.enabled?btn('Entrar','data-delegate="'+esc(w.group_id)+'"'):'')+'</div><div class="resellerCreditActions">'+
-       btn('+ Anuais','data-move="transfer" aria-label="Adicionar créditos anuais" data-wallet="'+esc(w.group_id)+'"')+
-       btn('− Anuais','data-move="collect" aria-label="Recolher créditos anuais" data-wallet="'+esc(w.group_id)+'"')+
-       (account.role==='admin'&&w.monthly_enabled?btn('+ Mensais','data-monthly-wallet="'+esc(w.group_id)+'" aria-label="Adicionar créditos mensais"'):'')+'</div>':'')+'</article>';
+       btn('+ Mensais','data-move="transfer" aria-label="Adicionar créditos mensais" data-wallet="'+esc(w.group_id)+'"')+
+       btn('− Mensais','data-move="collect" aria-label="Recolher créditos mensais" data-wallet="'+esc(w.group_id)+'"')+
+       (account.role==='admin'&&w.monthly_enabled?btn('+ Pré-pago','data-monthly-wallet="'+esc(w.group_id)+'" aria-label="Adicionar pré-pago mensal em dias"'):'')+'</div>':'')+'</article>';
    }).join('')||empty('Nenhuma revenda disponível.'))+'</div><div class="resellerLinks"><a href="/admin/finance">Faturamento mensal</a><a href="/admin/reseller-requests">Pedidos de cadastro</a></div>';
   if($('newReseller'))$('newReseller').onclick=newReseller
  }catch(err){if(epoch===version&&$('funds'))$('funds').textContent=err.message}
@@ -1788,8 +1788,8 @@ function newReseller(){
 }
 function moveCredits(w,action){
  let id=null,key='';
- modal(action==='transfer'?'Adicionar créditos':'Recolher créditos','<p>'+esc(w.name)+' · Saldo: '+num(w.balance)+'</p>'+
-  field('creditQty','Quantidade','number','required min="1" max="1000000000" step="1"')+
+ modal(action==='transfer'?'Adicionar créditos mensais':'Recolher créditos mensais','<p>'+esc(w.name)+' · Saldo mensal: '+num(w.monthly_credits??w.balance)+'</p>'+
+  field('creditQty','Quantidade de créditos mensais','number','required min="1" max="1000000000" step="1"')+
   field('creditReason','Motivo','text','required minlength="3" maxlength="250"'), 'Confirmar',async()=>{
    const quantity=Number($('creditQty').value),reason=$('creditReason').value.trim(),signature=JSON.stringify([quantity,reason]);
    if(signature!==key){key=signature;id=requestId()}
