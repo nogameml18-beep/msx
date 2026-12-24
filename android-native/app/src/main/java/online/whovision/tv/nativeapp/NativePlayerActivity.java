@@ -253,6 +253,9 @@ public final class NativePlayerActivity extends Activity {
     }
 
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private int landscapeWidthDp(){
+        android.content.res.Configuration c=getResources().getConfiguration();
+        return Math.max(c.screenWidthDp,c.screenHeightDp);}
     private GradientDrawable shape(int color,int radius,int border){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(border!=0)d.setStroke(dp(2),border);return d;}
     private StateListDrawable controlBackground(boolean primary){
         StateListDrawable d=new StateListDrawable();
@@ -301,7 +304,6 @@ public final class NativePlayerActivity extends Activity {
         top.addView(back,new LinearLayout.LayoutParams(tv?-2:dp(52),dp(48)));
         LinearLayout titleBox=new LinearLayout(this);titleBox.setOrientation(LinearLayout.VERTICAL);
         titleBox.setPadding(dp(16),0,dp(10),0);
-        titleBox.addView(label("WhoVision",tv?15:12,0xffcdafff,true));
         String name=getIntent().getStringExtra("title");
         titleView=label(name==null||name.trim().isEmpty()?(live?"Canal ao vivo":"Reprodução"):name,
             tv?25:19,Color.WHITE,true);
@@ -337,7 +339,8 @@ public final class NativePlayerActivity extends Activity {
         clockDateView.setGravity(Gravity.CENTER);
         clockDateView.setMaxLines(1);
         clockCapsule.addView(clockTimeView);
-        clockCapsule.addView(clockDateView);
+        if(NativeFrenteC.showClockDate(tv,landscapeWidthDp()))
+            clockCapsule.addView(clockDateView);
         LinearLayout.LayoutParams clockParams=new LinearLayout.LayoutParams(-2,-2);
         clockParams.leftMargin=dp(8);
         top.addView(clockCapsule,clockParams);
@@ -396,15 +399,17 @@ public final class NativePlayerActivity extends Activity {
         b.setFocusable(true);b.setContentDescription(text);
         b.setOnClickListener(v->{run.run();pokeOsd();});
         if(buttonOut!=null)buttonOut[0]=b;
-        box.addView(b,new LinearLayout.LayoutParams(dp(tv?60:52),dp(tv?60:52)));
-        TextView caption=label(text,11,Color.WHITE,true);caption.setGravity(Gravity.CENTER);
+        int circle=dp(NativeFrenteC.osdCircleDp(tv));
+        box.addView(b,new LinearLayout.LayoutParams(circle,circle));
+        TextView caption=label(text,tv?11:10,Color.WHITE,true);caption.setGravity(Gravity.CENTER);
         caption.setMaxLines(1);caption.setEllipsize(TextUtils.TruncateAt.END);
         if("Zoom".equals(text))caption.setText(aspectLabel());
         if("Pausar".equals(text)||"Continuar".equals(text))playCaption=caption;
         if("Favoritar".equals(text))favoriteCaption=caption;
         if("Zoom".equals(text)||"Inteira".equals(text)||"Preencher".equals(text))aspectCaptions.add(caption);
         box.addView(caption);
-        box.setLayoutParams(new LinearLayout.LayoutParams(dp(tv?88:74),-2));
+        box.setLayoutParams(new LinearLayout.LayoutParams(
+            dp(NativeFrenteC.osdCellWidthDp(tv)),-2));
         return box;
     }
     private String aspectLabel(){return fillScreen?"Preencher":"Inteira";}
@@ -478,53 +483,81 @@ public final class NativePlayerActivity extends Activity {
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
-        Button[] playOut=new Button[1];
-        row.addView(circular("⏯","Pausar",this::togglePlay,playOut));playButton=playOut[0];
-        if(!live){
-            row.addView(circular("⏪","Voltar 10s",()->seek(false,0)));
-            row.addView(circular("⏩","Avançar 10s",()->seek(true,0)));
+        // Frente C: ordem única do OSD (NativeFrenteC.osdActions).
+        // Inteira/PiP ficam só no topo; embaixo, cada botão tem célula
+        // própria em faixa rolável — nenhum rótulo encosta no vizinho.
+        for(String osdAction:NativeFrenteC.osdActions(live,liveHolder!=null)){
+            switch(osdAction){
+                case "play": {
+                    Button[] playOut=new Button[1];
+                    row.addView(circular("⏯","Pausar",this::togglePlay,playOut));
+                    playButton=playOut[0];break;}
+                case "seek_back":
+                    row.addView(circular("⏪",
+                        NativeFrenteC.seekCaption(false,10),()->seek(false,0)));
+                    break;
+                case "seek_forward":
+                    row.addView(circular("⏩",
+                        NativeFrenteC.seekCaption(true,10),()->seek(true,0)));
+                    break;
+                case "guide":
+                    row.addView(circular("☰","Guia",this::toggleGuide));
+                    break;
+                case "favorite": {
+                    Button[] favOut=new Button[1];
+                    row.addView(circular("♡","Favoritar",this::toggleFavorite,favOut));
+                    favoriteButton=favOut[0];break;}
+                case "program":
+                    row.addView(circular("▤","Programação",this::programDialog));
+                    break;
+                case "previous":
+                    previousBox=circular("↩","Anterior",this::zapPrevious);
+                    previousBox.setVisibility(View.GONE);
+                    row.addView(previousBox);break;
+                case "channel_down":
+                    row.addView(circular("‹","Canal −",()->zap(-1)));break;
+                case "channel_up":
+                    row.addView(circular("›","Canal +",()->zap(1)));break;
+                case "episodes":
+                    // Só com dado real da lista (refreshVodButtons decide).
+                    episodesBox=circular("☰","Episódios",this::toggleEpisodes);
+                    episodesBox.setVisibility(View.GONE);row.addView(episodesBox);
+                    break;
+                case "next":
+                    nextBox=circular("⏭","Próximo",this::playNextEpisode);
+                    nextBox.setVisibility(View.GONE);row.addView(nextBox);break;
+                case "related":
+                    relatedBox=circular("✦","Relacionados",this::toggleRelated);
+                    relatedBox.setVisibility(View.GONE);row.addView(relatedBox);
+                    break;
+                case "audio":
+                    audioBox=circular("♪","Áudio",
+                        ()->trackDialog(C.TRACK_TYPE_AUDIO));
+                    audioBox.setVisibility(View.GONE);row.addView(audioBox);break;
+                case "subtitle":
+                    subtitleBox=circular("CC","Legenda",
+                        ()->trackDialog(C.TRACK_TYPE_TEXT));
+                    subtitleBox.setVisibility(View.GONE);row.addView(subtitleBox);
+                    break;
+                case "speed": {
+                    Button[] speedOut=new Button[1];
+                    row.addView(circular(
+                        NativeLiveSession.speedLabel(playbackSpeed),
+                        "Velocidade",this::speedDialog,speedOut));
+                    speedButton=speedOut[0];
+                    if(speedButton!=null)speedButton.setTextSize(tv?17:14);
+                    break;}
+                case "quality":
+                    row.addView(circular("⚙","Qualidade",this::qualityDialog));
+                    break;
+                case "reload":
+                    row.addView(circular("↻","Recarregar",this::reload));break;
+                case "diagnostic":
+                    row.addView(circular("ⓘ","Diagnóstico",
+                        this::diagnosticDialog));break;
+                default:break;
+            }
         }
-        if(live&&liveHolder!=null){
-            row.addView(circular("☰","Ao vivo",this::toggleGuide));
-        }
-        if(liveHolder!=null){
-            Button[] favOut=new Button[1];
-            row.addView(circular("♡","Favoritar",this::toggleFavorite,favOut));
-            favoriteButton=favOut[0];
-        }
-        if(live&&liveHolder!=null){
-            row.addView(circular("▤","Programação",this::programDialog));
-            previousBox=circular("↩","Anterior",this::zapPrevious);
-            previousBox.setVisibility(View.GONE);
-            row.addView(previousBox);
-            row.addView(circular("‹","Canal −",()->zap(-1)));
-            row.addView(circular("›","Canal +",()->zap(1)));
-        }
-        if(!live){
-            // H2: episódios/próximo/relacionados só com dado real da lista
-            // (visibilidade resolvida em refreshVodButtons).
-            episodesBox=circular("☰","Episódios",this::toggleEpisodes);
-            episodesBox.setVisibility(View.GONE);row.addView(episodesBox);
-            nextBox=circular("⏭","Próximo",this::playNextEpisode);
-            nextBox.setVisibility(View.GONE);row.addView(nextBox);
-            relatedBox=circular("✦","Relacionados",this::toggleRelated);
-            relatedBox.setVisibility(View.GONE);row.addView(relatedBox);
-            audioBox=circular("♪","Áudio",()->trackDialog(C.TRACK_TYPE_AUDIO));
-            audioBox.setVisibility(View.GONE);row.addView(audioBox);
-            subtitleBox=circular("CC","Legenda",()->trackDialog(C.TRACK_TYPE_TEXT));
-            subtitleBox.setVisibility(View.GONE);row.addView(subtitleBox);
-        }
-        if(!live){
-            Button[] speedOut=new Button[1];
-            row.addView(circular(NativeLiveSession.speedLabel(playbackSpeed),
-                "Velocidade",this::speedDialog,speedOut));
-            speedButton=speedOut[0];
-            if(speedButton!=null)speedButton.setTextSize(tv?17:14);
-        }
-        row.addView(circular("⛶","Zoom",this::toggleFill));
-        row.addView(circular("⚙","Qualidade",this::qualityDialog));
-        row.addView(circular("↻","Recarregar",this::reload));
-        row.addView(circular("ⓘ","Diagnóstico",this::diagnosticDialog));
         scroll.addView(row,new HorizontalScrollView.LayoutParams(-2,-2));
         osdBar.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
         stage.addView(osdBar,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
@@ -537,8 +570,7 @@ public final class NativePlayerActivity extends Activity {
         guidePanel.setBackground(shape(0xf2191428,18,0xff5a467a));
         guidePanel.setPadding(dp(14),dp(12),dp(14),dp(12));
         guidePanel.setVisibility(View.GONE);
-        int guideWidth=Math.min(dp(tv?380:340),
-            (int)(getResources().getDisplayMetrics().widthPixels*0.46));
+        int guideWidth=dp(NativeFrenteC.sidePanelWidthDp(landscapeWidthDp(),tv));
         FrameLayout.LayoutParams gp=new FrameLayout.LayoutParams(guideWidth,-1,Gravity.END);
         gp.topMargin=dp(tv?96:82);gp.bottomMargin=dp(10);gp.rightMargin=dp(10);
         stage.addView(guidePanel,gp);
@@ -721,6 +753,21 @@ public final class NativePlayerActivity extends Activity {
             Toast.LENGTH_SHORT).show();
         showOsd();
     }
+    /** Título do painel + fechar ✕ na mesma linha, sem sobrepor a lista. */
+    private View panelHeader(String title){
+        LinearLayout header=new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label=label(title,tv?20:17,Color.WHITE,true);
+        label.setMaxLines(1);label.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+        Button close=circularTop("✕","Fechar painel",this::closePanels);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));
+        lp.leftMargin=dp(10);header.addView(close,lp);
+        LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);
+        hp.bottomMargin=dp(10);header.setLayoutParams(hp);
+        return header;
+    }
     private void closePanels(){
         panelKind="";
         if(guidePanel!=null)guidePanel.setVisibility(View.GONE);
@@ -733,7 +780,7 @@ public final class NativePlayerActivity extends Activity {
         if(guidePanel.getVisibility()==View.VISIBLE){closePanels();return;}
         panelKind="guia";
         guidePanel.removeAllViews();
-        guidePanel.addView(label("Guia de canais · Ao vivo",tv?20:17,Color.WHITE,true));
+        guidePanel.addView(panelHeader("Guia de canais · Ao vivo"));
         ScrollView scroll=new ScrollView(this);
         LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);guidePanel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -761,8 +808,6 @@ public final class NativePlayerActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
             lp.bottomMargin=dp(6);list.addView(row,lp);
         }
-        guidePanel.addView(action("Fechar guia",false,this::closePanels),
-            new LinearLayout.LayoutParams(-1,dp(48)));
         panelScrim.setVisibility(View.VISIBLE);
         guidePanel.setVisibility(View.VISIBLE);
         if(osdBar!=null)osdBar.setVisibility(View.GONE);
@@ -848,8 +893,8 @@ public final class NativePlayerActivity extends Activity {
         guidePanel.removeAllViews();
         JSONObject current=liveHolder.current();
         int season=NativeLiveSession.seasonOf(current);
-        guidePanel.addView(label(season>=0?"Episódios · Temporada "+season
-            :"Episódios",tv?20:17,Color.WHITE,true));
+        guidePanel.addView(panelHeader(season>=0
+            ?"Episódios · Temporada "+season:"Episódios"));
         if(episodesCache==null){
             TextView state=label(episodesFailed
                 ?"Etapa: episódios. Não foi possível consultar a lista agora."
@@ -891,9 +936,6 @@ public final class NativePlayerActivity extends Activity {
                 }
             }
         }
-        LinearLayout.LayoutParams closeParams=new LinearLayout.LayoutParams(-1,dp(48));
-        closeParams.topMargin=dp(8);
-        guidePanel.addView(action("Fechar",false,this::closePanels),closeParams);
     }
     private View episodeRow(JSONObject episode,boolean watching,Runnable run){
         LinearLayout row=new LinearLayout(this);
@@ -951,7 +993,7 @@ public final class NativePlayerActivity extends Activity {
         if(related.isEmpty()){refreshVodButtons();return;}
         panelKind="relacionados";
         guidePanel.removeAllViews();
-        guidePanel.addView(label("Relacionados",tv?20:17,Color.WHITE,true));
+        guidePanel.addView(panelHeader("Relacionados"));
         ScrollView scroll=new ScrollView(this);
         LinearLayout list=new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -983,9 +1025,6 @@ public final class NativePlayerActivity extends Activity {
             lp.bottomMargin=dp(6);list.addView(row,lp);
             if(firstRow==null)firstRow=row;
         }
-        LinearLayout.LayoutParams closeParams=new LinearLayout.LayoutParams(-1,dp(48));
-        closeParams.topMargin=dp(8);
-        guidePanel.addView(action("Fechar",false,this::closePanels),closeParams);
         openSidePanel();
         if(tv&&firstRow!=null){
             final View focus=firstRow;

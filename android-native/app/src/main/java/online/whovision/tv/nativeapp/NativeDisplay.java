@@ -20,8 +20,8 @@ final class NativeDisplay {
      *  inside this column (clipped), beside the poster — never over the
      *  cover or the title, including rank 10 and while scrolling. */
     static int rankColumnDp(int rank, int widthDp, boolean tv) {
-        int base = tv ? (widthDp >= 1300 ? 62 : 52) : (widthDp < 350 ? 36 : 44);
-        return rank >= 10 ? base + (tv ? 22 : 16) : base;
+        int base = tv ? (widthDp >= 1300 ? 62 : 52) : (widthDp < 350 ? 34 : widthDp < 500 ? 38 : 44);
+        return rank >= 10 ? base + (tv ? 22 : 14) : base;
     }
     static boolean firstGenFire(String manufacturer,String model) {
         return fire(manufacturer,model)&&"AFTM".equalsIgnoreCase(model.trim());

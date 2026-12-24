@@ -286,30 +286,41 @@ Adaptadas da referência enviada por Kauan, com identidade roxa
 WhoVision e as regras fixas (Home só Top 10 Filmes + Top 10 Séries +
 Continuar real, sem canais ao vivo na Home, nada fictício):
 
-- **Navegação (decisão)**: os 5 destinos da referência na mesma ordem
-  (Início/Ao vivo/Filmes/Séries/Futebol) **mais Minha lista como aba
-  real** entre Séries e Futebol — 6 destinos. No mobile é uma faixa
-  inferior rolável horizontalmente com itens de largura fixa
-  (ícone+rótulo empilhados), com o item ativo rolado para a vista;
-  6 colunas iguais cortariam "Minha lista"/"Futebol" em 360dp. Na TV
-  os 6 ficam no topo com cadeia D-pad esquerda/direita explícita.
-  Minha lista não fica escondida no avatar/configurações (também há
-  atalho nas Configurações).
-- **Header**: logo à esquerda; relógio + data atualizando a cada 15s;
-  busca global, configurações (⚙) e avatar do perfil (inicial) à
-  direita, botões separados. O relógio/data também aparece no título
-  do catálogo/Ao Vivo/Minha lista.
-- **Home**: hero full-bleed com backdrop real inteiro (sem crop, sem
-  letterbox preto — degradê roxo da marca atrás), badge `TOP N ·
-  Filme/Série` com o rank real (sem "da semana": o ranking do backend
-  é editorial/recência, não contagem semanal), título grande,
-  ano/categoria, Assistir em destaque, Mais informações e coração de
-  favorito (Minha lista). Carrossel automático (6s, pausa após toque)
-  entre Top 1 Filme, Top 1 Série, `hero_candidates` e o restante dos
-  Top 10, com dots tocáveis/focáveis no D-pad. Depois Continuar
-  assistindo (cards paisagem 16:9, título, `T:E` quando o registro
-  traz temporada/episódio, "Faltam X min" e barra de progresso; toque
-  retoma), Top 10 Filmes e Top 10 Séries numerados (número só vazado).
+- **Navegação (decisão, Frente A)**: os 5 destinos da referência na
+  mesma ordem (Início/Ao vivo/Filmes/Séries/Futebol) **mais Minha
+  lista como aba real** entre Séries e Futebol — 6 destinos, **todos
+  sempre visíveis, sem faixa rolável** escondendo destino fora da
+  tela. No mobile é uma barra inferior fixa de 6 colunas iguais
+  (ícone sobre rótulo, só o ativo com pill roxo); "Minha lista"
+  quebra em duas linhas ("Minha"/"lista", altura de rótulo fixa)
+  em vez de cortar em 320–390dp. Na TV os 6 ficam no topo com
+  cadeia D-pad esquerda/direita explícita. Minha lista não fica
+  escondida no avatar/configurações (também há atalho nas
+  Configurações). Geometria testada em `NativeParity`
+  (`navAllVisible`/`navLabelFits`/`headerFits`).
+- **Header**: logo limpa à esquerda (sem subtítulo, tamanho pela
+  geometria para não elipsizar em 320dp); relógio + data atualizando
+  a cada 15s (TV numa linha, mobile empilhado); busca global,
+  configurações (⚙) e avatar do perfil (inicial) à direita, ícones
+  sem caixa. O relógio/data também aparece no título do
+  catálogo/Ao Vivo/Minha lista.
+- **Home**: hero full-bleed de ponta a ponta (sem card/raio, sangra
+  até as bordas e funde no fundo embaixo) com backdrop real inteiro
+  (sem crop, sem letterbox preto — degradê roxo da marca atrás),
+  badge `TOP N · Filme/Série` com o rank real (sem "da semana": o
+  ranking do backend é editorial/recência, não contagem semanal) e
+  dots na linha do topo, título grande, metadados reais
+  (ano/gênero/duração/nota/categoria), Assistir em destaque,
+  Detalhes e coração de favorito (Minha lista). Carrossel automático
+  (6s, pausa após toque/foco) entre Top 1 Filme, Top 1 Série,
+  `hero_candidates` e o restante dos Top 10, com dots
+  tocáveis/focáveis no D-pad e foco preservado ao trocar de
+  destaque/favoritar. Depois Continuar assistindo (cards paisagem
+  16:9, título, `T:E` quando o registro traz temporada/episódio,
+  "Faltam X min" e barra de progresso sobre a base da arte; toque
+  retoma), Top 10 Filmes e Top 10 Séries numerados (número só
+  vazado em coluna própria, capa uniforme inclusive no nº 10, peek
+  do próximo card sinalizando a rolagem sem sobreposição).
 - **Minha lista**: aba real com Favoritos + Continuar assistindo do
   perfil ativo (mesma coleção na nuvem dos atalhos de Configurações),
   capas reais (enriquecimento de metadados limitado, nunca inventado),
