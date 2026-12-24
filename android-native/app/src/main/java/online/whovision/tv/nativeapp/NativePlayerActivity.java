@@ -143,7 +143,7 @@ public final class NativePlayerActivity extends Activity {
     private long programStart,programEnd,bufferingSince,loadingShownSince;
     private NativePlaybackPrefs preferences;private long openingStarted;private boolean openingShown,marathonHandled;
     private final NativePlaybackTelemetry telemetry=new NativePlaybackTelemetry();
-    private NativeRecoveryPolicy recovery;private String liveOutput="auto",activeLiveFormat="auto",activeEngine="exo";
+    private NativeRecoveryPolicy recovery;private String liveOutput="auto",activeLiveFormat="auto",activeEngine="exo",media3Buffer="normal",activeBuffer="normal";
     private boolean recovering;private int engineEpoch;private long liveAttemptStarted;
     private NativeAlternateLiveEngine alternate;private NativeAlternateLiveEngine.Snapshot alternateState;
     private boolean altClosing;private final java.util.ArrayList<Runnable> altCloseWaiters=new java.util.ArrayList<>();
@@ -192,7 +192,7 @@ public final class NativePlayerActivity extends Activity {
             if (player.isPlaying()) publishProgress();
             if(live&&actuallyPlaying()&&telemetry.playingMs(SystemClock.elapsedRealtime())>=10000&&liveHolder!=null&&liveHolder.current()!=null){
                 preferences.recordLiveOutcome(measuredDownloadBps(SystemClock.elapsedRealtime()),telemetry.stalls(),telemetry.openingMs());
-                if(telemetry.stalls()==0)preferences.rememberLive(liveHolder.session.playlist,liveHolder.current().optString("media_format",""),activeEngine,liveOutput);
+                if(telemetry.stalls()==0)preferences.rememberLive(liveHolder.session.playlist,liveHolder.current().optString("media_format",""),activeEngine,"auto".equals(liveOutput)?"auto":activeLiveFormat);
             }
             observePlayerPresence();
             handler.postDelayed(this, CHECKPOINT_MS);
@@ -671,7 +671,7 @@ public final class NativePlayerActivity extends Activity {
         if(show&&!shown)loadingShownSince=now;
         if(!show)loadingShownSince=0;
         loadingChip.setVisibility(show?View.VISIBLE:View.GONE);
-        if(live&&foreground&&buffering&&!recovering&&bufferingSince>0&&now-bufferingSince>=("fast".equals(preferences.effective(true))?12000:20000)&&fixtureMedia==null)recoverLive(NativeRecoveryPolicy.Fault.WATCHDOG,0,true);
+        if(live&&foreground&&buffering&&!recovering&&bufferingSince>0&&now-bufferingSince>=("fast".equals(activeBuffer)?12000:20000)&&fixtureMedia==null)recoverLive(NativeRecoveryPolicy.Fault.WATCHDOG,0,true);
     }
 
     // ---- OSD visibility: tap toggles, auto-hide, panels close on tap ----
@@ -1820,7 +1820,7 @@ public final class NativePlayerActivity extends Activity {
             String memory=liveHolder==null?"":preferences.rememberedLive(liveHolder.session.playlist,liveHolder.current()==null?"":liveHolder.current().optString("media_format",""));
             fields.get("Servidor lembrado").setText(memory.isEmpty()?"—":memory.replace("exo","ExoPlayer").replace("vlc","VLC").replace("web","Web").replace("m3u8","HLS").replace("ts","TS").replace("|"," · "));
             fields.get("Tempo de abertura").setText(telemetry.openingMs()<0?"—":String.format(Locale.forLanguageTag("pt-BR"),"%.1f s",telemetry.openingMs()/1000d));
-            fields.get("Tocando há").setText(clock(telemetry.playingMs(now)));fields.get("Buffer").setText(NativePlaybackPrefs.label(preferences.effective(live)));
+            fields.get("Tocando há").setText(clock(telemetry.playingMs(now)));fields.get("Buffer").setText(NativePlaybackPrefs.label(activeBuffer));
             android.util.DisplayMetrics dm=getResources().getDisplayMetrics();fields.get("Tela").setText(dm.widthPixels+" × "+dm.heightPixels+" @"+String.format(Locale.ROOT,"%.2f",dm.density));
             fields.get("Aspecto").setText(aspectLabel()+(live?" · "+preferences.liveZoom()+"%":""));handler.postDelayed(this,1000);
         }};
@@ -1911,13 +1911,13 @@ public final class NativePlayerActivity extends Activity {
         closeAlternate(()->{
             if(epoch!=engineEpoch||isFinishing()||player==null)return;
             if("exo".equals(candidate.engine)){
-                view.setVisibility(View.VISIBLE);applyLiveZoom();player.setMediaItem(mediaItem(url,activeLiveFormat));if(player.getPlaybackState()==Player.STATE_IDLE)player.prepare();player.setPlayWhenReady(foreground||resumePlay);return;
+                activeBuffer=media3Buffer;view.setVisibility(View.VISIBLE);applyLiveZoom();player.setMediaItem(mediaItem(url,activeLiveFormat));if(player.getPlaybackState()==Player.STATE_IDLE)player.prepare();player.setPlayWhenReady(foreground||resumePlay);return;
             }
             view.setVisibility(View.INVISIBLE);
             try{
                 alternate=NativeAlternateLiveEngine.create(this,candidate.engine);if(alternate==null)throw new IllegalStateException("Motor indisponível");
                 final NativeAlternateLiveEngine engine=alternate;stage.addView(engine.view(),1,new FrameLayout.LayoutParams(-1,-1));engine.view().setFocusable(true);engine.view().setOnTouchListener((v,event)->playerGestures!=null&&playerGestures.onTouchEvent(event));applyLiveZoom();
-                int[] durations=NativePlaybackPrefs.durations(preferences.effective(true),true);
+                activeBuffer=preferences.effective(true);int[] durations=NativePlaybackPrefs.durations(activeBuffer,true);
                 engine.open(url,"m3u8".equals(activeLiveFormat)?"hls":activeLiveFormat,durations[2],event->{
                     if(epoch!=engineEpoch||alternate!=engine||isFinishing())return;
                     alternateState=event;
@@ -1989,7 +1989,7 @@ public final class NativePlayerActivity extends Activity {
         }
         // Buffer tuned per kind: live starts fast on zap but holds enough to
         // avoid rebuffer flicker; VOD buffers deeper for stable seek/resume.
-        int[] buffer=NativePlaybackPrefs.durations(preferences.effective(live),live);
+        media3Buffer=preferences.effective(live);activeBuffer=media3Buffer;int[] buffer=NativePlaybackPrefs.durations(media3Buffer,live);
         DefaultLoadControl loadControl=new DefaultLoadControl.Builder()
             .setBufferDurationsMs(buffer[0],buffer[1],buffer[2],buffer[3])
             .setPrioritizeTimeOverSizeThresholds(true)

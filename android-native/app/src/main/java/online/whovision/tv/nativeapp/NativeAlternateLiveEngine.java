@@ -323,7 +323,7 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
                         case MediaPlayer.Event.Buffering:
                             if(desiredPlay){
                                 float pc=event.getBuffering();
-                                report(pc>=100&&next.isPlaying()?State.PLAYING:State.BUFFERING,pc);
+                                report(next.isPlaying()?State.PLAYING:State.BUFFERING,pc);
                             }break;
                         case MediaPlayer.Event.Playing:
                             if(!desiredPlay){next.pause();report(State.PAUSED,-1);}
