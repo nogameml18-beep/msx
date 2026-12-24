@@ -110,12 +110,19 @@ final class NativeApi {
         return !old.code.equals(next.code)||!old.playlist.equals(next.playlist)||!old.mode.equals(next.mode)||!old.revision.equals(next.revision);
     }
     Session open(String mac)throws Exception {return status(mac,openToken(mac));}
-    String openToken(String mac)throws Exception {
+    String openToken(String mac)throws Exception {return openToken(mac,null);}
+    String openToken(String mac,String installationProof)throws Exception {
         if(mac==null||!mac.matches("(?:[A-F0-9]{2}:){5}[A-F0-9]{2}"))throw new IOException("MAC fixo indisponível");
-        JSONObject result=transport.call("/api/android/device/session",json("action","open","native_mac",mac),null);
+        if(installationProof!=null&&!BEARER.matcher(installationProof).matches())throw new IOException("Chave do aparelho indisponível");
+        JSONObject result=transport.call("/api/android/device/session",json("action","open","native_mac",mac,"installation_proof",installationProof),null);
         String token=result.optString("token");
         if(!BEARER.matcher(token).matches()||!mac.equalsIgnoreCase(result.optString("mac"))||!result.optString("code").matches("[A-F0-9]{10}"))throw new IOException("Sessão inválida");
         return token;
+    }
+    void bindInstallation(String mac,String bearer,String proof)throws Exception {
+        if(!BEARER.matcher(bearer).matches()||!BEARER.matcher(proof).matches())throw new IOException("Chave do aparelho inválida");
+        JSONObject response=transport.call("/api/android/device/session",json("action","bind_installation","native_mac",mac,"token",bearer,"installation_proof",proof),null);
+        if(!response.optBoolean("ok"))throw new IOException("Vínculo não confirmado");
     }
     JSONObject call(Session s,String path,Object... args)throws Exception {
         JSONObject body=json(args);body.put("token",s.token);body.put("version",s.revision);

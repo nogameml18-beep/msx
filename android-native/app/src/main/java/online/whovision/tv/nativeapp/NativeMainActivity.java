@@ -351,9 +351,11 @@ public final class NativeMainActivity extends Activity {
             try{
                 String token=api.providerLogin(mac,code,user,pass,
                     stage->main.post(()->{if(mark==generation&&message!=null)message.setText(stage);}));
+                if(mark!=generation||isFinishing())return;
+                store.save(token);rememberInstallation(token);
                 main.post(()->{
                     if(mark!=generation||isFinishing())return;
-                    password.setText("");busy=false;store.saveAsync(token);store.resume();
+                    password.setText("");busy=false;store.resume();
                     message.setText("Lista encontrada! Carregando…");connect(true);
                 });
             }catch(Exception e){
@@ -386,22 +388,39 @@ public final class NativeMainActivity extends Activity {
         center.addView(button("Verificar novamente",true,()->connect(false)),new LinearLayout.LayoutParams(Math.min(dp(400),dp(widthDp()-48)),dp(48)));
         main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);
     }
+    private void rememberInstallation(String token){
+        String proof=store.installationProof();
+        if(proof.isEmpty())proof=store.replaceUnreadableInstallationProof();
+        if(!proof.isEmpty())try{api.bindInstallation(mac,token,proof);}catch(Exception ignored){
+            // Never discard an already authorized bearer on network failure.
+            // Next successful startup retries enrollment before display.
+            android.util.Log.w("WhoVisionSession","Installation enrollment not confirmed");
+        }
+    }
     private void connect(boolean explicit){connect(explicit,false);}
     private void connect(boolean explicit,boolean quiet){
         if(busy)return;if(explicit)store.resume();else if(store.paused())return;
         final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");
         io.submit(()->{try{
-            NativeApi.Session s;String cached=store.read();
+            NativeApi.Session s;String cached=store.read();String proof=store.installationProof();
+            boolean opened=false;
             if(cached.isEmpty()){
-                // MAC claim is one-time. Persist the freshly issued bearer
-                // first: a status timeout or concurrent catalogue publication
-                // after claim must not destroy the only installation proof.
-                cached=api.openToken(mac);store.save(cached);
+                // Never claim before the independent proof is durably stored.
+                if(proof.isEmpty())throw new java.io.IOException("Não foi possível guardar a chave segura do aparelho.");
+                cached=api.openToken(mac,proof);store.save(cached);opened=true;
             }
-            try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;
-                store.pause();throw new NativeApi.ApiError(401,"session_active","","A sessão foi encerrada. Entre novamente com seu provedor, usuário e senha.",0);}
+            try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){
+                if(e.status!=401)throw e;
+                store.discardBearer();
+                if(proof.isEmpty()||opened)throw e;
+                // A proof-bound session can reissue the bearer only if still
+                // authorized by the server. MAC alone is never used here.
+                cached=api.openToken(mac,proof);store.save(cached);opened=true;
+                s=api.status(mac,cached,false);
+            }
+            if(!opened)rememberInstallation(cached);
             final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;authenticatedWaitVisible=false;
-                reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.saveAsync(done.token);images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});
+                reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});
         }catch(Exception e){
             final String state=activationMessage(e);final boolean retry=activationRetryable(e);
             final boolean hasProof=!store.read().isEmpty();
@@ -441,7 +460,7 @@ public final class NativeMainActivity extends Activity {
                     final NativeApi.Session current=ready;main.post(()->{if(epoch==entryEpoch&&entryVisible){entryMessage=current.itemsCount>0?NativeReplicaB.grouped((int)Math.min(Integer.MAX_VALUE,current.itemsCount))+" itens indexados · aguardando conclusão do servidor":"Aguardando a indexação completa do catálogo no servidor…";paintEntry();}});
                 }
                 if(Thread.currentThread().isInterrupted())return;final NativeApi.Session complete=ready;main.post(()->{if(epoch!=entryEpoch||session!=s||isFinishing())return;session=complete;images.scope(artScope(complete));entryStage=1;entryMessage=complete.itemsCount>0?NativeReplicaB.grouped((int)Math.min(Integer.MAX_VALUE,complete.itemsCount))+" itens disponíveis no servidor":"Catálogo autorizado disponível";paintEntry();prepareEntryPages(complete,epoch);});
-            }catch(Exception ex){main.post(()->{if(epoch==entryEpoch&&session==s){if(ex instanceof NativeApi.ApiError){NativeApi.ApiError err=(NativeApi.ApiError)ex;if(err.status==401||err.status==403||(err.status==409&&!err.authenticatedCatalogueWait())){NativeLiveSession.revoke(s);session=null;clearCatalogCache();profiles=null;images.clear();if(err.status==401)store.pause();showActivation(activationMessage(err));return;}}
+            }catch(Exception ex){main.post(()->{if(epoch==entryEpoch&&session==s){if(ex instanceof NativeApi.ApiError){NativeApi.ApiError err=(NativeApi.ApiError)ex;if(err.status==401||err.status==403||(err.status==409&&!err.authenticatedCatalogueWait())){NativeLiveSession.revoke(s);session=null;clearCatalogCache();profiles=null;images.clear();if(err.status==401)store.discardBearer();showActivation(activationMessage(err));if(err.status==401)connect(false);return;}}
                 entryMessage="Sincronização aguardando o servidor. Tentaremos novamente sem apagar a lista.";paintEntry();main.postDelayed(()->{if(epoch==entryEpoch&&entryVisible&&session==s)beginEntrySync(s);},5000);}});}
         });
     }
@@ -553,7 +572,7 @@ public final class NativeMainActivity extends Activity {
                 if(e.authenticatedCatalogueWait()&&profileRetryId.isEmpty()&&profileChosen){profileRetryId=profile;profileRetryOverride=false;profileChoosing=true;}
                 NativeLiveSession.revoke(previous);generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();main.removeCallbacks(presenceTick);
                 if(e.authenticatedCatalogueWait())showAuthenticatedWait(activationMessage(e));else showActivation(activationMessage(e));
-            }else if(e.status==401||e.status==403){NativeLiveSession.revoke(previous);generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.pause();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));}
+            }else if(e.status==401||e.status==403){NativeLiveSession.revoke(previous);generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.discardBearer();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));if(e.status==401)connect(false);}
             else {finishProfileRevisionRetry("Não foi possível atualizar a lista. Toque no perfil para tentar novamente.");if(retry&&!profilePickerVisible)showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");}
         });}catch(Exception e){main.post(()->{boolean retry=revisionRecoveryPending;revisionRecoveryPending=false;validatingSession=false;if(session==previous&&!isFinishing()){finishProfileRevisionRetry("Não foi possível atualizar a lista. Toque no perfil para tentar novamente.");if(retry&&!profilePickerVisible){busy=false;showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");}}});}});
     }
@@ -567,7 +586,7 @@ public final class NativeMainActivity extends Activity {
             switch(a.state){
                 case "expired":return "Licença vencida. Solicite renovação a quem vendeu o acesso.";
                 case "blocked":return "Dispositivo bloqueado no painel.";
-                case "session_active":return "Sessão já cadastrada ou encerrada. Entre com seu provedor, usuário e senha.";
+                case "session_active":return "A autorização segura anterior não está disponível neste aparelho. Entre uma vez com seu provedor, usuário e senha.";
                 case "pending":
                     if(a.playlistLinked)return "Lista vinculada a este aparelho"+items+". Falta ativar a licença no painel — assim que ativar, o app entra sozinho. Ou entre com código do provedor, usuário e senha.";
                     return "Aguardando ativação no painel. Assim que ativar, o app entra sozinho.";
@@ -1279,7 +1298,7 @@ public final class NativeMainActivity extends Activity {
         if(session!=null||busy)return;EditText input=new EditText(this);input.setHint("Código de 16 caracteres");input.setSingleLine(true);input.setSaveEnabled(false);input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32)});
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Recuperar acesso deste aparelho").setView(input).setPositiveButton("Recuperar",(d,w)->{}).setNegativeButton("Cancelar",null).create();dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String code=input.getText().toString().trim();if(!code.toUpperCase(java.util.Locale.US).replaceAll("[-\\s]","").matches("[A-Z2-7]{16}")){input.setError("Informe os 16 caracteres");return;}input.setText("");dialog.dismiss();if(busy)return;busy=true;final int mark=++generation;
-            io.submit(()->{try{String token=api.recoveryRestore(mac,code);main.post(()->{if(mark!=generation||isFinishing())return;store.saveAsync(token);store.resume();busy=false;connect(true);});}
+            io.submit(()->{try{String token=api.recoveryRestore(mac,code);if(mark!=generation||isFinishing())return;store.save(token);rememberInstallation(token);main.post(()->{if(mark!=generation||isFinishing())return;store.resume();busy=false;connect(true);});}
                 catch(Exception e){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;showActivation("Código inválido ou expirado. Confira e tente novamente.");});}});});
     }
     private SearchPanel searchPanel;
@@ -1644,7 +1663,7 @@ public final class NativeMainActivity extends Activity {
         io.submit(()->{try{NativeProfiles current=new NativeProfiles(api.profileCloud(s,null));boolean on=!current.favorite(s,pid,item);JSONObject response=api.profileCloud(s,current.change(s,"favorite",pid,item,on));NativeProfiles.requireNoConflict(response);NativeProfiles fresh=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing()){profiles=fresh;Toast.makeText(this,on?"Adicionado aos favoritos":"Removido dos favoritos",Toast.LENGTH_SHORT).show();if(after!=null)after.run();}});}catch(Exception e){main.post(()->{if(session==s&&!isFinishing())Toast.makeText(this,"Não foi possível sincronizar o favorito.",Toast.LENGTH_LONG).show();});}});
     }
     private boolean isFavorite(JSONObject item){try{return profiles!=null&&profiles.favorite(session,profile,item);}catch(Exception e){return false;}}
-    private <T>void request(Work<T> work,Done<T> done){final int mark=++generation;busy=true;io.submit(()->{try{T value=work.run();main.post(()->{if(mark!=generation||isFinishing())return;busy=false;done.done(value);});}catch(Exception ex){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;if(ex instanceof NativeApi.ApiError&&((NativeApi.ApiError)ex).revisionConflict()){recoverRevision();return;}if(ex instanceof NativeApi.ApiError&&(((NativeApi.ApiError)ex).status==401||((NativeApi.ApiError)ex).status==403)){if(((NativeApi.ApiError)ex).status==401)store.pause();NativeLiveSession.revoke(session);session=null;clearCatalogCache();profiles=null;images.clear();showActivation("Sessão expirada. Verifique a ativação.");return;}if(message!=null)message.setText(NativeParity.catalogFailure(tabLabel(tab),ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).status:0,ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));mainArea.addView(button("Tentar novamente",true,this::load));});}});}
+    private <T>void request(Work<T> work,Done<T> done){final int mark=++generation;busy=true;io.submit(()->{try{T value=work.run();main.post(()->{if(mark!=generation||isFinishing())return;busy=false;done.done(value);});}catch(Exception ex){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;if(ex instanceof NativeApi.ApiError&&((NativeApi.ApiError)ex).revisionConflict()){recoverRevision();return;}if(ex instanceof NativeApi.ApiError&&(((NativeApi.ApiError)ex).status==401||((NativeApi.ApiError)ex).status==403)){if(((NativeApi.ApiError)ex).status==401)store.discardBearer();NativeLiveSession.revoke(session);session=null;clearCatalogCache();profiles=null;images.clear();showActivation("Sessão expirada. Verifique a ativação.");if(((NativeApi.ApiError)ex).status==401)connect(false);return;}if(message!=null)message.setText(NativeParity.catalogFailure(tabLabel(tab),ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).status:0,ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));mainArea.addView(button("Tentar novamente",true,this::load));});}});}
     private String tabLabel(String family){return family.equals("home")?"Início":family.equals("live")?"Ao vivo":family.equals("movie")?"Filmes":family.equals("sport")?"Futebol e esportes":family.equals("mylist")?"Minha lista":"Séries";}
     /** Catalog load bounded by a watchdog: error with cause + retry, never infinite. */
     private <T>void catalogRequest(String family,Work<T> work,Done<T> done){catalogRequest(family,work,done,false);}
@@ -1682,8 +1701,8 @@ public final class NativeMainActivity extends Activity {
                         settled[0]=true;if(!quiet)busy=false;main.removeCallbacks(catalogWatchdog);
                         if(ex instanceof NativeApi.ApiError&&((NativeApi.ApiError)ex).revisionConflict()){recoverRevision();return;}
                         if(ex instanceof NativeApi.ApiError&&(status==401||status==403)){
-                            if(status==401)store.pause();NativeLiveSession.revoke(session);session=null;clearCatalogCache();purgeDiskCache();profiles=null;images.clear();
-                            showActivation("Sessão expirada. Verifique a ativação.");return;}
+                            if(status==401)store.discardBearer();NativeLiveSession.revoke(session);session=null;clearCatalogCache();purgeDiskCache();profiles=null;images.clear();
+                            showActivation("Sessão expirada. Verifique a ativação.");if(((NativeApi.ApiError)ex).status==401)connect(false);return;}
                         if(!quiet)showCatalogError(family,NativeParity.catalogFailure(tabLabel(family),status,
                             ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));});
                     return;

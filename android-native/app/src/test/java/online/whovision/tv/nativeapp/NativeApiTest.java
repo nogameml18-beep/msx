@@ -198,6 +198,20 @@ public class NativeApiTest {
         catch(NativeApi.ApiError e){assertTrue(e.authenticatedCatalogueWait());}
         assertEquals(token,api.status(MAC,token,false).token);assertEquals(3,calls[0]);
     }
+    @Test public void installationProofTravelsOnlyThroughSecureSessionEndpoint() throws Exception {
+        String proof="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        int[] calls={0};
+        NativeApi api=new NativeApi((path,b,bearer)->{
+            calls[0]++;assertEquals("/api/android/device/session",path);assertEquals(MAC,b.optString("native_mac"));
+            assertEquals(proof,b.optString("installation_proof"));
+            if("bind_installation".equals(b.optString("action"))){assertEquals(TOKEN,b.optString("token"));return NativeApi.json("ok",true);}
+            assertEquals("open",b.optString("action"));assertFalse(b.has("token"));
+            return NativeApi.json("token",TOKEN,"mac",MAC,"code","ABCDEF1234");
+        });
+        assertEquals(TOKEN,api.openToken(MAC,proof));api.bindInstallation(MAC,TOKEN,proof);
+        try{api.openToken(MAC,"invalid");fail("Invalid proof sent");}catch(java.io.IOException expected){}
+        assertEquals(2,calls[0]);
+    }
     @Test public void explicitDetachOrRefusedLicenseCannotMasqueradeAsRefreshWaiting() throws Exception {
         for(String state:new String[]{"blocked","expired","pending"}){
             try{new NativeApi.Session(TOKEN,NativeApi.json("status",state,"catalog_state","loading","playlist_linked",true));fail(state);}

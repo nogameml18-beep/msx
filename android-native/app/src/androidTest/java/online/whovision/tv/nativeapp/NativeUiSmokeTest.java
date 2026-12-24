@@ -48,6 +48,7 @@ public final class NativeUiSmokeTest {
     private volatile boolean claimedFreshProfile=false;
     private final java.util.concurrent.atomic.AtomicInteger artworkRequests=new java.util.concurrent.atomic.AtomicInteger();
     private volatile String lastFixtureRoute="";
+    private volatile String fixtureInstallationProof="";
 
     @Before public void setup() {
         instrumentation=InstrumentationRegistry.getInstrumentation();
@@ -91,8 +92,15 @@ public final class NativeUiSmokeTest {
     private JSONObject fixture(String path,JSONObject b,String bearer) throws Exception {
         lastFixtureRoute=path;
         if(path.equals("/api/android/device/session")){
-            assertNotNull(b);assertEquals("open",b.optString("action"));
-            if(macOpens.incrementAndGet()>1)throw new NativeApi.ApiError(409,"session_active");
+            assertNotNull(b);String proof=b.optString("installation_proof");
+            assertTrue("Installation proof must be present",NativeApi.BEARER.matcher(proof).matches());
+            if("bind_installation".equals(b.optString("action"))){
+                assertEquals(TOKEN,b.optString("token"));assertEquals(fixtureInstallationProof,proof);
+                return NativeApi.json("ok",true);
+            }
+            assertEquals("open",b.optString("action"));
+            if(macOpens.incrementAndGet()==1)fixtureInstallationProof=proof;
+            else if(!fixtureInstallationProof.equals(proof))throw new NativeApi.ApiError(409,"session_active");
             return NativeApi.json("token",TOKEN,"mac",b.getString("native_mac"),"code","ABCDEF1234");
         }
         if(path.equals("/api/device/status")){
@@ -397,6 +405,32 @@ public final class NativeUiSmokeTest {
         // Controlled fixture: no real account, no real stream.
         assertNull("Unhandled fixture contract",failure.get());
     }
+    @Test public void reopenedActivityRecoversWithDurableInstallationProof() {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        assertEquals(1,macOpens.get());
+        NativeTokenStore fresh=new NativeTokenStore(target);
+        assertEquals(TOKEN,fresh.read());
+        assertEquals(fixtureInstallationProof,fresh.installationProof());
+        instrumentation.runOnMainSync(activity::finish);
+        instrumentation.waitForIdleSync();
+        activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        assertTrue("Normal reopening retains the bearer",ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        assertEquals(1,macOpens.get());
+        instrumentation.runOnMainSync(activity::finish);
+        instrumentation.waitForIdleSync();
+        fresh.discardBearer();
+        assertEquals("",new NativeTokenStore(target).read());
+        assertEquals(fixtureInstallationProof,new NativeTokenStore(target).installationProof());
+        activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        assertTrue("Authorized device reopens without portal or credentials",
+            ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        assertEquals(2,macOpens.get());
+        assertEquals(TOKEN,new NativeTokenStore(target).read());
+        assertNull("Fixture transport must accept recovery",failure.get());
+    }
+
     @Test public void activationClockRefreshesTheSameViewAndPreservesForm() throws Exception {
         assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),28000));
         instrumentation.runOnMainSync(()->{try{
