@@ -160,6 +160,32 @@ class PremiumResellerUi(unittest.TestCase):
 class ClientDetailRealApi(unittest.TestCase):
     setUp=fixture.ApiTests.setUp
     tearDown=fixture.ApiTests.tearDown
+    def test_auto_trial_appears_in_open_panel_without_reload(self):
+        origin=f'http://127.0.0.1:{self.http.server_port}'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
+            page=browser.new_page(viewport=dict(width=390,height=844))
+            page.goto(origin+'/admin')
+            page.locator('#email').fill('admin@example.invalid')
+            page.locator('#password').fill(server.PASSWORD)
+            page.locator('#loginForm button').click()
+            expect(page.locator('.metrics')).to_be_visible()
+            response=page.request.post(origin+'/api/admin/provider',data=dict(action='add',url='http://good.example.invalid'))
+            self.assertEqual(response.status,200,response.text())
+            page.locator('[data-nav=clients]').click()
+            device=page.request.post(origin+'/api/device/register',data={}).json()
+            provider=server.CATALOG_V3.provider.config()['code']
+            response=page.request.post(origin+'/api/device/provider/connect',data=dict(token=device['token'],
+                provider=provider,username='alice',password='fixture'))
+            self.assertEqual(response.status,202,response.text())
+            card=page.locator('.client').filter(has_text=device['mac'])
+            expect(card).to_contain_text('Teste grátis',timeout=10000)
+            expect(card.locator('.clientStatus')).to_have_text('Ativo')
+            card.get_by_role('button',name='Editar cliente').click()
+            expect(page.locator('#detailIdentity')).to_contain_text('Teste grátis')
+            expect(page.locator('#detailIdentity').get_by_role('button',name='Alterar vencimento')).to_be_visible()
+            browser.close()
+
     def test_contact_and_catalog_form_preserve_license_and_use_existing_api(self):
         origin=f'http://127.0.0.1:{self.http.server_port}'
         with sync_playwright() as pw:

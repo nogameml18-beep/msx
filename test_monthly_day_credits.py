@@ -96,6 +96,17 @@ class MonthlyDayCredits(unittest.TestCase):
         with self.db:self.db.execute("UPDATE client_meta SET category='annual' WHERE code=?",(CODE,))
         with self.assertRaises(ValueError):credits.monthly_expiry_quote(self.db,CODE,START,'2026-07-01',NOW,1)
 
+    def test_trial_extension_converts_only_extra_days_to_paid(self):
+        self.grant()
+        with self.db:self.db.execute("UPDATE client_meta SET category='trial' WHERE code=?",(CODE,))
+        shorter=self.apply(START,'2026-06-29','trial-shorten-fixture')
+        self.assertEqual(shorter['available_days'],30)
+        self.assertEqual(self.db.execute('SELECT category FROM client_meta WHERE code=?',(CODE,)).fetchone()[0],'trial')
+        changed=self.apply(shorter['expires'],'2026-07-01','trial-extend-fixture1')
+        self.assertEqual((changed['charged_days'],changed['available_days']),(2,28))
+        self.assertEqual(self.db.execute('SELECT category FROM client_meta WHERE code=?',(CODE,)).fetchone()[0],'monthly')
+        self.assertTrue(self.apply(shorter['expires'],'2026-07-01','trial-extend-fixture1')['replayed'])
+
     def test_quote_mismatch_cannot_debit_or_change_expiry(self):
         self.grant()
         with self.assertRaises(ValueError):
