@@ -67,7 +67,10 @@ public class NativeSettingsTest {
         NativeApi.Session s=session();String mac="02:A1:B2:C3:D4:E5";
         NativeApi api=new NativeApi((path,body,bearer)->{
             assertNull(bearer);
-            if(path.endsWith("/parental")){assertEquals("change",body.getString("action"));assertEquals("1234",body.getString("pin"));assertEquals("5678",body.getString("new_pin"));return NativeApi.json("configured",true,"enabled",true);}
+            if(path.endsWith("/parental")){
+                if("unlock".equals(body.getString("action"))){assertEquals("1234",body.getString("pin"));assertEquals(REV,body.getString("version"));return NativeApi.json("configured",true,"enabled",true,"grant","ggggggggggggggggggggggggggggggggggggggggggg","expires_in",300);}
+                if("lock".equals(body.getString("action")))return NativeApi.json("configured",true,"enabled",true);
+                assertEquals("change",body.getString("action"));assertEquals("1234",body.getString("pin"));assertEquals("5678",body.getString("new_pin"));return NativeApi.json("configured",true,"enabled",true);}
             assertEquals("/api/android/device/recovery",path);assertEquals(mac,body.getString("native_mac"));
             if("prepare".equals(body.getString("action"))){assertEquals(TOKEN,body.getString("token"));assertEquals(3,body.length());return NativeApi.json("recovery_code","ABCD-EFGH-IJKL-MNOP","expires_at",System.currentTimeMillis()/1000+2000);}
             assertEquals("ABCD-EFGH-IJKL-MNOP",body.getString("recovery_code"));assertEquals(3,body.length());return NativeApi.json("token",TOKEN,"code",CODE,"mac",mac);
@@ -76,7 +79,9 @@ public class NativeSettingsTest {
         assertEquals("ABCD-EFGH-IJKL-MNOP",api.recoveryPrepare(s,mac).getString("recovery_code"));
         assertEquals(TOKEN,api.recoveryRestore(mac,"ABCD-EFGH-IJKL-MNOP"));
         try{api.parental(s,"change","12","5678");fail("invalid PIN");}catch(java.io.IOException expected){}
-        try{api.parental(s,"unlock","1234",null);fail("preview must remain family filtered");}catch(java.io.IOException expected){}
+        assertTrue(s.parentalFilter());
+        api.parental(s,"unlock","1234",null);assertTrue(s.parentalUnlocked());assertFalse(s.parentalFilter());
+        api.parental(s,"lock",null,null);assertFalse(s.parentalUnlocked());assertTrue(s.parentalFilter());
     }
     @Test public void detailsAndGlobalLookupUseRealScopedReferences()throws Exception {
         NativeApi.Session s=session();

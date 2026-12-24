@@ -58,7 +58,7 @@ final class NativeParity {
                     "timeout", "dns", "ssl", "connection", "host_busy", "incomplete",
                     "unsupported_encoding", "api_unsupported", "import_failed",
                     "empty_catalog")
-                || http == 406 || http == 408 || http == 429 || http >= 500 || http == 0) {
+                || http == 403 || http == 404 || http == 406 || http == 408 || http == 429 || http >= 500 || http == 0) {
             String detail;
             if ("upstream_429".equals(code) || http == 429) {
                 detail = "O provedor limitou as tentativas agora (HTTP 429). Aguarde um pouco. ";

@@ -135,7 +135,9 @@ public final class NativeMainActivity extends Activity {
         LinearLayout.LayoutParams eyeP=new LinearLayout.LayoutParams(dp(56),dp(54));eyeP.leftMargin=dp(8);
         passRow.addView(eye,eyeP);form.addView(passRow);gap(form,12);
         message=text(state,15,MUTED,false);message.setGravity(Gravity.CENTER);form.addView(message);gap(form,12);
-        Button submit=button("Entrar",true,()->providerLogin(provider,username,password,submit));
+        Button[] submitRef=new Button[1];
+        Button submit=button("Entrar",true,()->providerLogin(provider,username,password,submitRef[0]));
+        submitRef[0]=submit;
         form.addView(submit,new LinearLayout.LayoutParams(-1,dp(56)));gap(form,10);
         form.addView(button("Já tenho acesso neste aparelho",false,()->connect(true)));gap(form,8);
         form.addView(button("Recuperar acesso",false,this::recoveryRestoreDialog));gap(form,14);
@@ -147,7 +149,7 @@ public final class NativeMainActivity extends Activity {
     private void providerLogin(EditText provider,EditText username,EditText password,Button submit){
         if(busy||session!=null)return;
         String code=provider.getText().toString().trim();
-        String user=username.getText().toString();
+        String user=username.getText().toString().trim();
         String pass=password.getText().toString();
         if(code.isEmpty()){message.setText("Informe o código do provedor ou o DNS da sua lista.");provider.requestFocus();return;}
         if(user.trim().isEmpty()){message.setText("Informe o usuário da sua lista.");username.requestFocus();return;}
