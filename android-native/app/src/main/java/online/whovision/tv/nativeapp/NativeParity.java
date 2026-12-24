@@ -257,27 +257,30 @@ final class NativeParity {
             && navItemWidthDp(widthDp, tv) >= 44;
     }
 
-    // ---- Header geometry: logo + relógio + busca + config + avatar ----
-    /** Logo size that leaves room for clock + 3 icon buttons at 320dp
-     *  (the old 22sp logo ellipsized against a 58dp clock + 3x46dp). */
+    // ---- Header geometry: logo esquerda, busca + avatar direita ----
+    /** Reference header (Frente A): logomarca a esquerda, busca e
+     *  avatar a direita; relogio+data so na TV, Configuracoes no menu
+     *  do avatar. Sem relogio/botao extra no celular, a logo volta a
+     *  ser grande sem cortar em 320dp. */
     static int headerLogoSp(int widthDp, boolean tv) {
         if (tv) return 32;
-        return widthDp < 350 ? 19 : widthDp < 430 ? 21 : 25;
+        return widthDp < 350 ? 22 : widthDp < 430 ? 24 : 28;
     }
     static int headerButtonDp(int widthDp, boolean tv) {
         if (tv) return 56;
-        return widthDp < 350 ? 38 : 42;
+        return widthDp < 350 ? 40 : 44;
     }
+    /** Clock only on TV; 0 on mobile (never squeezed beside the logo). */
     static int headerClockWidthDp(int widthDp, boolean tv) {
-        if (tv) return 190;
-        return widthDp < 350 ? 42 : 48;
+        return tv ? 190 : 0;
     }
     /** Conservative header fit: logo estimate (9 glyphs, 0.62em) +
-     *  clock + 3 buttons + 3 gaps of 6dp inside the 28dp root padding. */
+     *  clock (TV) + 2 buttons (busca/avatar) + gaps inside the 28dp
+     *  root padding. */
     static boolean headerFits(int widthDp, boolean tv) {
         double logo = 9 * headerLogoSp(widthDp, tv) * 0.62;
         double total = logo + headerClockWidthDp(widthDp, tv)
-            + 3.0 * headerButtonDp(widthDp, tv) + 18;
+            + 2.0 * headerButtonDp(widthDp, tv) + (tv ? 12 : 6);
         return total <= widthDp - 28;
     }
 
@@ -299,6 +302,15 @@ final class NativeParity {
         if (heightDp > 0) capped = Math.min(capped,
             Math.max(330, (int) Math.round(heightDp * 0.60)));
         return capped;
+    }
+
+    /** Hero art box: 16:9 pela largura, ancorada no topo do hero e
+     *  nunca mais alta que o hero. Backdrop 16:9 preenche a largura
+     *  inteiro (sem crop); capa 2:3 fica inteira e centrada na caixa.
+     *  No retrato sobra faixa de degrade abaixo para titulo/acoes. */
+    static int heroArtHeightDp(int widthDp, int heightDp, boolean tv) {
+        int byWidth = (int) Math.round(Math.max(widthDp, 280) * 9.0 / 16.0);
+        return Math.min(byWidth, heroHeightDp(widthDp, heightDp, tv));
     }
 
     // ---- Details synopsis: never an infinite "carregando" ----

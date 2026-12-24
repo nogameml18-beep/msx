@@ -88,6 +88,22 @@ embutido na lista (hoje preview é arte + EPG; o vídeo abre no fullscreen),
 homologação em aparelhos físicos (Fire OS 5/API 22, Android TV, celular),
 build/assinatura de loja e validação do PiP/qualidade com fontes reais.
 
+## Réplica Frente A (login / perfis / Home)
+
+Login premium com logomarca grande centralizada, Provedor/Usuário/Senha,
+chip do MAC fixo com "Copiar" visível e rodapé discreto Já tenho
+acesso/Recuperar (alcançável no D-pad, IME próximo/pronto). Pós-login
+"Quem vai assistir?" com logomarca no topo, avatares grandes, Adicionar
+tracejado e Gerenciar perfis. Home: header com logo à esquerda e
+busca+avatar à direita (relógio só na TV; Configurações no menu do
+avatar), hero full-bleed com arte inteira ancorada no topo (sem crop),
+badge do rank real + Filme/Série, título, ano · categoria, Assistir em
+destaque/Detalhes/coração e dots do carrossel; Continuar paisagem com
+T:E real do progresso, faltam min e barra; Top 10 Filmes + Séries com
+número só vazado em coluna reservada; nav de 6 destinos sempre visível.
+O badge não diz "da semana": o ranking do backend não é contagem
+semanal, e dado fictício não entra.
+
 ## Fase 4: experiência Cinema Premium
 
 A interface ganhou Hero cinematográfico com gradiente leve e ações reais,

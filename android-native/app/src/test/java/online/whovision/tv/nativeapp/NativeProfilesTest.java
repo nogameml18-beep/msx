@@ -38,6 +38,25 @@ public class NativeProfilesTest {
         try{NativeProfiles.requireNoConflict(NativeApi.json("conflicts",new JSONArray().put(new JSONObject())));fail("conflict ignored");}catch(java.io.IOException expected){}
     }
 
+    @Test public void progressKeepsRealSeasonEpisodeForContinue()throws Exception{
+        // Card Continuar "T2:E5": T:E real gravado no value do
+        // progresso volta como _season/_episode; sem T:E, nada inventado.
+        JSONObject row=NativeApi.json("kind","episode","seq",9);
+        NativeProfiles c=cloud(new JSONArray().put(profile("ana","Ana")).put(
+            NativeApi.json("kind","progress","profile","ana","key",KEY,"updated_at",100L,
+                "value",NativeApi.json("position",600,"duration",2400,"completed",false,"season",2,"episode",5),
+                "item",row)));
+        JSONObject item=c.items("progress","ana").getJSONObject(0);
+        assertEquals(2,item.getInt("_season"));
+        assertEquals(5,item.getInt("_episode"));
+        assertEquals("T2:E5",NativeParity.episodeLabel(item.getInt("_season"),item.getInt("_episode")));
+        NativeProfiles plain=cloud(new JSONArray().put(profile("ana","Ana")).put(
+            NativeApi.json("kind","progress","profile","ana","key",KEY,"updated_at",100L,
+                "value",NativeApi.json("position",600,"duration",2400,"completed",false),
+                "item",NativeApi.json("kind","movie","seq",3))));
+        assertFalse(plain.items("progress","ana").getJSONObject(0).has("_season"));
+    }
+
     @Test public void pickerCacheKeepsOnlyProfileRecords()throws Exception{
         JSONObject item=NativeApi.json("kind","movie","seq",4,"name","Filme");
         NativeProfiles c=cloud(new JSONArray().put(profile("ana","Ana")).put(favorite(item)));
