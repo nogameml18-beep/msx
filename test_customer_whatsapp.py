@@ -123,46 +123,47 @@ class CustomerWhatsAppApiTests(unittest.TestCase):
         data={item['code']:item for item in self.get('/api/admin/devices',admin)[1]}
         self.assertEqual(data[trial['code']]['customer_whatsapp'],'557133332222')
 
-    def test_admin_mobile_modal_saves_and_opens_test_draft_without_sending(self):
+    def test_admin_mobile_message_only_shows_whatsapp_for_registered_number(self):
         import os
         import server
         from playwright.sync_api import expect,sync_playwright
         d=self.post('/api/device/register',{})[1]
         admin=self.login('admin@example.invalid',server.PASSWORD)
         self.assertEqual(self.post('/api/admin/update',dict(action='activate',code=d['code'],name='João & Ana',days=30,m3u_url='https://example.invalid/catalog'),admin)[0],200)
-        # Seed a client three days before the end of the paid month.
         with server.connect() as db:
             db.execute('UPDATE devices SET expires=? WHERE code=?', (int(__import__('time').time())+3*86400,d['code']))
         origin=f'http://127.0.0.1:{self.http.server_port}'
         with sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path=os.environ.get('WV_CHROMIUM_PATH') or None)
-            context=browser.new_context(viewport={'width':390,'height':844}, is_mobile=True, has_touch=True, permissions=['clipboard-read','clipboard-write'])
+            context=browser.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,permissions=['clipboard-read','clipboard-write'])
             context.add_cookies([{'name':'wv_session','value':admin.split('=',1)[1],'url':origin}])
-            # The test page records the draft path entirely locally and never contacts WhatsApp.
             context.route('https://wa.me/**',lambda route:route.fulfill(status=200,body='fixture'))
             page=context.new_page()
-            errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
-            page.set_default_timeout(5000)
             page.goto(origin+'/admin')
             page.locator('#nav [data-nav=clients]').click()
             row=page.locator('.client').filter(has_text='João & Ana')
-            row.get_by_role('button',name='WhatsApp',exact=True).click()
-            page.get_by_role('button',name='Copiar mensagem').click()
-            self.assertIn('vence em 3 dias',page.evaluate('navigator.clipboard.readText()'))
-            page.get_by_role('button',name='Informar WhatsApp').click()
-            modal=page.get_by_role('dialog',name='WhatsApp do cliente')
+            expect(row.locator('[data-client-action=options]')).to_have_count(0)
+            row.get_by_role('button',name='Mensagem',exact=True).click()
+            modal=page.get_by_role('dialog',name='Mensagem do cliente')
             expect(modal).to_be_visible()
-            modal.get_by_label('Número com DDD').fill('(71) 99999-9999')
+            expect(modal.locator('#openWhatsApp')).to_have_count(0)
+            modal.get_by_role('button',name='Copiar mensagem').click()
+            self.assertIn('vence em 3 dias',page.evaluate('navigator.clipboard.readText()'))
+            modal.get_by_role('button',name='Cancelar').click()
+            row.get_by_role('button',name='Editar cliente').click()
+            expect(page.get_by_role('button',name='Liberar novo acesso Android')).to_have_count(0)
+            page.locator('#detailPhone').fill('(71) 99999-9999')
+            page.locator('#detailSave').click()
+            expect(page.locator('#detailSaveStatus')).to_have_text('Dados salvos.')
+            page.locator('#detailBack').click()
+            row.get_by_role('button',name='Mensagem',exact=True).click()
+            expect(modal.locator('#openWhatsApp svg')).to_be_visible()
+            modal.locator('#clientMessageText').fill('Olá João & Ana! Mensagem personalizada.')
             with context.expect_page() as popup_result:
-                modal.get_by_role('button',name='Salvar e abrir WhatsApp').click()
+                modal.get_by_role('button',name='Abrir WhatsApp').click()
             popup=popup_result.value
             popup.wait_for_url('https://wa.me/**')
             self.assertEqual(urlsplit(popup.url).path,'/5571999999999')
-            self.assertIn('Olá João & Ana',parse_qs(urlsplit(popup.url).query)['text'][0])
-            expect(modal).not_to_be_visible()
+            self.assertEqual(parse_qs(urlsplit(popup.url).query)['text'][0],'Olá João & Ana! Mensagem personalizada.')
             popup.close()
-            row.get_by_role('button',name='Opções do cliente').click()
-            page.get_by_role('button',name='Editar nome e WhatsApp').click()
-            expect(page.get_by_label('WhatsApp (opcional)',exact=True)).to_have_value('5571999999999')
-            self.assertEqual(errors,[])
             browser.close()

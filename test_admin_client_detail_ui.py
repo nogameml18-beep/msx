@@ -286,3 +286,37 @@ class ClientDetailRealApi(unittest.TestCase):
             self.assertEqual(len(history['rows']),1)
             self.assertEqual(history['rows'][0]['amount_days'],-1)
             browser.close()
+
+    def test_lists_opens_manager_and_reveals_authorized_fields(self):
+        origin=f'http://127.0.0.1:{self.http.server_port}'
+        url='https://example.invalid/list?username=fixture%2Buser&password=fixture%26secret'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
+            page=browser.new_page(viewport=dict(width=390,height=844))
+            d=page.request.post(origin+'/api/device/register',data={}).json()
+            jobs=server.CATALOG_V3
+            job=jobs.add_playlist(d['code'],'Lista fixture',url)
+            self.assertTrue(jobs.process_one())
+            page.goto(origin+'/admin')
+            page.locator('#email').fill('admin@example.invalid')
+            page.locator('#password').fill(server.PASSWORD)
+            page.locator('#loginForm button').click()
+            expect(page.locator('.metrics')).to_be_visible()
+            page.locator('[data-nav=clients]').click()
+            row=page.locator('.client')
+            self.assertNotIn('fixture&secret',page.locator('body').inner_text())
+            row.get_by_role('button',name='Listas',exact=True).click()
+            modal=page.get_by_role('dialog',name='Gerenciamento de listas')
+            expect(modal).to_be_visible()
+            expect(modal.locator('#newListUrl')).to_have_count(0)
+            expect(modal.locator('#clientPlaylists')).to_contain_text('Lista fixture')
+            source=modal.locator('[data-access-body]')
+            expect(source).to_contain_text(url,timeout=10000)
+            expect(source).to_contain_text('fixture+user')
+            expect(source).to_contain_text('fixture&secret')
+            expect(source).to_contain_text('https://example.invalid')
+            self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+            modal.get_by_role('button',name='Cancelar').click()
+            self.assertNotIn('fixture&secret',page.locator('body').inner_text())
+            self.assertNotIn('fixture&amp;secret',page.locator('body').inner_html())
+            browser.close()
