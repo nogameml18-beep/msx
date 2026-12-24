@@ -1388,10 +1388,13 @@ class ApiTests(unittest.TestCase):
         st,p,_=self.post(path,{'action':'preview',**selection},r)
         self.assertEqual(st,200)
         selected=[{k:p['rows'][0][k] for k in ('owner','revision')}]
+        # Validação antes de enfileirar: destino que recusa o mesmo
+        # usuário/senha nem entra na fila e a lista atual não muda.
         st,batch,_=self.post(path,{'action':'enqueue',**selection,'selected':selected},r)
-        self.assertEqual(st,202);self.assertTrue(server.CATALOG_V3.process_one())
-        status=self.post(path,{'action':'status','group_id':group,'jobs':batch['jobs']},r)[1]
-        self.assertEqual(status['jobs'][0]['state'],'failed')
+        self.assertEqual(st,400,batch)
+        self.assertFalse(batch['validated'])
+        self.assertNotIn('password',json.dumps(batch))
+        self.assertFalse(server.CATALOG_V3.process_one())
         self.assertEqual(server.CATALOG_V3.direct_source(code),current)
 
     def test_dns_connection_probe_is_scoped_and_read_only(self):

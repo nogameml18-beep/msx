@@ -14478,6 +14478,49 @@ def migration_scope(c,identity,group):
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code""") if groups is None or r['owner'] in groups}
     return config,devices
 
+def dns_migration_rows(c,identity,group,data):
+    """Linhas migráveis (lote por DNS ou um cliente), sem credencial.
+
+    Com ``code`` é a ficha do cliente: só o DNS de destino é escolhido e
+    cada lista dele aparece com o DNS atual. Sem ``code`` é o lote
+    clássico origem→destino. O destino precisa estar cadastrado e ativo
+    na revenda dona de cada lista; lista já no destino não é elegível.
+    """
+    config,devices=migration_scope(c,identity,group)
+    new_id=data.get('new_id')
+    if type(new_id) is not int:raise ValueError('Escolha o DNS de destino')
+    new=next((r for r in config['servers'] if r['id']==new_id and r['enabled']),None)
+    if not new:raise ValueError('DNS de destino indisponível: cadastre e ative o servidor antes de migrar')
+    code=data.get('code')
+    if code is not None:
+        if not isinstance(code,str) or code not in devices:
+            raise PermissionError('Cliente não autorizado')
+        rows,unknown=CATALOG_V3.client_migration_inventory(code,new['url'])
+        unknown+=1 if devices[code]['has_legacy_playlist'] else 0
+    else:
+        old_id=data.get('old_id')
+        if type(old_id) is not int or old_id==new_id:raise ValueError('Escolha dois DNS diferentes')
+        old=next((r for r in config['servers'] if r['id']==old_id),None)
+        if not old:raise ValueError('DNS de origem indisponível')
+        rows,unknown=CATALOG_V3.migration_inventory(devices,old['url'],new['url'])
+        unknown+=sum(1 for r in devices.values() if r['has_legacy_playlist'])
+    by_group={}
+    for row in rows:
+        owner=devices[row['device']]['owner']
+        if owner not in by_group:
+            try:
+                servers=credits.provider_config(c,owner)['servers'] if owner else CATALOG_V3.provider.config()['servers']
+                by_group[owner]=any(x['enabled'] and x['url']==new['url'] for x in servers)
+            except ValueError:by_group[owner]=False
+        row['group']=owner;row['destination']=new['url']
+        row['destination_label']=new.get('label') or new['url']
+        row['eligible']=bool(by_group[owner] and not row['pending'] and not row['same_dns'])
+        row['reason']=('importação em andamento' if row['pending'] else
+                       'já está neste DNS' if row['same_dns'] else
+                       '' if by_group[owner] else 'destino não cadastrado/ativo na revenda do cliente')
+        row['customer']=devices[row['device']]['name'] or row['device']
+    return config,devices,rows,unknown,new
+
 def dns_usage(c,identity,group):
     config,devices=migration_scope(c,identity,group)
     usage=CATALOG_V3.dns_usage(devices,config['servers'])
@@ -18550,42 +18593,51 @@ class Handler(BaseHTTPRequestHandler):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo indisponível'})
                 group=d.get('group_id');action=d.get('action')
                 if type(group) is not int or not 0<=group<=2**63-1:raise ValueError('Revenda inválida')
-                if action not in ('preview','enqueue','status'):raise ValueError('Ação inválida')
-                with connect() as c:
-                    c.execute('BEGIN IMMEDIATE' if action=='enqueue' else 'BEGIN')
-                    if identity['role']=='reseller' and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone():return self.send(401,{'error':'Sessão inválida'})
-                    config,devices=migration_scope(c,identity,group)
-                    if action=='status':
-                        jobs=d.get('jobs')
-                        if not isinstance(jobs,list) or not 1<=len(jobs)<=10:raise ValueError('Lote inválido')
-                        results=[]
-                        for job in jobs:
-                            if not isinstance(job,dict) or not isinstance(job.get('owner'),str) or not isinstance(job.get('id'),str):raise ValueError('Operação inválida')
-                            if job['owner'].split(':',1)[0] not in devices:raise PermissionError('Lista não autorizada')
-                            result=CATALOG_V3.status(job['owner'],job['id'])
-                            if not result:raise ValueError('Operação não encontrada')
-                            results.append({k:result[k] for k in ('id','owner','state','count','message')})
-                        return self.send(200,{'jobs':results})
-                    old_id=d.get('old_id');new_id=d.get('new_id')
-                    if type(old_id) is not int or type(new_id) is not int or old_id==new_id:raise ValueError('Escolha dois DNS diferentes')
-                    old=next((r for r in config['servers'] if r['id']==old_id),None)
-                    new=next((r for r in config['servers'] if r['id']==new_id and r['enabled']),None)
-                    if not old or not new:raise ValueError('DNS de origem ou destino indisponível')
-                    rows,unknown=CATALOG_V3.migration_inventory(devices,old['url'],new['url'])
-                    unknown+=sum(1 for r in devices.values() if r['has_legacy_playlist'])
-                    by_group={}
-                    for row in rows:
-                        owner=devices[row['device']]['owner']
-                        if owner not in by_group:
-                            try:
-                                servers=credits.provider_config(c,owner)['servers'] if owner else CATALOG_V3.provider.config()['servers']
-                                by_group[owner]=any(x['enabled'] and x['url']==new['url'] for x in servers)
-                            except ValueError:by_group[owner]=False
-                        row['group']=owner;row['destination']=new['url'];row['eligible']=by_group[owner] and not row['pending']
-                        row['customer']=devices[row['device']]['name'] or row['device']
-                    if action=='preview':
-                        public=[{k:r[k] for k in ('owner','revision','device','mode','name','customer','pending','eligible','group')} for r in rows]
-                        return self.send(200,{'total':len(rows),'eligible':sum(r['eligible'] for r in rows),'unknown':unknown,'rows':public[:500],'truncated':len(rows)>500})
+                if action not in ('preview','enqueue','status','client'):raise ValueError('Ação inválida')
+                def check_reseller(c):
+                    if identity['role']=='reseller' and not c.execute('SELECT 1 FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone():
+                        raise PermissionError('Sessão inválida')
+                if action=='client':
+                    # Ficha do cliente: DNS cadastrados da revenda dona e
+                    # listas atuais (só origem, sem usuário/senha).
+                    code=d.get('code')
+                    if not isinstance(code,str) or not code:raise ValueError('Cliente inválido')
+                    with connect() as c:
+                        c.execute('BEGIN');check_reseller(c)
+                        _config,devices=migration_scope(c,identity,group)
+                        if code not in devices:raise PermissionError('Cliente não autorizado')
+                        owner=devices[code]['owner']
+                        servers=(credits.provider_config(c,owner)['servers'] if owner
+                                 else CATALOG_V3.provider.config()['servers'])
+                        enabled=[x for x in servers if x['enabled']]
+                        probe=enabled[0]['url'] if enabled else 'https://destino.example.invalid'
+                        rows,unknown=CATALOG_V3.client_migration_inventory(code,probe)
+                    return self.send(200,{'code':code,'group_id':owner,
+                        'servers':[{'id':x['id'],'url':x['url'],'label':x.get('label',''),
+                                    'enabled':bool(x['enabled'])} for x in servers],
+                        'unknown':unknown,
+                        'lists':[{k:r[k] for k in ('owner','revision','mode','name','current','pending')}
+                                 for r in rows]})
+                if action=='status':
+                    with connect() as c:
+                        c.execute('BEGIN');check_reseller(c)
+                        _config,devices=migration_scope(c,identity,group)
+                    jobs=d.get('jobs')
+                    if not isinstance(jobs,list) or not 1<=len(jobs)<=10:raise ValueError('Lote inválido')
+                    results=[]
+                    for job in jobs:
+                        if not isinstance(job,dict) or not isinstance(job.get('owner'),str) or not isinstance(job.get('id'),str):raise ValueError('Operação inválida')
+                        if job['owner'].split(':',1)[0] not in devices:raise PermissionError('Lista não autorizada')
+                        result=CATALOG_V3.status(job['owner'],job['id'],progress_detail=True)
+                        if not result:raise ValueError('Operação não encontrada')
+                        # Progresso real da importação (etapa e contagens
+                        # observadas), nunca estimativa inventada.
+                        results.append({k:result.get(k) for k in (
+                            'id','owner','state','count','message','phase',
+                            'processed_items','processed_counts','counts',
+                            'progress_percent','failure_reason','failure_stage')})
+                    return self.send(200,{'jobs':results})
+                def select_batch(c,rows):
                     selected=d.get('selected')
                     if not isinstance(selected,list) or not 1<=len(selected)<=10:raise ValueError('Selecione até 10 listas')
                     candidates={(r['owner'],r['revision']):r for r in rows if r['eligible']}
@@ -18596,10 +18648,45 @@ class Handler(BaseHTTPRequestHandler):
                         if key in seen or key not in candidates:raise ValueError('Lista não autorizada ou alterada; consulte novamente')
                         self.require_mac_password(c,identity,candidates[key]['device'],d)
                         seen.add(key);batch.append(candidates[key])
+                    return batch
+                with connect() as c:
+                    c.execute('BEGIN');check_reseller(c)
+                    _config,_devices,rows,unknown,new=dns_migration_rows(c,identity,group,d)
+                    if action=='preview':
+                        public=[{k:r[k] for k in ('owner','revision','device','mode','name','customer','pending','eligible','group','current','same_dns','reason')} for r in rows]
+                        return self.send(200,{'total':len(rows),'eligible':sum(r['eligible'] for r in rows),'unknown':unknown,'destination':new['url'],'rows':public[:500],'truncated':len(rows)>500})
+                    batch=select_batch(c,rows)
+                # Validação ANTES de enfileirar, fora de qualquer transação:
+                # o destino precisa aceitar o mesmo usuário/senha de cada
+                # lista. Se qualquer uma recusar, nada é enfileirado e
+                # nenhuma lista muda de DNS.
+                if not self.rate(('dns-migration-validate',identity.get('id',0)),20,600):
+                    return self.send(429,{'error':'Limite de validações de migração atingido; aguarde alguns minutos'})
+                validations=[]
+                for row in batch:
+                    try:
+                        validations.append(CATALOG_V3.validate_migration_destination(row))
+                    except Exception as error:
+                        return self.send(400,{'error':'Migração não iniciada: '+str(error)[:300],
+                            'validated':False,'customer':row['customer'],'list':row['name']})
+                    row['validated']=True
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE');check_reseller(c)
+                    # Reconferir escopo/revisão depois da validação de rede:
+                    # o que foi validado é exatamente o que entra na fila.
+                    _config,_devices,rows,_unknown,_new=dns_migration_rows(c,identity,group,d)
+                    fresh={(r['owner'],r['revision']):r for r in rows if r['eligible']}
+                    batch2=[]
+                    for row in batch:
+                        current=fresh.get((row['owner'],row['revision']))
+                        if not current or current['source']!=row['source']:
+                            raise ValueError('Lista alterada durante a validação; consulte novamente')
+                        current['validated']=True;batch2.append(current)
                     CATALOG_V3.migration_allowed=migration_allowed
-                    jobs=CATALOG_V3.enqueue_migration_batch(batch)
+                    jobs=CATALOG_V3.enqueue_migration_batch(batch2)
                     if group:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if identity['role']=='admin' else 'reseller:'+str(group),'Migração DNS enfileirada: '+str(len(jobs))+' listas',now))
-                return self.send(202,{'jobs':jobs})
+                return self.send(202,{'jobs':jobs,'validated':True,
+                    'message':'Destino validado com o mesmo usuário e senha. Reimportando todo o conteúdo; a lista atual só é trocada quando a nova estiver completa.'})
             if path=='/api/admin/provider-test':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
