@@ -49,9 +49,18 @@ check("logoText" in main and "footerLink" in main and "loginField" in main,
       "tela inicial: logomarca grande centralizada, provedor/usuario/senha/MAC, rodape discreto")
 check("setSaveEnabled(false)" in main, "senha nao e salva no estado da tela")
 
-# Home: so Top 10 Filmes + Top 10 Series (+ continuar real)
-check("heroCard" not in main and "DESTAQUE" not in main,
-      "Home sem hero/prateleira extra")
+# Home: Hero real + Top 10 Filmes + Top 10 Series (+ continuar real)
+check("addHero" in main and "hero_candidates" in main,
+      "Home com hero real (hero_candidates/top), sem prateleira extra")
+check("homeNeedsRetry" in main and "fetchHomeKind" in main,
+      "Home retry em refreshing/cache=cold, Filmes e Series isolados")
+check("continueCardVisible" in main and "enrichContinue" in main,
+      "Continuar so com capa/titulo reais (nunca card preto vazio)")
+check("navStacked" in main and "navLabelFits" in parity,
+      "nav inferior icone+rotulo empilhado, Futebol inteiro em 360/390")
+check("DETAILS_TIMEOUT_MS" in main and "Tentar carregar a sinopse" in main
+      and "detailsIo" in main,
+      "detalhes premium com timeout+retry, sem carregando infinito")
 check('"TOP 10 FILMES"' in main and '"TOP 10 SÉRIES"' in main,
       "Home Top 10 Filmes e Series simultaneos")
 check("homeSectionAllowed" in main, "Continuar so com itens reais")
@@ -59,6 +68,9 @@ check("homeSectionAllowed" in main, "Continuar so com itens reais")
 # Top 10 numero so vazado, sem invadir a capa
 check("Paint.Style.STROKE" in rank and "Paint.Style.FILL" not in rank,
       "numero Top 10 so contorno (vazado)")
+check("clipRect" in rank and "rankColumnDp" in main
+      and "setClipChildren(true)" in main,
+      "numero vazado em coluna reservada e clipada, sem invadir capa/titulo")
 
 # Capas inteiras 2:3 sem crop, aquecidas, cache/qualidade
 check("CENTER_CROP" not in main + poster + player, "nenhuma capa com crop")
@@ -76,7 +88,27 @@ for token in ("Inteira", "PiP", "Qualidade", "Programação", "Guia",
               "ASSISTINDO", "panelScrim", "KEYCODE_CHANNEL_UP", "zap("):
     check(token in player, f"fullscreen OSD tem {token}")
 check("supportsPictureInPicture" in manifest, "manifest declara PiP")
-check("sensorLandscape" in manifest, "fullscreen abre na horizontal")
+check('screenOrientation="landscape"' in manifest
+      and "SCREEN_ORIENTATION_LANDSCAPE" in player,
+      "fullscreen abre na horizontal imediato (sem letterbox vertical)")
+check("setUseController(false)" in player and "exo_play_pause" not in player,
+      "OSD unico premium, sem controlador Media3 duplicado")
+check("loadingVisible" in player and "setKeepContentOnPlayerReset(true)" in player,
+      "badge estavel com histerese e zap sem detach prematuro")
+for token in ("Favoritar", "Anterior", "Recarregar", "Diagnóstico", "Zoom"):
+    check(token in player, f"fullscreen OSD tem {token}")
+
+# Catalogo: nunca infinito, cache instantaneo, Ao Vivo limpo
+check("catalogIo" in main and "CATALOG_WATCHDOG_MS" in main and "showCatalogError" in main,
+      "catalogo com executor dedicado, watchdog e erro com causa+retry")
+check("catalogShouldRetry" in parity and "catalogFailure" in parity,
+      "retry unico transiente e causa real do catalogo")
+check("persistFirstPage" in main and "prefetchCatalog" in main and "prefetchNext" in main,
+      "primeira pagina/categorias em cache e prefetch com capas")
+check("liveSecondaryLabel" in main and "liveGuideDialog" in main and "Hoje" in main and "Amanhã" in main,
+      "Ao Vivo titulo uma vez e programacao Hoje/Amanha da lista")
+check("pageStack" in main and "de " in main,
+      "paginacao fixa com faixa/total (sem flutuante)")
 
 # Parental desbloqueio real
 check('"unlock"' in api and "parental_grant" in api,

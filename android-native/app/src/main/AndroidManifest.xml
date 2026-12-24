@@ -42,7 +42,8 @@
             android:exported="false"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
-            android:screenOrientation="sensorLandscape" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboardHidden|uiMode"
+            android:launchMode="singleTop"
+            android:screenOrientation="landscape" />
     </application>
 </manifest>

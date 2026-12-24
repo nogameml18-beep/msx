@@ -16,6 +16,13 @@ final class NativeDisplay {
         // invalid or extremely large measured size.
         return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, ((long) width * 3L + 1L) / 2L));
     }
+    /** Reserved column for the hollow Top 10 rank. The number lives only
+     *  inside this column (clipped), beside the poster — never over the
+     *  cover or the title, including rank 10 and while scrolling. */
+    static int rankColumnDp(int rank, int widthDp, boolean tv) {
+        int base = tv ? (widthDp >= 1300 ? 62 : 52) : (widthDp < 350 ? 36 : 44);
+        return rank >= 10 ? base + (tv ? 22 : 16) : base;
+    }
     static boolean firstGenFire(String manufacturer,String model) {
         return fire(manufacturer,model)&&"AFTM".equalsIgnoreCase(model.trim());
     }

@@ -291,7 +291,60 @@ final class NativeApi {
     }
     static JSONArray family(JSONArray rows){return family(rows,false);}
     static JSONArray family(JSONArray rows,boolean allowAdult){JSONArray result=new JSONArray();for(int i=0;i<rows.length();i++){JSONObject o=rows.optJSONObject(i);if(o!=null&&(allowAdult||!o.optBoolean("adult")))result.put(o);}return result;}
-    static JSONArray ranked(JSONObject payload,String shelf){JSONArray all=family(array(payload,"items"));JSONObject shelves=payload.optJSONObject("shelves");JSONArray refs=shelves==null?null:shelves.optJSONArray(shelf),out=new JSONArray();if(refs==null)return out;for(int i=0;i<refs.length();i++){String id=refs.optString(i);for(int j=0;j<all.length();j++){JSONObject r=all.optJSONObject(j);if(r!=null&&id.equals(r.optString("id",r.optString("seq")))){out.put(r);break;}}}return out;}
+    /** Identity of a home row as the backend shelves reference it
+     *  (item_identity: id when present, else seq). An empty-string id must
+     *  not shadow the seq — grouped M3U series rows can carry id:"" with a
+     *  real seq, and matching only optString("id",seq) made the whole
+     *  Top 10 Séries rail vanish while Filmes rendered. */
+    static String homeIdentity(JSONObject row){
+        if(row==null)return "";
+        for(String key:new String[]{"id","seq","series_id"}){
+            Object value=row.opt(key);
+            if(value==null||value==JSONObject.NULL)continue;
+            String text=String.valueOf(value).trim();
+            if(!text.isEmpty()&&!"null".equals(text))return text;
+        }
+        return "";
+    }
+    static JSONArray ranked(JSONObject payload,String shelf){return ranked(payload,shelf,"");}
+    static JSONArray ranked(JSONObject payload,String shelf,String kind){
+        JSONArray all=family(array(payload,"items"));
+        JSONObject shelves=payload.optJSONObject("shelves");
+        JSONArray refs=shelves==null?null:shelves.optJSONArray(shelf);
+        JSONArray out=new JSONArray();
+        java.util.Set<String> seen=new java.util.HashSet<>();
+        if(refs!=null)for(int i=0;i<refs.length()&&out.length()<10;i++){
+            String ref=refs.optString(i).trim();if(ref.isEmpty())continue;
+            for(int j=0;j<all.length();j++){
+                JSONObject r=all.optJSONObject(j);if(r==null)continue;
+                if(!kind.isEmpty()&&!r.optString("kind").isEmpty()
+                        &&!kind.equals(r.optString("kind")))continue;
+                // Match the reference against every real identity field,
+                // not only the first non-empty one.
+                boolean match=false;
+                for(String key:new String[]{"id","seq","series_id"}){
+                    Object value=r.opt(key);
+                    if(value!=null&&value!=JSONObject.NULL
+                            &&ref.equals(String.valueOf(value).trim())){match=true;break;}
+                }
+                if(match&&seen.add(homeIdentity(r))){out.put(r);break;}
+            }
+        }
+        if(out.length()==0&&"top".equals(shelf)){
+            // Shelves missing/unmatched but the payload carries real rows
+            // of this kind: show the first real titles in catalogue order
+            // rather than an empty rail. Nothing is invented — these are
+            // the authorized items the backend just sent.
+            for(int j=0;j<all.length()&&out.length()<10;j++){
+                JSONObject r=all.optJSONObject(j);if(r==null)continue;
+                if(!kind.isEmpty()&&!kind.equals(r.optString("kind")))continue;
+                String identity=homeIdentity(r);
+                if(identity.isEmpty()||r.optString("name").trim().isEmpty())continue;
+                if(seen.add(identity))out.put(r);
+            }
+        }
+        return out;
+    }
     static JSONArray array(JSONObject data,String... names){for(String name:names){JSONArray a=data.optJSONArray(name);if(a!=null)return a;}return new JSONArray();}
     private static String emptyToNull(String s){return s==null||s.isEmpty()?null:s;}
 }

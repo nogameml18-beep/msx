@@ -29,6 +29,32 @@ public class NativeApiTest {
         JSONArray rows=new JSONArray().put(NativeApi.json("id","2","name","Second")).put(NativeApi.json("id","1","name","First")).put(NativeApi.json("id","3","adult",true));JSONObject payload=NativeApi.json("items",rows,"shelves",NativeApi.json("top",new JSONArray().put("1").put("3").put("2").put("missing")));
         JSONArray ranked=NativeApi.ranked(payload,"top");assertEquals(2,ranked.length());assertEquals("First",ranked.getJSONObject(0).getString("name"));assertEquals("Second",ranked.getJSONObject(1).getString("name"));assertEquals(0,NativeApi.ranked(payload,"hero_candidates").length());
     }
+    @Test public void rankedMatchesSeqWhenSeriesIdIsEmpty() throws Exception {
+        // Grouped M3U series: id:"" with a real seq. Matching only
+        // optString("id", seq) returned "" and emptied Top 10 Séries.
+        JSONArray rows=new JSONArray()
+            .put(NativeApi.json("kind","series","id","","seq",42,"name","Série Real"))
+            .put(NativeApi.json("kind","series","id",77,"seq",43,"name","Outra Série"))
+            .put(NativeApi.json("kind","movie","seq",44,"name","Filme"));
+        JSONObject payload=NativeApi.json("items",rows,"shelves",
+            NativeApi.json("top",new JSONArray().put("42").put("77")));
+        JSONArray ranked=NativeApi.ranked(payload,"top","series");
+        assertEquals(2,ranked.length());
+        assertEquals("Série Real",ranked.getJSONObject(0).getString("name"));
+        assertEquals("Outra Série",ranked.getJSONObject(1).getString("name"));
+    }
+    @Test public void rankedFallsBackToRealRowsWhenShelvesMissing() throws Exception {
+        JSONArray rows=new JSONArray()
+            .put(NativeApi.json("kind","movie","seq",1,"name","Filme"))
+            .put(NativeApi.json("kind","series","seq",2,"name","Série Um"))
+            .put(NativeApi.json("kind","series","seq",2,"name","Série Um dup"))
+            .put(NativeApi.json("kind","series","seq",3,"name","Série Dois"));
+        JSONObject payload=NativeApi.json("items",rows);
+        JSONArray ranked=NativeApi.ranked(payload,"top","series");
+        assertEquals(2,ranked.length());
+        assertEquals("Série Um",ranked.getJSONObject(0).getString("name"));
+        assertEquals(0,NativeApi.ranked(payload,"hero_candidates","series").length());
+    }
     @Test public void mediaMustBeHttpsAndUserAuthorizedWithoutVideoProxy() throws Exception {
         NativeApi.Session s=new NativeApi.Session(TOKEN,status("m3u"));NativeApi api=new NativeApi((path,body,bearer)->{assertEquals("/api/device/catalog/play",path);assertEquals(15,body.getInt("seq"));assertFalse(body.getBoolean("tv_relay"));assertFalse(body.getBoolean("relay_hls"));return NativeApi.json("url","https://media.example.invalid/title.mp4");});assertEquals("https://media.example.invalid/title.mp4",api.authorize(s,NativeApi.json("kind","movie","seq",15)));for(String bad:new String[]{"http://media.example.invalid/title.mp4","https://secret@example.invalid/a","javascript:alert(1)"}){NativeApi a=new NativeApi((p,b,t)->NativeApi.json("url",bad));try{a.authorize(s,NativeApi.json("kind","movie","seq",15));fail("unsafe returned");}catch(java.io.IOException expected){}}
         try{api.authorize(s,NativeApi.json("kind","movie","seq",15,"adult",true));fail("restricted title accepted");}catch(java.io.IOException expected){}
