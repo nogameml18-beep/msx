@@ -42,10 +42,20 @@ final class M3uImportClient {
     private boolean finalized;
 
     static boolean validGrant(String grant) {return grant!=null&&grant.matches("[A-Za-z0-9_-]{43}");}
+    private static final class BackendBusy extends IOException {
+        final long delay;
+        BackendBusy(String header){
+            super("Catálogo processando blocos.");
+            long seconds=1;
+            try{seconds=Long.parseLong(header);}catch(Exception ignored){}
+            delay=Math.max(1,Math.min(5,seconds))*1000;
+        }
+    }
     private JSONObject json(Request request) throws IOException {
         if(cancelled)throw new IOException("Importação cancelada.");
         Call call=backend.newCall(request);activeBackend=call;
         try(Response response=call.execute()){
+            if(response.code()==503 && request.url().encodedPath().endsWith("/chunk"))throw new BackendBusy(response.header("Retry-After"));
             if(!response.isSuccessful())throw new IOException("WhoVision recusou a operação (HTTP "+response.code()+").");
             try{
                 ResponseBody b=response.body();
@@ -70,7 +80,7 @@ final class M3uImportClient {
             ticket=info.getString("ticket");access=info.getString("access");
             url=M3uNetworkPolicy.parse(info.getString("url"));
             chunk=info.getInt("chunk_bytes");maximum=info.getLong("max_bytes");
-            if(url==null||!validGrant(ticket)||!validGrant(access)||chunk<1024||chunk>4*1024*1024||maximum<=0||maximum>2L*1024*1024*1024)
+            if(url==null||!validGrant(ticket)||!validGrant(access)||chunk<1024||chunk>4*1024*1024||maximum<=0||maximum>64L*1024*1024*1024)
                 throw new IOException("Dados da autorização inválidos.");
             return url.host();
         }catch(JSONException invalid){throw new IOException("Autorização inválida.");}
@@ -105,9 +115,20 @@ final class M3uImportClient {
         // Backend blocks are idempotent for the exact last payload. A lost
         // connection may be repeated once; never re-fetch the provider.
         JSONObject reply;
-        try{reply=json(request);}catch(IOException e){
-            if(cancelled||e.getMessage()!=null&&e.getMessage().startsWith("WhoVision recusou"))throw e;
-            reply=json(request);
+        long deadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(4);
+        boolean retryNetwork=true;
+        while(true){
+            if(cancelled)throw new IOException("Importação cancelada.");
+            try{reply=json(request);break;}
+            catch(BackendBusy busy){
+                if(System.nanoTime()>=deadline)throw new IOException("O servidor não conseguiu processar os blocos a tempo.");
+                try{Thread.sleep(busy.delay);}catch(InterruptedException stop){
+                    Thread.currentThread().interrupt();throw new IOException("Importação cancelada.");
+                }
+            }catch(IOException e){
+                if(cancelled||!retryNetwork||e.getMessage()!=null&&e.getMessage().startsWith("WhoVision recusou"))throw e;
+                retryNetwork=false;
+            }
         }
         if(reply.optLong("received",-1)!=offset+data.length)
             throw new IOException("Confirmação de transferência inválida.");
@@ -122,7 +143,7 @@ final class M3uImportClient {
                 if(body==null)throw new IOException("Lista vazia.");
                 long expected=body.contentLength();
                 total=M3uStreaming.transfer(body.byteStream(),expected,maximum,chunk,(offset,data)->{
-                    if(System.nanoTime()-begin>TimeUnit.MINUTES.toNanos(20))
+                    if(System.nanoTime()-begin>TimeUnit.MINUTES.toNanos(60))
                         throw new IOException("Tempo limite de leitura atingido.");
                     push(offset,data);
                     progress.update("Importando pela conexão do aparelho",offset+data.length,expected,0);
