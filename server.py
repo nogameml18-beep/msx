@@ -19270,10 +19270,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403,{'error':'Origem não autorizada'})
         action=d.get('action')
         expected={'remember':{'action','native_mac','token'},'resume':{'action','native_mac'},
-                  'open':{'action','native_mac'},'claim':{'action','native_mac','job','proof'},
+                  'open':{'action','native_mac'},'check':{'action','native_mac'},'claim':{'action','native_mac','job','proof'},
                   'bind_installation':{'action','native_mac','token','installation_proof'}}
         if not isinstance(action,str) or action not in expected or (
-                set(d)!=expected[action] and not (action=='open' and set(d)==expected[action]|{'installation_proof'})):
+                set(d)!=expected[action] and not (action in ('open','check') and set(d)==expected[action]|{'installation_proof'})):
             return self.send(400,{'error':'Dados de sessão inválidos'})
         mac=android_cloud.normalize_native_mac(d.get('native_mac'))
         installation=d.get('installation_proof')
@@ -19309,15 +19309,24 @@ class Handler(BaseHTTPRequestHandler):
                 bind_installation(c,row['code'],row['tokenhash'],row['force_logout_at'])
                 c.execute('UPDATE android_device_cloud SET session_claimed_at=COALESCE(session_claimed_at,?) WHERE device=?',(now,row['code']))
             return self.send(200,{'ok':True},headers={'Cache-Control':'no-store'})
-        if action=='open':
-            ip=self.client_address[0]
-            if (not self.rate(('android-mac-open-ip',ip),30,60) or
-                not self.rate(('android-mac-open',mac),6,60)):
+        if action in ('open','check'):
+            checking=action=='check'
+            ip=self.rate_client_address() if checking else self.client_address[0]
+            # Lightweight read-only polls run every 5s in the foreground;
+            # do not spend the stricter session-claim/rotation budget.
+            if checking:
+                limited=(not self.rate(('android-mac-check-ip',ip),240,60) or
+                         not self.rate(('android-mac-check',mac),16,60))
+            else:
+                limited=(not self.rate(('android-mac-open-ip',ip),30,60) or
+                         not self.rate(('android-mac-open',mac),6,60))
+            if limited:
                 return self.send(429,{'error':'Verifique novamente em instantes'},headers={'Retry-After':'60'})
             catalog=CATALOG_V3
             with connect() as c:
                 if catalog:c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
-                c.execute('BEGIN IMMEDIATE')
+                # No write lock or credential issuance on a status check.
+                c.execute('BEGIN' if checking else 'BEGIN IMMEDIATE')
                 now=int(time.time())
                 row=c.execute("""SELECT d.code,d.expires,d.blocked,d.playlist,d.tokenhash,d.force_logout_at,
                         i.proof_hash AS installation_hash,i.tokenhash AS installation_tokenhash,i.force_logout_at AS installation_logout,
@@ -19352,6 +19361,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:ready=row['playlist']!='[]'
                 if not ready:
                     return self.send(403,{'state':'waiting','message':'Entre com o código do provedor, usuário e senha da sua lista para sincronizar.'})
+                if checking:
+                    # No token, client identifier, provider information or
+                    # catalogue data. Open will repeat every authorization
+                    # check atomically before issuing a session.
+                    return self.send(200,{'state':'ready'},headers={'Cache-Control':'no-store'})
                 bearer=secrets.token_urlsafe(32)
                 tokenhash=digest(bearer)
                 c.execute('UPDATE devices SET tokenhash=?,seen=? WHERE code=?',(tokenhash,now,row['code']))
