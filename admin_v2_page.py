@@ -814,15 +814,87 @@ function bindPlaylistRows(d,list,alive,inline=false){
  list.reloadLists=()=>{lastRows='';read()};
  read();
 }
+async function importLocalM3u(d,name,url,file,apply){
+ const stat=$('operationStatus');
+ let ticket='',finished=false;
+ try{
+  const start=await api('catalog/file-prepare',{code:d.code,name,url,size:file.size,apply_on_device:apply});
+  ticket=start.ticket;
+  const step=start.chunk_bytes;
+  if(typeof ticket!=='string'||!Number.isSafeInteger(step)||step<=0)throw Error('Resposta de upload inválida.');
+  for(let offset=0;offset<file.size;){
+   const end=Math.min(offset+step,file.size);
+   stat.textContent='Enviando arquivo: '+Math.round(offset*100/file.size)+'%';
+   let result=null;
+   for(let attempt=0;attempt<3;attempt++){
+    try{
+     const headers={'Content-Type':'application/octet-stream','X-WV-Upload-Token':ticket,'X-WV-Upload-Offset':String(offset)};
+     const response=await fetch('/api/admin/catalog/file-chunk',{method:'POST',cache:'no-store',credentials:'same-origin',headers,body:file.slice(offset,end)});
+     if(response.status===503&&attempt<2){await new Promise(r=>setTimeout(r,750*(attempt+1)));continue}
+     const body=await response.json().catch(()=>({}));
+     if(!response.ok){const err=Error(body.error||'Falha no envio do bloco (HTTP '+response.status+').');err.final=true;throw err}
+     result=body;break
+    }catch(err){
+     if(err.final||attempt===2)throw err;
+     await new Promise(r=>setTimeout(r,750*(attempt+1)));
+    }
+   }
+   if(!result||result.received!==end)throw Error('A confirmação do bloco não corresponde ao arquivo.');
+   offset=end
+  }
+  stat.textContent='Arquivo recebido. Indexando canais, filmes e séries…';
+  await api('catalog/file-finish',{ticket});finished=true;
+  const deadline=Date.now()+20*60*1000;
+  while(Date.now()<deadline){
+   const status=await api('catalog/file-status',{ticket});
+   if(status.state==='ready')return status;
+   if(status.state==='failed')throw Error(status.message||'Não foi possível importar o arquivo.');
+   await new Promise(r=>setTimeout(r,2000));
+  }
+  throw Error('A importação segue em processamento. Confira as listas do cliente antes de enviar novamente.');
+ }catch(err){
+  if(ticket&&!finished)try{await api('catalog/file-abort',{ticket})}catch(_){}
+  throw err
+ }
+}
+async function prepareNativeM3u(d,name,url,apply){
+ const result=await api('catalog/file-url',{code:d.code,name,url,apply_on_device:apply});
+ const grant=result.grant;
+ if(typeof grant!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(grant))throw Error('Autorização de leitura inválida.');
+ // Only a one-time opaque capability goes into the Android intent, never
+ // the URL itself or the panel/device token. Chrome targets the official APK.
+ const intent='intent://m3u-import?grant='+grant+'#Intent;scheme=whovision;package=online.whovision.tv;end';
+ setTimeout(function(){
+  modal('Ler URL no aplicativo',
+   '<p>O WhoVision vai buscar a URL pela conexão do Android e enviar o catálogo em blocos para o aparelho escolhido. Nenhum arquivo precisa ser selecionado.</p>'+
+   '<p class="subtle">Autorização de uso único por cinco minutos. Use a versão do aplicativo compatível com o leitor por URL.</p>'+
+   '<a class="primary" id="nativeUrlIntent" style="display:block;padding:14px;text-align:center;border-radius:10px;background:#7040c5;color:white;font-weight:700" href="'+esc(intent)+'" rel="noreferrer">Abrir leitor WhoVision</a>'+
+   '<p><button type="button" id="nativeUrlLists">Voltar às listas</button></p>','');
+  $('nativeUrlLists').onclick=function(){if(!refreshDetailLists(d))managePlaylists(d);else $('operation').close()};
+ },0);
+}
 function addClientPlaylist(d){
  modal('Adicionar lista','<p class="subtle">A lista atual continua disponível durante a validação da nova.</p>'+
   field('addedListName','Nome da lista','text','required maxlength="80" autocomplete="off"')+
-  field('addedListUrl','URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"'),
+  field('addedListUrl','URL original M3U (HTTP/HTTPS, TS ou HLS)','url','required maxlength="4000" autocomplete="off" spellcheck="false"')+
+  '<label>Conexão para leitura da URL<select id="addedListMode"><option value="server">Servidor WhoVision (automático)</option><option value="native">Aplicativo Android (conexão do aparelho)</option></select></label>'+
+  '<p class="subtle">Se o servidor do provedor não aceitar a conexão do WhoVision, use a leitura autorizada pelo aplicativo Android. O catálogo fica centralizado para todas as plataformas.</p>'+
+  field('addedListFile','Arquivo M3U (alternativa opcional)','file','accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl"')+
+  '<label style="display:flex;align-items:center;gap:8px"><input style="width:auto;min-height:0" type="checkbox" id="addedListApply"> Usar a nova lista no aparelho após a validação</label>',
   'Adicionar lista',async()=>{
    const name=$('addedListName').value.trim();
    if(!name)throw Error('Informe um nome para a lista.');
    const url=normalizeUrl($('addedListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
-   const result=await api('playlists',{action:'add',code:d.code,name,url});tell('Lista adicionada. A validação foi iniciada.');if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
+   const file=$('addedListFile').files[0],apply=$('addedListApply').checked;
+   if($('addedListMode').value==='native'){
+    if(file)throw Error('Para leitura por URL no Android, não selecione um arquivo.');
+    await prepareNativeM3u(d,name,url,apply);
+   }else if(file){
+    const result=await importLocalM3u(d,name,url,file,apply);
+    tell('Arquivo importado: '+num(result.count)+' itens.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
+   }else{
+    const result=await api('playlists',{action:'add',code:d.code,name,url,...(apply?{apply_on_device:true}:{})});tell('Lista adicionada. A validação foi iniciada.');if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
+   }
   });
  $('addedListUrl').oninput=()=>$('addedListUrl').setCustomValidity('');
 }
