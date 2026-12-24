@@ -42,4 +42,17 @@ public class NativeRecoveryPolicyTest {
     NativeRecoveryPolicy m=new NativeRecoveryPolicy(true,false,true,true,"auto","auto","m3u8");
     assertEquals("web",m.failure(NativeRecoveryPolicy.Fault.DECODE,0).engine);
  }
+ @Test public void vodHttpRetryUsesOnlyOneFreshGrantForTransientOrGoneSource(){
+    for(int status:new int[]{404,410,408,500,502,503,504}){
+        assertTrue("retryable "+status,NativeRecoveryPolicy.retryVodHttp(status,false));
+        assertFalse("bounded "+status,NativeRecoveryPolicy.retryVodHttp(status,true));
+    }
+    for(int status:new int[]{0,400,401,403,406,409,415,422,429}){
+        assertFalse("never retry "+status,NativeRecoveryPolicy.retryVodHttp(status,false));
+        if(status>0)assertTrue(NativeRecoveryPolicy.vodHttpMessage(status).startsWith("HTTP "+status));
+    }
+    assertEquals(90000L,NativeRecoveryPolicy.vodRetryDelayMs("90"));
+    assertEquals(30000L,NativeRecoveryPolicy.vodRetryDelayMs(null));
+    assertEquals(30000L,NativeRecoveryPolicy.vodRetryDelayMs("invalid"));
+ }
 }
