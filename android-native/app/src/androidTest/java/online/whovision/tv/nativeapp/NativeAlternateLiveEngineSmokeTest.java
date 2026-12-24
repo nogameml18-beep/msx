@@ -98,6 +98,7 @@ public class NativeAlternateLiveEngineSmokeTest {
                 // and explicit absence evidence (not an arbitrary exception).
                 boolean unsupported="WEB_UNSUPPORTED".equals(event.errorCode)
                     ||"WEBVIEW_UNAVAILABLE".equals(event.errorCode)
+                    ||("ts".equals(format)&&"WEB_TS_MSE_UNAVAILABLE".equals(event.errorCode))
                     ||(Build.VERSION.SDK_INT<=23&&"WEB_MEDIA_ERROR_4".equals(event.errorCode));
                 assertTrue("Unexpected Web "+format+" error: "+event.errorCode,unsupported);
                 assertFalse(event.isPlaying());assertTrue(event.width<=0);assertTrue(event.height<=0);
