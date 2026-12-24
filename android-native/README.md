@@ -45,6 +45,23 @@ A resolução de dependências e a mesclagem de manifest devem passar com
 minSdk 22 — **não** contornar a exigência de SDK mínimo de dependências com
 `tools:overrideLibrary`.
 
+## Fase 4: experiência Cinema Premium
+
+A interface ganhou Hero cinematográfico com gradiente leve e ações reais,
+logo em dois tons, navegação compacta, pôsteres medidos em 2:3, títulos
+legíveis, Top 10 com números separados e foco de alto contraste. A grade
+nativa de TV possui cursor D-pad determinístico e testes de direção/OK.
+O player Media3 mantém o motor e os controles reais, com cabeçalho, título,
+indicador ao vivo, barra de progresso roxa, foco visível, retrocesso/avanço
+VOD e tela de erro com tentativa explícita.
+
+A nova homologação de reprodução usa um MP4 AVC de 24s, 320×180, formado
+por desenho geométrico original e sem conteúdo de terceiro, armazenado
+exclusivamente no APK de testes. O modo de mídia local é uma função privada
+de instrumentação do build debug; no release permanece a política HTTPS.
+São verificados decodificação e os controles reais do Media3. Isso não
+substitui reprodução de fontes autorizadas em aparelhos físicos.
+
 ## Homologação automatizada da interface
 
 O workflow separado `Android native emulator UI` utiliza emuladores reais

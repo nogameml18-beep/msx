@@ -1,5 +1,5 @@
 sub init()
-    for each id in ["entry","entryTitle","entryMessage","entryCode","entryPin","entryAction","catalog","navigation","categories","catalogTitle","catalogStatus","homePanel","titles","paging","pageHint","selection","selectionTitle","selectionInfo","selectionPlay","selectionFavorite","selectionBack","guidePanel","guideCurrent","guideTimes","guideProgress","guideNext","guideFullButton","dayGuidePanel","dayGuideTitle","dayGuideStatus","dayGuideTabs","dayGuideRows","dayGuideBack","profilePanel","profileList","profileBack","episodePanel","episodeSeriesTitle","episodeStatus","seasonList","episodeHeading","episodeList","episodeRetry","episodeBack","video","heartbeat","progressTimer"]
+    for each id in ["entry","entryTitle","entryMessage","entryCode","entryPin","entryAction","catalog","navigation","categories","catalogTitle","catalogStatus","homePanel","homeHeroArt","homeHeroTitle","homeHeroButton","homeMovies","homeSeries","homeShelfLabel","homeRanks","titles","paging","pageHint","selection","selectionTitle","selectionInfo","selectionPlay","selectionFavorite","selectionBack","guidePanel","guideCurrent","guideTimes","guideProgress","guideNext","guideFullButton","dayGuidePanel","dayGuideTitle","dayGuideStatus","dayGuideTabs","dayGuideRows","dayGuideBack","profilePanel","profileList","profileBack","episodePanel","episodeSeriesTitle","episodeStatus","seasonList","episodeHeading","episodeList","episodeRetry","episodeBack","video","heartbeat","progressTimer"]
         m[id] = m.top.findNode(id)
     end for
     m.top.backgroundColor = "0x090810FF"
@@ -7,6 +7,10 @@ sub init()
     m.navigation.observeField("itemSelected","onNavigation")
     m.categories.observeField("itemSelected","onCategory")
     m.titles.observeField("itemSelected","onTitle")
+    m.homeMovies.observeField("buttonSelected","onHomeMovies")
+    m.homeSeries.observeField("buttonSelected","onHomeSeries")
+    m.homeHeroButton.observeField("buttonSelected","onHomeHero")
+    m.homeRanks.observeField("itemSelected","onHomeRank")
     m.paging.observeField("buttonSelected","onPage")
     m.selectionPlay.observeField("buttonSelected","onPlay")
     m.selectionFavorite.observeField("buttonSelected","onFavorite")
@@ -29,6 +33,11 @@ sub init()
     m.serial = 0
     m.busy = false
     m.kind = ""
+    m.homeKind="movie"
+    m.homeRows=[]
+    m.homeHero=invalid
+    m.homeFocus=-1
+    m.homeCache={}
     m.cursor = 0
     m.nextCursor = invalid
     m.history = []
@@ -123,6 +132,12 @@ sub onApiResult()
             showEntry(result.message)
         else if m.screen = "entry"
             showEntry(result.message)
+        else if result.action="home" and m.kind=""
+            if m.homeRows.Count()>0
+                m.homeShelfLabel.text="Seleção preservada • atualização indisponível"
+            else
+                m.homeShelfLabel.text="Seleção indisponível • tente novamente"
+            end if
         else if result.action = "play" and m.screen = "selection"
             m.selectionInfo.text = result.message
         else if (result.action = "cloud" or result.action = "favorite") and m.screen = "selection"
@@ -152,6 +167,7 @@ sub onApiResult()
     if previous.revision <> invalid and previous.revision <> m.state.revision
         m.cloud = invalid
         m.pendingProgress=invalid
+        m.homeCache={}
         m.profileId = ""
         m.profileName = ""
         m.presenceLease=invalid
@@ -175,11 +191,16 @@ sub onApiResult()
             refreshFavoriteButton()
             if result.message <> invalid then m.selectionInfo.text = result.message
         end if
+    else if result.action="status" and m.screen="catalog" and m.kind=""
+        cached=m.homeCache[m.homeKind]
+        if cached<>invalid and cached.home.refreshing=true then request({action:"home",kind:m.homeKind})
     else if result.action = "search" and m.screen = "catalog" and m.kind="search"
         applySearch(result)
     else if result.action = "day-guide" and m.screen = "day-guide"
         m.guideDays=result.days
         drawDay(0)
+    else if result.action="home" and m.screen="catalog" and m.kind="" and result.kind=m.homeKind
+        applyHome(result.home)
     else if result.action = "browse" and m.screen = "catalog" and m.kind <> "" and result.kind = m.kind
         applyBrowse(result)
     else if result.action = "episodes" and m.screen = "episodes"
@@ -236,6 +257,7 @@ sub showHome()
     m.profilePanel.visible = false
     m.dayGuidePanel.visible = false
     m.homePanel.visible = true
+    m.pageHint.visible=false
     m.titles.visible = false
     m.paging.visible = false
     m.catalogTitle.text = "Início"
@@ -243,6 +265,76 @@ sub showHome()
     if m.profileName <> "" then m.catalogStatus.text = "Perfil: "+m.profileName+" • Conectado"
     m.categories.content = labels(["Todos"])
     m.navigation.setFocus(true)
+    loadHomeShelf(m.homeKind)
+end sub
+
+sub loadHomeShelf(kind as String)
+    if m.busy then return
+    m.homeKind=kind
+    m.homeRows=[]
+    m.homeHero=invalid
+    m.homeRanks.content=CreateObject("roSGNode","ContentNode")
+    m.homeHeroArt.uri=""
+    m.homeHeroTitle.text="Seu cinema, sua escolha"
+    m.homeHeroButton.text="Explorar catálogo"
+    m.homeShelfLabel.text="Preparando seleção da sua lista…"
+    cached=m.homeCache[kind]
+    now=CreateObject("roDateTime").AsSeconds()
+    if cached<>invalid and cached.revision=m.state.revision and now-cached.at<90
+        applyHome(cached.home)
+        if cached.home.refreshing<>true then return
+    end if
+    request({action:"home",kind:kind})
+end sub
+
+sub applyHome(home as Object)
+    if not WVMap(home) then return
+    m.homeCache[m.homeKind]={revision:m.state.revision,at:CreateObject("roDateTime").AsSeconds(),home:home}
+    m.homeRows=home.top
+    m.homeHero=home.hero
+    root=CreateObject("roSGNode","ContentNode")
+    for i=0 to m.homeRows.Count()-1
+        item=m.homeRows[i]
+        node=root.createChild("ContentNode")
+        node.title=item.name
+        node.description=(i+1).ToStr()
+        node.HDPosterUrl=item.artwork
+    end for
+    m.homeRanks.content=root
+    label="Top 10 filmes"
+    if m.homeKind="series" then label="Top 10 séries"
+    m.homeShelfLabel.text=label+" • "+m.homeRows.Count().ToStr()+" títulos da lista"
+    if m.homeRows.Count()=0 then m.homeShelfLabel.text="Seleção ainda indisponível nesta lista"
+    if home.refreshing=true then m.homeShelfLabel.text=label+" • Atualizando seleção"
+    if m.homeHero<>invalid
+        m.homeHeroTitle.text=m.homeHero.name
+        m.homeHeroArt.uri=m.homeHero.backdrop
+        if m.homeHero.backdrop="" then m.homeHeroArt.uri=m.homeHero.artwork
+        m.homeHeroButton.text="Ver detalhes"
+    end if
+end sub
+
+sub onHomeMovies()
+    loadHomeShelf("movie")
+end sub
+sub onHomeSeries()
+    loadHomeShelf("series")
+end sub
+sub onHomeRank()
+    if m.busy then return
+    i=m.homeRanks.itemSelected
+    if i<0 or i>=m.homeRows.Count() then return
+    m.homeFocus=i
+    openSelected(m.homeRows[i])
+end sub
+sub onHomeHero()
+    if m.busy then return
+    if m.homeHero<>invalid
+        m.homeFocus=-1
+        openSelected(m.homeHero)
+    else
+        m.navigation.setFocus(true)
+    end if
 end sub
 
 sub onNavigation()
@@ -277,6 +369,7 @@ sub onNavigation()
         m.catalogTitle.text = ["","Ao vivo","Filmes","Séries"][selected]
     end if
     m.homePanel.visible = false
+    m.pageHint.visible=true
     m.titles.visible = true
     m.paging.visible = false
     m.categoryRows = [{id:"",name:"Todos",adult:false}]
@@ -379,8 +472,12 @@ sub onTitle()
     if m.busy then return
     index = m.titles.itemSelected
     if index < 0 or index >= m.items.Count() then return
-    m.selectedItem = m.items[index]
     m.catalogIndex = index
+    openSelected(m.items[index])
+end sub
+
+sub openSelected(item as Object)
+    m.selectedItem=item
     if m.selectedItem.kind = "series"
         openEpisodes(m.selectedItem)
         return
@@ -569,7 +666,38 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         end if
         return false
     end if
-    if m.screen <> "catalog" or m.kind = "" then return false
+    if m.screen="catalog" and m.kind=""
+        if key="right" and m.navigation.hasFocus()
+            m.homeHeroButton.setFocus(true)
+            return true
+        else if key="left" and (m.homeHeroButton.hasFocus() or m.homeMovies.hasFocus())
+            m.navigation.setFocus(true)
+            return true
+        else if key="down" and m.homeHeroButton.hasFocus()
+            m.homeMovies.setFocus(true)
+            return true
+        else if key="right" and m.homeMovies.hasFocus()
+            m.homeSeries.setFocus(true)
+            return true
+        else if key="left" and m.homeSeries.hasFocus()
+            m.homeMovies.setFocus(true)
+            return true
+        else if key="up" and (m.homeMovies.hasFocus() or m.homeSeries.hasFocus())
+            m.homeHeroButton.setFocus(true)
+            return true
+        else if key="down" and (m.homeMovies.hasFocus() or m.homeSeries.hasFocus()) and m.homeRows.Count()>0
+            m.homeRanks.setFocus(true)
+            return true
+        else if key="up" and m.homeRanks.hasFocus() and m.homeRanks.itemFocused<5
+            m.homeMovies.setFocus(true)
+            return true
+        else if key="left" and m.homeRanks.hasFocus() and m.homeRanks.itemFocused mod 5=0
+            m.navigation.setFocus(true)
+            return true
+        end if
+        return false
+    end if
+    if m.screen <> "catalog" then return false
     if m.kind = "sport" and m.categoryRows.Count()=0 then return false
     if key = "right"
         if m.navigation.hasFocus()
@@ -608,6 +736,15 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
 end function
 
 sub restoreCatalogFocus()
+    if m.kind=""
+        if m.homeFocus>=0 and m.homeFocus<m.homeRows.Count()
+            m.homeRanks.jumpToItem=m.homeFocus
+            m.homeRanks.setFocus(true)
+        else
+            m.homeHeroButton.setFocus(true)
+        end if
+        return
+    end if
     if m.items.Count() > 0
         if m.catalogIndex >= m.items.Count() then m.catalogIndex = 0
         m.titles.jumpToItem = m.catalogIndex
@@ -861,6 +998,7 @@ sub openPersonal(kind as String)
     m.screen="catalog"
     m.catalog.visible=true
     m.homePanel.visible=false
+    m.pageHint.visible=true
     m.selection.visible=false
     m.profilePanel.visible=false
     m.titles.visible=true
@@ -970,6 +1108,7 @@ sub onSearchSubmit()
         m.screen="catalog"
         m.catalogTitle.text="Busca"
         m.homePanel.visible=false
+        m.pageHint.visible=true
         m.titles.visible=true
         m.paging.visible=false
         m.categories.content=labels(["Todos"])

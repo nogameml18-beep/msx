@@ -16,19 +16,25 @@
             <Button id="entryAction" translation="[60,510]" minWidth="440" text="Atualizar conexão" />
         </Group>
         <Group id="catalog" visible="false" translation="[86,167]">
-            <Rectangle width="300" height="820" color="0x151121FF" />
+            <Rectangle width="300" height="820" color="0x141021FF" />
             <Label translation="[18,18]" width="268" height="42" text="EXPLORAR" color="0xAE95D0FF" />
-            <LabelList id="navigation" translation="[16,72]" numRows="10" itemSpacing="[0,3]" itemSize="[268,33]" />
+            <LabelList id="navigation" translation="[16,72]" numRows="10" itemSpacing="[0,3]" itemSize="[268,33]" color="0xE3D7F3FF" focusedColor="0xFFFFFFFF" />
             <Label translation="[18,438]" width="270" height="42" text="CATEGORIAS" color="0xAE95D0FF" />
-            <LabelList id="categories" translation="[16,498]" itemSize="[268,44]" itemSpacing="[0,4]" numRows="6" />
+            <LabelList id="categories" translation="[16,498]" itemSize="[268,44]" itemSpacing="[0,4]" numRows="6" color="0xC8B7E1FF" focusedColor="0xFFFFFFFF" />
             <Group translation="[330,0]">
                 <Label id="catalogTitle" width="1350" height="58" text="Início" font="font:LargeBoldSystemFont" />
                 <Label id="catalogStatus" translation="[0,60]" width="1340" height="55" wrap="true" color="0xBFAAD8FF" font="font:SmallSystemFont" />
-                <Group id="homePanel" translation="[0,134]">
-                    <Rectangle width="1366" height="554" color="0x211730FF" />
-                    <Label translation="[40,45]" width="1250" height="68" font="font:LargeBoldSystemFont" text="Seu entretenimento, em uma só tela" />
-                    <Label translation="[40,142]" width="1250" height="145" wrap="true" color="0xE1D5F2FF" font="font:MediumSystemFont" text="Sua instalação está conectada. Escolha Ao vivo, Filmes, Séries ou Futebol no menu lateral para acessar a lista autorizada." />
-                    <Label translation="[40,350]" width="1250" height="100" wrap="true" color="0xAF9CCAFF" font="font:SmallSystemFont" text="Versão beta nativa: navegação e reprodução HLS/MP4 HTTPS. Recursos adicionais serão habilitados após validação." />
+                <Group id="homePanel" translation="[0,122]">
+                    <Rectangle width="1366" height="218" color="0x211931FF" />
+                    <Rectangle width="6" height="218" color="0xA76BFFFF" />
+                    <Poster id="homeHeroArt" translation="[855,0]" width="511" height="218" loadWidth="512" loadHeight="288" loadDisplayMode="scaleToFit" />
+                    <Label translation="[28,15]" width="800" height="42" text="CINEMA • EM DESTAQUE" font="font:SmallBoldSystemFont" color="0xD8B5FFFF" />
+                    <Label id="homeHeroTitle" translation="[28,57]" width="800" height="76" maxLines="2" wrap="true" font="font:MediumBoldSystemFont" color="0xFFFFFFFF" text="Seu cinema, sua escolha" />
+                    <Button id="homeHeroButton" translation="[28,145]" minWidth="340" text="Explorar catálogo" />
+                    <Button id="homeMovies" translation="[0,230]" minWidth="310" text="Top 10 filmes" />
+                    <Button id="homeSeries" translation="[325,230]" minWidth="310" text="Top 10 séries" />
+                    <Label id="homeShelfLabel" translation="[670,245]" width="696" height="48" horizAlign="right" color="0xC5B5DEFF" text="Carregando seleção…" font="font:SmallSystemFont" />
+                    <MarkupGrid id="homeRanks" translation="[0,304]" itemComponentName="RankTile" itemSize="[254,173]" itemSpacing="[18,12]" numColumns="5" numRows="2" />
                 </Group>
                 <MarkupGrid id="titles" translation="[12,132]" visible="false" itemComponentName="PosterTile" itemSize="[250,276]" itemSpacing="[22,14]" numColumns="5" numRows="2" />
                 <Label id="pageHint" translation="[0,772]" width="1300" height="45" color="0xBFAAD8FF" text="Voltar: categorias • Setas: navegação" />
@@ -36,7 +42,8 @@
             </Group>
         </Group>
         <Group id="selection" visible="false" translation="[310,200]">
-            <Rectangle width="1300" height="680" color="0x241837FF" />
+            <Rectangle width="1300" height="680" color="0x1A1428FF" />
+            <Rectangle width="1300" height="5" color="0xA76BFFFF" />
             <Label id="selectionTitle" translation="[55,42]" width="1190" height="115" wrap="true" color="0xFFFFFFFF" font="font:LargeBoldSystemFont" />
             <Label id="selectionInfo" translation="[55,165]" width="1190" height="85" wrap="true" color="0xE4D0FAFF" font="font:MediumSystemFont" />
             <Group id="guidePanel" visible="false" translation="[55,255]">
@@ -67,10 +74,10 @@
             <Label id="episodeStatus" translation="[86,165]" width="1748" height="70" wrap="true" color="0xD2B5F2FF" />
             <Rectangle translation="[86,250]" width="380" height="680" color="0x1A1329FF" />
             <Label translation="[112,276]" width="328" height="45" text="TEMPORADAS" color="0xBBA5D8FF" />
-            <LabelList id="seasonList" translation="[110,345]" itemSize="[332,62]" itemSpacing="[0,8]" numRows="8" />
+            <LabelList id="seasonList" translation="[110,345]" itemSize="[332,62]" itemSpacing="[0,8]" numRows="8" color="0xD5C5EAFF" focusedColor="0xFFFFFFFF" />
             <Rectangle translation="[500,250]" width="1334" height="680" color="0x141020FF" />
             <Label id="episodeHeading" translation="[528,276]" width="1260" height="45" text="EPISÓDIOS" color="0xBBA5D8FF" />
-            <LabelList id="episodeList" translation="[528,345]" itemSize="[1260,68]" itemSpacing="[0,8]" numRows="7" />
+            <LabelList id="episodeList" translation="[528,345]" itemSize="[1260,68]" itemSpacing="[0,8]" numRows="7" color="0xE6DDF3FF" focusedColor="0xFFFFFFFF" />
             <Button id="episodeRetry" translation="[86,957]" text="Tentar novamente" minWidth="290" visible="false" />
             <Button id="episodeBack" translation="[480,957]" text="Voltar ao catálogo" minWidth="350" />
             <Label translation="[1000,985]" width="800" height="42" horizAlign="right" text="OK: assistir  •  Voltar: catálogo" color="0xBBA5D8FF" />
@@ -81,7 +88,7 @@
             <Label id="dayGuideStatus" translation="[92,145]" width="1736" height="55" color="0xCDB4F1FF" />
             <ButtonGroup id="dayGuideTabs" translation="[92,220]" layoutDirection="horiz" minWidth="225" buttons='["Hoje","Amanhã"]' />
             <Rectangle translation="[92,320]" width="1736" height="600" color="0x191428FF" />
-            <LabelList id="dayGuideRows" translation="[115,343]" itemSize="[1690,68]" itemSpacing="[0,8]" numRows="7" />
+            <LabelList id="dayGuideRows" translation="[115,343]" itemSize="[1690,68]" itemSpacing="[0,8]" numRows="7" color="0xE6DDF3FF" focusedColor="0xFFFFFFFF" />
             <Button id="dayGuideBack" translation="[92,950]" minWidth="330" text="Voltar ao canal" />
         </Group>
         <Video id="video" visible="false" width="1920" height="1080" />

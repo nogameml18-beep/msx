@@ -25,15 +25,26 @@ esac
 adb shell wm size
 adb shell wm density
 adb shell getprop ro.build.version.sdk
+# Clear only this test's synthetic screenshot files before executing the fixture.
+for screen in home films categories details series live sports player; do
+  adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
+done
 set +e
 ./android-tv/android/gradlew -p android-native --no-daemon --stacktrace :app:connectedDebugAndroidTest
 result=$?
 set -e
 mkdir -p android-native/app/build/native-ui-screenshots
-for screen in home films categories details series live sports; do
+missing=0
+for screen in home films categories details series live sports player; do
   destination="android-native/app/build/native-ui-screenshots/$screen.png"
-  if ! adb exec-out run-as online.whovision.tv.nativepreview cat "cache/wv-ui-$screen.png" > "$destination" 2>/dev/null || [[ ! -s "$destination" ]]; then
+  if ! adb pull "/data/local/tmp/wv-native-ui-$screen.png" "$destination" >/dev/null 2>&1 || ! python3 -c 'import sys; assert open(sys.argv[1],"rb").read(8)==b"\x89PNG\r\n\x1a\n"' "$destination"; then
     rm -f "$destination"
+    missing=$((missing+1))
   fi
+  adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
 done
+if [[ "$result" -eq 0 && "$missing" -ne 0 ]]; then
+  echo "Native UI test passed, but $missing expected PNG captures are missing."
+  exit 3
+fi
 exit "$result"

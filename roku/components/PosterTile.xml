@@ -9,8 +9,8 @@
     <children>
         <Rectangle id="outline" width="250" height="276" color="0x35254DFF" />
         <Rectangle translation="[4,4]" width="242" height="268" color="0x1C152BFF" />
-        <Poster id="poster" translation="[50,6]" width="150" height="225" loadWidth="150" loadHeight="225" loadDisplayMode="scaleToFit" />
+        <Poster id="poster" translation="[57,8]" width="136" height="204" loadWidth="136" loadHeight="204" loadDisplayMode="scaleToFit" />
         <Label id="fallback" translation="[13,85]" width="224" height="60" color="0x9277B8FF" text="WhoVision" horizAlign="center" font="font:MediumBoldSystemFont" />
-        <Label id="title" translation="[9,231]" width="232" height="40" maxLines="2" wrap="true" color="0xFFFFFFFF" font="font:SmallSystemFont" />
+        <Label id="title" translation="[9,215]" width="232" height="54" maxLines="2" wrap="true" color="0xFFFFFFFF" font="font:SmallSystemFont" />
     </children>
 </component>

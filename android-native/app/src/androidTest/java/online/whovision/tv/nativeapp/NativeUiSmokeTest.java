@@ -104,7 +104,14 @@ public final class NativeUiSmokeTest {
 
     private void screenshot(String label) {
         instrumentation.waitForIdleSync();
-        ui.takeScreenshot(new java.io.File(target.getCacheDir(),"wv-ui-"+label+".png"));
+        assertTrue("safe screenshot label",label.matches("[a-z]+"));
+        // Gradle uninstalls the test application before returning. The shell
+        // capture survives that uninstall, including on API22 where UTP
+        // does not supply an additionalTestOutputDir. Fixture data only.
+        try (java.io.InputStream out=new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/wv-native-ui-"+label+".png"))) {
+            byte[] buffer=new byte[1024];while(out.read(buffer)!=-1){}
+        } catch(java.io.IOException e){throw new AssertionError("Screenshot capture failed",e);}
     }
 
     private void clickText(String value) {
@@ -133,6 +140,20 @@ public final class NativeUiSmokeTest {
             assertTrue("Items present",g.getCount()>0);
             Rect bounds=new Rect();assertTrue(g.getGlobalVisibleRect(bounds));
             assertTrue("Grid lies inside content",bounds.width()<=ui.getDisplayWidth()&&bounds.height()<=ui.getDisplayHeight());
+            View first=g.getChildAt(0);
+            if(first instanceof ViewGroup&&((ViewGroup)first).getChildCount()>=2){
+                View poster=((ViewGroup)first).getChildAt(0),caption=((ViewGroup)first).getChildAt(1);
+                assertTrue("Visible 2:3 poster",poster.getWidth()>0&&Math.abs(poster.getHeight()-poster.getWidth()*1.5f)<=2);
+                assertTrue("Caption is below real cover",caption.getTop()>=poster.getBottom()&&caption.getHeight()>0);
+            }
+        });
+    }
+
+    private void assertGridSelection(int expected,String reason){
+        instrumentation.runOnMainSync(()->{
+            GridView g=findGrid(activity.getWindow().getDecorView());
+            assertNotNull(g);assertTrue(reason+" (focus="+g.hasFocus()+", selected="+g.getSelectedItemPosition()+")",
+                g.hasFocus()&&g.getSelectedItemPosition()==expected);
         });
     }
 
@@ -150,11 +171,23 @@ public final class NativeUiSmokeTest {
                 GridView g=findGrid(activity.getWindow().getDecorView());
                 g.requestFocus();g.setSelection(0);
             });
+            // Movement is verified by real UiAutomator D-pad events, not by
+            // calling the grid's movement policy or forcing selection after.
             ui.pressDPadRight();instrumentation.waitForIdleSync();
-            instrumentation.runOnMainSync(()->{
-                GridView g=findGrid(activity.getWindow().getDecorView());
-                assertTrue("D-pad should navigate the native poster grid",g.hasFocus()&&g.getSelectedItemPosition()>0);
-            });
+            assertGridSelection(1,"D-pad should navigate the native poster grid");
+            int[] columns={0};
+            instrumentation.runOnMainSync(()->columns[0]=findGrid(activity.getWindow().getDecorView()).getNumColumns());
+            ui.pressDPadDown();instrumentation.waitForIdleSync();
+            assertGridSelection(1+columns[0],"D-pad down should preserve the poster column");
+            ui.pressDPadLeft();instrumentation.waitForIdleSync();
+            assertGridSelection(columns[0],"D-pad left should select the preceding title");
+            ui.pressDPadUp();instrumentation.waitForIdleSync();
+            assertGridSelection(0,"D-pad up should restore the first poster");
+            ui.pressDPadCenter();
+            assertTrue("D-pad OK should open the focused movie details",ui.wait(Until.hasObject(By.text("Assistir")),12000));
+            assertTrue("D-pad OK should open the exact first movie",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
+            ui.pressBack();
+            assertTrue("Grid should remain reachable after D-pad detail back",ui.wait(Until.hasObject(By.textStartsWith("Categoria:")),12000));
         }
         UiObject2 category=ui.wait(Until.findObject(By.textStartsWith("Categoria:")),12000);
         assertNotNull("Native category trigger absent",category);category.click();

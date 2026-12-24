@@ -3,7 +3,7 @@ sub init()
 end sub
 
 function post(endpoint as String, body as Object) as Object
-    allowed = ["register", "status", "catalog/vod-browse", "catalog/summary", "catalog/page", "xtream/categories", "xtream/page", "catalog/play", "xtream/play", "catalog/episodes", "xtream/episodes", "xtream/resolve", "catalog/epg", "xtream/epg", "xtream/search"]
+    allowed = ["register", "status", "catalog/vod-browse", "catalog/home", "catalog/summary", "catalog/page", "xtream/categories", "xtream/page", "catalog/play", "xtream/play", "catalog/episodes", "xtream/episodes", "xtream/resolve", "catalog/epg", "xtream/epg", "xtream/search"]
     if not containsEndpoint(allowed, endpoint) then return {code: 400}
     transfer = CreateObject("roUrlTransfer")
     port = CreateObject("roMessagePort")
@@ -101,6 +101,8 @@ sub runRequest()
             result = {ok: false, code: 403, state: gate.state, message: "Aparelho ou lista não está ativo."}
         else if WVText(request.revision) <> gate.state.revision
             result = {ok: false, code: 409, state: gate.state, message: "A lista foi alterada. Atualize a conexão."}
+        else if action = "home"
+            result = loadHome(token,gate.state,WVText(request.kind))
         else if action = "browse"
             result = browse(token, gate.state, request)
         else if action = "guide"
@@ -413,4 +415,14 @@ function presenceExchange(token as String,state as Object,request as Object) as 
     data=ParseJson(msg.GetString())
     if not WVMap(data) then return failure(502)
     return {ok:true,profile:body.profile,session:body.session,phase:phase,revision:body.version,active:data.active=true,conflict:data.in_use=true or data.conflict=true}
+end function
+
+function loadHome(token as String,state as Object,kind as String) as Object
+    query=WVHomeRequest(token,state,kind)
+    if query=invalid then return failure(400)
+    response=post(query.endpoint,query.body)
+    if response.code<>200 then return failure(response.code)
+    home=WVHomePlan(response.data,state,kind)
+    if home=invalid then return failure(409)
+    return {ok:true,state:state,home:home}
 end function

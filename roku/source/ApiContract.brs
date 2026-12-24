@@ -485,3 +485,52 @@ function WVSportCategories(rows as Dynamic) as Object
     end for
     return found
 end function
+
+function WVHomeRequest(token as String,state as Object,kind as String) as Object
+    if not WVReady(state) or (kind<>"movie" and kind<>"series") then return invalid
+    return {endpoint:"catalog/home",body:{token:token,version:state.revision,kind:kind,parental_filter:true,home_fast:true,artwork_thumbs:true}}
+end function
+
+function WVHomePlan(data as Dynamic,state as Object,kind as String) as Dynamic
+    if not WVMap(data) then return invalid
+    if data.version<>state.revision or not WVArray(data.items) or not WVMap(data.shelves) then return invalid
+    if not WVArray(data.shelves.top) or not WVArray(data.shelves.hero_candidates) then return invalid
+    rows={}
+    for each row in data.items
+        if WVMap(row) and row.kind=kind and not WVAdult(row)
+            id=WVText(row.id)
+            if id="" then id=WVText(row.seq)
+            if id<>"" and not rows.DoesExist(id)
+                sanitized=WVSanitizeItems([row],kind)
+                if sanitized.Count()>0
+                    item=sanitized[0]
+                    item.backdrop=WVTrustedArt(row.backdrop_url)
+                    if item.backdrop="" then item.backdrop=WVTrustedArt(row.backdrop_thumb)
+                    rows[id]=item
+                end if
+            end if
+        end if
+    end for
+    top=[]
+    seen={}
+    for each ref in data.shelves.top
+        id=WVText(ref)
+        if rows.DoesExist(id) and not seen.DoesExist(id)
+            seen[id]=true
+            top.Push(rows[id])
+        end if
+        if top.Count()>=10 then exit for
+    end for
+    hero=invalid
+    for each ref in data.shelves.hero_candidates
+        id=WVText(ref)
+        if rows.DoesExist(id)
+            candidate=rows[id]
+            if candidate.artwork<>"" or candidate.backdrop<>""
+                hero=candidate
+                exit for
+            end if
+        end if
+    end for
+    return {top:top,hero:hero,refreshing:data.refreshing=true or data.hero_refreshing=true}
+end function

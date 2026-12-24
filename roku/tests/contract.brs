@@ -143,6 +143,16 @@ sub Main()
     Assert(WVSportCategory({id:"",name:"ESPN"})=false,"no blanket sports query")
     sportReq=WVBrowseRequest(token,state,"live",sports[0],0)
     Assert(sportReq.body.category="football" and sportReq.body.cat_key="real-key" and sportReq.body.parental_filter and sportReq.body.kind="live","sports uses actual live category filter and parental controls")
+    home=WVHomeRequest(token,state,"movie")
+    Assert(home.endpoint="catalog/home" and home.body.kind="movie" and home.body.parental_filter and home.body.version=state.revision,"authorized family Home request")
+    Assert(WVHomeRequest(token,state,"live")=invalid,"no live content on cinematic Home")
+    homeRows=[{kind:"movie",id:"1",name:"Primeiro",poster_url:"https://image.tmdb.org/t/p/w342/a.jpg"},{kind:"movie",id:"2",name:"Segundo"},{kind:"live",id:"3",name:"Canal"},{kind:"movie",id:"4",name:"Adulto",adult:true},{kind:"movie",id:"5",name:"Terceiro"}]
+    plan=WVHomePlan({version:state.revision,items:homeRows,shelves:{top:["2","3","4","5","2","1"],hero_candidates:["4","3","1"]}},state,"movie")
+    Assert(plan.top.Count()=3 and plan.top[0].id="2" and plan.top[1].id="5" and plan.top[2].id="1","server shelf order only real family titles, no live, distinct")
+    Assert(plan.hero.id="1" and plan.hero.artwork<>"","actual server hero with trusted artwork")
+    empty=WVHomePlan({version:state.revision,items:homeRows,shelves:{top:[],hero_candidates:[]}},state,"movie")
+    Assert(empty.top.Count()=0 and empty.hero=invalid,"no fake ranks or hero")
+    Assert(WVHomePlan({version:"wrong",items:homeRows,shelves:{top:["1"]}},state,"movie")=invalid,"revision fence for Home")
     if m.failures = 0
         print "CONTRACT PASS"
     else

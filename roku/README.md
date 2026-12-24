@@ -1,4 +1,4 @@
-# WhoVision Roku (beta nativo 0.1 • fase 3)
+# WhoVision Roku (beta nativo 0.1 • fase 4)
 
 Aplicação independente para Roku OS, construída com SceneGraph clássico e
 BrightScript. Não usa navegador embutido, WebView, APK Android, Media Station X
@@ -16,6 +16,7 @@ escala e a navegação ainda precisam ser confirmadas em Roku físico.
 - Exibição do identificador/código de vínculo e dos estados pendente, vencido,
   bloqueado ou aguardando lista. A instalação só acessa o catálogo V3 ativo
   autorizado. Erros/revogação não geram novo cadastro automático.
+- Home Cinema nativa com destaque de pôster/backdrop autorizado e Top 10 filmes/séries do endpoint existente `catalog/home`; cards numerados usam exclusivamente referências reais de cada revisão, não inventam títulos, imagens ou canais e mantêm cache em memória de até 90 segundos. A seleção retorna ao card após Voltar.
 - Biblioteca autorizada M3U e Xtream: menu Início/Ao vivo/Filmes/Séries, favoritos, continuar assistindo e perfis da nuvem; categorias
   declaradas, chaves opacas originais, páginas limitadas, pôsteres de origem
   conhecida, foco e listas/grade nativos SceneGraph.
@@ -90,7 +91,7 @@ em 720p e 1080p. A validação em dispositivo real não ocorreu nesta rodada.
 
 - O guia mostra Hoje e Amanhã para o canal selecionado, não uma matriz de
   toda a programação de todos os canais em sete dias. Edição/criação de
-  perfis, reprodução automática de episódios, catálogo editorial/Top 10,
+  perfis, reprodução automática de episódios,
   acessibilidade completa e fila offline de checkpoints ainda precisam ser
   implementados/homologados. Presença é consultiva; não cria exclusão
   obrigatória de sessões simultâneas.
@@ -123,3 +124,5 @@ em 720p e 1080p. A validação em dispositivo real não ocorreu nesta rodada.
 
 ### Futebol e esportes
 A entrada nativa **Futebol / Esportes** usa somente as categorias ao vivo da lista autorizada, com normalização de acentos para a taxonomia WhoVision e filtragem da categoria real (ID e chave, quando disponível). A reprodução nativa, proteção parental, EPG e paginação permanecem os mesmos do Ao vivo. Se nenhuma categoria corresponder, a tela informa isso; não há partidas simuladas, consulta de placares externos nem liberação de conteúdo adulto. Validado por contrato local e compilação; ainda requer teste em Roku físico.
+
+A FHD tem grade de 5 × 2 cards numerados, duas escolhas de Top 10 e destaque cinematográfico, margens de segurança, bordas de foco de alto contraste e títulos com altura reservada. A geometria dos cards é verificada em teste estático; a renderização e a resposta ao controle físico ainda precisam ser homologadas.

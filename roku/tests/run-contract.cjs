@@ -38,5 +38,15 @@ const ui = fs.readFileSync(path.join(root,"components/WhoVisionScene.xml"),"utf8
 assert.match(ui,/<Video id="video"/);
 assert.match(ui,/<MarkupGrid id="titles"/);
 assert.match(ui,/<LabelList id="categories"/);
+// FHD bounds: rank grid has two rows of 5, with 10 real card slots.
+assert.match(ui, /<MarkupGrid id="homeRanks"[^>]*translation="\[0,304\]"[^>]*itemSize="\[254,173\]"[^>]*itemSpacing="\[18,12\]"[^>]*numColumns="5" numRows="2"/);
+assert.ok(86+330+5*254+4*18 <= 1920-86, "rank grid honors horizontal overscan");
+assert.ok(167+122+304+2*173+12 <= 1080-86, "rank grid honors vertical overscan");
+const rankTile = fs.readFileSync(path.join(root,"components/RankTile.xml"),"utf8");
+assert.match(rankTile, /<Rectangle id="outline" width="254" height="173"/);
+const scene = fs.readFileSync(path.join(root,"components/WhoVisionScene.brs"),"utf8");
+assert.match(scene,/m\.homeRanks\.jumpToItem=m\.homeFocus/);
+assert.match(scene,/m\.pageHint\.visible=false/);
+assert.match(task,/post\(query\.endpoint,query\.body\)/);
 console.log(result.stdout.trim());
 console.log("NATIVE CONTRACT + STATIC SECURITY PASS");
