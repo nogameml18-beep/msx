@@ -51,6 +51,10 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL,
         actor TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS reseller_tombstones (
+        group_id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '', hierarchy_label TEXT NOT NULL, parent_id INTEGER,
+        actor TEXT NOT NULL, mode TEXT NOT NULL, impact TEXT NOT NULL, created_at INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_provider (
         group_id INTEGER PRIMARY KEY, alias TEXT NOT NULL DEFAULT '')""")
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_dns (
@@ -412,6 +416,212 @@ def detail(db, target, viewer, now):
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,
         can_grant_annual=viewer is None or annual_enabled(db,viewer),
         can_grant_monthly=viewer is None or monthly_enabled(db,viewer))
+
+def _table_exists(db,name):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone())
+
+def _count_where(db,table,where,params):
+    if not _table_exists(db,table):return 0
+    return db.execute("SELECT count(*) FROM "+table+" WHERE "+where,params).fetchone()[0]
+
+def _subtree_groups(db,target):
+    return [r[0] for r in db.execute("""WITH RECURSIVE subtree(id) AS (
+        SELECT ? UNION SELECT p.group_id FROM reseller_parents p JOIN subtree s ON p.parent_id=s.id
+        ) SELECT id FROM subtree""",(target,))]
+
+def delete_impact(db,target,viewer):
+    """Prévia da exclusão permanente. Só o superior direto (ou o
+    Administrador, superior da árvore) pode excluir; ninguém exclui a
+    própria conta nem o Administrador (que não é revenda)."""
+    row=db.execute("""SELECT a.group_id,g.name,COALESCE(a.username,'') AS username,
+        COALESCE(a.email,'') AS email,a.enabled,p.parent_id FROM reseller_accounts a
+        JOIN client_groups g ON g.id=a.group_id
+        LEFT JOIN reseller_parents p ON p.group_id=a.group_id WHERE a.group_id=?""",(target,)).fetchone()
+    if not row:raise ValueError("Revenda não encontrada")
+    if viewer is not None and row["parent_id"]!=viewer:
+        raise PermissionError("Somente o superior direto pode excluir esta revenda")
+    groups=_subtree_groups(db,target)
+    marks=",".join("?" for _ in groups)
+    direct_children=[r[0] for r in db.execute(
+        "SELECT group_id FROM reseller_parents WHERE parent_id=?",(target,))]
+    codes=[r[0] for r in db.execute(
+        "SELECT code FROM client_meta WHERE group_id IN ("+marks+")",tuple(groups))]
+    direct_codes=[r[0] for r in db.execute(
+        "SELECT code FROM client_meta WHERE group_id=?",(target,))]
+    def code_count(table,column="code"):
+        if not codes or not _table_exists(db,table):return 0
+        cm=",".join("?" for _ in codes)
+        return db.execute("SELECT count(*) FROM "+table+" WHERE "+column+
+                          " IN ("+cm+")",tuple(codes)).fetchone()[0]
+    return {
+        "group_id":target,"name":row["name"],"username":row["username"],
+        "email":row["email"],"enabled":bool(row["enabled"]),
+        "hierarchy_label":hierarchy_label(row["parent_id"]),
+        "parent_id":row["parent_id"],
+        "sub_resellers":len(groups)-1,"direct_children":len(direct_children),
+        "clients":len(codes),"direct_clients":len(direct_codes),
+        "monthly_credits":balance(db,target),
+        "network_monthly_credits":sum(balance(db,g) for g in groups),
+        "prepaid_days":monthly_day_wallet(db,target)["available_days"] or 0,
+        "network_prepaid_days":sum(monthly_day_wallet(db,g)["available_days"] or 0 for g in groups),
+        "dns":_count_where(db,"reseller_dns","group_id IN ("+marks+")",tuple(groups)),
+        "login_alias":code_count("client_login_alias"),
+        "sub_devices":code_count("sub_devices","parent_code"),
+        "groups":groups,
+    }
+
+def _collect_balances(db,groups,viewer,actor,now,request_seed):
+    """Recolhe créditos mensais e pré-pago dos grupos excluídos para o
+    superior (ou registra a baixa, se Administrador ilimitado). Ledger e
+    eventos são append-only: nada some sem lançamento."""
+    total_credits=0;total_days=0
+    for group in groups:
+        amount=balance(db,group)
+        if amount:
+            total_credits+=amount
+            adjust(db,dict(group_id=group,delta=-amount,
+                request_id="excluir-revenda-"+request_seed+"-"+str(group),
+                reason="Exclusão permanente da revenda: créditos recolhidos"),actor,now,
+                event_type="credit_remove",event_note="exclusao_permanente")
+        days=monthly_day_wallet(db,group)["available_days"] or 0
+        if days:
+            total_days+=days
+            _monthly_day_event(db,group=group,
+                request="excluir-revenda-dias-"+request_seed+"-"+str(group),
+                fingerprint=json.dumps(["delete_reseller",group,days,actor],separators=(",",":")),
+                event="monthly_expiry_adjust",delta=-days,after=0,
+                reason="Exclusão permanente da revenda: pré-pago recolhido",actor=actor,now=now)
+    if viewer is not None and total_credits:
+        adjust(db,dict(group_id=viewer,delta=total_credits,
+            request_id="excluir-revenda-recebido-"+request_seed,
+            reason="Créditos recolhidos de revenda excluída"),actor,now,
+            event_type="credit_add",event_note="exclusao_permanente")
+    if viewer is not None and total_days:
+        after=(monthly_day_wallet(db,viewer)["available_days"] or 0)+total_days
+        _monthly_day_event(db,group=viewer,
+            request="excluir-revenda-dias-recebido-"+request_seed,
+            fingerprint=json.dumps(["delete_reseller_received",viewer,total_days,actor],separators=(",",":")),
+            event="monthly_credit_add",delta=total_days,after=after,days=total_days,
+            reason="Pré-pago recolhido de revenda excluída",actor=actor,now=now)
+    return total_credits,total_days
+
+# Tabelas operacionais da conta (não financeiras): removidas com o grupo.
+# Histórico financeiro/auditoria (ledger, eventos, operações, audit)
+# é append-only e permanece, mesmo com o grupo excluído.
+_GROUP_TABLES=("reseller_accounts","reseller_profiles","reseller_provider",
+    "reseller_dns","monthly_access","annual_access","monthly_limits",
+    "billing_terms","billing_automation","billing_closures",
+    "billing_manual_blocks","reseller_invites")
+_GROUP_OWNER_TABLES=("reseller_pix","pix_confirmation_contacts")
+
+def _delete_group_rows(db,groups):
+    marks=",".join("?" for _ in groups)
+    for table in _GROUP_TABLES:
+        column="owner" if table=="reseller_invites" else "group_id"
+        if _table_exists(db,table):
+            db.execute("DELETE FROM "+table+" WHERE "+column+" IN ("+marks+")",tuple(groups))
+    for table in _GROUP_OWNER_TABLES:
+        if _table_exists(db,table):
+            db.execute("DELETE FROM "+table+" WHERE owner IN ("+marks+")",tuple(groups))
+    db.execute("DELETE FROM reseller_parents WHERE group_id IN ("+marks+")",tuple(groups))
+    if _table_exists(db,"reseller_requests"):
+        db.execute("DELETE FROM reseller_requests WHERE parent_id IN ("+marks+")",tuple(groups))
+    db.execute("DELETE FROM client_groups WHERE id IN ("+marks+")",tuple(groups))
+
+def _delete_client_rows(db,codes):
+    if not codes:return
+    marks=",".join("?" for _ in codes)
+    # Limpeza genérica por código do cliente nas tabelas operacionais;
+    # histórico financeiro (operações) permanece append-only.
+    keep={"monthly_operations","trial_operations","annual_credit_operations",
+          "reseller_credit_ledger","monthly_day_events","devices","client_meta"}
+    tables=[r[0] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    for table in tables:
+        if table in keep:continue
+        columns={r[1] for r in db.execute("PRAGMA table_info("+table+")")}
+        for column in ("code","device","parent_code"):
+            if column in columns:
+                db.execute("DELETE FROM "+table+" WHERE "+column+" IN ("+marks+")",tuple(codes))
+    db.execute("DELETE FROM client_meta WHERE code IN ("+marks+")",tuple(codes))
+    db.execute("DELETE FROM devices WHERE code IN ("+marks+")",tuple(codes))
+
+def delete_reseller(db,target,viewer,data,actor,now):
+    """Exclusão permanente de Master/Revenda.
+
+    mode='transfer': sub-revendas e clientes diretos sobem para o
+    superior (Administrador = raiz), só a conta alvo some.
+    mode='cascade': toda a subárvore e os clientes dela são excluídos.
+    Exige nome exato + digitar EXCLUIR; senha atual é conferida no
+    endpoint. Sessões caem porque a conta some (generation/id deixam
+    de validar). Tombstone + auditoria permanecem para sempre.
+    """
+    if not db.in_transaction:raise RuntimeError("Exclusão exige transação")
+    mode=data.get("mode")
+    if mode not in ("transfer","cascade"):
+        raise ValueError("Escolha transferir a rede ou excluir junto")
+    impact=delete_impact(db,target,viewer)
+    if data.get("confirm_name")!=impact["name"]:
+        raise ValueError("Digite o nome exato da revenda para confirmar")
+    if data.get("confirm_word")!="EXCLUIR":
+        raise ValueError("Digite EXCLUIR para confirmar a exclusão permanente")
+    request=data.get("request_id")
+    if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):
+        raise ValueError("Identificador da operação inválido")
+    seed=hashlib.sha256(request.encode()).hexdigest()[:24]
+    groups=impact["groups"] if mode=="cascade" else [target]
+    credits_back,days_back=_collect_balances(db,groups,viewer,actor,now,seed)
+    if mode=="transfer":
+        # Rede e clientes diretos sobem um nível; nada de cliente órfão.
+        if viewer is None:
+            db.execute("DELETE FROM reseller_parents WHERE parent_id=?",(target,))
+        else:
+            db.execute("UPDATE reseller_parents SET parent_id=? WHERE parent_id=?",(viewer,target))
+        db.execute("UPDATE client_meta SET group_id=? WHERE group_id=?",(viewer,target))
+        for table,column in (("client_login_alias","group_id"),
+                             ("provider_login_allowed","group_id"),
+                             ("provider_account_devices","group_id")):
+            if _table_exists(db,table):
+                db.execute("UPDATE OR IGNORE "+table+" SET "+column+"=? WHERE "+column+"=?",
+                           (viewer or 0,target))
+                db.execute("DELETE FROM "+table+" WHERE "+column+"=?",(target,))
+        # DNS da conta sobe para o superior quando não colide; o resto some.
+        if viewer is not None and _table_exists(db,"reseller_dns"):
+            db.execute("""UPDATE OR IGNORE reseller_dns SET group_id=?
+                WHERE group_id=?""",(viewer,target))
+        codes=[]
+    else:
+        marks=",".join("?" for _ in groups)
+        codes=[r[0] for r in db.execute(
+            "SELECT code FROM client_meta WHERE group_id IN ("+marks+")",tuple(groups))]
+        _delete_client_rows(db,codes)
+    _delete_group_rows(db,groups)
+    label=impact["hierarchy_label"]
+    action=("Exclusão permanente ("+label+" "+impact["name"]+"): "+
+            ("rede e clientes transferidos ao superior" if mode=="transfer"
+             else "subárvore e clientes excluídos junto")+
+            "; créditos recolhidos "+str(credits_back)+
+            "; pré-pago recolhido "+str(days_back)+" dias")
+    for group in groups:
+        db.execute("INSERT INTO reseller_tombstones(group_id,name,username,email,"
+                   "hierarchy_label,parent_id,actor,mode,impact,created_at) "
+                   "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (group,impact["name"] if group==target else "",
+                    impact["username"] if group==target else "",
+                    impact["email"] if group==target else "",
+                    label if group==target else "Revenda",
+                    impact["parent_id"] if group==target else None,
+                    actor,mode,json.dumps(impact,ensure_ascii=False),now))
+        db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",
+                   (group,actor,action,now))
+    if viewer is not None:
+        db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",
+                   (viewer,actor,action,now))
+    return {"ok":True,"deleted_groups":groups,"mode":mode,
+            "credits_collected":credits_back,"prepaid_days_collected":days_back,
+            "clients_deleted":len(codes) if mode=="cascade" else 0,
+            "impact":impact}
+
 
 def provider_config(db,group):
     if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():raise ValueError("Revenda não encontrada")

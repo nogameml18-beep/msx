@@ -1869,7 +1869,8 @@ async function loadNetwork(epoch){
        (account.role==='admin'&&w.enabled?btn('Entrar','data-delegate="'+esc(w.group_id)+'"'):'')+'</div><div class="resellerCreditActions">'+
        btn('+ Mensais','data-move="transfer" aria-label="Adicionar créditos mensais" data-wallet="'+esc(w.group_id)+'"')+
        btn('− Mensais','data-move="collect" aria-label="Recolher créditos mensais" data-wallet="'+esc(w.group_id)+'"')+
-       (account.role==='admin'&&w.monthly_enabled?btn('+ Pré-pago','data-monthly-wallet="'+esc(w.group_id)+'" aria-label="Adicionar pré-pago mensal em dias"'):'')+'</div>':'')+'</article>';
+       (account.role==='admin'&&w.monthly_enabled?btn('+ Pré-pago','data-monthly-wallet="'+esc(w.group_id)+'" aria-label="Adicionar pré-pago mensal em dias"'):'')+
+       btn('Excluir permanente','data-delete-reseller="'+esc(w.group_id)+'" aria-label="Excluir '+(w.hierarchy_label||'revenda')+' permanentemente"')+'</div>':'')+'</article>';
    }).join('')||empty('Nenhuma revenda disponível.'))+'</div><div class="resellerLinks"><a href="/admin/finance">Faturamento mensal</a><a href="/admin/reseller-requests">Pedidos de cadastro</a></div>';
   if($('newReseller'))$('newReseller').onclick=newReseller
  }catch(err){if(epoch===version&&$('funds'))$('funds').textContent=err.message}
@@ -1885,6 +1886,29 @@ function newReseller(){
    tell(childLabel+' criado. Login: '+(created.username||'')+' · saldo inicial zero.');draw()
   });
 }
+async function deleteReseller(w){
+ const impact=await api('reseller-delete?group_id='+encodeURIComponent(w.group_id));
+ const label=impact.hierarchy_label||'Revenda';
+ modal('Excluir '+label+' permanentemente',
+  '<p><strong>'+esc(impact.name)+'</strong> será excluído para sempre. Esta ação não tem volta.</p>'+
+  '<p>Sub-revendas: '+num(impact.sub_resellers)+' · Clientes na rede: '+num(impact.clients)+
+  ' · Créditos mensais: '+num(impact.network_monthly_credits)+' · Pré-pago: '+num(impact.network_prepaid_days)+' dias'+
+  ' · DNS: '+num(impact.dns)+' · Login novo: '+num(impact.login_alias)+' · Sub-dispositivos: '+num(impact.sub_devices)+'</p>'+
+  '<label>O que acontece com a rede e os clientes?<select id="deleteMode">'+
+  '<option value="transfer">Transferir para mim (rede e clientes sobem, só a conta some)</option>'+
+  '<option value="cascade">Excluir junto (sub-revendas e clientes também somem)</option></select></label>'+
+  '<p>Créditos e pré-pago são recolhidos para você com lançamento no histórico.</p>'+
+  field('deleteName','Digite o nome exato: '+impact.name,'text','required autocomplete="off"')+
+  field('deleteWord','Digite EXCLUIR','text','required autocomplete="off"')+
+  field('deletePassword','Sua senha atual','password','required autocomplete="current-password"'),
+  'Excluir permanentemente',async()=>{
+   await api('reseller-delete',{group_id:w.group_id,mode:$('deleteMode').value,
+    confirm_name:$('deleteName').value,confirm_word:$('deleteWord').value,
+    current_password:$('deletePassword').value,request_id:requestId()});
+   tell(label+' excluído permanentemente.');draw()
+  });
+}
+
 function moveCredits(w,action){
  let id=null,key='';
  modal(action==='transfer'?'Adicionar créditos mensais':'Recolher créditos mensais','<p>'+esc(w.name)+' · Saldo mensal: '+num(w.monthly_credits??w.balance)+'</p>'+
@@ -1942,6 +1966,7 @@ document.addEventListener('click',e=>{
   return
  }
  if(b.dataset.monthlyWallet){const w=network.find(x=>String(x.group_id)===b.dataset.monthlyWallet);if(w)grantMonthlyDays(w);return}
+ if(b.dataset.deleteReseller){const w=network.find(x=>String(x.group_id)===b.dataset.deleteReseller);if(w)busyButton(b,async()=>{try{await deleteReseller(w)}catch(err){tell(err.message)}});return}
  if(b.dataset.move){const w=network.find(x=>String(x.group_id)===b.dataset.wallet);if(w)moveCredits(w,b.dataset.move)}
 });
 $('profileBtn').onclick=()=>openProfile();
