@@ -106,7 +106,7 @@ public final class NativeMainActivity extends Activity {
     private NativeLocalCollections localCollections;
     private NativeLocalCollections localCollections(){if(localCollections==null)localCollections=new NativeLocalCollections(this);return localCollections;}
     private final ExecutorService previewIo=Executors.newFixedThreadPool(2);
-    private Future<?> previewTask;private Runnable previewStart;private int previewEpoch;
+    private Future<?> previewTask;private Runnable previewStart;private int previewEpoch;private long liveRetryNotBefore;
     private androidx.media3.ui.PlayerView liveMiniPlayer;
     private TextView liveMiniStatus;private ImageView liveMiniLogo;private ImageButton liveMiniFavorite;
     private boolean foreground;
@@ -2796,6 +2796,7 @@ public final class NativeMainActivity extends Activity {
     private void startEmbeddedPreview(JSONObject item){
         releaseEmbeddedPreview();
         if(item==null||session==null||liveMiniPlayer==null||!foreground||previewTestTransport!=null)return;
+        if(android.os.SystemClock.elapsedRealtime()<liveRetryNotBefore){if(liveMiniStatus!=null){liveMiniStatus.setText("Aguarde o limite temporário da fonte");liveMiniStatus.setVisibility(View.VISIBLE);}return;}
         final NativeApi.Session s=session;final androidx.media3.ui.PlayerView target=liveMiniPlayer;
         final int epoch=previewEpoch;
         if(liveMiniStatus!=null){liveMiniStatus.setText("Carregando…");liveMiniStatus.setVisibility(View.VISIBLE);}
@@ -3727,7 +3728,7 @@ public final class NativeMainActivity extends Activity {
             guideBox.removeAllViews();
             guideBox.addView(text("Programação indisponível no momento.",14,MUTED,false));}});}});
     }
-    private void play(JSONObject item){if(session==null||busy)return;final NativeApi.Session s=session;final String pid=profile;
+    private void play(JSONObject item){if(session==null||busy)return;if("live".equals(item.optString("kind"))&&android.os.SystemClock.elapsedRealtime()<liveRetryNotBefore){Toast.makeText(this,"Aguarde o limite temporário da fonte antes de tentar novamente.",Toast.LENGTH_LONG).show();return;}final NativeApi.Session s=session;final String pid=profile;
         releaseEmbeddedPreview();
         final String liveOutput="live".equals(item.optString("kind"))?preferredLiveFormat(s,item):"auto";
         request(()->api.authorizeInitial(s,"live".equals(item.optString("kind"))?NativeLiveGroups.source(item):item,liveOutput),grant->{if("live".equals(item.optString("kind")))recordRecentLive(item);if(grant.originalFallback)Toast.makeText(this,"Formato escolhido indisponível; usando a fonte original.",Toast.LENGTH_SHORT).show();Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",grant.url);i.putExtra("title","live".equals(item.optString("kind"))?NativeLiveGroups.name(item):item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);i.putExtra("live_output",grant.output);
@@ -3751,7 +3752,7 @@ public final class NativeMainActivity extends Activity {
             int episode=item.optInt("episode",item.optInt("episode_num",0));
             if(season>0&&episode>0){val.put("season",season);val.put("episode",episode);}JSONObject response=api.profileCloud(s,snapshot.change(s,"progress",pid,item,val));NativeProfiles updated=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing())profiles=updated;});NativeProfiles.requireNoConflict(response);}catch(Exception ignored){}});
     }
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==77){verifySession();if(result==RESULT_OK&&data!=null)checkpoint(playingSession,playingProfile,playing,data.getLongExtra("position_ms",0),data.getLongExtra("duration_ms",0));playing=null;}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==77){if(data!=null&&(data.getBooleanExtra("catalog_revision_changed",false)||data.getBooleanExtra("live_suppress_preview",false))){liveRetryNotBefore=Math.max(liveRetryNotBefore,data.getLongExtra("live_retry_not_before",0L));releaseEmbeddedPreview();livePreviewItem=null;}verifySession();if(result==RESULT_OK&&data!=null)checkpoint(playingSession,playingProfile,playing,data.getLongExtra("position_ms",0),data.getLongExtra("duration_ms",0));playing=null;}}
     @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);tv=isTv();if(session!=null){generation++;busy=false;if(entryVisible)renderEntrySync();else if(profilePickerVisible)showProfilePicker();else{showShell();load();}}else showActivation(store.paused()?"Sessão local encerrada.":"Verifique a ativação.");}
     @Override public void onBackPressed(){
         if(entryVisible){new AlertDialog.Builder(this).setMessage("Deseja sair? A lista continua segura no servidor.").setNegativeButton("Continuar",null).setPositiveButton("Sair",(d,w)->finish()).show();return;}if(profilePickerVisible){if(profileChoosing)return;if(profileEditing){profileEditing=false;showProfilePicker();return;}if(profileChosen){showShell();load();}else new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();return;}
