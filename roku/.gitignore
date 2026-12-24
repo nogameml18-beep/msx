@@ -1,0 +1,5 @@
+node_modules/
+.staging/
+dist/
+*.pkg
+*.zip

@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Branding (icon + TV banner) lives inside android-native so this project
+// builds from any branch, including bases without the legacy android-tv
+// tree. Never package Capacitor assets, activity classes or an updater.
+
+android {
+    namespace 'online.whovision.tv.nativeapp'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'online.whovision.tv'
+        minSdk 22
+        targetSdk 36
+        // Preview only. Confirm store versions and migration before release.
+        versionCode 10
+        versionName '2.0.0-native-preview'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    buildTypes {
+        debug {
+            // Isolated installation: never overwrite installed stable APK.
+            applicationIdSuffix '.nativepreview'
+            versionNameSuffix '-debug'
+            resValue 'string', 'app_name', 'WhoVision Native (prévia)'
+        }
+        release {
+            // Intentionally unsigned; no release secrets consumed.
+            minifyEnabled false
+        }
+    }
+}
+dependencies {
+    def media3Version = '1.8.0'
+    implementation "androidx.media3:media3-exoplayer:${media3Version}"
+    implementation "androidx.media3:media3-exoplayer-hls:${media3Version}"
+    implementation "androidx.media3:media3-datasource:${media3Version}"
+    implementation "androidx.media3:media3-ui:${media3Version}"
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+}
