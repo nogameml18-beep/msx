@@ -91,7 +91,7 @@ class HomeCache:
         self.flights={}
         self.workers=ThreadPoolExecutor(max_workers=4,thread_name_prefix='home-curation')
 
-    def request(self, key, calculate, wait=0):
+    def request(self, key, calculate, wait=0, *, seed=None):
         # key is validated against the currently selected list and revision
         # by the caller before scheduling and again before serving.
         with self.lock:
@@ -105,7 +105,7 @@ class HomeCache:
             if job is None and len(self.flights)<8 and now>=self.failed.get(key,-1):
                 job=threading.Event()
                 self.flights[key]=job
-                self.workers.submit(self._refresh,key,calculate,job,row is None)
+                self.workers.submit(self._refresh,key,calculate,job,row is None,seed)
             if row:return row[1],'stale',job is not None
         if wait and job:
             job.wait(wait)
@@ -226,7 +226,7 @@ class HomeCache:
                 try:os.unlink(temp)
                 except OSError:pass
 
-    def _refresh(self,key,calculate,job,load):
+    def _refresh(self,key,calculate,job,load,seed=None):
         try:
             disk=self._load(key) if load else None
             if disk:
@@ -235,6 +235,22 @@ class HomeCache:
                     self._remember(key,disk)
                 job.set()
                 if self.clock()-disk[0]<disk[2]:return
+            # Publish a small, authorized local slice before the expensive
+            # editorial scan. It is stale (TTL zero), never written to disk
+            # as a complete ranking, and cannot replace a previous snapshot.
+            if load and not disk and seed is not None:
+                try:
+                    initial=snapshot(seed(),key[-1])
+                except Exception as exc:
+                    _LOG.warning('Home initial slice failed: %s',type(exc).__name__)
+                    initial=[]
+                if initial:
+                    with self.lock:
+                        if self.flights.get(key) is not job:return
+                        previous=self.rows.get(key)
+                        if not previous or self.clock()-previous[0]>self.stale:
+                            self._remember(key,(self.clock(),initial,0))
+                    job.set()
             raw,ttl=calculate()
             rows=snapshot(raw,key[-1])
             with self.lock:
@@ -252,7 +268,8 @@ class HomeCache:
             if rows and ttl is None:self._save(key,row,job)
         except Exception as exc:
             # Avoid upstream exception contents (which may contain credentials).
-            _LOG.debug('Home cache refresh failed: %s',type(exc).__name__)
+            _LOG.log(logging.DEBUG if type(exc) is ValueError and exc.args==('empty refresh',) else logging.WARNING,
+                     'Home cache refresh failed: %s',type(exc).__name__)
             with self.lock:
                 if self.flights.get(key) is job:
                     self.failed[key]=self.clock()+self.retry

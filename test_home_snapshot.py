@@ -45,6 +45,26 @@ class HomeSnapshotTest(unittest.TestCase):
         self.assertNotIn('token',items[0])
         self.assertNotIn('url',items[0])
 
+    def test_initial_slice_is_transient_and_full_result_replaces_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c=self.cache(directory=directory)
+            release=threading.Event()
+            self.addCleanup(release.set)
+            def full():
+                if not release.wait(3):raise AssertionError('release missing')
+                return [fixture('Final ranking')],None
+            initial,state,refreshing=c.request(self.key,full,wait=1,seed=lambda:[fixture('First slice')])
+            self.assertEqual((initial[0]['name'],state,refreshing),('First slice','stale',True))
+            self.assertEqual(list(Path(directory).glob('*.json')),[])
+            # Other owner/revision cannot consume the seed.
+            other=('different',*self.key[1:])
+            self.assertEqual(c.request(other,lambda:([],None),wait=1)[0],[])
+            release.set()
+            c.workers.shutdown()
+            rows,state,refreshing=c.request(self.key,full)
+            self.assertEqual((rows[0]['name'],state,refreshing),('Final ranking','warm',False))
+            self.assertEqual(len(list(Path(directory).glob('*.json'))),1)
+
     def test_stale_keeps_display_and_ignores_another_owner_or_revision(self):
         now=[10]
         c=self.cache(fresh=5,stale=100,clock=lambda:now[0])
