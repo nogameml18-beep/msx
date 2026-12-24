@@ -143,14 +143,69 @@ public class NativeParityTest {
         assertFalse(NativeParity.continueCardVisible(null, null));
     }
 
-    @Test public void navFutebolFitsWholeAt360And390AndTv() {
+    @Test public void navSixDestinationsFitWholeMobileStripAndTv() {
+        // Reference 5 + Minha lista: mobile strip scrolls with
+        // fixed-width items so no label is cut; TV top row fits whole.
+        assertEquals(6, NativeParity.NAV_COUNT);
         assertTrue(NativeParity.navStacked(360, false));
+        assertTrue(NativeParity.navScrollable(320, false));
+        assertTrue(NativeParity.navScrollable(360, false));
+        assertTrue(NativeParity.navScrollable(390, false));
         assertTrue(NativeParity.navLabelFits(320, false));
         assertTrue(NativeParity.navLabelFits(360, false));
         assertTrue(NativeParity.navLabelFits(390, false));
         assertFalse(NativeParity.navStacked(1280, true));
+        assertFalse(NativeParity.navScrollable(1280, true));
+        assertTrue(NativeParity.navLabelFits(960, true));
         assertTrue(NativeParity.navLabelFits(1280, true));
         assertTrue(NativeParity.navLabelFits(1920, true));
+    }
+
+    @Test public void sortOptionsOnlyBackendAcceptedOrders() {
+        // vod-browse: az/za/recent, no provider order on the server.
+        assertEquals("az", NativeParity.defaultOrder("movie", "m3u"));
+        assertEquals("az", NativeParity.defaultOrder("series", "xtream"));
+        assertEquals("za", NativeParity.validOrder("movie", "m3u", "za"));
+        assertEquals("recent", NativeParity.validOrder("series", "xtream", "recent"));
+        assertEquals("az", NativeParity.validOrder("movie", "xtream", "provider"));
+        assertEquals("Padrão (A–Z)", NativeParity.sortLabel("movie", "m3u", "az"));
+        // xtream/page live: provider/az/za; recent rejected for live.
+        assertEquals("provider", NativeParity.defaultOrder("live", "xtream"));
+        assertEquals("az", NativeParity.validOrder("live", "xtream", "az"));
+        assertEquals("provider", NativeParity.validOrder("live", "xtream", "recent"));
+        assertEquals("za", NativeParity.validOrder("sport", "xtream", "za"));
+        // catalog/page live M3U: no order parameter, list order only.
+        assertEquals(1, NativeParity.sortOptions("live", "m3u").length);
+        assertEquals("provider", NativeParity.validOrder("live", "m3u", "az"));
+    }
+
+    @Test public void heroBadgeAndCarouselWrap() {
+        assertEquals("TOP 1 · Filme", NativeParity.heroBadge(1, false));
+        assertEquals("TOP 10 · Série", NativeParity.heroBadge(10, true));
+        assertEquals("Filme", NativeParity.heroBadge(0, false));
+        assertEquals("Série", NativeParity.heroBadge(11, true));
+        assertEquals(0, NativeParity.heroNext(2, 3, 1));
+        assertEquals(2, NativeParity.heroNext(0, 3, -1));
+        assertEquals(-1, NativeParity.heroNext(0, 0, 1));
+    }
+
+    @Test public void continueLabelsOnlyFromRealProgress() {
+        assertEquals("Faltam 42 min", NativeParity.continueRemainingLabel(60, 60 + 42 * 60));
+        assertEquals("Faltam 1 h 05 min", NativeParity.continueRemainingLabel(0, 65 * 60));
+        assertEquals("Faltam 1 min", NativeParity.continueRemainingLabel(59, 60));
+        assertEquals("", NativeParity.continueRemainingLabel(60, 60));
+        assertEquals("", NativeParity.continueRemainingLabel(10, 0));
+        assertEquals("T2:E5", NativeParity.episodeLabel(2, 5));
+        assertEquals("", NativeParity.episodeLabel(0, 5));
+        assertEquals("", NativeParity.episodeLabel(2, 0));
+    }
+
+    @Test public void trailerOnlyWithRealHttpsField() {
+        assertEquals("", NativeParity.trailerUrl("", null, "  "));
+        assertEquals("", NativeParity.trailerUrl("http://example.com/trailer"));
+        assertEquals("", NativeParity.trailerUrl("https://user:pass@example.com/t"));
+        assertEquals("https://www.youtube.com/watch?v=abc",
+            NativeParity.trailerUrl("", "https://www.youtube.com/watch?v=abc"));
     }
 
     @Test public void rankColumnReservedIncludingRank10() {
@@ -233,7 +288,13 @@ public class NativeParityTest {
         long noon = 86400L * 20000 + 43200;
         assertEquals(0, NativeParity.epgDayOffset(noon + 3600, noon, 0));
         assertEquals(1, NativeParity.epgDayOffset(noon + 86400, noon, 0));
+        assertEquals(6, NativeParity.epgDayOffset(noon + 6 * 86400, noon, 0));
+        assertEquals(7, NativeParity.epgDayOffset(noon + 7 * 86400, noon, 0));
+        assertEquals(-1, NativeParity.epgDayOffset(noon + 8 * 86400, noon, 0));
         assertEquals(-1, NativeParity.epgDayOffset(noon - 86400, noon, 0));
+        assertEquals("Hoje", NativeParity.epgDayLabel(0, "qua, 24/12"));
+        assertEquals("Amanhã", NativeParity.epgDayLabel(1, "qui, 25/12"));
+        assertEquals("sex, 26/12", NativeParity.epgDayLabel(2, "sex, 26/12"));
         // UTC-3: 02:00 UTC is still yesterday locally.
         assertEquals(0, NativeParity.epgDayOffset(noon - 6 * 3600, noon - 9 * 3600, -3 * 3600));
     }
