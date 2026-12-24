@@ -17,8 +17,12 @@ case "${WV_TEST_SHAPE:-phone}" in
     ;;
   tv)
     # Android TV system image, not merely an oversized phone.
-    adb shell wm size 1920x1080
+    # tv_1080p AVD supplies landscape physical screen and D-pad hardware.
+    adb shell wm size reset
     adb shell wm density 240
+    adb shell settings put system accelerometer_rotation 0 || true
+    adb shell settings put system user_rotation 0 || true
+    adb shell pm list features | grep -q android.software.leanback
     ;;
   *) exit 2;;
 esac
@@ -30,7 +34,7 @@ for screen in home films categories details series live sports player; do
   adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
 done
 set +e
-./android-tv/android/gradlew -p android-native --no-daemon --stacktrace :app:connectedDebugAndroidTest
+./android-tv/android/gradlew -p android-native --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.wvExpectedShape="${WV_TEST_SHAPE:-phone}" :app:connectedDebugAndroidTest
 result=$?
 set -e
 mkdir -p android-native/app/build/native-ui-screenshots

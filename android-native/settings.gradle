@@ -1,7 +1,11 @@
 pluginManagement {
     repositories {
         google()
-        mavenCentral()
+        if (System.getenv("WV_CI_USE_GOOGLE_CENTRAL_MIRROR") == "true") {
+            maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        } else {
+            mavenCentral()
+        }
         gradlePluginPortal()
     }
 }

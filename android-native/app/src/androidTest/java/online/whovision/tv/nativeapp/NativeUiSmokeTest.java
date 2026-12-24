@@ -128,7 +128,24 @@ public final class NativeUiSmokeTest {
         }
         return null;
     }
+    private void awaitGrid(String stage) {
+        // Home and Films deliberately share real title names. Waiting only
+        // for "Filme de teste 1" can match the previous Home while the
+        // legacy TV is still processing the navigation click.
+        final long deadline=android.os.SystemClock.elapsedRealtime()+12000;
+        final boolean[] ready={false};
+        do {
+            instrumentation.runOnMainSync(()->{
+                GridView g=findGrid(activity.getWindow().getDecorView());
+                ready[0]=g!=null&&g.getCount()>0&&g.getWidth()>0&&g.getHeight()>0&&g.getChildCount()>0;
+            });
+            if(ready[0])return;
+            android.os.SystemClock.sleep(75);
+        }while(android.os.SystemClock.elapsedRealtime()<deadline);
+        assertTrue("Native grid must actually mount after "+stage,ready[0]);
+    }
     private void assertGrid() {
+        awaitGrid("navigation");
         instrumentation.runOnMainSync(()->{
             GridView g=findGrid(activity.getWindow().getDecorView());
             assertNotNull("Native GridView required",g);
@@ -159,8 +176,10 @@ public final class NativeUiSmokeTest {
 
     @Test public void authorizedNativeJourney() {
         // On startup the actual cloud profile dialog appears from fixture.
+        String expectedShape=InstrumentationRegistry.getArguments().getString("wvExpectedShape","");
         clickText("Principal");
         assertTrue("Home rail not rendered",ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),12000));
+        if("tv".equals(expectedShape))assertTrue("TV profile must render in landscape",ui.getDisplayWidth()>ui.getDisplayHeight());
         screenshot("home");
         clickText("Filmes");
         assertTrue("Film grid not rendered",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
@@ -194,6 +213,8 @@ public final class NativeUiSmokeTest {
         UiObject2 action=ui.wait(Until.findObject(By.textStartsWith("Ação")),12000);
         assertNotNull("Native category list absent",action);screenshot("categories");action.click();
         assertTrue("Film grid unavailable after category",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
+        long categoryDeadline=android.os.SystemClock.elapsedRealtime()+12000;
+        while(!"ação|test".equals(chosenCategory)&&android.os.SystemClock.elapsedRealtime()<categoryDeadline)android.os.SystemClock.sleep(75);
         assertEquals("ação|test",chosenCategory);
         assertGrid();
         clickText("Filme de teste 1");
