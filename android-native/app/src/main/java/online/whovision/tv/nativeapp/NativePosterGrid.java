@@ -20,6 +20,13 @@ final class NativePosterGrid extends GridView {
 
     NativePosterGrid(Context context,boolean remote) {
         super(context);
+        // Sem scrollbar em nenhuma tela: GridView nao passa pelos
+        // helpers scrollView()/hScrollView(), entao desliga aqui
+        // (nao depender so do tema).
+        setVerticalScrollBarEnabled(false);
+        setHorizontalScrollBarEnabled(false);
+        setFastScrollEnabled(false);
+        setOverScrollMode(View.OVER_SCROLL_NEVER);
         this.remote=remote;
         if(remote){
             setFocusable(true);

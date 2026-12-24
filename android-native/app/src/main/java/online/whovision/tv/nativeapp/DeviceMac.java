@@ -50,7 +50,12 @@ final class DeviceMac {
     /** Resolve (e fixa) o MAC deste aparelho. Nunca retorna vazio. */
     static String resolve(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        String stored = normalizeMac(prefs.getString(KEY_MAC, ""));
+        String stored;
+        try {
+            stored = normalizeMac(prefs.getString(KEY_MAC, ""));
+        } catch (Exception corrupted) {
+            stored = "";
+        }
         String androidId = null;
         try {
             androidId = Settings.Secure.getString(
@@ -61,10 +66,13 @@ final class DeviceMac {
         }
         String mac = choose(stored, androidId, new Generator() { public String generate() { return randomMac(); } });
         if (!mac.equals(stored)) {
+            // commit (nao apply): se o processo morrer logo apos a
+            // primeira resolucao, o MAC gerado nao pode mudar na
+            // proxima abertura.
             prefs.edit()
                 .putString(KEY_MAC, mac)
                 .putString(KEY_SOURCE, usableAndroidId(androidId) ? "android_id" : "generated")
-                .apply();
+                .commit();
         }
         return mac;
     }

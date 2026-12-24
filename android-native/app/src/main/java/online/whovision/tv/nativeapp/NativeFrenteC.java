@@ -18,25 +18,33 @@ final class NativeFrenteC {
     private NativeFrenteC() {}
 
     // ---- Perfis: "Quem vai assistir?" -------------------------------------
+    // Auditoria v19: a linha media 320dp num espaço útil de 292dp no
+    // celular de 360dp. Causa: a conta descontava só o padding da
+    // caixa (20+20), mas o root também consome 14+14. Espaço útil
+    // real = largura - 68 (root 28 + caixa 40); célula + margens
+    // (6+6) têm de caber nele em qualquer largura, sem piso que
+    // estoure (antes célula mínima de 118dp estourava em 320dp).
+    static final int PROFILE_CHROME_DP = 68;
+
     /** Colunas que cabem sem apertar: célula mínima de 132dp + respiro. */
     static int profileColumns(int widthDp, boolean tv, int total) {
         if (total <= 0) return 1;
-        int fit = Math.max(2, (Math.max(widthDp, 280) - 56) / 132);
-        int cap = tv ? 6 : 6;
+        int fit = Math.max(1, (widthDp - 56) / 132);
+        int cap = 6;
         return Math.max(1, Math.min(total, Math.min(cap, fit)));
     }
 
-    /** Largura da célula: divide o espaço, teto premium, piso legível. */
+    /** Largura da célula: divide o espaço útil real, com teto premium. */
     static int profileCellWidthDp(int widthDp, boolean tv, int total) {
         int cols = profileColumns(widthDp, tv, total);
-        int available = Math.max(widthDp, 280) - 40 - cols * 12;
+        int available = widthDp - PROFILE_CHROME_DP - cols * 12;
         int cell = available / cols;
-        return Math.max(118, Math.min(tv ? 188 : 176, cell));
+        return Math.max(1, Math.min(tv ? 188 : 176, cell));
     }
 
     /** Avatar quadrado dentro da célula, com respiro lateral garantido. */
     static int profileAvatarDp(int cellWidthDp) {
-        return Math.max(88, Math.min(152, cellWidthDp - 28));
+        return Math.max(1, Math.min(152, cellWidthDp - 28));
     }
 
     // ---- Detalhes ----------------------------------------------------------

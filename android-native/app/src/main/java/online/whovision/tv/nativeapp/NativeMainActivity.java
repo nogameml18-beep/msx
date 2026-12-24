@@ -238,7 +238,9 @@ public final class NativeMainActivity extends Activity {
         box.setGravity(Gravity.CENTER);box.setPadding(dp(6),dp(18),dp(6),dp(18));
         scroll.addView(box,new ViewGroup.LayoutParams(-1,-1));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        int formWidth=Math.min(getResources().getDisplayMetrics().widthPixels-dp(36),dp(tv?560:500));
+        // Auditoria v19: form era 4dp mais largo que o espaco util
+        // (root 14 + caixa 6 de cada lado = 40dp no total).
+        int formWidth=Math.min(getResources().getDisplayMetrics().widthPixels-dp(40),dp(tv?560:500));
         LinearLayout form=linear(LinearLayout.VERTICAL);form.setGravity(Gravity.CENTER_HORIZONTAL);
         // Brilho radial atras da logomarca grande centralizada.
         android.widget.FrameLayout halo=new android.widget.FrameLayout(this);
@@ -678,13 +680,13 @@ public final class NativeMainActivity extends Activity {
         if(profiles==null&&"error".equals(pickerNote)){
             TextView error=text("Não foi possível carregar os perfis agora. Nenhum perfil foi alterado.",15,MUTED,false);
             error.setGravity(Gravity.CENTER);error.setLineSpacing(0,1.3f);
-            box.addView(error,new LinearLayout.LayoutParams(Math.min(dp(520),dp(widthDp()-48)),-2));gap(box,20);
+            box.addView(error,new LinearLayout.LayoutParams(Math.min(dp(520),dp(widthDp()-68)),-2));gap(box,20);
             Button retry=button("Tentar novamente",true,()->{pickerNote="";refreshProfiles(true);});
-            box.addView(retry,new LinearLayout.LayoutParams(Math.min(dp(420),dp(widthDp()-48)),dp(56)));gap(box,12);
+            box.addView(retry,new LinearLayout.LayoutParams(Math.min(dp(420),dp(widthDp()-68)),dp(56)));gap(box,12);
             Button principal=outlineButton("Entrar como Principal",()->{
                 profile="principal";profileChosen=true;saveLastProfile("principal");
                 showShell();load();refreshProfiles(false);});
-            box.addView(principal,new LinearLayout.LayoutParams(Math.min(dp(420),dp(widthDp()-48)),dp(56)));
+            box.addView(principal,new LinearLayout.LayoutParams(Math.min(dp(420),dp(widthDp()-68)),dp(56)));
             if(tv)retry.requestFocus();
             return;
         }
@@ -721,11 +723,11 @@ public final class NativeMainActivity extends Activity {
         }
         gap(box,tv?26:30);
         Button manage=outlineButton("✎  Gerenciar perfis",this::manageProfiles);
-        box.addView(manage,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-48)),dp(58)));
+        box.addView(manage,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-68)),dp(58)));
         if(!pickerNote.isEmpty()&&!"error".equals(pickerNote)){
             gap(box,16);TextView note=text(pickerNote,13,MUTED,false);
             note.setGravity(Gravity.CENTER);note.setLineSpacing(0,1.3f);
-            box.addView(note,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-48)),-2));
+            box.addView(note,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-68)),-2));
         }
         // D-pad deterministico: grade + Gerenciar perfis.
         for(View cell:cells)cell.setId(View.generateViewId());
@@ -1569,7 +1571,10 @@ public final class NativeMainActivity extends Activity {
         ImageView backdrop=new ImageView(this);
         backdrop.setContentDescription(null);
         backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        images.show(backdrop,heroArt.isEmpty()?art(item,true):heroArt);
+        java.util.List<String> heroChain=new java.util.ArrayList<>();
+        if(!heroArt.isEmpty())heroChain.add(heroArt);
+        for(String src:artCandidates(item,true))if(!heroChain.contains(src))heroChain.add(src);
+        images.show(backdrop,heroChain);
         hero.addView(backdrop,new android.widget.FrameLayout.LayoutParams(-1,-1));
         View scrim=new View(this);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -1877,7 +1882,7 @@ public final class NativeMainActivity extends Activity {
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setContentDescription(null);
         artFrame.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
-        images.show(image,art(item,true));
+        images.show(image,artCandidates(item,true));
         TextView playMark=text("▶",18,WHITE,true);playMark.setGravity(Gravity.CENTER);
         playMark.setPadding(dp(11),dp(7),dp(11),dp(7));
         playMark.setBackground(bg(0xaa241a3d,PURPLE,999));
@@ -1981,7 +1986,15 @@ public final class NativeMainActivity extends Activity {
         for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)urls.add(art(item,false));}
         images.warm(urls);
     }
-    private String art(JSONObject item,boolean wide){String[] keys=wide?new String[]{"backdrop_thumb","backdrop_url","backdrop","thumb","poster_url","logo","poster","tmdb_poster"}:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster"};for(String k:keys){String src=item.optString(k);if(!NativeImages.allowed(src).isEmpty())return src;}return "";}
+    private String art(JSONObject item,boolean wide){java.util.List<String> all=artCandidates(item,wide);return all.isEmpty()?"":all.get(0);}
+    /** Todas as URLs reais da capa, na ordem: se a primeira falhar
+     *  no aparelho, a proxima entra (sem capa preta definitiva). */
+    private java.util.List<String> artCandidates(JSONObject item,boolean wide){
+        String[] keys=wide?new String[]{"backdrop_thumb","backdrop_url","backdrop","thumb","poster_url","logo","poster","tmdb_poster"}:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster"};
+        java.util.List<String> out=new java.util.ArrayList<>();
+        for(String k:keys){String src=item.optString(k);
+            if(!NativeImages.allowed(src).isEmpty()&&!out.contains(src))out.add(src);}
+        return out;}
     private LinearLayout posterCard(JSONObject item,int w,boolean live){
         return posterCard(item,w,live,-1);
     }
@@ -2004,7 +2017,7 @@ public final class NativeMainActivity extends Activity {
         String artwork=art(item,false);
         if(live||!NativeImages.allowed(artwork).isEmpty()){
             card.addView(image,new LinearLayout.LayoutParams(live?dp(tv?76:60):-1,live?dp(tv?48:38):-2));
-            images.show(image,artwork);
+            images.show(image,artCandidates(item,false));
         }else{
             android.widget.FrameLayout frame=new android.widget.FrameLayout(this);
             frame.setBackground(bg(0xff241a3d,EDGE,9));frame.setClipChildren(true);
@@ -2052,6 +2065,113 @@ public final class NativeMainActivity extends Activity {
                 bar.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));
                 card.addView(bar,new LinearLayout.LayoutParams(-1,dp(5)));}}
         card.setContentDescription(name.getText());card.setOnClickListener(v->details(item));return card;
+    }
+
+    /** Celula reciclavel da grade (Filmes/Series/Ao vivo): mesma
+     *  estrutura visual do posterCard, mas criada uma vez e apenas
+     *  re-ligada (capa/titulo/meta/progresso) a cada bind. */
+    private static final class GridCell {
+        boolean live;ImageView image;TextView placeholder,name,meta,number,sub;
+        android.widget.FrameLayout artFrame;android.widget.ProgressBar bar;
+    }
+    private LinearLayout gridCell(JSONObject item,int w,boolean live,int index,View old){
+        GridCell h=old!=null&&old.getTag() instanceof GridCell?(GridCell)old.getTag():null;
+        if(h==null||h.live!=live){
+            h=new GridCell();h.live=live;
+            LinearLayout card=linear(live?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+            padding(card,live?8:4);
+            if(live){
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                h.number=text("",tv?15:13,PURPLE,true);
+                h.number.setGravity(Gravity.CENTER);h.number.setIncludeFontPadding(false);
+                card.addView(h.number,new LinearLayout.LayoutParams(dp(tv?46:40),-2));
+                h.image=new ImageView(this);
+                h.image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                h.image.setBackground(bg(0xff20182f,0,9));h.image.setClipToOutline(true);
+                h.image.setContentDescription(null);
+                card.addView(h.image,new LinearLayout.LayoutParams(dp(tv?76:60),dp(tv?48:38)));
+                LinearLayout copy=linear(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.leftMargin=dp(12);
+                h.name=text("",tv?16:14,WHITE,true);h.name.setMaxLines(1);
+                h.name.setEllipsize(TextUtils.TruncateAt.END);h.name.setIncludeFontPadding(false);
+                copy.addView(h.name);
+                h.sub=text("",12,MUTED,false);h.sub.setMaxLines(1);
+                h.sub.setEllipsize(TextUtils.TruncateAt.END);copy.addView(h.sub);
+                card.addView(copy,np);
+                TextView playMark=text("\u25b6",16,PURPLE,true);
+                playMark.setPadding(dp(8),0,dp(2),0);card.addView(playMark);
+            }else{
+                h.artFrame=new android.widget.FrameLayout(this);
+                h.artFrame.setBackground(bg(0xff241a3d,EDGE,9));h.artFrame.setClipChildren(true);
+                h.image=new ImageView(this);
+                h.image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                h.image.setBackground(bg(0xff20182f,0,9));h.image.setClipToOutline(true);
+                h.image.setContentDescription(null);
+                h.artFrame.addView(h.image,new android.widget.FrameLayout.LayoutParams(-1,-1));
+                h.placeholder=text("",13,MUTED,true);
+                h.placeholder.setGravity(Gravity.CENTER);h.placeholder.setMaxLines(4);
+                h.placeholder.setEllipsize(TextUtils.TruncateAt.END);
+                h.placeholder.setPadding(dp(8),dp(8),dp(8),dp(8));
+                android.widget.FrameLayout.LayoutParams pp=
+                    new android.widget.FrameLayout.LayoutParams(-1,-1);
+                pp.gravity=Gravity.CENTER;h.artFrame.addView(h.placeholder,pp);
+                card.addView(h.artFrame,new LinearLayout.LayoutParams(-1,-2));
+                h.name=text("",tv?16:14,WHITE,true);h.name.setMaxLines(2);h.name.setMinLines(2);
+                h.name.setEllipsize(TextUtils.TruncateAt.END);h.name.setIncludeFontPadding(false);
+                h.name.setPadding(dp(2),dp(5),dp(2),0);
+                card.addView(h.name,new LinearLayout.LayoutParams(-1,-2));
+                h.meta=text("",12,MUTED,false);h.meta.setMaxLines(1);h.meta.setMinLines(1);
+                h.meta.setEllipsize(TextUtils.TruncateAt.END);h.meta.setPadding(dp(2),dp(2),dp(2),0);
+                card.addView(h.meta,new LinearLayout.LayoutParams(-1,-2));
+                h.bar=new android.widget.ProgressBar(this,null,
+                    android.R.attr.progressBarStyleHorizontal);
+                h.bar.setMax(1000);
+                h.bar.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));
+                card.addView(h.bar,new LinearLayout.LayoutParams(-1,dp(5)));
+            }
+            card.setTag(h);
+            old=card;
+        }
+        LinearLayout card=(LinearLayout)old;
+        card.setBackground(selectable(live&&item==livePreviewItem));
+        String nameValue=item.optString("name","Título indisponível");
+        h.name.setText(nameValue);
+        String artwork=art(item,false);
+        if(live){
+            h.number.setText(NativeReplicaB.channelNumber(pageStack.size()*36,index));
+            images.show(h.image,artCandidates(item,false));
+            String epgNow=NativeReplicaB.firstNonEmpty(item.optString("epg_now"),
+                item.optString("now_title"),item.optString("current_title"),
+                item.optString("program_now"));
+            String epgNext=NativeReplicaB.firstNonEmpty(item.optString("epg_next"),
+                item.optString("next_title"),item.optString("program_next"));
+            String secondary=!epgNow.isEmpty()
+                ? NativeReplicaB.epgNowLabel(epgNow,"","")
+                    + (epgNext.isEmpty()?"":"  \u00b7  "+NativeReplicaB.epgNextLabel(epgNext,""))
+                : NativeParity.liveSecondaryLabel(nameValue,
+                    item.optString("category_name",item.optString("group","")));
+            h.sub.setText(secondary);
+            h.sub.setTextColor(epgNow.isEmpty()?MUTED:PURPLE);
+            h.sub.setVisibility(secondary.isEmpty()?View.GONE:View.VISIBLE);
+        }else{
+            LinearLayout.LayoutParams ap=(LinearLayout.LayoutParams)h.artFrame.getLayoutParams();
+            ap.height=NativeDisplay.posterHeight(Math.max(1,w-dp(8)));
+            h.artFrame.setLayoutParams(ap);
+            boolean hasArt=!NativeImages.allowed(artwork).isEmpty();
+            h.image.setVisibility(hasArt?View.VISIBLE:View.GONE);
+            h.placeholder.setVisibility(hasArt?View.GONE:View.VISIBLE);
+            if(hasArt)images.show(h.image,artCandidates(item,false));
+            else{h.image.setImageDrawable(null);h.image.setTag("");
+                h.placeholder.setText(item.optString("name","Sem capa"));}
+            h.meta.setText(NativeReplicaB.cardMeta(item.optString("year"),
+                item.optString("rating")));
+            double fraction=NativeParity.progressFraction(
+                item.optDouble("_position",0),item.optDouble("_duration",0));
+            h.bar.setVisibility(fraction>0?View.VISIBLE:View.GONE);
+            if(fraction>0)h.bar.setProgress((int)Math.round(fraction*1000));
+        }
+        card.setContentDescription(nameValue);
+        return card;
     }
     /** Chip/botão de categoria da réplica (sidebar TV ou faixa mobile):
      *  nome + contagem real, selecionado em roxo WhoVision. */
@@ -2210,7 +2330,10 @@ public final class NativeMainActivity extends Activity {
             public View getView(int p,View old,ViewGroup parent){
                 JSONObject i=data.optJSONObject(p);if(i==null)return text("",12,MUTED,false);
                 int available=grid.getWidth()>0?grid.getWidth():dp(Math.max(200,contentWidthDp));
-                LinearLayout cell=posterCard(i,(available-dp(7)*(cols-1))/cols,live,p);
+                // Recicla a celula (convertView): antes cada bind
+                // criava card+drawables novos e ignorava o old,
+                // travando a rolagem em TV/Fire de entrada.
+                LinearLayout cell=gridCell(i,(available-dp(7)*(cols-1))/cols,live,p,old);
                 cell.setOnClickListener(null);cell.setFocusableInTouchMode(false);
                 cell.setFocusable(false);cell.setClickable(false);return cell;
             }});
@@ -2421,7 +2544,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(bg(0xff20182f,0,10));logo.setClipToOutline(true);
-        images.show(logo,art(livePreviewItem,false));
+        images.show(logo,artCandidates(livePreviewItem,false));
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);
@@ -2458,7 +2581,7 @@ public final class NativeMainActivity extends Activity {
             livePreviewCategory.setText(secondary);
             livePreviewCategory.setVisibility(secondary.isEmpty()?View.GONE:View.VISIBLE);
         }
-        if(livePreviewArt!=null)images.show(livePreviewArt,art(item,false));
+        if(livePreviewArt!=null)images.show(livePreviewArt,artCandidates(item,false));
         if(livePreviewGuide!=null)livePreviewGuide.setText("Consultando programação…");
         if(livePreviewNext!=null)livePreviewNext.setText("");
         if(livePreviewBar!=null)livePreviewBar.setProgress(0);
@@ -3097,7 +3220,7 @@ public final class NativeMainActivity extends Activity {
             sc.addView(content);
             LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
             ImageView cover=new ImageView(this);cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            cover.setBackground(bg(BG,0,10));images.show(cover,art(item,false));
+            cover.setBackground(bg(BG,0,10));images.show(cover,artCandidates(item,false));
             head.addView(cover,new LinearLayout.LayoutParams(dp(tv?110:84),NativeDisplay.posterHeight(dp(tv?110:84))));
             LinearLayout headCopy=linear(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(14);
@@ -3125,7 +3248,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(bg(0xff20182f,0,10));logo.setClipToOutline(true);
-        images.show(logo,art(item,false));
+        images.show(logo,artCandidates(item,false));
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);

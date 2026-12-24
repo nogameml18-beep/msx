@@ -10,18 +10,28 @@ import java.util.List;
 public class NativeFrenteCTest {
 
     @Test public void profileGridFitsEveryWidthWithoutOverlap() {
-        // Celular retrato, paisagem, tablet e TV: células cabem na largura.
-        int[][] cases = {{360, 6}, {412, 6}, {740, 6}, {800, 6}, {1280, 6}, {1920, 6}};
+        // Auditoria v19: a linha media 320dp num espaco util de 292dp
+        // (celular 360dp; root 14+14 e caixa 20+20 consomem 68dp).
+        // Agora celulas + margens cabem no espaco util real, sem folga
+        // inventada, do celular estreito a TV.
+        int[][] cases = {{320, 6}, {360, 6}, {412, 6}, {740, 6}, {800, 6},
+                {960, 6}, {1280, 6}, {1920, 6}, {320, 1}, {360, 2}};
         for (int[] c : cases) {
-            boolean tv = c[0] >= 1280;
+            boolean tv = c[0] >= 960;
             int cols = NativeFrenteC.profileColumns(c[0], tv, c[1]);
             int cell = NativeFrenteC.profileCellWidthDp(c[0], tv, c[1]);
+            int usable = c[0] - NativeFrenteC.PROFILE_CHROME_DP;
             assertTrue("cols " + cols, cols >= 1 && cols <= 6);
-            assertTrue("cabe " + c[0], cols * (cell + 12) + 40 <= c[0] + 24);
+            assertTrue("cabe " + c[0] + " linha=" + cols * (cell + 12)
+                    + " util=" + usable, cols * (cell + 12) <= usable);
             int avatar = NativeFrenteC.profileAvatarDp(cell);
-            assertTrue(avatar <= cell - 24);
-            assertTrue(avatar >= 88);
+            assertTrue(avatar <= cell - 28);
+            // Rotulo (avatar + 28) nunca passa da celula.
+            assertTrue(avatar + 28 <= cell);
         }
+        assertEquals(2, NativeFrenteC.profileColumns(320, false, 6));
+        assertEquals(114, NativeFrenteC.profileCellWidthDp(320, false, 6));
+        assertEquals(134, NativeFrenteC.profileCellWidthDp(360, false, 6));
         assertEquals(2, NativeFrenteC.profileColumns(360, false, 6));
         assertEquals(1, NativeFrenteC.profileColumns(360, false, 1));
         assertEquals(6, NativeFrenteC.profileColumns(1920, true, 6));

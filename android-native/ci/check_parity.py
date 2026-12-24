@@ -93,10 +93,23 @@ check("posterArt" in main and "backdropArt" in main
 check("setVerticalScrollBarEnabled(false)" in main
       and "android:scrollbars" in (ROOT / "android-native/app/src/main/res/values/styles.xml").read_text(encoding="utf-8"),
       "v19: sem linha lateral de subir/descer em nenhuma tela")
+grid_src = read("NativePosterGrid.java")
+check("setVerticalScrollBarEnabled(false)" in grid_src
+      and "setFastScrollEnabled(false)" in grid_src,
+      "auditoria v19: grade sem scrollbar/fast-scroll explicitos")
+check("inFlight" in images and "RejectedExecutionException" in images
+      and "DiscardOldestPolicy" not in images,
+      "auditoria v19: capas dedupadas, sem descarte silencioso nem crash pos-close")
+check("artCandidates" in main and "showAttempt" in images,
+      "auditoria v19: capa com cadeia de reserva real")
+check("gridCell" in main and "convertView" in main,
+      "auditoria v19: grade recicla celulas (convertView)")
+mac_src = read("DeviceMac.java")
+check(".commit()" in mac_src, "auditoria v19: MAC fixo gravado com commit")
 check("FIT_CENTER" in poster, "capa inteira FIT_CENTER")
 check("posterHeight" in poster, "capa 2:3")
 check("void warm(" in images and "warmArt" in main, "aquecimento de capas")
-check("DiscardOldestPolicy" in images and "2048" in images,
+check("AbortPolicy" in images and "2048" in images,
       "fila de capas nao descarta silenciosamente")
 check("DISK_BYTES = 48" in images, "cache de capas em disco ampliado")
 
@@ -238,9 +251,13 @@ check("contentColumns" in replica and "rowCardWidthDp" in replica,
 
 # v18 Frente A: mesmo WhoVision nativo (sem WebView, sem versao
 # reduzida), pacote preview2, nav referencia, busca global real
-check("versionCode 19" in gradle and "nativepreview2" in gradle
+check("versionCode 20" in gradle and "nativepreview2" in gradle
       and "online.whovision.tv" in gradle,
-      "v19: versionCode 19 no mesmo pacote nativepreview2")
+      "v20: versionCode 20 no mesmo pacote nativepreview2")
+frente_c = read("NativeFrenteC.java")
+check("PROFILE_CHROME_DP = 68" in frente_c
+      and "widthPixels-dp(40)" in main and "widthDp()-68" in main,
+      "auditoria v19: perfis/login cabem no espaco util (root+caixa)")
 all_java = "".join(p.read_text(encoding="utf-8") for p in JAVA.glob("*.java"))
 check("android.webkit" not in all_java and "new WebView" not in all_java,
       "mesmo aplicativo nativo: zero WebView, so Views Android")

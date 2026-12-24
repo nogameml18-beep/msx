@@ -1854,6 +1854,14 @@ public final class NativePlayerActivity extends Activity {
         if (Build.VERSION.SDK_INT <= 23) initialize();
         boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
         if(!pip){wasInPip=false;forceLandscape();hideBars();relaxOrientationDelayed();}
+        // Ticks do OSD/loading so em primeiro plano (ou PiP):
+        // parados em onPause, religados aqui sem duplicar.
+        handler.removeCallbacks(loadingTick);
+        handler.removeCallbacks(osdTick);
+        handler.removeCallbacks(programTick);
+        handler.post(loadingTick);
+        handler.post(osdTick);
+        handler.postDelayed(programTick,30000);
         if (player == null) return;
         foreground = true;
         player.setPlayWhenReady(resumePlay);
@@ -1866,6 +1874,12 @@ public final class NativePlayerActivity extends Activity {
         foreground = false;
         handler.removeCallbacks(checkpoint);
         boolean pip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
+        if (!pip) {
+            // Sem acordar 5x/s + 2x/s em segundo plano (Fire TV).
+            handler.removeCallbacks(loadingTick);
+            handler.removeCallbacks(osdTick);
+            handler.removeCallbacks(programTick);
+        }
         if (player != null) {
             resumePlay = player.getPlayWhenReady();
             publishProgress();

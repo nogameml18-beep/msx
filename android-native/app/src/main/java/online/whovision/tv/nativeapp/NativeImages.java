@@ -12,7 +12,11 @@ import java.lang.ref.WeakReference;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.concurrent.*;
 
@@ -35,6 +39,10 @@ final class NativeImages {
     private final int decodeWidth, decodeHeight;
     private volatile Scope active;
     private boolean closed;
+    // Uma busca por capa: show()+warm() da mesma URL juntam-se ao
+    // mesmo job (antes baixavam/decodificavam em duplicado, e a
+    // fila DiscardOldest descartava jobs em silencio).
+    private final Map<String, List<Waiter>> inFlight = new HashMap<>();
 
     NativeImages(Context context) {
         cache = new File(context.getCacheDir(), "wv-native-art");
@@ -49,7 +57,7 @@ final class NativeImages {
         // discard past a tiny queue: deep bounded queue, oldest scope
         // jobs are dropped on scope switch instead.
         io = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(2048), new ThreadPoolExecutor.DiscardOldestPolicy());
+            new ArrayBlockingQueue<>(2048), new ThreadPoolExecutor.AbortPolicy());
         ram = new LruCache<String, Bitmap>((lowRam ? 10 : 24) * 1024 * 1024) {
             @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
         };
@@ -64,6 +72,7 @@ final class NativeImages {
         // a stale in-flight request cannot paint or repopulate the new cache.
         active = new Scope(marker);
         ram.evictAll();
+        inFlight.clear();
         io.getQueue().clear();
         synchronized (FILE_LOCK) {
             if (!marker.equals(readMarker())) {
@@ -79,6 +88,7 @@ final class NativeImages {
     synchronized void clear() {
         active = null;
         ram.evictAll();
+        inFlight.clear();
         io.getQueue().clear();
         synchronized (FILE_LOCK) { eraseDisk(); }
     }
@@ -90,6 +100,7 @@ final class NativeImages {
         closed = true;
         active = null;
         ram.evictAll();
+        inFlight.clear();
         io.getQueue().clear();
         io.shutdownNow();
     }
@@ -112,32 +123,50 @@ final class NativeImages {
         return "";
     }
 
-    void show(ImageView image, String candidate) {
-        String src = allowed(candidate);
-        Scope scope = active;
-        String key = scope == null ? "" : hash(scope.hash + "|" + src);
-        image.setTag(key);
-        image.setImageDrawable(null);
-        if (scope == null || src.isEmpty()) return;
-        Bitmap known = ram.get(key);
-        if (known != null && scope == active) {
-            image.setImageBitmap(known);
-            return;
+    private static final class Waiter {
+        final WeakReference<ImageView> view; final String tag; final Runnable onFailure;
+        Waiter(ImageView view, String tag, Runnable onFailure) {
+            this.view = new WeakReference<>(view); this.tag = tag; this.onFailure = onFailure;
         }
-        WeakReference<ImageView> target = new WeakReference<>(image);
-        io.execute(() -> {
-            if (scope != active || target.get() == null) return;
-            Bitmap bitmap = load(key, src, scope);
-            synchronized (this) {
-                if (bitmap == null || scope != active) return;
-                ram.put(key, bitmap);
+    }
+
+    void show(ImageView image, String candidate) {
+        java.util.List<String> one = new ArrayList<>();
+        one.add(candidate);
+        show(image, one);
+    }
+
+    /** Capa com cadeia de reserva: se a primeira URL real falhar
+     *  (404/timeout/decode), tenta a proxima em vez de deixar o
+     *  card preto para sempre. Nada ficticio: so URLs do payload. */
+    void show(ImageView image, java.util.List<String> candidates) {
+        Scope scope = active;
+        java.util.List<String> srcs = new ArrayList<>();
+        if (candidates != null) for (String candidate : candidates) {
+            String src = allowed(candidate);
+            if (!src.isEmpty() && !srcs.contains(src)) srcs.add(src);
+        }
+        String tag = scope == null ? "" : hash(scope.hash + "|" + srcs);
+        image.setTag(tag);
+        image.setImageDrawable(null);
+        if (scope == null || srcs.isEmpty()) return;
+        for (String src : srcs) {
+            Bitmap known = ram.get(hash(scope.hash + "|" + src));
+            if (known != null && scope == active) {
+                image.setImageBitmap(known);
+                return;
             }
-            ImageView current = target.get();
-            if (current != null) current.post(() -> {
-                ImageView view = target.get();
-                if (view != null && key.equals(view.getTag()) && scope == active) view.setImageBitmap(bitmap);
-            });
-        });
+        }
+        showAttempt(image, srcs, 0, scope, tag);
+    }
+
+    private void showAttempt(ImageView image, java.util.List<String> srcs,
+            int index, Scope scope, String tag) {
+        if (index >= srcs.size() || scope != active) return;
+        String src = srcs.get(index);
+        String key = hash(scope.hash + "|" + src);
+        enqueue(key, src, scope, new Waiter(image, tag,
+            () -> showAttempt(image, srcs, index + 1, scope, tag)));
     }
 
     /** Queue every cover (deduped) so the next open is instant. */
@@ -149,13 +178,62 @@ final class NativeImages {
             if (src.isEmpty()) continue;
             String key = hash(scope.hash + "|" + src);
             if (ram.get(key) != null) continue;
+            enqueue(key, src, scope, null);
+        }
+    }
+
+    private void enqueue(String key, String src, Scope scope, Waiter waiter) {
+        final List<Waiter> mine;
+        synchronized (this) {
+            // Apos close() (onDestroy) callbacks tardios nao podem
+            // lancar RejectedExecutionException e derrubar o app.
+            if (closed || scope != active) return;
+            List<Waiter> waiters = inFlight.get(key);
+            if (waiters != null) {
+                if (waiter != null) waiters.add(waiter);
+                return;
+            }
+            waiters = new ArrayList<>();
+            if (waiter != null) waiters.add(waiter);
+            inFlight.put(key, waiters);
+            mine = waiters;
+        }
+        try {
             io.execute(() -> {
-                if (scope != active) return;
-                Bitmap bitmap = load(key, src, scope);
-                synchronized (this) {
-                    if (bitmap != null && scope == active) ram.put(key, bitmap);
+                Bitmap bitmap = null;
+                try {
+                    if (scope == active) bitmap = load(key, src, scope);
+                } finally {
+                    List<Waiter> done;
+                    synchronized (this) {
+                        // So remove a propria lista: A->B->A reusa a
+                        // chave e o job velho nao pode roubar os
+                        // waiters do job novo.
+                        done = inFlight.get(key) == mine ? inFlight.remove(key) : mine;
+                        if (bitmap != null && scope == active) ram.put(key, bitmap);
+                    }
+                    if (done != null) for (Waiter target : done) {
+                        ImageView view = target.view.get();
+                        if (view == null) continue;
+                        if (bitmap != null && scope == active) {
+                            final Bitmap ready = bitmap;
+                            view.post(() -> {
+                                ImageView current = target.view.get();
+                                if (current != null && target.tag.equals(current.getTag())
+                                        && scope == active) current.setImageBitmap(ready);
+                            });
+                        } else if (target.onFailure != null && scope == active
+                                && target.tag.equals(view.getTag())) {
+                            target.onFailure.run();
+                        }
+                    }
                 }
             });
+        } catch (RejectedExecutionException full) {
+            // Fila cheia/fechada: libera a chave para a proxima
+            // abertura tentar de novo, sem crash nem capa presa.
+            synchronized (this) { if (inFlight.get(key) == mine) inFlight.remove(key); }
+            if (waiter != null && waiter.onFailure != null) waiter.onFailure.run();
         }
     }
 
@@ -247,9 +325,12 @@ final class NativeImages {
     private void trim() {
         File[] files = cache.listFiles(f -> f.isFile() && !MARKER.equals(f.getName()));
         if (files == null) return;
-        Arrays.sort(files, (a,b) -> Long.compare(a.lastModified(), b.lastModified()));
         long total = 0;
         for (File f : files) total += f.length();
+        // Ordenar a cada capa gravada (sob FILE_LOCK) custava
+        // O(n log n) por imagem e serializava todas as capas.
+        if (total <= DISK_BYTES) return;
+        Arrays.sort(files, (a,b) -> Long.compare(a.lastModified(), b.lastModified()));
         for (File f : files) {
             if (total <= DISK_BYTES) break;
             long bytes = f.length();

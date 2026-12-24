@@ -195,9 +195,12 @@ public class NativeParityTest {
         assertTrue(NativeParity.heroHeightDp(360, 740, false) < 740 * 0.8);
         // Celular deitado e TV: limitado pela altura, rail aparece.
         assertTrue(NativeParity.heroHeightDp(800, 360, false) <= 400);
+        // Minimos anti-clip: acoes/dots do hero nunca cortados.
+        assertTrue(NativeParity.heroHeightDp(800, 360, false) >= 360);
+        assertTrue(NativeParity.heroHeightDp(740, 320, false) >= 360);
         assertTrue(NativeParity.heroHeightDp(960, 540, true) <= 460);
         assertTrue(NativeParity.heroHeightDp(1920, 1080, true) <= 620);
-        assertTrue(NativeParity.heroHeightDp(960, 540, true) >= 340);
+        assertTrue(NativeParity.heroHeightDp(960, 540, true) >= 460);
     }
 
     @Test public void sortOptionsOnlyBackendAcceptedOrders() {

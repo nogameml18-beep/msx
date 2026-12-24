@@ -286,10 +286,14 @@ final class NativeParity {
     static int heroHeightDp(int widthDp, int heightDp, boolean tv) {
         if (tv) {
             int byHeight = heightDp > 0 ? (int) Math.round(heightDp * 0.78) : 460;
-            return Math.max(340, Math.min(620, byHeight));
+            // Minimo que comporta overlay (132) + badge/titulo/meta/
+            // acoes/dots sem clipar os botoes em TV 540p.
+            return Math.max(460, Math.min(620, byHeight));
         }
         if (heightDp > 0 && widthDp > heightDp) { // celular deitado
-            return Math.max(290, Math.min(400, (int) Math.round(heightDp * 0.86)));
+            // Idem deitado: abaixo de ~360dp a copia (topo 72 +
+            // badge/titulo 2 linhas/meta/acoes/dots) era clipada.
+            return Math.max(360, Math.min(400, (int) Math.round(heightDp * 0.86)));
         }
         int byWidth = (int) Math.round(widthDp * 1.5);
         int capped = Math.max(400, Math.min(600, byWidth));
