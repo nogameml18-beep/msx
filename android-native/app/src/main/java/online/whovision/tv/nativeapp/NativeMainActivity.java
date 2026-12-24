@@ -99,7 +99,21 @@ public final class NativeMainActivity extends Activity {
     private LinearLayout root,mainArea,nav;private TextView message;private boolean activationVisible=false,authenticatedWaitVisible=false;
     // While the login screen is up, re-check activation/list readiness so
     // panel linking + activation opens the app by itself, fields intact.
-    private final Runnable activationPoll=new Runnable(){public void run(){if(session==null&&activationVisible&&!busy&&!isFinishing())connect(false,true);}};private GridView grid;private JSONArray data=new JSONArray();
+    private static final long ACTIVATION_POLL_MS=5000L;
+    private long activationRetryAt;
+    private final Runnable activationPoll=new Runnable(){public void run(){
+        if(!foreground||session!=null||!activationVisible||isFinishing()||store.paused())return;
+        long wait=activationRetryAt-android.os.SystemClock.elapsedRealtime();
+        if(wait>0){scheduleActivationPoll(wait);return;}
+        if(busy){scheduleActivationPoll(ACTIVATION_POLL_MS);return;}
+        connect(false,true);
+    }};
+    private void scheduleActivationPoll(long delay){
+        main.removeCallbacks(activationPoll);
+        if(foreground&&session==null&&activationVisible&&!isFinishing()&&!store.paused())
+            main.postDelayed(activationPoll,Math.max(delay,activationRetryAt-android.os.SystemClock.elapsedRealtime()));
+    }
+    private GridView grid;private JSONArray data=new JSONArray();
     private boolean collectionOpen=false;
     private final NativeEmbeddedLive embeddedLive=new NativeEmbeddedLive();
     private NativePlayerPresence previewPresence;
@@ -268,7 +282,7 @@ public final class NativeMainActivity extends Activity {
         v.setOnClickListener(x->click.run());return v;
     }
     private void showActivation(String state){
-        closeSearch();stopEntrySync();profileChoiceEpoch++;profileChoosing=false;profileRetryId="";authenticatedWaitVisible=false;activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
+        closeSearch();stopEntrySync();profileChoiceEpoch++;profileChoosing=false;profileRetryId="";authenticatedWaitVisible=false;activationVisible=true;profilePickerVisible=false;tv=isTv();scheduleActivationPoll(ACTIVATION_POLL_MS);buildRoot();
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d1034,0xff110d1c,BG}));
         ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(10),dp(20),dp(10),dp(18));scroll.addView(box,new ViewGroup.LayoutParams(-1,-2));
@@ -372,7 +386,7 @@ public final class NativeMainActivity extends Activity {
                     else if("username".equals(failure.focus))username.requestFocus();
                     else if("password".equals(failure.focus))password.requestFocus();
                     else submit.requestFocus();
-                    main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);
+                    scheduleActivationPoll(ACTIVATION_POLL_MS);
                 });
             }
         });
@@ -386,7 +400,7 @@ public final class NativeMainActivity extends Activity {
         message=text(note,tv?17:15,MUTED,false);message.setGravity(Gravity.CENTER);center.addView(message,new LinearLayout.LayoutParams(Math.min(dp(600),dp(widthDp()-55)),-2));gap(center,18);
         ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(PURPLE));center.addView(progress,new LinearLayout.LayoutParams(Math.min(dp(510),dp(widthDp()-60)),dp(7)));gap(center,20);
         center.addView(button("Verificar novamente",true,()->connect(false)),new LinearLayout.LayoutParams(Math.min(dp(400),dp(widthDp()-48)),dp(48)));
-        main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);
+        scheduleActivationPoll(ACTIVATION_POLL_MS);
     }
     private void rememberInstallation(String token){
         String proof=store.installationProof();
@@ -407,7 +421,7 @@ public final class NativeMainActivity extends Activity {
             if(cached.isEmpty()){
                 // Never claim before the independent proof is durably stored.
                 if(proof.isEmpty())throw new java.io.IOException("Não foi possível guardar a chave segura do aparelho.");
-                cached=api.openToken(mac,proof);store.save(cached);opened=true;
+                api.checkInstallation(mac,proof);cached=api.openToken(mac,proof);store.save(cached);opened=true;
             }
             try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){
                 if(e.status!=401)throw e;
@@ -415,12 +429,12 @@ public final class NativeMainActivity extends Activity {
                 if(proof.isEmpty()||opened)throw e;
                 // A proof-bound session can reissue the bearer only if still
                 // authorized by the server. MAC alone is never used here.
-                cached=api.openToken(mac,proof);store.save(cached);opened=true;
+                api.checkInstallation(mac,proof);cached=api.openToken(mac,proof);store.save(cached);opened=true;
                 s=api.status(mac,cached,false);
             }
             if(!opened)rememberInstallation(cached);
             final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;authenticatedWaitVisible=false;
-                reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});
+                reportPlatform(done);activationRetryAt=0;main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});
         }catch(Exception e){
             final String state=activationMessage(e);final boolean retry=activationRetryable(e);
             final boolean hasProof=!store.read().isEmpty();
@@ -430,7 +444,8 @@ public final class NativeMainActivity extends Activity {
                 if(waiting){if(!authenticatedWaitVisible)showAuthenticatedWait(state);else if(message!=null)message.setText(state);}
                 else if(authenticatedWaitVisible||!activationVisible||message==null){images.clear();showActivation(state);}
                 else message.setText(state);
-                main.removeCallbacks(activationPoll);if(retry)main.postDelayed(activationPoll,nextDelay);
+                main.removeCallbacks(activationPoll);
+                if(retry){activationRetryAt=android.os.SystemClock.elapsedRealtime()+nextDelay;scheduleActivationPoll(nextDelay);}
             });
         }});
     }
@@ -578,7 +593,9 @@ public final class NativeMainActivity extends Activity {
     }
     private boolean activationRetryable(Exception e){
         if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
-            return a.authenticatedCatalogueWait()||"pending".equals(a.state)||"waiting".equals(a.state)||a.status==404||a.status==429||a.status>=500;}
+            return a.authenticatedCatalogueWait()||"pending".equals(a.state)||"waiting".equals(a.state)
+                ||"session_active".equals(a.state)||"blocked".equals(a.state)||"expired".equals(a.state)
+                ||a.status==404||a.status==429||a.status>=500;}
         return true;}
     private String activationMessage(Exception e){
         if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
@@ -586,7 +603,7 @@ public final class NativeMainActivity extends Activity {
             switch(a.state){
                 case "expired":return "Licença vencida. Solicite renovação a quem vendeu o acesso.";
                 case "blocked":return "Dispositivo bloqueado no painel.";
-                case "session_active":return "A autorização segura anterior não está disponível neste aparelho. Entre uma vez com seu provedor, usuário e senha.";
+                case "session_active":return "Verificando o vínculo automaticamente a cada 5 segundos. Se a autorização anterior foi perdida, entre uma vez com seu provedor, usuário e senha.";
                 case "pending":
                     if(a.playlistLinked)return "Lista vinculada a este aparelho"+items+". Falta ativar a licença no painel — assim que ativar, o app entra sozinho. Ou entre com código do provedor, usuário e senha.";
                     return "Aguardando ativação no painel. Assim que ativar, o app entra sozinho.";
@@ -3833,7 +3850,8 @@ public final class NativeMainActivity extends Activity {
         if(session!=null&&!query.isEmpty()){query="";after=0;pageStack.clear();showShell();load();return;}
         if(session!=null&&!tab.equals("home")){switchTab("home");return;}new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();}
     @Override protected void onResume(){super.onResume();foreground=true;refreshClock();if(nativeUpdater!=null)nativeUpdater.resume();
+        if(session==null&&activationVisible)scheduleActivationPoll(busy?ACTIVATION_POLL_MS:0);
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);}
-    @Override protected void onPause(){foreground=false;main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
+    @Override protected void onPause(){foreground=false;main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
     @Override protected void onDestroy(){closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

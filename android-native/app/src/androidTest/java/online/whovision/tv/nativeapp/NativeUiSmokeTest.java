@@ -49,6 +49,8 @@ public final class NativeUiSmokeTest {
     private final java.util.concurrent.atomic.AtomicInteger artworkRequests=new java.util.concurrent.atomic.AtomicInteger();
     private volatile String lastFixtureRoute="";
     private volatile String fixtureInstallationProof="";
+    private volatile boolean holdActivationCheck;
+    private final java.util.List<Long> heldCheckTimes=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
     @Before public void setup() {
         instrumentation=InstrumentationRegistry.getInstrumentation();
@@ -94,6 +96,10 @@ public final class NativeUiSmokeTest {
         if(path.equals("/api/android/device/session")){
             assertNotNull(b);String proof=b.optString("installation_proof");
             assertTrue("Installation proof must be present",NativeApi.BEARER.matcher(proof).matches());
+            if("check".equals(b.optString("action"))){
+                if(holdActivationCheck){heldCheckTimes.add(android.os.SystemClock.elapsedRealtime());throw new NativeApi.ApiError(409,"session_active");}
+                return NativeApi.json("state","ready");
+            }
             if("bind_installation".equals(b.optString("action"))){
                 assertEquals(TOKEN,b.optString("token"));assertEquals(fixtureInstallationProof,proof);
                 return NativeApi.json("ok",true);
@@ -429,6 +435,27 @@ public final class NativeUiSmokeTest {
         assertEquals(2,macOpens.get());
         assertEquals(TOKEN,new NativeTokenStore(target).read());
         assertNull("Fixture transport must accept recovery",failure.get());
+    }
+
+    @Test public void activationPollRechecksClaimedSessionUntilServerAllowsIt() {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        assertEquals(1,macOpens.get());
+        instrumentation.runOnMainSync(activity::finish);
+        instrumentation.waitForIdleSync();
+        new NativeTokenStore(target).discardBearer();
+        heldCheckTimes.clear();holdActivationCheck=true;
+        activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        long end=android.os.SystemClock.elapsedRealtime()+18000;
+        while(heldCheckTimes.size()<2&&android.os.SystemClock.elapsedRealtime()<end)android.os.SystemClock.sleep(100);
+        assertTrue("A claimed session must still be checked twice without touching the form",heldCheckTimes.size()>=2);
+        long elapsed=heldCheckTimes.get(1)-heldCheckTimes.get(0);
+        assertTrue("Poll should occur roughly every five seconds: "+elapsed,elapsed>=4900&&elapsed<=9500);
+        assertEquals("No bearer issuance while server denies",1,macOpens.get());
+        holdActivationCheck=false;
+        assertTrue("Server grant must open the profile picker without any action",
+            ui.wait(Until.hasObject(By.text("Quem está assistindo?")),20000));
+        assertEquals(2,macOpens.get());assertNull(failure.get());
     }
 
     @Test public void activationClockRefreshesTheSameViewAndPreservesForm() throws Exception {

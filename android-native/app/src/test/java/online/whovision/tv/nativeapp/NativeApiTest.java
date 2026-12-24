@@ -198,6 +198,21 @@ public class NativeApiTest {
         catch(NativeApi.ApiError e){assertTrue(e.authenticatedCatalogueWait());}
         assertEquals(token,api.status(MAC,token,false).token);assertEquals(3,calls[0]);
     }
+    @Test public void availabilityProbeIsReadOnlyAndMustBeExplicitlyReady() throws Exception {
+        final String proof="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        final int[] attempts={0};
+        NativeApi api=new NativeApi((path,b,bearer)->{
+            assertEquals("/api/android/device/session",path);assertEquals("check",b.optString("action"));
+            assertEquals(MAC,b.optString("native_mac"));assertEquals(proof,b.optString("installation_proof"));
+            assertFalse(b.has("token"));assertNull(bearer);
+            if(attempts[0]++==0)throw new NativeApi.ApiError(409,"session_active");
+            return NativeApi.json("state","ready");
+        });
+        try{api.checkInstallation(MAC,proof);fail("Claimed session accepted");}
+        catch(NativeApi.ApiError expected){assertEquals(409,expected.status);}
+        api.checkInstallation(MAC,proof);
+        assertEquals(2,attempts[0]);
+    }
     @Test public void installationProofTravelsOnlyThroughSecureSessionEndpoint() throws Exception {
         String proof="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         int[] calls={0};

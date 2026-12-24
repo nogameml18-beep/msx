@@ -119,6 +119,12 @@ final class NativeApi {
         if(!BEARER.matcher(token).matches()||!mac.equalsIgnoreCase(result.optString("mac"))||!result.optString("code").matches("[A-F0-9]{10}"))throw new IOException("Sessão inválida");
         return token;
     }
+    /** Read-only availability probe. The subsequent open rechecks all authorization. */
+    void checkInstallation(String mac,String proof)throws Exception {
+        if(proof==null||!BEARER.matcher(proof).matches())throw new IOException("Chave do aparelho indisponível");
+        JSONObject response=transport.call("/api/android/device/session",json("action","check","native_mac",mac,"installation_proof",proof),null);
+        if(!"ready".equals(response.optString("state")))throw new ApiError(409,response.optString("state","waiting"));
+    }
     void bindInstallation(String mac,String bearer,String proof)throws Exception {
         if(!BEARER.matcher(bearer).matches()||!BEARER.matcher(proof).matches())throw new IOException("Chave do aparelho inválida");
         JSONObject response=transport.call("/api/android/device/session",json("action","bind_installation","native_mac",mac,"token",bearer,"installation_proof",proof),null);
