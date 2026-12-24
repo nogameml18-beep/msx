@@ -104,6 +104,12 @@ public final class NativeMainActivity extends Activity {
         else v.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         return v;
     }
+    private TextView footerLink(String title,Runnable click){
+        TextView v=text(title,12,MUTED,false);v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(6),dp(10),dp(6),dp(10));v.setFocusable(true);
+        if(tv)v.setFocusableInTouchMode(true);
+        v.setOnClickListener(x->click.run());return v;
+    }
     private void showActivation(String state){
         buildRoot();
         ScrollView scroll=new ScrollView(this);LinearLayout box=linear(LinearLayout.VERTICAL);
@@ -111,10 +117,14 @@ public final class NativeMainActivity extends Activity {
         scroll.addView(box);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         int formWidth=Math.min(getResources().getDisplayMetrics().widthPixels-dp(40),dp(tv?560:520));
         LinearLayout form=linear(LinearLayout.VERTICAL);
-        brand(form);gap(form,10);
-        form.addView(text("Entrar com seu provedor",tv?26:22,WHITE,true));gap(form,6);
-        form.addView(text("Código do provedor, usuário e senha da sua lista. Aparelho novo é vinculado e ativado direto, sem pré-cadastro no painel.",14,MUTED,false));
-        gap(form,14);
+        // Logomarca grande centralizada; abaixo provedor/usuario/senha/MAC.
+        TextView logo=text("WhoVision",tv?64:widthDp()<350?40:48,WHITE,true);
+        SpannableString logoText=new SpannableString("WhoVision");
+        logoText.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logoText.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logo.setText(logoText);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));
+        logo.setGravity(Gravity.CENTER);logo.setSingleLine(true);logo.setIncludeFontPadding(false);
+        form.addView(logo,new LinearLayout.LayoutParams(-1,-2));gap(form,tv?28:22);
         EditText provider=loginField("Provedor ou código",false);
         EditText username=loginField("Usuário",false);
         EditText password=loginField("Senha",true);
@@ -133,16 +143,20 @@ public final class NativeMainActivity extends Activity {
         });
         eye.setContentDescription("Mostrar ou ocultar senha");
         LinearLayout.LayoutParams eyeP=new LinearLayout.LayoutParams(dp(56),dp(54));eyeP.leftMargin=dp(8);
-        passRow.addView(eye,eyeP);form.addView(passRow);gap(form,12);
+        passRow.addView(eye,eyeP);form.addView(passRow);gap(form,14);
+        TextView macText=text("MAC  "+(mac.isEmpty()?"Indisponível":mac),15,MUTED,true);
+        macText.setGravity(Gravity.CENTER);form.addView(macText);gap(form,12);
         message=text(state,15,MUTED,false);message.setGravity(Gravity.CENTER);form.addView(message);gap(form,12);
         Button[] submitRef=new Button[1];
         Button submit=button("Entrar",true,()->providerLogin(provider,username,password,submitRef[0]));
         submitRef[0]=submit;
-        form.addView(submit,new LinearLayout.LayoutParams(-1,dp(56)));gap(form,10);
-        form.addView(button("Já tenho acesso neste aparelho",false,()->connect(true)));gap(form,8);
-        form.addView(button("Recuperar acesso",false,this::recoveryRestoreDialog));gap(form,14);
-        TextView macText=text("MAC DO DISPOSITIVO  "+(mac.isEmpty()?"Indisponível":mac),14,MUTED,true);
-        macText.setGravity(Gravity.CENTER);form.addView(macText);
+        form.addView(submit,new LinearLayout.LayoutParams(-1,dp(56)));gap(form,28);
+        // Opcoes secundarias: rodape bem discreto, sem competir com o Entrar.
+        LinearLayout footer=linear(LinearLayout.HORIZONTAL);footer.setGravity(Gravity.CENTER);
+        footer.addView(footerLink("Já tenho acesso",()->connect(true)));
+        TextView dot=text("  ·  ",12,MUTED,false);footer.addView(dot);
+        footer.addView(footerLink("Recuperar acesso",this::recoveryRestoreDialog));
+        form.addView(footer,new LinearLayout.LayoutParams(-1,-2));
         box.addView(form,new LinearLayout.LayoutParams(formWidth,-2));
         if(tv)provider.requestFocus();
     }

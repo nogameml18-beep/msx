@@ -45,8 +45,8 @@ check("claim_proof" in api and '"claim"' in api,
 check("clearPassword" in parity and "upstream_406" in parity,
       "senha preservada em indisponibilidade (406), limpa so na recusa")
 check("Etapa:" in parity, "erro de login nomeia etapa e causa")
-check("Entrar com seu provedor" in main and "loginField" in main,
-      "tela inicial tem formulario provedor/usuario/senha")
+check("logoText" in main and "footerLink" in main and "loginField" in main,
+      "tela inicial: logomarca grande centralizada, provedor/usuario/senha/MAC, rodape discreto")
 check("setSaveEnabled(false)" in main, "senha nao e salva no estado da tela")
 
 # Home: so Top 10 Filmes + Top 10 Series (+ continuar real)
