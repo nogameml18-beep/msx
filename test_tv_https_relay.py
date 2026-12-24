@@ -257,6 +257,22 @@ class TvHttpsRelayTests(unittest.TestCase):
         self.assertTrue(self.stopped.wait(1),'relay left upstream connected after Stop')
         self.assertEqual(self.exchange('GET',ts)[0],403)
 
+    def test_unexpected_ts_transport_failure_logs_only_safe_stage_and_class(self):
+        version,items=self.setup_m3u()
+        station=next(i for i in items if i['name']=='TS local')
+        path=self.play('catalog',version,seq=station['seq'])
+        log=io.StringIO()
+        with contextlib.redirect_stdout(log),patch.object(server.vod_remux_http,'original_access',
+                side_effect=TypeError('sensitive-fixture://never-log-this')):
+            status,payload,_=self.exchange('GET',path)
+        self.assertEqual(status,500)
+        self.assertIn('WV_TV_MEDIA_INTERNAL',log.getvalue())
+        self.assertIn('"stage": "original_access"',log.getvalue())
+        self.assertIn('"exception": "TypeError"',log.getvalue())
+        self.assertNotIn('sensitive-fixture',log.getvalue())
+        self.assertNotIn(path.split('/')[-2],log.getvalue())
+        self.assertNotIn(b'sensitive-fixture',payload)
+
     def test_extensionless_ts_and_hls_relay_with_relative_redirects(self):
         self.m3u = (f'#EXTM3U\n#EXTINF:-1 group-title="TV",Opaque TS\n{self.source}/broadcast/demo/opaque/11\n'
                     f'#EXTINF:-1 group-title="TV",Opaque HLS\n{self.source}/broadcast/demo/opaque/12\n').encode()
