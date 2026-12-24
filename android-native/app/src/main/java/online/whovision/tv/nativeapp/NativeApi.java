@@ -17,9 +17,10 @@ final class NativeApi {
         final int status; final String state,errorCode,serverMessage;final int upstream;
         // Activation diagnostics (counts only, never credentials): lets the
         // login screen tell the truth about a linked/indexing playlist.
-        String playlistStatus="";long itemsCount=0;boolean playlistLinked=false;long retryAfterMs=0;
+        String playlistStatus="",catalogState="";long itemsCount=0;boolean playlistLinked=false,playlistDetached=false;long retryAfterMs=0;
         ApiError withPlaylist(JSONObject status){
-            playlistStatus=status.optString("playlist_status");
+            playlistStatus=status.optString("playlist_status");catalogState=status.optString("catalog_state");
+            playlistDetached=status.optBoolean("playlist_detached")||"detached".equals(catalogState);
             itemsCount=status.optLong("items_count");
             playlistLinked=status.optBoolean("playlist_linked")||itemsCount>0
                 ||"ready_partial".equals(playlistStatus)||"ready_complete".equals(playlistStatus);
@@ -31,6 +32,7 @@ final class NativeApi {
             this.status=status;this.state=state;this.errorCode=errorCode;
             this.serverMessage=serverMessage==null?"":serverMessage;this.upstream=upstream;}
         boolean revisionConflict(){String m=java.text.Normalizer.normalize(serverMessage,java.text.Normalizer.Form.NFD).replaceAll("\\p{M}","").toLowerCase(java.util.Locale.ROOT);return (status==400||status==409)&&(m.contains("lista alterada")||m.contains("atualize o catalogo")||"revision_conflict".equals(errorCode));}
+        boolean authenticatedCatalogueWait(){return status==409&&!playlistDetached&&(revisionConflict()||"waiting".equals(state)&&(playlistLinked||"loading".equals(catalogState)||"validating".equals(playlistStatus)||"importing".equals(playlistStatus)||"preparing".equals(playlistStatus)));}
         NativeParity.LoginFailure loginFailure(){
             return NativeParity.loginFailure(status,state,errorCode,upstream,serverMessage);}
     }
@@ -107,12 +109,13 @@ final class NativeApi {
         Session next=status(mac,old.token,false);
         return !old.code.equals(next.code)||!old.playlist.equals(next.playlist)||!old.mode.equals(next.mode)||!old.revision.equals(next.revision);
     }
-    Session open(String mac)throws Exception {
+    Session open(String mac)throws Exception {return status(mac,openToken(mac));}
+    String openToken(String mac)throws Exception {
         if(mac==null||!mac.matches("(?:[A-F0-9]{2}:){5}[A-F0-9]{2}"))throw new IOException("MAC fixo indisponível");
         JSONObject result=transport.call("/api/android/device/session",json("action","open","native_mac",mac),null);
         String token=result.optString("token");
         if(!BEARER.matcher(token).matches()||!mac.equalsIgnoreCase(result.optString("mac"))||!result.optString("code").matches("[A-F0-9]{10}"))throw new IOException("Sessão inválida");
-        return status(mac,token);
+        return token;
     }
     JSONObject call(Session s,String path,Object... args)throws Exception {
         JSONObject body=json(args);body.put("token",s.token);body.put("version",s.revision);
