@@ -305,6 +305,17 @@ final class NativeParity {
         return heroHeightDp(widthDp, heightDp, tv);
     }
 
+    /** Caixa da arte do hero SEM crop e sem deslocamento (v18):
+     *  backdrop real (16:9) em caixa full-bleed de largura total e
+     *  altura 16:9 ancorada no topo — FIT_CENTER mostra a arte
+     *  INTEIRA, nada cortado nas laterais como o CENTER_CROP fazia
+     *  no retrato. Sem backdrop, a capa 2:3 usa a mesma caixa e
+     *  também entra inteira. Nunca passa da altura do hero. */
+    static int heroArtBoxHeightDp(int widthDp, int heroHeightDp) {
+        int byAspect = (int) Math.round(Math.max(widthDp, 280) * 9.0 / 16.0);
+        return Math.max(1, Math.min(Math.max(heroHeightDp, 1), byAspect));
+    }
+
     // ---- Details synopsis: never an infinite "carregando" ----
     static final long DETAILS_TIMEOUT_MS = 9000L;
     /** loading | ready | retry — after the timeout the UI must offer a
