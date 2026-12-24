@@ -111,6 +111,11 @@ public final class NativeUiSmokeTest {
         }
         if(path.equals("/api/device/status")){
             assertEquals(TOKEN,b.optString("token"));
+            if(statusChecks.get()==0){
+                assertEquals(BuildConfig.VERSION_NAME,b.optString("app_version"));
+                assertTrue("The platform must report an authenticated installed version",
+                    "android_mobile".equals(b.optString("platform"))||"android_tv".equals(b.optString("platform")));
+            }
             boolean first=statusChecks.incrementAndGet()==1;
             if(first||stalePresenceRejected&&!temporaryProfileWaitSent){if(!first)temporaryProfileWaitSent=true;
                 return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L);}

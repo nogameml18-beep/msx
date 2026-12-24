@@ -402,6 +402,9 @@ public final class NativeMainActivity extends Activity {
         center.addView(button("Verificar novamente",true,()->connect(false)),new LinearLayout.LayoutParams(Math.min(dp(400),dp(widthDp()-48)),dp(48)));
         scheduleActivationPoll(ACTIVATION_POLL_MS);
     }
+    private NativeApi.Session installedStatus(String token,boolean warm)throws Exception {
+        return api.status(mac,token,warm,isTv()?"android_tv":"android_mobile",BuildConfig.VERSION_NAME);
+    }
     private void rememberInstallation(String token){
         String proof=store.installationProof();
         if(proof.isEmpty())proof=store.replaceUnreadableInstallationProof();
@@ -423,14 +426,14 @@ public final class NativeMainActivity extends Activity {
                 if(proof.isEmpty())throw new java.io.IOException("Não foi possível guardar a chave segura do aparelho.");
                 api.checkInstallation(mac,proof);cached=api.openToken(mac,proof);store.save(cached);opened=true;
             }
-            try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){
+            try{s=installedStatus(cached,false);}catch(NativeApi.ApiError e){
                 if(e.status!=401)throw e;
                 store.discardBearer();
                 if(proof.isEmpty()||opened)throw e;
                 // A proof-bound session can reissue the bearer only if still
                 // authorized by the server. MAC alone is never used here.
                 api.checkInstallation(mac,proof);cached=api.openToken(mac,proof);store.save(cached);opened=true;
-                s=api.status(mac,cached,false);
+                s=installedStatus(cached,false);
             }
             if(!opened)rememberInstallation(cached);
             final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;authenticatedWaitVisible=false;
@@ -453,7 +456,7 @@ public final class NativeMainActivity extends Activity {
     private String entrySeenKey(NativeApi.Session s){return "entry|"+s.code+"|"+s.playlist;}
     private boolean entrySeen(NativeApi.Session s){return getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).getBoolean(entrySeenKey(s),false)||diskFirstPage("movie")!=null||diskFirstPage("series")!=null||diskFirstPage("live")!=null;}
     private void markEntrySeen(NativeApi.Session s){getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).edit().putBoolean(entrySeenKey(s),true).apply();}
-    private void persistHome(JSONObject[] value){if(value==null||value.length!=2||value[0].optBoolean("_error")||value[1].optBoolean("_error"))return;persistFirstPage("home",NativeApi.json("movie",value[0],"series",value[1]));}
+    private void persistHome(JSONObject[] value){if(value==null||value.length!=2||value[0].optBoolean("_error")||value[1].optBoolean("_error")||(NativeApi.ranked(value[0],"top","movie").length()==0&&NativeApi.ranked(value[1],"top","series").length()==0))return;persistFirstPage("home",NativeApi.json("movie",value[0],"series",value[1]));}
     private JSONObject[] readHome(){JSONObject h=diskFirstPage("home");if(h==null||h.optJSONObject("movie")==null||h.optJSONObject("series")==null)return null;return new JSONObject[]{h.optJSONObject("movie"),h.optJSONObject("series")};}
     private void stopEntrySync(){entryEpoch++;entryVisible=false;if(entryTask!=null){entryTask.cancel(true);entryTask=null;}}
     private boolean indexing(NativeApi.Session s){return "ready_partial".equals(s.playlistStatus)||"validating".equals(s.playlistStatus)||"importing".equals(s.playlistStatus)||"preparing".equals(s.playlistStatus);}
@@ -471,7 +474,7 @@ public final class NativeMainActivity extends Activity {
             NativeApi.Session ready=s;
             try{
                 while(indexing(ready)&&!Thread.currentThread().isInterrupted()){
-                    Thread.sleep(2500);try{ready=api.status(mac,s.token,false);}catch(NativeApi.ApiError e){if(!e.authenticatedCatalogueWait())throw e;}
+                    Thread.sleep(2500);try{ready=installedStatus(s.token,false);}catch(NativeApi.ApiError e){if(!e.authenticatedCatalogueWait())throw e;}
                     final NativeApi.Session current=ready;main.post(()->{if(epoch==entryEpoch&&entryVisible){entryMessage=current.itemsCount>0?NativeReplicaB.grouped((int)Math.min(Integer.MAX_VALUE,current.itemsCount))+" itens indexados · aguardando conclusão do servidor":"Aguardando a indexação completa do catálogo no servidor…";paintEntry();}});
                 }
                 if(Thread.currentThread().isInterrupted())return;final NativeApi.Session complete=ready;main.post(()->{if(epoch!=entryEpoch||session!=s||isFinishing())return;session=complete;images.scope(artScope(complete));entryStage=1;entryMessage=complete.itemsCount>0?NativeReplicaB.grouped((int)Math.min(Integer.MAX_VALUE,complete.itemsCount))+" itens disponíveis no servidor":"Catálogo autorizado disponível";paintEntry();prepareEntryPages(complete,epoch);});
@@ -546,9 +549,9 @@ public final class NativeMainActivity extends Activity {
         validatingSession=true;revisionRecoveryPending=recovery;
         if(recovery&&message!=null)message.setText("Atualizando catálogo…");
         io.submit(()->{try{
-            NativeApi.Session next=api.status(mac,previous.token,false);
+            NativeApi.Session next=installedStatus(previous.token,false);
             if(recovery&&previous.revision.equals(next.revision)&&previous.mode.equals(next.mode)){
-                Thread.sleep(600);next=api.status(mac,previous.token,false);
+                Thread.sleep(600);next=installedStatus(previous.token,false);
             }
             final NativeApi.Session verified=next;
             main.post(()->{
@@ -1244,7 +1247,7 @@ public final class NativeMainActivity extends Activity {
         });
     }
     private void switchPlaylist(NativeApi.Session s,String id){
-        final String oldProfile=profile;settingRequest(s,()->{try{api.profilePresence(s,oldProfile,presenceId,"release");}catch(Exception ignored){}api.selectPlaylist(s,id);try{return api.status(mac,s.token,false);}catch(Exception ex){return null;}},next->{
+        final String oldProfile=profile;settingRequest(s,()->{try{api.profilePresence(s,oldProfile,presenceId,"release");}catch(Exception ignored){}api.selectPlaylist(s,id);try{return installedStatus(s.token,false);}catch(Exception ex){return null;}},next->{
             if(next==null){generation++;busy=false;session=null;profiles=null;clearCatalogCache();images.clear();showActivation("Lista alterada. Verifique a ativação para abrir o novo catálogo.");return;}
             applySession(next,true);Toast.makeText(this,"Lista selecionada",Toast.LENGTH_SHORT).show();
         });
@@ -1273,7 +1276,7 @@ public final class NativeMainActivity extends Activity {
         });}catch(Exception ex){main.post(()->{if(session==s){refreshingPlaylist=false;Toast.makeText(this,"Não foi possível confirmar a atualização. Tente mais tarde.",Toast.LENGTH_LONG).show();}});}});},3000);
     }
     private void finishRefresh(NativeApi.Session s){
-        settingRequest(s,()->api.status(mac,s.token,false),next->{applySession(next,false);Toast.makeText(this,"Lista atualizada",Toast.LENGTH_SHORT).show();});
+        settingRequest(s,()->installedStatus(s.token,false),next->{applySession(next,false);Toast.makeText(this,"Lista atualizada",Toast.LENGTH_SHORT).show();});
     }
     private void parentalSettings(){
         final NativeApi.Session s=session;if(s==null)return;
@@ -1791,11 +1794,20 @@ public final class NativeMainActivity extends Activity {
             catch(Exception e){d.put("categories",new JSONArray());}
             return d;}
         if(family.equals("sport"))return api.sports(s,selected,key,page,order);
-        return api.vod(s,family,selected,key,search,page,order);
+        JSONObject result=api.vod(s,family,selected,key,search,page,order);
+        if(page==0&&selected.isEmpty()&&search.isEmpty()&&NativeApi.array(result,"items").length()==0&&result.optLong("total",0)>0){
+            // A positive authorized count with an empty first window is a
+            // transient response, not a new/empty playlist.
+            Thread.sleep(500);result=api.vod(s,family,selected,key,search,page,order);
+        }
+        return result;
     }
     private void refreshCatalog(NativeApi.Session s,String family,String selected,String key,String search,int page,String cacheKey,boolean quiet,String order){
         if(family.equals("home")){
-            catalogRequest(family,()->fetchHome(s),r->{cachedHome=r;cachedHomeAt=System.currentTimeMillis();persistHome(r);if(tab.equals("home"))renderHome(r);prefetchCatalog(s);},quiet);
+            catalogRequest(family,()->fetchHome(s),r->{
+                if(cachedHome!=null){r[0]=NativeApi.retainPopulatedHome(r[0],cachedHome[0],"movie");r[1]=NativeApi.retainPopulatedHome(r[1],cachedHome[1],"series");}
+                cachedHome=r;cachedHomeAt=System.currentTimeMillis();persistHome(r);if(tab.equals("home"))renderHome(r);prefetchCatalog(s);
+            },quiet);
             return;}
         catalogRequest(family,()->fetchCatalog(s,family,selected,key,search,page,order),r->{
             String storeKey=cacheKey;
@@ -1864,15 +1876,26 @@ public final class NativeMainActivity extends Activity {
         for(int attempt=0;attempt<5;attempt++){
             try{
                 JSONObject payload=api.home(s,kind);last=payload;
+                int titles=NativeApi.ranked(payload,"top",kind).length();
+                if(attempt==0&&titles==0){
+                    try{JSONObject indexed=api.homeFallback(s,kind);if(NativeApi.ranked(indexed,"top",kind).length()>0)return indexed;}
+                    catch(NativeApi.ApiError denied){if(denied.status==401||denied.status==403||denied.revisionConflict())throw denied;}
+                    catch(Exception ignored){}
+                }
                 boolean retry=NativeParity.homeNeedsRetry(payload.optBoolean("refreshing"),
-                    payload.optString("cache"),NativeApi.ranked(payload,"top",kind).length());
+                    payload.optString("cache"),titles);
                 if(!retry)return payload;
             }catch(Exception e){
                 if(e instanceof NativeApi.ApiError&&(((NativeApi.ApiError)e).status==401
-                        ||((NativeApi.ApiError)e).status==403))throw new RuntimeException(e);
+                        ||((NativeApi.ApiError)e).status==403||((NativeApi.ApiError)e).revisionConflict()))throw new RuntimeException(e);
                 last=NativeApi.json("items",new JSONArray(),"_error",true);
             }
             if(attempt<4){try{Thread.sleep(2200);}catch(InterruptedException ie){Thread.currentThread().interrupt();break;}}
+        }
+        if(!Thread.currentThread().isInterrupted()&&(last==null||NativeApi.ranked(last,"top",kind).length()==0)){
+            try{JSONObject indexed=api.homeFallback(s,kind);if(NativeApi.ranked(indexed,"top",kind).length()>0)return indexed;}
+            catch(NativeApi.ApiError denied){if(denied.status==401||denied.status==403||denied.revisionConflict())throw new RuntimeException(denied);}
+            catch(Exception ignored){}
         }
         return last==null?NativeApi.json("items",new JSONArray(),"_error",true):last;
     }

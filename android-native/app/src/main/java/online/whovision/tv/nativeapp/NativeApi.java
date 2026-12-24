@@ -98,8 +98,11 @@ final class NativeApi {
         }
     }
     Session status(String mac,String token)throws Exception {return status(mac,token,true);}
-    Session status(String mac,String token,boolean warm)throws Exception {
-        JSONObject s=transport.call("/api/device/status",json("token",token,"native_mac",mac,"catalog",false,"supports_v3",true,"supports_xtream",true,"entry_diagnostics",true,"home_warmup",warm),null);
+    Session status(String mac,String token,boolean warm)throws Exception {return status(mac,token,warm,null,null);}
+    Session status(String mac,String token,boolean warm,String platform,String appVersion)throws Exception {
+        // Report the actually installed build in the authenticated heartbeat,
+        // before a catalogue or profile needs to be ready.
+        JSONObject s=transport.call("/api/device/status",json("token",token,"native_mac",mac,"catalog",false,"supports_v3",true,"supports_xtream",true,"entry_diagnostics",true,"home_warmup",warm,"platform",platform,"app_version",appVersion,"auto_refresh",appVersion==null?null:true),null);
         return new Session(token,s);
     }
     /** A previous catalogue/play 404 can mean a retired revision on older
@@ -336,6 +339,21 @@ final class NativeApi {
         return call(s,"catalog/epg","seq",item.optInt("seq",-1),"day",true,"days",7,"timezone",zone.getID(),"offset_minutes",offsetMinutes);
     }
     JSONObject home(Session s,String kind)throws Exception {return call(s,"catalog/home","kind",kind,"home_fast",true,"artwork_thumbs",true,"parental_filter",true);}
+    /** Use authorized, already indexed catalogue rows, never another
+     * playlist, when editorial Home generation has not returned titles yet. */
+    JSONObject homeFallback(Session s,String kind)throws Exception{
+        if(!kind.equals("movie")&&!kind.equals("series"))throw new IOException("Tipo inválido");
+        JSONObject page=call(s,"catalog/vod-browse","kind",kind,"query","","offset",0,"order","recent",
+            "limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",true);
+        Object revision=page.opt("version");
+        if(revision!=null&&!s.revision.equals(String.valueOf(revision)))throw new ApiError(409,"","revision_conflict");
+        JSONArray rows=ranked(page,"top",kind);
+        return json("items",rows,"refreshing",true,"cache","stale");
+    }
+    static JSONObject retainPopulatedHome(JSONObject next,JSONObject prior,String kind){
+        if(ranked(next,"top",kind).length()>0||prior==null||ranked(prior,"top",kind).length()==0)return next;
+        return json("items",array(prior,"items"),"shelves",prior.optJSONObject("shelves"),"refreshing",true,"cache","stale");
+    }
     JSONObject vod(Session s,String kind,String category,String catKey,String query,int after)throws Exception {
         return vod(s,kind,category,catKey,query,after,"az");
     }

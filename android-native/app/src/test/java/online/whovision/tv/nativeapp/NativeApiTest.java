@@ -198,6 +198,37 @@ public class NativeApiTest {
         catch(NativeApi.ApiError e){assertTrue(e.authenticatedCatalogueWait());}
         assertEquals(token,api.status(MAC,token,false).token);assertEquals(3,calls[0]);
     }
+    @Test public void homeFallbackUsesRealFamilyRowsAndKeepsPreviousAuthorizedTitles() throws Exception {
+        NativeApi.Session s=new NativeApi.Session(TOKEN,status("m3u"));
+        JSONArray real=new JSONArray().put(NativeApi.json("kind","movie","seq",1,"name","Fixture title"))
+            .put(NativeApi.json("kind","movie","seq",2,"name","Restricted fixture","adult",true))
+            .put(NativeApi.json("kind","live","seq",3,"name","Live fixture"));
+        int[] calls={0};
+        NativeApi api=new NativeApi((path,b,bearer)->{
+            calls[0]++;assertEquals("/api/device/catalog/vod-browse",path);
+            assertEquals(s.revision,b.optString("version"));assertEquals(TOKEN,b.optString("token"));
+            assertTrue(b.optBoolean("parental_filter"));assertEquals("movie",b.optString("kind"));
+            return NativeApi.json("version",s.revision,"items",real);
+        });
+        JSONObject fallback=api.homeFallback(s,"movie");
+        assertEquals(1,NativeApi.ranked(fallback,"top","movie").length());
+        assertEquals("Fixture title",NativeApi.ranked(fallback,"top","movie").getJSONObject(0).optString("name"));
+        JSONObject empty=NativeApi.json("items",new JSONArray(),"refreshing",true);
+        assertEquals(1,NativeApi.ranked(NativeApi.retainPopulatedHome(empty,fallback,"movie"),"top","movie").length());
+        assertEquals(1,calls[0]);
+    }
+    @Test public void installedVersionIsReportedEvenWhenCatalogueIsNotReady() throws Exception {
+        int[] calls={0};
+        NativeApi api=new NativeApi((path,b,bearer)->{
+            calls[0]++;assertEquals("/api/device/status",path);assertEquals(TOKEN,b.optString("token"));
+            assertEquals(MAC,b.optString("native_mac"));assertEquals("android_mobile",b.optString("platform"));
+            assertEquals("2.0.18-native-preview-debug",b.optString("app_version"));assertTrue(b.optBoolean("auto_refresh"));
+            return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing");
+        });
+        try{api.status(MAC,TOKEN,false,"android_mobile","2.0.18-native-preview-debug");fail("Incomplete catalogue accepted");}
+        catch(NativeApi.ApiError expected){assertTrue(expected.authenticatedCatalogueWait());}
+        assertEquals(1,calls[0]);
+    }
     @Test public void availabilityProbeIsReadOnlyAndMustBeExplicitlyReady() throws Exception {
         final String proof="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         final int[] attempts={0};
