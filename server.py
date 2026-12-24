@@ -17706,6 +17706,8 @@ class Handler(BaseHTTPRequestHandler):
                         result['network']=credits.network(c)
                         result['root_history']=credits.principal_history(c)
                     visible={w['group_id'] for w in result['network']}|{w['group_id'] for w in result['wallets']}
+                    monthly_wallets={group:credits.monthly_day_wallet(c,group) for group in visible}
+                    for row in result['network']+result['wallets']:row['monthly_day_wallet']=monthly_wallets[row['group_id']]
                     provider_groups=[(group,credits.provider_config(c,group)['alias']) for group in visible]
                 if CATALOG_V3 is not None:
                     identities=CATALOG_V3.provider.identities(provider_groups)
@@ -18327,7 +18329,12 @@ class Handler(BaseHTTPRequestHandler):
                     queued=self.queue_paid_activation(identity,code,d,now,mode='monthly',new_mac=new_mac)
                     if queued:return self.send(202,queued)
                 with self.activation_db(identity,code,d,activation,new_mac) as c:
-                    if action=='limit':
+                    if action=='credit_grant':
+                        if identity['role']!='admin' or identity.get('delegated'):return self.send(403,{'error':'Somente o administrador pode adicionar créditos mensais'})
+                        if set(d)!={'action','group_id','quantity','reason','request_id'}:
+                            raise ValueError('Dados de créditos mensais inválidos')
+                        result=credits.monthly_day_grant(c,d,'admin',now)
+                    elif action=='limit':
                         if identity['role']!='admin':return self.send(403,{'error':'Somente o administrador define limites mensais'})
                         group=d.get('group_id')
                         if type(group) is not int or not 1<=group<=2**63-1 or 'limit' not in d:raise ValueError('Revenda ou limite inválido')
@@ -19524,6 +19531,21 @@ class Handler(BaseHTTPRequestHandler):
                 action=d.get('action')
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
+                    if action in ('expiry_quote','expiry_adjust'):
+                        required={'action','code','expected_expires','date'}
+                        if action=='expiry_adjust':required.update({'request_id','quoted_expires','quoted_days'})
+                        if not required<=set(d) or set(d)-required-{'mac_password','mac_passwords'}:
+                            raise ValueError('Dados de vencimento inválidos')
+                        code=operator_device_code(c,d.get('code',''))
+                        if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
+                        if action=='expiry_quote':
+                            result=credits.monthly_expiry_quote(c,code,d['expected_expires'],d['date'],now,identity.get('group_id'))
+                        else:
+                            self.require_mac_password(c,identity,code,d)
+                            actor='admin' if identity['role']=='admin' else 'reseller:'+str(identity['id'])
+                            result=credits.monthly_expiry_adjust(c,dict(d,code=code),actor,now,identity.get('group_id'))
+                        c.commit()
+                        return self.send(200,result,headers={'Cache-Control':'no-store'})
                     if action=='mac_password':
                         if set(d)-{'action','code','mac_password','mac_passwords','new_mac_password','remove_mac_password'} or not ({'new_mac_password','remove_mac_password'} & set(d)):
                             raise ValueError('Alteração de senha do MAC inválida')
