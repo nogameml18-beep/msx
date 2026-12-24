@@ -17590,6 +17590,14 @@ class Handler(BaseHTTPRequestHandler):
                 classic=parse_qs(urlsplit(self.path).query).get('classic')==['1']
                 return self.send(200,{'tv':TV_BUILD,'cinema':MSX_CLASSIC_BUILD if classic else MSX_CINEMA_BUILD},
                                  headers={'Cache-Control':'no-store'})
+            if path=='/api/android/native/version':
+                query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                packages=query.get('packageName',[]);versions=query.get('versionCode',[])
+                if (len(packages)!=1 or len(versions)!=1
+                        or not re.fullmatch(r'[0-9]{1,10}',versions[0])):
+                    return self.send(400,{'error':'Aplicativo ou versão inválida'})
+                try:return self.send(200,android_ota.native_version(packages[0],int(versions[0])),headers={'Cache-Control':'private, no-store'})
+                except ValueError:return self.send(400,{'error':'Aplicativo ou versão inválida'})
             if path=='/api/android/version':
                 query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
                 values=query.get('versionCode')

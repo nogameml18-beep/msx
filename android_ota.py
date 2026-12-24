@@ -172,3 +172,42 @@ def version(installed=None):
     return dict(legacy, available=bool(info), updateAvailable=bool(info and info['versionCode'] > installed),
                 latestVersionCode=legacy['versionCode'], latestVersionName=legacy['versionName'],
                 sha256=info['sha256'] if info else '', notes=legacy['changelog'])
+
+# Native preview is deliberately isolated from the existing Web APK channel.
+NATIVE_PACKAGE = 'online.whovision.tv.nativepreview4'
+NATIVE_CHANNEL = 'native-preview'
+NATIVE_ASSET = 'WhoVision-Native-preview.apk'
+NATIVE_TAG = r'native-preview-v[A-Za-z0-9._-]{1,80}-b[1-9][0-9]{0,9}'
+
+
+def native_release_url_allowed(value):
+    p = https_url(value)
+    if not p or p.port not in (None, 443) or p.query:
+        return False
+    if p.hostname == 'github.com':
+        return bool(re.fullmatch(re.escape(DOWNLOAD_PATH) + NATIVE_TAG + '/' + re.escape(NATIVE_ASSET), p.path))
+    return bool(p.hostname == 'tv.whovision.online' and
+                re.fullmatch(r'/downloads/native/[A-Za-z0-9._-]{1,96}\.apk', p.path))
+
+
+def native_version(package, installed):
+    """No native offer unless separately enabled with a hash and an approved URL."""
+    if package != NATIVE_PACKAGE or type(installed) is not int or not 0 <= installed <= MAX_CODE:
+        raise ValueError('Aplicativo ou versão inválida')
+    disabled = dict(channel=NATIVE_CHANNEL, packageName=NATIVE_PACKAGE, versionCode=0,
+                    versionName='', apkUrl='', sha256='', changelog='', available=False,
+                    updateAvailable=False)
+    if os.getenv('ANDROID_NATIVE_PREVIEW_OTA_ENABLED','').strip().lower() not in ('1','true','yes','on'):
+        return disabled
+    code = os.getenv('ANDROID_NATIVE_PREVIEW_VERSION_CODE','').strip()
+    name = clean_name(os.getenv('ANDROID_NATIVE_PREVIEW_VERSION_NAME',''))
+    url = os.getenv('ANDROID_NATIVE_PREVIEW_APK_URL','').strip()
+    sha = os.getenv('ANDROID_NATIVE_PREVIEW_SHA256','').strip()
+    if (not re.fullmatch(r'[0-9]{1,10}', code) or not 0 < int(code) <= MAX_CODE
+            or not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', name)
+            or not native_release_url_allowed(url) or not VALID_HASH.fullmatch(sha)):
+        return disabled
+    return dict(channel=NATIVE_CHANNEL, packageName=NATIVE_PACKAGE, versionCode=int(code),
+                versionName=name, apkUrl=url, sha256=sha.lower(),
+                changelog=clean_notes(os.getenv('ANDROID_NATIVE_PREVIEW_CHANGELOG','')),
+                available=True, updateAvailable=int(code)>installed)
