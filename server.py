@@ -15423,6 +15423,11 @@ def alias_list_origin(code):
         return None
     if not source:
         return None
+    return saved_login_credentials(source)
+
+
+def saved_login_credentials(source):
+    if not source:return None
     url,_kind=source
     params=parse_qs(urlsplit(url).query,keep_blank_values=True)
     def field(key):
@@ -15436,6 +15441,21 @@ def alias_list_origin(code):
 def alias_real_credentials(code):
     origin=alias_list_origin(code)
     return origin[:2] if origin else None
+
+
+def bound_panel_source_matches(db,code,legacy,username,password):
+    # No provider-account metadata exists for a panel-created activation.
+    # Require proof for its current published source before an upstream probe;
+    # never use an unrelated provider login to issue the owner's local token.
+    catalog=CATALOG_V3
+    selected,active,_,stage,_=catalog.activation_snapshot(db,code,legacy)
+    if stage!='ready' or selected is None or active is None:return False
+    try:real=saved_login_credentials(catalog.panel_list_source(db,code,selected))
+    except (ValueError,KeyError,TypeError):return False
+    if not real:return False
+    return (hmac.compare_digest(username.encode('utf-8'),real[0].encode('utf-8')) and
+            hmac.compare_digest(password.encode('utf-8'),real[1].encode('utf-8')))
+
 
 def alias_login_generation(row):
     # Only internal, after scrypt verification. Include the password hash
@@ -15456,7 +15476,9 @@ def resolve_login_alias(group,d,now):
     """
     username=d.get('username');password=d.get('password')
     with connect() as c:
-        row=login_alias.verify(c,group,username,password)
+        row,reserved=login_alias.verify(c,group,username,password)
+        if reserved and not row:
+            raise ProviderLoginError('unauthorized')
         if row:
             state=c.execute("""SELECT d.blocked,d.expires,COALESCE(m.archived,0) AS archived
                 FROM devices d LEFT JOIN client_meta m ON m.code=d.code
@@ -16079,6 +16101,11 @@ class Handler(BaseHTTPRequestHandler):
             return provider_probe(urls,auth,output),None
         except ProviderLoginError as e:
             status={'unauthorized':401,'account_inactive':403,'blocked':403,'expired':403,'rate_limited':429}.get(e.code,503)
+            print(json.dumps(dict(event='provider_login_failure',level='warning',stage='provider_probe',
+                code=e.code,http_status=getattr(e,'status',None),auth_route=getattr(self,'provider_auth_route','unclassified'),
+                binding=getattr(self,'provider_binding','unclassified'),
+                catalog_ready=getattr(self,'provider_catalog_ready',None),
+                catalog_detached=getattr(self,'provider_catalog_detached',None)),separators=(',',':')),flush=True)
             body={'state':e.code,'error':str(e),'error_code':e.code,'profiles_tried':getattr(e,'profiles_tried',[])}
             if getattr(e,'retry_after',None):body['retry_after_seconds']=e.retry_after
             self.send(status,body)
@@ -16093,8 +16120,12 @@ class Handler(BaseHTTPRequestHandler):
             username,password=resolve_login_alias(group,d,now)
         except ProviderLoginError as e:
             status={'blocked':403,'expired':403}.get(e.code,401)
-            self.send(status,{'state':e.code,'error':str(e),'error_code':e.code,'profiles_tried':[]})
+            print(json.dumps(dict(event='provider_login_failure',level='warning',stage='local_auth',
+                code=e.code,binding=getattr(self,'provider_binding','unclassified')),separators=(',',':')),flush=True)
+            message='Usuário ou senha inválidos. Confira os dados de acesso.' if e.code=='unauthorized' else str(e)
+            self.send(status,{'state':e.code,'error':message,'error_code':e.code,'profiles_tried':[]})
             return None
+        self.provider_auth_route='verified_local_alias' if d.get('_alias_generation') else 'traditional'
         auth,_output=credentials(username,password,output)
         return username,auth
 
@@ -16196,6 +16227,7 @@ class Handler(BaseHTTPRequestHandler):
                     LEFT JOIN client_meta m ON m.code=d.code
                     LEFT JOIN provider_account_devices p ON p.device=d.code
                     WHERE d.code=?""",(sub['parent_code'],)).fetchone()
+        self.provider_binding='sub' if sub and sub_parent else 'main' if r else 'new'
         if sub and sub_parent:
             # Aparelho já é sub-dispositivo: só renova a própria sessão
             # com a conta do cliente principal (alias dele ou tradicional
@@ -16271,6 +16303,7 @@ class Handler(BaseHTTPRequestHandler):
         if r['expires'] and r['expires']<=now:
             return self.send(403,{'state':'expired','error':'A licença deste aparelho venceu. Renove o plano mensal no painel.'})
         detached,ready=provider_catalog_state(code,r['playlist'])
+        self.provider_catalog_ready,self.provider_catalog_detached=ready,detached
         if not r['expires'] and r['playlist']=='[]' and not ready and \
                 not r['account_hash']:
             # Aparelho pendente vazio (só registrou o MAC) entrando com
@@ -16393,6 +16426,16 @@ class Handler(BaseHTTPRequestHandler):
         # refreshing this same authorized main installation's local session.
         if ready and not detached and d.get('_alias_owner')==code and d.get('_alias_generation'):
             return self.provider_claim_existing_alias(code,owner,d,mac)
+        panel_bound_login=bool(ready and not detached and not r['account_hash'])
+        if panel_bound_login:
+            with connect() as c:
+                c.execute('ATTACH DATABASE ? AS media',(CATALOG_V3.store.path,))
+                c.execute('BEGIN')
+                if not bound_panel_source_matches(c,code,r['playlist'],username,d['password']):
+                    print(json.dumps(dict(event='provider_login_failure',level='warning',stage='bound_panel_auth',
+                        code='unauthorized',binding='main'),separators=(',',':')),flush=True)
+                    return self.send(401,{'error':'Credenciais não conferem com o login deste cliente. Confira o Login do cliente no painel ou use Recuperar acesso.',
+                        'error_code':'unauthorized'})
         # Aparelho ativo: valida a credencial antes de qualquer troca.
         # Outra conta válida não toma aparelho já vinculado a uma lista.
         info,reply=self.provider_probe_or_reply(urls,auth,output)
@@ -16402,11 +16445,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403,{'state':'sub_device_other_client','error':'Este aparelho já está vinculado a outra lista. Entre com a conta da lista vinculada.'})
         if ready and not detached:
             with connect() as c:
+                if panel_bound_login:c.execute('ATTACH DATABASE ? AS media',(CATALOG_V3.store.path,))
                 c.execute('BEGIN IMMEDIATE')
-                current=c.execute("""SELECT d.expires,d.blocked,COALESCE(m.archived,0) AS archived
-                    FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
-                if not current or current['blocked'] or current['archived'] or current['expires']<=now or credits.device_financial_blocked(c,code,now):
+                current=c.execute("""SELECT d.expires,d.blocked,d.playlist,COALESCE(m.archived,0) AS archived,
+                    COALESCE(m.group_id,0) AS owner FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+                    JOIN android_device_cloud a ON a.device=d.code WHERE d.code=? AND a.native_mac=?""",(code,mac)).fetchone()
+                if not current or current['owner']!=owner or current['blocked'] or current['archived'] or current['expires']<=int(time.time()) or credits.device_financial_blocked(c,code,int(time.time())):
                     return self.send(403,{'state':'blocked','error':'Dispositivo bloqueado no painel.'})
+                if panel_bound_login and not bound_panel_source_matches(c,code,current['playlist'],username,d['password']):
+                    return self.send(409,{'state':'list_changed','error':'A lista foi alterada no painel. Confira os dados e entre novamente.'})
                 provider_account_record(c,code,owner,username,info,now)
                 bearer = secrets.token_urlsafe(32)
                 c.execute('UPDATE devices SET tokenhash=?,seen=? WHERE code=?',(digest(bearer),now,code))

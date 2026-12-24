@@ -65,6 +65,19 @@ class ClientDetailUi(unittest.TestCase):
                     self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
                     self.assertNotIn('private.invalid',page.locator('body').inner_html())
                     self.assertFalse(any(p!='/api/admin/playlists' or data['action']!='list' for p,data in calls))
+                    # Existing enrolled Android: administrative authorization
+                    # is explicit, never runs on viewing the record or cancel.
+                    reconnect=page.get_by_role('button',name='Reconectar aplicativo')
+                    expect(reconnect).to_be_visible()
+                    reconnect.click()
+                    modal=page.locator('#operation')
+                    expect(modal).to_contain_text('sessão anterior')
+                    modal.get_by_role('button',name='Cancelar').click()
+                    self.assertFalse(any(data.get('action')=='force_logout' for p,data in calls))
+                    reconnect.click()
+                    modal.get_by_role('button',name='Confirmar reconexão').click()
+                    expect(modal).to_be_hidden()
+                    self.assertIn(('/api/admin/devices/'+d['code']+'/actions',{'action':'force_logout'}),calls)
                     if width==1280 and os.getenv('WV_CLIENT_DETAIL_SCREENSHOTS'):
                         page.mouse.move(width-2,2);page.wait_for_timeout(200)
                         page.screenshot(path='client-detail-desktop.png',full_page=True)
@@ -160,6 +173,47 @@ class PremiumResellerUi(unittest.TestCase):
 class ClientDetailRealApi(unittest.TestCase):
     setUp=fixture.ApiTests.setUp
     tearDown=fixture.ApiTests.tearDown
+    def test_reconnect_native_appliance_keeps_catalog_and_requires_confirmation(self):
+        import http.client,json
+        origin=f'http://127.0.0.1:{self.http.server_port}'
+        mac='02:12:34:56:78:9A'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
+            page=browser.new_page(viewport=dict(width=390,height=844))
+            page.goto(origin+'/admin')
+            page.locator('#email').fill('admin@example.invalid')
+            page.locator('#password').fill(server.PASSWORD)
+            page.locator('#loginForm button').click()
+            expect(page.locator('.metrics')).to_be_visible()
+            response=page.request.post(origin+'/api/admin/update',data=dict(action='activate',code=mac,
+                m3u_url='https://example.invalid/catalog',name='Reconexão teste',days=30))
+            self.assertEqual(response.status,200,response.text())
+            with server.connect() as db:
+                code=db.execute('SELECT device FROM android_device_cloud WHERE native_mac=?',(mac,)).fetchone()[0]
+                original=tuple(db.execute('SELECT expires,playlist FROM devices WHERE code=?',(code,)).fetchone())
+            def session_open():
+                server.PUBLIC='https://tv.whovision.invalid'
+                con=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+                try:
+                    con.request('POST','/api/android/device/session',body=json.dumps({'native_mac':mac,'action':'open'}),
+                        headers={'Content-Type':'application/json','Origin':server.PUBLIC})
+                    res=con.getresponse();return res.status,json.loads(res.read())
+                finally:con.close();server.PUBLIC=''
+            status, first=session_open();self.assertEqual(status,200)
+            page.reload();page.locator('[data-nav=clients]').click()
+            page.locator('[data-client-action=detail]').click()
+            btn=page.get_by_role('button',name='Reconectar aplicativo');expect(btn).to_be_visible()
+            btn.click();modal=page.locator('#operation');modal.get_by_role('button',name='Cancelar').click()
+            self.assertEqual(session_open()[0],409)
+            btn.click();modal.get_by_role('button',name='Confirmar reconexão').click()
+            expect(modal).to_be_hidden()
+            status, second=session_open();self.assertEqual(status,200)
+            self.assertEqual(second['code'],code);self.assertNotEqual(first['token'],second['token'])
+            self.assertEqual(session_open()[0],409)
+            with server.connect() as db:
+                self.assertEqual(tuple(db.execute('SELECT expires,playlist FROM devices WHERE code=?',(code,)).fetchone()),original)
+            browser.close()
+
     def test_auto_trial_appears_in_open_panel_without_reload(self):
         origin=f'http://127.0.0.1:{self.http.server_port}'
         with sync_playwright() as pw:

@@ -171,14 +171,15 @@ def remove(db, code):
 
 
 def verify(db, group, username, password):
-    """Retorna a linha do alias se usuário+senha conferem, senão ``None``.
+    """Return (verified row, reserved name).
 
-    Erro sempre genérico no chamador: alias inexistente, desativado ou senha
-    errada são indistinguíveis (mesmo custo de hash).
+    A recognized but disabled/incorrect local login is not an upstream
+    credential. Keep that distinction internally so it cannot fall through
+    to an external server. A single lookup avoids a second match race.
     """
     if not isinstance(username, str) or not isinstance(password, str):
         _dummy_verify(password)
-        return None
+        return None, False
     alias = username.strip().lower()
     row = None
     if ALIAS_RE.fullmatch(alias) and not alias.isdigit():
@@ -189,11 +190,11 @@ def verify(db, group, username, password):
             (alias, group)).fetchone()
     if not row or not row['enabled']:
         _dummy_verify(password)
-        return None
+        return None, row is not None
     candidate = hash_password(password, row['salt'])
     if not hmac.compare_digest(candidate, row['password_hash']):
-        return None
-    return row
+        return None, True
+    return row, True
 
 
 def traditional_blocked(db, group, real_account_hash, real_username_hash=''):
