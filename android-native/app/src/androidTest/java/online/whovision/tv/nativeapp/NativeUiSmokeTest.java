@@ -42,6 +42,8 @@ public final class NativeUiSmokeTest {
     private volatile String chosenCategory="";
     private volatile String activeRevision=REV;
     private volatile boolean staleRejected=false;
+    private final java.util.concurrent.atomic.AtomicInteger macOpens=new java.util.concurrent.atomic.AtomicInteger(),statusChecks=new java.util.concurrent.atomic.AtomicInteger();
+    private volatile boolean temporaryProfileWaitSent=false;
     private volatile boolean stalePresenceRejected=false;
     private volatile boolean claimedFreshProfile=false;
     private final java.util.concurrent.atomic.AtomicInteger artworkRequests=new java.util.concurrent.atomic.AtomicInteger();
@@ -90,10 +92,14 @@ public final class NativeUiSmokeTest {
         lastFixtureRoute=path;
         if(path.equals("/api/android/device/session")){
             assertNotNull(b);assertEquals("open",b.optString("action"));
+            if(macOpens.incrementAndGet()>1)throw new NativeApi.ApiError(409,"session_active");
             return NativeApi.json("token",TOKEN,"mac",b.getString("native_mac"),"code","ABCDEF1234");
         }
         if(path.equals("/api/device/status")){
             assertEquals(TOKEN,b.optString("token"));
+            boolean first=statusChecks.incrementAndGet()==1;
+            if(first||stalePresenceRejected&&!temporaryProfileWaitSent){if(!first)temporaryProfileWaitSent=true;
+                return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L);}
             return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status","ready_complete","items_count",14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
         }
         if(path.equals("/api/device/player-presence")){assertEquals(TOKEN,bearer);assertFalse(b.has("token"));return NativeApi.json("ok",true);}
@@ -244,7 +250,9 @@ public final class NativeUiSmokeTest {
         android.util.TypedValue splash=new android.util.TypedValue();instrumentation.runOnMainSync(()->{int attr=android.os.Build.VERSION.SDK_INT>=31?android.R.attr.windowSplashScreenBackground:android.R.attr.windowBackground;assertTrue(activity.getTheme().resolveAttribute(attr,splash,true));assertEquals(0xff09090e,splash.data);});
         // On startup the actual cloud profile dialog appears from fixture.
         String expectedShape=InstrumentationRegistry.getArguments().getString("wvExpectedShape","");
-        boolean pickerReady=ui.wait(Until.hasObject(By.text("Quem está assistindo?")),24000);
+        assertTrue("MAC claimed once and temporary first status shows synchronization",ui.wait(Until.hasObject(By.text("Atualizando sua lista")),12000));
+        boolean pickerReady=ui.wait(Until.hasObject(By.text("Quem está assistindo?")),28000);
+        assertEquals("Do not lose the granted bearer or reopen the MAC",1,macOpens.get());assertTrue(statusChecks.get()>=2);
         screenshot("profile");
         assertTrue("Profile picker after authorized startup; route="+lastFixtureRoute+"; fixture error="+failure.get()+"; foreground="+ui.getCurrentPackageName(),pickerReady);
         assertTrue("Initial profile fetched",ui.wait(Until.hasObject(By.text("Principal")),12000));
@@ -255,6 +263,8 @@ public final class NativeUiSmokeTest {
         assertTrue("Real subscription expiry notice",ui.wait(Until.hasObject(By.text("Validade da assinatura")),12000));clickText("Entendi");
         assertTrue("Stale presence must have been refused",stalePresenceRejected);
         assertTrue("Must really claim profile on fresh revision",claimedFreshProfile);
+        assertTrue("Active revision refresh returned temporary waiting",temporaryProfileWaitSent);
+        assertEquals("Profile recovery retained installation proof",1,macOpens.get());
         boolean railVisible=ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),5000);
         if(!railVisible&&!remoteDevice()){
             // The requested taller hero can place the first rail below the fold
