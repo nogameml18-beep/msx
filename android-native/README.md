@@ -205,15 +205,21 @@ Referências oficiais:
   requisitos de qualidade, navegação D-pad, banner e todas as telas.
   Validar 16 KB/64 bits caso haja bibliotecas nativas: inspecionar APK/AAB,
   alinhamento ELF/ZIP e executar em dispositivo/emulador 16 KB compatível.
-- [ ] **Migração MAC/assinatura:** o Android 8+ vincula ANDROID_ID ao
-  usuário, dispositivo e chave de assinatura. O MAC virtual do WhoVision
-  deriva de ANDROID_ID, portanto a chave que realmente assina o APK
-  distribuído (não a chave de upload) pode mudar a identidade do aparelho.
-  O debug usa pacote/chave diferentes e nunca deve ser usado como prova
-  de preservação do MAC. Para manter vínculo em atualização do estável,
-  confirmar a assinatura de produção compatível e versionCode antes de
-  qualquer lançamento, ou homologar migração segura e autorizada de MAC
-  e sessão no servidor. Nunca trocar chaves nem reatribuir clientes
+- [x] **MAC fixo por aparelho:** o MAC virtual é resolvido uma vez e
+  gravado em preferências próprias (`wv_device_identity`, nunca apagadas
+  por logout/limpeza de sessão); o valor gravado sempre vence, então
+  atualizar o app ou trocar de lista/vínculo no painel não muda o MAC.
+  Na primeira instalação ele deriva do ANDROID_ID normalizado — desde o
+  Android 8 escopado por usuário + aparelho + chave de assinatura, não
+  pelo pacote —, logo prévia e oficial com a mesma chave geram o mesmo
+  MAC e reinstalar com a mesma chave o regenera. Sem ANDROID_ID
+  utilizável (Fire/TV antigos), um MAC local aleatório é gerado uma vez
+  e persistido. Sem IMEI/serial. **Limite:** desinstalar + limpar dados
+  + chave de assinatura diferente (ou reset de fábrica) pode gerar outro
+  MAC; o vínculo se refaz pelo login com código do provedor + usuário +
+  senha ou pelo código de recuperação, sem perder lista/licença.
+  Confirmar a assinatura de produção compatível e versionCode antes de
+  qualquer lançamento. Nunca trocar chaves nem reatribuir clientes
   automaticamente. Guardar a keystore somente no ambiente autorizado.
 - [ ] Teste interno, fechado e aprovação. Para **contas pessoais abertas
   após 13/11/2023**, normalmente é exigido teste fechado com pelo menos

@@ -20,7 +20,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.text.TextUtils;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -65,7 +64,7 @@ public final class NativeMainActivity extends Activity {
     private final String[] tabs={"home","live","movie","series","sport"};private final String[] labels={"Início","Ao vivo","Filmes","Séries","Futebol"};
     private final String[] tabIcons={"⌂","▶","▣","☰","⚽"};
     interface Work<T>{T run()throws Exception;}interface Done<T>{void done(T value);}interface IntAction{void run(int value);}
-    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);mac=DeviceMac.fromAndroidId(Settings.Secure.getString(getContentResolver(),Settings.Secure.ANDROID_ID));showActivation(store.paused()?"Sessão local encerrada. Verifique a ativação para entrar novamente.":"Verificando acesso autorizado…");if(!store.paused())connect(false);}
+    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);mac=DeviceMac.resolve(this);showActivation(store.paused()?"Sessão local encerrada. Verifique a ativação para entrar novamente.":"Verificando acesso autorizado…");if(!store.paused())connect(false);}
     private boolean isTv(){UiModeManager u=(UiModeManager)getSystemService(Context.UI_MODE_SERVICE);return (u!=null&&u.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)||NativeDisplay.fire(Build.MANUFACTURER,Build.MODEL)||getPackageManager().hasSystemFeature("android.software.leanback");}
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private int widthDp(){return getResources().getConfiguration().screenWidthDp;}
@@ -97,45 +96,91 @@ public final class NativeMainActivity extends Activity {
         SpannableString logo=new SpannableString("WhoVision");logo.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);logo.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         name.setText(logo);name.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));name.setSingleLine(true);name.setEllipsize(TextUtils.TruncateAt.END);name.setIncludeFontPadding(false);where.addView(name);
     }
+    private StateListDrawable fieldBg(){
+        StateListDrawable d=new StateListDrawable();
+        GradientDrawable focus=bg(0xcc241a3d,PURPLE,14);focus.setStroke(dp(2),PURPLE);
+        d.addState(new int[]{android.R.attr.state_focused},focus);
+        d.addState(new int[]{},bg(0x99140f24,0x66504063,14));
+        return d;
+    }
     private EditText loginField(String hint,boolean password){
         EditText v=new EditText(this);v.setSingleLine(true);v.setHint(hint);
-        v.setTextColor(WHITE);v.setHintTextColor(MUTED);v.setTextSize(tv?18:16);
-        v.setPadding(dp(14),dp(10),dp(14),dp(10));v.setBackground(bg(PANEL,EDGE,12));
+        v.setTextColor(WHITE);v.setHintTextColor(0xff8d84a8);v.setTextSize(tv?18:16);
+        v.setPadding(dp(16),dp(10),dp(16),dp(10));v.setBackground(fieldBg());
         v.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(256)});
         v.setSaveEnabled(false);if(Build.VERSION.SDK_INT>=26)v.setAutofillHints(password?android.view.View.AUTOFILL_HINT_PASSWORD:android.view.View.AUTOFILL_HINT_USERNAME);
         if(password)v.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         else v.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         return v;
     }
+    private TextView fieldLabel(String value){
+        TextView v=text(value.toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),11,PURPLE,true);
+        if(Build.VERSION.SDK_INT>=21)v.setLetterSpacing(0.18f);
+        v.setPadding(dp(4),0,0,dp(6));return v;
+    }
     private TextView footerLink(String title,Runnable click){
-        TextView v=text(title,12,MUTED,false);v.setGravity(Gravity.CENTER);
-        v.setPadding(dp(6),dp(10),dp(6),dp(10));v.setFocusable(true);
+        TextView v=text(title,12,0xff8d84a8,false);v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(10),dp(12),dp(10),dp(12));v.setFocusable(true);
+        StateListDrawable bgd=new StateListDrawable();
+        bgd.addState(new int[]{android.R.attr.state_focused},bg(0x66422668,PURPLE,10));
+        bgd.addState(new int[]{},bg(0x00000000,0,10));v.setBackground(bgd);
         if(tv)v.setFocusableInTouchMode(true);
         v.setOnClickListener(x->click.run());return v;
     }
     private void showActivation(String state){
         activationVisible=true;main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
-        ScrollView scroll=new ScrollView(this);LinearLayout box=linear(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);box.setPadding(dp(6),dp(10),dp(6),dp(16));
-        scroll.addView(box);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        int formWidth=Math.min(getResources().getDisplayMetrics().widthPixels-dp(40),dp(tv?560:520));
-        LinearLayout form=linear(LinearLayout.VERTICAL);
-        // Logomarca grande centralizada; abaixo provedor/usuario/senha/MAC.
-        TextView logo=text("WhoVision",tv?64:widthDp()<350?40:48,WHITE,true);
+        // Fundo cinematografico: degrade profundo + vinheta roxa da marca.
+        GradientDrawable cinema=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{0xff1b1030,0xff090910,0xff05050a});
+        root.setBackground(cinema);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        LinearLayout box=linear(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);box.setPadding(dp(6),dp(18),dp(6),dp(18));
+        scroll.addView(box,new ViewGroup.LayoutParams(-1,-1));
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        int formWidth=Math.min(getResources().getDisplayMetrics().widthPixels-dp(36),dp(tv?560:500));
+        LinearLayout form=linear(LinearLayout.VERTICAL);form.setGravity(Gravity.CENTER_HORIZONTAL);
+        // Brilho radial atras da logomarca grande centralizada.
+        android.widget.FrameLayout halo=new android.widget.FrameLayout(this);
+        GradientDrawable glow=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0x558851ce,0x008851ce});
+        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        glow.setGradientRadius(dp(tv?340:230));
+        View glowView=new View(this);glowView.setBackground(glow);
+        halo.addView(glowView,new android.widget.FrameLayout.LayoutParams(-1,dp(tv?190:150)));
+        TextView logo=text("WhoVision",tv?68:widthDp()<350?42:52,WHITE,true);
         SpannableString logoText=new SpannableString("WhoVision");
         logoText.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         logoText.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         logo.setText(logoText);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));
         logo.setGravity(Gravity.CENTER);logo.setSingleLine(true);logo.setIncludeFontPadding(false);
-        form.addView(logo,new LinearLayout.LayoutParams(-1,-2));gap(form,tv?28:22);
+        if(Build.VERSION.SDK_INT>=21)logo.setLetterSpacing(-0.02f);
+        android.widget.FrameLayout.LayoutParams logoP=new android.widget.FrameLayout.LayoutParams(-2,-2);
+        logoP.gravity=Gravity.CENTER;halo.addView(logo,logoP);
+        form.addView(halo,new LinearLayout.LayoutParams(-1,-2));
+        TextView tagline=text("AO VIVO  ·  FILMES  ·  SÉRIES",tv?13:11,MUTED,true);
+        tagline.setGravity(Gravity.CENTER);
+        if(Build.VERSION.SDK_INT>=21)tagline.setLetterSpacing(0.32f);
+        form.addView(tagline,new LinearLayout.LayoutParams(-1,-2));gap(form,tv?30:24);
+        // Card de vidro fosco com provedor/usuario/senha/MAC.
+        LinearLayout card=linear(LinearLayout.VERTICAL);
+        GradientDrawable glass=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0xd92a2140,0xd9140f24});
+        glass.setCornerRadius(dp(24));glass.setStroke(dp(1),0x80504063);
+        card.setBackground(glass);
+        if(Build.VERSION.SDK_INT>=21)card.setElevation(dp(12));
+        card.setPadding(dp(22),dp(22),dp(22),dp(20));
         EditText provider=loginField("Provedor ou código",false);
         EditText username=loginField("Usuário",false);
         EditText password=loginField("Senha",true);
-        form.addView(text("Provedor",13,PURPLE,true));form.addView(provider,new LinearLayout.LayoutParams(-1,dp(54)));gap(form,8);
-        form.addView(text("Usuário",13,PURPLE,true));form.addView(username,new LinearLayout.LayoutParams(-1,dp(54)));gap(form,8);
-        form.addView(text("Senha",13,PURPLE,true));
+        provider.setContentDescription("Provedor ou código do provedor");
+        username.setContentDescription("Usuário da lista");
+        password.setContentDescription("Senha da lista");
+        card.addView(fieldLabel("Provedor"));card.addView(provider,new LinearLayout.LayoutParams(-1,dp(56)));gap(card,12);
+        card.addView(fieldLabel("Usuário"));card.addView(username,new LinearLayout.LayoutParams(-1,dp(56)));gap(card,12);
+        card.addView(fieldLabel("Senha"));
         LinearLayout passRow=linear(LinearLayout.HORIZONTAL);
-        passRow.addView(password,new LinearLayout.LayoutParams(0,dp(54),1));
+        passRow.addView(password,new LinearLayout.LayoutParams(0,dp(56),1));
         Button eye=button("◉",false,()->{
             boolean hidden=(password.getInputType()&android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)!=0
                 &&(password.getInputType()&android.text.InputType.TYPE_MASK_VARIATION)==android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
@@ -145,22 +190,50 @@ public final class NativeMainActivity extends Activity {
             password.setSelection(password.getText().length());
         });
         eye.setContentDescription("Mostrar ou ocultar senha");
-        LinearLayout.LayoutParams eyeP=new LinearLayout.LayoutParams(dp(56),dp(54));eyeP.leftMargin=dp(8);
-        passRow.addView(eye,eyeP);form.addView(passRow);gap(form,14);
-        TextView macText=text("MAC  "+(mac.isEmpty()?"Indisponível":mac),15,MUTED,true);
-        macText.setGravity(Gravity.CENTER);form.addView(macText);gap(form,12);
-        message=text(state,15,MUTED,false);message.setGravity(Gravity.CENTER);form.addView(message);gap(form,12);
+        LinearLayout.LayoutParams eyeP=new LinearLayout.LayoutParams(dp(58),dp(56));eyeP.leftMargin=dp(8);
+        passRow.addView(eye,eyeP);card.addView(passRow);gap(card,16);
+        // MAC fixo em chip: toque copia, para vincular rapido no painel.
+        TextView macText=text("MAC  "+(mac.isEmpty()?"Indisponível":mac),14,WHITE,true);
+        macText.setGravity(Gravity.CENTER);macText.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
+        macText.setPadding(dp(14),dp(9),dp(14),dp(9));
+        StateListDrawable chip=new StateListDrawable();
+        chip.addState(new int[]{android.R.attr.state_focused},bg(0xcc422668,WHITE,999));
+        chip.addState(new int[]{},bg(0x80140f24,0x66504063,999));
+        macText.setBackground(chip);macText.setFocusable(true);
+        if(tv)macText.setFocusableInTouchMode(true);
+        macText.setContentDescription("MAC fixo deste aparelho: "+mac+". Toque para copiar.");
+        macText.setOnClickListener(v->{
+            android.content.ClipboardManager clip=(android.content.ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+            if(clip!=null){clip.setPrimaryClip(android.content.ClipData.newPlainText("MAC WhoVision",mac));
+                Toast.makeText(this,"MAC copiado",Toast.LENGTH_SHORT).show();}
+        });
+        LinearLayout macRow=linear(LinearLayout.HORIZONTAL);macRow.setGravity(Gravity.CENTER);
+        macRow.addView(macText);card.addView(macRow);gap(card,14);
+        message=text(state,14,MUTED,false);message.setGravity(Gravity.CENTER);
+        message.setLineSpacing(0,1.25f);card.addView(message);gap(card,16);
         Button[] submitRef=new Button[1];
         Button submit=button("Entrar",true,()->providerLogin(provider,username,password,submitRef[0]));
-        submitRef[0]=submit;
-        form.addView(submit,new LinearLayout.LayoutParams(-1,dp(56)));gap(form,28);
+        submitRef[0]=submit;submit.setTextSize(tv?19:17);
+        if(Build.VERSION.SDK_INT>=21)submit.setLetterSpacing(0.04f);
+        card.addView(submit,new LinearLayout.LayoutParams(-1,dp(58)));
+        form.addView(card,new LinearLayout.LayoutParams(-1,-2));gap(form,20);
         // Opcoes secundarias: rodape bem discreto, sem competir com o Entrar.
         LinearLayout footer=linear(LinearLayout.HORIZONTAL);footer.setGravity(Gravity.CENTER);
         footer.addView(footerLink("Já tenho acesso",()->connect(true)));
-        TextView dot=text("  ·  ",12,MUTED,false);footer.addView(dot);
+        TextView dot=text("·",12,0xff8d84a8,false);dot.setGravity(Gravity.CENTER);footer.addView(dot);
         footer.addView(footerLink("Recuperar acesso",this::recoveryRestoreDialog));
         form.addView(footer,new LinearLayout.LayoutParams(-1,-2));
         box.addView(form,new LinearLayout.LayoutParams(formWidth,-2));
+        // Ordem de foco D-pad deterministica na TV/Fire.
+        provider.setId(View.generateViewId());username.setId(View.generateViewId());
+        password.setId(View.generateViewId());eye.setId(View.generateViewId());
+        macText.setId(View.generateViewId());submit.setId(View.generateViewId());
+        provider.setNextFocusDownId(username.getId());
+        username.setNextFocusDownId(password.getId());
+        password.setNextFocusDownId(submit.getId());
+        password.setNextFocusRightId(eye.getId());
+        eye.setNextFocusDownId(macText.getId());
+        macText.setNextFocusDownId(submit.getId());
         if(tv)provider.requestFocus();
     }
     private void providerLogin(EditText provider,EditText username,EditText password,Button submit){
