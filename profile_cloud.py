@@ -346,7 +346,9 @@ def _value(kind,val):
         if isinstance(val['name'],str) and 1<=len(val['name'].strip())<=24 and _safe_string(val['name'],24) and type(val['avatar']) is int and 0<=val['avatar']<=31 and type(val.get('kids',False)) is bool:
             # kids=True: perfil infantil; a trava é o PIN parental do
             # cliente (nunca um PIN novo em texto/hash sincronizado).
-            return {'name':val['name'].strip(),'avatar':val['avatar'],'kids':val.get('kids',False)}
+            out={'name':val['name'].strip(),'avatar':val['avatar']}
+            if 'kids' in val:out['kids']=val['kids']
+            return out
     if kind=='settings' and isinstance(val,dict) and val and set(val)<=set(_PREFS):
         if all(type(v) is type(_PREFS[k][0]) and v in _PREFS[k] for k,v in val.items()):return val
     if kind=='progress' and isinstance(val,dict) and {'position','duration'}<=set(val)<= {'position','duration','completed'}:
@@ -586,7 +588,7 @@ def execute(connect,catalog,token,version,rate,body=None):
         binding=db.execute("SELECT account FROM profile_cloud_member WHERE device=?",(current.code,)).fetchone()
         if current!=scope or not binding or binding['account']!=account:
             raise Problem(409,'Conta ou lista alterada; sincronize novamente')
-        conflicts=[]
+        conflicts=[];rejected=[]
         for kind,profile,key,val,base,ref,legacy_key in prepared:
             args=(account,kind,profile,key)
             old=db.execute("SELECT * FROM profile_cloud_record WHERE account=? AND kind=? AND profile=? AND key=?",args).fetchone()
@@ -611,6 +613,13 @@ def execute(connect,catalog,token,version,rate,body=None):
             if kind!='profile' and (profile_row and profile_row['value']=='null' or not profile_row and profile!='principal'):
                 conflicts.append({'kind':kind,'profile':profile,'key':key})
                 continue
+            if kind=='profile' and isinstance(val,dict) and 'kids' not in val and old and old['value']!='null':
+                # Cliente antigo editando nome/avatar não apaga o
+                # perfil infantil já configurado.
+                try:val=dict(val,kids=bool(json.loads(old['value']).get('kids')))
+                except (TypeError,ValueError,AttributeError):val=dict(val,kids=False)
+            elif kind=='profile' and isinstance(val,dict) and 'kids' not in val:
+                val=dict(val,kids=False)
             if old and json.loads(old['value'])==val:
                 continue
             if kind=='profile' and val is not None and not (old and old['value']!='null'):
@@ -618,7 +627,12 @@ def execute(connect,catalog,token,version,rate,body=None):
                     "SELECT profile FROM profile_cloud_record WHERE account=? AND kind='profile' AND value!='null'",(account,))}
                 total=len(ids)+(0 if 'principal' in ids else 1)
                 if profile not in ids and profile!='principal' and total>=sub_devices.MAX_PROFILES:
-                    raise Problem(409,'Limite de 4 perfis por cliente atingido. Exclua um perfil para criar outro.')
+                    # Não aborta o lote: o 5º perfil é recusado e o
+                    # cliente recebe o motivo para mostrar ao usuário.
+                    rejected.append({'kind':kind,'profile':profile,
+                        'reason':'profile_limit','max':sub_devices.MAX_PROFILES,
+                        'message':'Limite de 4 perfis por cliente atingido. Exclua um perfil para criar outro.'})
+                    continue
             if not old and (db.execute("SELECT COUNT(*) FROM profile_cloud_record WHERE account=?",(account,)).fetchone()[0]>=_LIMIT or
                             db.execute("SELECT COUNT(*) FROM profile_cloud_record WHERE account=? AND profile=?",(account,profile)).fetchone()[0]>=_PER_PROFILE):
                 raise Problem(409,'Limite de registros da nuvem atingido')
@@ -650,4 +664,10 @@ def execute(connect,catalog,token,version,rate,body=None):
                 if item is None and rec['value'] is not None:continue
                 if item is not None:rec['item']=item
             records.append(rec)
-    return {'account':account,'records':records,'conflicts':conflicts,'max_profiles':sub_devices.MAX_PROFILES}
+    profile_ids=[r['profile'] for r in records if r['kind']=='profile' and r['value'] is not None]
+    total_profiles=len(set(profile_ids))+(0 if 'principal' in profile_ids else 1)
+    excess=sorted(set(profile_ids))[sub_devices.MAX_PROFILES:] if total_profiles>sub_devices.MAX_PROFILES else []
+    return {'account':account,'records':records,'conflicts':conflicts,
+            'rejected':rejected if body is not None else [],
+            'max_profiles':sub_devices.MAX_PROFILES,
+            'profiles_total':total_profiles,'profiles_excess':excess}
