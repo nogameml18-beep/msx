@@ -606,7 +606,9 @@ function monitoringRow(row,generated){
   if(episodeTitle&&episodeTitle!==content)episode+=(episode?' — ':'')+episodeTitle;
  }
  const state=monitoringStates[monitoringText(row.state).toLowerCase()]||'';
- const chip=detail||row.kind||row.type?monitoringKind(row,detail)+(state&&state!=='Assistindo'?' · '+state:''):(state||'Online');
+ const surfaceLabels={preview:'Prévia',previa:'Prévia',docked:'Prévia',fullscreen:'Tela cheia',full_screen:'Tela cheia',tela_cheia:'Tela cheia',vod:'VOD'};
+ const surfaceLabel=surfaceLabels[monitoringText(row.surface||detail?.surface).toLowerCase().replace(/[\s-]+/g,'_')]||'';
+ const chip=detail||row.kind||row.type?monitoringKind(row,detail)+(surfaceLabel?' · '+surfaceLabel:'')+(state&&state!=='Assistindo'?' · '+state:''):(state||'Online');
  return '<article class="monitoringRow"><div class="monitoringWho"><span class="monitoringDot" aria-hidden="true"></span><div><b>'+esc(customer)+'</b>'+
   (masked?'<small class="mono">'+esc(masked)+'</small>':'')+(context?'<small>'+esc(context)+'</small>':'')+'</div></div>'+
   '<div class="monitoringWhat"><span class="monitoringKind">'+esc(chip)+'</span><b>'+esc(content)+'</b>'+

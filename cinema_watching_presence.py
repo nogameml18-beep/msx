@@ -7,6 +7,7 @@ no snapshot MSX classic) avisa o servidor enquanto algo está tocando:
     Authorization: Bearer <token da sessão do aparelho>
     {"watching": true, "title": "...", "kind": "live|movie|episode|series",
      "episode": "T1 E2 · nome do episódio" ou "", "platform": "web|android|msx",
+     "surface": "preview|fullscreen|vod",
      "started_at": <epoch em segundos do início desta reprodução>}
 
 Pausa, parada, fim, troca de perfil/logout e fechamento da página enviam
@@ -20,8 +21,13 @@ construção: qualquer erro de rede/servidor é engolido, nada aparece na
 tela e a reprodução nunca é tocada (só observamos estado e eventos).
 
 Fontes de estado observadas, sem alterar o player:
-- Web/MSX cinema HTML5: `playing` + `chosen` + eventos do <video>
-  (prévia ao vivo encaixada não conta: `playing` é falso nela).
+- Web/MSX cinema HTML5: `playing` + `chosen` + eventos do <video> para
+  tela cheia ao vivo (surface=fullscreen) e VOD (surface=vod). A prévia
+  ao vivo encaixada CONTA como assistindo (surface=preview): nela
+  `playing` é falso, mas o <video> está tocando o canal selecionado
+  (`selectedRaw`, com `chosen` de reserva). Promover prévia -> tela
+  cheia do mesmo canal avisa na hora, mantém o started_at e só troca a
+  surface; voltar para a prévia idem. Pausar/parar a prévia limpa.
 - Android nativo (Media3/legado): captura do item em `nativeTvPlayback`;
   o WebView continua vivo atrás do player nativo e mantém o heartbeat.
   Fecha quando `androidPlayback` some (callback de fechamento do APK)
@@ -116,13 +122,29 @@ function wvWatchCurrent(){
     wvWatchNative=null
    }else{
     return {item:wvWatchNative.item,platform:wvWatchNative.platform,
+     surface:wvWatchNative.surface||
+      (wvWatchKind(wvWatchNative.item)==='live'?'fullscreen':'vod'),
      startedAt:wvWatchNative.startedAt}
    }
   }
-  if(!playing||!chosen||!wvWatchTitle(chosen)||!wvWatchKind(chosen))return null;
   var video=document.getElementById('video');
   if(!video||video.paused||video.ended)return null;
-  return {item:chosen,platform:wvWatchPlatform(),startedAt:0}
+  if(playing&&chosen&&wvWatchTitle(chosen)&&wvWatchKind(chosen)){
+   return {item:chosen,platform:wvWatchPlatform(),
+    surface:wvWatchKind(chosen)==='live'?'fullscreen':'vod',startedAt:0}
+  }
+  /* Prévia ao vivo encaixada: playing=false, mas o vídeo está tocando o
+     canal selecionado na lista. Conta no Monitoramento como prévia. */
+  var previewItem=null;
+  try{previewItem=(typeof selectedRaw!=='undefined'&&selectedRaw)||chosen}
+  catch(ignore){previewItem=chosen}
+  if(previewItem&&wvWatchKind(previewItem)==='live'&&
+     wvWatchTitle(previewItem)&&
+     (video.readyState===undefined||video.readyState>0)){
+   return {item:previewItem,platform:wvWatchPlatform(),
+    surface:'preview',startedAt:0}
+  }
+  return null
  }catch(ignore){return null}
 }
 function wvWatchPoll(){
@@ -139,14 +161,19 @@ function wvWatchPoll(){
    }
    return
   }
-  var key=wvWatchKey(current.item,current.platform);
+  var baseKey=wvWatchKey(current.item,current.platform);
+  var key=baseKey+'|'+(current.surface||'');
   if(!wvWatchState||wvWatchState.key!==key||wvWatchState.auth!==token){
    if(wvWatchState&&wvWatchState.auth!==token){
     wvWatchSendClear(wvWatchState.auth,false)
    }
    wvWatchClear=null;
-   wvWatchState={key:key,auth:token,lastSentAt:0,
-    startedAt:current.startedAt||now};
+   /* Mesmo conteúdo, outra surface (prévia <-> tela cheia): avisa já,
+      sem reiniciar o tempo assistindo. */
+   var keepStarted=wvWatchState&&wvWatchState.baseKey===baseKey&&
+    wvWatchState.auth===token?wvWatchState.startedAt:0;
+   wvWatchState={key:key,baseKey:baseKey,auth:token,lastSentAt:0,
+    startedAt:keepStarted||current.startedAt||now};
    wvWatchBeat(current,now)
   }else if(now-wvWatchState.lastSentAt>=15000){
    wvWatchBeat(current,now)
@@ -163,6 +190,8 @@ function wvWatchBeat(current,now){
   kind:wvWatchKind(current.item),
   episode:wvWatchEpisode(current.item),
   platform:current.platform,
+  surface:current.surface||
+   (wvWatchKind(current.item)==='live'?'fullscreen':'vod'),
   started_at:Math.floor(wvWatchState.startedAt/1000)
  },keepalive,null)
 }
@@ -176,10 +205,11 @@ function wvWatchAttachVideo(){
   })
  }catch(ignore){}
 }
-function wvWatchMarkNative(item,platform,media3,keepalive){
+function wvWatchMarkNative(item,platform,media3,keepalive,surface){
  try{
   if(!item||!wvWatchTitle(item)||!wvWatchKind(item)||!token)return;
   wvWatchNative={item:item,platform:platform,media3:!!media3,
+   surface:surface||(wvWatchKind(item)==='live'?'fullscreen':'vod'),
    launchedAt:Date.now(),startedAt:Date.now(),auth:token};
   if(keepalive)wvWatchKeepaliveNext=true;
   wvWatchPoll()

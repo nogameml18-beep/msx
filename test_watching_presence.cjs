@@ -31,7 +31,7 @@ const ctx={
  console,JSON,Math,String,Number,Date:{now:()=>now},
  setInterval(fn,ms){intervalFn=fn;intervalMs=ms;return 1},
  clearInterval(){},
- active:true,token:'session-token',playing:false,chosen:null,
+ active:true,token:'session-token',playing:false,chosen:null,selectedRaw:null,
  wvMsxHost:false,androidPlayback:null,
  nativeTvPlayback(url,title,item){ctx.androidPlayback=()=>{};return true},
  wvNativeVodLaunch(item,hadWeb){return true},
@@ -54,8 +54,31 @@ const flush=async()=>{await Promise.resolve();await Promise.resolve()};
 const fire=(handlers,name)=>{(handlers[name]||[]).forEach(fn=>fn())};
 
 (async()=>{
- // Nada tocando: nenhum aviso (prévia encaixada tem playing=false).
+ // Nada tocando: nenhum aviso.
  tick();await flush();assert.equal(calls.length,0);
+
+ // Prévia ao vivo encaixada CONTA: playing=false, vídeo tocando o canal
+ // selecionado -> surface=preview. Promover mantém o started_at e troca
+ // para fullscreen; demover volta para preview; pausar limpa.
+ ctx.selectedRaw={kind:'live',id:'42',name:'Canal Prévia'};
+ video.paused=false;video.readyState=4;
+ tick();await flush();
+ assert.equal(calls.length,1);
+ assert.deepEqual(calls[0].body,{watching:true,title:'Canal Prévia',
+  kind:'live',episode:'',platform:'web',surface:'preview',
+  started_at:1800000000});
+ now+=20000;ctx.playing=true;ctx.chosen=ctx.selectedRaw;
+ tick();await flush();
+ assert.equal(calls.at(-1).body.surface,'fullscreen');
+ assert.equal(calls.at(-1).body.started_at,1800000000,
+  'promover não reinicia o tempo assistindo');
+ now+=5000;ctx.playing=false;ctx.chosen=null;
+ tick();await flush();
+ assert.equal(calls.at(-1).body.surface,'preview');
+ assert.equal(calls.at(-1).body.started_at,1800000000);
+ video.paused=true;tick();await flush();
+ assert.deepEqual(calls.at(-1).body,{watching:false});
+ ctx.selectedRaw=null;now=1800000000000;calls.length=0;
 
  // Filme no player web: aviso imediato, sem credenciais/URL no corpo.
  ctx.chosen={kind:'movie',id:'7',name:'Um Filme',url:'http://u:p@host/x',
@@ -68,7 +91,7 @@ const fire=(handlers,name)=>{(handlers[name]||[]).forEach(fn=>fn())};
  assert.equal(calls[0].options.credentials,'same-origin');
  assert.equal(calls[0].options.headers.Authorization,'Bearer session-token');
  assert.deepEqual(calls[0].body,{watching:true,title:'Um Filme',kind:'movie',
-  episode:'',platform:'web',started_at:1800000000});
+  episode:'',platform:'web',surface:'vod',started_at:1800000000});
  assert.ok(!JSON.stringify(calls[0].body).includes('host'));
  assert.ok(!JSON.stringify(calls[0].body).includes('secreta'));
 
@@ -83,6 +106,7 @@ const fire=(handlers,name)=>{(handlers[name]||[]).forEach(fn=>fn())};
  assert.equal(calls.length,3);
  assert.equal(calls[2].body.title,'Canal Um');
  assert.equal(calls[2].body.kind,'live');
+ assert.equal(calls[2].body.surface,'fullscreen');
  assert.equal(calls[2].body.started_at,1800000016);
 
  // Pausa limpa; retomar episódio traz série + T/E + nome do episódio.
@@ -117,6 +141,7 @@ const fire=(handlers,name)=>{(handlers[name]||[]).forEach(fn=>fn())};
  await flush();
  assert.equal(calls.at(-1).body.title,'Filme Android');
  assert.equal(calls.at(-1).body.platform,'android');
+ assert.equal(calls.at(-1).body.surface,'vod');
  now+=15000;tick();await flush();
  assert.equal(calls.at(-1).body.platform,'android');
  ctx.androidPlayback=null;tick();await flush();
@@ -141,6 +166,7 @@ const fire=(handlers,name)=>{(handlers[name]||[]).forEach(fn=>fn())};
  await flush();
  assert.equal(calls.at(-1).body.title,'Canal MSX');
  assert.equal(calls.at(-1).body.platform,'msx');
+ assert.equal(calls.at(-1).body.surface,'fullscreen');
  assert.equal(calls.at(-1).options.keepalive,true);
 
  // Logout/troca de sessão limpa com o token antigo.
@@ -149,6 +175,6 @@ const fire=(handlers,name)=>{(handlers[name]||[]).forEach(fn=>fn())};
  assert.equal(calls.at(-1).options.headers.Authorization,
   'Bearer session-token');
 
- console.log('Watching presence: web/Android/MSX heartbeat, pausa limpa, '+
+ console.log('Watching presence: prévia/fullscreen/VOD web/Android/MSX, pausa limpa, '+
   'sem credenciais, falha silenciosa');
 })().catch(error=>{console.error(error);process.exit(1)});
