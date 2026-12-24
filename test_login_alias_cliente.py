@@ -1,0 +1,241 @@
+"""Login novo opcional por cliente (alias), sem alterar a lista real.
+
+Fixtures 100% sintéticas (.invalid): a lista real é alice/fixture e o
+login novo escolhido no painel é doctor123/admin123.
+"""
+import contextlib
+import http.client
+import io
+import json
+import time
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+import admin_v2_page
+import server
+import test_catalog_api as fixture
+
+MAC1 = '02:11:22:33:44:71'
+MAC2 = '02:11:22:33:44:72'
+MAC3 = '02:11:22:33:44:73'
+MAC4 = '02:11:22:33:44:74'
+MAC5 = '02:11:22:33:44:75'
+CONNECT = '/api/device/provider/connect'
+ORIGIN = 'https://tv.whovision.online'
+
+
+class LoginAliasTests(unittest.TestCase):
+    setUp = fixture.ApiTests.setUp
+    tearDown = fixture.ApiTests.tearDown
+    post = fixture.ApiTests.post
+
+    def admin(self):
+        status, data, cookie = self.post('/api/admin/login', {
+            'email': 'admin@example.invalid', 'password': server.PASSWORD})
+        self.assertEqual(status, 200, data)
+        return cookie.split(';', 1)[0]
+
+    def reseller(self, admin, email='r@example.invalid'):
+        status, owner, _ = self.post('/api/admin/subresellers', {
+            'name': 'Revenda '+email.split('@')[0], 'email': email,
+            'password': 'fixture-password-123', 'annual': True}, admin)
+        self.assertEqual(status, 201, owner)
+        return owner['group_id']
+
+    def add_dns(self, admin, url, group):
+        status, data, _ = self.post('/api/admin/reseller-provider', {
+            'action': 'add', 'url': url, 'group_id': group}, admin)
+        self.assertEqual(status, 200, data)
+        return data
+
+    def provider_code(self, group):
+        with server.connect() as db:
+            import credits
+            alias = credits.provider_config(db, group)['alias']
+        return server.CATALOG_V3.provider.identity(group, alias)['code']
+
+    def accounts_opener(self, accounts):
+        """accounts: user -> dict(exp_days, screens, status, password)."""
+        self.calls = []
+
+        @contextlib.contextmanager
+        def opener(url):
+            u = urlsplit(url)
+            self.calls.append(u.scheme+'://'+u.netloc)
+            q = parse_qs(u.query)
+            if u.path == '/player_api.php' and not q.get('action'):
+                user = q['username'][0]
+                acct = accounts.get(user)
+                ok = acct and q['password'][0] == acct.get('password', 'fixture')
+                info = {'auth': 1 if ok else 0,
+                        'status': acct.get('status', 'Active') if acct else 'Active'}
+                if ok:
+                    if acct.get('exp_days') is not None:
+                        info['exp_date'] = str(int(time.time()) + acct['exp_days']*86400)
+                    if acct.get('screens') is not None:
+                        info['max_connections'] = str(acct['screens'])
+                yield io.BytesIO(json.dumps({'user_info': info}).encode())
+                return
+            with fixture.fake_open(url) as body:
+                yield body
+        server.CATALOG_V3.opener = opener
+        server.CATALOG_V3.direct.opener = opener
+
+    def mac_post(self, path, payload):
+        server.PUBLIC = ORIGIN
+        con = http.client.HTTPConnection('127.0.0.1', self.http.server_port, timeout=5)
+        try:
+            con.request('POST', path, body=json.dumps(payload), headers={
+                'Content-Type': 'application/json', 'Origin': ORIGIN})
+            res = con.getresponse()
+            return res.status, json.loads(res.read())
+        finally:
+            con.close()
+
+    def mac_connect(self, provider, username='alice', password='fixture', mac=MAC1):
+        return self.mac_post(CONNECT, {'native_mac': mac, 'provider': provider,
+                                       'username': username, 'password': password})
+
+    def bound(self, mac):
+        with server.connect() as db:
+            return db.execute(
+                'SELECT d.code,d.expires,d.blocked,m.group_id FROM android_device_cloud a '
+                'JOIN devices d ON d.code=a.device LEFT JOIN client_meta m ON m.code=d.code '
+                'WHERE a.native_mac=?', (mac,)).fetchone()
+
+    def setup_reseller(self, accounts):
+        admin = self.admin()
+        group = self.reseller(admin)
+        self.add_dns(admin, 'http://good.example.invalid', group)
+        self.accounts_opener(accounts)
+        return admin, group, self.provider_code(group)
+
+    def cliente_com_lista(self):
+        admin, group, code = self.setup_reseller(
+            {'alice': {'exp_days': 20, 'screens': 6}})
+        status, job = self.mac_connect(code, mac=MAC1)
+        self.assertEqual(status, 202, job)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        cliente = self.bound(MAC1)['code']
+        return admin, group, code, cliente
+
+    def set_alias(self, admin, cliente, **extra):
+        payload = {'action': 'set', 'code': cliente, 'alias': 'doctor123',
+                   'password': 'admin123', 'mode': 'both', 'enabled': True}
+        payload.update(extra)
+        return self.post('/api/admin/login-alias', payload, admin)
+
+    def test_alias_login_both_modes_and_lifecycle(self):
+        admin, group, code, cliente = self.cliente_com_lista()
+
+        status, data, _ = self.set_alias(admin, cliente)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data['login_alias']['alias'], 'doctor123')
+        self.assertNotIn('fixture', json.dumps(data))
+        self.assertNotIn('alice', json.dumps(data))
+        with server.connect() as db:
+            row = db.execute('SELECT * FROM client_login_alias WHERE code=?',
+                             (cliente,)).fetchone()
+            self.assertNotEqual(row['password_hash'], 'admin123')
+            self.assertNotIn('admin123', row['password_hash'])
+            audit = db.execute(
+                "SELECT action FROM reseller_audit WHERE group_id=? "
+                "AND action LIKE 'Login novo%'", (group,)).fetchall()
+            self.assertTrue(audit)
+
+        # Aparelho novo entra com o login novo; a lista real é resolvida
+        # no servidor e nunca aparece na resposta.
+        status, job = self.mac_connect(code, username='doctor123',
+                                       password='admin123', mac=MAC2)
+        self.assertEqual(status, 202, job)
+        self.assertNotIn('alice', json.dumps(job))
+        self.assertNotIn('fixture', json.dumps(job))
+        self.assertTrue(server.CATALOG_V3.process_one())
+
+        # O próprio aparelho do cliente também entra com o login novo.
+        status, session = self.mac_connect(code, username='Doctor123',
+                                           password='admin123', mac=MAC1)
+        self.assertEqual((status, session['state']), (200, 'ready'), session)
+
+        # Senha do alias errada: mesmo erro genérico, nada criado.
+        status, data = self.mac_connect(code, username='doctor123',
+                                        password='errada123', mac=MAC3)
+        self.assertEqual(status, 401, data)
+        self.assertEqual(data.get('error_code'), 'unauthorized')
+        self.assertIsNone(self.bound(MAC3))
+
+        # Migração/troca de origem da lista preserva o alias: a resolução
+        # lê a origem atual, com o mesmo usuário/senha reais.
+        server.CATALOG_V3.enqueue(
+            cliente,
+            'http://good.example.invalid/get.php?username=alice'
+            '&password=fixture&type=m3u_plus&output=m3u8')
+        self.assertTrue(server.CATALOG_V3.process_one())
+        status, data, _ = self.post(
+            '/api/admin/login-alias', {'action': 'get', 'code': cliente}, admin)
+        self.assertTrue(data['login_alias']['configured'])
+        self.assertEqual(data['login_alias']['alias'], 'doctor123')
+
+        # Único no provedor: outro cliente da mesma revenda não repete.
+        outro = self.bound(MAC2)['code']
+        status, data, _ = self.set_alias(admin, outro)
+        self.assertEqual(status, 400, data)
+        self.assertIn('já está em uso', data['error'])
+
+        # Somente login novo: tradicional recusado com o mesmo erro
+        # genérico; senha vazia no painel mantém a senha atual do alias.
+        status, data, _ = self.set_alias(admin, cliente, password='',
+                                         mode='alias_only')
+        self.assertEqual(status, 200, data)
+        status, data = self.mac_connect(code, mac=MAC3)
+        self.assertEqual(status, 401, data)
+        self.assertEqual(data.get('error_code'), 'unauthorized')
+        self.assertIsNone(self.bound(MAC3))
+        status, job = self.mac_connect(code, username='doctor123',
+                                       password='admin123', mac=MAC3)
+        self.assertEqual(status, 202, job)
+        self.assertTrue(server.CATALOG_V3.process_one())
+
+        # Desativar: alias para de entrar e o tradicional volta.
+        status, data, _ = self.post(
+            '/api/admin/login-alias',
+            {'action': 'disable', 'code': cliente}, admin)
+        self.assertEqual(status, 200, data)
+        self.assertFalse(data['login_alias']['enabled'])
+        status, data = self.mac_connect(code, username='doctor123',
+                                        password='admin123', mac=MAC4)
+        self.assertEqual(status, 401, data)
+        self.assertIsNone(self.bound(MAC4))
+        status, job = self.mac_connect(code, mac=MAC4)
+        self.assertEqual(status, 202, job)
+        self.assertTrue(server.CATALOG_V3.process_one())
+
+        # Remover volta ao estado sem login novo.
+        status, data, _ = self.post(
+            '/api/admin/login-alias',
+            {'action': 'remove', 'code': cliente}, admin)
+        self.assertEqual(status, 200, data)
+        self.assertFalse(data['login_alias']['configured'])
+
+    def test_alias_validation_and_panel_markers(self):
+        admin, group, code, cliente = self.cliente_com_lista()
+        for extra, needle in (
+                ({'alias': '123456'}, 'inválido'),
+                ({'alias': 'alice'}, 'diferente'),
+                ({'password': '123'}, 'Senha'),
+                ({'mode': 'x'}, 'Modo')):
+            status, data, _ = self.set_alias(admin, cliente, **extra)
+            self.assertEqual(status, 400, data)
+            self.assertIn(needle, data['error'])
+        # Sem sessão do painel, nada é exposto.
+        status, _data, _ = self.post(
+            '/api/admin/login-alias', {'action': 'get', 'code': cliente})
+        self.assertEqual(status, 401)
+        page = admin_v2_page.render()
+        for marker in ('Login do cliente', 'loginAliasBody',
+                       'Somente login novo', 'doctor123'):
+            self.assertIn(marker, page)
+
+
+if __name__ == '__main__':
+    unittest.main()

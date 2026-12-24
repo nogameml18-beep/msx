@@ -860,6 +860,9 @@ function clientDetailMarkup(d){
  '<label>Observações internas (opcional)<textarea id="detailNotes" rows="3" maxlength="1000" placeholder="Informações úteis para o atendimento">'+esc(d.notes||'')+'</textarea></label>'+
  '<div class="detailSaveRow"><p id="detailSaveStatus" role="status" aria-live="polite"></p><button type="submit" class="primary" id="detailSave">Salvar dados</button></div></form></section>'+
  '<section class="card detailSection" id="detailSecurity">'+clientSecurityMarkup(d)+'</section>'+
+ '<section class="card detailSection" id="detailLoginAlias"><div class="sectionHead"><h2>Login do cliente</h2></div>'+
+ '<p class="subtle">Opcional: crie um usuário e senha de login próprios para este cliente (ex.: doctor123). Os dados reais da lista não mudam e não são mostrados no aplicativo.</p>'+
+ '<div id="loginAliasBody" aria-live="polite"><p>Carregando login…</p></div></section>'+
  '<section class="card detailSection" id="detailApp">'+clientAppMarkup(d)+'</section></div>'+
  '<section class="card detailSection playlistSection"><div class="sectionHead"><div><span class="sectionLabel">CONTEÚDO</span><h2>Listas de reprodução <span id="detailPlaylistCount" class="badge" hidden></span></h2><p class="subtle">Gerencie as listas vinculadas ao aparelho.</p></div>'+btn('+ Adicionar lista','id="detailAddPlaylist"',true)+'</div>'+
  '<div class="playlistPrivacy"><span aria-hidden="true">◈</span><small>Por segurança, as URLs atuais não são exibidas. Você pode substituir uma lista sem apagar a versão válida durante a importação.</small></div>'+
@@ -925,6 +928,58 @@ function bindDnsMigration(d){
   }).catch(err=>{$('dnsMigrationStatus').textContent=err.message});
  }).catch(e=>{if(body.isConnected)body.innerHTML='<p class="subtle">'+esc(e.message)+'</p>'});
 }
+function bindLoginAlias(d){
+ const body=$('loginAliasBody');if(!body)return;
+ const draw=info=>{
+  if(!body.isConnected)return;
+  const a=info.login_alias||{};
+  body.innerHTML=
+   (a.configured?'<p>Login novo <strong>'+esc(a.alias)+'</strong> · '+(a.enabled?'ativo':'desativado')+
+    ' · '+(a.mode==='alias_only'?'somente login novo (tradicional recusado)':'login novo e tradicional')+
+    (a.last_used_at?' · último uso '+esc(time(a.last_used_at)):'')+'</p>'
+    :'<p class="subtle">Nenhum login novo configurado. O cliente entra com o usuário e senha reais da lista.</p>')+
+   '<form id="loginAliasForm" class="form" autocomplete="off">'+
+   field('loginAliasUser','Usuário de login','text','required maxlength="32" placeholder="ex.: doctor123" value="'+esc(a.alias||'')+'"')+
+   field('loginAliasPass','Senha de login'+(a.configured?' (vazia mantém a atual)':''),'password','maxlength="128" autocomplete="new-password" placeholder="ex.: admin123"')+
+   '<label>Quais logins funcionam<select id="loginAliasMode">'+
+   '<option value="both"'+(a.mode!=='alias_only'?' selected':'')+'>Login novo e tradicional</option>'+
+   '<option value="alias_only"'+(a.mode==='alias_only'?' selected':'')+'>Somente login novo</option></select></label>'+
+   '<label class="checkRow"><input id="loginAliasEnabled" type="checkbox"'+(!a.configured||a.enabled?' checked':'')+'> Login novo ativo</label>'+
+   '<div class="detailSaveRow"><p id="loginAliasStatus" role="status" aria-live="polite"></p>'+
+   '<button type="submit" class="primary" id="loginAliasSave">'+(a.configured?'Salvar login':'Criar login novo')+'</button></div></form>'+
+   (a.configured?'<div class="detailSecurityActions">'+
+    btn(a.enabled?'Desativar login novo':'Ativar login novo','id="loginAliasToggle"')+
+    btn('Remover login novo','id="loginAliasRemove" class="dangerAction"')+'</div>':'');
+  $('loginAliasForm').onsubmit=e=>{
+   e.preventDefault();
+   const status=$('loginAliasStatus');
+   busyButton($('loginAliasSave'),async()=>{
+    status.textContent='Salvando…';
+    try{
+     const data=await api('login-alias',{action:'set',code:d.code,
+      alias:$('loginAliasUser').value.trim(),password:$('loginAliasPass').value,
+      mode:$('loginAliasMode').value,enabled:$('loginAliasEnabled').checked});
+     draw(data);tell('Login do cliente salvo.');
+    }catch(err){if(body.isConnected)status.textContent=err.message}
+   });
+  };
+  const toggle=$('loginAliasToggle');
+  if(toggle)toggle.onclick=()=>busyButton(toggle,async()=>{
+   const data=await api('login-alias',{action:a.enabled?'disable':'enable',code:d.code});
+   draw(data);tell(a.enabled?'Login novo desativado.':'Login novo ativado.');
+  }).catch(err=>tell(err.message));
+  const remove=$('loginAliasRemove');
+  if(remove)remove.onclick=()=>{
+   if(!confirm('Remover o login novo deste cliente? Ele volta a entrar só com o usuário e senha reais da lista.'))return;
+   busyButton(remove,async()=>{
+    const data=await api('login-alias',{action:'remove',code:d.code});
+    draw(data);tell('Login novo removido.');
+   }).catch(err=>tell(err.message));
+  };
+ };
+ api('login-alias',{action:'get',code:d.code}).then(draw)
+  .catch(e=>{if(body.isConnected)body.innerHTML='<p class="subtle">'+esc(e.message)+'</p>'});
+}
 function drawClientDetail(d){
  $('currentPage').textContent='Ficha do cliente';
  $('page').innerHTML=clientDetailMarkup(d);
@@ -958,6 +1013,7 @@ function drawClientDetail(d){
  };
  $('detailName').oninput=()=>$('detailName').setCustomValidity('');
  bindClientApp(d);
+ bindLoginAlias(d);
  $('detailAddPlaylist').onclick=()=>addClientPlaylist(d);
  bindDnsMigration(d);
  const list=$('detailPlaylists');

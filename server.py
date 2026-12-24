@@ -25,6 +25,7 @@ from android_ota_ui import apply as with_android_ota
 import movie_favorites
 import profile_cloud
 import monitoring
+import login_alias
 import msx_cinema_shell
 from msx_legacy_compat import with_legacy_compat
 from msx_intent_search import with_msx_intent_search
@@ -14389,6 +14390,7 @@ def init():
         customer_wa.migrate(c)
         profile_cloud.migrate(c)
         monitoring.migrate(c)
+        login_alias.migrate(c)
         if ADMIN_EMAIL:
             c.execute('INSERT INTO admin_identity(singleton,email) VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET email=excluded.email',(ADMIN_EMAIL,))
 
@@ -14725,6 +14727,75 @@ def provider_account_record(c,code,group,username,info,now,self_activated=False)
           updated_at=excluded.updated_at""",
         (code,group,provider_account_hash(group,username),provider_screens(info),
          (info or {}).get('exp_date'),1 if self_activated else 0,now))
+
+def alias_real_credentials(code):
+    """Usuário/senha reais da lista selecionada do cliente, só no servidor.
+
+    Lê a origem atual salva (pós-migração de DNS inclusive); nunca devolve
+    isso ao aplicativo. Lista sem usuário/senha na origem (ex.: arquivo)
+    retorna None: o login novo exige lista com dados de acesso.
+    """
+    if CATALOG_V3 is None:
+        return None
+    try:
+        rows=CATALOG_V3.playlist_rows(code)
+        chosen=next((r for r in rows if r.get('selected')),None) or (rows[0] if rows else None)
+        if not chosen:
+            return None
+        with CATALOG_V3.store.connect() as media:
+            media.execute('BEGIN')
+            source=CATALOG_V3.panel_list_source(media,code,chosen['id'])
+    except Exception:
+        return None
+    if not source:
+        return None
+    url,_kind=source
+    params=parse_qs(urlsplit(url).query,keep_blank_values=True)
+    def field(key):
+        values=params.get(key,[])
+        return values[0] if len(values)==1 and values[0] else None
+    username,password=field('username'),field('password')
+    if not username or not password:
+        return None
+    return username,password
+
+def resolve_login_alias(group,d,now):
+    """Traduz login novo (alias) para a credencial real, no servidor.
+
+    Retorna (username,password) efetivos e atualiza ``d`` para os passos
+    seguintes (probe/importação) usarem a lista real sem expô-la. Sem
+    alias válido, devolve o que foi digitado — exceto no modo
+    ``alias_only``, em que o login tradicional é recusado com o mesmo
+    erro genérico de credencial inválida. Chamar DEPOIS do rate limit:
+    a verificação usa scrypt.
+    """
+    username=d.get('username');password=d.get('password')
+    with connect() as c:
+        row=login_alias.verify(c,group,username,password)
+        if row:
+            state=c.execute("""SELECT d.blocked,d.expires,COALESCE(m.archived,0) AS archived
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+                WHERE d.code=?""",(row['code'],)).fetchone()
+            if not state or state['blocked'] or state['archived'] or \
+                    (state['expires'] and state['expires']<=now) or \
+                    credits.device_financial_blocked(c,row['code'],now):
+                raise ProviderLoginError('unauthorized')
+            real=alias_real_credentials(row['code'])
+            if not real:
+                raise ProviderLoginError('unauthorized')
+            real_hash=provider_account_hash(group,real[0])
+            audit=now-(row['last_used_at'] or 0)>=3600
+            c.execute('BEGIN IMMEDIATE')
+            login_alias.touch(c,row['code'],group,real_hash,now)
+            if audit:
+                c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                          (group,'login-alias','Login novo usado pelo cliente '+row['code'],now))
+            d['username'],d['password']=real
+            return real
+        if isinstance(username,str) and login_alias.traditional_blocked(
+                c,group,provider_account_hash(group,username)):
+            raise ProviderLoginError('unauthorized')
+    return username,password
 
 def reseller_hash(password,salt):
     return hashlib.scrypt(password.encode('utf-8'),salt=bytes.fromhex(salt),n=16384,r=8,p=1,dklen=32).hex()
@@ -15194,6 +15265,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send(status,{'error':str(e),'error_code':e.code,'profiles_tried':getattr(e,'profiles_tried',[])})
             return None,True
 
+    def provider_alias_resolve(self,group,d,now,output):
+        # Login novo (alias) -> credencial real, só no servidor. Erro é o
+        # mesmo de credencial recusada pelo provedor (anti-enumeração).
+        try:
+            username,password=resolve_login_alias(group,d,now)
+        except ProviderLoginError as e:
+            self.send(401,{'error':str(e),'error_code':e.code,'profiles_tried':[]})
+            return None
+        auth,_output=credentials(username,password,output)
+        return username,auth
+
     def provider_enqueue_claim(self,code,group,d,mac,detached,origin_hint,now):
         CATALOG_V3.scoped_provider_urls=scoped_provider_urls
         try:
@@ -15242,6 +15324,9 @@ class Handler(BaseHTTPRequestHandler):
             group,urls,origin_hint=provider_scope_new_device(d['provider'])
             self.require_api_rate('provider_login')
             self.require_api_rate('provider_login','mac:'+mac)
+            resolved=self.provider_alias_resolve(group,d,now,output)
+            if resolved is None:return
+            username,auth=resolved
             info,reply=self.provider_probe_or_reply(urls,auth,output)
             if reply:return
             with connect() as c:
@@ -15280,6 +15365,9 @@ class Handler(BaseHTTPRequestHandler):
             # de tentativas de credencial.
             return self.send(409,{'state':'importing','error':'Sua lista já está sendo importada. Aguarde a sincronização terminar.'})
         self.require_api_rate('provider_login',code)
+        resolved=self.provider_alias_resolve(owner,d,now,output)
+        if resolved is None:return
+        username,auth=resolved
         if not r['expires'] or r['expires']<=now:
             # Primeiro login validado concede um teste único. Vencidos só renovam pelo painel.
             if r['expires']:
@@ -18935,6 +19023,54 @@ class Handler(BaseHTTPRequestHandler):
                     result=CATALOG_V3.provider.change(d)
                     result['usage']=dns_usage(c,{'role':'admin'},0)
                 return self.send(200,result)
+            if path=='/api/admin/login-alias':
+                # Login novo opcional do cliente: usuário/senha próprios
+                # sem alterar os dados reais da lista.
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                action=d.get('action')
+                if action not in ('get','set','disable','enable','remove'):
+                    raise ValueError('Ação inválida')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    code=operator_device_code(c,d.get('code',''))
+                    if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
+                    r=c.execute("""SELECT COALESCE(m.group_id,0) AS owner
+                        FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+                        WHERE d.code=?""",(code,)).fetchone()
+                    if not r:return self.send(404,{'error':'Cliente não encontrado'})
+                    group=r['owner']
+                    if action=='get':
+                        return self.send(200,{'login_alias':login_alias.public(login_alias.get(c,code))},
+                                         headers={'Cache-Control':'private, no-store'})
+                    self.require_mac_password(c,identity,code,d)
+                    actor='admin' if identity['role']=='admin' else 'reseller:'+str(identity['group_id'])
+                    if action=='set':
+                        real=alias_real_credentials(code)
+                        if not real:
+                            raise ValueError('Este cliente não tem lista com usuário e senha salvos. Vincule a lista primeiro para criar o login novo.')
+                        alias_value=d.get('alias')
+                        if isinstance(alias_value,str) and alias_value.strip().lower()==real[0].strip().lower():
+                            raise ValueError('O usuário de login precisa ser diferente do usuário real da lista.')
+                        password=d.get('password')
+                        if password=='':
+                            password=None
+                        row=login_alias.set_alias(
+                            c,code,group,alias_value,password,
+                            d.get('mode','both'),d.get('enabled',True),
+                            provider_account_hash(group,real[0]),now)
+                        event='Login novo ' + ('atualizado' if row['created_at']!=now else 'criado') + ' para o cliente '+code
+                    elif action in ('disable','enable'):
+                        row=login_alias.set_enabled(c,code,action=='enable',now)
+                        event='Login novo ' + ('ativado' if action=='enable' else 'desativado') + ' para o cliente '+code
+                    else:
+                        login_alias.remove(c,code)
+                        row=None
+                        event='Login novo removido do cliente '+code
+                    c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                              (group,actor,event,now))
+                    return self.send(200,{'ok':True,'login_alias':login_alias.public(row)},
+                                     headers={'Cache-Control':'private, no-store'})
             if path=='/api/admin/provider-login':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -19017,6 +19153,9 @@ class Handler(BaseHTTPRequestHandler):
                         group,urls,origin_hint=provider_scope_new_device(d['provider'])
                     self.require_api_rate('provider_login')
                     self.require_api_rate('provider_login',code)
+                    resolved=self.provider_alias_resolve(group,d,now,output)
+                    if resolved is None:return
+                    _alias_user,auth=resolved
                     info,reply=self.provider_probe_or_reply(urls,auth,output)
                     if reply:return
                     if r['account_hash'] and r['account_hash']!=provider_account_hash(group,d['username']):
@@ -19070,6 +19209,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(403,{'error':'Este aparelho já tem lista vinculada. Saia da lista atual ou peça a troca no painel.'})
                 if not detached and CATALOG_V3.primary_removed(code):
                     return self.send(403,{'error':'A lista deste aparelho foi removida no painel. Peça uma nova lista a quem vendeu o acesso.'})
+                if self.provider_alias_resolve(r['owner'],d,now,d.get('output','m3u8')) is None:return
                 urls,origin_hint=provider_login_scope(d.get('provider',''),r['owner'])
                 CATALOG_V3.scoped_provider_urls=scoped_provider_urls
                 try:
