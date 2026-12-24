@@ -1278,11 +1278,7 @@ class ApiTests(unittest.TestCase):
         auth={'action':'enable','code':device['code']}
         payload={'token':device['token'],'provider':provider,'username':'alice','password':'fixture'}
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
-        self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
-        # Pre-existing license without a list, eligible for provider login.
-        with server.connect() as db:db.execute('UPDATE devices SET expires=? WHERE code=?',(int(server.time.time())+86400,device['code']))
-        before=self.post('/api/device/status',{'token':device['token']})[1]['expires']
-        self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],200)
+        # Aparelho novo/pendente ativa pelo login válido, sem painel.
         self.assertTrue(self.post('/api/device/status',{'token':device['token']})[1]['provider_login'])
         self.assertEqual(self.post('/api/device/provider/connect',{**payload,'provider':'invalid'})[0],403)
         st,job,_=self.post('/api/device/provider/connect',payload)
@@ -1290,9 +1286,11 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(server.CATALOG_V3.process_one())
         self.assertEqual(self.post('/api/device/provider/status',{'token':device['token'],'id':job['id']})[1]['state'],'ready')
         state=self.post('/api/device/status',{'token':device['token']})[1]
-        self.assertEqual(state['expires'],before)
+        self.assertEqual(state['status'],'active')
+        self.assertGreater(state['expires'],int(server.time.time()))
         self.assertEqual(state['catalog_mode'],'xtream')
         self.assertNotIn('provider_login',state)
+        # Com lista pronta vinculada, o formulário não troca a lista.
         self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
 
@@ -1635,7 +1633,8 @@ class ApiTests(unittest.TestCase):
         cookie=cookie.split(';')[0]
         self.assertEqual(self.post('/api/admin/provider',{'action':'add','url':'http://example.invalid'},cookie)[0],200)
         p=server.CATALOG_V3.provider.config()
-        self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'fake','password':'fake'})[0],403)
+        # Pendente ativa pelo login válido; credencial recusada não ativa.
+        self.assertEqual(self.post('/api/device/provider/connect',{'token':a['token'],'provider':p['code'],'username':'bad','password':'fake'})[0],401)
         self.assertEqual(self.post('/api/device/provider/status',{'token':a['token'],'id':'unknown'})[0],403)
         self.assertEqual(server.CATALOG_V3.playlist_rows(a['code']),[])
         self.assertEqual(self.post('/api/device/catalog/page',{'token':a['token']})[0],403)

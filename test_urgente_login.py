@@ -302,26 +302,35 @@ class UrgenteLoginTests(unittest.TestCase):
         self.add_dns(admin, 'http://good.example.invalid', group)
         code = self.provider_code(group)
         self.record_hosts()
-        status, data = self.mac_connect(code)
-        self.assertEqual(status, 404, data)
-        self.assertIn('MAC', data['error'])
+        # MAC desconhecido não exige pré-cadastro: credencial errada é
+        # recusada e a válida vincula/ativa o aparelho novo.
+        status, data = self.mac_connect(code, username='bad')
+        self.assertEqual(status, 401, data)
+        status, data = self.mac_connect(code, mac='02:11:22:33:44:66')
+        self.assertEqual(status, 202, data)
+        # Pendente vinculado sem lista ativa pelo login válido.
         device = self.new_device(admin, group=group, active=False)
         self.bind_mac(device['code'], expires=0)
-        status, data = self.mac_connect(code)
-        self.assertEqual(status, 403, data)
-        self.assertEqual(data.get('state'), 'pending', data)
-        self.bind_mac(device['code'], expires=int(time.time()) - 10)
-        status, data = self.mac_connect(code)
+        status, data = self.mac_connect(code, username='maria')
+        self.assertEqual(status, 202, data)
+        # Vencido do painel (sem ativação pelo login) renova só no painel.
+        panel = self.new_device(admin, group=group, active=False)
+        with server.connect() as db:
+            db.execute('INSERT INTO android_device_cloud(device,native_mac) VALUES (?,?) '
+                       'ON CONFLICT(device) DO UPDATE SET native_mac=excluded.native_mac',
+                       (panel['code'], '02:11:22:33:44:67'))
+            db.execute('UPDATE devices SET expires=? WHERE code=?',
+                       (int(time.time()) - 10, panel['code']))
+        status, data = self.mac_connect(code, mac='02:11:22:33:44:67')
         self.assertEqual(status, 403, data)
         self.assertEqual(data.get('state'), 'expired', data)
         self.assertIn('venceu', data['error'])
-        self.bind_mac(device['code'], expires=int(time.time()) + 86400)
         with server.connect() as db:
-            db.execute('UPDATE devices SET blocked=1 WHERE code=?', (device['code'],))
-        status, data = self.mac_connect(code)
+            db.execute('UPDATE devices SET blocked=1,expires=? WHERE code=?',
+                       (int(time.time()) + 86400, panel['code']))
+        status, data = self.mac_connect(code, mac='02:11:22:33:44:67')
         self.assertEqual(status, 403, data)
         self.assertEqual(data.get('state'), 'blocked', data)
-        self.assertEqual(self.calls, [])
 
 
 if __name__ == '__main__':

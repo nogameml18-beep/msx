@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import server
 from catalog_jobs import TemporaryCatalogError
+from xtream_sync import SyncTransport
 import test_catalog_api as fixture
 
 
@@ -49,7 +50,8 @@ class AdminCatalogRetryTests(unittest.TestCase):
             self.assertTrue(jobs.process_one())
             status,rows,_=self.post(route,{'action':'list','code':code},cookie)
             self.assertEqual(status,200,rows)
-            self.assertEqual(rows[0]['failure_reason'],'Provedor limitou acesso (HTTP 429)')
+            self.assertTrue(rows[0]['failure_reason'].startswith('Provedor limitou acesso (HTTP 429)'),rows[0])
+            self.assertIn('etapa:',rows[0]['failure_reason'])
             self.assertGreater(rows[0]['retry_after_seconds'],50)
             for secret in ('private-user','private-password','private-token','example.invalid'):
                 self.assertNotIn(secret,json.dumps(rows))
@@ -61,7 +63,7 @@ class AdminCatalogRetryTests(unittest.TestCase):
             with jobs.store.connect() as db:
                 db.execute('DELETE FROM catalog_import_retry WHERE job=?',(job['id'],))
                 db.execute('UPDATE catalog_panel_retry SET not_before=? WHERE job=?',(int(time.time())-1,job['id']))
-                db.execute("INSERT INTO catalog_host_cooldown VALUES ('example.invalid',?)",(time.time()+60,))
+                db.execute("INSERT INTO catalog_host_cooldown VALUES (?,?)",(SyncTransport._scope(url),time.time()+60))
             self.assertEqual(self.post(route,retry,cookie)[0],429)  # same host, separate persisted cooldown
             with jobs.store.connect() as db:db.execute('DELETE FROM catalog_host_cooldown')
             status,resumed,_=self.post(route,retry,cookie)

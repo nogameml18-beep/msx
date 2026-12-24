@@ -145,6 +145,17 @@ class BrowserTests(unittest.TestCase):
                     expect(tv.locator('#providerLoginForm')).to_be_visible()
                     tv.locator('#connect-provider').fill('whovision')
                     tv.locator('#connect-username').fill('alice')
+                    # Senha vazia: mensagem clara, preserva provedor/usuário,
+                    # foca a senha e não envia nada.
+                    connects=[]
+                    tv.on('request',lambda req:connects.append(req.url)
+                          if req.url.endswith('/api/device/provider/connect') else None)
+                    tv.locator('#providerLoginForm').get_by_role('button',name='Entrar',exact=True).click()
+                    expect(tv.locator('#providerLoginForm').get_by_role('status')).to_contain_text('Informe a senha da sua lista')
+                    expect(tv.locator('#connect-provider')).to_have_value('whovision')
+                    expect(tv.locator('#connect-username')).to_have_value('alice')
+                    expect(tv.locator('#connect-password')).to_be_focused()
+                    self.assertEqual(connects,[])
                     tv.locator('#connect-password').fill('fixture')
                     tv.evaluate("""()=>{window.providerLaunchLoader=false;
                       new MutationObserver(()=>{if(document.getElementById('wvHomePreload'))window.providerLaunchLoader=true})

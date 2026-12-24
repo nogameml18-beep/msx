@@ -52,7 +52,7 @@ class ImportDiagnosticsTests(unittest.TestCase):
             self.assertEqual(state['state'],'ready',state)
             self.assertEqual(calls,['/player_api.php','/get.php'])
 
-    def test_auth_403_no_fallback_and_specific_reason(self):
+    def test_auth_403_fallback_m3u_and_specific_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             calls=[]
             @contextlib.contextmanager
@@ -64,8 +64,10 @@ class ImportDiagnosticsTests(unittest.TestCase):
             job=jobs.enqueue('owner',URL)
             with patch('xtream_sync.sync_request_gap',return_value=0): jobs.process_one()
             with jobs.store.connect() as db: state=jobs._panel_failure(db,'owner')
-            self.assertEqual(state['failure_reason'],'Provedor bloqueou o acesso (HTTP 403)')
-            self.assertEqual(calls,['/player_api.php'])
+            self.assertEqual(state['failure_code'],'upstream_403')
+            self.assertIn('autenticação Xtream',state['failure_reason'])
+            self.assertIn('HTTP 403',state['failure_reason'])
+            self.assertEqual(calls,['/player_api.php','/get.php'])
 
     def test_two_new_origins_independent_of_initial_catalog(self):
         fixture=Fixture()
@@ -122,5 +124,6 @@ class ImportDiagnosticsTests(unittest.TestCase):
                 self.assertEqual((origin.call_count,redirected.call_count),(1,1))
             with jobs.store.connect() as db:
                 hosts={r[0] for r in db.execute('SELECT host FROM catalog_host_cooldown')}
-            self.assertEqual(hosts,{'example.invalid','cdn.example.invalid'})
+            self.assertEqual({h.split('#')[0] for h in hosts},
+                             {'example.invalid:80','cdn.example.invalid:443'})
             self.assertEqual(jobs.status('owner',job['id'],progress_detail=True)['error_code'],'upstream_429')

@@ -191,4 +191,6 @@ class CatalogFullImportProgressTests(unittest.TestCase):
                 db.execute("UPDATE catalog_import_retry SET not_before=0 WHERE job=?",(job,))
             self.assertTrue(jobs.status('owner',job,progress_detail=True)['retry_available'])
             self.assertNotIn('password',repr(state))
-            self.assertNotIn('error_code',jobs.status('owner',job))
+            plain=jobs.status('owner',job)
+            self.assertEqual(plain['error_code'],'upstream_429')
+            self.assertNotIn('failure_reason',plain)

@@ -114,12 +114,19 @@ class AndroidProviderOriginTests(unittest.TestCase):
         not_enabled = self.new_device(admin, authorize=False)
         scoped = self.new_device(admin, group=owner['group_id'])
         self.record_login_hosts()
-        self.assertEqual(self.connect(pending, 'https://root.example.invalid')[0], 403)
+        # Aparelho pendente sem dono ativa pelo login válido no escopo do
+        # provedor informado, sem pré-cadastro no painel.
+        status, job, _ = self.connect(pending, 'https://root.example.invalid')
+        self.assertEqual(status, 202, job)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        # Validação síncrona da licença + importação enfileirada.
+        self.assertEqual(self.calls, ['https://root.example.invalid']*2)
+        # Aparelho de uma revenda nunca usa DNS de outra.
         self.assertEqual(self.connect(scoped, 'https://root.example.invalid')[0], 403)
         status, job, _ = self.connect(scoped, 'https://scoped.example.invalid')
         self.assertEqual(status, 202, job)
         self.assertTrue(server.CATALOG_V3.process_one())
-        self.assertEqual(self.calls, ['https://scoped.example.invalid'])
+        self.assertEqual(self.calls[-1], 'https://scoped.example.invalid')
         # Licença ativa sem lista pronta entra direto no escopo da própria
         # revenda, sem clique extra de autorização no painel.
         status, job, _ = self.connect(not_enabled, 'https://root.example.invalid')

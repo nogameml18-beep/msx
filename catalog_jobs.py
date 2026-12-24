@@ -78,8 +78,75 @@ PANEL_FAILURE_MESSAGES = {
     'catalog_capacity':'A lista excedeu o limite do catálogo',
     'empty_catalog':'Lista vazia: o provedor não retornou itens; confira o plano/bouquet e use Reimportar',
     'unsupported_encoding':'Provedor respondeu em codificação não suportada; use Reimportar ou troque o DNS',
-    'catalog_shrink':'Provedor retornou catálogo muito menor que o atual; anterior preservado, use Reimportar',
+    'catalog_shrink':'Provedor retornou catálogo muito menor que o atual; anterior preservado',
+    'import_failed':'Falha interna ao preparar o catálogo no servidor',
+    'host_busy':'Outra sincronização deste provedor está em andamento',
 }
+
+# Etapa enumerada da importação (painel/log); nunca URL nem credencial.
+IMPORT_STAGE_LABELS={
+    'validate':'validação da URL','connecting':'conexão com o provedor',
+    'xtream_auth':'autenticação Xtream',
+    'xtream_live_categories':'categorias ao vivo (Xtream)',
+    'xtream_movie_categories':'categorias de filmes/VOD (Xtream)',
+    'xtream_series_categories':'categorias de séries (Xtream)',
+    'xtream_live':'canais ao vivo (Xtream)','xtream_movie':'filmes/VOD (Xtream)',
+    'xtream_series':'séries (Xtream)','xtream_items':'itens Xtream',
+    'm3u_download':'download da lista M3U','m3u_parse':'leitura da lista M3U',
+    'fetch':'download da lista','parse':'leitura da lista',
+    'ingesting':'download da lista','validating':'validação do catálogo',
+    'indexing_live':'canais ao vivo','indexing_movies':'filmes/VOD',
+    'indexing_series':'séries','finalizing':'finalização do catálogo',
+    'staging':'gravação do catálogo','publish':'publicação do catálogo',
+    'waiting_rate_limit':'aguardando limite do provedor',
+}
+
+def _counts_text(counts):
+    if not counts:return ''
+    return ('ao vivo %d · filmes %d · séries %d' % (
+        counts.get('live',0),counts.get('movie',counts.get('movies',0)),
+        counts.get('series',0)))
+
+def _normalize_counts(counts):
+    if not isinstance(counts,dict):return None
+    out={}
+    for kind in ('live','movie','series'):
+        value=counts.get(kind,counts.get('movies') if kind=='movie' else None)
+        out[kind]=value if type(value) is int and value>=0 else 0
+    return out
+
+def _failure_reason(code,stage=None,status=None,received=None,previous=None,attempts=None):
+    base=PANEL_FAILURE_MESSAGES.get(code,PANEL_FAILURE_MESSAGES['import_failed'])
+    parts=[base]
+    label=IMPORT_STAGE_LABELS.get(stage)
+    if label:parts.append('etapa: '+label)
+    if type(status) is int and 100<=status<=599 and str(status) not in base:
+        parts.append('HTTP %d'%status)
+    received=_normalize_counts(received);previous=_normalize_counts(previous)
+    if received is not None:
+        text='recebidos: '+_counts_text(received)
+        if previous is not None:text+='; anterior: '+_counts_text(previous)
+        parts.append(text)
+    elif previous is not None:
+        parts.append('anterior: '+_counts_text(previous))
+    reason='; '.join(parts)+'.'
+    if attempts and len(attempts)>1:
+        tried=[]
+        for attempt in attempts[:-1]:
+            piece=IMPORT_STAGE_LABELS.get(attempt.get('stage'),attempt.get('stage') or 'tentativa')
+            if attempt.get('http_status'):piece+=' HTTP %d'%attempt['http_status']
+            tried.append(piece)
+        reason+=' Tentativas anteriores: '+', '.join(tried)+'.'
+    if code=='catalog_shrink' and received and sum(received.values())>0:
+        reason+=' Use Importar mesmo assim para aceitar o catálogo menor.'
+    return reason
+
+def _attempt_of(error,stage=None):
+    code=CatalogJobs._import_error_code(error)
+    status=getattr(error,'status',None)
+    return {'code':code,'stage':getattr(error,'stage',None) or stage,
+            'http_status':status if type(status) is int and 100<=status<=599 else None}
+
 
 
 def _queue_full(count, additional=1):
@@ -106,7 +173,7 @@ def log_import_failure(stage, error, code=None):
     # Só enums internos: estágio, código do painel, causa enumerada, HTTP e
     # tipo da exceção — suficiente para diagnosticar sem vazar a lista.
     stage=getattr(error,'stage',stage)
-    if stage not in ('validate','fetch','parse','staging'):stage='fetch'
+    if stage not in IMPORT_STAGE_LABELS:stage='fetch'
     status=getattr(error,'status',None)
     if type(status) is not int or not 100<=status<=599:status=None
     cause=getattr(error,'diagnostic',None) or getattr(error,'limit',None) or code
@@ -137,9 +204,10 @@ def log_import_complete(route, count, started, created, *, timings=None, wire_by
     print(json.dumps(data,separators=(',',':')),flush=True)
 
 class CatalogFetchError(ValueError):
-    def __init__(self,code,status=None):
+    def __init__(self,code,status=None,stage=None):
         self.code=code
         self.status=status
+        if stage is not None:self.stage=stage
         super().__init__(PANEL_FAILURE_MESSAGES[code])
 
 
@@ -200,7 +268,8 @@ class TimedReader:
         if (now:=time.monotonic())>self.deadline:
             log_limit('response_seconds',now-self.deadline+self.seconds,self.seconds,'seconds',stage='download')
             raise ValueError('Tempo limite de importação atingido')
-        data=self.response.readline(limit)
+        try:data=self.response.readline(limit)
+        except http.client.IncompleteRead:raise ValueError('Transferência HTTP incompleta') from None
         self.received+=len(data)
         if not data and self.expected is not None and self.received!=self.expected:raise ValueError('Transferência HTTP incompleta')
         return data
@@ -208,7 +277,8 @@ class TimedReader:
         if (now:=time.monotonic())>self.deadline:
             log_limit('response_seconds',now-self.deadline+self.seconds,self.seconds,'seconds',stage='download')
             raise ValueError('Tempo limite de importação atingido')
-        data=self.response.read(limit)
+        try:data=self.response.read(limit)
+        except http.client.IncompleteRead:raise ValueError('Transferência HTTP incompleta') from None
         self.received+=len(data)
         if not data and self.expected is not None and self.received!=self.expected:raise ValueError('Transferência HTTP incompleta')
         return data
@@ -226,8 +296,9 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
     redirects=contextlib.ExitStack()
     seen_hosts=set()
     if accept_compression is None:accept_compression=follow_m3u_redirects
+    identity_retry=False;redirects_used=0
     try:
-        for hop in range(5):
+        for hop in range(7):
             u,port=validate_url(url)
             if start_path is None:start_path=u.path
             seen_hosts.add(u.hostname)
@@ -254,7 +325,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                 if ip not in candidates and public_address(ip):
                     candidates.append(ip)
             if not candidates:
-                raise CatalogFetchError('redirect_blocked' if hop else 'invalid_source')
+                raise CatalogFetchError('redirect_blocked' if redirects_used else 'invalid_source')
             dial=min(timeout,remaining)
             response=None;last_error=None
             for ip in candidates[:4]:
@@ -272,7 +343,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                     conn.connect()
                     if getattr(conn,'sock',None) is not None:
                         conn.sock.settimeout(dial)
-                    conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':user_agent or catalog_user_agent(),'Accept-Encoding':'gzip, deflate' if accept_compression else 'identity'})
+                    conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':user_agent or catalog_user_agent(),'Accept-Encoding':('gzip, deflate, br' if accept_compression and not identity_retry else 'identity')})
                     response=conn.getresponse()
                     break
                 except (OSError,http.client.HTTPException) as error:
@@ -285,7 +356,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                 raise TemporaryCatalogError('Tempo limite de importação atingido',408)
             if (follow_m3u_redirects or allow_public_redirects) and response.status in (301,302,303,307,308):
                 location=response.getheader('Location')
-                if (hop==4 or not isinstance(location,str) or not location or len(location)>4000 or
+                if (redirects_used>=4 or not isinstance(location,str) or not location or len(location)>4000 or
                     any(c.isspace() or ord(c)<32 or c=='\\' for c in location)):
                     raise CatalogFetchError('redirect_blocked',response.status)
                 target=urljoin(url,location)
@@ -311,6 +382,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                     seen_hosts.add(destination.hostname)
                 conn.close()
                 conn=None
+                redirects_used+=1
                 url=target
                 if sync_redirect_pause:
                     if (next_hop:=time.monotonic()+sync_redirect_pause)>=deadline:
@@ -339,14 +411,27 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
             stage='parse'
             if encoding in ('','identity'):
                 yield TimedReader(response,seconds=remaining,source_url=url)
-            elif accept_compression and encoding in ('gzip','deflate'):
+            elif accept_compression and not identity_retry and encoding in ('gzip','deflate','br'):
                 xtream=start_path=='/player_api.php' and not follow_m3u_redirects
-                reader=CatalogEncodingReader(response,encoding,expected=response.length,
-                    max_bytes=budget('XTREAM_MAX_RESPONSE_BYTES' if xtream else 'M3U_MAX_BYTES'),
-                    max_line=budget('M3U_MAX_LINE_BYTES') if not xtream else 65536,
-                    seconds=remaining,stage='xtream' if xtream else 'm3u')
+                try:
+                    reader=CatalogEncodingReader(response,encoding,expected=response.length,
+                        max_bytes=budget('XTREAM_MAX_RESPONSE_BYTES' if xtream else 'M3U_MAX_BYTES'),
+                        max_line=budget('M3U_MAX_LINE_BYTES') if not xtream else 65536,
+                        seconds=remaining,stage='xtream' if xtream else 'm3u')
+                except ValueError as error:
+                    if str(error)!='Codificação de catálogo não suportada':raise
+                    conn.close();conn=None
+                    identity_retry=True
+                    continue
                 reader.source_url=url
                 yield reader
+            elif accept_compression and not identity_retry:
+                # Provedor forçou br/zstd/etc. sem termos anunciado (ou o
+                # decoder não está instalado): repete uma vez pedindo
+                # identity, em vez de derrubar a importação inteira.
+                conn.close();conn=None
+                identity_retry=True
+                continue
             else:
                 error=ValueError('Codificação de catálogo não suportada')
                 error.code='unsupported_encoding'
@@ -359,7 +444,9 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
         raise failure from None
     except (OSError,http.client.HTTPException) as error:
         if catalog_storage_error(error):raise
-        code='dns' if isinstance(error,socket.gaierror) else 'ssl' if isinstance(error,ssl.SSLError) else 'connection'
+        code=('incomplete' if isinstance(error,http.client.IncompleteRead)
+              else 'dns' if isinstance(error,socket.gaierror)
+              else 'ssl' if isinstance(error,ssl.SSLError) else 'connection')
         failure=CatalogFetchError(code)
         log_import_failure('fetch',error,code)
         raise failure from None
@@ -582,7 +669,14 @@ class CatalogJobs:
                 );
                 CREATE TABLE IF NOT EXISTS catalog_import_errors (
                     job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
-                    code TEXT NOT NULL
+                    code TEXT NOT NULL, stage TEXT, http_status INTEGER, detail TEXT
+                );
+                CREATE TABLE IF NOT EXISTS catalog_import_accept_shrink (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS catalog_readd_jobs (
+                    job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
+                    deletion_revision INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS catalog_import_retry (
                     job TEXT PRIMARY KEY REFERENCES import_jobs(id) ON DELETE CASCADE,
@@ -656,6 +750,10 @@ class CatalogJobs:
                 ON import_jobs(owner) WHERE state IN ('queued','running')""")
             android_cloud.migrate_catalog(db)
             migrate_snapshot(db)
+            error_columns={r['name'] for r in db.execute('PRAGMA table_info(catalog_import_errors)')}
+            for column,kind in (('stage','TEXT'),('http_status','INTEGER'),('detail','TEXT')):
+                if column not in error_columns:
+                    db.execute('ALTER TABLE catalog_import_errors ADD COLUMN '+column+' '+kind)
             retry_columns={r['name'] for r in db.execute('PRAGMA table_info(catalog_import_retry)')}
             if 'not_before' not in retry_columns:
                 db.execute('ALTER TABLE catalog_import_retry ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0')
@@ -1101,7 +1199,8 @@ class CatalogJobs:
         if default:rows.insert(0,dict(id=device,name='Lista principal',count=default['count'],mode=default['mode'],ready=True,state='ready'))
         elif include_pending_primary:
             job=db.execute("""SELECT state,count FROM import_jobs WHERE owner=? AND state IN ('queued','running','failed')
-                AND (? OR EXISTS(SELECT 1 FROM catalog_activation_jobs a WHERE a.job=import_jobs.id))
+                AND (? OR EXISTS(SELECT 1 FROM catalog_activation_jobs a WHERE a.job=import_jobs.id)
+                     OR EXISTS(SELECT 1 FROM catalog_readd_jobs a WHERE a.job=import_jobs.id))
                 ORDER BY created DESC,rowid DESC LIMIT 1""",(device,not self._removed_owner(db,device))).fetchone()
             if job:rows.insert(0,dict(id=device,name='Lista principal',count=0,mode=None,ready=False,
                                      state=job['state'],processed=job['count']))
@@ -1112,6 +1211,17 @@ class CatalogJobs:
             for row in rows:
                 phase=self.first_fold_state(db,row['id'])
                 row.update(phase_status=phase['status'],playlist_rev=phase['playlist_rev'],processed=phase['items_count'])
+                latest=self._latest_job(db,row['id'])
+                progress=db.execute('SELECT phase,received,expected,counts FROM catalog_import_progress WHERE job=?',
+                                    (latest['id'],)).fetchone() if latest else None
+                counts=None
+                if progress and progress['counts']:
+                    try:counts=_normalize_counts(json.loads(progress['counts']))
+                    except (ValueError,TypeError):counts=None
+                row.update(import_phase=progress['phase'] if progress and latest['state'] in ('queued','running') else None,
+                           import_counts=counts,
+                           import_bytes=progress['received'] if progress else 0,
+                           import_bytes_total=progress['expected'] if progress else None)
                 row.update(self._panel_failure(db,row['id']))
         return [dict(r,selected=r['id']==selected) for r in rows]
     def android_playlist_snapshot(self,device,*,active=True,ready_only=False):
@@ -1248,7 +1358,7 @@ class CatalogJobs:
         if not db.in_transaction:raise RuntimeError('Ativação exige transação')
         changed=db.execute("UPDATE media.import_jobs SET state='failed',source='',message='Substituída por uma lista mais recente',updated=? WHERE owner=? AND id=? AND state IN ('queued','running')",(int(time.time()),device,job)).rowcount
         if not changed:raise ValueError('Lista alterada; tente novamente')
-        db.execute('INSERT OR REPLACE INTO media.catalog_import_errors VALUES (?,?)',(job,'superseded'))
+        db.execute('INSERT OR REPLACE INTO media.catalog_import_errors(job,code) VALUES (?,?)',(job,'superseded'))
         for table in ('catalog_import_bootstrap','android_pending_playlist_apply','catalog_import_retry','catalog_import_wait','catalog_activation_jobs','catalog_activation_intents'):
             db.execute('DELETE FROM media.'+table+' WHERE job=?',(job,))
         db.execute('DELETE FROM media.catalog_panel_retry WHERE owner=?',(device,))
@@ -1544,7 +1654,10 @@ class CatalogJobs:
         # keep it off the production startup path.
         # Do not retry interrupted imports silently. Preserve the previous active catalog.
         with self.store.connect() as db:
+            interrupted=[r[0] for r in db.execute("SELECT id FROM import_jobs WHERE state='running'")]
             db.execute("UPDATE import_jobs SET state='failed',source='',message='Importação interrompida; envie novamente',updated=? WHERE state='running'",(int(time.time()),))
+            for job_id in interrupted:
+                self._record_import_error(db,job_id,'import_failed',stage='staging')
             db.execute("UPDATE catalog_versions SET state='failed' WHERE state='loading'")
             db.execute("""DELETE FROM android_pending_playlist_apply WHERE NOT EXISTS
                 (SELECT 1 FROM import_jobs WHERE id=android_pending_playlist_apply.job AND state='queued')""")
@@ -1707,7 +1820,7 @@ class CatalogJobs:
             not_before=max(now+STORAGE_RETRY_DELAYS[attempts-1],math.ceil(provider_wait[0]) if provider_wait else 0)
             db.execute('INSERT OR REPLACE INTO catalog_storage_backoff VALUES (?,?,?)',
                        (job['id'],attempts,not_before))
-            db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(job['id'],reason))
+            self._record_import_error(db,job['id'],reason,stage='staging')
             if reason=='storage':
                 try:sample=self._catalog_storage_sample(db)
                 except (sqlite3.Error,OSError):sample=None
@@ -1772,9 +1885,10 @@ class CatalogJobs:
             else:
                 with self._storage_lock:self._volatile_storage.pop(job['id'],None)
 
-    def enqueue(self,owner,url,*,apply_device=None,replace_pending=False):
+    def enqueue(self,owner,url,*,apply_device=None,replace_pending=False,accept_shrink=False):
         validate_url(url)
-        return self._enqueue(owner,url,apply_device=apply_device,replace_pending=replace_pending)
+        return self._enqueue(owner,url,apply_device=apply_device,replace_pending=replace_pending,
+                             accept_shrink=accept_shrink)
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
@@ -1797,11 +1911,18 @@ class CatalogJobs:
             target=owner+':'+uuid.uuid4().hex
             return self._enqueue(target,json.dumps(request,ensure_ascii=False),new_playlist=(owner,'Lista conectada pela TV'),detached=True)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
-    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None,detached=False,apply_device=None,replace_pending=False):
+    def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None,detached=False,apply_device=None,replace_pending=False,accept_shrink=False):
         # Direct sources do not need a full catalog on disk.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            if self._removed_owner(db,owner):raise ValueError('Lista excluída')
+            # Readicionar do zero: URL explícita do painel para a lista
+            # principal excluída reativa o slot só na publicação (geração
+            # conferida); dono UUID excluído e login do aparelho, não.
+            readd_generation=None
+            if self._removed_owner(db,owner):
+                if ':' in owner or initial_only or new_playlist is not None:
+                    raise ValueError('Lista excluída')
+                readd_generation=self.require_primary_deletion_revision(db,owner)
             if expected_revision is not None:
                 active=self._active(db,owner)
                 if not active or active['id']!=expected_revision:raise ValueError('Lista alterada; tente novamente')
@@ -1823,8 +1944,8 @@ class CatalogJobs:
                 for old in pending:
                     ident=old['id'];now=int(time.time())
                     db.execute("UPDATE import_jobs SET state='failed',source='',message='Substituída por uma lista mais recente',updated=? WHERE id=?",(now,ident))
-                    db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(ident,'superseded'))
-                    for table in ('catalog_import_bootstrap','android_pending_playlist_apply','catalog_import_retry','catalog_import_wait'):
+                    db.execute('INSERT OR REPLACE INTO catalog_import_errors(job,code) VALUES (?,?)',(ident,'superseded'))
+                    for table in ('catalog_import_bootstrap','android_pending_playlist_apply','catalog_import_retry','catalog_import_wait','catalog_import_accept_shrink','catalog_readd_jobs'):
                         db.execute('DELETE FROM '+table+' WHERE job=?',(ident,))
                 db.execute('DELETE FROM catalog_panel_retry WHERE owner=?',(owner,))
             if _queue_full(db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]):
@@ -1844,6 +1965,10 @@ class CatalogJobs:
                     raise ValueError('Limite de 10 listas adicionais por dispositivo')
                 db.execute('INSERT INTO device_playlists VALUES (?,?,?,?)',(owner,device,name,now))
             db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(url,'job:'+owner+':'+job),now,now))
+            if readd_generation is not None:
+                db.execute('INSERT INTO catalog_readd_jobs VALUES (?,?)',(job,readd_generation))
+            if accept_shrink:
+                db.execute('INSERT INTO catalog_import_accept_shrink VALUES (?)',(job,))
             if expected_revision is not None:
                 db.execute('INSERT INTO catalog_import_refresh VALUES (?,?)',(job,expected_revision))
             if apply_device is not None:
@@ -2012,18 +2137,33 @@ class CatalogJobs:
         if isinstance(error,CatalogLimitError):return 'catalog_capacity'
         if isinstance(error,CatalogSyncError) and error.code=='capacity':return 'catalog_capacity'
         diagnostic=getattr(error,'diagnostic',None)
-        if diagnostic in PANEL_FAILURE_MESSAGES:return diagnostic
-        code=getattr(error,'code',None)
-        if code in PANEL_FAILURE_MESSAGES:return code
-        if isinstance(error,CatalogFetchError):return error.code
+        # Causas que o HTTP não resume (shrink/vazio/inativo/API ausente)
+        # vencem; nas demais o status real é a causa enumerada do painel,
+        # mesmo quando o erro interno é unauthorized/incomplete/temporary.
+        if diagnostic in ('catalog_shrink','empty_catalog','account_inactive',
+                          'api_unsupported','unsupported_encoding','redirect_blocked',
+                          'dns','ssl','connection','invalid_source','timeout',
+                          'provider_unavailable','host_busy'):
+            return diagnostic
         status=getattr(error,'status',None)
         if type(status) is not int:status=getattr(error,'status_code',None)
         if type(status) is int and 500<=status<600:return 'upstream_5xx'
         if status==408:return 'timeout'
         if status in (401,403,404,429):return 'upstream_'+str(status)
-        if isinstance(error,CatalogSyncError):return 'upstream_429' if error.code=='rate_limited' else error.code
+        if diagnostic in PANEL_FAILURE_MESSAGES:return diagnostic
+        code=getattr(error,'code',None)
+        if code in PANEL_FAILURE_MESSAGES:return code
+        if isinstance(error,CatalogFetchError):return error.code
+        if isinstance(error,CatalogSyncError):
+            return 'upstream_429' if error.code=='rate_limited' else error.code
         if isinstance(error,TimeoutError):return 'timeout'
+        if isinstance(error,http.client.IncompleteRead):return 'incomplete'
+        if isinstance(error,http.client.HTTPException):return 'connection'
+        if isinstance(error,ssl.SSLError):return 'ssl'
+        if isinstance(error,socket.gaierror):return 'dns'
+        if isinstance(error,OSError):return 'connection'
         if isinstance(error,CatalogIntegrityError):return 'incomplete'
+        if isinstance(error,MemoryError):return 'catalog_capacity'
         if isinstance(error,ValueError):
             msg=str(error)
             if msg=='Credenciais Xtream não autorizadas':return 'unauthorized'
@@ -2036,18 +2176,60 @@ class CatalogJobs:
                 return 'catalog_capacity'
             if msg=='Catálogo vazio ou inválido':return 'empty_catalog'
             if msg=='Codificação de catálogo não suportada':return 'unsupported_encoding'
-            if msg in ('Colisão de metadados','Resposta Xtream inválida','Categorias Xtream inválidas',
+            if msg in ('Colisão de metadados','Categorias Xtream inválidas',
                        'Categorias Xtream indisponíveis','Conteúdos Xtream indisponíveis',
                        'Identificador inválido na resposta do provedor'):
                 return 'incomplete'
             if msg in ('Origem inválida','Provedor indisponível','DNS inválido',
                        'Autorização do provedor alterada','Lista alterada'):
                 return 'invalid_source'
+            if msg in ('Lista alterada; importação cancelada','Lista excluída'):
+                return 'superseded'
         if isinstance(error,(UnicodeError,TypeError,AttributeError,KeyError,IndexError,RecursionError)):
             # Resposta do provedor com forma inesperada: motivo enumerado e
             # acionável no painel; o tipo exato vai só para o log seguro.
             return 'incomplete'
+        # sqlite3.Error e demais falhas internas: causa enumerada própria
+        # (import_failed) com etapa, nunca a mensagem genérica antiga.
         return 'import_failed'
+
+    @staticmethod
+    def _record_import_error(db,job,code,error=None,stage=None,received=None,previous=None,attempts=None):
+        status=getattr(error,'status',None) if error is not None else None
+        detail={}
+        received=_normalize_counts(received)
+        previous=_normalize_counts(previous)
+        if received is not None:detail['received_counts']=received
+        if previous is not None:detail['previous_counts']=previous
+        if attempts:detail['attempts']=attempts[-4:]
+        diagnostic=getattr(error,'diagnostic',None) if error is not None else None
+        if diagnostic:detail['diagnostic']=diagnostic
+        db.execute("""INSERT OR REPLACE INTO catalog_import_errors(job,code,stage,http_status,detail)
+                      VALUES (?,?,?,?,?)""",
+                   (job,code,stage if stage in IMPORT_STAGE_LABELS else None,
+                    status if type(status) is int and 100<=status<=599 else None,
+                    json.dumps(detail) if detail else None))
+
+    @staticmethod
+    def _failure_fields(db,job):
+        row=db.execute('SELECT code,stage,http_status,detail FROM catalog_import_errors WHERE job=?',
+                       (job,)).fetchone()
+        if not row:return {}
+        try:detail=json.loads(row['detail']) if row['detail'] else {}
+        except (ValueError,TypeError):detail={}
+        if not isinstance(detail,dict):detail={}
+        received=_normalize_counts(detail.get('received_counts'))
+        previous=_normalize_counts(detail.get('previous_counts'))
+        attempts=detail.get('attempts') if isinstance(detail.get('attempts'),list) else []
+        code=row['code'] if row['code'] in PANEL_FAILURE_MESSAGES else 'import_failed'
+        return {'failure_code':code,'failure_stage':row['stage'],
+                'failure_http_status':row['http_status'],
+                'received_counts':received,'previous_counts':previous,
+                'failure_attempts':attempts,
+                'can_confirm_shrink':bool(code=='catalog_shrink' and received
+                                           and sum(received.values())>0),
+                'failure_reason':_failure_reason(code,row['stage'],row['http_status'],
+                                                  received,previous,attempts)}
 
     @staticmethod
     def _write_import_progress(db,job,phase,bytes_received=0,bytes_total=None,published_revision=None,counts=None):
@@ -2071,6 +2253,7 @@ class CatalogJobs:
             if result['state']=='failed':
                 row=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(r['id'],)).fetchone()
                 result['error_code']=row['code'] if row else 'import_failed'
+                if progress_detail:result.update(self._failure_fields(db,r['id']))
             with self._storage_lock:
                 volatile=self._volatile_storage.get(r['id'])
             if volatile and result['state'] in ('queued','running'):
@@ -2167,7 +2350,7 @@ class CatalogJobs:
                           WHERE owner=? AND job=? AND expected_revision=?""",(owner,job,revision)).fetchone()
         if not row:
             row=db.execute("""SELECT source,not_before FROM catalog_import_retry
-                WHERE job=? AND expected_revision=? AND mode IN ('m3u','xtream_refresh') AND expires>?""",
+                WHERE job=? AND expected_revision=? AND mode IN ('m3u','xtream_refresh','registered') AND expires>?""",
                 (job,revision,int(time.time()))).fetchone()
         if not row:return None,None,None
         try:
@@ -2175,10 +2358,18 @@ class CatalogJobs:
             url=source
             if source.startswith('{'):
                 request=json.loads(source)
-                if (active is None or active['mode']!='xtream' or set(request)!={'type','revision','url'}
+                if request.get('type')=='provider':
+                    # Login por provedor registrado também reimporta pelo
+                    # painel; worker refiltra as DNS ativas do escopo.
+                    urls=request.get('urls')
+                    if not urls or not isinstance(urls[0],str):return None,None,None
+                    url=urls[0]+'/get.php?'+urlencode(dict(request['auth'],type='m3u_plus',
+                                                            output=request.get('output','mpegts')))
+                elif (active is None or active['mode']!='xtream' or set(request)!={'type','revision','url'}
                         or request['type']!='xtream-refresh' or request['revision']!=revision):
                     return None,None,None
-                url=request['url']
+                else:
+                    url=request['url']
             validate_url(url)
             host=SyncTransport._scope(url)
         except (ValueError,UnicodeError):
@@ -2198,19 +2389,22 @@ class CatalogJobs:
     def _panel_failure(self,db,owner):
         job=self._latest_job(db,owner)
         if not job or job['state']!='failed':return {}
-        failure=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(job['id'],)).fetchone()
         source,_,delay=self._panel_retry_data(db,owner,job['id'])
         if delay is None:
             wait=db.execute('SELECT cooldown_until FROM catalog_import_wait WHERE job=?',(job['id'],)).fetchone()
             delay=max(0,math.ceil(wait[0]-time.time())) if wait else 0
-        code=failure[0] if failure else None
-        return {'state':'failed','failure_code':code if code in PANEL_FAILURE_MESSAGES else 'import_failed',
-                'failure_reason':PANEL_FAILURE_MESSAGES.get(code,
-                    'Falha na importação; catálogo anterior preservado, use Reimportar'),
-                'retry_after_seconds':delay,
-                'retry_job_id':job['id'] if source else None}
+        fields=self._failure_fields(db,job['id'])
+        if not fields:
+            fields={'failure_code':'import_failed','failure_stage':None,
+                    'failure_http_status':None,'received_counts':None,
+                    'previous_counts':_normalize_counts(self._previous_counts(db,owner)),
+                    'failure_attempts':[],'can_confirm_shrink':False,
+                    'failure_reason':_failure_reason('import_failed')}
+        fields['can_confirm_shrink']=bool(fields['can_confirm_shrink'] and source)
+        return dict(state='failed',retry_after_seconds=delay,
+                    retry_job_id=job['id'] if source else None,**fields)
 
-    def retry_panel_import(self,db,device,owner,job,*,authorize_source):
+    def retry_panel_import(self,db,device,owner,job,*,authorize_source,confirm_shrink=False):
         # The panel holds the license transaction, with catalog attached as
         # media. Membership, password and reseller DNS scope are rechecked.
         if not db.in_transaction or self._removed_owner(db,owner) and owner!=device:
@@ -2220,6 +2414,10 @@ class CatalogJobs:
         latest=self._latest_job(db,owner)
         if not latest or latest['id']!=job or latest['state']!='failed':
             raise ValueError('A lista mudou; atualize a tela')
+        if confirm_shrink:
+            fields=self._failure_fields(db,job)
+            if not fields.get('can_confirm_shrink'):
+                raise ValueError('Esta falha não aceita importar mesmo assim')
         source,url,delay=self._panel_retry_data(db,owner,job)
         if not source:raise ValueError('Importação não disponível para tentar novamente')
         if delay:return None,delay
@@ -2230,7 +2428,8 @@ class CatalogJobs:
         if _queue_full(db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0]):
             raise ValueError('Fila cheia; aguarde as importações atuais')
         activation=db.execute('SELECT deletion_revision FROM catalog_activation_jobs WHERE job=?',(job,)).fetchone()
-        if self._removed_owner(db,owner) and not activation:raise ValueError('Lista excluída')
+        readd=db.execute('SELECT deletion_revision FROM catalog_readd_jobs WHERE job=?',(job,)).fetchone()
+        if self._removed_owner(db,owner) and not activation and not readd:raise ValueError('Lista excluída')
         ident=uuid.uuid4().hex;now=int(time.time())
         db.execute("""INSERT INTO import_jobs(id,owner,source,state,created,updated)
                       VALUES (?,?,?,'queued',?,?)""",(ident,owner,self.vault.seal(source,'job:'+owner+':'+ident),now,now))
@@ -2243,6 +2442,8 @@ class CatalogJobs:
                 (ident,self.vault.seal(payload,'activation:'+ident),job))
             db.execute('UPDATE panel_activation_receipts SET job=? WHERE job=?',(ident,job))
             db.execute('UPDATE catalog_activation_jobs SET job=? WHERE job=?',(ident,job))
+        if readd:db.execute('UPDATE catalog_readd_jobs SET job=? WHERE job=?',(ident,job))
+        if confirm_shrink:db.execute('INSERT INTO catalog_import_accept_shrink VALUES (?)',(ident,))
         db.execute('DELETE FROM catalog_panel_retry WHERE owner=?',(owner,))
         db.execute('DELETE FROM catalog_import_retry WHERE job=?',(job,))
         db.execute('INSERT INTO catalog_storage_backoff SELECT ?,attempts,0 FROM catalog_storage_backoff WHERE job=?',(ident,job))
@@ -2421,8 +2622,19 @@ class CatalogJobs:
     def _require_running_import(self,db,job):
         if self._removed_owner(db,job['owner']):
             activation=db.execute('SELECT deletion_revision FROM catalog_activation_jobs WHERE job=?',(job['id'],)).fetchone()
+            if activation is None:
+                activation=db.execute('SELECT deletion_revision FROM catalog_readd_jobs WHERE job=?',(job['id'],)).fetchone()
             if activation is None:raise ValueError('Lista alterada; importação cancelada')
             self.require_primary_deletion_revision(db,job['owner'],activation['deletion_revision'])
+
+    def _publish_readd(self,db,job):
+        row=db.execute('SELECT deletion_revision FROM catalog_readd_jobs WHERE job=?',(job['id'],)).fetchone()
+        if not row:return
+        self.require_primary_deletion_revision(db,job['owner'],row['deletion_revision'])
+        db.execute('DELETE FROM removed_primary WHERE device=?',(job['owner'],))
+        db.execute('DELETE FROM catalog_readd_jobs WHERE job=?',(job['id'],))
+        db.execute("""INSERT INTO device_playlist_choice VALUES(?,?)
+            ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist""",(job['owner'],job['owner']))
         if not db.execute("SELECT 1 FROM import_jobs WHERE id=? AND owner=? AND state='running'",(job['id'],job['owner'])).fetchone():
             raise ValueError('Lista alterada; importação cancelada')
 
@@ -2476,6 +2688,8 @@ class CatalogJobs:
                     previous=self._active(db,job['owner'])
                     previous_revision=previous['id'] if previous else ''
                     previous_counts=self._previous_counts(db,job['owner']) if previous else None
+                    accept_shrink=bool(db.execute('SELECT 1 FROM catalog_import_accept_shrink WHERE job=?',
+                                                  (job['id'],)).fetchone())
                     db.execute("UPDATE import_jobs SET state='running',updated=? WHERE id=?",(int(time.time()),job['id']))
                     self._write_import_progress(db,job['id'],'connecting')
                     db.execute('DELETE FROM catalog_import_retry WHERE expires<=?',(int(time.time()),))
@@ -2498,6 +2712,10 @@ class CatalogJobs:
             panel_source=None
             retry_request=None
             counters=None
+            attempts=[]
+            partial_staged=None
+            direct_config=None
+            staged=None
             last_diagnostic=started
             def diagnostic_progress(phase,count=0):
                 # Avoid high-volume per-item logs but make long imports
@@ -2541,6 +2759,8 @@ class CatalogJobs:
                                      on_wait=sync_wait,cancelled=lambda:cancelled.is_set() or self.stop.is_set())
 
             def report(phase='ingesting'):
+                nonlocal diagnostic_stage
+                diagnostic_stage=phase
                 with self.store.connect() as db:
                     db.execute('BEGIN IMMEDIATE')
                     self._require_running_import(db,job)
@@ -2573,6 +2793,7 @@ class CatalogJobs:
                         migration=request
                         self.verify_migration(job['owner'],migration)
                         source=migration['url']
+                        panel_source=source
                     elif request.get('type')!='provider':raise ValueError('Origem inválida')
                     elif 'group' in request:
                         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
@@ -2583,6 +2804,7 @@ class CatalogJobs:
                         enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
                         request['urls']=[u for u in request['urls'] if u in enabled]
                     if migration is None and refresh_base is None:
+                        retry_request=dict(request)
                         if transport is None:
                             source,matched=resolve(request,self.opener)
                         else:
@@ -2634,7 +2856,11 @@ class CatalogJobs:
                             last_emit[:]=[now,True]
                     return 'full' if len(fold.items.get(kind,[]))>=BOOTSTRAP_FOLD else accepted
                 if explicit_m3u and (direct is None or self.complete_xtream):retry_source=source
-                configured_m3u_fallback=explicit_m3u and direct is not None
+                # Fallback M3U vale para qualquer get.php já autorizado:
+                # URL explícita, provedor registrado ou refresh Xtream.
+                m3u_fallback=direct is not None and urlsplit(source).path=='/get.php'
+                configured_m3u_fallback=m3u_fallback
+                direct_config=direct
                 if direct is not None:
                     revision=import_revision(job['owner'],source,job['id'])
                     staged=None
@@ -2643,7 +2869,8 @@ class CatalogJobs:
                         prioritize_home=not previous_revision
                         stages=('indexing_movies','indexing_series','indexing_live') if prioritize_home else ('indexing_live','indexing_movies','indexing_series')
                         phase_index=[0]
-                        report(stages[0])
+                        diagnostic_stage='xtream_auth'
+                        report('xtream_auth')
                         def xtream_progress(count):
                             self.check_space()
                             phase_index[0]+=1
@@ -2678,35 +2905,79 @@ class CatalogJobs:
                                 staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress,
                                     detail_progress=xtream_counts,batch_progress=xtream_batch,transport=xtream_transport,
                                     fallback_on_rate_limit=explicit_m3u,auth_verified=bool(matched),preview_progress=preview,
-                                    db=db,owner=job['owner'],revision=revision,guard=guard_index,prioritize_home=prioritize_home,allow_m3u_fast_path=explicit_m3u)
-                            if self._shrink_rejected(previous_counts,staged.counts):
-                                raise CatalogSyncError('incomplete',diagnostic='catalog_shrink',stage='parse')
-                        except CatalogSyncError as limited:
-                            if not explicit_m3u or not (isinstance(limited,SyncRateLimit) and limited.allow_m3u or limited.code=='incomplete' or getattr(limited,'diagnostic',None) in ('api_unsupported','m3u_stream_preferred','catalog_shrink','redirect_blocked') or limited.code=='capacity' and getattr(limited,'diagnostic',None) in ('xtream_response_bytes','xtream_record_bytes','xtream_buffered_bytes','xtream_wire_bytes','xtream_bytes')):raise
+                                    db=db,owner=job['owner'],revision=revision,guard=guard_index,prioritize_home=prioritize_home,allow_m3u_fast_path=explicit_m3u,partial_ok=True)
+                            attempts.extend(_attempt_of(e) for e in staged.partial_errors)
+                            if staged.total==0 and not staged.partial_errors:
+                                raise CatalogSyncError('incomplete',diagnostic='empty_catalog',
+                                    stage='xtream_items',counts=dict(staged.counts))
+                            if not accept_shrink and self._shrink_rejected(previous_counts,staged.counts):
+                                raise CatalogSyncError('incomplete',diagnostic='catalog_shrink',
+                                    stage='validating',counts=dict(staged.counts))
+                            if staged.partial_errors and m3u_fallback:
+                                # Auth+itens ficam guardados: M3U completa
+                                # tenta primeiro; se falhar, publica parcial.
+                                partial_staged=staged
+                                with self.store.connect() as db:
+                                    db.execute('BEGIN IMMEDIATE')
+                                    self._require_running_import(db,job)
+                                    db.execute("UPDATE import_jobs SET count=0,updated=? WHERE id=?",
+                                               (int(time.time()),job['id']))
+                                    self._write_import_progress(db,job['id'],'connecting')
+                                direct=None
+                                counters=None
+                                fold.reset()
+                                self._write_bootstrap(job,revision,fold)
+                        except Exception as limited:
+                            # Fallback por etapa: auth/categorias/itens
+                            # 401/403/404/5xx/timeout/conexão/capacidade/
+                            # incompleto/vazio/shrink tentam o get.php já
+                            # autorizado. 429 só após cooldown (allow_m3u);
+                            # cancelado/storage nunca viram outra rota.
+                            code=self._import_error_code(limited)
+                            if (not m3u_fallback or cancelled.is_set()
+                                    or is_catalog_storage_pressure(limited)
+                                    or getattr(limited,'diagnostic',None) in ('superseded','host_busy')
+                                    or code=='upstream_429' and not getattr(limited,'allow_m3u',False)
+                                    or code in ('storage','superseded','import_failed')
+                                    or code=='catalog_capacity' and getattr(limited,'diagnostic',None) not in
+                                        ('xtream_response_bytes','xtream_record_bytes','xtream_buffered_bytes','xtream_wire_bytes','xtream_bytes')):
+                                raise
+                            attempts.append(_attempt_of(limited,diagnostic_stage))
                             if getattr(limited,'diagnostic',None)!='m3u_stream_preferred':
-                                log_import_failure('fetch',limited,getattr(limited,'diagnostic',None) or 'upstream_429')
+                                log_import_failure(getattr(limited,'stage',None) or 'fetch',limited,code)
                             else:_LOG.info('catalog_sync route=m3u strategy=single_stream_expensive_categories')
-                            # Only the originally authorized playlist URL can
-                            # replace Xtream here, using the same host budget.
+                            if staged is not None and staged.total>0:
+                                partial_staged=staged
                             with self.store.connect() as db:
                                 db.execute('BEGIN IMMEDIATE')
                                 self._require_running_import(db,job)
-                                discard_unpublished(db,job['owner'],indexed_revision)
-                                # A different source format starts at zero;
-                                # never blend abandoned Xtream counters with
-                                # the new M3U import or publish a partial stage.
+                                if partial_staged is None:
+                                    discard_unpublished(db,job['owner'],indexed_revision)
                                 db.execute("UPDATE import_jobs SET count=0,updated=? WHERE id=?",
                                            (int(time.time()),job['id']))
                                 self._write_import_progress(db,job['id'],'connecting')
-                            indexed_revision=None
+                            if partial_staged is None:indexed_revision=None
                             direct=None
                             counters=None
                             fold.reset()
                             self._write_bootstrap(job,revision,fold)
                     else:
-                        self.direct.probe(direct)
-                        for kind in ('live','movie','series'):self.direct.categories(job['owner'],revision,direct,kind)
-                if direct is not None:
+                        try:
+                            diagnostic_stage='xtream_auth'
+                            self.direct.probe(direct)
+                            for kind in ('live','movie','series'):
+                                diagnostic_stage='xtream_'+kind+'_categories'
+                                self.direct.categories(job['owner'],revision,direct,kind)
+                        except Exception as limited:
+                            code=self._import_error_code(limited)
+                            if not m3u_fallback or code in ('storage','superseded','import_failed','upstream_429'):
+                                raise
+                            attempts.append(_attempt_of(limited,diagnostic_stage))
+                            direct=None
+                            counters=None
+                            fold.reset()
+                def publish_xtream():
+                    nonlocal diagnostic_stage
                     if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group']):
                         raise ValueError('Autorização do provedor alterada')
                     if migration:self.verify_migration(job['owner'],migration)
@@ -2726,6 +2997,7 @@ class CatalogJobs:
                         self._remember_direct_guide(db,job['owner'],revision,source if explicit_m3u else None,previous=refresh_base)
                         self._apply_published_playlist(db,job)
                         self._publish_activation_intent(db,job)
+                        self._publish_readd(db,job)
                         counts=None
                         if staged is not None:
                             save_snapshot(db,job['owner'],revision,staged)
@@ -2736,7 +3008,10 @@ class CatalogJobs:
                                     'categories':sum(map(len,staged.category_counts.values()))}
                         else:delete_snapshot(db,job['owner'])
                         db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
-                                   (staged.total if staged else 0,'Catálogo Xtream pronto' if staged else 'Xtream conectado; catálogo sob demanda',int(time.time()),job['id']))
+                                   (staged.total if staged else 0,
+                                'Catálogo Xtream parcial publicado (etapa indisponível no provedor)' if staged is not None and staged.partial_errors
+                                else 'Catálogo Xtream pronto' if staged else 'Xtream conectado; catálogo sob demanda',
+                                int(time.time()),job['id']))
                         self._write_import_progress(db,job['id'],'ready',published_revision=revision,counts=counts)
                     self.direct.invalidate(job['owner'])
                     self.xmltv.invalidate(job['owner'],revision)
@@ -2749,6 +3024,8 @@ class CatalogJobs:
                     try:self.store.collect_inactive(max_batches=12,batch_size=1500)
                     except Exception:pass  # Published revision is already committed; maintenance cannot mark it failed.
                     return True
+                if direct is not None:
+                    return publish_xtream()
                 self.check_space()
                 guide_sources=[]
                 def publish_local(db):
@@ -2761,10 +3038,9 @@ class CatalogJobs:
                                               (published['storage_id'],)):
                             if row['kind'] in new_counts:
                                 new_counts[row['kind']]=int(row['n'] or 0)
-                        if self._shrink_rejected(previous_counts,new_counts):
-                            raise CatalogIntegrityError(sum(previous_counts.values()),
-                                sum(new_counts.values()),
-                                max(0,sum(previous_counts.values())-sum(new_counts.values())))
+                        if not accept_shrink and self._shrink_rejected(previous_counts,new_counts):
+                            raise CatalogSyncError('incomplete',diagnostic='catalog_shrink',
+                                stage='validating',counts=new_counts)
                     valid=[]
                     for url in guide_sources:
                         try:validate_url(url)
@@ -2781,43 +3057,66 @@ class CatalogJobs:
                     db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',(owner,revision,self.vault.seal(source,'m3u:'+owner+':'+revision)))
                     self._apply_published_playlist(db,job)
                     self._publish_activation_intent(db,job)
+                    self._publish_readd(db,job)
                     if explicit_m3u:self._remember_source(db,job,revision,source)
                     self._write_import_progress(db,job['id'],'ready',observed.received,observed.total,revision,counts=counters)
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
                                (published['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
-                if migration:self.verify_migration(job['owner'],migration)
-                before_connect=time.monotonic()
-                import_timings['strategy_ms']=round((before_connect-started)*1000)
-                if transport is not None:
-                    incoming=transport.open(source,route='m3u_fallback' if configured_m3u_fallback else 'm3u',follow_m3u_redirects=True)
-                else:
-                    incoming=self.opener(source,follow_m3u_redirects=True,allow_public_redirects=explicit_m3u) if self.opener is open_catalog else self.opener(source)
-                with incoming as stream:
-                    import_timings['connect_ms']=round((time.monotonic()-before_connect)*1000)
-                    diagnostic_stage='parse'
-                    actual=getattr(stream,'source_url',None) or source
-                    media_origin,media_port=validate_url(actual)
-                    # Same-origin artwork is private, including the final origin
-                    # after redirects. Keep refresh anchored at the original URL.
-                    scope=media_origin.scheme+'://'+media_origin.hostname.lower()+':'+str(media_port)
-                    observed=ImportProgressReader(stream,report,lambda:cancelled.is_set() or self.stop.is_set());report()
-                    revision=import_revision(job['owner'],source,job['id'])
-                    failed_stage=(job['owner'],revision)
-                    result=self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
-                        source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
-                        revision=revision,stage_guard=lambda db:self._require_running_import(db,job),
-                        before_publish=lambda db:self._attach_activation(db,job),
-                        preview=lambda item:False if adult_metadata(item[-1]) else preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
-                        epg_sources=guide_sources.extend,timings=import_timings)
-                self.direct.invalidate(job['owner'])
-                self.xmltv.invalidate(job['owner'],revision)
-                self._invalidate_artwork(job['owner'],revision)
-                if self.worker:self.warm_playlist_guide(job['owner'],revision)
-                with contextlib.suppress(Exception):
-                    wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
-                    log_import_complete('m3u_fallback' if configured_m3u_fallback else 'm3u',
-                        result['count'],started,job['created'],timings=import_timings,
-                        wire_bytes=observed.received,cooldown=wait)
+                diagnostic_stage='m3u_download'
+                try:
+                    if migration:self.verify_migration(job['owner'],migration)
+                    before_connect=time.monotonic()
+                    import_timings['strategy_ms']=round((before_connect-started)*1000)
+                    if transport is not None:
+                        incoming=transport.open(source,route='m3u_fallback' if configured_m3u_fallback else 'm3u',follow_m3u_redirects=True)
+                    else:
+                        incoming=self.opener(source,follow_m3u_redirects=True,allow_public_redirects=explicit_m3u) if self.opener is open_catalog else self.opener(source)
+                    with incoming as stream:
+                        import_timings['connect_ms']=round((time.monotonic()-before_connect)*1000)
+                        diagnostic_stage='m3u_parse'
+                        actual=getattr(stream,'source_url',None) or source
+                        media_origin,media_port=validate_url(actual)
+                        # Same-origin artwork is private, including the final origin
+                        # after redirects. Keep refresh anchored at the original URL.
+                        scope=media_origin.scheme+'://'+media_origin.hostname.lower()+':'+str(media_port)
+                        observed=ImportProgressReader(stream,report,lambda:cancelled.is_set() or self.stop.is_set());report()
+                        revision=import_revision(job['owner'],source,job['id'])
+                        failed_stage=(job['owner'],revision)
+                        result=self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
+                            source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
+                            revision=revision,stage_guard=lambda db:self._require_running_import(db,job),
+                            before_publish=lambda db:self._attach_activation(db,job),
+                            preview=lambda item:False if adult_metadata(item[-1]) else preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
+                            epg_sources=guide_sources.extend,timings=import_timings)
+                    self.direct.invalidate(job['owner'])
+                    self.xmltv.invalidate(job['owner'],revision)
+                    self._invalidate_artwork(job['owner'],revision)
+                    if self.worker:self.warm_playlist_guide(job['owner'],revision)
+                    with contextlib.suppress(Exception):
+                        wait=sum(x.waited for x in (transport,xtream_transport if xtream_transport is not transport else None) if x is not None)
+                        log_import_complete('m3u_fallback' if configured_m3u_fallback else 'm3u',
+                            result['count'],started,job['created'],timings=import_timings,
+                            wire_bytes=observed.received,cooldown=wait)
+                    if indexed_revision:
+                        with contextlib.suppress(sqlite3.Error,OSError),self.store.connect() as db:
+                            discard_unpublished(db,job['owner'],indexed_revision)
+                        indexed_revision=None
+                except Exception as m3u_error:
+                    if not getattr(m3u_error,'stage',None):m3u_error.stage=diagnostic_stage
+                    if not hasattr(m3u_error,'counts') and counters:
+                        m3u_error.counts=_normalize_counts(counters)
+                    if partial_staged is not None and not cancelled.is_set() \
+                            and not is_catalog_storage_pressure(m3u_error):
+                        attempts.append(_attempt_of(m3u_error,diagnostic_stage))
+                        if accept_shrink or not self._shrink_rejected(previous_counts,partial_staged.counts):
+                            # M3U falhou, mas auth+itens Xtream publicam.
+                            staged=partial_staged;direct=direct_config
+                            return publish_xtream()
+                        raise CatalogSyncError('incomplete',diagnostic='catalog_shrink',
+                            stage='validating',counts=dict(partial_staged.counts)) from None
+                    if attempts:
+                        m3u_error.attempts=attempts+[_attempt_of(m3u_error,diagnostic_stage)]
+                    raise
             except Exception as error:
                 if indexed_revision:
                     # Rollback never touches an active revision, even if the
@@ -2830,20 +3129,27 @@ class CatalogJobs:
                 if canceled:return True
                 reason=self._import_error_code(error)
                 if is_catalog_storage_pressure(error) or isinstance(error,sqlite3.Error):diagnostic_stage='staging'
-                log_import_failure(diagnostic_stage,error,reason)
+                stage=getattr(error,'stage',None) or diagnostic_stage
+                log_import_failure(stage,error,reason)
                 if reason in QUOTA_MESSAGES:
                     self._record_storage_failure(job,previous_revision,failed_stage,reason,retry_request,error)
                     return True
                 # Never persist raw exceptions, source URLs or credentials in public status.
-                message=PANEL_FAILURE_MESSAGES.get(reason,
-                    'Falha na importação; catálogo anterior preservado, use Reimportar')
-                if isinstance(error,CatalogIntegrityError):message=str(error)
-                elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
+                received=_normalize_counts(getattr(error,'counts',None)) or _normalize_counts(counters)
+                if reason=='empty_catalog' and received is None:
+                    received={'live':0,'movie':0,'series':0}
+                error_attempts=getattr(error,'attempts',None) or attempts
+                message=_failure_reason(reason,stage,getattr(error,'status',None),
+                                        received,previous_counts,error_attempts)
+                if isinstance(error,CatalogIntegrityError) and reason=='incomplete':
+                    message+=(' Entradas: %d, válidas: %d, rejeitadas: %d.'
+                              %(error.received,error.accepted,error.rejected))
                 with self.store.connect() as db:
                     now=int(time.time())
                     changed=db.execute("UPDATE import_jobs SET state='failed',source='',message=?,updated=? WHERE id=? AND state='running'",(message,now,job['id'])).rowcount
                     code=reason
-                    if changed:db.execute('INSERT OR REPLACE INTO catalog_import_errors VALUES (?,?)',(job['id'],code))
+                    if changed:self._record_import_error(db,job['id'],code,error,stage,
+                                                          received,previous_counts,error_attempts)
                     not_before=now
                     if changed and code=='upstream_429':
                         delay=getattr(error,'retry_after',0)
@@ -2852,9 +3158,11 @@ class CatalogJobs:
                         if isinstance(error,SyncRateLimit):
                             db.execute('INSERT OR REPLACE INTO catalog_import_wait VALUES (?,?)',(job['id'],not_before))
                     mode='m3u'
-                    if code=='upstream_429' and retry_request is not None:
+                    if retry_request is not None and not retry_source:
                         mode='registered'
                         retry_source=json.dumps(retry_request,ensure_ascii=False)
+                    if retry_request is not None and not panel_source:
+                        panel_source=json.dumps(retry_request,ensure_ascii=False)
                     if changed and retry_source:
                         db.execute("""INSERT OR REPLACE INTO catalog_import_retry
                             (job,source,expected_revision,expires,not_before,mode) VALUES (?,?,?,?,?,?)""",

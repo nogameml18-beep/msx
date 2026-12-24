@@ -2,3 +2,4 @@ cryptography>=44,<50
 qrcode==8.2
 Pillow>=12.2,<14
 redis>=5,<7
+brotli>=1.1,<2

@@ -706,9 +706,12 @@ function bindPlaylistRows(d,list,alive,inline=false){
   pending=rows.some(r=>['queued','running'].includes(r.state)||['validating','ready_partial'].includes(r.phase_status));
   const signature=JSON.stringify(rows);if(signature===lastRows)return;lastRows=signature;
   const states={queued:'Validando lista',running:'Indexando em segundo plano',failed:'Falha na importação',ready:'Concluído'};
+  const phases={connecting:'Conectando ao provedor',xtream_auth:'Autenticando no provedor',indexing_live:'Indexando canais ao vivo',indexing_movies:'Indexando filmes/VOD',indexing_series:'Indexando séries',ingesting:'Baixando a lista',validating:'Validando o catálogo',finalizing:'Finalizando o catálogo',waiting_rate_limit:'Aguardando limite do provedor'};
+  const countsText=c=>c?' · ao vivo '+num(c.live||0)+' · filmes '+num(c.movie??c.movies??0)+' · séries '+num(c.series||0):'';
   list.innerHTML=rows.length?rows.map((r,i)=>'<div class="entry'+(inline?' playlistEntry':'')+'"><div class="playlistTitle"><strong>'+esc(r.name||'Lista')+'</strong>'+
    (inline?'<span class="badge" data-status="'+(r.state==='failed'?'expired':r.selected?'active':'pending')+'">'+(r.state==='failed'?'Falha':r.selected?'Em uso':r.ready?'Disponível':['queued','running'].includes(r.state)?'Em preparação':'Cadastrada')+'</span>':'')+'</div>'+
-   '<small>'+esc(r.state==='failed'?states.failed:r.phase_status==='ready_partial'?'Prévia disponível · indexando em segundo plano':r.phase_status==='validating'?'Validando lista':r.selected?'Concluído · em uso':r.ready?'Concluído':states[r.state]||'Cadastrada')+
+   '<small>'+esc(r.state==='failed'?states.failed:r.phase_status==='ready_partial'?'Prévia disponível · indexando em segundo plano':['queued','running'].includes(r.state)?(phases[r.import_phase]||'Validando lista'):r.selected?'Concluído · em uso':r.ready?'Concluído':states[r.state]||'Cadastrada')+
+   (['queued','running'].includes(r.state)?countsText(r.import_counts):'')+
    (Number.isSafeInteger(r.processed)&&r.processed>0?' · '+num(r.processed)+' itens':Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
    (inline&&r.mode?'<p><small>Formato: '+esc(r.mode==='xtream'?'Xtream':r.mode==='m3u'?'M3U':r.mode)+'</small></p>':'')+
    (r.playlist_rev?'<p><small>Revisão: '+esc(r.playlist_rev)+'</small></p>':'')+
@@ -717,6 +720,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
    (inline?btn('Substituir URL','data-replace-playlist="'+i+'"')+(r.id!==d.code?btn('Renomear','data-rename-playlist="'+i+'"'):''):'')+
    (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
     (Date.now()+1000*Math.max(0,Math.min(86400,Number(r.retry_after_seconds)||0)))+'" disabled'):'')+
+   (r.state==='failed'&&r.can_confirm_shrink&&r.retry_job_id?btn('Importar mesmo assim','data-confirm-shrink="'+i+'"'):'')+
    btn('Excluir','data-delete-playlist="'+i+'" aria-label="'+esc('Excluir '+(r.name||'lista'))+'"')+'</div></div>').join(''):
    empty('Nenhuma lista cadastrada.');
   for(const button of list.querySelectorAll('[data-replace-playlist]'))button.onclick=()=>editPlaylistSource(d,rows[Number(button.dataset.replacePlaylist)]);
@@ -730,6 +734,16 @@ function bindPlaylistRows(d,list,alive,inline=false){
     await api('playlists',{action:'retry',code:d.code,playlist:r.id,job:r.retry_job_id});
     tell('Lista enfileirada para reimportação.');
    }catch(err){tell(err.message);if(button.isConnected){button.dataset.sending='0';button.disabled=false}}
+   if(alive()){lastRows='';read()}
+  };
+  for(const button of list.querySelectorAll('[data-confirm-shrink]'))button.onclick=async()=>{
+   const r=rows[Number(button.dataset.confirmShrink)];
+   if(!confirm('O provedor retornou um catálogo muito menor'+countsText(r.received_counts)+' (anterior'+countsText(r.previous_counts)+'). Importar mesmo assim e substituir o catálogo atual?'))return;
+   button.disabled=true;
+   try{
+    await api('playlists',{action:'retry',code:d.code,playlist:r.id,job:r.retry_job_id,confirm_shrink:true});
+    tell('Lista enfileirada para importar mesmo assim.');
+   }catch(err){tell(err.message);if(button.isConnected)button.disabled=false}
    if(alive()){lastRows='';read()}
   };
   countdown();

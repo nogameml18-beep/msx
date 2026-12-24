@@ -1,6 +1,12 @@
 """Bounded streaming Content-Encoding reader for authenticated catalogue imports."""
+import http.client
 import time
 import zlib
+
+try:
+    import brotli as _brotli
+except ImportError:  # identidade/gzip seguem; br vira retry identity no chamador
+    _brotli = None
 
 from catalog_limits import check_limit, log_limit
 
@@ -18,7 +24,7 @@ class CatalogEncodingReader:
     def __init__(self, stream, encoding, *, expected=None, max_bytes, max_line,
                  max_wire_bytes=None, seconds=None, clock=None, stage='m3u'):
         mode = (encoding or 'identity').strip().lower()
-        if mode not in ('identity', 'gzip', 'deflate'):
+        if mode not in ('identity', 'gzip', 'deflate', 'br') or mode == 'br' and _brotli is None:
             raise ValueError('Codificação de catálogo não suportada')
         self.stream = stream
         self.mode = mode
@@ -39,6 +45,7 @@ class CatalogEncodingReader:
         self._inflater = None
         self._input = b''
         self._buffer = bytearray()
+        self._br_drain = False
         self._begin = 0
 
     def _check_time(self):
@@ -52,7 +59,10 @@ class CatalogEncodingReader:
         self._check_time()
         # At a limit, one extra byte distinguishes equality from overflow.
         limit = min(self.CHUNK, self.max_wire-self.received+1)
-        data = self.stream.read(limit)
+        try:
+            data = self.stream.read(limit)
+        except http.client.IncompleteRead:
+            raise ValueError('Transferência HTTP incompleta') from None
         self._check_time()
         self.received += len(data)
         check_limit(self.stage+'_wire_bytes', self.received, self.max_wire, 'bytes', stage=self.stage)
@@ -71,6 +81,8 @@ class CatalogEncodingReader:
         self._buffer.extend(data)
 
     def _new_inflater(self):
+        if self.mode == 'br':
+            return _brotli.Decompressor()
         if self.mode == 'gzip':
             return zlib.decompressobj(zlib.MAX_WBITS+16)
         # HTTP deflate is zlib-wrapped (RFC 9110). Some providers send raw
@@ -95,7 +107,14 @@ class CatalogEncodingReader:
             if len(self._input) < need:
                 raise ValueError('Catálogo comprimido incompleto')
             self._inflater = self._new_inflater()
-        if self._inflater.eof:
+        if self.mode == 'br' and self._inflater.is_finished():
+            if not self._input:
+                self._input = self._wire_read()
+            if not self._input:
+                self._eof = True
+                return
+            self._inflater = self._new_inflater()
+        if self.mode != 'br' and self._inflater.eof:
             # Trailing bytes must be another valid gzip member (RFC 1952).
             # A single deflate stream must have no trailing data.
             if not self._input:
@@ -106,16 +125,21 @@ class CatalogEncodingReader:
             if self.mode != 'gzip':
                 raise ValueError('Catálogo comprimido inválido')
             self._inflater = self._new_inflater()
-        if not self._input:
+        if not self._input and not self._br_drain:
             self._input = self._wire_read()
             if not self._input:
                 raise ValueError('Catálogo comprimido incompleto')
         try:
             limit = min(self.CHUNK, self.max_bytes-self.decoded+1)
-            data = self._inflater.decompress(self._input, limit)
-        except zlib.error:
+            if self.mode == 'br':
+                data = self._inflater.process(b'' if self._br_drain else self._input, limit)
+                self._input = b''
+                self._br_drain = len(data) >= limit and not self._inflater.is_finished()
+            else:
+                data = self._inflater.decompress(self._input, limit)
+                self._input = self._inflater.unused_data if self._inflater.eof else self._inflater.unconsumed_tail
+        except Exception:
             raise ValueError('Catálogo comprimido inválido') from None
-        self._input = self._inflater.unused_data if self._inflater.eof else self._inflater.unconsumed_tail
         self._emit(data)
 
     def read(self, limit):
