@@ -22,6 +22,14 @@ final class NativeProfiles {
             String name=value.optString("name");if(!name.isEmpty()&&name.length()<=24){names.put(id,name);avatars.put(id,Math.max(0,Math.min(31,value.optInt("avatar",0))));}
         }
     }
+    /** Only profile records: safe local cache for instant picker reopen.
+     *  Progress/favorites stay cloud-only and sync after choosing. */
+    JSONArray profileOnlyRecords(){
+        JSONArray rows=new JSONArray();
+        for(int i=0;i<records.length();i++){JSONObject r=records.optJSONObject(i);
+            if(r!=null&&"profile".equals(r.optString("kind")))rows.put(r);}
+        return rows;
+    }
     static JSONObject ref(NativeApi.Session s,JSONObject item)throws IOException {
         String kind=item.optString("kind");if((item.optBoolean("adult")&&s.parentalFilter())||!kind.matches("movie|series|episode|live"))throw new IOException("Referência inválida");
         if(s.mode.equals("m3u")){int seq=item.optInt("seq",-1);if(seq<=0)throw new IOException("Título sem referência");return NativeApi.json("kind",kind,"seq",seq);}

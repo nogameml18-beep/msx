@@ -49,6 +49,18 @@ check("logoText" in main and "footerLink" in main and "loginField" in main,
       "tela inicial: logomarca grande centralizada, provedor/usuario/senha/MAC, rodape discreto")
 check("setSaveEnabled(false)" in main, "senha nao e salva no estado da tela")
 
+# Pos-login: tela cheia "Quem vai assistir?" (modelo da referencia)
+check("showProfilePicker" in main and "Quem vai assistir?" in main
+      and "Gerenciar perfis" in main and "Adicionar" in main,
+      "pos-login tela cheia Quem vai assistir com Adicionar/Gerenciar")
+check("lastProfile" in main and "saveLastProfile" in main
+      and "profileChosen=false;refreshProfiles(true)" in main,
+      "ultimo perfil lembrado sem pular a tela de perfis")
+check("cachedProfiles" in main and "profileOnlyRecords" in main,
+      "perfis em cache local imediato, sync em segundo plano")
+check("Quem está assistindo?" not in main,
+      "sem dialogo simples antigo de perfis")
+
 # Home: Hero real + Top 10 Filmes + Top 10 Series (+ continuar real)
 check("addHero" in main and "hero_candidates" in main,
       "Home com hero real (hero_candidates/top), sem prateleira extra")

@@ -37,4 +37,16 @@ public class NativeProfilesTest {
         try{NativeProfiles.ref(s,NativeApi.json("kind","movie","id","1","category","2","adult",true));fail("adult allowed");}catch(java.io.IOException expected){}
         try{NativeProfiles.requireNoConflict(NativeApi.json("conflicts",new JSONArray().put(new JSONObject())));fail("conflict ignored");}catch(java.io.IOException expected){}
     }
+
+    @Test public void pickerCacheKeepsOnlyProfileRecords()throws Exception{
+        JSONObject item=NativeApi.json("kind","movie","seq",4,"name","Filme");
+        NativeProfiles c=cloud(new JSONArray().put(profile("ana","Ana")).put(favorite(item)));
+        JSONArray cached=c.profileOnlyRecords();
+        assertEquals(1,cached.length());
+        assertEquals("profile",cached.getJSONObject(0).getString("kind"));
+        NativeProfiles reopened=new NativeProfiles(NativeApi.json("account",ACCOUNT,"records",cached));
+        assertEquals("Ana",reopened.names.get("ana"));
+        assertEquals("Principal",reopened.names.get("principal"));
+        assertEquals(0,reopened.items("favorite","ana").length());
+    }
 }

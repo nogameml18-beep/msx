@@ -59,6 +59,9 @@ public final class NativeMainActivity extends Activity {
     private final Handler main=new Handler(Looper.getMainLooper());private NativeTokenStore store;private NativeImages images;
     private NativeApi.Session session;
     private NativeProfiles profiles;private String profile="principal";private final String presenceId=UUID.randomUUID().toString().replace("-","");
+    // "Quem vai assistir?" full screen after login: picker stays until a
+    // profile is chosen (last one highlighted, never skipped).
+    private boolean profilePickerVisible=false,profileChosen=false;private String pickerSignature="",pickerNote="";
     private long cacheCreated=0;private boolean validatingSession;private boolean settingsBusy,refreshingPlaylist;private final Runnable revalidateTick=new Runnable(){public void run(){if(session!=null){verifySession();main.postDelayed(this,90000);}}};
     private long lastProgress=0;private JSONObject playing;private NativeApi.Session playingSession;private String playingProfile="";
     private final Runnable presenceTick=new Runnable(){public void run(){final NativeApi.Session s=session;final String p=profile;if(s!=null&&profiles!=null){io.submit(()->{try{JSONObject r=api.profilePresence(s,p,presenceId,"heartbeat");if(!r.optBoolean("active"))api.profilePresence(s,p,presenceId,"claim");}catch(Exception ignored){}});main.postDelayed(this,45000);}}};private String mac="",tab="home",category="",categoryKey="",categoryName="Todos",query="";
@@ -154,7 +157,7 @@ public final class NativeMainActivity extends Activity {
         v.setOnClickListener(x->click.run());return v;
     }
     private void showActivation(String state){
-        activationVisible=true;main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
+        activationVisible=true;profilePickerVisible=false;main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
         // Fundo cinematografico: degrade profundo + vinheta roxa da marca.
         GradientDrawable cinema=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{0xff1b1030,0xff090910,0xff05050a});
@@ -304,11 +307,11 @@ public final class NativeMainActivity extends Activity {
         });
     }
     private void connect(boolean explicit){connect(explicit,false);}
-    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.save(done.token);images.scope(done.token+"|"+done.revision+"|principal");tab="home";category="";query="";showShell();load();refreshProfiles(true);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
+    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.save(done.token);images.scope(done.token+"|"+done.revision+"|principal");tab="home";category="";query="";profileChosen=false;refreshProfiles(true);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
     private void verifySession(){
         final NativeApi.Session previous=session;if(previous==null||validatingSession)return;validatingSession=true;
         io.submit(()->{try{NativeApi.Session next=api.status(mac,previous.token,false);main.post(()->{validatingSession=false;if(session!=previous||isFinishing())return;if(!previous.revision.equals(next.revision)||!previous.mode.equals(next.mode)){
-            generation++;busy=false;refreshingPlaylist=false;session=next;clearCatalogCache();profiles=null;profile="principal";images.scope(next.token+"|"+next.revision+"|principal");tab="home";category="";categoryKey="";categoryName="Todos";query="";after=0;showShell();load();refreshProfiles(true);
+            generation++;busy=false;refreshingPlaylist=false;session=next;clearCatalogCache();profiles=null;profile="principal";images.scope(next.token+"|"+next.revision+"|principal");tab="home";category="";categoryKey="";categoryName="Todos";query="";after=0;profileChosen=false;refreshProfiles(true);
         }});}catch(NativeApi.ApiError e){main.post(()->{validatingSession=false;if(session!=previous||isFinishing())return;if(e.status==401||e.status==403||e.status==409){generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.clear();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));}});}catch(Exception e){main.post(()->validatingSession=false);}});
     }
     private boolean activationRetryable(Exception e){
@@ -330,7 +333,7 @@ public final class NativeMainActivity extends Activity {
             if(a.status==404)return "MAC ainda não vinculado. Vincule no painel ou entre com código do provedor, usuário e senha — o app entra sozinho ao vincular.";
             if(a.status==429)return "Aguarde alguns instantes; verificando novamente sozinho…";}
         return "Não foi possível confirmar o acesso ou a lista. Verificando novamente sozinho…";}
-    private void showShell(){activationVisible=false;main.removeCallbacks(activationPoll);buildRoot();LinearLayout header=linear(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);LinearLayout name=linear(LinearLayout.VERTICAL);brand(name);name.addView(text(tv?"Cinema • TV":"Cinema",12,MUTED,false));header.addView(name,new LinearLayout.LayoutParams(0,-2,1));Button global=button("⌕",false,this::globalSearchDialog);global.setContentDescription("Buscar em todo o catálogo");global.setTextSize(tv?14:12);global.setPadding(dp(5),dp(3),dp(5),dp(3));header.addView(global,new LinearLayout.LayoutParams(dp(tv?84:64),dp(48)));String profileLabel=profiles==null?"Perfil / ajustes":profiles.names.get(profile);Button profileButton=button("⚙  "+profileLabel,false,this::settings);profileButton.setTextSize(tv?16:widthDp()<350?11:13);profileButton.setMaxWidth(dp(tv?190:widthDp()<350?95:122));profileButton.setSingleLine(true);profileButton.setEllipsize(TextUtils.TruncateAt.END);profileButton.setContentDescription("Perfil e ajustes · "+profileLabel);header.addView(profileButton);root.addView(header);gap(root,10);
+    private void showShell(){activationVisible=false;profilePickerVisible=false;main.removeCallbacks(activationPoll);buildRoot();LinearLayout header=linear(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);LinearLayout name=linear(LinearLayout.VERTICAL);brand(name);name.addView(text(tv?"Cinema • TV":"Cinema",12,MUTED,false));header.addView(name,new LinearLayout.LayoutParams(0,-2,1));Button global=button("⌕",false,this::globalSearchDialog);global.setContentDescription("Buscar em todo o catálogo");global.setTextSize(tv?14:12);global.setPadding(dp(5),dp(3),dp(5),dp(3));header.addView(global,new LinearLayout.LayoutParams(dp(tv?84:64),dp(48)));String profileLabel=profiles==null?"Perfil / ajustes":profiles.names.get(profile);Button profileButton=button("⚙  "+profileLabel,false,this::settings);profileButton.setTextSize(tv?16:widthDp()<350?11:13);profileButton.setMaxWidth(dp(tv?190:widthDp()<350?95:122));profileButton.setSingleLine(true);profileButton.setEllipsize(TextUtils.TruncateAt.END);profileButton.setContentDescription("Perfil e ajustes · "+profileLabel);header.addView(profileButton);root.addView(header);gap(root,10);
         nav=linear(LinearLayout.HORIZONTAL);nav.setClipChildren(true);int activeNav=0;
         for(int i=0;i<tabs.length;i++){final String t=tabs[i];if(tab.equals(t))activeNav=i;
             // Stacked icon-over-label on mobile: icon+label on one line
@@ -350,15 +353,212 @@ public final class NativeMainActivity extends Activity {
             item.setOnClickListener(v->switchTab(t));
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(tv?52:56),1);p.setMargins(dp(2),0,dp(2),0);nav.addView(item,p);}if(tv){root.addView(nav);for(int i=0;i<nav.getChildCount();i++){View child=nav.getChildAt(i);child.setNextFocusLeftId(nav.getChildAt(Math.max(0,i-1)).getId());child.setNextFocusRightId(nav.getChildAt(Math.min(nav.getChildCount()-1,i+1)).getId());}nav.getChildAt(activeNav).requestFocus();}mainArea=linear(LinearLayout.VERTICAL);root.addView(mainArea,new LinearLayout.LayoutParams(-1,0,1));if(!tv)root.addView(nav);}
     private void switchTab(String next){if(session==null)return;collectionOpen=false;generation++;busy=false;if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;categories=new JSONArray();}showShell();load();}
+    // ---- "Quem vai assistir?" (tela cheia pos-login, modelo da referencia) ----
+    private String lastProfile(){try{return getSharedPreferences("wv_profiles",MODE_PRIVATE).getString("last","principal");}catch(Exception e){return "principal";}}
+    private void saveLastProfile(String id){try{getSharedPreferences("wv_profiles",MODE_PRIVATE).edit().putString("last",id).apply();}catch(Exception ignored){}}
+    private void persistProfilesCache(NativeProfiles fresh){
+        if(session==null||fresh==null)return;
+        try{JSONObject cache=NativeApi.json("account",fresh.account,"records",fresh.profileOnlyRecords());
+            getSharedPreferences("wv_profiles",MODE_PRIVATE).edit()
+                .putString("cache|"+session.revision,cache.toString()).apply();
+        }catch(Exception ignored){}}
+    private NativeProfiles cachedProfiles(){
+        if(session==null)return null;
+        try{String raw=getSharedPreferences("wv_profiles",MODE_PRIVATE).getString("cache|"+session.revision,null);
+            return raw==null?null:new NativeProfiles(new JSONObject(raw));
+        }catch(Exception e){return null;}}
+    private String profilesSignature(NativeProfiles value){
+        if(value==null)return "";
+        StringBuilder out=new StringBuilder();
+        for(java.util.Map.Entry<String,String> e:value.names.entrySet())
+            out.append(e.getKey()).append('=').append(e.getValue()).append(':').append(value.avatars.get(e.getKey())).append(';');
+        return out.toString();}
     private void refreshProfiles(boolean choose){
         final NativeApi.Session s=session;if(s==null)return;
-        io.submit(()->{try{NativeProfiles fresh=new NativeProfiles(api.profileCloud(s,null));main.post(()->{if(session!=s||isFinishing())return;profiles=fresh;if(!fresh.names.containsKey(profile))profile="principal";if(choose)profileDialog();else if(profiles.names.containsKey(profile)){main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);if(!busy&&"home".equals(tab)&&cachedHome!=null){showShell();renderHome(cachedHome);}}});}catch(Exception e){main.post(()->{if(session==s&&!isFinishing()){profiles=null;Toast.makeText(this,"Perfis na nuvem indisponíveis. Catálogo acessível; histórico não será alterado.",Toast.LENGTH_LONG).show();}});}});
+        if(choose){if(profiles==null)profiles=cachedProfiles();pickerNote="";showProfilePicker();}
+        io.submit(()->{try{NativeProfiles fresh=new NativeProfiles(api.profileCloud(s,null));main.post(()->{if(session!=s||isFinishing())return;
+            boolean changed=!profilesSignature(fresh).equals(profilesSignature(profiles));
+            profiles=fresh;persistProfilesCache(fresh);
+            if(!fresh.names.containsKey(profile))profile="principal";
+            if(profilePickerVisible){pickerNote="";if(changed||pickerSignature.isEmpty())showProfilePicker();}
+            else if(choose){showProfilePicker();}
+            else if(fresh.names.containsKey(profile)){main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);if(!busy&&"home".equals(tab)&&cachedHome!=null){showShell();renderHome(cachedHome);}}
+        });}catch(Exception e){main.post(()->{if(session!=s||isFinishing())return;
+            if(profilePickerVisible){
+                if(profiles==null){pickerNote="error";showProfilePicker();}
+                else{pickerNote="Perfis salvos neste aparelho. Sem sincronização agora — o catálogo abre normalmente.";showProfilePicker();}
+            }else if(!choose){Toast.makeText(this,"Perfis na nuvem indisponíveis. Catálogo acessível; histórico não será alterado.",Toast.LENGTH_LONG).show();}
+        });}});
     }
-    private void profileDialog(){if(session==null)return;if(profiles==null){refreshProfiles(true);return;}final String[] ids=profiles.names.keySet().toArray(new String[0]);final String[] names=profiles.names.values().toArray(new String[0]);new AlertDialog.Builder(this).setTitle("Quem está assistindo?").setItems(names,(d,w)->chooseProfile(ids[w],false)).setNegativeButton("Agora não",null).show();}
+    private void profileDialog(){refreshProfiles(true);}
+    private GradientDrawable avatarBg(int avatar,boolean focused,boolean last){
+        int[][] palette={{0xff6338a7,0xffa775f4},{0xff1d4e89,0xff4fa3e3},{0xff7a2e5a,0xffe35d9c},
+            {0xff14532d,0xff4ade80},{0xff7c2d12,0xfff59e0b},{0xff164e63,0xff22d3ee},
+            {0xff581c87,0xffc084fc},{0xff713f12,0xfffacc15}};
+        int[] pair=palette[Math.abs(avatar)%palette.length];
+        GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,pair);
+        d.setCornerRadius(dp(28));
+        if(focused)d.setStroke(dp(3),WHITE);
+        else if(last)d.setStroke(dp(3),PURPLE);
+        else d.setStroke(dp(1),0x66504063);
+        return d;}
+    private View profileCell(String id,String name,int avatar,int size,boolean last){
+        LinearLayout cell=linear(LinearLayout.VERTICAL);cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setFocusable(true);cell.setClickable(true);if(tv)cell.setFocusableInTouchMode(true);
+        cell.setContentDescription("Perfil "+name+(last?", último utilizado":""));
+        TextView art=text(name.isEmpty()?"?":name.substring(0,1).toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),tv?56:48,WHITE,true);
+        art.setGravity(Gravity.CENTER);art.setIncludeFontPadding(false);
+        StateListDrawable states=new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},avatarBg(avatar,true,last));
+        states.addState(new int[]{android.R.attr.state_pressed},avatarBg(avatar,true,last));
+        states.addState(new int[]{},avatarBg(avatar,false,last));
+        art.setBackground(states);
+        if(Build.VERSION.SDK_INT>=21)art.setElevation(dp(8));
+        cell.addView(art,new LinearLayout.LayoutParams(dp(size),dp(size)));
+        gap(cell,10);
+        TextView label=text(name,tv?19:17,WHITE,last);label.setGravity(Gravity.CENTER);
+        label.setSingleLine(true);label.setEllipsize(TextUtils.TruncateAt.END);
+        cell.addView(label,new LinearLayout.LayoutParams(dp(size+24),-2));
+        if(last){TextView hint=text("último acesso",11,PURPLE,true);hint.setGravity(Gravity.CENTER);
+            cell.addView(hint,new LinearLayout.LayoutParams(dp(size+24),-2));}
+        cell.setOnFocusChangeListener((v,focused)->{
+            v.animate().scaleX(focused?1.06f:1f).scaleY(focused?1.06f:1f).setDuration(140).start();});
+        cell.setOnClickListener(v->chooseProfile(id,false));
+        return cell;}
+    private View addProfileCell(int size){
+        LinearLayout cell=linear(LinearLayout.VERTICAL);cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setFocusable(true);cell.setClickable(true);if(tv)cell.setFocusableInTouchMode(true);
+        cell.setContentDescription("Adicionar perfil");
+        TextView plus=text("+",tv?60:52,0xff8d84a8,false);plus.setGravity(Gravity.CENTER);
+        plus.setIncludeFontPadding(false);
+        GradientDrawable dashed=new GradientDrawable();dashed.setColor(0x00000000);
+        dashed.setCornerRadius(dp(28));dashed.setStroke(dp(2),0xff6b6285,dp(9),dp(7));
+        GradientDrawable focused=new GradientDrawable();focused.setColor(0x66422668);
+        focused.setCornerRadius(dp(28));focused.setStroke(dp(3),WHITE);
+        StateListDrawable states=new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},focused);
+        states.addState(new int[]{android.R.attr.state_pressed},focused);
+        states.addState(new int[]{},dashed);
+        plus.setBackground(states);
+        cell.addView(plus,new LinearLayout.LayoutParams(dp(size),dp(size)));
+        gap(cell,10);
+        TextView label=text("Adicionar",tv?19:17,MUTED,false);label.setGravity(Gravity.CENTER);
+        cell.addView(label,new LinearLayout.LayoutParams(dp(size+24),-2));
+        cell.setOnFocusChangeListener((v,f)->{
+            v.animate().scaleX(f?1.06f:1f).scaleY(f?1.06f:1f).setDuration(140).start();});
+        cell.setOnClickListener(v->{
+            if(session==null)return;
+            if(profiles==null){refreshProfiles(true);return;}
+            if(profiles.names.size()>=5){Toast.makeText(this,"Limite de cinco perfis atingido.",Toast.LENGTH_LONG).show();return;}
+            editProfile(session,profiles,null);});
+        return cell;}
+    private Button outlineButton(String title,Runnable click){
+        Button b=new Button(this);b.setText(title);b.setAllCaps(false);b.setTextColor(WHITE);
+        b.setTextSize(tv?18:16);b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        b.setMinHeight(dp(56));b.setMinimumHeight(dp(56));b.setPadding(dp(18),dp(8),dp(18),dp(8));
+        GradientDrawable normal=new GradientDrawable();normal.setColor(0x00000000);
+        normal.setCornerRadius(dp(14));normal.setStroke(dp(1),0xff6b6285);
+        GradientDrawable focused=new GradientDrawable();focused.setColor(0xff422668);
+        focused.setCornerRadius(dp(14));focused.setStroke(dp(2),WHITE);
+        StateListDrawable states=new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},focused);
+        states.addState(new int[]{android.R.attr.state_pressed},focused);
+        states.addState(new int[]{},normal);
+        b.setBackground(states);b.setOnClickListener(v->click.run());
+        if(tv)b.setFocusableInTouchMode(true);
+        return b;}
+    private void showProfilePicker(){
+        if(session==null)return;
+        activationVisible=false;profilePickerVisible=true;main.removeCallbacks(activationPoll);
+        buildRoot();root.setBackgroundColor(0xff050508);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        LinearLayout box=linear(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(20),dp(tv?30:44),dp(20),dp(30));
+        scroll.addView(box,new ViewGroup.LayoutParams(-1,-1));
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        // Logomarca centralizada no topo (identidade WhoVision).
+        TextView logo=text("WhoVision",tv?52:38,WHITE,true);
+        SpannableString logoText=new SpannableString("WhoVision");
+        logoText.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logoText.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logo.setText(logoText);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));
+        logo.setGravity(Gravity.CENTER);logo.setSingleLine(true);logo.setIncludeFontPadding(false);
+        box.addView(logo,new LinearLayout.LayoutParams(-1,-2));gap(box,tv?26:34);
+        TextView title=text("Quem vai assistir?",tv?40:32,WHITE,true);
+        title.setGravity(Gravity.CENTER);box.addView(title,new LinearLayout.LayoutParams(-1,-2));gap(box,8);
+        TextView subtitle=text("Cada perfil tem seu \"Continuar\" e seus favoritos.",tv?17:15,MUTED,false);
+        subtitle.setGravity(Gravity.CENTER);box.addView(subtitle,new LinearLayout.LayoutParams(-1,-2));
+        gap(box,tv?34:40);
+        pickerSignature=profilesSignature(profiles);
+        if(profiles==null&&"error".equals(pickerNote)){
+            TextView error=text("Não foi possível carregar os perfis agora. Nenhum perfil foi alterado.",15,MUTED,false);
+            error.setGravity(Gravity.CENTER);error.setLineSpacing(0,1.3f);
+            box.addView(error,new LinearLayout.LayoutParams(Math.min(dp(520),dp(widthDp()-48)),-2));gap(box,20);
+            Button retry=button("Tentar novamente",true,()->{pickerNote="";refreshProfiles(true);});
+            box.addView(retry,new LinearLayout.LayoutParams(Math.min(dp(420),dp(widthDp()-48)),dp(56)));gap(box,12);
+            Button principal=outlineButton("Entrar como Principal",()->{
+                profile="principal";profileChosen=true;saveLastProfile("principal");
+                showShell();load();refreshProfiles(false);});
+            box.addView(principal,new LinearLayout.LayoutParams(Math.min(dp(420),dp(widthDp()-48)),dp(56)));
+            if(tv)retry.requestFocus();
+            return;
+        }
+        if(profiles==null){
+            android.widget.ProgressBar wait=new android.widget.ProgressBar(this);
+            LinearLayout row=linear(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER);
+            row.addView(wait,new LinearLayout.LayoutParams(dp(42),dp(42)));box.addView(row);gap(box,14);
+            TextView loading=text("Carregando perfis…",15,MUTED,false);loading.setGravity(Gravity.CENTER);
+            box.addView(loading,new LinearLayout.LayoutParams(-1,-2));
+            return;
+        }
+        String last=lastProfile();
+        java.util.List<String> ids=new java.util.ArrayList<>(profiles.names.keySet());
+        int total=ids.size()+(ids.size()<5?1:0);
+        int cols=tv?Math.min(6,total):widthDp()>=700?Math.min(5,total):2;
+        int cellWidth=Math.min(tv?176:190,Math.max(118,(widthDp()-56)/cols));
+        int size=cellWidth-28;
+        java.util.List<View> cells=new java.util.ArrayList<>();
+        View focusTarget=null;
+        for(String id:ids){
+            Integer avatar=profiles.avatars.get(id);
+            View cell=profileCell(id,profiles.names.get(id),avatar==null?0:avatar,size,id.equals(last));
+            cells.add(cell);if(id.equals(last))focusTarget=cell;
+        }
+        if(ids.size()<5)cells.add(addProfileCell(size));
+        if(focusTarget==null&&!cells.isEmpty())focusTarget=cells.get(0);
+        for(int start=0;start<cells.size();start+=cols){
+            LinearLayout row=linear(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER);
+            for(int i=start;i<Math.min(start+cols,cells.size());i++){
+                LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(cellWidth),-2);
+                p.setMargins(dp(6),dp(8),dp(6),dp(10));row.addView(cells.get(i),p);
+            }
+            box.addView(row,new LinearLayout.LayoutParams(-1,-2));
+        }
+        gap(box,tv?26:30);
+        Button manage=outlineButton("✎  Gerenciar perfis",this::manageProfiles);
+        box.addView(manage,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-48)),dp(58)));
+        if(!pickerNote.isEmpty()&&!"error".equals(pickerNote)){
+            gap(box,16);TextView note=text(pickerNote,13,MUTED,false);
+            note.setGravity(Gravity.CENTER);note.setLineSpacing(0,1.3f);
+            box.addView(note,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-48)),-2));
+        }
+        // D-pad deterministico: grade + Gerenciar perfis.
+        for(View cell:cells)cell.setId(View.generateViewId());
+        manage.setId(View.generateViewId());
+        for(int i=0;i<cells.size();i++){
+            View cell=cells.get(i);int col=i%cols;
+            if(col>0)cell.setNextFocusLeftId(cells.get(i-1).getId());
+            if(col<cols-1&&i+1<cells.size())cell.setNextFocusRightId(cells.get(i+1).getId());
+            if(i-cols>=0)cell.setNextFocusUpId(cells.get(i-cols).getId());
+            cell.setNextFocusDownId(i+cols<cells.size()?cells.get(i+cols).getId():manage.getId());
+        }
+        if(!cells.isEmpty())manage.setNextFocusUpId((focusTarget==null?cells.get(0):focusTarget).getId());
+        if(tv&&focusTarget!=null)focusTarget.requestFocus();
+    }
     private void chooseProfile(String id,boolean override){
         final NativeApi.Session s=session;if(s==null||profiles==null)return;final String previous=profile;
         io.submit(()->{try{JSONObject check=api.profilePresence(s,id,presenceId,override?"claim":"check");if(!override&&!check.optBoolean("in_use"))api.profilePresence(s,id,presenceId,"claim");if((override||!check.optBoolean("in_use"))&&!previous.equals(id)){try{api.profilePresence(s,previous,presenceId,"release");}catch(Exception ignored){}}
-        main.post(()->{if(session!=s||isFinishing())return;if(!override&&check.optBoolean("in_use")){new AlertDialog.Builder(this).setTitle("Perfil em uso").setMessage("Este perfil está sendo utilizado em outro aparelho.").setPositiveButton("Usar mesmo assim",(d,w)->chooseProfile(id,true)).setNegativeButton("Escolher outro",(d,w)->profileDialog()).show();return;}profile=id;images.scope(s.token+"|"+s.revision+"|"+id);clearCatalogCache();main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);showShell();load();});
+        main.post(()->{if(session!=s||isFinishing())return;if(!override&&check.optBoolean("in_use")){new AlertDialog.Builder(this).setTitle("Perfil em uso").setMessage("Este perfil está sendo utilizado em outro aparelho.").setPositiveButton("Usar mesmo assim",(d,w)->chooseProfile(id,true)).setNegativeButton("Escolher outro",null).show();return;}profile=id;profileChosen=true;saveLastProfile(id);images.scope(s.token+"|"+s.revision+"|"+id);clearCatalogCache();main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);showShell();load();refreshProfiles(false);});
         }catch(Exception e){main.post(()->{if(session==s)Toast.makeText(this,"Não foi possível selecionar o perfil. Tente novamente.",Toast.LENGTH_LONG).show();});}});
     }
     private <T>void settingRequest(NativeApi.Session s,Work<T> work,Done<T> done){
@@ -399,12 +599,13 @@ public final class NativeMainActivity extends Activity {
         final NativeApi.Session prev=session;final String p=profile;if(prev==null)return;
         io.submit(()->{try{api.profilePresence(prev,p,presenceId,"release");}catch(Exception ignored){}});
         main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);generation++;busy=false;refreshingPlaylist=false;session=null;
-        clearCatalogCache();purgeDiskCache();profiles=null;playing=null;store.pause();images.clear();showActivation("Sessão local encerrada. Verifique a ativação para entrar novamente.");
+        clearCatalogCache();purgeDiskCache();profiles=null;profileChosen=false;playing=null;store.pause();images.clear();showActivation("Sessão local encerrada. Verifique a ativação para entrar novamente.");
     }
     private void manageProfiles(){
         final NativeApi.Session s=session;if(s==null)return;
         settingRequest(s,()->new NativeProfiles(api.profileCloud(s,null)),fresh->{
-            profiles=fresh;String[] ids=fresh.names.keySet().toArray(new String[0]);String[] labels=fresh.names.values().toArray(new String[0]);
+            profiles=fresh;persistProfilesCache(fresh);if(profilePickerVisible)showProfilePicker();
+            String[] ids=fresh.names.keySet().toArray(new String[0]);String[] labels=fresh.names.values().toArray(new String[0]);
             AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("Gerenciar perfis").setItems(labels,(d,w)->editProfile(s,fresh,ids[w])).setNegativeButton("Voltar",null);
             if(ids.length<5)b.setPositiveButton("Novo perfil",(d,w)->editProfile(s,fresh,null));b.show();
         });
@@ -421,9 +622,11 @@ public final class NativeMainActivity extends Activity {
     }
     private void saveProfile(NativeApi.Session s,NativeProfiles snapshot,String id,String name,int avatar,boolean delete){
         settingRequest(s,()->{JSONObject response=api.profileCloud(s,snapshot.profileChange(s,id,name,avatar,delete));NativeProfiles.requireNoConflict(response);return new NativeProfiles(response);},fresh->{
-            profiles=fresh;boolean changed=!fresh.names.containsKey(profile);if(changed){images.scope(s.token+"|"+s.revision+"|principal");chooseProfile("principal",false);}
-            else {showShell();load();}
-            Toast.makeText(this,delete?"Perfil excluído":"Perfil salvo",Toast.LENGTH_SHORT).show();if(!changed)manageProfiles();
+            profiles=fresh;persistProfilesCache(fresh);boolean changed=!fresh.names.containsKey(profile);
+            Toast.makeText(this,delete?"Perfil excluído":"Perfil salvo",Toast.LENGTH_SHORT).show();
+            if(profilePickerVisible){if(changed)profile="principal";pickerNote="";showProfilePicker();}
+            else if(changed){images.scope(s.token+"|"+s.revision+"|principal");chooseProfile("principal",false);}
+            else {showShell();load();manageProfiles();}
         });
     }
     private void playlistDialog(){
@@ -443,7 +646,7 @@ public final class NativeMainActivity extends Activity {
     }
     private void applySession(NativeApi.Session next,boolean resetProfile){
         generation++;busy=false;session=next;refreshingPlaylist=false;clearCatalogCache();profiles=null;if(resetProfile)profile="principal";
-        images.scope(next.token+"|"+next.revision+"|"+profile);tab="home";category="";categoryKey="";categoryName="Todos";query="";after=0;showShell();load();refreshProfiles(resetProfile);
+        images.scope(next.token+"|"+next.revision+"|"+profile);tab="home";category="";categoryKey="";categoryName="Todos";query="";after=0;if(resetProfile){profileChosen=false;refreshProfiles(true);}else{showShell();load();refreshProfiles(false);}
     }
     private void refreshSelectedPlaylist(){
         final NativeApi.Session s=session;if(s==null||refreshingPlaylist)return;
@@ -1477,8 +1680,9 @@ public final class NativeMainActivity extends Activity {
         io.submit(()->{try{JSONObject val=NativeApi.json("position",position/1000.0,"duration",duration/1000.0,"completed",position>=duration-20000&&position>duration*.90);JSONObject response=api.profileCloud(s,snapshot.change(s,"progress",pid,item,val));NativeProfiles updated=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing())profiles=updated;});NativeProfiles.requireNoConflict(response);}catch(Exception ignored){}});
     }
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==77){verifySession();if(result==RESULT_OK&&data!=null)checkpoint(playingSession,playingProfile,playing,data.getLongExtra("position_ms",0),data.getLongExtra("duration_ms",0));playing=null;}}
-    @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);tv=isTv();if(session!=null){generation++;busy=false;showShell();load();}else showActivation(store.paused()?"Sessão local encerrada.":"Verifique a ativação.");}
+    @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);tv=isTv();if(session!=null){generation++;busy=false;if(profilePickerVisible)showProfilePicker();else{showShell();load();}}else showActivation(store.paused()?"Sessão local encerrada.":"Verifique a ativação.");}
     @Override public void onBackPressed(){
+        if(profilePickerVisible){if(profileChosen){showShell();load();}else new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();return;}
         if(collectionOpen){collectionOpen=false;showShell();load();return;}
         if(session!=null&&!query.isEmpty()){query="";after=0;pageStack.clear();showShell();load();return;}
         if(session!=null&&!tab.equals("home")){switchTab("home");return;}new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();}
