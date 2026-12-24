@@ -58,10 +58,14 @@ final class NativeRecoveryPolicy {
         return prefix+"A fonte não conseguiu atender à reprodução.";
     }
     static long vodRetryDelayMs(String retryAfter){
-        // Numeric Retry-After is in seconds. A conservative 30s fallback
-        // applies when the source did not supply a usable value.
-        try{return Math.max(1000L,Math.min(86400L,Long.parseLong(retryAfter.trim()))*1000L);}
-        catch(Exception ignored){return 30000L;}
+        // Retry-After can be seconds or a standard HTTP GMT date.
+        if(retryAfter==null)return 30000L;
+        try{long seconds=Long.parseLong(retryAfter.trim());
+            if(seconds>=0)return Math.max(1000L,Math.min(Long.MAX_VALUE/2000L,seconds)*1000L);
+        }catch(NumberFormatException ignored){}
+        try{java.text.SimpleDateFormat date=new java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz",java.util.Locale.US);
+            date.setLenient(false);return Math.max(1000L,date.parse(retryAfter.trim()).getTime()-System.currentTimeMillis());
+        }catch(Exception ignored){return 30000L;}
     }
     Candidate current(){return stopped?null:plan.get(index);}
     Candidate failure(Fault fault,int http){
