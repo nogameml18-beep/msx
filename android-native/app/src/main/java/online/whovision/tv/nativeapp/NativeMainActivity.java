@@ -49,7 +49,7 @@ public final class NativeMainActivity extends Activity {
     // Details and Home get their own executors: a stuck EPG/metadata call
     // on the shared single thread used to queue the synopsis forever.
     private final ExecutorService detailsIo=Executors.newSingleThreadExecutor();
-    private final ExecutorService artworkIo=Executors.newFixedThreadPool(4);private final android.util.LruCache<String,java.util.List<String>> fallbackArt=new android.util.LruCache<>(256);private final java.util.Map<String,Long> artAttempt=new java.util.HashMap<>();private final java.util.Map<String,java.util.List<Runnable>> artWaiters=new java.util.HashMap<>();
+    private final ExecutorService artworkIo=Executors.newFixedThreadPool(4);private final android.util.LruCache<String,java.util.List<String>> fallbackArt=new android.util.LruCache<>(256);private final java.util.Map<String,Long> artAttempt=new java.util.HashMap<>();private final java.util.Map<String,Integer> artRetries=new java.util.HashMap<>();private final java.util.Map<String,java.util.List<Runnable>> artWaiters=new java.util.HashMap<>();
     private final ExecutorService homeIo=Executors.newFixedThreadPool(2);
     private int homeRefreshAttempts=0;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
     private final java.util.Map<String,JSONObject> continueEnriched=new java.util.HashMap<>();
@@ -70,7 +70,7 @@ public final class NativeMainActivity extends Activity {
     private int after=0,generation=0,catalogTotal=-1;private final java.util.ArrayList<Integer> pageStack=new java.util.ArrayList<>();private boolean busy=false,tv;private JSONArray categories=new JSONArray();
     private final android.util.LruCache<String,JSONObject> pages=new android.util.LruCache<>(24);private JSONObject[] cachedHome;private long cachedHomeAt=0;
     private final java.util.Map<String,Long> pageTimes=new java.util.HashMap<>();
-    private void clearCatalogCache(){stopLivePages();fallbackArt.evictAll();artAttempt.clear();artWaiters.clear();pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
+    private void clearCatalogCache(){stopLivePages();fallbackArt.evictAll();artAttempt.clear();artRetries.clear();artWaiters.clear();pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
     private void putPage(String key,JSONObject page){pages.put(key,page);pageTimes.put(key,System.currentTimeMillis());}
     // First page + categories survive relaunch (same revision/profile/
     // parental scope only) so Filmes/Séries/Ao vivo open instantly and
@@ -2210,30 +2210,42 @@ public final class NativeMainActivity extends Activity {
     private void showArt(ImageView image,JSONObject item,boolean wide,Runnable loaded){
         if(item==null)return;NativeArtwork.Role role="live".equals(item.optString("kind"))?NativeArtwork.Role.LOGO:wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER;
         final NativeApi.Session s=session;final String key=stableArt(item,wide);
-        Runnable success=()->{if(wide&&image.getDrawable()!=null){int w=image.getDrawable().getIntrinsicWidth(),h=image.getDrawable().getIntrinsicHeight();image.setScaleType(w>h*1.25?ImageView.ScaleType.CENTER_CROP:ImageView.ScaleType.FIT_CENTER);}if(loaded!=null)loaded.run();};
+        Runnable success=()->{artRetries.remove(key);if(wide&&image.getDrawable()!=null){int w=image.getDrawable().getIntrinsicWidth(),h=image.getDrawable().getIntrinsicHeight();image.setScaleType(w>h*1.25?ImageView.ScaleType.CENTER_CROP:ImageView.ScaleType.FIT_CENTER);}if(loaded!=null)loaded.run();};
         java.util.List<String> chain=NativeArtwork.merge(artworkChain(item,wide),fallbackArt.get(key));
-        if(s!=null&&"series".equals(item.optString("kind"))){JSONObject cached=entryCache.get(s,item,"meta",86400000);if(cached!=null)chain=NativeArtwork.merge(chain,artworkChain(cached,wide));}
+        if(s!=null&&!"live".equals(item.optString("kind"))){JSONObject cached=entryCache.get(s,item,wide?"hero_art":"poster_art",86400000);if(cached!=null)chain=NativeArtwork.merge(chain,artworkChain(cached,wide));JSONObject meta=entryCache.get(s,item,"meta",86400000);if(meta!=null)chain=NativeArtwork.merge(chain,artworkChain(meta,wide));}
         images.showCandidates(image,chain,role,success,()->recoverArt(s,item,wide,key,role,image,success),key);
-        // Start genuine series metadata in parallel when only the slow thumbnail ticket is available.
+        // Start the exact authorized artwork-only endpoint in parallel for every visible VOD item with no fast source.
         boolean slowOnly=true;for(String u:chain)if(!u.contains("/api/device/artwork-thumb/")){slowOnly=false;break;}
-        if("series".equals(item.optString("kind"))&&image.getDrawable()==null&&slowOnly)recoverArt(s,item,wide,key,role,image,success);
+        if(!"live".equals(item.optString("kind"))&&image.getDrawable()==null&&slowOnly)recoverArt(s,item,wide,key,role,image,success);
     }
     private void recoverArt(NativeApi.Session s,JSONObject item,boolean wide,String key,NativeArtwork.Role role,ImageView image,Runnable success){
         if(s==null||session!=s||isFinishing()||item.optBoolean("adult")&&!s.parentalUnlocked())return;
         final Object tag=image.getTag();final WeakReference<ImageView> ref=new WeakReference<>(image);
         Runnable render=()->{ImageView target=ref.get();if(target==null||target.getDrawable()!=null||session!=s||!java.util.Objects.equals(tag,target.getTag()))return;
-            java.util.List<String> found=fallbackArt.get(key);if(found!=null&&!found.isEmpty())images.showCandidates(target,found,role,success,null,key);};
+            java.util.List<String> found=fallbackArt.get(key);if(found!=null&&!found.isEmpty())images.showCandidates(target,found,role,success,()->retryVisibleArt(s,item,wide,key,role,target,success),key);};
         java.util.List<Runnable> waiting=artWaiters.get(key);
         if(waiting!=null){if(waiting.size()<8)waiting.add(render);return;}
         long now=System.currentTimeMillis();Long last=artAttempt.get(key);if(last!=null&&now-last<14000){render.run();return;}
         if(artWaiters.size()>=96)return;if(artAttempt.size()>512)artAttempt.clear();artAttempt.put(key,now);waiting=new java.util.ArrayList<>();waiting.add(render);artWaiters.put(key,waiting);
-        artworkIo.submit(()->{java.util.List<String> result=new java.util.ArrayList<>();
-            boolean series="series".equals(item.optString("kind"));
-            if(series)try{JSONObject detail=entryCache.get(s,item,"meta",86400000);if(detail==null){detail=api.metadata(s,item);entryCache.put(s,item,"meta",detail);}result=NativeArtwork.merge(result,artworkChain(detail,wide));}catch(Exception ignored){}
-            if(result.isEmpty())try{JSONObject fresh=api.artwork(s,item);result=NativeArtwork.merge(result,artworkChain(fresh,wide));}catch(Exception ignored){}
-            if(!series&&!"live".equals(item.optString("kind")))try{JSONObject detail=api.metadata(s,item);entryCache.put(s,item,"meta",detail);result=NativeArtwork.merge(result,artworkChain(detail,wide));}catch(Exception ignored){}
-            final java.util.List<String> found=result;main.post(()->{if(session!=s||isFinishing())return;java.util.List<Runnable> listeners=artWaiters.remove(key);if(!found.isEmpty())fallbackArt.put(key,found);if(listeners!=null)for(Runnable listener:listeners)listener.run();});
+        artworkIo.submit(()->{java.util.List<String> result=new java.util.ArrayList<>();boolean pending=false;
+            if("live".equals(item.optString("kind"))){try{JSONObject fresh=api.artwork(s,item);result=artworkChain(fresh,wide);}catch(Exception ignored){}}
+            else try{
+                JSONObject fresh=api.posterArtwork(s,item,wide);result=artworkChain(fresh,wide);
+                pending=fresh.optBoolean("artwork_pending");
+                if(!pending&&!result.isEmpty())entryCache.put(s,item,wide?"hero_art":"poster_art",fresh);
+            }catch(NativeApi.ApiError e){pending=e.status==429||e.status>=500;}catch(Exception ignored){pending=true;}
+            final java.util.List<String> found=result;final boolean retry=pending;
+            main.post(()->{if(session!=s||isFinishing())return;java.util.List<Runnable> listeners=artWaiters.remove(key);if(!found.isEmpty())fallbackArt.put(key,found);if(listeners!=null)for(Runnable listener:listeners)listener.run();
+                // Pending artwork is not a definitive missing cover; retry a bounded number of times
+                // only for the same visible card, never a recycled row or another account.
+                if(retry&&found.isEmpty()){ImageView target=ref.get();if(target!=null&&java.util.Objects.equals(tag,target.getTag()))retryVisibleArt(s,item,wide,key,role,target,success);}
+            });
         });
+    }
+    private void retryVisibleArt(NativeApi.Session s,JSONObject item,boolean wide,String key,NativeArtwork.Role role,ImageView target,Runnable success){
+        int attempts=artRetries.containsKey(key)?artRetries.get(key):0;if(attempts>=2||target.getDrawable()!=null||session!=s)return;
+        if(artRetries.size()>512)artRetries.clear();artRetries.put(key,attempts+1);final WeakReference<ImageView> ref=new WeakReference<>(target);final Object tag=target.getTag();
+        main.postDelayed(()->{ImageView view=ref.get();if(view!=null&&view.isShown()&&session==s&&!isFinishing()&&view.getDrawable()==null&&java.util.Objects.equals(tag,view.getTag())){artAttempt.remove(key);recoverArt(s,item,wide,key,role,view,success);}},attempts==0?2500:5500);
     }
     private LinearLayout posterCard(JSONObject item,int w,boolean live){
         return posterCard(item,w,live,-1);

@@ -42,6 +42,7 @@ public final class NativeUiSmokeTest {
     private volatile String chosenCategory="";
     private volatile String activeRevision=REV;
     private volatile boolean staleRejected=false;
+    private final java.util.concurrent.atomic.AtomicInteger artworkRequests=new java.util.concurrent.atomic.AtomicInteger();
     private volatile String lastFixtureRoute="";
 
     @Before public void setup() {
@@ -108,12 +109,13 @@ public final class NativeUiSmokeTest {
             JSONArray groups=new JSONArray().put(NativeApi.json("id","ação|test","name","Ação","count",12,"cat_key","chave-categoria"));
             for(int i=1;i<=23;i++)groups.put(NativeApi.json("id","category"+i,"name","Categoria teste "+i,"count",12,"cat_key","chave"+i));
             chosenCategory=b.optString("category","");
-            return NativeApi.json("total",12,"catalog_total",288,"categories",groups,"items",rows(kind));
+            JSONArray items=rows(kind);if("series".equals(kind)){JSONObject missing=items.optJSONObject(0);missing.remove("thumb");missing.remove("backdrop");missing.put("poster_source","none");missing.put("artwork_pending",true);}
+            return NativeApi.json("total",12,"catalog_total",288,"categories",groups,"items",items);
         }
         if(path.equals("/api/device/catalog/summary"))return NativeApi.json("groups",new JSONArray().put(NativeApi.json("kind","live","id","ação|test","name","Ação","count",12,"cat_key","chave-categoria")).put(NativeApi.json("kind","live","id","esportes","name","Futebol e esportes","count",1,"cat_key","esportes-real")));
         if(path.equals("/api/device/catalog/page")){if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
         if(path.equals("/api/device/catalog/epg"))return NativeApi.json("programs",new JSONArray().put(NativeApi.json("title","Guia de teste","start",1700000000,"end",4102444800L)));
-        if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details"))return NativeApi.json("overview","Sinopse de teste autorizada");
+        if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details")){if(b.optBoolean("artwork_only")){artworkRequests.incrementAndGet();return NativeApi.json("poster","https://image.tmdb.org/t/p/w342/wv_fixture_recovered_series.jpg","poster_source","tmdb_fallback");}return NativeApi.json("overview","Sinopse de teste autorizada");}
         if(path.equals("/api/device/catalog/episodes"))return NativeApi.json("episodes",new JSONArray().put(NativeApi.json("kind","series","seq",23,"name","Episódio de teste","season",1,"episode",1)));
         throw new AssertionError("Unexpected fixture route: "+path);
     }
@@ -306,6 +308,8 @@ public final class NativeUiSmokeTest {
         activateTab("Séries");
         assertTrue("Series grid not rendered",ui.wait(Until.hasObject(By.text("Série de teste 1")),12000));
         assertGrid();
+        long artDeadline=android.os.SystemClock.elapsedRealtime()+7000;while(artworkRequests.get()==0&&android.os.SystemClock.elapsedRealtime()<artDeadline)android.os.SystemClock.sleep(100);
+        assertTrue("A capa faltante da série usa a rota dedicada em vez de detalhes completos",artworkRequests.get()>0);
         screenshot("series");
         activateTab("Ao vivo");
         assertTrue("Live grid not rendered",ui.wait(Until.hasObject(By.text("Canal de teste 1")),12000));

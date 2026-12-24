@@ -110,4 +110,15 @@ public class NativeApiTest {
         assertFalse(new NativeApi.ApiError(400,"","","Categoria inválida",0).revisionConflict());
         assertFalse(new NativeApi.ApiError(403,"","","Lista alterada; atualize o catálogo",0).revisionConflict());
     }
+    @Test public void coverRecoveryUsesArtworkOnlyEndpointForMovieAndSeries() throws Exception {
+        final int[] n={0};NativeApi api=new NativeApi((path,body,bearer)->{
+            assertEquals(n[0]++==0?"/api/device/movie/details":"/api/device/msx/series/details",path);
+            assertTrue(body.optBoolean("artwork_only"));assertEquals(42,body.optInt("seq"));
+            return NativeApi.json("poster","https://image.tmdb.org/t/p/w342/fixture.jpg","poster_source","tmdb_fallback");
+        });
+        NativeApi.Session s=new NativeApi.Session(TOKEN,status("m3u"));
+        assertFalse(api.posterArtwork(s,NativeApi.json("kind","movie","seq",42),false).optString("poster").isEmpty());
+        assertFalse(api.posterArtwork(s,NativeApi.json("kind","series","seq",42),false).optString("poster").isEmpty());
+        assertEquals(2,n[0]);
+    }
 }

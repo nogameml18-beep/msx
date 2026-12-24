@@ -246,6 +246,12 @@ final class NativeApi {
             "category",s.mode.equals("xtream")?ref.optString("category"):null,
             "id",s.mode.equals("xtream")?ref.optString("id"):null,"parental_filter",s.parentalFilter());
     }
+    /** The web catalog has a dedicated fast poster endpoint (96/min), not full cast/details (32/min). */
+    JSONObject posterArtwork(Session s,JSONObject item,boolean wide)throws Exception{
+        String kind=item.optString("kind");if((item.optBoolean("adult")&&s.parentalFilter())||!kind.matches("movie|series"))throw new IOException("Arte indisponível");
+        JSONObject ref=NativeProfiles.ref(s,item);
+        return call(s,kind.equals("series")?"msx/series/details":"movie/details","seq",s.mode.equals("m3u")?ref.optInt("seq"):null,"category",s.mode.equals("xtream")?ref.optString("category"):null,"id",s.mode.equals("xtream")?ref.optString("id"):null,"artwork_only",true,"hero_artwork",wide?true:null,"parental_filter",s.parentalFilter());
+    }
     JSONArray search(Session s,String kind,String term)throws Exception {
         String query=term==null?"":term.trim();if(query.isEmpty()||query.length()>180||!kind.matches("movie|series|live"))throw new IOException("Busca inválida");
         if("live".equals(kind)){
