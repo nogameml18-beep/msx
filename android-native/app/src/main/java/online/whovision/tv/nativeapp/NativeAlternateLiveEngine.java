@@ -62,12 +62,16 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
         final double bufferSeconds;
         /** Measured transfer throughput in bytes/sec, -1 when unknown/stale. */
         final long downloadBps;
+        final int displayedFrames,lostFrames;
         Snapshot(String engine,String format,State state,int width,int height,
                  float bufferPercent,double bufferSeconds,String errorCode,int httpStatus,int retryAfterSeconds){
             this(engine,format,state,width,height,bufferPercent,bufferSeconds,errorCode,httpStatus,retryAfterSeconds,-1);
         }
         Snapshot(String engine,String format,State state,int width,int height,float bufferPercent,double bufferSeconds,String errorCode,int httpStatus,int retryAfterSeconds,long downloadBps){
-            this.downloadBps=downloadBps;
+            this(engine,format,state,width,height,bufferPercent,bufferSeconds,errorCode,httpStatus,retryAfterSeconds,downloadBps,-1,-1);
+        }
+        Snapshot(String engine,String format,State state,int width,int height,float bufferPercent,double bufferSeconds,String errorCode,int httpStatus,int retryAfterSeconds,long downloadBps,int displayedFrames,int lostFrames){
+            this.downloadBps=downloadBps;this.displayedFrames=displayedFrames;this.lostFrames=lostFrames;
             this.engine=engine;this.format=format;this.state=state;this.width=width;this.height=height;
             this.bufferPercent=bufferPercent;this.bufferSeconds=bufferSeconds;this.errorCode=errorCode;
             this.httpStatus=httpStatus;this.retryAfterSeconds=retryAfterSeconds;
@@ -79,6 +83,7 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
     private final String engine;
     private volatile Snapshot current;
     private volatile long measuredDownloadBps=-1,downloadAt=0;
+    private volatile int displayedFrames=-1,lostFrames=-1;
     Listener listener;
     volatile boolean closed,error;
     boolean desiredPlay=true,fill,opened;
@@ -123,8 +128,9 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
     abstract void dispose(Runnable done);
     final Snapshot snapshot(){
         Snapshot s=current;long now=android.os.SystemClock.elapsedRealtime(),rate=!closed&&!error&&downloadAt>0&&now-downloadAt<=10000?measuredDownloadBps:-1;
-        return s.downloadBps==rate?s:new Snapshot(s.engine,s.format,s.state,s.width,s.height,s.bufferPercent,s.bufferSeconds,s.errorCode,s.httpStatus,s.retryAfterSeconds,rate);
+        return new Snapshot(s.engine,s.format,s.state,s.width,s.height,s.bufferPercent,s.bufferSeconds,s.errorCode,s.httpStatus,s.retryAfterSeconds,rate,displayedFrames,lostFrames);
     }
+    final void frameStats(int displayed,int lost){displayedFrames=displayed;lostFrames=lost;}
     final void downloadRate(long bytesPerSecond,long measuredAt){
         if(bytesPerSecond>0&&measuredAt>0&&!closed&&!error){measuredDownloadBps=bytesPerSecond;downloadAt=measuredAt;}
         else {measuredDownloadBps=-1;downloadAt=0;}
@@ -206,6 +212,12 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
         private LibVLC lib;
         private MediaPlayer player;
         private boolean closingTransport,everPlaying;
+        private int actualDisplayed=-1;
+        private final Runnable pollFrames=new Runnable(){public void run(){
+            if(closed||error||player==null||snapshot().state==State.ENDED)return;
+            if(desiredPlay&&player.isPlaying())report(State.PLAYING,-1);
+            ui.postDelayed(this,everPlaying?1000:250);
+        }};
         private final Runnable watchdog=()->{if(!closed&&!error&&!everPlaying&&desiredPlay){abortTransport();fail("VLC_START_TIMEOUT",0,0);}};
         VlcTs(Context context){
             super("vlc");this.context=context.getApplicationContext();
@@ -215,11 +227,11 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
         @Override void begin(String url,String format,int bufferMs){
             if("hls".equals(format)){fail("VLC_NEEDS_TS",0,0);return;}
             transport=new Thread(()->stream(url,bufferMs,null),"wv-live-ts-https");
-            transport.setDaemon(true);transport.start();ui.postDelayed(watchdog,30000);
+            transport.setDaemon(true);transport.start();ui.postDelayed(watchdog,20000);
         }
         private void beginFixture(InputStream input,int bufferMs){
             transport=new Thread(()->stream(null,bufferMs,input),"wv-live-ts-fixture");
-            transport.setDaemon(true);transport.start();ui.postDelayed(watchdog,30000);
+            transport.setDaemon(true);transport.start();ui.postDelayed(watchdog,20000);
         }
         private static boolean publicHost(String host)throws IOException {
             if(host==null||host.isEmpty()||host.equalsIgnoreCase("localhost")||host.toLowerCase(java.util.Locale.ROOT).endsWith(".local"))return false;
@@ -278,7 +290,7 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
                     // to the visible VLCVideoLayout on Android's main looper.
                     stage="create_lib";
                     // LibVLC adds platform defaults to the supplied list.
-                    createdLib=new LibVLC(context,new ArrayList<>(Arrays.asList("--quiet","--no-video-title-show")));
+                    createdLib=new LibVLC(context,new ArrayList<>(Arrays.asList("--quiet","--no-video-title-show","--stats")));
                     stage="create_player";createdPlayer=new MediaPlayer(createdLib);
                     stage="media_fd";Media media=new Media(createdLib,pair[0].getFileDescriptor());
                     try{
@@ -331,7 +343,7 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
                             }break;
                         case MediaPlayer.Event.Playing:
                             if(!desiredPlay){next.pause();report(State.PAUSED,-1);}
-                            else {everPlaying=true;ui.removeCallbacks(watchdog);report(State.PLAYING,-1);}break;
+                            else report(State.PLAYING,-1);break;
                         case MediaPlayer.Event.Paused:report(State.PAUSED,-1);break;
                         case MediaPlayer.Event.EndReached:report(State.ENDED,-1);break;
                         case MediaPlayer.Event.EncounteredError:
@@ -342,12 +354,25 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
                 }));
                 layoutFill(fill);
                 report(desiredPlay?State.BUFFERING:State.PAUSED,0);
-                if(desiredPlay)next.play();
+                if(desiredPlay)next.play();ui.postDelayed(pollFrames,250);
             }catch(LinkageError|RuntimeException e){android.util.Log.w("WVAltEngine","vlc stage=attach error="+e.getClass().getSimpleName());abortTransport();fail("VLC_START",0,0);}
         }
         private void report(State state,float percent){
             int width=-1,height=-1;
-            try{if(player!=null){IMedia.VideoTrack t=player.getCurrentVideoTrack();if(t!=null){width=t.width;height=t.height;}}}catch(RuntimeException ignored){}
+            try{if(player!=null){
+                IMedia media=player.getMedia();
+                if(media!=null)try{
+                    IMedia.Stats stats=media.getStats();
+                    if(stats!=null){actualDisplayed=stats.displayedPictures;frameStats(actualDisplayed,stats.lostPictures);}
+                }finally{media.release();}
+                // A stream through a non-seekable descriptor may never have parsed
+                // track metadata. Unknown dimensions are honest, not an error.
+                if(everPlaying){IMedia.VideoTrack t=player.getCurrentVideoTrack();if(t!=null){width=t.width;height=t.height;}}
+            }}catch(RuntimeException ignored){}
+            if(state==State.PLAYING&&!everPlaying){
+                if(actualDisplayed>0){everPlaying=true;ui.removeCallbacks(watchdog);android.util.Log.i("WVAltEngine","vlc rendered frames="+actualDisplayed);}
+                else state=State.BUFFERING;
+            }
             update("ts",state,width,height,percent,-1);
         }
         @Override void setPlayback(boolean enabled){
@@ -379,7 +404,7 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
             thread.setDaemon(true);thread.start();
         }
         @Override void dispose(Runnable done){
-            ui.removeCallbacks(watchdog);abortTransport();MediaPlayer old=player;LibVLC oldLib=lib;player=null;lib=null;
+            ui.removeCallbacks(watchdog);ui.removeCallbacks(pollFrames);abortTransport();MediaPlayer old=player;LibVLC oldLib=lib;player=null;lib=null;
             if(old!=null){try{old.setEventListener(null);}catch(RuntimeException ignored){}try{old.detachViews();}catch(RuntimeException ignored){}}
             releaseAsync(old,oldLib,done);
         }
@@ -443,15 +468,16 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
                 +"var v=document.getElementById('v'),state='connecting',err='',started=false,hls=null,ts=null,http=0,networkMode='html5',download=-1,downloadAt=0;var requestedBuffer="+Math.max(1,bufferMs/1000)+";"
                 +"function failure(code,status){state='error';err=code;http=(typeof status==='number'&&status>=100&&status<=599)?status:0;shutdown()}"
                 +"function shutdown(){try{if(hls){hls.destroy();hls=null}if(ts){ts.unload();ts.detachMediaElement();ts.destroy();ts=null}v.pause();v.removeAttribute('src');v.load()}catch(_){}}"
+                +"var streamIOResult=null;function streamIO(){if(streamIOResult!==null)return streamIOResult;if(typeof fetch==='function'&&typeof ReadableStream!=='undefined')return streamIOResult=true;try{var x=new XMLHttpRequest();x.open('GET',location.href,true);x.responseType='moz-chunked-arraybuffer';return streamIOResult=x.responseType==='moz-chunked-arraybuffer'}catch(_){return streamIOResult=false}}"
                 +"function go(url,fmt){var mime=fmt==='hls'?'application/x-mpegURL':'video/mp2t';var support=v.canPlayType(mime);if(fmt==='hls'&&!support)support=v.canPlayType('application/vnd.apple.mpegurl');state='buffering';"
                 +"if(fmt==='hls'&&window.Hls&&Hls.isSupported()){networkMode='hls.js';var policy={default:{maxTimeToFirstByteMs:8000,maxLoadTimeMs:20000,timeoutRetry:null,errorRetry:null}};hls=new Hls({enableWorker:false,maxBufferLength:requestedBuffer,maxMaxBufferLength:Math.max(requestedBuffer,requestedBuffer*2),manifestLoadPolicy:policy,playlistLoadPolicy:policy,fragLoadPolicy:policy,keyLoadPolicy:policy});hls.on(Hls.Events.MEDIA_ATTACHED,function(){hls.loadSource(url)});hls.on(Hls.Events.MANIFEST_PARSED,function(){playVideo()});hls.on(Hls.Events.FRAG_LOADED,function(_,d){try{var s=d.stats||d.frag.stats,l=s.loading;if(s.loaded>0&&l&&l.end>l.start){download=Math.round(s.loaded*1000/(l.end-l.start));downloadAt=Date.now()}}catch(_){}});hls.on(Hls.Events.ERROR,function(_,e){if(e&&e.fatal)failure('WEB_HLS_ERROR',e.response&&e.response.code)});hls.attachMedia(v);return}"
-                +"if(fmt==='ts'){if(!window.mpegts){failure('WEB_ASSET_UNAVAILABLE',0);return}try{if(!mpegts.isSupported()||!mpegts.getFeatureList().mseLivePlayback){failure('WEB_TS_MSE_UNAVAILABLE',0);return}}catch(_){failure('WEB_TS_CAPABILITY_ERROR',0);return}networkMode='mpegts.js';try{ts=mpegts.createPlayer({type:'mpegts',isLive:true,url:url},{enableWorker:false,enableStashBuffer:true});ts.on(mpegts.Events.ERROR,function(_,__,info){failure('WEB_TS_ERROR',info&&info.code)});ts.attachMediaElement(v);ts.load();playVideo();return}catch(_){failure('WEB_TS_ERROR',0);return}}"
+                +"if(fmt==='ts'){if(!window.mpegts){failure('WEB_ASSET_UNAVAILABLE',0);return}try{if(!mpegts.isSupported()||!streamIO()||!mpegts.getFeatureList().mseLivePlayback){failure('WEB_TS_MSE_UNAVAILABLE',0);return}}catch(_){failure('WEB_TS_CAPABILITY_ERROR',0);return}networkMode='mpegts.js';try{ts=mpegts.createPlayer({type:'mpegts',isLive:true,url:url},{enableWorker:false,enableStashBuffer:true});ts.on(mpegts.Events.ERROR,function(_,__,info){failure('WEB_TS_ERROR',info&&info.code)});ts.attachMediaElement(v);ts.load();playVideo();return}catch(_){failure('WEB_TS_ERROR',0);return}}"
                 +"if(!support){if(window.MediaSource&&((fmt==='hls'&&!window.Hls)||(fmt==='ts'&&!window.mpegts)))failure('WEB_ASSET_UNAVAILABLE',0);else failure('WEB_UNSUPPORTED',0);return}v.src=url;playVideo()}"
                 +"function playVideo(){try{var p=v.play();if(p&&p.catch)p.catch(function(){if(state!=='error')failure('WEB_PLAY_REJECTED',0)})}catch(_){if(state!=='error')failure('WEB_PLAY_REJECTED',0)}}"
                 +"v.addEventListener('playing',function(){if(state!=='error'){started=true;state='playing'}});v.addEventListener('waiting',function(){if(state!=='error')state='buffering'});"
                 +"v.addEventListener('stalled',function(){if(state!=='error')state='buffering'});v.addEventListener('pause',function(){if(started&&state!=='error')state='paused'});"
                 +"v.addEventListener('ended',function(){if(state!=='error')state='ended'});v.addEventListener('error',function(){if(state!=='error')failure('WEB_MEDIA_ERROR_'+(v.error?v.error.code:0),0)});"
-                +"function status(){var b=-1;try{for(var i=0;i<v.buffered.length;i++){if(v.currentTime>=v.buffered.start(i)&&v.currentTime<=v.buffered.end(i)){b=v.buffered.end(i)-v.currentTime;break}}}catch(_){}return JSON.stringify({state:state,error:err,http:http,w:v.videoWidth||0,h:v.videoHeight||0,buffer:b,networkMode:networkMode,mse:typeof MediaSource!=='undefined',tsLib:!!window.mpegts,hlsLib:!!window.Hls,ready:v.readyState,net:v.networkState,download:download,downloadAge:downloadAt>0?Date.now()-downloadAt:-1})}"
+                +"function status(){var b=-1;try{for(var i=0;i<v.buffered.length;i++){if(v.currentTime>=v.buffered.start(i)&&v.currentTime<=v.buffered.end(i)){b=v.buffered.end(i)-v.currentTime;break}}}catch(_){}return JSON.stringify({state:state,error:err,http:http,w:v.videoWidth||0,h:v.videoHeight||0,buffer:b,networkMode:networkMode,mse:typeof MediaSource!=='undefined',streamIO:streamIO(),tsLib:!!window.mpegts,hlsLib:!!window.Hls,ready:v.readyState,net:v.networkState,download:download,downloadAge:downloadAt>0?Date.now()-downloadAt:-1})}"
                 +"function fit(on){v.style.objectFit=on?'cover':'contain'}"
                 +"</script></body></html>";
             web.loadDataWithBaseURL(LOCAL,html,"text/html","UTF-8",null);
@@ -498,7 +524,7 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
         private static void logWebState(JSONObject data){
             String mode=data.optString("networkMode");
             if(!"html5".equals(mode)&&!"hls.js".equals(mode)&&!"mpegts.js".equals(mode))mode="unknown";
-            android.util.Log.w("WVAltEngine","web mode="+mode+" mse="+data.optBoolean("mse")+" tsLib="+data.optBoolean("tsLib")+" hlsLib="+data.optBoolean("hlsLib")+" ready="+data.optInt("ready",-1)+" network="+data.optInt("net",-1));
+            android.util.Log.w("WVAltEngine","web mode="+mode+" mse="+data.optBoolean("mse")+" streamIO="+data.optBoolean("streamIO")+" tsLib="+data.optBoolean("tsLib")+" hlsLib="+data.optBoolean("hlsLib")+" ready="+data.optInt("ready",-1)+" network="+data.optInt("net",-1));
         }
         private boolean allowed(String raw){
             if(LOCAL.equals(raw))return true;

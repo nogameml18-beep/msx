@@ -1815,7 +1815,7 @@ public final class NativePlayerActivity extends Activity {
             }
             fields.get("Vídeo").setText(videoLabel);fields.get("Áudio").setText(audioLabel);fields.get("Taxa do vídeo").setText(videoRate);
             fields.get("Download agora").setText(rateLabel(measuredDownloadBps(now)));fields.get("Buffer à frente").setText(ahead);
-            fields.get("Travamentos").setText(String.valueOf(telemetry.stalls()));fields.get("Quadros perdidos").setText(alternate==null?String.valueOf(telemetry.droppedFrames()):"—");
+            fields.get("Travamentos").setText(String.valueOf(telemetry.stalls()));fields.get("Quadros perdidos").setText(alternate==null?String.valueOf(telemetry.droppedFrames()):alternateState!=null&&alternateState.lostFrames>=0?String.valueOf(alternateState.lostFrames):"—");
             fields.get("Reconexões").setText(telemetry.reconnects()+" · vigia "+telemetry.watchdogs());fields.get("Tentativas").setText(telemetry.attemptLog());
             String memory=liveHolder==null?"":preferences.rememberedLive(liveHolder.session.playlist,liveHolder.current()==null?"":liveHolder.current().optString("media_format",""));
             fields.get("Servidor lembrado").setText(memory.isEmpty()?"—":memory.replace("exo","ExoPlayer").replace("vlc","VLC").replace("web","Web").replace("m3u8","HLS").replace("ts","TS").replace("|"," · "));

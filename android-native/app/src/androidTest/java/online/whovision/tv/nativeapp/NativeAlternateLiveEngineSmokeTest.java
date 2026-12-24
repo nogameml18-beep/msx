@@ -58,12 +58,15 @@ public class NativeAlternateLiveEngineSmokeTest {
             CountDownLatch ready=new CountDownLatch(1);
             instrumentation.runOnMainSync(()->{
                 NativeAlternateLiveEngine e=NativeAlternateLiveEngine.create(screen,"vlc");result.set(e);addView(screen,e);
-                e.openTestTs(fixture,1500,event->{snapshot.set(event);if(event.state==NativeAlternateLiveEngine.State.ERROR||(event.isPlaying()&&event.width>0&&event.height>0))ready.countDown();});
+                e.openTestTs(fixture,1500,event->{snapshot.set(event);if(event.state==NativeAlternateLiveEngine.State.ERROR||(event.isPlaying()&&event.displayedFrames>0))ready.countDown();});
             });
             engine=result.get();assertNotNull(engine);assertTrue("VLC must produce actual playback or explicit failure",ready.await(30,TimeUnit.SECONDS));
             NativeAlternateLiveEngine.Snapshot event=snapshot.get();assertNotNull(event);
             assertTrue("VLC failed: "+event.errorCode,event.isPlaying());
-            assertEquals("vlc",event.engine);assertEquals("ts",event.format);assertTrue(event.width>0&&event.height>0);
+            assertEquals("vlc",event.engine);assertEquals("ts",event.format);assertTrue("LibVLC must report at least one actually displayed frame",event.displayedFrames>0);
+            // Descriptor-backed live media can lack parsed track dimensions;
+            // rendered picture count is stronger evidence than track metadata.
+            assertTrue((event.width>0&&event.height>0)||(event.width<=0&&event.height<=0));
             assertEquals("VLC must not invent seconds from percentage",-1.0,event.bufferSeconds,0.0);
         }finally{close(instrumentation,host,engine);}
     }
