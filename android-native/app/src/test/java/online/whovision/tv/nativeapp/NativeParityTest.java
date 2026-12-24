@@ -143,19 +143,18 @@ public class NativeParityTest {
         assertFalse(NativeParity.continueCardVisible(null, null));
     }
 
-    @Test public void navSixDestinationsAllVisibleNeverCut() {
-        // Frente A: os 6 destinos sempre visíveis, sem faixa rolável
-        // escondendo Minha lista/Futebol; "Minha lista" em 2 linhas.
-        assertEquals(6, NativeParity.NAV_COUNT);
+    @Test public void navFiveDestinationsAllVisibleNeverCut() {
+        // Captura de referência: 5 destinos na barra (Início/Ao vivo/
+        // Filmes/Séries/Futebol); Minha lista via avatar/config.
+        assertEquals(5, NativeParity.NAV_COUNT);
         for (int width : new int[]{320, 360, 390, 430, 700}) {
             assertTrue(NativeParity.navStacked(width, false));
             assertFalse(NativeParity.navScrollable(width, false));
             assertTrue(NativeParity.navAllVisible(width, false));
             assertTrue(NativeParity.navLabelFits(width, false));
         }
-        assertEquals("Minha\nlista", NativeParity.navDisplayLabel("Minha lista", false));
-        assertEquals("Minha lista", NativeParity.navDisplayLabel("Minha lista", true));
         assertEquals("Futebol", NativeParity.navDisplayLabel("Futebol", false));
+        assertEquals("Início", NativeParity.navDisplayLabel("Início", true));
         assertFalse(NativeParity.navStacked(1280, true));
         assertFalse(NativeParity.navScrollable(1280, true));
         assertTrue(NativeParity.navAllVisible(960, true));
@@ -177,29 +176,28 @@ public class NativeParityTest {
         assertTrue(NativeParity.headerClockWidthDp(960, true) > 0);
     }
 
-    @Test public void heroArtBoxTopAnchoredWhole() {
-        // Caixa 16:9 pela largura, nunca acima do hero: backdrop
-        // inteiro de ponta a ponta no retrato, faixa livre embaixo.
-        assertEquals(203, NativeParity.heroArtHeightDp(360, 740, false));
-        assertTrue(NativeParity.heroArtHeightDp(360, 740, false)
-            < NativeParity.heroHeightDp(360, 740, false));
-        assertEquals(180, NativeParity.heroArtHeightDp(320, 568, false));
-        assertTrue(NativeParity.heroArtHeightDp(960, 540, true)
-            <= NativeParity.heroHeightDp(960, 540, true));
-        assertTrue(NativeParity.heroArtHeightDp(1920, 1080, true)
-            <= NativeParity.heroHeightDp(1920, 1080, true));
+    @Test public void heroArtFullBleedToContinue() {
+        // Arte full-bleed: caixa = altura inteira do hero, do topo
+        // até o Continuar logo abaixo.
+        assertEquals(NativeParity.heroHeightDp(360, 740, false),
+            NativeParity.heroArtHeightDp(360, 740, false));
+        assertEquals(NativeParity.heroHeightDp(960, 540, true),
+            NativeParity.heroArtHeightDp(960, 540, true));
+        assertEquals(NativeParity.heroHeightDp(1920, 1080, true),
+            NativeParity.heroArtHeightDp(1920, 1080, true));
     }
 
     @Test public void heroHeightFullBleedBounded() {
-        // Portrait: ~1.08x largura, teto pela altura da tela.
-        assertEquals(389, NativeParity.heroHeightDp(360, 740, false));
-        assertTrue(NativeParity.heroHeightDp(390, 844, false) <= 470);
-        assertTrue(NativeParity.heroHeightDp(320, 568, false) >= 330);
+        // Retrato: arte alta até o Continuar espiar (~0.74 da tela).
+        assertEquals(540, NativeParity.heroHeightDp(360, 740, false));
+        assertTrue(NativeParity.heroHeightDp(390, 844, false) <= 600);
+        assertTrue(NativeParity.heroHeightDp(320, 568, false) >= 380);
+        assertTrue(NativeParity.heroHeightDp(360, 740, false) < 740 * 0.8);
         // Celular deitado e TV: limitado pela altura, rail aparece.
         assertTrue(NativeParity.heroHeightDp(800, 360, false) <= 400);
-        assertTrue(NativeParity.heroHeightDp(960, 540, true) <= 430);
-        assertTrue(NativeParity.heroHeightDp(1920, 1080, true) <= 430);
-        assertTrue(NativeParity.heroHeightDp(960, 540, true) >= 300);
+        assertTrue(NativeParity.heroHeightDp(960, 540, true) <= 460);
+        assertTrue(NativeParity.heroHeightDp(1920, 1080, true) <= 620);
+        assertTrue(NativeParity.heroHeightDp(960, 540, true) >= 340);
     }
 
     @Test public void sortOptionsOnlyBackendAcceptedOrders() {
@@ -221,13 +219,22 @@ public class NativeParityTest {
     }
 
     @Test public void heroBadgeAndCarouselWrap() {
-        assertEquals("TOP 1 · Filme", NativeParity.heroBadge(1, false));
-        assertEquals("TOP 10 · Série", NativeParity.heroBadge(10, true));
-        assertEquals("Filme", NativeParity.heroBadge(0, false));
-        assertEquals("Série", NativeParity.heroBadge(11, true));
+        // Badge da captura + chip Filme/Série separado na UI.
+        assertEquals("TOP 1 DA SEMANA", NativeParity.heroBadge(1, false));
+        assertEquals("TOP 10 DA SEMANA", NativeParity.heroBadge(10, true));
+        assertEquals("", NativeParity.heroBadge(0, false));
+        assertEquals("", NativeParity.heroBadge(11, true));
         assertEquals(0, NativeParity.heroNext(2, 3, 1));
         assertEquals(2, NativeParity.heroNext(0, 3, -1));
         assertEquals(-1, NativeParity.heroNext(0, 0, 1));
+    }
+
+    @Test public void heroSwipeOnlyHorizontalAndLong() {
+        assertEquals(1, NativeParity.heroSwipeDelta(-80, 10));
+        assertEquals(-1, NativeParity.heroSwipeDelta(80, -10));
+        assertEquals(0, NativeParity.heroSwipeDelta(-40, 0));
+        assertEquals(0, NativeParity.heroSwipeDelta(-80, 120));
+        assertEquals(0, NativeParity.heroSwipeDelta(0, 0));
     }
 
     @Test public void continueLabelsOnlyFromRealProgress() {
