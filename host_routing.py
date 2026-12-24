@@ -43,6 +43,7 @@ def surface(host):
 ADMIN_PREFIXES = ("/admin", "/api/admin")
 APP_PREFIXES = (
     "/tv", "/msx", "/api/device", "/api/msx", "/api/android", "/api/sync",
+    "/api/presence",
     "/api/build", "/media/", "/download",
 )
 SHARED_PATHS = ("/", "/health", "/robots.txt", "/sitemap.xml", "/favicon.ico")
