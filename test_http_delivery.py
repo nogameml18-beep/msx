@@ -34,7 +34,8 @@ class HttpDeliveryTests(unittest.TestCase):
             self.assertEqual(self.get(url,method='HEAD')[0],200)
     def test_health_and_private_entries(self):
         self.assertEqual(self.get('/health')[0],200)
-        self.assertIn('no-store',self.get('/msx/start.json')[1]['Cache-Control'])
+        self.assertEqual(self.get('/msx/start.json')[1]['Cache-Control'],
+                         'private, max-age=60, must-revalidate')
         self.assertIn('no-store',self.get('/api/admin/dashboard/summary')[1]['Cache-Control'])
     def test_gzip_catalog_only_and_quality(self):
         body=b'x'*5000

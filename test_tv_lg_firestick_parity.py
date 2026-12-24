@@ -90,11 +90,17 @@ class LgFireStickParityTests(unittest.TestCase):
     def test_msx_start_versions_the_plugin_and_tv_together(self):
         for path in ('/msx/start.json', '/tv'):
             with urlopen(Request(self.origin+path,headers={'User-Agent':LG})) as response:
-                self.assertEqual(response.headers['Cache-Control'],'no-store, no-cache, must-revalidate, max-age=0')
-                self.assertEqual(response.headers['Pragma'],'no-cache')
                 if path.endswith('.json'):
+                    # start: cache curto, sem no-store/Pragma.
+                    self.assertEqual(response.headers['Cache-Control'],
+                                     'private, max-age=60, must-revalidate')
+                    self.assertIsNone(response.headers['Pragma'])
                     start=json.load(response)
-        self.assertRegex(start['tvUrl'],r'/msx/cinema\?v=[a-f0-9]{10}&from=msx$')
+                else:
+                    self.assertEqual(response.headers['Cache-Control'],'no-store, no-cache, must-revalidate, max-age=0')
+                    self.assertEqual(response.headers['Pragma'],'no-cache')
+        self.assertEqual(set(start),{'name','version','parameter'})
+        self.assertRegex(server.MSX_CINEMA_ENTRY,r'^/msx/cinema\?v=[a-f0-9]{10}&from=msx$')
         self.assertTrue(start['parameter'].endswith('/msx/plugin.html?v='+server.MSX_CINEMA_BUILD))
         self.assertIn("wvModernHost()?'"+server.MSX_CINEMA_ENTRY+"'",server.ASSETS['plugin.html'])
 
