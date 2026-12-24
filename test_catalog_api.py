@@ -1990,6 +1990,48 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post(path,payload,a)[0],403)
         self.assertEqual(self.post(path,payload,b)[0],202)
 
+    def test_changed_m3u_revision_is_not_a_missing_title_or_a_reused_seq(self):
+        from unittest.mock import patch
+        _,device,_=self.post('/api/device/register',{})
+        _,other,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        for d in (device,other):
+            self.legacy_playlist(d)
+            self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':d['code'],'name':'Revision fixture','days':30},cookie)[0],200)
+        jobs=server.CATALOG_V3;owner=device['code'];path='/api/device/catalog/play'
+        def import_rows(owner,rows):
+            lines=['#EXTM3U']
+            for name,number in rows:
+                lines.extend([f'#EXTINF:-1 group-title="TV",Canal {name}',f'https://example.invalid/live/{number}.ts'])
+            return jobs.store.import_stream(owner,io.BytesIO(('\n'.join(lines)+'\n').encode()))['version']
+        old=import_rows(owner,[('A',1),('B',2)])
+        foreign=import_rows(other['code'],[('C',3)])
+        body={'token':device['token'],'version':old,'seq':1}
+        self.assertEqual(self.post(path,body)[0],200)
+        new=import_rows(owner,[('B',2),('A',1)])
+        status,error,_=self.post(path,body)
+        self.assertEqual(status,409);self.assertNotIn('url',error)
+        self.assertIn('Lista alterada',error['error'])
+        native=dict(body,msx_native=True)
+        self.assertEqual(self.post(path,native)[0],409)
+        # A foreign grant or genuinely absent row must not become a valid URL.
+        self.assertEqual(self.post(path,dict(body,version=foreign))[0],404)
+        self.assertEqual(self.post(path,dict(body,version=new,seq=999))[0],404)
+        status,play,_=self.post(path,dict(body,version=new,seq=2))
+        self.assertEqual(status,200);self.assertEqual(play['url'],'https://example.invalid/live/1.ts')
+        # Race: publication happens between guard and lookup. Old seq must
+        # never resolve to the different channel at the same numeric position.
+        original=jobs.store.playback_url
+        def change_during_lookup(*args,**kwargs):
+            import_rows(owner,[('C',3),('B',2),('A',1)])
+            return original(*args,**kwargs)
+        with patch.object(jobs.store,'playback_url',side_effect=change_during_lookup):
+            status,error,_=self.post(path,dict(body,version=new,seq=2))
+            self.assertEqual(status,409);self.assertNotIn('url',error)
+        self.assertEqual(self.post('/api/admin/update',{'action':'block','code':owner},cookie)[0],200)
+        self.assertEqual(self.post(path,body)[0],403)
+
     def test_recheck_after_catalog_query_and_playback(self):
         from unittest.mock import patch
         _,device,_=self.post('/api/device/register',{})
