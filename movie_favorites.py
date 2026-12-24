@@ -62,7 +62,7 @@ class Scope:
 def _scope(db,catalog,tokenhash,revision):
     row=db.execute("""SELECT d.code,d.expires,d.blocked,COALESCE(m.archived,0) AS archived
                        FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                       WHERE "+sub_devices.TOKEN_MATCH_D+""",(tokenhash,tokenhash)).fetchone()
+                       WHERE """+sub_devices.TOKEN_MATCH_D,(tokenhash,tokenhash)).fetchone()
     if not row:raise FavoriteProblem(401,'Dispositivo não registrado')
     now=int(time.time())
     device=row['code']

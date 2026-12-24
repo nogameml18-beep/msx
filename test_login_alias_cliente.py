@@ -228,6 +228,56 @@ class LoginAliasTests(unittest.TestCase):
         self.assertEqual(status, 200, data)
         self.assertFalse(data['login_alias']['configured'])
 
+    def test_bound_alias_reuses_authorized_catalog_without_upstream_probe(self):
+        from unittest.mock import patch
+        admin,group,code,cliente=self.cliente_com_lista()
+        # Select a completed indexed M3U (not the initial direct Xtream list).
+        status,job,_=self.post('/api/admin/playlists',{'action':'add','code':cliente,'name':'Indexed fixture',
+            'url':'http://good.example.invalid/catalog?username=alice&password=fixture'},admin)
+        self.assertEqual(status,202,job);self.assertTrue(server.CATALOG_V3.process_one())
+        server.CATALOG_V3.select_playlist(cliente,job['playlist'])
+        # Synthetic distinct alias, not external account credentials.
+        alias='local-fixture-login';password='fixture-local-password'
+        self.assertEqual(self.set_alias(admin,cliente,alias=alias,password=password)[0],200)
+        jobs=server.CATALOG_V3
+        with server.connect() as db:
+            before=tuple(db.execute('SELECT count(*),sum(expires) FROM devices').fetchone())
+            account=tuple(db.execute('SELECT * FROM provider_account_devices WHERE device=?',(cliente,)).fetchone())
+        selected=jobs.selected_owner(cliente)
+        with jobs.store.connect() as db:
+            active=jobs._active(db,selected);self.assertEqual(active['mode'],'m3u');revision=active['id']
+            imports=db.execute('SELECT count(*) FROM import_jobs').fetchone()[0]
+        # Simulate upstream 406 or timeout: the verified local alias on the
+        # same main MAC must never attempt that provider probe or reimport.
+        with patch.object(server,'provider_probe',side_effect=AssertionError('unexpected provider probe')):
+            status,result=self.mac_connect(code,username=alias,password=password,mac=MAC1)
+            self.assertEqual((status,result['state']),(200,'ready'))
+            self.assertEqual(result['code'],cliente)
+        with server.connect() as db:
+            self.assertEqual(tuple(db.execute('SELECT count(*),sum(expires) FROM devices').fetchone()),before)
+            self.assertEqual(tuple(db.execute('SELECT * FROM provider_account_devices WHERE device=?',(cliente,)).fetchone()),account)
+        with jobs.store.connect() as db:
+            self.assertEqual(jobs._active(db,selected)['id'],revision)
+            self.assertEqual(db.execute('SELECT count(*) FROM import_jobs').fetchone()[0],imports)
+        status,info=self.mac_post('/api/device/status',{'token':result['token'],'native_mac':MAC1,'supports_v3':True})
+        self.assertEqual(status,200);self.assertEqual(info['revision'],revision)
+        # Unverified traditional credentials / forged internal flags cannot
+        # use the local alias-only path.
+        with patch.object(server,'provider_probe',side_effect=server.ProviderLoginError('unauthorized')):
+            status,data=self.mac_post(CONNECT,{'native_mac':MAC1,'provider':code,'username':'not-alias','password':'wrong-fixture','_alias_owner':cliente,'_alias_generation':['forged']})
+            self.assertEqual(status,401);self.assertNotIn('token',data)
+        # Admin edits between scrypt proof and issuance invalidate the old
+        # generation rather than issuing access on stale authentication.
+        original=server.resolve_login_alias
+        def revoke_after_proof(*args):
+            real=original(*args)
+            with server.connect() as db:
+                server.login_alias.set_enabled(db,cliente,False,int(time.time()))
+            return real
+        with patch.object(server,'resolve_login_alias',side_effect=revoke_after_proof):
+            status,data=self.mac_connect(code,username=alias,password=password,mac=MAC1)
+            self.assertEqual(status,401);self.assertNotIn('token',data)
+
     def test_alias_validation_and_panel_markers(self):
         admin, group, code, cliente = self.cliente_com_lista()
         for extra, needle in (

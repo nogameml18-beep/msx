@@ -14831,6 +14831,13 @@ def alias_real_credentials(code):
         return None
     return username,password
 
+def alias_login_generation(row):
+    # Only internal, after scrypt verification. Include the password hash
+    # and salt so a replacement within the same second cannot reuse proof.
+    return (row['code'],row['alias_norm'],row['salt'],row['password_hash'],
+            row['mode'],row['enabled'],row['updated_at']) if row else None
+
+
 def resolve_login_alias(group,d,now):
     """Traduz login novo (alias) para a credencial real, no servidor.
 
@@ -14858,6 +14865,8 @@ def resolve_login_alias(group,d,now):
             real_hash=provider_account_hash(group,real[0])
             audit=now-(row['last_used_at'] or 0)>=3600
             c.execute('BEGIN IMMEDIATE')
+            if alias_login_generation(login_alias.get(c,row['code']))!=alias_login_generation(row):
+                raise ProviderLoginError('unauthorized')
             login_alias.touch(c,row['code'],group,real_hash,now)
             if audit:
                 c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
@@ -14866,6 +14875,7 @@ def resolve_login_alias(group,d,now):
             # Dono do alias: aparelho novo vira sub-dispositivo DESTE
             # cliente (sem crédito/importação nova), não cliente novo.
             d['_alias_owner']=row['code']
+            d['_alias_generation']=alias_login_generation(row)
             return real
         if isinstance(username,str) and login_alias.traditional_blocked(
                 c,group,provider_account_hash(group,username)):
@@ -15343,6 +15353,8 @@ class Handler(BaseHTTPRequestHandler):
     def provider_alias_resolve(self,group,d,now,output):
         # Login novo (alias) -> credencial real, só no servidor. Erro é o
         # mesmo de credencial recusada pelo provedor (anti-enumeração).
+        # Private markers must never be accepted from a request payload.
+        d.pop('_alias_owner',None);d.pop('_alias_generation',None)
         try:
             username,password=resolve_login_alias(group,d,now)
         except ProviderLoginError as e:
@@ -15368,6 +15380,46 @@ class Handler(BaseHTTPRequestHandler):
             c.execute('INSERT INTO android_provider_claims VALUES (?,?,?,?,?)',
                       (job['id'],code,job['playlist'],digest(proof),now+3600))
         return self.send(202,dict(job,claim_proof=proof))
+
+    def provider_claim_existing_alias(self,code,group,d,mac):
+        # This is a WhoVision account login, not a new upstream entitlement.
+        # Only an internally SCRYPT-verified alias for this very same bound
+        # main MAC can renew access to an already published authorized list.
+        catalog=CATALOG_V3
+        proof=d.get('_alias_generation')
+        now=int(time.time())
+        with connect() as c:
+            c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
+            c.execute('BEGIN IMMEDIATE')
+            current=c.execute("""SELECT d.code,d.expires,d.blocked,d.playlist,
+                        COALESCE(m.archived,0) AS archived,COALESCE(m.group_id,0) AS owner
+                FROM android_device_cloud a JOIN devices d ON d.code=a.device
+                LEFT JOIN client_meta m ON m.code=d.code
+                WHERE a.native_mac=? AND d.code=?""",(mac,code)).fetchone()
+            alias=login_alias.get(c,code)
+            if (not current or current['owner']!=group or not proof or
+                    d.get('_alias_owner')!=code or not alias or not alias['enabled'] or
+                    alias_login_generation(alias)!=proof):
+                return self.send(401,{'error':'Usuário ou senha inválidos','error_code':'unauthorized'})
+            if current['blocked'] or current['archived'] or credits.device_financial_blocked(c,code,now):
+                return self.send(403,{'state':'blocked','error':'Dispositivo bloqueado no painel.'})
+            if current['expires']<=now:
+                return self.send(403,{'state':'expired','error':'A licença deste aparelho venceu.'})
+            selected,active,_,stage,_=catalog.activation_snapshot(c,code,current['playlist'])
+            if (selected is None or stage!='ready' or not active or
+                    not (active['mode']=='xtream' or (active['mode']=='m3u' and active['count']>0))):
+                return self.send(409,{'state':'list_not_ready',
+                    'error':'A lista selecionada ainda não está pronta. Aguarde ou solicite a sincronização no painel.'})
+            # No import, credit, upstream screen estimate, ownership change,
+            # provider-account metadata overwrite or resurrection of a detached list.
+            bearer=secrets.token_urlsafe(32)
+            c.execute('UPDATE devices SET tokenhash=?,seen=? WHERE code=?',(digest(bearer),now,code))
+            c.execute('UPDATE android_device_cloud SET session_claimed_at=? WHERE device=?',(now,code))
+            c.execute('DELETE FROM android_provider_claims WHERE device=?',(code,))
+            c.execute('DELETE FROM android_session_continuity WHERE device=?',(code,))
+            c.execute('DELETE FROM android_device_recovery WHERE device=?',(code,))
+        TV_MEDIA.release_device(code)
+        return self.send(200,{'state':'ready','token':bearer,'code':code,'mac':mac,'native_mac':mac},headers={'Cache-Control':'no-store'})
 
     def provider_mac_connect(self,d,now):
         # Android sem token: MAC fixo identifica o aparelho e
@@ -15561,6 +15613,12 @@ class Handler(BaseHTTPRequestHandler):
                 TV_MEDIA.release_device(code)
                 return self.send(200,{'state':'ready','token':bearer,'code':code,'mac':mac,'native_mac':mac},headers={'Cache-Control':'no-store'})
             return self.provider_enqueue_claim(code,owner,d,mac,detached,origin_hint,now)
+        # Existing local alias is its own verified account credential.
+        # The provider still authorizes every stream independently. A network
+        # probe is mandatory for traditional or new/unbound accounts, not for
+        # refreshing this same authorized main installation's local session.
+        if ready and not detached and d.get('_alias_owner')==code and d.get('_alias_generation'):
+            return self.provider_claim_existing_alias(code,owner,d,mac)
         # Aparelho ativo: valida a credencial antes de qualquer troca.
         # Outra conta válida não toma aparelho já vinculado a uma lista.
         info,reply=self.provider_probe_or_reply(urls,auth,output)
@@ -16288,7 +16346,7 @@ class Handler(BaseHTTPRequestHandler):
         with connect() as c:
             device=c.execute("""SELECT d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
                 FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D""",(row.device,row.tokenhash,row.tokenhash)).fetchone()
+                WHERE d.code=? AND """+sub_devices.TOKEN_MATCH_D,(row.device,row.tokenhash,row.tokenhash)).fetchone()
             now=int(time.time())
             if not device or device['archived'] or device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,row.device,now):
                 return False
@@ -16340,7 +16398,7 @@ class Handler(BaseHTTPRequestHandler):
         hashed=digest(token)
         with connect() as db:
             row=db.execute("""SELECT d.code,d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
-                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE "+sub_devices.TOKEN_MATCH_D""",(hashed,hashed)).fetchone()
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE """+sub_devices.TOKEN_MATCH_D,(hashed,hashed)).fetchone()
         if not row:return self.send(401,{'error':'Dispositivo não registrado'})
         owner=CATALOG_V3.selected_owner(row['code']) if CATALOG_V3 else None
         binding=self.parental_binding(row,owner,d.get('version')) if d.get('action')=='unlock' else None
@@ -16350,7 +16408,7 @@ class Handler(BaseHTTPRequestHandler):
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             current=db.execute("""SELECT d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
-                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D+""",(row['code'],hashed,hashed)).fetchone()
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND """+sub_devices.TOKEN_MATCH_D,(row['code'],hashed,hashed)).fetchone()
             if not current or current['archived'] or current['blocked'] or current['expires']<=now or current['force_logout_at']!=row['force_logout_at'] or credits.device_financial_blocked(db,row['code'],now):
                 return self.send(403,{'error':'Dispositivo sem licença ativa'})
             try:
@@ -16384,7 +16442,7 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as db:
                 current=db.execute("""SELECT """+fields+"""d.code,d.expires,d.blocked,d.force_logout_at,
                     COALESCE(m.archived,0) AS archived FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                    WHERE "+sub_devices.TOKEN_MATCH_D""",(hashed,hashed)).fetchone()
+                    WHERE """+sub_devices.TOKEN_MATCH_D,(hashed,hashed)).fetchone()
                 if not current:return None,401
                 check=int(time.time())
                 if (current['archived'] or current['blocked'] or current['expires']<=check
@@ -16855,13 +16913,13 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('BEGIN')
             record=db.execute("""SELECT wv_digest(d.playlist) AS revision,d.force_logout_at,
                 COALESCE(m.legacy_playlist_revision,0) AS counter FROM devices d
-                LEFT JOIN android_device_cloud m ON m.device=d.code WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D""",
+                LEFT JOIN android_device_cloud m ON m.device=d.code WHERE d.code=? AND """+sub_devices.TOKEN_MATCH_D,
                 (owner,hashed,hashed)).fetchone()
             if not record or record['revision']==digest('[]') or record['revision']!=version:
                 return self.send(409,{'error':'Lista alterada'})
             scope=(owner,owner,'legacy:'+str(record['counter'])+':'+str(record['force_logout_at']))
             for row in db.execute("""SELECT j.key AS position,j.value AS entry FROM devices d,
-                    json_each(d.playlist) j WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D+" AND j.type='object'
+                    json_each(d.playlist) j WHERE d.code=? AND """+sub_devices.TOKEN_MATCH_D+""" AND j.type='object'
                     AND j.key>=? AND j.key<?""",(owner,hashed,hashed,after,MAX_CATALOG_ITEMS)):
                 item=json.loads(row['entry'])
                 name,category,url=item.get('name'),item.get('group'),item.get('url')
@@ -16928,7 +16986,7 @@ class Handler(BaseHTTPRequestHandler):
             row=c.execute('''SELECT wv_digest(d.playlist) AS revision,json_extract(d.playlist,?) AS item,
                 d.force_logout_at,COALESCE(m.legacy_playlist_revision,0) AS counter
                 FROM devices d LEFT JOIN android_device_cloud m ON m.device=d.code
-                WHERE d.code=? AND '+sub_devices.TOKEN_MATCH_D+''',(f'$[{index}]',owner,hashed,hashed)).fetchone()
+                WHERE d.code=? AND '''+sub_devices.TOKEN_MATCH_D,(f'$[{index}]',owner,hashed,hashed)).fetchone()
         if not row or row['revision']==digest('[]') or request.get('version')!=row['revision']:
             return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
         try:item=json.loads(row['item'])
@@ -17114,7 +17172,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(429,{'error':'Aguarde antes de medir novamente'},headers={'Retry-After':'60'})
         with connect() as c:
             device=c.execute("""SELECT d.code,d.expires,d.blocked,COALESCE(m.archived,0) AS archived
-                  FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE "+sub_devices.TOKEN_MATCH_D""",(digest(match[1]),digest(match[1]))).fetchone()
+                  FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE """+sub_devices.TOKEN_MATCH_D,(digest(match[1]),digest(match[1]))).fetchone()
             now=int(time.time())
             if not device or device['archived'] or device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,device['code'],now):
                 return self.send(403,{'error':'Dispositivo sem licença ativa'})
@@ -17265,6 +17323,7 @@ class Handler(BaseHTTPRequestHandler):
         began=time.monotonic()
         wait_ms=0
         layer=None
+        unexpected_stage='lease'
         try:
             with TV_MEDIA.lease(parts[0],parts[1],self.authorized_tv_media,native=native) as (row,url,manifest), ExitStack() as relay_access:
                 if ll_query and not manifest:return fail(400,'REFERENCE_REJECTED','Requisição HLS inválida')
@@ -17296,6 +17355,7 @@ class Handler(BaseHTTPRequestHandler):
                     service=vod_remux_http.for_handler(self)
                     layer=(service.input_layer(parts[0]) if internal and service else '1_native_4k')
                     access.provider_check(provider)
+                unexpected_stage='original_access'
                 reader,meter=None,None
                 if (progressive_vod or live_ts) and not internal:
                     reader=relay_access.enter_context(vod_remux_http.original_access(self,row,url))
@@ -17327,6 +17387,7 @@ class Handler(BaseHTTPRequestHandler):
                     if disconnect:disconnect.untrack(sock)
                     if reader:reader.untrack(sock)
                     TV_MEDIA.untrack_socket(row,sock)
+                unexpected_stage='playback_host_gate'
                 if not native:
                     access=vod_remux_http.relay_access(self.server)
                     root_url=row.refs[row.root][0]
@@ -17336,12 +17397,14 @@ class Handler(BaseHTTPRequestHandler):
                     url_key=access.playback_host_key(row,url)
                     if url_key!=root_key:
                         relay_access.enter_context(access.playback_host(url_key,upstream=url,catalog_connect=catalog_connect))
+                unexpected_stage='upstream_transport'
                 socket_opts=dict(on_socket=track_media_socket,off_socket=untrack_media_socket)
                 with (
                     native_file_response(url,header,method='HEAD' if head else 'GET',**socket_opts) if progressive_vod else
                     generic_tv_response(upstream(url,header,progressive=bool(header),live=live_ts,
                         is_segment=not (live_ts or file_vod or manifest),**socket_opts))) as (response,base,head_length):
                     if not self.authorized_tv_media(row):raise PermissionError('Sessão inválida')
+                    unexpected_stage='response_headers'
                     low_latency_socket(self.connection)
                     charge=lambda n:TV_MEDIA.charge(row,n)
                     if progressive_vod and response.status==416 and head_length is None:
@@ -17381,6 +17444,7 @@ class Handler(BaseHTTPRequestHandler):
                     for key,value in headers.items():self.send_header(key,value)
                     started=True;self.end_headers();self.close_connection=True
                     if head:return
+                    unexpected_stage='media_stream'
                     chunks=stream_media(response,charge,lambda:self.authorized_tv_media(row),live=live_ts) if live_ts or file_vod else bounded_read(response,MEDIA_MAX,charge,incremental=True)
                     for chunk in chunks:
                         if not internal:media_delivery.EGRESS.reserve(len(chunk))
@@ -17418,6 +17482,15 @@ class Handler(BaseHTTPRequestHandler):
                                             upstream_status=origin_status)
             return self.send(502,{'error':'Origem de mídia indisponível','diagnostic':code},
                 headers={'Access-Control-Allow-Origin':cors,'Vary':'Origin'} if cors else None)
+        except Exception as error:
+            # Unexpected exceptions formerly escaped to do_GET's silent 500.
+            # Log only a fixed stage + class; never URLs/tickets/credentials,
+            # request headers or exception text. Do not weaken relay checks.
+            import traceback
+            last=traceback.extract_tb(error.__traceback__)[-1]
+            print('WV_TV_MEDIA_INTERNAL '+json.dumps({'stage':unexpected_stage,'exception':type(error).__name__,'module':Path(last.filename).name,'function':last.name,'line':last.lineno}),flush=True)
+            if started:self.close_connection=True;return
+            return fail(500,'INTERNAL_TRANSPORT','Falha interna no transporte de mídia')
 
     def serve_artwork_thumb(self,path):
         if not media_delivery.thumbnail_enabled() or not media_delivery.EGRESS.allows(1):
@@ -20732,7 +20805,13 @@ class Handler(BaseHTTPRequestHandler):
                     headers={'Retry-After':str(delay)})
             return self.send(400,{'error':str(e)[:150]})
         except (ValueError,TypeError,OverflowError) as e:return self.send(400,{'error':str(e)[:150]})
-        except Exception:return self.send(500,{'error':'Erro interno'})
+        except Exception as error:
+            if path in ('/api/device/catalog/play','/api/device/xtream/play','/api/device/msx/series/details'):
+                import traceback
+                last=traceback.extract_tb(error.__traceback__)[-1]
+                print('WV_MEDIA_API_INTERNAL '+json.dumps({'route':path,'exception':type(error).__name__,
+                    'module':Path(last.filename).name,'function':last.name,'line':last.lineno}),flush=True)
+            return self.send(500,{'error':'Erro interno'})
 
 def _db_readable(path):
     # Leitura rápida e somente-leitura; banco corrompido/trancado não é "ok".
