@@ -17,8 +17,8 @@ android {
         // Preview only. Confirm store versions and migration before release.
         // Bump versionCode on every preview handed to a device: same/lower
         // versionCode + a different debug key = "App não instalado".
-        versionCode 18
-        versionName '2.0.5-native-preview'
+        versionCode 19
+        versionName '2.0.6-web-parity-preview'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -48,12 +48,12 @@ android {
     buildTypes {
         debug {
             // Isolated installation: never overwrite installed stable APK.
-            // '.nativepreview2': the first preview was signed with an
+            // '.nativepreview3': the first preview was signed with an
             // ephemeral debug key, so no new build can update it in place;
             // a fresh package installs alongside it without uninstalling.
-            applicationIdSuffix '.nativepreview2'
+            applicationIdSuffix '.nativepreview3'
             versionNameSuffix '-debug'
-            resValue 'string', 'app_name', 'WhoVision Native (prévia 2)'
+            resValue 'string', 'app_name', 'WhoVision Native (paridade Web)'
             if (signingConfigs.preview.storeFile.exists()) {
                 signingConfig signingConfigs.preview
             }

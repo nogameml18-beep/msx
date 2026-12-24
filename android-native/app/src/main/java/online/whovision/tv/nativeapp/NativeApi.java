@@ -168,6 +168,33 @@ final class NativeApi {
     static boolean playlistId(Session s,String id){
         return id!=null&&s.code.matches("[A-F0-9]{10}")&&(id.equals(s.code)||id.matches(java.util.regex.Pattern.quote(s.code)+":[0-9a-f]{32}"));
     }
+    void detachPlaylist(Session s)throws Exception {
+        JSONObject result=transport.call("/api/device/playlists/detach",json("token",s.token),null);
+        if(!result.optBoolean("ok"))throw new IOException("Desvinculação não confirmada");
+    }
+    void reportNativePlatform(Session s,String mac,boolean tv,String version)throws Exception{
+        if(!mac.matches("(?:[A-F0-9]{2}:){5}[A-F0-9]{2}")||!s.code.matches("[A-F0-9]{10}"))return;
+        String path="/api/device/bootstrap?mac="+mac+"&native_mac="+mac+"&device_id="+s.code+
+            "&platform="+(tv?"android_tv":"android_mobile")+"&version="+URLEncoder.encode(version,"UTF-8");
+        transport.call(path,null,s.token);
+    }
+    String playlistExpiry(Session s,String mac)throws Exception{
+        JSONObject result=transport.call("/api/device/status",json("token",s.token,"native_mac",mac,
+            "supports_v3",true,"supports_xtream",true,"playlist_expiry",true),null);
+        if(!s.revision.equals(result.optString("revision")))return "";
+        return result.optString("playlist_exp_date","");
+    }
+    double[] networkProbe(Session s)throws Exception{
+        long started=System.nanoTime();HttpURLConnection conn=(HttpURLConnection)new URL(ORIGIN+"/api/device/network-probe").openConnection();
+        try{conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(4500);conn.setReadTimeout(4500);
+            conn.setRequestProperty("Authorization","Bearer "+s.token);conn.setRequestProperty("Cache-Control","no-store");
+            if(conn.getResponseCode()!=200)throw new IOException("Medição indisponível");
+            double rtt=(System.nanoTime()-started)/1e6;int bytes=0;
+            try(InputStream in=conn.getInputStream()){byte[] block=new byte[8192];int n;while((n=in.read(block))!=-1){bytes+=n;if(bytes>96*1024)throw new IOException("Medição inválida");}}
+            if(bytes!=96*1024)throw new IOException("Medição incompleta");
+            return new double[]{bytes*8.0/Math.max(1,(System.nanoTime()-started)/1e6)/1000.0,rtt};
+        }finally{conn.disconnect();}
+    }
     JSONArray playlists(Session s)throws Exception {
         JSONArray rows=array(transport.call("/api/device/playlists",json("token",s.token),null),"items"),result=new JSONArray();
         for(int n=0;n<rows.length();n++){JSONObject row=rows.optJSONObject(n);if(row!=null&&row.optBoolean("ready")&&playlistId(s,row.optString("id"))&&!row.optString("name").isEmpty())result.put(row);}

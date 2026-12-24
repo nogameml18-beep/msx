@@ -112,7 +112,8 @@ final class NativeImages {
         return "";
     }
 
-    void show(ImageView image, String candidate) {
+    void show(ImageView image, String candidate) {show(image,candidate,null);}
+    void show(ImageView image,String candidate,Runnable loaded) {
         String src = allowed(candidate);
         Scope scope = active;
         String key = scope == null ? "" : hash(scope.hash + "|" + src);
@@ -121,7 +122,7 @@ final class NativeImages {
         if (scope == null || src.isEmpty()) return;
         Bitmap known = ram.get(key);
         if (known != null && scope == active) {
-            image.setImageBitmap(known);
+            image.setImageBitmap(known);if(loaded!=null)loaded.run();
             return;
         }
         WeakReference<ImageView> target = new WeakReference<>(image);
@@ -135,7 +136,7 @@ final class NativeImages {
             ImageView current = target.get();
             if (current != null) current.post(() -> {
                 ImageView view = target.get();
-                if (view != null && key.equals(view.getTag()) && scope == active) view.setImageBitmap(bitmap);
+                if (view != null && key.equals(view.getTag()) && scope == active) {view.setImageBitmap(bitmap);if(loaded!=null)loaded.run();}
             });
         });
     }

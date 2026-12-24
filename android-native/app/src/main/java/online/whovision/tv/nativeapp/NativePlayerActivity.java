@@ -138,6 +138,7 @@ public final class NativePlayerActivity extends Activity {
     private final Map<Integer,long[]> authorizedAt=new HashMap<>();
     private final Map<Integer,String> authorizedUrl=new HashMap<>();
     private long programStart,programEnd,bufferingSince,loadingShownSince;
+    private NativePlaybackPrefs preferences;private long openingStarted;private boolean openingShown,marathonHandled;
     private ResultReceiver progressReceiver;
     private long saved, lastDuration, lastSeekAt, lastSentAt, lastSentPosition = -1, lastSentDuration;
     private int interceptedDpadKey = KeyEvent.KEYCODE_UNKNOWN;
@@ -198,6 +199,8 @@ public final class NativePlayerActivity extends Activity {
         }
         live = getIntent().getBooleanExtra("live", false);
         liveHolder=NativeLiveSession.get();
+        preferences=new NativePlaybackPrefs(this,liveHolder==null?"preview":liveHolder.session.code,liveHolder==null?"principal":liveHolder.profile);
+        fillScreen=live&&preferences.cover();
         tv = isTv();
         // Horizontal IMEDIATO: force landscape before the first frame even
         // when the phone rotation is locked in portrait (sensorLandscape
@@ -1163,7 +1166,7 @@ public final class NativePlayerActivity extends Activity {
             return;
         }
         progressDetached=true;
-        saved=0;failed=false;
+        saved=0;failed=false;openingStarted=SystemClock.elapsedRealtime();openingShown=false;marathonHandled=false;
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
         cacheAuthorized(holder.index,url);
         player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));
@@ -1740,7 +1743,7 @@ public final class NativePlayerActivity extends Activity {
 
     private void initialize() {
         if (!validSource || isFinishing() || player != null) return;
-        failed = false;
+        failed = false;openingStarted=SystemClock.elapsedRealtime();openingShown=false;marathonHandled=false;
         // Reject insecure HLS playlists/segments and downgrade redirects even
         // on API 22, where networkSecurityConfig is not available.
         DefaultHttpDataSource.Factory https = new DefaultHttpDataSource.Factory()
@@ -1764,9 +1767,9 @@ public final class NativePlayerActivity extends Activity {
         }
         // Buffer tuned per kind: live starts fast on zap but holds enough to
         // avoid rebuffer flicker; VOD buffers deeper for stable seek/resume.
+        int[] buffer=NativePlaybackPrefs.durations(preferences.effective(live),live);
         DefaultLoadControl loadControl=new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(live?12000:20000,live?40000:60000,
-                live?900:1500,live?2500:3000)
+            .setBufferDurationsMs(buffer[0],buffer[1],buffer[2],buffer[3])
             .setPrioritizeTimeOverSizeThresholds(true)
             .build();
         DataSource.Factory source=fixtureMedia==null?checked:new DefaultDataSource.Factory(this);
@@ -1795,6 +1798,15 @@ public final class NativePlayerActivity extends Activity {
                 // hysteresis loading chip (no CARREGANDO/AO VIVO flicker).
                 if(state==Player.STATE_READY&&!failed&&errorCard!=null)
                     errorCard.setVisibility(View.GONE);
+                if(state==Player.STATE_READY&&!openingShown){
+                    openingShown=true;
+                    if(preferences.timing())Toast.makeText(NativePlayerActivity.this,
+                        String.format(Locale.forLanguageTag("pt-BR"),"Aberto em %.1f s",(SystemClock.elapsedRealtime()-openingStarted)/1000.0),Toast.LENGTH_SHORT).show();
+                }
+                if(state==Player.STATE_ENDED&&!live&&!marathonHandled&&preferences.marathon()&&episodesCache!=null&&liveHolder!=null){
+                    JSONObject next=NativeLiveSession.nextEpisode(episodesCache,liveHolder.current());
+                    if(next!=null){marathonHandled=true;publishProgress();handler.post(()->{if(!isFinishing()&&player!=null&&player.getPlaybackState()==Player.STATE_ENDED)playNextEpisode();});}
+                }
                 updateLoadingChip();refreshOsdClock();
             }
             @Override public void onTracksChanged(Tracks tracks) {

@@ -33,7 +33,7 @@ import java.util.concurrent.*;
 
 /** Native preview: zero WebView, all UI is Android Views and real catalog data. */
 public final class NativeMainActivity extends Activity {
-    private static final int BG=0xff090910, PANEL=0xff181424, EDGE=0xff504063, WHITE=0xfff7f2ff, MUTED=0xffb9b1cd, PURPLE=0xffa775f4;
+    private static final int BG=NativeWebLayout.BG, PANEL=NativeWebLayout.PANEL, EDGE=NativeWebLayout.EDGE, WHITE=NativeWebLayout.TEXT, MUTED=NativeWebLayout.MUTED, PURPLE=NativeWebLayout.ACCENT;
     // In-process instrumentation only. No Intent, network or public setting
     // can enable this transport, and release builds always ignore it.
     private static volatile NativeApi.Transport previewTestTransport;
@@ -98,13 +98,22 @@ public final class NativeMainActivity extends Activity {
     // While the login screen is up, re-check activation/list readiness so
     // panel linking + activation opens the app by itself, fields intact.
     private final Runnable activationPoll=new Runnable(){public void run(){if(session==null&&activationVisible&&!busy&&!isFinishing())connect(false,true);}};private GridView grid;private JSONArray data=new JSONArray();
-    private boolean collectionOpen=false;private JSONObject livePreviewItem;private TextView livePreviewGuide,livePreviewNext,livePreviewTitle,livePreviewCategory;private ImageView livePreviewArt;private android.widget.ProgressBar livePreviewBar;private Button livePreviewWatch;private JSONArray liveGuideRows=new JSONArray();private JSONArray liveGuideDays=new JSONArray();
+    private boolean collectionOpen=false;
+    private final NativeEmbeddedLive embeddedLive=new NativeEmbeddedLive();
+    private NativeLocalCollections localCollections;
+    private NativeLocalCollections localCollections(){if(localCollections==null)localCollections=new NativeLocalCollections(this);return localCollections;}
+    private final ExecutorService previewIo=Executors.newFixedThreadPool(2);
+    private Future<?> previewTask;private Runnable previewStart;private int previewEpoch;
+    private androidx.media3.ui.PlayerView liveMiniPlayer;
+    private TextView liveMiniStatus;private ImageView liveMiniLogo;private ImageButton liveMiniFavorite;
+    private boolean foreground;
+    private JSONObject livePreviewItem;private TextView livePreviewGuide,livePreviewNext,livePreviewTitle,livePreviewCategory;private ImageView livePreviewArt;private android.widget.ProgressBar livePreviewBar;private Button livePreviewWatch;private JSONArray liveGuideRows=new JSONArray();private JSONArray liveGuideDays=new JSONArray();
     // Nav inferior (captura de referência): 5 destinos fixos
     // Início/Ao vivo/Filmes/Séries/Futebol, ativo em pill roxo.
     // "Minha lista" continua aba real, acessível pelo avatar e
     // pelas Configurações — não ocupa a barra.
     private final String[] tabs={"home","live","movie","series","sport"};private final String[] labels={"Início","Ao vivo","Filmes","Séries","Futebol"};
-    private final String[] tabIcons={"⌂","▶","▣","☰","⚽"};
+    private final String[] tabIcons={"home","live","movie","series","sport"};
     // IDs estáveis p/ cadeia D-pad header/nav <-> hero (TV).
     private final int heroWatchId=View.generateViewId(),heroInfoId=View.generateViewId(),heroHeartId=View.generateViewId();
     private final int[] heroDotIds=new int[8];private int activeNavId=View.NO_ID;
@@ -128,17 +137,19 @@ public final class NativeMainActivity extends Activity {
     private int heroIndex=0;private long heroPausedUntil=0;
     private android.widget.FrameLayout heroHolder;
     private final Runnable heroTick=new Runnable(){public void run(){
-        if(session==null||!"home".equals(tab)||heroHolder==null||heroItems.size()<2)return;
+        if(session==null||!"home".equals(tab)||heroHolder==null||heroItems.size()<2||playbackPrefs().enabled("performance"))return;
         if(System.currentTimeMillis()>=heroPausedUntil&&!heroHolder.hasFocus()&&!isFinishing()){
             heroIndex=NativeParity.heroNext(heroIndex,heroItems.size(),1);renderHero();}
         main.postDelayed(this,6000);}};
     private final java.util.Map<String,JSONObject> collectionEnriched=new java.util.HashMap<>();
     private final java.util.Set<String> collectionTried=new java.util.HashSet<>();
     interface Work<T>{T run()throws Exception;}interface Done<T>{void done(T value);}interface IntAction{void run(int value);}
-    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);mac=DeviceMac.resolve(this);showActivation(store.paused()?"Sessão local encerrada. Verifique a ativação para entrar novamente.":"Verificando acesso autorizado…");if(!store.paused())connect(false);}
+    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);localCollections=new NativeLocalCollections(this);mac=DeviceMac.resolve(this);showActivation(store.paused()?"Sessão local encerrada. Verifique a ativação para entrar novamente.":"Verificando acesso autorizado…");if(!store.paused())connect(false);}
     private boolean isTv(){UiModeManager u=(UiModeManager)getSystemService(Context.UI_MODE_SERVICE);return (u!=null&&u.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)||NativeDisplay.fire(Build.MANUFACTURER,Build.MODEL)||getPackageManager().hasSystemFeature("android.software.leanback");}
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private int widthDp(){return getResources().getConfiguration().screenWidthDp;}
+    private int contentPad(){return NativeWebLayout.contentPadding(tv);}
+    private LinearLayout mobileHomeHeader;
     private int columns(){int c=NativeDisplay.columns(widthDp(),tv);return NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL)?Math.min(4,c):c;}
     private TextView text(String value,int size,int color,boolean bold){TextView v=new TextView(this);v.setText(value);v.setTextColor(color);v.setTextSize(size);v.setTextIsSelectable(false);if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return v;}
     private GradientDrawable bg(int fill,int stroke,int radius){GradientDrawable b=new GradientDrawable();b.setColor(fill);b.setCornerRadius(dp(radius));if(stroke!=0)b.setStroke(dp(1),stroke);return b;}
@@ -147,7 +158,7 @@ public final class NativeMainActivity extends Activity {
         GradientDrawable focus=bg(0xff422668,WHITE,12);focus.setStroke(dp(tv?3:2),WHITE);
         d.addState(new int[]{android.R.attr.state_focused},focus);
         d.addState(new int[]{android.R.attr.state_pressed},bg(0xff503080,PURPLE,12));
-        GradientDrawable normal=active?new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xff6338a7,0xff8851ce}):bg(PANEL,EDGE,12);
+        GradientDrawable normal=active?bg(NativeWebLayout.PRIMARY,0xffaa78ff,12):bg(PANEL,EDGE,12);
         normal.setCornerRadius(dp(12));d.addState(new int[]{},normal);
         return d;
     }
@@ -167,24 +178,50 @@ public final class NativeMainActivity extends Activity {
     }
     private Button button(String title,boolean active,Runnable click){
         Button b=new Button(this);b.setText(title);b.setAllCaps(false);b.setTextColor(WHITE);
-        b.setTextSize(tv?17:13);b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        b.setTextSize(tv?17:14);b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));b.setIncludeFontPadding(false);
         b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(0);
         b.setPadding(dp(10),dp(5),dp(10),dp(5));b.setBackground(selectable(active));
         b.setOnClickListener(v->click.run());if(tv)b.setFocusableInTouchMode(true);return b;
     }
+    private ImageView glyph(String name,int color){
+        ImageView icon=new ImageView(this);icon.setImageDrawable(new NativeWebIcon(name,color));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return icon;
+    }
+    private ImageButton iconButton(String name,String description,boolean active,Runnable action){
+        ImageButton b=new ImageButton(this);b.setImageDrawable(new NativeWebIcon(name,WHITE));
+        b.setScaleType(ImageView.ScaleType.FIT_CENTER);b.setPadding(dp(10),dp(10),dp(10),dp(10));
+        b.setBackground(circleButton(active));b.setContentDescription(description);
+        b.setFocusable(true);if(tv)b.setFocusableInTouchMode(true);b.setOnClickListener(v->action.run());
+        return b;
+    }
+    private StateListDrawable circleButton(boolean active){
+        StateListDrawable d=new StateListDrawable();GradientDrawable focus=bg(0xff422668,WHITE,999);
+        focus.setStroke(dp(tv?3:2),WHITE);d.addState(new int[]{android.R.attr.state_focused},focus);
+        d.addState(new int[]{android.R.attr.state_pressed},bg(0xff503080,PURPLE,999));
+        d.addState(new int[]{},bg(active?NativeWebLayout.PRIMARY:0xff20172d,0xff50405e,999));return d;
+    }
+    private StateListDrawable cardBg(){
+        StateListDrawable d=new StateListDrawable();GradientDrawable f=bg(0x00382451,WHITE,10);
+        f.setStroke(dp(tv?3:2),WHITE);d.addState(new int[]{android.R.attr.state_focused},f);
+        d.addState(new int[]{android.R.attr.state_pressed},bg(0xff20172d,PURPLE,10));
+        d.addState(new int[]{},bg(0x00000000,0,10));return d;
+    }
     private LinearLayout linear(int direction){LinearLayout l=new LinearLayout(this);l.setOrientation(direction);return l;}
     private void gap(LinearLayout l,int height){View g=new View(this);l.addView(g,new LinearLayout.LayoutParams(1,dp(height)));}
     private void padding(View v,int n){v.setPadding(dp(n),dp(n),dp(n),dp(n));}
-    private void buildRoot(){root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
+    private void buildRoot(){releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniStatus=null;liveMiniLogo=null;liveMiniFavorite=null;root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         // Home: arte do hero encosta no topo (só o inset da status
         // bar); o header flutua SOBRE a arte, sem empurrá-la.
         boolean homeHero=session!=null&&"home".equals(tab)&&!profilePickerVisible;
-        int topPad=homeHero?0:12;
-        root.setPadding(dp(14),dp(topPad),dp(14),dp(10));
-        root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(dp(14)+insets.getSystemWindowInsetLeft(),dp(topPad)+insets.getSystemWindowInsetTop(),dp(14)+insets.getSystemWindowInsetRight(),dp(10)+insets.getSystemWindowInsetBottom());return insets;});
+        int topPad=homeHero?0:tv?12:0;
+        int side=contentPad(),bottom=tv?10:0;mobileHomeHeader=null;
+        root.setClipToPadding(false);
+        root.setPadding(dp(side),dp(topPad),dp(side),dp(bottom));
+        root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(dp(side)+insets.getSystemWindowInsetLeft(),dp(topPad)+insets.getSystemWindowInsetTop(),dp(side)+insets.getSystemWindowInsetRight(),dp(bottom)+insets.getSystemWindowInsetBottom());return insets;});
         setContentView(root);root.requestApplyInsets();}
     private void brand(LinearLayout where){
-        TextView name=text("WhoVision",NativeParity.headerLogoSp(widthDp(),tv),WHITE,true);
+        TextView name=text("WhoVision",NativeWebLayout.headerLogo(widthDp(),tv),WHITE,true);
         SpannableString logo=new SpannableString("WhoVision");logo.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);logo.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         name.setText(logo);name.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));name.setSingleLine(true);name.setEllipsize(TextUtils.TruncateAt.END);name.setIncludeFontPadding(false);where.addView(name);
     }
@@ -220,128 +257,70 @@ public final class NativeMainActivity extends Activity {
         v.setOnClickListener(x->click.run());return v;
     }
     private void showActivation(String state){
-        activationVisible=true;profilePickerVisible=false;main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
-        // Fundo cinematografico: degrade profundo + vinheta roxa da marca.
-        GradientDrawable cinema=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{0xff1b1030,0xff090910,0xff05050a});
-        root.setBackground(cinema);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
-        LinearLayout box=linear(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);box.setPadding(dp(6),dp(18),dp(6),dp(18));
-        scroll.addView(box,new ViewGroup.LayoutParams(-1,-1));
+        activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d1034,0xff110d1c,BG}));
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(10),dp(20),dp(10),dp(18));scroll.addView(box,new ViewGroup.LayoutParams(-1,-2));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        int formWidth=Math.min(getResources().getDisplayMetrics().widthPixels-dp(36),dp(tv?560:500));
-        LinearLayout form=linear(LinearLayout.VERTICAL);form.setGravity(Gravity.CENTER_HORIZONTAL);
-        // Brilho radial atras da logomarca grande centralizada.
-        android.widget.FrameLayout halo=new android.widget.FrameLayout(this);
-        GradientDrawable glow=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0x558851ce,0x008851ce});
-        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        glow.setGradientRadius(dp(tv?340:230));
-        View glowView=new View(this);glowView.setBackground(glow);
-        halo.addView(glowView,new android.widget.FrameLayout.LayoutParams(-1,dp(tv?190:150)));
-        TextView logo=text("WhoVision",tv?68:widthDp()<350?42:52,WHITE,true);
-        SpannableString logoText=new SpannableString("WhoVision");
-        logoText.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        logoText.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        logo.setText(logoText);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));
-        logo.setGravity(Gravity.CENTER);logo.setSingleLine(true);logo.setIncludeFontPadding(false);
-        if(Build.VERSION.SDK_INT>=21)logo.setLetterSpacing(-0.02f);
-        android.widget.FrameLayout.LayoutParams logoP=new android.widget.FrameLayout.LayoutParams(-2,-2);
-        logoP.gravity=Gravity.CENTER;halo.addView(logo,logoP);
-        form.addView(halo,new LinearLayout.LayoutParams(-1,-2));
-        TextView tagline=text("AO VIVO  ·  FILMES  ·  SÉRIES",tv?13:11,MUTED,true);
-        tagline.setGravity(Gravity.CENTER);
-        if(Build.VERSION.SDK_INT>=21)tagline.setLetterSpacing(0.32f);
-        form.addView(tagline,new LinearLayout.LayoutParams(-1,-2));gap(form,tv?30:24);
-        // Card de vidro fosco com provedor/usuario/senha/MAC.
-        LinearLayout card=linear(LinearLayout.VERTICAL);
-        GradientDrawable glass=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0xd92a2140,0xd9140f24});
-        glass.setCornerRadius(dp(24));glass.setStroke(dp(1),0x80504063);
-        card.setBackground(glass);
-        if(Build.VERSION.SDK_INT>=21)card.setElevation(dp(12));
-        card.setPadding(dp(22),dp(22),dp(22),dp(20));
-        EditText provider=loginField("Provedor ou código",false);
-        EditText username=loginField("Usuário",false);
-        EditText password=loginField("Senha",true);
-        provider.setContentDescription("Provedor ou código do provedor");
-        username.setContentDescription("Usuário da lista");
-        password.setContentDescription("Senha da lista");
-        card.addView(fieldLabel("Provedor"));card.addView(provider,new LinearLayout.LayoutParams(-1,dp(56)));gap(card,12);
-        card.addView(fieldLabel("Usuário"));card.addView(username,new LinearLayout.LayoutParams(-1,dp(56)));gap(card,12);
-        card.addView(fieldLabel("Senha"));
-        LinearLayout passRow=linear(LinearLayout.HORIZONTAL);
-        passRow.addView(password,new LinearLayout.LayoutParams(0,dp(56),1));
-        Button eye=button("◉",false,()->{
-            boolean hidden=(password.getInputType()&android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)!=0
-                &&(password.getInputType()&android.text.InputType.TYPE_MASK_VARIATION)==android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
-            password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(hidden
-                ?android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                :android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
-            password.setSelection(password.getText().length());
-        });
-        eye.setContentDescription("Mostrar ou ocultar senha");
-        LinearLayout.LayoutParams eyeP=new LinearLayout.LayoutParams(dp(58),dp(56));eyeP.leftMargin=dp(8);
-        passRow.addView(eye,eyeP);card.addView(passRow);gap(card,16);
-        // MAC fixo em chip: toque copia, para vincular rapido no painel.
-        TextView macText=text(mac.isEmpty()?"MAC indisponível":"MAC  "+mac+"   ⧉ Copiar",widthDp()<350?12:14,WHITE,true);
-        macText.setSingleLine(true);
-        macText.setGravity(Gravity.CENTER);macText.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
-        macText.setPadding(dp(14),dp(9),dp(14),dp(9));
-        StateListDrawable chip=new StateListDrawable();
-        chip.addState(new int[]{android.R.attr.state_focused},bg(0xcc422668,WHITE,999));
-        chip.addState(new int[]{},bg(0x80140f24,0x66504063,999));
-        macText.setBackground(chip);macText.setFocusable(true);
-        if(tv)macText.setFocusableInTouchMode(true);
-        macText.setContentDescription("MAC fixo deste aparelho: "+mac+". Toque para copiar.");
-        macText.setOnClickListener(v->{
-            android.content.ClipboardManager clip=(android.content.ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
-            if(clip!=null){clip.setPrimaryClip(android.content.ClipData.newPlainText("MAC WhoVision",mac));
-                Toast.makeText(this,"MAC copiado",Toast.LENGTH_SHORT).show();}
-        });
-        LinearLayout macRow=linear(LinearLayout.HORIZONTAL);macRow.setGravity(Gravity.CENTER);
-        macRow.addView(macText);card.addView(macRow);gap(card,14);
-        message=text(state,14,MUTED,false);message.setGravity(Gravity.CENTER);
-        message.setLineSpacing(0,1.25f);card.addView(message);gap(card,16);
-        Button[] submitRef=new Button[1];
-        Button submit=button("Entrar",true,()->providerLogin(provider,username,password,submitRef[0]));
-        submitRef[0]=submit;submit.setTextSize(tv?19:17);
-        if(Build.VERSION.SDK_INT>=21)submit.setLetterSpacing(0.04f);
-        card.addView(submit,new LinearLayout.LayoutParams(-1,dp(58)));
-        form.addView(card,new LinearLayout.LayoutParams(-1,-2));gap(form,20);
-        // Opcoes secundarias: rodape bem discreto, sem competir com o Entrar.
-        LinearLayout footer=linear(LinearLayout.HORIZONTAL);footer.setGravity(Gravity.CENTER);
-        TextView haveAccess=footerLink("Já tenho acesso",()->connect(true));
-        footer.addView(haveAccess);
-        TextView dot=text("·",12,0xff8d84a8,false);dot.setGravity(Gravity.CENTER);footer.addView(dot);
-        TextView recover=footerLink("Recuperar acesso",this::recoveryRestoreDialog);
-        footer.addView(recover);
-        form.addView(footer,new LinearLayout.LayoutParams(-1,-2));
-        box.addView(form,new LinearLayout.LayoutParams(formWidth,-2));
-        // Ordem de foco D-pad deterministica na TV/Fire.
-        provider.setId(View.generateViewId());username.setId(View.generateViewId());
-        password.setId(View.generateViewId());eye.setId(View.generateViewId());
-        macText.setId(View.generateViewId());submit.setId(View.generateViewId());
-        haveAccess.setId(View.generateViewId());recover.setId(View.generateViewId());
-        provider.setNextFocusDownId(username.getId());
-        username.setNextFocusDownId(password.getId());
-        password.setNextFocusDownId(submit.getId());
-        password.setNextFocusRightId(eye.getId());
-        eye.setNextFocusDownId(macText.getId());
-        macText.setNextFocusDownId(submit.getId());
-        // Rodape alcancavel no D-pad (antes so por busca de foco).
-        submit.setNextFocusDownId(haveAccess.getId());
-        haveAccess.setNextFocusRightId(recover.getId());
-        haveAccess.setNextFocusUpId(submit.getId());
-        recover.setNextFocusLeftId(haveAccess.getId());
-        recover.setNextFocusUpId(submit.getId());
-        provider.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
-        username.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
-        password.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        password.setOnEditorActionListener((v,action,event)->{
-            if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){
-                submit.performClick();return true;}return false;});
+        boolean wide=tv||widthDp()>=720;
+        LinearLayout top=linear(LinearLayout.HORIZONTAL);top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView logo=text("WhoVision",wide?44:widthDp()<350?30:34,WHITE,true);
+        SpannableString mark=new SpannableString("WhoVision");
+        mark.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        mark.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logo.setText(mark);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));logo.setIncludeFontPadding(false);logo.setSingleLine(true);
+        top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
+        TextView time=text(clockLabel(),18,0xffe6d5ff,true);time.setSingleLine(true);top.addView(time);
+        box.addView(top);gap(box,18);
+        LinearLayout sides=linear(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        LinearLayout intro=linear(LinearLayout.VERTICAL);intro.addView(text("Vincule sua lista",wide?30:24,WHITE,true));gap(intro,12);
+        LinearLayout instructions=linear(LinearLayout.HORIZONTAL);instructions.setGravity(Gravity.CENTER_VERTICAL);
+        NativePortalQr qr=new NativePortalQr(this);
+        instructions.addView(qr,new LinearLayout.LayoutParams(dp(wide?112:82),dp(wide?112:82)));
+        LinearLayout steps=linear(LinearLayout.VERTICAL);String[] lines={"Confira o MAC exibido abaixo.","No portal, vincule uma lista a esse MAC.","Volte aqui para verificar o acesso."};
+        for(int n=0;n<lines.length;n++){LinearLayout line=linear(LinearLayout.HORIZONTAL);line.setGravity(Gravity.CENTER_VERTICAL);
+            TextView count=text(String.valueOf(n+1),13,PURPLE,true);count.setGravity(Gravity.CENTER);count.setBackground(bg(0x00000000,0xff8261a8,99));
+            line.addView(count,new LinearLayout.LayoutParams(dp(24),dp(24)));
+            TextView label=text(lines[n],wide?16:13,WHITE,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(7);line.addView(label,lp);
+            steps.addView(line);if(n<lines.length-1)gap(steps,6);
+        }
+        LinearLayout.LayoutParams isp=new LinearLayout.LayoutParams(0,-2,1);isp.leftMargin=dp(12);instructions.addView(steps,isp);intro.addView(instructions);
+        sides.addView(intro,wide?new LinearLayout.LayoutParams(0,-2,1):new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout form=linear(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams fp=wide?new LinearLayout.LayoutParams(0,-2,1):new LinearLayout.LayoutParams(-1,-2);
+        if(wide)fp.leftMargin=dp(24);else fp.topMargin=dp(24);sides.addView(form,fp);box.addView(sides);
+        EditText provider=loginField("Provedor ou código",false),username=loginField("Usuário",false),password=loginField("Senha",true);
+        provider.setContentDescription("Provedor ou código do provedor");username.setContentDescription("Usuário da lista");password.setContentDescription("Senha da lista");
+        form.addView(fieldLabel("Provedor"));form.addView(provider,new LinearLayout.LayoutParams(-1,dp(48)));gap(form,12);
+        form.addView(fieldLabel("Usuário"));form.addView(username,new LinearLayout.LayoutParams(-1,dp(48)));gap(form,12);
+        form.addView(fieldLabel("Senha"));LinearLayout secret=linear(LinearLayout.HORIZONTAL);
+        secret.addView(password,new LinearLayout.LayoutParams(0,dp(48),1));
+        Button eye=button("Mostrar",false,()->{
+            boolean hidden=(password.getInputType()&android.text.InputType.TYPE_MASK_VARIATION)==android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(hidden?android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD:android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            password.setSelection(password.getText().length());});
+        eye.setContentDescription("Mostrar ou ocultar senha");LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(dp(74),dp(48));ep.leftMargin=dp(6);secret.addView(eye,ep);form.addView(secret);gap(form,12);
+        Button[] submitRef=new Button[1];Button submit=button("Entrar",true,()->providerLogin(provider,username,password,submitRef[0]));submitRef[0]=submit;
+        submit.setTextSize(16);form.addView(submit,new LinearLayout.LayoutParams(-1,dp(52)));gap(form,8);
+        message=text(state,14,0xffe3d0ff,false);message.setLineSpacing(0,1.2f);form.addView(message);
+        gap(box,wide?26:18);
+        TextView macText=text(mac.isEmpty()?"MAC indisponível":"MAC:  "+mac,widthDp()<350?14:17,WHITE,true);
+        macText.setGravity(Gravity.CENTER);macText.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);macText.setContentDescription("MAC fixo deste aparelho: "+mac+". Toque para copiar.");
+        macText.setFocusable(true);macText.setClickable(true);macText.setPadding(dp(8),dp(10),dp(8),dp(10));
+        macText.setOnClickListener(v->{android.content.ClipboardManager clip=(android.content.ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+            if(clip!=null){clip.setPrimaryClip(android.content.ClipData.newPlainText("MAC WhoVision",mac));Toast.makeText(this,"MAC copiado",Toast.LENGTH_SHORT).show();}});
+        box.addView(macText);gap(box,8);
+        LinearLayout footer=linear(LinearLayout.HORIZONTAL);
+        Button macPassword=button("Senha do MAC",false,()->new AlertDialog.Builder(this).setTitle("Senha do MAC")
+            .setMessage("Esta senha protege alterações no painel. Não é necessária para abrir o aparelho. A senha atual não pode ser exibida.").setPositiveButton("Voltar",null).show());
+        footer.addView(macPassword,new LinearLayout.LayoutParams(0,dp(48),1));
+        Button retry=button("Tentar novamente",false,()->connect(true));
+        LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(0,dp(48),1);rp.leftMargin=dp(8);footer.addView(retry,rp);box.addView(footer);
+        TextView recovery=footerLink("Recuperar acesso",this::recoveryRestoreDialog);recovery.setGravity(Gravity.CENTER);box.addView(recovery);
+        provider.setId(View.generateViewId());username.setId(View.generateViewId());password.setId(View.generateViewId());eye.setId(View.generateViewId());submit.setId(View.generateViewId());macText.setId(View.generateViewId());macPassword.setId(View.generateViewId());retry.setId(View.generateViewId());recovery.setId(View.generateViewId());
+        provider.setNextFocusDownId(username.getId());username.setNextFocusDownId(password.getId());password.setNextFocusRightId(eye.getId());password.setNextFocusDownId(submit.getId());eye.setNextFocusDownId(submit.getId());submit.setNextFocusDownId(macText.getId());macText.setNextFocusDownId(macPassword.getId());macPassword.setNextFocusRightId(retry.getId());retry.setNextFocusDownId(recovery.getId());
+        provider.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);username.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);password.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        password.setOnEditorActionListener((v,action,event)->{if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit.performClick();return true;}return false;});
         if(tv)provider.requestFocus();
     }
     private void providerLogin(EditText provider,EditText username,EditText password,Button submit){
@@ -386,7 +365,9 @@ public final class NativeMainActivity extends Activity {
         });
     }
     private void connect(boolean explicit){connect(explicit,false);}
-    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.save(done.token);images.scope(done.token+"|"+done.revision+"|principal");tab="home";category="";query="";profileChosen=false;refreshProfiles(true);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
+    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.save(done.token);images.scope(done.token+"|"+done.revision+"|principal");tab="home";category="";query="";profileChosen=false;refreshProfiles(true);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
+    private void reportPlatform(NativeApi.Session s){if(previewTestTransport!=null)return;final boolean television=isTv();
+        detailsIo.submit(()->{try{api.reportNativePlatform(s,mac,television,BuildConfig.VERSION_NAME);}catch(Exception ignored){}});}
     private void verifySession(){
         final NativeApi.Session previous=session;if(previous==null||validatingSession)return;validatingSession=true;
         io.submit(()->{try{NativeApi.Session next=api.status(mac,previous.token,false);main.post(()->{validatingSession=false;if(session!=previous||isFinishing())return;if(!previous.revision.equals(next.revision)||!previous.mode.equals(next.mode)){
@@ -413,7 +394,7 @@ public final class NativeMainActivity extends Activity {
             if(a.status==429)return "Aguarde alguns instantes; verificando novamente sozinho…";}
         return "Não foi possível confirmar o acesso ou a lista. Verificando novamente sozinho…";}
     private void showShell(){
-        activationVisible=false;profilePickerVisible=false;main.removeCallbacks(activationPoll);buildRoot();
+        activationVisible=false;profilePickerVisible=false;main.removeCallbacks(activationPoll);tv=layoutTv();buildRoot();
         boolean home="home".equals(tab)&&!collectionOpen;
         // Header da captura: logomarca à esquerda, busca e avatar à
         // direita. Na Home ele flutua SOBRE a arte do hero (sem faixa
@@ -423,7 +404,8 @@ public final class NativeMainActivity extends Activity {
         LinearLayout header=linear(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout name=linear(LinearLayout.VERTICAL);brand(name);
         header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-        int headerButton=NativeParity.headerButtonDp(widthDp(),tv);
+        int headerButton=NativeWebLayout.headerButton(widthDp(),tv);
+        if(!tv)header.setMinimumHeight(dp(58));
         clockView=null;
         if(tv){
             clockView=text(clockLabel(),16,WHITE,true);
@@ -434,52 +416,50 @@ public final class NativeMainActivity extends Activity {
             clockParams.rightMargin=dp(6);header.addView(clockView,clockParams);
         }
         main.removeCallbacks(clockTick);main.postDelayed(clockTick,15000);
-        Button global=button("⌕",false,this::globalSearchDialog);
-        global.setBackground(navBg(false));
-        global.setContentDescription("Buscar em todo o catálogo");
-        global.setTextSize(tv?20:19);global.setPadding(0,0,0,0);
-        LinearLayout.LayoutParams searchParams=new LinearLayout.LayoutParams(dp(headerButton),dp(48));
-        searchParams.rightMargin=dp(6);header.addView(global,searchParams);
+        ImageButton global=iconButton("search","Buscar em todo o catálogo",false,this::globalSearchDialog);
+        LinearLayout.LayoutParams searchParams=new LinearLayout.LayoutParams(dp(headerButton),dp(headerButton));
+        searchParams.rightMargin=dp(8);header.addView(global,searchParams);
+        ImageButton gear=iconButton("settings","Configurações",false,this::settings);
+        LinearLayout.LayoutParams gearParams=new LinearLayout.LayoutParams(dp(headerButton),dp(headerButton));
+        gearParams.rightMargin=dp(8);header.addView(gear,gearParams);
         String profileLabel=profiles==null?"Perfil":profiles.names.get(profile);
         if(profileLabel==null)profileLabel="Perfil";
-        String initial=profileLabel.trim().isEmpty()?"P":profileLabel.trim().substring(0,1).toUpperCase(java.util.Locale.forLanguageTag("pt-BR"));
         final String avatarLabel=profileLabel;
-        Button avatar=button(initial,true,()->avatarMenu(avatarLabel));
-        avatar.setContentDescription("Perfil · "+profileLabel+". Minha lista, trocar perfil e configurações");
-        avatar.setTextSize(tv?18:16);avatar.setPadding(0,0,0,0);
-        header.addView(avatar,new LinearLayout.LayoutParams(dp(headerButton),dp(48)));
+        ImageButton avatar=iconButton("profile","Perfil · "+profileLabel,true,()->avatarMenu(avatarLabel));
+        header.addView(avatar,new LinearLayout.LayoutParams(dp(headerButton),dp(headerButton)));
         // Nav: 5 destinos SEMPRE visíveis. Mobile: barra inferior
         // fixa, ícone sobre rótulo. TV: fileira no topo (sobre o hero
         // na Home) com cadeia D-pad. Só o ativo ganha o pill roxo;
         // Minha lista (via avatar) não acende destino nenhum.
         nav=linear(LinearLayout.HORIZONTAL);nav.setClipChildren(true);
-        nav.setBackground(home&&tv?bg(0xcc181424,EDGE,18):bg(PANEL,EDGE,18));
-        nav.setPadding(dp(2),dp(4),dp(2),dp(4));
+        nav.setBackground(tv?bg(0xcc0b0e17,0xff242a3c,12):bg(NativeWebLayout.CHROME,0xff25252d,0));
+        nav.setPadding(dp(4),dp(2),dp(4),dp(2));
         int activeNav=-1;
         for(int i=0;i<tabs.length;i++){final String t=tabs[i];if(tab.equals(t))activeNav=i;
             boolean active=tab.equals(t);
             LinearLayout item=linear(NativeParity.navStacked(widthDp(),tv)?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
             item.setGravity(Gravity.CENTER);item.setFocusable(true);item.setClickable(true);
             if(tv)item.setFocusableInTouchMode(true);
-            item.setBackground(navBg(active));item.setId(View.generateViewId());
+            item.setBackground(tv?navBg(active):navBg(false));item.setId(View.generateViewId());
             item.setContentDescription(labels[i]);item.setPadding(dp(1),dp(3),dp(1),dp(3));
-            TextView icon=text(tabIcons[i],tv?17:19,active?WHITE:MUTED,true);
-            icon.setGravity(Gravity.CENTER);icon.setSingleLine(true);icon.setIncludeFontPadding(false);
+            ImageView icon=glyph(tabIcons[i],active?NativeWebLayout.SELECTED_ICON:NativeWebLayout.ICON);
+            icon.setPadding(dp(tv?4:10),dp(3),dp(tv?4:10),dp(3));
+            if(!tv&&active)icon.setBackground(bg(0x38a855f7,0,16));
             TextView label=text(NativeParity.navDisplayLabel(labels[i],tv),
-                NativeParity.navLabelSp(widthDp(),tv),active?WHITE:MUTED,active);
+                NativeParity.navLabelSp(widthDp(),tv),active?WHITE:NativeWebLayout.ICON,active);
             label.setGravity(Gravity.CENTER);label.setIncludeFontPadding(false);
             label.setMaxLines(1);label.setSingleLine(true);
-            if(!tv){item.addView(icon);
-                item.addView(label,new LinearLayout.LayoutParams(-1,dp(20)));}
-            else{LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-2,-2);ip.rightMargin=dp(7);item.addView(icon,ip);item.addView(label);}
+            if(!tv){item.addView(icon,new LinearLayout.LayoutParams(dp(47),dp(27)));
+                LinearLayout.LayoutParams labelP=new LinearLayout.LayoutParams(-1,dp(18));labelP.topMargin=dp(2);item.addView(label,labelP);}
+            else{LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(26),dp(26));ip.rightMargin=dp(7);item.addView(icon,ip);item.addView(label);}
             item.setOnClickListener(v->switchTab(t));
-            nav.addView(item,new LinearLayout.LayoutParams(0,dp(tv?52:58),1));}
+            nav.addView(item,new LinearLayout.LayoutParams(0,dp(NativeWebLayout.navHeight(tv)),1));}
         for(int i=0;i<nav.getChildCount();i++){View child=nav.getChildAt(i);
             child.setNextFocusLeftId(nav.getChildAt(Math.max(0,i-1)).getId());
             child.setNextFocusRightId(nav.getChildAt(Math.min(nav.getChildCount()-1,i+1)).getId());
             if(tv&&home)child.setNextFocusDownId(heroWatchId);}
         activeNavId=activeNav>=0?nav.getChildAt(activeNav).getId():View.NO_ID;
-        if(tv){global.setNextFocusDownId(activeNavId);avatar.setNextFocusDownId(activeNavId);}
+        if(tv){global.setNextFocusDownId(activeNavId);gear.setNextFocusDownId(activeNavId);avatar.setNextFocusDownId(activeNavId);}
         mainArea=linear(LinearLayout.VERTICAL);
         if(home){
             // Palco full-bleed: conteúdo rolável embaixo, header (e a
@@ -500,14 +480,17 @@ public final class NativeMainActivity extends Activity {
             // Sangra até as bordas, alinhando logo/avatar com as rails.
             overlayParams.leftMargin=-dp(12);overlayParams.rightMargin=-dp(12);
             overlay.setPadding(dp(14),dp(8),dp(14),dp(tv?10:14));
-            stage.addView(overlay,overlayParams);
+            stage.setClipChildren(false);stage.setClipToPadding(false);
+            stage.addView(overlay,overlayParams);if(!tv)mobileHomeHeader=overlay;
             root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
         }else{
-            root.addView(header);gap(root,8);
+            if(!tv){header.setBackgroundColor(NativeWebLayout.CHROME);}
+            root.addView(header);gap(root,tv?8:5);
             if(tv){root.addView(nav);gap(root,8);}
             root.addView(mainArea,new LinearLayout.LayoutParams(-1,0,1));
         }
-        if(!tv){gap(root,8);root.addView(nav);}
+        if(!tv){LinearLayout.LayoutParams bar=new LinearLayout.LayoutParams(-1,-2);
+            bar.leftMargin=-dp(contentPad());bar.rightMargin=-dp(contentPad());root.addView(nav,bar);}
         if(tv&&activeNav>=0)nav.getChildAt(activeNav).requestFocus();
     }
     private void switchTab(String next){if(session==null)return;collectionOpen=false;generation++;busy=false;if(!"home".equals(next))main.removeCallbacks(heroTick);if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;pageStack.clear();categories=new JSONArray();}showShell();load();}
@@ -552,21 +535,25 @@ public final class NativeMainActivity extends Activity {
     /** Menu do avatar (header so busca+avatar): trocar/gerenciar
      *  perfis e Configuracoes continuam a um toque, sem botao extra. */
     private void avatarMenu(String profileLabel){
-        String[] options={"Minha lista","Trocar perfil","Gerenciar perfis","Configurações"};
-        new AlertDialog.Builder(this).setTitle("Perfil · "+profileLabel)
-            .setItems(options,(d,w)->{
-                if(w==0)switchTab("mylist");
-                else if(w==1)profileDialog();
-                else if(w==2)manageProfiles();
-                else settings();})
-            .setNegativeButton("Voltar",null).show();}
+        Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box=linear(LinearLayout.VERTICAL);padding(box,16);box.setBackground(bg(NativeWebLayout.SHEET,EDGE,24));
+        box.addView(text("Perfil · "+profileLabel,22,WHITE,true));gap(box,12);
+        settingsRow(box,dialog,"Minha lista","Filmes e séries salvos",()->switchTab("mylist"));
+        settingsRow(box,dialog,"Favoritos","Títulos e canais favoritos",()->cloudCollection("favorite","Favoritos"));
+        settingsRow(box,dialog,"Vistos por último","Continuar assistindo",()->cloudCollection("progress","Vistos por último"));
+        settingsRow(box,dialog,"Trocar perfil",null,this::profileDialog);
+        settingsRow(box,dialog,"Gerenciar perfis",null,this::manageProfiles);
+        settingsRow(box,dialog,"Configurações",null,this::settings);
+        box.addView(button("Voltar",false,dialog::dismiss));
+        dialog.setContentView(box);dialog.show();if(dialog.getWindow()!=null){
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dialog.getWindow().setGravity(tv?Gravity.CENTER:Gravity.BOTTOM);
+            dialog.getWindow().setLayout(Math.min(dp(600),getResources().getDisplayMetrics().widthPixels),-2);}
+    }
+    private static final int[] AVATAR_COLORS={0xff7442ba,0xff286f9b,0xffad4279,0xff258678,0xffaa6a28,0xff5a58b6};
+    private static final String[] AVATAR_ICONS={"✦","●","◆","▲","♥","★"};
     private GradientDrawable avatarBg(int avatar,boolean focused,boolean last){
-        int[][] palette={{0xff6338a7,0xffa775f4},{0xff1d4e89,0xff4fa3e3},{0xff7a2e5a,0xffe35d9c},
-            {0xff14532d,0xff4ade80},{0xff7c2d12,0xfff59e0b},{0xff164e63,0xff22d3ee},
-            {0xff581c87,0xffc084fc},{0xff713f12,0xfffacc15}};
-        int[] pair=palette[Math.abs(avatar)%palette.length];
-        GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,pair);
-        d.setCornerRadius(dp(28));
+        GradientDrawable d=bg(AVATAR_COLORS[Math.abs(avatar)%AVATAR_COLORS.length],0,18);
         if(focused)d.setStroke(dp(3),WHITE);
         else if(last)d.setStroke(dp(3),PURPLE);
         else d.setStroke(dp(1),0x66504063);
@@ -575,7 +562,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout cell=linear(LinearLayout.VERTICAL);cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setFocusable(true);cell.setClickable(true);if(tv)cell.setFocusableInTouchMode(true);
         cell.setContentDescription("Perfil "+name+(last?", último utilizado":""));
-        TextView art=text(name.isEmpty()?"?":name.substring(0,1).toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),tv?56:48,WHITE,true);
+        TextView art=text(AVATAR_ICONS[Math.abs(avatar)%AVATAR_ICONS.length],tv?48:38,WHITE,true);
         art.setGravity(Gravity.CENTER);art.setIncludeFontPadding(false);
         StateListDrawable states=new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_focused},avatarBg(avatar,true,last));
@@ -661,11 +648,11 @@ public final class NativeMainActivity extends Activity {
         logo.setText(logoText);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));
         logo.setGravity(Gravity.CENTER);logo.setSingleLine(true);logo.setIncludeFontPadding(false);
         box.addView(logo,new LinearLayout.LayoutParams(-1,-2));gap(box,tv?26:34);
-        TextView title=text("Quem vai assistir?",tv?40:32,WHITE,true);
+        TextView title=text("Quem vai assistir?",tv?36:26,WHITE,true);
         title.setGravity(Gravity.CENTER);box.addView(title,new LinearLayout.LayoutParams(-1,-2));gap(box,8);
-        TextView subtitle=text("Cada perfil tem seu \"Continuar\" e seus favoritos.",tv?17:15,MUTED,false);
+        TextView subtitle=text("Cada perfil tem seus favoritos e seu progresso neste aparelho.",tv?17:14,MUTED,false);
         subtitle.setGravity(Gravity.CENTER);box.addView(subtitle,new LinearLayout.LayoutParams(-1,-2));
-        gap(box,tv?34:40);
+        gap(box,tv?28:22);
         pickerSignature=profilesSignature(profiles);
         if(profiles==null&&"error".equals(pickerNote)){
             TextView error=text("Não foi possível carregar os perfis agora. Nenhum perfil foi alterado.",15,MUTED,false);
@@ -711,8 +698,11 @@ public final class NativeMainActivity extends Activity {
             }
             box.addView(row,new LinearLayout.LayoutParams(-1,-2));
         }
-        gap(box,tv?26:30);
-        Button manage=outlineButton("✎  Gerenciar perfis",this::manageProfiles);
+        gap(box,tv?18:20);
+        final String preferred=profiles.names.containsKey(last)?last:ids.get(0);
+        Button enter=button("▶ ENTRAR AGORA",true,()->chooseProfile(preferred,false));
+        box.addView(enter,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-48)),dp(48)));gap(box,8);
+        Button manage=outlineButton("Gerenciar perfis",this::manageProfiles);
         box.addView(manage,new LinearLayout.LayoutParams(Math.min(dp(560),dp(widthDp()-48)),dp(58)));
         if(!pickerNote.isEmpty()&&!"error".equals(pickerNote)){
             gap(box,16);TextView note=text(pickerNote,13,MUTED,false);
@@ -748,7 +738,10 @@ public final class NativeMainActivity extends Activity {
     private void settingsRow(LinearLayout box,Dialog dialog,String title,String subtitle,Runnable action){
         LinearLayout row=linear(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);
         row.setFocusable(true);row.setClickable(true);row.setFocusableInTouchMode(tv);
-        row.setBackground(selectable(false));padding(row,12);
+        row.setBackground(bg(PANEL,EDGE,12));padding(row,11);
+        String symbol=title.contains("lista")?"category":title.contains("histórico")?"close":title.contains("perfil")||title.contains("Perfil")?"profile":title.contains("Favorito")?"heart":title.contains("Player")||title.contains("buffer")?"settings":title.contains("Sair")?"back":"info";
+        ImageView leading=glyph(symbol,PURPLE);LinearLayout.LayoutParams leadP=new LinearLayout.LayoutParams(dp(24),dp(24));leadP.rightMargin=dp(12);row.addView(leading,leadP);
+        row.setOnFocusChangeListener((v,f)->row.setBackground(f?selectable(false):bg(PANEL,EDGE,12)));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
         TextView name=text(title,16,WHITE,true);name.setMaxLines(1);
         name.setEllipsize(TextUtils.TruncateAt.END);copy.addView(name);
@@ -761,44 +754,136 @@ public final class NativeMainActivity extends Activity {
         row.addView(chevron);
         row.setContentDescription(subtitle==null||subtitle.isEmpty()?title:title+", "+subtitle);
         row.setOnClickListener(v->{dialog.dismiss();action.run();});
-        box.addView(row,new LinearLayout.LayoutParams(-1,-2));gap(box,8);
+        row.setMinimumHeight(dp(52));box.addView(row,new LinearLayout.LayoutParams(-1,-2));gap(box,6);
     }
     private void settingsSection(LinearLayout box,String title){
-        gap(box,6);box.addView(text(title,13,PURPLE,true));gap(box,8);
+        gap(box,10);box.addView(text(title,14,WHITE,true));gap(box,6);
+    }
+    private boolean layoutTv(){if(session==null)return isTv();String choice=playbackPrefs().get("screen","auto");return "tv".equals(choice)||("auto".equals(choice)&&isTv());}
+    private NativePlaybackPrefs playbackPrefs(){return new NativePlaybackPrefs(this,session==null?"preview":session.code,profile);}
+    private String formatExpiry(long value){return value<=0?"Não informada":new java.text.SimpleDateFormat("dd/MM/yyyy",java.util.Locale.forLanguageTag("pt-BR")).format(new java.util.Date(value*1000));}
+    private void settingsFact(LinearLayout box,String title,String value){
+        LinearLayout row=linear(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(text(title,12,MUTED,false),new LinearLayout.LayoutParams(0,-2,1));
+        TextView data=text(value,13,WHITE,true);data.setGravity(Gravity.END);data.setMaxLines(2);
+        row.addView(data,new LinearLayout.LayoutParams(0,-2,1));row.setPadding(0,dp(7),0,dp(7));box.addView(row);
+    }
+    private Dialog sheet(String title,LinearLayout box,int maxWidth){
+        Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
+        box.setBackground(bg(NativeWebLayout.SHEET,EDGE,22));padding(box,16);
+        if(title!=null&&!title.isEmpty()){box.addView(text(title,22,WHITE,true));gap(box,12);}
+        scroll.addView(box);d.setContentView(scroll);
+        return d;
+    }
+    private void displaySheet(Dialog dialog,int maxWidth){
+        dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dialog.getWindow().setGravity(tv?Gravity.CENTER:Gravity.BOTTOM);
+            dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels,dp(maxWidth)),Math.min(getResources().getDisplayMetrics().heightPixels-dp(36),dp(780)));}
     }
     private void settings(){
         final NativeApi.Session s=session;if(s==null)return;
-        Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        ScrollView scroll=new ScrollView(this);LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(18),dp(18),dp(18),dp(18));box.setBackground(bg(PANEL,EDGE,20));scroll.addView(box);
-        LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(text("WhoVision",18,PURPLE,true));
-        TextView gear=text("  ·  Configurações",22,WHITE,true);
-        head.addView(gear,new LinearLayout.LayoutParams(0,-2,1));
-        box.addView(head);gap(box,12);
-        LinearLayout card=linear(LinearLayout.VERTICAL);
-        card.setBackground(bg(BG,EDGE,16));padding(card,14);
+        LinearLayout box=linear(LinearLayout.VERTICAL);Dialog dialog=sheet("Configurações",box,600);
         String profileName=profiles==null?"Perfil principal":profiles.names.get(profile);
-        card.addView(text(profileName==null||profileName.isEmpty()?"Perfil principal":profileName,18,WHITE,true));
-        gap(card,4);
-        card.addView(text("MAC: "+mac,14,MUTED,false));
-        if(s.expires>0)card.addView(text("Licença válida até "+new java.text.SimpleDateFormat("dd/MM/yyyy",java.util.Locale.forLanguageTag("pt-BR")).format(new java.util.Date(s.expires*1000)),15,PURPLE,true));
+        if(profileName!=null)box.addView(text(profileName,13,MUTED,false));gap(box,6);
+        LinearLayout card=linear(LinearLayout.VERTICAL);card.setBackground(bg(PANEL,EDGE,14));padding(card,14);
+        card.addView(text("ASSINATURA",11,MUTED,true));gap(card,4);card.addView(text("● Ativo",20,0xff8ee4ab,true));
+        long remaining=s.expires>0?Math.max(0,(s.expires-System.currentTimeMillis()/1000+86399)/86400):0;
+        card.addView(text(s.expires>0?"Válido até "+formatExpiry(s.expires)+" · "+remaining+" dias restantes":"Validade não informada",13,MUTED,false));gap(card,6);
+        settingsFact(card,"Licença WhoVision",formatExpiry(s.expires));
+        TextView listExpiry=text("Validade da lista · Consultando…",12,MUTED,false);card.addView(listExpiry);
+        settingsFact(card,"Catálogo","xtream".equals(s.mode)?"Xtream · sob demanda":"M3U indexada");
+        settingsFact(card,"Provedor do aplicativo","WhoVision");
+        settingsFact(card,"Este aparelho",mac);
+        settingsFact(card,"Versão do player","WhoVision · Media3 nativo");
         box.addView(card);
-        settingsSection(box,"PERFIL");
-        settingsRow(box,dialog,"Trocar perfil",profiles==null?"Perfis na nuvem":profiles.names.get(profile),this::profileDialog);
+        if(previewTestTransport==null)detailsIo.submit(()->{try{String expiry=api.playlistExpiry(s,mac);
+            main.post(()->{if(dialog.isShowing()&&session==s)listExpiry.setText("Validade da lista · "+(expiry.isEmpty()?"Não informada":expiry));});}
+            catch(Exception ignored){main.post(()->{if(dialog.isShowing())listExpiry.setText("Validade da lista · Não informada");});}});
+        else listExpiry.setText("Validade da lista · Não informada");
+        settingsSection(box,"Lista");
+        settingsRow(box,dialog,"Atualizar lista",refreshingPlaylist?"Atualização em andamento":"Recarregar conteúdo do provedor",this::refreshSelectedPlaylist);
+        settingsRow(box,dialog,"Minhas listas","Alternar listas vinculadas",this::playlistDialog);
+        settingsRow(box,dialog,"Sair desta lista","Desconectar a lista atual",this::confirmDetach);
+        settingsSection(box,"Perfil");
+        settingsRow(box,dialog,"Trocar de perfil",profileName,this::profileDialog);
         settingsRow(box,dialog,"Gerenciar perfis","Criar, editar ou excluir",this::manageProfiles);
-        settingsRow(box,dialog,"Minha lista","Favoritos e continuar assistindo",()->switchTab("mylist"));
-        settingsRow(box,dialog,"Favoritos",null,()->cloudCollection("favorite","Favoritos"));
-        settingsRow(box,dialog,"Continuar assistindo",null,()->cloudCollection("progress","Continuar assistindo"));
-        settingsSection(box,"LISTA AUTORIZADA");
-        settingsRow(box,dialog,"Minhas listas","Alternar entre listas vinculadas",this::playlistDialog);
-        settingsRow(box,dialog,"Atualizar lista",refreshingPlaylist?"Atualização em andamento":"Atualizar pelo servidor, mantendo o catálogo atual até concluir",this::refreshSelectedPlaylist);
-        settingsSection(box,"SEGURANÇA");
-        settingsRow(box,dialog,"Controle dos pais","Configurar a senha real no servidor",this::parentalSettings);
-        settingsRow(box,dialog,"Código de recuperação","Código de uso único para este aparelho",this::recoveryPrepareDialog);
-        settingsRow(box,dialog,"Encerrar sessão local","Não remove a licença ou a lista",this::logoutLocal);
-        box.addView(button("Voltar",false,dialog::dismiss),new LinearLayout.LayoutParams(-1,dp(52)));
-        dialog.setContentView(scroll);dialog.show();
-        if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(28),dp(660)),Math.min(getResources().getDisplayMetrics().heightPixels-dp(50),dp(720)));}
+        settingsRow(box,dialog,"Limpar histórico","Continuar assistindo da lista atual",this::clearHistory);
+        settingsSection(box,"Segurança");
+        settingsRow(box,dialog,"Controle dos pais","Senha para conteúdo adulto",this::parentalSettings);
+        settingsSection(box,"Reprodução");
+        settingsRow(box,dialog,"Player e buffer",NativePlaybackPrefs.label(playbackPrefs().buffer()),this::playerSettings);
+        settingsRow(box,dialog,"Modo de buffer",("auto".equals(playbackPrefs().liveMode())?"Automático · ":"Manual · ")+NativePlaybackPrefs.label(playbackPrefs().effective(true)),this::bufferSettings);
+        if(isTv()||tv){
+            settingsRow(box,dialog,"Modo da tela",screenLabel(playbackPrefs().get("screen","auto")),this::screenSettings);
+            settingsSection(box,"Desempenho");
+            settingsRow(box,dialog,"Modo desempenho",playbackPrefs().enabled("performance")?"Ativado · destaques sem rotação automática":"Desativado",()->{NativePlaybackPrefs p=playbackPrefs();p.setEnabled("performance",!p.enabled("performance"));if(p.enabled("performance"))main.removeCallbacks(heroTick);else if("home".equals(tab))main.postDelayed(heroTick,6000);settings();});
+        }
+        settingsSection(box,"Aplicativo");
+        settingsRow(box,dialog,"Recarregar aplicativo","Atualizar a sessão e o catálogo",()->{clearCatalogCache();verifySession();showShell();load();});
+        settingsRow(box,dialog,"Informações técnicas","Versão e motor de reprodução",()->new AlertDialog.Builder(this).setTitle("Informações técnicas").setMessage("WhoVision "+BuildConfig.VERSION_NAME+"\\nAndroid "+Build.VERSION.RELEASE+"\\nMedia3 · nativo\\n"+(tv?"TV / controle remoto":"Celular / toque")).setPositiveButton("Voltar",null).show());
+        settingsRow(box,dialog,"Código de recuperação Android","Guardar acesso antes de limpar os dados",this::recoveryPrepareDialog);
+        settingsRow(box,dialog,"Sair da conta","Encerrar sessão local sem remover a licença",this::logoutLocal);
+        box.addView(button("Voltar",false,dialog::dismiss),new LinearLayout.LayoutParams(-1,dp(48)));
+        displaySheet(dialog,600);
+    }
+    private String screenLabel(String mode){return "tv".equals(mode)?"TV":"touch".equals(mode)?"Celular":"Automático";}
+    private void screenSettings(){
+        NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Modo da tela",box,500);
+        box.addView(text("Automático adapta a interface à tela. Esta escolha não força a rotação.",13,MUTED,false));gap(box,8);
+        for(String choice:new String[]{"auto","touch","tv"}){boolean on=choice.equals(prefs.get("screen","auto"));box.addView(button(screenLabel(choice)+(on?" ✓":""),on,()->{prefs.set("screen",choice);d.dismiss();showShell();load();}));gap(box,6);}
+        displaySheet(d,500);
+    }
+    private void confirmDetach(){
+        final NativeApi.Session s=session;if(s==null)return;
+        new AlertDialog.Builder(this).setTitle("Sair desta lista?")
+            .setMessage("A TV e a licença continuam ativas. Depois é só entrar com outra lista.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Sair da lista",(d,w)->settingRequest(s,()->{api.detachPlaylist(s);return true;},ok->logoutLocal())).show();
+    }
+    private void clearHistory(){
+        final NativeApi.Session s=session;final String pid=profile;if(s==null)return;
+        new AlertDialog.Builder(this).setTitle("Limpar histórico").setMessage("Apagar Continuar assistindo do perfil atual nesta lista? Seus favoritos e Minha lista serão preservados.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Limpar histórico",(d,w)->settingRequest(s,()->{
+                NativeProfiles latest=new NativeProfiles(api.profileCloud(s,null));
+                for(int page=0;page<80;page++){
+                    JSONArray batch=new JSONArray();
+                    for(int n=0;n<latest.records.length()&&batch.length()<25;n++){JSONObject record=latest.records.optJSONObject(n);
+                        if(record==null||!"progress".equals(record.optString("kind"))||!pid.equals(record.optString("profile"))||record.optJSONObject("value")==null)continue;
+                        String key=record.optString("key");if(key.isEmpty())continue;
+                        batch.put(NativeApi.json("kind","progress","profile",pid,"key",key,"value",JSONObject.NULL,"base_updated_at",record.optLong("updated_at")));
+                    }
+                    if(batch.length()==0)return latest;
+                    JSONObject result=api.profileCloud(s,NativeApi.json("version",s.revision,"account",latest.account,"changes",batch));
+                    NativeProfiles.requireNoConflict(result);latest=new NativeProfiles(result);
+                }
+                throw new java.io.IOException("Histórico muito grande; repita para continuar");
+            },fresh->{profiles=fresh;Toast.makeText(this,"Histórico limpo",Toast.LENGTH_SHORT).show();load();})).show();
+    }
+    private void playerSettings(){
+        NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Player e buffer",box,540);
+        settingsRow(box,d,"Buffer",NativePlaybackPrefs.label(prefs.buffer()),()->chooseBuffer(false));
+        settingsRow(box,d,"Enquadramento do ao vivo",prefs.cover()?"Preencher tela":"Imagem completa",()->{prefs.set("fit",prefs.cover()?"contain":"cover");playerSettings();});
+        settingsRow(box,d,"Tempo de abertura",prefs.timing()?"Mostrar":"Não mostrar",()->{prefs.setEnabled("timing",!prefs.timing());playerSettings();});
+        settingsRow(box,d,"Maratona inteligente",prefs.marathon()?"Ativada · próximo episódio":"Desativada",()->{prefs.setEnabled("marathon",!prefs.marathon());playerSettings();});
+        box.addView(text("Motor nativo Media3. As alterações de buffer entram na próxima abertura.",12,MUTED,false));gap(box,8);
+        box.addView(button("Voltar",false,()->{d.dismiss();settings();}));displaySheet(d,540);
+    }
+    private void chooseBuffer(boolean live){
+        NativePlaybackPrefs prefs=playbackPrefs();String[] modes={"fast","normal","stable"};String current=live?prefs.liveManual():prefs.buffer();
+        LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet(live?"Perfil manual":"Buffer",box,500);
+        for(String mode:modes){box.addView(button(NativePlaybackPrefs.label(mode)+(mode.equals(current)?" ✓":""),mode.equals(current),()->{
+            prefs.set(live?"liveManual":"buffer",mode);d.dismiss();if(live)bufferSettings();else playerSettings();}),new LinearLayout.LayoutParams(-1,dp(48)));gap(box,6);}
+        displaySheet(d,500);
+    }
+    private void bufferSettings(){
+        final NativeApi.Session s=session;if(s==null)return;
+        NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Modo de buffer",box,540);
+        box.addView(text(("auto".equals(prefs.liveMode())?"Automático · ":"Manual · ")+NativePlaybackPrefs.label(prefs.effective(true))+" · aplicado na próxima abertura",14,MUTED,false));gap(box,10);
+        for(String mode:new String[]{"auto","manual"})box.addView(button(("auto".equals(mode)?"Automático (Recomendado)":"Manual")+(mode.equals(prefs.liveMode())?" ✓":""),mode.equals(prefs.liveMode()),()->{prefs.set("liveMode",mode);d.dismiss();bufferSettings();}));
+        if("manual".equals(prefs.liveMode()))settingsRow(box,d,"Perfil de buffer",NativePlaybackPrefs.label(prefs.liveManual()),()->chooseBuffer(true));
+        Button measure=button("Reavaliar conexão",false,()->{d.dismiss();settingRequest(s,()->api.networkProbe(s),result->{
+            prefs.recordProbe(result[0],result[1]);Toast.makeText(this,Math.round(result[0])+" Mbps medidos",Toast.LENGTH_LONG).show();bufferSettings();});});
+        box.addView(measure);box.addView(button("Voltar",false,()->{d.dismiss();settings();}));displaySheet(d,540);
     }
     private void logoutLocal(){
         final NativeApi.Session prev=session;final String p=profile;if(prev==null)return;
@@ -817,13 +902,30 @@ public final class NativeMainActivity extends Activity {
     }
     private void editProfile(NativeApi.Session s,NativeProfiles snapshot,String id){
         if(session!=s)return;final String key=id==null?"p"+UUID.randomUUID().toString().replace("-",""):id;
-        LinearLayout box=linear(LinearLayout.VERTICAL);padding(box,12);EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Nome do perfil");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(24)});if(id!=null)name.setText(snapshot.names.get(id));box.addView(name);
-        Spinner avatar=new Spinner(this);String[] avatars=new String[32];for(int n=0;n<avatars.length;n++)avatars[n]="Avatar "+(n+1);ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,avatars);avatar.setAdapter(adapter);Integer saved=snapshot.avatars.get(key);avatar.setSelection(saved==null?0:saved);box.addView(avatar);
-        AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle(id==null?"Novo perfil":"Editar perfil").setView(box).setNegativeButton("Cancelar",null);
-        b.setPositiveButton("Salvar",(d,w)->{});if(id!=null&&!id.equals("principal"))b.setNeutralButton("Excluir",(d,w)->new AlertDialog.Builder(this).setTitle("Excluir perfil?")
-            .setMessage("O perfil e seu histórico serão removidos da conta sincronizada nos demais aparelhos. A licença e as listas não serão alteradas.")
-            .setPositiveButton("Excluir perfil",(dd,ww)->saveProfile(s,snapshot,key,"",0,true)).setNegativeButton("Cancelar",null).show());
-        AlertDialog dialog=b.create();dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Informe o nome");return;}dialog.dismiss();saveProfile(s,snapshot,key,value,avatar.getSelectedItemPosition(),false);});
+        LinearLayout box=linear(LinearLayout.VERTICAL);Dialog dialog=sheet(id==null?"Novo perfil":"Editar perfil",box,520);
+        box.addView(text("Nome do perfil",13,MUTED,true));gap(box,4);
+        EditText name=loginField("Nome do perfil",false);name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(24)});
+        if(id!=null)name.setText(snapshot.names.get(id));box.addView(name,new LinearLayout.LayoutParams(-1,dp(48)));
+        gap(box,14);box.addView(text("Escolha um avatar",14,WHITE,true));gap(box,10);
+        Integer saved=snapshot.avatars.get(key);final int[] selected={saved==null?0:saved%AVATAR_COLORS.length};
+        java.util.List<Button> choices=new java.util.ArrayList<>();
+        for(int from=0;from<AVATAR_COLORS.length;from+=3){LinearLayout row=linear(LinearLayout.HORIZONTAL);
+            for(int k=from;k<Math.min(from+3,AVATAR_COLORS.length);k++){final int index=k;
+                Button choice=button(AVATAR_ICONS[index],false,()->{});choice.setTextSize(28);
+                choice.setContentDescription("Avatar "+(index+1));choice.setBackground(avatarBg(index,false,index==selected[0]));
+                choice.setOnFocusChangeListener((v,f)->choice.setBackground(avatarBg(index,f,index==selected[0])));
+                choice.setOnClickListener(v->{selected[0]=index;for(int n=0;n<choices.size();n++)choices.get(n).setBackground(avatarBg(n,choices.get(n).hasFocus(),n==index));});
+                choices.add(choice);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(70),1);lp.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(choice,lp);}
+            box.addView(row);}
+        gap(box,14);LinearLayout actions=linear(LinearLayout.HORIZONTAL);
+        Button cancel=button("Cancelar",false,dialog::dismiss);actions.addView(cancel,new LinearLayout.LayoutParams(0,dp(48),1));
+        Button save=button("Salvar",true,()->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Informe o nome");return;}dialog.dismiss();saveProfile(s,snapshot,key,value,selected[0],false);});
+        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(0,dp(48),1);sp.leftMargin=dp(8);actions.addView(save,sp);box.addView(actions);
+        if(id!=null&&!id.equals("principal")){gap(box,8);box.addView(button("Excluir perfil",false,()->new AlertDialog.Builder(this).setTitle("Excluir perfil?")
+            .setMessage("O perfil e seu histórico serão removidos da conta sincronizada. A licença e as listas serão preservadas.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Excluir",(d,w)->{dialog.dismiss();saveProfile(s,snapshot,key,"",0,true);}).show()));}
+        displaySheet(dialog,520);
     }
     private void saveProfile(NativeApi.Session s,NativeProfiles snapshot,String id,String name,int avatar,boolean delete){
         settingRequest(s,()->{JSONObject response=api.profileCloud(s,snapshot.profileChange(s,id,name,avatar,delete));NativeProfiles.requireNoConflict(response);return new NativeProfiles(response);},fresh->{
@@ -850,7 +952,7 @@ public final class NativeMainActivity extends Activity {
         });
     }
     private void applySession(NativeApi.Session next,boolean resetProfile){
-        generation++;busy=false;session=next;refreshingPlaylist=false;clearCatalogCache();profiles=null;if(resetProfile)profile="principal";
+        generation++;busy=false;session=next;reportPlatform(next);refreshingPlaylist=false;clearCatalogCache();profiles=null;if(resetProfile)profile="principal";
         images.scope(next.token+"|"+next.revision+"|"+profile);tab="home";category="";categoryKey="";categoryName="Todos";query="";after=0;if(resetProfile){profileChosen=false;refreshProfiles(true);}else{showShell();load();refreshProfiles(false);}
     }
     private void refreshSelectedPlaylist(){
@@ -1051,24 +1153,31 @@ public final class NativeMainActivity extends Activity {
      *  the active profile, reusing the same cloud collection data as
      *  the settings shortcuts. Covers/progress are real (metadata
      *  enrichment bounded, never invented); every card can be removed. */
+    private boolean inMyList(JSONObject item){return session!=null&&localCollections().contains(session,profile,"later",item);}
+    private void toggleLater(JSONObject item,Runnable after){
+        if(session==null)return;try{boolean saved=localCollections().toggleLater(session,profile,item);
+            Toast.makeText(this,saved?"Adicionado à Minha lista":"Removido da Minha lista",Toast.LENGTH_SHORT).show();
+            if(after!=null)after.run();
+        }catch(Exception e){Toast.makeText(this,"Não foi possível alterar Minha lista.",Toast.LENGTH_LONG).show();}
+    }
     private void loadMyList(){
-        final NativeApi.Session s=session;final String pid=profile;if(s==null)return;
-        mainArea.removeAllViews();gap(mainArea,8);
-        mainArea.addView(text("Minha lista",tv?27:23,WHITE,true));gap(mainArea,8);
-        message=text("Carregando sua lista…",14,MUTED,false);mainArea.addView(message);
-        final int mark=generation;
-        io.submit(()->{try{NativeProfiles fresh=new NativeProfiles(api.profileCloud(s,null));
-            main.post(()->{if(session!=s||!pid.equals(profile)||mark!=generation||!"mylist".equals(tab)||isFinishing())return;
-                profiles=fresh;
-                renderCollection("Minha lista",
-                    fresh.items("favorite",pid,s.parentalUnlocked()),
-                    fresh.items("progress",pid,s.parentalUnlocked()),true);
-            });}catch(Exception e){main.post(()->{if(session==s&&mark==generation&&"mylist".equals(tab)&&!isFinishing()){
-                mainArea.removeAllViews();gap(mainArea,8);
-                mainArea.addView(text("Minha lista",tv?27:23,WHITE,true));gap(mainArea,8);
-                mainArea.addView(text("Não foi possível sincronizar o perfil agora. Confira a conexão e tente novamente.",15,MUTED,false));gap(mainArea,12);
-                mainArea.addView(button("Tentar novamente",true,this::loadMyList),
-                    new LinearLayout.LayoutParams(dp(tv?280:220),dp(52)));}});}});
+        if(session==null)return;final NativeApi.Session s=session;final String pid=profile;
+        JSONArray saved=localCollections().items(s,pid,"later");JSONArray rows=enrichCollection(saved);
+        mainArea.removeAllViews();gap(mainArea,8);mainArea.addView(text("Minha lista",tv?27:26,WHITE,true));gap(mainArea,8);
+        mainArea.addView(text("Perfil: "+(profiles==null?pid:profiles.names.get(pid))+" · Lista atual",13,MUTED,false));gap(mainArea,10);
+        if(rows.length()==0){mainArea.addView(text("Nenhum título salvo para assistir mais tarde.",14,MUTED,false));return;}
+        warmArt(rows);ScrollView scroll=new ScrollView(this);LinearLayout cards=linear(LinearLayout.VERTICAL);scroll.addView(cards);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        int cols=NativeWebLayout.catalogColumns(widthDp(),tv),gapDp=tv?8:10,w=dp(NativeReplicaB.rowCardWidthDp(widthDp()-2*contentPad(),cols,gapDp));
+        for(int n=0;n<rows.length();n+=cols){LinearLayout row=linear(LinearLayout.HORIZONTAL);
+            for(int c=0;c<cols&&n+c<rows.length();c++){
+                JSONObject item=rows.optJSONObject(n+c);if(item==null)continue;
+                LinearLayout holder=linear(LinearLayout.VERTICAL);holder.addView(posterCard(item,w,false));
+                Button remove=button("Remover",false,()->toggleLater(item,this::loadMyList));remove.setContentDescription("Remover "+item.optString("name")+" da Minha lista");holder.addView(remove,new LinearLayout.LayoutParams(-1,dp(44)));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.rightMargin=c<cols-1?dp(gapDp):0;row.addView(holder,lp);}
+            // Preserve column geometry on the final row.
+            for(int c=row.getChildCount();c<cols;c++)row.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+            cards.addView(row);gap(cards,10);}
+        enrichCollectionAsync(rows,null,()->{if(session==s&&pid.equals(profile)&&"mylist".equals(tab))loadMyList();});
     }
     private void cloudCollection(String kind,String title){
         final NativeApi.Session s=session;final String pid=profile;if(s==null)return;
@@ -1243,7 +1352,7 @@ public final class NativeMainActivity extends Activity {
     private void toggleFavorite(JSONObject item){toggleFavorite(item,null);}
     private void toggleFavorite(JSONObject item,Runnable after){
         final NativeApi.Session s=session;final String pid=profile;if(s==null||profiles==null)return;
-        io.submit(()->{try{NativeProfiles current=new NativeProfiles(api.profileCloud(s,null));boolean on=!current.favorite(s,pid,item);JSONObject response=api.profileCloud(s,current.change(s,"favorite",pid,item,on));NativeProfiles.requireNoConflict(response);NativeProfiles fresh=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing()){profiles=fresh;Toast.makeText(this,on?"Adicionado aos favoritos · Minha lista":"Removido dos favoritos",Toast.LENGTH_SHORT).show();if(after!=null)after.run();}});}catch(Exception e){main.post(()->{if(session==s&&!isFinishing())Toast.makeText(this,"Não foi possível sincronizar o favorito.",Toast.LENGTH_LONG).show();});}});
+        io.submit(()->{try{NativeProfiles current=new NativeProfiles(api.profileCloud(s,null));boolean on=!current.favorite(s,pid,item);JSONObject response=api.profileCloud(s,current.change(s,"favorite",pid,item,on));NativeProfiles.requireNoConflict(response);NativeProfiles fresh=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing()){profiles=fresh;Toast.makeText(this,on?"Adicionado aos favoritos":"Removido dos favoritos",Toast.LENGTH_SHORT).show();if(after!=null)after.run();}});}catch(Exception e){main.post(()->{if(session==s&&!isFinishing())Toast.makeText(this,"Não foi possível sincronizar o favorito.",Toast.LENGTH_LONG).show();});}});
     }
     private boolean isFavorite(JSONObject item){try{return profiles!=null&&profiles.favorite(session,profile,item);}catch(Exception e){return false;}}
     private <T>void request(Work<T> work,Done<T> done){final int mark=++generation;busy=true;io.submit(()->{try{T value=work.run();main.post(()->{if(mark!=generation||isFinishing())return;busy=false;done.done(value);});}catch(Exception ex){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;if(ex instanceof NativeApi.ApiError&&(((NativeApi.ApiError)ex).status==401||((NativeApi.ApiError)ex).status==403)){store.clear();session=null;clearCatalogCache();profiles=null;images.clear();showActivation("Sessão expirada. Verifique a ativação.");return;}if(message!=null)message.setText(NativeParity.catalogFailure(tabLabel(tab),ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).status:0,ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));mainArea.addView(button("Tentar novamente",true,this::load));});}});}
@@ -1331,6 +1440,20 @@ public final class NativeMainActivity extends Activity {
         return fetchCatalog(s,family,selected,key,search,page,sortOrder(family));
     }
     private JSONObject fetchCatalog(NativeApi.Session s,String family,String selected,String key,String search,int page,String order)throws Exception{
+        if(family.equals("live")&&("local:recent".equals(selected)||"local:favorite".equals(selected))){
+            JSONArray rows;
+            if("local:recent".equals(selected))rows=localCollections().items(s,profile,"recent_live");
+            else {NativeProfiles fresh=new NativeProfiles(api.profileCloud(s,null));rows=onlyLive(fresh.items("favorite",profile,s.parentalUnlocked()));}
+            JSONArray filtered=new JSONArray();String q=search.toLowerCase(java.util.Locale.ROOT);
+            java.util.List<JSONObject> found=new java.util.ArrayList<>();
+            for(int n=0;n<rows.length();n++){JSONObject item=rows.optJSONObject(n);if(item!=null&&(q.isEmpty()||item.optString("name").toLowerCase(java.util.Locale.ROOT).contains(q)))found.add(item);}
+            if("az".equals(order)||"za".equals(order))java.util.Collections.sort(found,(x,y)->("za".equals(order)?-1:1)*x.optString("name").compareToIgnoreCase(y.optString("name")));
+            int from=Math.min(Math.max(0,page),found.size()),to=Math.min(from+36,found.size());
+            for(int n=from;n<to;n++)filtered.put(found.get(n));
+            JSONObject result=NativeApi.json("items",filtered,"total",found.size(),"count",filtered.length(),"categories",api.liveCategories(s));
+            if(to<found.size())result.put("next",to);
+            return result;
+        }
         if(family.equals("live")){
             // Page and categories in parallel (was two sequential trips).
             java.util.concurrent.Future<JSONArray> cats=catalogIo.submit(()->api.liveCategories(s));
@@ -1438,6 +1561,14 @@ public final class NativeMainActivity extends Activity {
         scroll.setClipToPadding(false);scroll.setClipChildren(false);
         LinearLayout sections=linear(LinearLayout.VERTICAL);sections.setClipChildren(false);
         scroll.addView(sections);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
+        if(!tv&&mobileHomeHeader!=null){LinearLayout cap=mobileHomeHeader;
+            scroll.getViewTreeObserver().addOnScrollChangedListener(()->{
+                if(cap!=mobileHomeHeader)return;
+                if(scroll.getScrollY()>dp(20))cap.setBackgroundColor(NativeWebLayout.CHROME);
+                else cap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0xe809090d,0x2e09090d,0x0009090d}));
+            });
+        }
         JSONArray movies=NativeApi.ranked(payload[0],"top","movie"),series=NativeApi.ranked(payload[1],"top","series");
         // Home parity (layout anterior): Hero real + Top 10 Filmes E
         // Top 10 Séries simultâneos, Continue só com capa/título reais.
@@ -1511,7 +1642,7 @@ public final class NativeMainActivity extends Activity {
         sections.addView(heroHolder,bleed);gap(sections,14);
         renderHero();
         main.removeCallbacks(heroTick);
-        if(heroItems.size()>1)main.postDelayed(heroTick,6000);
+        if(heroItems.size()>1&&!playbackPrefs().enabled("performance"))main.postDelayed(heroTick,6000);
     }
     /** Rebuilds the hero (carousel/favorite) without dropping D-pad
      *  focus on the floor: the tagged control regains focus. */
@@ -1538,8 +1669,9 @@ public final class NativeMainActivity extends Activity {
         GradientDrawable cinema=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{0xff2a1745,0xff120a20,BG});
         hero.setBackground(cinema);hero.setClipChildren(true);
-        int heroHeight=dp(NativeParity.heroArtHeightDp(widthDp(),
-            getResources().getConfiguration().screenHeightDp,tv));
+        int heroDp=tv?NativeParity.heroArtHeightDp(widthDp(),getResources().getConfiguration().screenHeightDp,true):
+            NativeWebLayout.mobileHeroHeight(widthDp(),getResources().getConfiguration().screenHeightDp);
+        int heroHeight=dp(heroDp);
         // Arte INTEIRA sem crop e sem deslocamento (v18): backdrop
         // real em caixa full-bleed 16:9 ancorada no topo com
         // FIT_CENTER; sem backdrop, a capa 2:3 entra inteira na
@@ -1551,22 +1683,21 @@ public final class NativeMainActivity extends Activity {
         ImageView backdrop=new ImageView(this);
         backdrop.setContentDescription(null);
         android.widget.FrameLayout.LayoutParams artParams;
-        backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        artParams=new android.widget.FrameLayout.LayoutParams(-1,
-            dp(NativeParity.heroArtBoxHeightDp(widthDp(),
-                NativeParity.heroArtHeightDp(widthDp(),
-                    getResources().getConfiguration().screenHeightDp,tv))));
+        // Web uses object-fit: cover on a real wide backdrop; preserve
+        // a poster-only fallback without stretching or wrong proportions.
+        backdrop.setScaleType(backdropArt.isEmpty()?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
+        artParams=new android.widget.FrameLayout.LayoutParams(-1,heroHeight);
         images.show(backdrop,backdropArt.isEmpty()?art(item,true):backdropArt);
         artParams.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
         hero.addView(backdrop,artParams);
         View scrim=new View(this);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0x73090510,0x00090510,0x00090510,0x8c090510,0xff090910}));
+            new int[]{0xad070910,0x00070910,0x1f070910,0xde070910,BG}));
         hero.addView(scrim,new android.widget.FrameLayout.LayoutParams(-1,-1));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
         int sidePad=tv?42:18;
         // Topo livre para o overlay logo/busca/avatar (+nav na TV).
-        copy.setPadding(dp(sidePad),dp(tv?132:72),dp(sidePad),dp(14));
+        copy.setPadding(dp(sidePad),dp(tv?132:58),dp(sidePad),dp(12));
         copy.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));
         // Badge do rank real + chip Filme/Série, logo acima do título.
         LinearLayout badgeRow=linear(LinearLayout.HORIZONTAL);
@@ -1588,7 +1719,7 @@ public final class NativeMainActivity extends Activity {
         badgeRow.addView(kindChip,chipParams);
         copy.addView(badgeRow);
         gap(copy,10);
-        TextView title=text(item.optString("name"),tv?48:34,WHITE,true);
+        TextView title=text(item.optString("name"),tv?42:widthDp()<350?26:30,WHITE,true);
         title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
         title.setIncludeFontPadding(false);copy.addView(title);
         String category=item.optString("category_name",item.optString("group","")).trim();
@@ -1611,23 +1742,23 @@ public final class NativeMainActivity extends Activity {
         watch.setTag("heroWatch");watch.setId(heroWatchId);watch.setSingleLine(true);
         watch.setEllipsize(TextUtils.TruncateAt.END);
         watch.setTextSize(tv?18:15);
-        actions.addView(watch,new LinearLayout.LayoutParams(0,dp(54),3));
-        LinearLayout.LayoutParams infoParams=new LinearLayout.LayoutParams(0,dp(54),2);
+        watch.setBackground(circleButton(true));
+        actions.addView(watch,new LinearLayout.LayoutParams(0,dp(48),1));
+        LinearLayout.LayoutParams infoParams=new LinearLayout.LayoutParams(dp(tv?56:44),dp(48));
         infoParams.leftMargin=dp(9);
-        Button info=button("Detalhes",false,()->details(item));
+        ImageButton info=iconButton("info","Detalhes",false,()->details(item));
         info.setTag("heroInfo");info.setId(heroInfoId);
         info.setContentDescription("Mais informações sobre "+item.optString("name"));
-        info.setTextSize(tv?17:14);info.setSingleLine(true);
         actions.addView(info,infoParams);
         boolean favorite=isFavorite(item);
-        Button heart=button(favorite?"♥":"♡",favorite,()->{
+        ImageButton heart=iconButton(favorite?"heart_on":"heart","Favoritar",favorite,()->{
             heroPausedUntil=System.currentTimeMillis()+15000;
             if(profiles==null){Toast.makeText(this,
                 "Perfis na nuvem indisponíveis agora; favorito não sincronizado.",
                 Toast.LENGTH_LONG).show();return;}
             toggleFavorite(item,()->renderHeroKeepingFocus("heroHeart"));});
         heart.setTag("heroHeart");heart.setId(heroHeartId);
-        heart.setTextSize(20);heart.setPadding(0,0,0,0);
+        heart.setPadding(dp(10),dp(10),dp(10),dp(10));
         StateListDrawable heartBg=new StateListDrawable();
         GradientDrawable heartFocus=bg(0xff422668,WHITE,999);heartFocus.setStroke(dp(tv?3:2),WHITE);
         heartBg.addState(new int[]{android.R.attr.state_focused},heartFocus);
@@ -1637,7 +1768,7 @@ public final class NativeMainActivity extends Activity {
         heart.setBackground(heartBg);
         heart.setContentDescription(favorite
             ?"Remover dos favoritos · Minha lista":"Favoritar · adicionar à Minha lista");
-        LinearLayout.LayoutParams heartParams=new LinearLayout.LayoutParams(dp(54),dp(54));
+        LinearLayout.LayoutParams heartParams=new LinearLayout.LayoutParams(dp(tv?56:44),dp(48));
         heartParams.leftMargin=dp(9);actions.addView(heart,heartParams);
         copy.addView(actions);
         if(heroItems.size()>1){
@@ -1645,8 +1776,10 @@ public final class NativeMainActivity extends Activity {
             LinearLayout dots=linear(LinearLayout.HORIZONTAL);
             dots.setGravity(Gravity.CENTER);
             for(int i=0;i<heroItems.size();i++){final int index=i;
-                TextView dot=text(i==heroIndex?"●":"○",i==heroIndex?14:11,
-                    i==heroIndex?PURPLE:0xffcfc4e8,true);
+                TextView dot=text("",12,WHITE,true);
+                android.graphics.drawable.GradientDrawable indicator=bg(i==heroIndex?0xffe5d5ff:0xff8f94a8,0,999);
+                indicator.setSize(dp(i==heroIndex?18:6),dp(6));indicator.setBounds(0,0,dp(i==heroIndex?18:6),dp(6));
+                dot.setCompoundDrawables(null,null,null,indicator);
                 dot.setGravity(Gravity.CENTER);dot.setFocusable(true);dot.setClickable(true);
                 if(tv)dot.setFocusableInTouchMode(true);
                 dot.setTag("heroDot"+i);dot.setId(heroDotIds[i]);
@@ -1660,7 +1793,7 @@ public final class NativeMainActivity extends Activity {
                 dot.setOnClickListener(v->{heroIndex=index;
                     heroPausedUntil=System.currentTimeMillis()+15000;
                     renderHeroKeepingFocus("heroDot"+index);});
-                dots.addView(dot);}
+                dots.addView(dot,new LinearLayout.LayoutParams(dp(i==heroIndex?25:19),dp(28)));}
             copy.addView(dots);
         }
         hero.addView(copy,new android.widget.FrameLayout.LayoutParams(-1,-1));
@@ -1849,7 +1982,7 @@ public final class NativeMainActivity extends Activity {
         View accent=new View(this);accent.setBackground(bg(PURPLE,0,2));
         LinearLayout.LayoutParams stroke=new LinearLayout.LayoutParams(dp(4),dp(20));stroke.rightMargin=dp(9);
         heading.addView(accent,stroke);
-        TextView label=text(title,tv?23:19,WHITE,true);
+        TextView label=text(title,tv?23:20,WHITE,true);
         label.setSingleLine(true);label.setEllipsize(TextUtils.TruncateAt.END);
         heading.addView(label,new LinearLayout.LayoutParams(0,-2,1));
         sections.addView(heading);gap(sections,10);
@@ -1957,7 +2090,7 @@ public final class NativeMainActivity extends Activity {
             LinearLayout pair=linear(LinearLayout.HORIZONTAL);pair.setGravity(Gravity.TOP);
             pair.setClipChildren(true);
             NativeRankView rank=new NativeRankView(this,i+1);
-            LinearLayout.LayoutParams rankParams=new LinearLayout.LayoutParams(rankWidth,NativeDisplay.posterHeight(w-dp(8)));
+            LinearLayout.LayoutParams rankParams=new LinearLayout.LayoutParams(rankWidth,NativeDisplay.posterHeight(w-dp(4)));
             rankParams.rightMargin=dp(4);
             pair.addView(rank,rankParams);
             LinearLayout c=posterCard(item,w,false);c.setClipChildren(true);
@@ -1981,36 +2114,50 @@ public final class NativeMainActivity extends Activity {
      *  capa 2:3 inteira (FIT_CENTER, nunca recorte) + título em bloco
      *  fixo + ano/nota reais quando existem. Nada sobre a arte. */
     private LinearLayout posterCard(JSONObject item,int w,boolean live,int indexInPage){
-        LinearLayout card=linear(live?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);card.setFocusable(true);card.setClickable(true);card.setFocusableInTouchMode(tv);card.setBackground(selectable(live&&item==livePreviewItem));padding(card,live?8:4);
+        LinearLayout card=linear(live?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);card.setFocusable(true);card.setClickable(true);card.setFocusableInTouchMode(tv);card.setBackground(live?selectable(item==livePreviewItem):cardBg());padding(card,live?7:0);
         if(live)card.setGravity(Gravity.CENTER_VERTICAL);
         if(live&&indexInPage>=0){
-            TextView number=text(NativeReplicaB.channelNumber(pageStack.size()*36,indexInPage),
-                tv?15:13,PURPLE,true);
+            String sourceNumber=item.optString("number",item.optString("stream_number",""));
+            TextView number=text(sourceNumber.matches("[0-9]{1,8}")&&!sourceNumber.matches("0+")?sourceNumber:NativeReplicaB.channelNumber(pageStack.size()*36,indexInPage),
+                tv?15:11,MUTED,true);
             number.setGravity(Gravity.CENTER);number.setIncludeFontPadding(false);
-            card.addView(number,new LinearLayout.LayoutParams(dp(tv?46:40),-2));
+            card.addView(number,new LinearLayout.LayoutParams(dp(tv?40:26),-2));
         }
-        ImageView image=live?new ImageView(this):new NativePosterImageView(this);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        image.setBackground(bg(0xff20182f,0,9));image.setClipToOutline(true);image.setContentDescription(null);
+        ImageView image=new ImageView(this);
+        image.setContentDescription(null);
         String artwork=art(item,false);
-        if(live||!NativeImages.allowed(artwork).isEmpty()){
-            card.addView(image,new LinearLayout.LayoutParams(live?dp(tv?76:60):-1,live?dp(tv?48:38):-2));
+        if(live){
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackground(bg(0xff252031,0,7));image.setClipToOutline(true);
+            card.addView(image,new LinearLayout.LayoutParams(dp(tv?76:44),dp(tv?48:38)));
             images.show(image,artwork);
         }else{
-            android.widget.FrameLayout frame=new android.widget.FrameLayout(this);
-            frame.setBackground(bg(0xff241a3d,EDGE,9));frame.setClipChildren(true);
-            TextView placeholder=text(item.optString("name","Sem capa"),13,MUTED,true);
+            NativePosterFrame frame=new NativePosterFrame(this);
+            frame.setBackground(bg(0xff1e182b,0,12));frame.setClipChildren(true);
+            TextView placeholder=text(item.optString("name","Sem capa"),12,MUTED,true);
             placeholder.setGravity(Gravity.CENTER);placeholder.setMaxLines(4);
             placeholder.setEllipsize(TextUtils.TruncateAt.END);placeholder.setPadding(dp(8),dp(8),dp(8),dp(8));
-            android.widget.FrameLayout.LayoutParams pp=new android.widget.FrameLayout.LayoutParams(-1,-1);
-            pp.gravity=Gravity.CENTER;frame.addView(placeholder,pp);
-            card.addView(frame,new LinearLayout.LayoutParams(-1,NativeDisplay.posterHeight(Math.max(1,w-dp(8)))));
+            frame.addView(placeholder,new android.widget.FrameLayout.LayoutParams(-1,-1));
+            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            frame.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
+            if(!NativeImages.allowed(artwork).isEmpty())images.show(image,artwork);
+            String realYear=NativeWebLayout.yearBadge(item.optString("year"));
+            if(!realYear.isEmpty()){
+                TextView year=text(realYear,11,WHITE,true);year.setIncludeFontPadding(false);
+                year.setBackground(bg(0xc20c0c12,0,6));year.setPadding(dp(6),dp(4),dp(6),dp(4));
+                android.widget.FrameLayout.LayoutParams yp=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END);
+                yp.setMargins(dp(6),dp(6),dp(6),0);frame.addView(year,yp);
+            }
+            if(item.optBoolean("is_new",item.optBoolean("new",false))){
+                TextView fresh=text("NOVO",10,WHITE,true);fresh.setIncludeFontPadding(false);fresh.setBackground(bg(0xff773db8,0,6));fresh.setPadding(dp(5),dp(4),dp(5),dp(4));
+                android.widget.FrameLayout.LayoutParams np=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START);np.setMargins(dp(6),dp(6),0,0);frame.addView(fresh,np);
+            }
+            card.addView(frame,new LinearLayout.LayoutParams(-1,-2));
         }
         String nameValue=item.optString("name","Título indisponível");
-        TextView name=text(nameValue,tv?16:14,WHITE,true);name.setMaxLines(live?1:2);name.setEllipsize(TextUtils.TruncateAt.END);name.setIncludeFontPadding(false);
+        TextView name=text(nameValue,tv?16:widthDp()<=350?12:13,WHITE,true);name.setMaxLines(live?1:2);name.setEllipsize(TextUtils.TruncateAt.END);name.setIncludeFontPadding(false);
         if(live){
             LinearLayout copy=linear(LinearLayout.VERTICAL);
-            LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.leftMargin=dp(12);
+            LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.leftMargin=dp(6);
             copy.addView(name);
             String epgNow=NativeReplicaB.firstNonEmpty(item.optString("epg_now"),
                 item.optString("now_title"),item.optString("current_title"),
@@ -2026,17 +2173,22 @@ public final class NativeMainActivity extends Activity {
                 TextView sub=text(secondary,12,epgNow.isEmpty()?MUTED:PURPLE,false);sub.setMaxLines(1);
                 sub.setEllipsize(TextUtils.TruncateAt.END);copy.addView(sub);
             }
+            long nowTime=System.currentTimeMillis()/1000;
+            long startTime=item.optLong("epg_start",item.optLong("start",0)),endTime=item.optLong("epg_end",item.optLong("end",0));
+            if(!epgNow.isEmpty()&&startTime>0&&endTime>startTime&&nowTime>=startTime&&nowTime<endTime){
+                ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(1000);
+                progress.setProgress((int)Math.round(NativeParity.epgProgress(startTime,endTime,nowTime)*1000));progress.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));
+                copy.addView(progress,new LinearLayout.LayoutParams(-1,dp(3)));
+            }
             card.addView(copy,np);
-            TextView playMark=text("▶",16,PURPLE,true);playMark.setPadding(dp(8),0,dp(2),0);
-            card.addView(playMark);
+            if(tv){ImageView playMark=glyph("play",PURPLE);card.addView(playMark,new LinearLayout.LayoutParams(dp(22),dp(22)));}
+            else{
+                boolean on=isFavorite(item);ImageButton star=iconButton(on?"star_on":"star",on?"Remover canal favorito":"Favoritar canal",false,()->toggleFavorite(item,()->{if(grid!=null)grid.invalidateViews();paintLiveFavorite();}));
+                star.setFocusable(false);star.setPadding(dp(10),dp(10),dp(10),dp(10));
+                card.addView(star,new LinearLayout.LayoutParams(dp(44),dp(44)));
+            }
         }
-        else{name.setMinLines(2);name.setPadding(dp(2),dp(5),dp(2),0);card.addView(name,new LinearLayout.LayoutParams(-1,-2));
-            String meta=NativeReplicaB.cardMeta(item.optString("year"),
-                item.optString("rating"));
-            TextView metaView=text(meta,12,MUTED,false);metaView.setMaxLines(1);
-            metaView.setMinLines(1);metaView.setEllipsize(TextUtils.TruncateAt.END);
-            metaView.setPadding(dp(2),dp(2),dp(2),0);
-            card.addView(metaView,new LinearLayout.LayoutParams(-1,-2));
+        else{name.setMinLines(2);name.setPadding(dp(1),dp(7),dp(1),dp(3));card.addView(name,new LinearLayout.LayoutParams(-1,-2));
             double fraction=NativeParity.progressFraction(item.optDouble("_position",0),item.optDouble("_duration",0));
             if(fraction>0){android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
                 bar.setMax(1000);bar.setProgress((int)Math.round(fraction*1000));
@@ -2062,6 +2214,21 @@ public final class NativeMainActivity extends Activity {
     }
     /** Sidebar de categorias (TV paisagem): lista vertical rolável com
      *  contagem por categoria; D-pad entra/sai pelas bordas da grade. */
+    private static JSONArray onlyLive(JSONArray rows){JSONArray a=new JSONArray();for(int n=0;n<rows.length();n++){JSONObject row=rows.optJSONObject(n);if(row!=null&&"live".equals(row.optString("kind")))a.put(row);}return a;}
+    private JSONArray pickerCategories(){
+        JSONArray rows=new JSONArray();
+        if("live".equals(tab)){
+            int favorites=profiles==null?0:onlyLive(profiles.items("favorite",profile,session!=null&&session.parentalUnlocked())).length();
+            rows.put(NativeApi.json("id","local:recent","name","Recentes","count",localCollections().items(session,profile,"recent_live").length()));
+            rows.put(NativeApi.json("id","local:favorite","name","Favoritos","count",favorites));
+        }
+        if(!"sport".equals(tab))rows.put(NativeApi.json("id","","name","Todos","count",catalogTotal));
+        for(int n=0;n<categories.length();n++){JSONObject row=categories.optJSONObject(n);if(row!=null)rows.put(row);}
+        return rows;
+    }
+    private void recordRecentLive(JSONObject item){
+        if(session==null||item==null)return;try{localCollections().recent(session,profile,item);}catch(Exception ignored){}
+    }
     private View categorySidebar(){
         LinearLayout box=linear(LinearLayout.VERTICAL);
         box.setBackground(bg(PANEL,EDGE,16));padding(box,10);
@@ -2072,39 +2239,48 @@ public final class NativeMainActivity extends Activity {
         addCategoryButtons(list,true);
         return box;
     }
-    /** Faixa de chips de categorias (mobile retrato/toque). */
-    private View categoryChips(){
-        HorizontalScrollView scroll=new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);scroll.setClipChildren(true);
-        LinearLayout row=linear(LinearLayout.HORIZONTAL);scroll.addView(row);
-        addCategoryButtons(row,false);
-        return scroll;
+    /** Same compact category trigger as published /tv touch layout. */
+    private LinearLayout categoryTrigger(int count,boolean live){
+        LinearLayout trigger=linear(LinearLayout.HORIZONTAL);trigger.setGravity(Gravity.CENTER_VERTICAL);
+        trigger.setPadding(dp(12),dp(8),dp(12),dp(8));trigger.setBackground(selectable(false));
+        trigger.setMinimumHeight(dp(live?48:61));trigger.setFocusable(true);trigger.setClickable(true);
+        if(tv)trigger.setFocusableInTouchMode(true);
+        ImageView icon=glyph("category",PURPLE);
+        LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(live?23:28),dp(live?23:28));ip.rightMargin=dp(12);trigger.addView(icon,ip);
+        LinearLayout copy=linear(LinearLayout.VERTICAL);
+        TextView label=text(live?"CATEGORIA DO AO VIVO":"CATEGORIA",11,MUTED,true);
+        label.setLetterSpacing(.08f);label.setIncludeFontPadding(false);copy.addView(label);
+        TextView name=text(displayCategory(categoryName),16,WHITE,true);name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);name.setIncludeFontPadding(false);copy.addView(name);trigger.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        if(count>=0){TextView qty=text(NativeReplicaB.grouped(count),13,MUTED,true);
+            LinearLayout.LayoutParams qp=new LinearLayout.LayoutParams(-2,-2);qp.leftMargin=dp(10);trigger.addView(qty,qp);}
+        ImageView down=glyph("down",PURPLE);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(dp(20),dp(20));cp.leftMargin=dp(10);trigger.addView(down,cp);
+        trigger.setContentDescription("Categoria: "+displayCategory(categoryName));trigger.setOnClickListener(v->categoryDialog());return trigger;
     }
+    private String displayCategory(String raw){
+        String name=NativeWebLayout.categoryName(raw);
+        if("movie".equals(tab))name=name.replaceFirst("(?iu)^\\s*FILMES?\\s*[|:]\\s*","");
+        if("series".equals(tab))name=name.replaceFirst("(?iu)^\\s*S[ÉE]RIES?\\s*[|:]\\s*","");
+        return NativeWebLayout.categoryName(name.replaceFirst("^\\s*(?:\\|\\s*)+",""));
+    }
+    /** Native scrollable rows without a More Categories limit. */
     private void addCategoryButtons(LinearLayout where,boolean vertical){
-        boolean sport="sport".equals(tab);
-        for(int index=sport?0:-1;index<categories.length();index++){
-            JSONObject r=index<0?null:categories.optJSONObject(index);
-            if(index>=0&&r==null)continue;
-            String name=r==null?"Todos":r.optString("name",
-                r.optString("category_name",r.optString("category","Categoria")));
-            String id=r==null?"":r.optString("id",
-                r.optString("category_id",r.optString("category")));
-            String key=r==null?"":r.optString("cat_key");
-            int count=r==null?catalogTotal:r.optInt("count",r.optInt("total",-1));
+        JSONArray all=pickerCategories();
+        for(int index=0;index<all.length();index++){
+            JSONObject r=all.optJSONObject(index);if(r==null)continue;
+            String name=NativeApi.categoryName(r),id=NativeApi.categoryId(r),key=r.optString("cat_key");
+            int count=r.optInt("count",r.optInt("total",-1));
             boolean selected=id.equals(category)&&key.equals(categoryKey);
-            Button b=categoryChip(name,count,selected,()->chooseCategory(id,key,name));
+            Button b=categoryChip(displayCategory(name),count,selected,()->chooseCategory(id,key,name));
             LinearLayout.LayoutParams lp=vertical
                 ? new LinearLayout.LayoutParams(-1,dp(50))
                 : new LinearLayout.LayoutParams(-2,dp(48));
             if(vertical)lp.bottomMargin=dp(6);else lp.rightMargin=dp(8);
             where.addView(b,lp);
         }
-        if(categories.length()>8){
-            Button more=categoryChip("Filtrar…",-1,false,this::categoryDialog);
-            LinearLayout.LayoutParams lp=vertical
-                ? new LinearLayout.LayoutParams(-1,dp(50))
-                : new LinearLayout.LayoutParams(-2,dp(48));
-            where.addView(more,lp);
+        if(vertical){
+            Button filter=categoryChip("Filtrar categorias",-1,false,this::categoryDialog);
+            where.addView(filter,0,new LinearLayout.LayoutParams(-1,dp(48)));
         }
     }
     /** Réplica Ao vivo/Filmes/Séries/Futebol: título+contagem, busca
@@ -2113,6 +2289,7 @@ public final class NativeMainActivity extends Activity {
      *  acima no mobile, grade de capas inteiras com foco visível e
      *  paginação fixa em fluxo (nada flutuando sobre o conteúdo). */
     private void renderPage(JSONObject d,boolean live){
+        releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniLogo=null;liveMiniStatus=null;liveMiniFavorite=null;
         mainArea.removeAllViews();gap(mainArea,8);
         String title=live?(tab.equals("sport")?"Futebol e esportes":"Ao vivo"):tab.equals("movie")?"Filmes":"Séries";
         int total=d.optInt("total",d.optInt("count",-1));
@@ -2120,19 +2297,19 @@ public final class NativeMainActivity extends Activity {
         data=NativeApi.family(NativeApi.array(d,"items"),session!=null&&session.parentalUnlocked());
         warmArt(data);
         LinearLayout titleRow=linear(LinearLayout.HORIZONTAL);titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        titleRow.addView(text(title,tv?27:23,WHITE,true),new LinearLayout.LayoutParams(-2,-2));
-        String countText=NativeReplicaB.countLabel(total,live);
+        titleRow.addView(text(title,tv?27:widthDp()<350?23:26,WHITE,true),new LinearLayout.LayoutParams(-2,-2));
+        String countText=NativeReplicaB.countLabel(catalogTotal>=0?catalogTotal:total,live);
         if(!countText.isEmpty()){
-            TextView countChip=text(countText,12,PURPLE,true);
-            countChip.setPadding(dp(10),dp(5),dp(10),dp(5));
-            countChip.setBackground(bg(0xff2a1c47,0xff6b4fae,14));
+            TextView countChip=text(countText,13,MUTED,false);
+            countChip.setPadding(0,dp(3),0,dp(3));
             LinearLayout.LayoutParams ccp=new LinearLayout.LayoutParams(-2,-2);
             ccp.leftMargin=dp(10);titleRow.addView(countChip,ccp);
         }
         View titleSpacer=new View(this);
         titleRow.addView(titleSpacer,new LinearLayout.LayoutParams(0,1,1));
-        titleClockView=text(clockLabel(),tv?15:12,MUTED,true);titleClockView.setGravity(Gravity.CENTER);
-        titleRow.addView(titleClockView);mainArea.addView(titleRow);gap(mainArea,8);
+        titleClockView=tv?text(clockLabel(),15,MUTED,true):null;
+        if(titleClockView!=null)titleRow.addView(titleClockView);
+        if(tv||!live){mainArea.addView(titleRow);gap(mainArea,tv?8:14);}
         // Busca inline (campo + botão) e organizar, na mesma barra.
         LinearLayout bar=linear(LinearLayout.HORIZONTAL);bar.setGravity(Gravity.CENTER_VERTICAL);
         EditText searchField=new EditText(this);searchField.setSingleLine(true);
@@ -2165,7 +2342,7 @@ public final class NativeMainActivity extends Activity {
             +NativeParity.sortLabel(tab,session==null?"m3u":session.mode,order));
         LinearLayout.LayoutParams sortParams=new LinearLayout.LayoutParams(dp(tv?220:128),dp(50));
         sortParams.leftMargin=dp(7);bar.addView(sortButton,sortParams);
-        mainArea.addView(bar);gap(mainArea,8);
+        if(tv){mainArea.addView(bar);gap(mainArea,8);}
         boolean sidebar=NativeReplicaB.useSidebar(tv,widthDp());
         LinearLayout body=linear(LinearLayout.HORIZONTAL);
         mainArea.addView(body,new LinearLayout.LayoutParams(-1,0,1));
@@ -2176,8 +2353,24 @@ public final class NativeMainActivity extends Activity {
         }
         LinearLayout content=linear(LinearLayout.VERTICAL);
         body.addView(content,new LinearLayout.LayoutParams(0,-1,1));
-        if(!sidebar&&(categories.length()>0||!tab.equals("sport"))){
-            content.addView(categoryChips());gap(content,8);
+        if(tv&&!sidebar){content.addView(categoryTrigger(total,live));gap(content,8);}
+        if(!tv&&!live){
+            content.addView(categoryTrigger(total,false),new LinearLayout.LayoutParams(-1,-2));gap(content,10);
+            LinearLayout results=linear(LinearLayout.HORIZONTAL);results.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout copy=linear(LinearLayout.VERTICAL);
+            TextView current=text(displayCategory(categoryName),15,WHITE,true);current.setMaxLines(2);current.setEllipsize(TextUtils.TruncateAt.END);copy.addView(current);
+            String resultCount=NativeReplicaB.countLabel(total,false);
+            if(!resultCount.isEmpty())copy.addView(text(resultCount,13,MUTED,false));
+            if(!query.isEmpty()){TextView q=text("Busca: "+query,12,PURPLE,true);q.setMaxLines(1);q.setEllipsize(TextUtils.TruncateAt.END);copy.addView(q);}
+            results.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+            Button organize=button(NativeParity.sortLabel(tab,session==null?"m3u":session.mode,order),false,this::sortDialog);
+            NativeWebIcon sortIcon=new NativeWebIcon("sort",PURPLE);sortIcon.setBounds(0,0,dp(16),dp(16));
+            organize.setCompoundDrawables(sortIcon,null,null,null);organize.setCompoundDrawablePadding(dp(5));
+            organize.setSingleLine(true);organize.setEllipsize(TextUtils.TruncateAt.END);
+            organize.setContentDescription("Organizar: "+NativeParity.sortLabel(tab,session==null?"m3u":session.mode,order));
+            results.addView(organize,new LinearLayout.LayoutParams(dp(widthDp()<350?98:112),dp(44)));
+            ImageButton find=iconButton("search","Buscar nesta categoria",false,this::searchDialog);
+            LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(dp(44),dp(44));fp.leftMargin=dp(6);results.addView(find,fp);content.addView(results);gap(content,10);
         }
         message=text(data.length()==0
             ? NativeReplicaB.emptyLabel(tab,query,categoryName):"",13,MUTED,false);
@@ -2187,11 +2380,19 @@ public final class NativeMainActivity extends Activity {
         LinearLayout liveRow=linear(LinearLayout.HORIZONTAL);
         if(beside)content.addView(liveRow,new LinearLayout.LayoutParams(-1,0,1));
         else if(live&&data.length()>0){content.addView(livePreviewPane());gap(content,8);}
-        int contentWidthDp=widthDp()-28-(sidebar?NativeReplicaB.sidebarWidthDp(widthDp())+10:0)
+        if(live&&!tv){
+            LinearLayout filters=linear(LinearLayout.HORIZONTAL);filters.setGravity(Gravity.CENTER_VERTICAL);
+            filters.addView(categoryTrigger(total,true),new LinearLayout.LayoutParams(0,-2,1));
+            ImageButton find=iconButton("search","Pesquisar canais",false,this::searchDialog);
+            LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(dp(48),dp(48));fp.leftMargin=dp(6);filters.addView(find,fp);
+            content.addView(filters);gap(content,6);
+        }
+        int contentWidthDp=widthDp()-2*contentPad()-(sidebar?NativeReplicaB.sidebarWidthDp(widthDp())+10:0)
             -(beside?NativeReplicaB.previewWidthDp(widthDp())+10:0);
-        final int cols=live?1:NativeReplicaB.contentColumns(contentWidthDp,tv);
+        final int cols=live?1:NativeWebLayout.catalogColumns(tv?contentWidthDp:widthDp(),tv);
+        final int cardGap=live?5:tv?8:widthDp()<=350?8:widthDp()>=650?13:11;
         grid=new NativePosterGrid(this,tv);grid.setNumColumns(cols);
-        grid.setHorizontalSpacing(dp(7));grid.setVerticalSpacing(dp(7));
+        grid.setHorizontalSpacing(dp(cardGap));grid.setVerticalSpacing(dp(cardGap));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         GradientDrawable ring=bg(0,WHITE,10);ring.setStroke(dp(tv?3:2),WHITE);grid.setSelector(ring);
         grid.setAdapter(new BaseAdapter(){
@@ -2201,7 +2402,7 @@ public final class NativeMainActivity extends Activity {
             public View getView(int p,View old,ViewGroup parent){
                 JSONObject i=data.optJSONObject(p);if(i==null)return text("",12,MUTED,false);
                 int available=grid.getWidth()>0?grid.getWidth():dp(Math.max(200,contentWidthDp));
-                LinearLayout cell=posterCard(i,(available-dp(7)*(cols-1))/cols,live,p);
+                LinearLayout cell=posterCard(i,(available-dp(cardGap)*(cols-1))/cols,live,p);
                 cell.setOnClickListener(null);cell.setFocusableInTouchMode(false);
                 cell.setFocusable(false);cell.setClickable(false);return cell;
             }});
@@ -2223,7 +2424,7 @@ public final class NativeMainActivity extends Activity {
         // Fixed pagination bar in the layout (never floating over content):
         // Anterior | faixa/total | Próxima, always in the same place.
         LinearLayout pages=linear(LinearLayout.HORIZONTAL);
-        pages.setGravity(Gravity.CENTER_VERTICAL);pages.setBackground(bg(PANEL,EDGE,14));padding(pages,6);
+        pages.setGravity(Gravity.CENTER_VERTICAL);pages.setBackground(bg(BG,0,0));padding(pages,3);
         Object next=d.opt("next");
         boolean hasNext=next instanceof Number;
         if(!pageStack.isEmpty()||hasNext){
@@ -2241,7 +2442,11 @@ public final class NativeMainActivity extends Activity {
             pages.addView(nextButton,new LinearLayout.LayoutParams(0,dp(48),1));
             gap(content,6);content.addView(pages);
         }
-        if(live&&data.length()>0)selectLivePreview(data.optJSONObject(0));
+        if(live&&data.length()>0){
+            int first=-1;for(int n=0;n<data.length();n++){JSONObject row=data.optJSONObject(n);if(row!=null&&NativeWebLayout.playableInitialLabel(row.optString("name"))){first=n;break;}}
+            if(first>=0)selectLivePreview(data.optJSONObject(first));
+            else if(liveMiniStatus!=null)liveMiniStatus.setText("Selecione um canal");
+        }
         if(tv&&grid.getCount()>0){grid.setSelection(0);grid.requestFocus();}
     }
     /** Preview do canal (réplica): selo AO VIVO + categoria, logo
@@ -2251,43 +2456,85 @@ public final class NativeMainActivity extends Activity {
      *  100% da lista; sem EPG, texto honesto, nada inventado. */
     private View livePreviewPane(){
         LinearLayout pane=linear(LinearLayout.VERTICAL);
-        pane.setBackground(bg(PANEL,EDGE,16));padding(pane,12);
-        LinearLayout badges=linear(LinearLayout.HORIZONTAL);badges.setGravity(Gravity.CENTER_VERTICAL);
-        TextView liveBadge=text("● AO VIVO",12,WHITE,true);
-        liveBadge.setPadding(dp(10),dp(5),dp(10),dp(5));
-        liveBadge.setBackground(bg(0xff6338a7,0,14));badges.addView(liveBadge);
-        livePreviewCategory=text("",12,PURPLE,true);livePreviewCategory.setMaxLines(1);
-        livePreviewCategory.setEllipsize(TextUtils.TruncateAt.END);
-        livePreviewCategory.setPadding(dp(10),dp(5),dp(10),dp(5));
-        livePreviewCategory.setBackground(bg(0xff2a1c47,0xff6b4fae,14));
-        LinearLayout.LayoutParams bcp=new LinearLayout.LayoutParams(0,-2,1);
-        bcp.leftMargin=dp(8);badges.addView(livePreviewCategory,bcp);
-        pane.addView(badges);gap(pane,10);
+        pane.setBackgroundColor(BG);
+        android.widget.FrameLayout stage=new android.widget.FrameLayout(this);
+        stage.setBackground(bg(0xff10101a,0xff382c48,12));stage.setClipToOutline(true);
+        int stageWidth=tv?NativeReplicaB.previewWidthDp(widthDp())-12:widthDp()-2*contentPad();
+        int previewHeight=NativeWebLayout.liveStageHeight(stageWidth,getResources().getConfiguration().screenHeightDp,tv);
+        liveMiniPlayer=new androidx.media3.ui.PlayerView(this);liveMiniPlayer.setUseController(false);
+        liveMiniPlayer.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        liveMiniPlayer.setFocusable(false);stage.addView(liveMiniPlayer,new android.widget.FrameLayout.LayoutParams(-1,-1));
+        liveMiniLogo=new ImageView(this);liveMiniLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        liveMiniLogo.setBackgroundColor(0xff10101a);liveMiniLogo.setPadding(dp(22),dp(22),dp(22),dp(22));
+        stage.addView(liveMiniLogo,new android.widget.FrameLayout.LayoutParams(-1,-1));
+        liveMiniStatus=text("Selecionando canal…",12,MUTED,true);liveMiniStatus.setGravity(Gravity.CENTER);
+        liveMiniStatus.setBackground(bg(0xb010101a,0,9));liveMiniStatus.setPadding(dp(10),dp(7),dp(10),dp(7));
+        android.widget.FrameLayout.LayoutParams statusP=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.CENTER);
+        stage.addView(liveMiniStatus,statusP);
+        TextView liveBadge=text("AO VIVO",11,WHITE,true);liveBadge.setPadding(dp(7),dp(5),dp(7),dp(5));liveBadge.setBackground(bg(0xffe5324f,0,6));
+        android.widget.FrameLayout.LayoutParams bp=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END);bp.setMargins(dp(8),dp(8),dp(8),dp(8));stage.addView(liveBadge,bp);
+        ImageButton expand=iconButton("expand","Abrir canal em tela cheia",false,()->{if(livePreviewItem!=null)play(livePreviewItem);});
+        android.widget.FrameLayout.LayoutParams ep=new android.widget.FrameLayout.LayoutParams(dp(46),dp(46),Gravity.BOTTOM|Gravity.END);ep.setMargins(dp(8),dp(8),dp(8),dp(8));stage.addView(expand,ep);
+        stage.setOnClickListener(v->{if(livePreviewItem!=null)play(livePreviewItem);});pane.addView(stage,new LinearLayout.LayoutParams(-1,dp(previewHeight)));gap(pane,8);
+
+        LinearLayout facts=linear(LinearLayout.VERTICAL);facts.setBackground(bg(0xff15111e,0xff352845,13));facts.setPadding(dp(10),dp(8),dp(10),dp(8));
+        LinearLayout identity=linear(LinearLayout.HORIZONTAL);identity.setGravity(Gravity.CENTER_VERTICAL);
         livePreviewArt=new ImageView(this);livePreviewArt.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        livePreviewArt.setBackground(bg(0xff20182f,0,12));livePreviewArt.setClipToOutline(true);
-        livePreviewArt.setContentDescription(null);
-        pane.addView(livePreviewArt,new LinearLayout.LayoutParams(-1,dp(tv?150:92)));
-        gap(pane,10);
-        livePreviewTitle=text("",tv?22:18,WHITE,true);livePreviewTitle.setMaxLines(2);
-        livePreviewTitle.setEllipsize(TextUtils.TruncateAt.END);pane.addView(livePreviewTitle);
-        gap(pane,6);
+        livePreviewArt.setBackground(bg(0xff211a30,0,7));identity.addView(livePreviewArt,new LinearLayout.LayoutParams(dp(44),dp(34)));
+        LinearLayout copy=linear(LinearLayout.VERTICAL);
+        livePreviewTitle=text("",tv?20:15,WHITE,true);livePreviewTitle.setMaxLines(1);livePreviewTitle.setEllipsize(TextUtils.TruncateAt.END);copy.addView(livePreviewTitle);
+        livePreviewCategory=text("",11,MUTED,false);livePreviewCategory.setMaxLines(1);livePreviewCategory.setEllipsize(TextUtils.TruncateAt.END);copy.addView(livePreviewCategory);
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);cp.leftMargin=dp(9);identity.addView(copy,cp);
+        liveMiniFavorite=iconButton("star","Favoritar canal atual",false,()->{
+            if(livePreviewItem!=null)toggleFavorite(livePreviewItem,()->{paintLiveFavorite();if(grid!=null)grid.invalidateViews();});});
+        identity.addView(liveMiniFavorite,new LinearLayout.LayoutParams(dp(44),dp(44)));facts.addView(identity);
         livePreviewGuide=text("Consultando programação…",tv?15:13,WHITE,false);
-        livePreviewGuide.setMaxLines(2);livePreviewGuide.setEllipsize(TextUtils.TruncateAt.END);
-        livePreviewGuide.setLineSpacing(dp(2),1.15f);pane.addView(livePreviewGuide);gap(pane,4);
+        livePreviewGuide.setMaxLines(1);livePreviewGuide.setEllipsize(TextUtils.TruncateAt.END);facts.addView(livePreviewGuide);gap(facts,3);
         livePreviewBar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        livePreviewBar.setMax(1000);livePreviewBar.setProgress(0);
-        livePreviewBar.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));
-        pane.addView(livePreviewBar,new LinearLayout.LayoutParams(-1,dp(5)));gap(pane,6);
-        livePreviewNext=text("",tv?14:13,MUTED,false);livePreviewNext.setMaxLines(1);
-        livePreviewNext.setEllipsize(TextUtils.TruncateAt.END);pane.addView(livePreviewNext);
-        gap(pane,10);
+        livePreviewBar.setMax(1000);livePreviewBar.setProgress(0);livePreviewBar.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));
+        facts.addView(livePreviewBar,new LinearLayout.LayoutParams(-1,dp(4)));gap(facts,3);
+        livePreviewNext=text("",12,MUTED,false);livePreviewNext.setSingleLine(true);livePreviewNext.setEllipsize(TextUtils.TruncateAt.END);facts.addView(livePreviewNext);
         LinearLayout actions=linear(LinearLayout.HORIZONTAL);
-        livePreviewWatch=button("▶ Assistir",true,()->{if(livePreviewItem!=null)play(livePreviewItem);});
-        actions.addView(livePreviewWatch,new LinearLayout.LayoutParams(0,dp(52),1));
+        livePreviewWatch=button("Assistir",true,()->{if(livePreviewItem!=null)play(livePreviewItem);});
+        actions.addView(livePreviewWatch,new LinearLayout.LayoutParams(0,dp(44),1));
         Button guide=button("Programação",false,this::liveGuideDialog);
-        LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(0,dp(52),1);gp.leftMargin=dp(8);
-        actions.addView(guide,gp);pane.addView(actions);
-        return pane;
+        LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(0,dp(44),1);gp.leftMargin=dp(8);actions.addView(guide,gp);
+        gap(facts,6);facts.addView(actions);pane.addView(facts);return pane;
+    }
+    private void paintLiveFavorite(){
+        if(liveMiniFavorite==null||livePreviewItem==null)return;
+        boolean on=isFavorite(livePreviewItem);
+        liveMiniFavorite.setImageDrawable(new NativeWebIcon(on?"star_on":"star",on?0xffe2adff:WHITE));
+        liveMiniFavorite.setContentDescription(on?"Remover dos favoritos":"Favoritar canal atual");
+    }
+    private void releaseEmbeddedPreview(){
+        previewEpoch++;if(previewTask!=null){previewTask.cancel(true);previewTask=null;}
+        if(previewStart!=null){main.removeCallbacks(previewStart);previewStart=null;}
+        embeddedLive.close();
+        if(liveMiniLogo!=null)liveMiniLogo.setVisibility(View.VISIBLE);
+    }
+    private void startEmbeddedPreview(JSONObject item){
+        releaseEmbeddedPreview();
+        if(item==null||session==null||liveMiniPlayer==null||!foreground||previewTestTransport!=null)return;
+        final NativeApi.Session s=session;final androidx.media3.ui.PlayerView target=liveMiniPlayer;
+        final int epoch=previewEpoch;
+        if(liveMiniStatus!=null){liveMiniStatus.setText("Carregando…");liveMiniStatus.setVisibility(View.VISIBLE);}
+        previewStart=()->{
+            if(epoch!=previewEpoch||session!=s||!foreground)return;
+            previewTask=previewIo.submit(()->{
+                try{
+                    String url=api.authorize(s,item);
+                    main.post(()->{if(epoch!=previewEpoch||session!=s||!foreground||target!=liveMiniPlayer||isFinishing())return;
+                        embeddedLive.open(this,target,url,playbackPrefs(),(status,playing)->{
+                            if(epoch!=previewEpoch||target!=liveMiniPlayer)return;
+                            if(liveMiniLogo!=null)liveMiniLogo.setVisibility(playing?View.GONE:View.VISIBLE);
+                            if(liveMiniStatus!=null){liveMiniStatus.setText(status);liveMiniStatus.setVisibility(status.isEmpty()?View.GONE:View.VISIBLE);}
+                            if(playing)recordRecentLive(item);
+                        });});
+                }catch(Exception error){main.post(()->{if(epoch==previewEpoch&&liveMiniStatus!=null){
+                    liveMiniStatus.setText("Prévia indisponível · toque para assistir");liveMiniStatus.setVisibility(View.VISIBLE);}});}
+            });
+        };main.postDelayed(previewStart,280);
     }
     /** Programação por datas (réplica): chips Hoje/Amanhã/data real
      *  dos dias que a lista realmente retornou (days[] ou agrupamento
@@ -2450,6 +2697,7 @@ public final class NativeMainActivity extends Activity {
             livePreviewCategory.setVisibility(secondary.isEmpty()?View.GONE:View.VISIBLE);
         }
         if(livePreviewArt!=null)images.show(livePreviewArt,art(item,false));
+        if(liveMiniLogo!=null)images.show(liveMiniLogo,art(item,false));paintLiveFavorite();startEmbeddedPreview(item);
         if(livePreviewGuide!=null)livePreviewGuide.setText("Consultando programação…");
         if(livePreviewNext!=null)livePreviewNext.setText("");
         if(livePreviewBar!=null)livePreviewBar.setProgress(0);
@@ -2546,18 +2794,61 @@ public final class NativeMainActivity extends Activity {
                 Math.min(getResources().getDisplayMetrics().widthPixels-dp(28),dp(520)),-2);}
     }
     private void categoryDialog(){
-        final JSONArray list=categories;final Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        LinearLayout sheet=linear(LinearLayout.VERTICAL);sheet.setPadding(dp(16),dp(18),dp(16),dp(16));sheet.setBackground(bg(PANEL,EDGE,22));sheet.addView(text(tab.equals("sport")?"Categorias de esportes":tab.equals("live")?"Categorias do Ao vivo":"Categorias",24,WHITE,true));gap(sheet,8);
-        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Filtrar categorias");search.setTextColor(WHITE);search.setHintTextColor(MUTED);search.setPadding(dp(13),dp(8),dp(13),dp(8));search.setBackground(bg(BG,EDGE,12));sheet.addView(search,new LinearLayout.LayoutParams(-1,dp(48)));gap(sheet,8);
-        ScrollView scroll=new ScrollView(this);LinearLayout choices=linear(LinearLayout.VERTICAL);scroll.addView(choices);sheet.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        Runnable rebuild=()->{choices.removeAllViews();String q=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-            for(int index=tab.equals("sport")?0:-1;index<list.length();index++){JSONObject r=index<0?null:list.optJSONObject(index);if(index>=0&&r==null)continue;
-                String name=r==null?"Todos":r.optString("name",r.optString("category_name",r.optString("category","Categoria")));
-                if(!name.toLowerCase(java.util.Locale.ROOT).contains(q))continue;String id=r==null?"":r.optString("id",r.optString("category_id",r.optString("category"))),key=r==null?"":r.optString("cat_key");int count=r==null?catalogTotal:r.optInt("count",r.optInt("total",-1));boolean selected=id.equals(category)&&key.equals(categoryKey);
-                Button b=button(name+(count>=0?"   ·   "+String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",count):"")+(selected?"  ✓":""),selected,()->{category=id;categoryKey=key;categoryName=name;after=0;pageStack.clear();if(!pendingSortOrder.isEmpty()){if(!id.isEmpty())sortOrders.put(tab,pendingSortOrder);pendingSortOrder="";}dialog.dismiss();load();});
-                b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(5);choices.addView(b,lp);if(tv&&selected)b.requestFocus();
+        final JSONArray all=pickerCategories();final Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout sheet=linear(LinearLayout.VERTICAL);sheet.setPadding(dp(15),dp(9),dp(15),dp(12));sheet.setBackground(bg(NativeWebLayout.SHEET,0xff413254,24));
+        View handle=new View(this);handle.setBackground(bg(0xff675971,0,3));
+        LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(dp(44),dp(4));hp.gravity=Gravity.CENTER_HORIZONTAL;sheet.addView(handle,hp);gap(sheet,9);
+        LinearLayout header=linear(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);
+        String heading="sport".equals(tab)?"Categorias de esportes":"live".equals(tab)?"Categoria do Ao vivo":"Categorias";
+        TextView title=text(heading,21,WHITE,true);title.setMaxLines(2);
+        header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        TextView count=text("",12,MUTED,false);header.addView(count);
+        ImageButton close=iconButton("close","Fechar categorias",false,dialog::dismiss);
+        LinearLayout.LayoutParams closeP=new LinearLayout.LayoutParams(dp(44),dp(44));closeP.leftMargin=dp(8);header.addView(close,closeP);sheet.addView(header);gap(sheet,8);
+        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Filtrar categorias");search.setTextColor(WHITE);search.setHintTextColor(MUTED);search.setTextSize(16);
+        search.setPadding(dp(12),dp(8),dp(12),dp(8));search.setBackground(bg(BG,EDGE,10));sheet.addView(search,new LinearLayout.LayoutParams(-1,dp(48)));gap(sheet,8);
+        ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(dp(5));list.setVerticalScrollBarEnabled(true);list.setClipToPadding(false);list.setPadding(dp(2),0,dp(2),dp(5));
+        sheet.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        java.util.List<JSONObject> visible=new java.util.ArrayList<>();
+        BaseAdapter adapter=new BaseAdapter(){
+            public int getCount(){return visible.size();}
+            public Object getItem(int p){return visible.get(p);}
+            public long getItemId(int p){return p;}
+            public View getView(int p,View old,ViewGroup parent){
+                JSONObject row=visible.get(p);String id=NativeApi.categoryId(row),key=row.optString("cat_key");
+                String name=displayCategory(NativeApi.categoryName(row));int n=row.optInt("count",row.optInt("total",-1));
+                boolean selected=id.equals(category)&&key.equals(categoryKey);
+                LinearLayout line=linear(LinearLayout.HORIZONTAL);line.setGravity(Gravity.CENTER_VERTICAL);
+                line.setMinimumHeight(dp(52));line.setPadding(dp(11),dp(9),dp(11),dp(9));
+                line.setBackground(bg(selected?0xff382451:0xff1d1828,selected?0xffa879e2:0xff352b43,11));
+                TextView textLabel=text(name,14,WHITE,true);textLabel.setMaxLines(3);textLabel.setEllipsize(TextUtils.TruncateAt.END);
+                line.addView(textLabel,new LinearLayout.LayoutParams(0,-2,1));
+                if(n>=0){TextView number=text(NativeReplicaB.grouped(n),12,MUTED,true);number.setPadding(dp(7),dp(4),dp(7),dp(4));number.setBackground(bg(selected?0xff68429a:0xff30233f,0,6));line.addView(number);}
+                ImageView check=glyph(selected?"check":"circle",selected?0xff160b24:0xff857398);
+                if(selected)check.setBackground(bg(0xffaa7be3,0,99));check.setPadding(dp(2),dp(2),dp(2),dp(2));
+                LinearLayout.LayoutParams checkP=new LinearLayout.LayoutParams(dp(19),dp(19));checkP.leftMargin=dp(8);line.addView(check,checkP);
+                line.setContentDescription(name+(n>=0?", "+NativeReplicaB.grouped(n):"")+(selected?", selecionada":""));return line;
             }
-        };search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence a,int b,int c,int d){}public void onTextChanged(CharSequence a,int b,int before,int count){rebuild.run();}public void afterTextChanged(android.text.Editable e){}});rebuild.run();sheet.addView(button("Fechar",false,()->{pendingSortOrder="";dialog.dismiss();}));dialog.setContentView(sheet);Window win=dialog.getWindow();if(win!=null){win.setBackgroundDrawableResource(android.R.color.transparent);win.setGravity(tv?Gravity.CENTER:Gravity.BOTTOM);win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);}dialog.show();if(win!=null)win.setLayout(tv?Math.min(dp(580),getResources().getDisplayMetrics().widthPixels-dp(36)):-1,(int)(getResources().getDisplayMetrics().heightPixels*(tv?.78:.84)));
+        };
+        list.setAdapter(adapter);list.setSelector(bg(0x00000000,WHITE,11));list.setDrawSelectorOnTop(tv);
+        Runnable rebuild=()->{
+            visible.clear();String q=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);int active=-1;
+            for(int n=0;n<all.length();n++){JSONObject row=all.optJSONObject(n);if(row==null)continue;
+                String name=NativeApi.categoryName(row);if(!q.isEmpty()&&!name.toLowerCase(java.util.Locale.ROOT).contains(q)&&!displayCategory(name).toLowerCase(java.util.Locale.ROOT).contains(q))continue;
+                if(NativeApi.categoryId(row).equals(category)&&row.optString("cat_key").equals(categoryKey))active=visible.size();
+                visible.add(row);}
+            count.setText(NativeReplicaB.grouped(visible.size())+" categorias");adapter.notifyDataSetChanged();
+            if(tv&&active>=0)list.setSelection(active);
+        };
+        search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence a,int b,int c,int d){}public void onTextChanged(CharSequence a,int b,int before,int count){rebuild.run();}public void afterTextChanged(android.text.Editable e){}});
+        list.setOnItemClickListener((parent,view,p,id)->{JSONObject row=visible.get(p);String name=NativeApi.categoryName(row);String ident=NativeApi.categoryId(row);
+            if(!pendingSortOrder.isEmpty()){if(!ident.isEmpty())sortOrders.put(tab,pendingSortOrder);pendingSortOrder="";}
+            dialog.dismiss();chooseCategory(ident,row.optString("cat_key"),name);});
+        rebuild.run();dialog.setOnDismissListener(d->pendingSortOrder="");
+        dialog.setContentView(sheet);Window win=dialog.getWindow();
+        if(win!=null){win.setBackgroundDrawableResource(android.R.color.transparent);win.setGravity(tv?Gravity.CENTER:Gravity.BOTTOM);win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);}
+        dialog.show();if(win!=null)win.setLayout(Math.min(dp(620),getResources().getDisplayMetrics().widthPixels),(int)(getResources().getDisplayMetrics().heightPixels*(tv?.78:.86)));
+        if(tv)list.requestFocus();
     }
     private void searchDialog(){
         Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -2606,21 +2897,18 @@ public final class NativeMainActivity extends Activity {
         final NativeApi.Session s=session;final String pid=profile;
         boolean series="series".equals(item.optString("kind"));
         Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout surface=linear(LinearLayout.VERTICAL);surface.setBackgroundColor(0xff080a12);
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);
         sc.setVerticalScrollBarEnabled(false);
-        LinearLayout content=linear(LinearLayout.VERTICAL);content.setClipChildren(true);
-        content.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0xff171126,BG,0xff05050a}));
+        LinearLayout content=linear(LinearLayout.VERTICAL);content.setClipChildren(true);content.setBackgroundColor(0xff080a12);
         sc.addView(content);
-        int dialogWidthDp=NativeFrenteC.detailsDialogWidthDp(widthDp(),tv);
+        int dialogWidthDp=tv?NativeFrenteC.detailsDialogWidthDp(widthDp(),true):widthDp();
         // Barra superior em fluxo próprio: Voltar + tipo, sem cobrir a arte.
         LinearLayout topBar=linear(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(14),dp(12),dp(14),dp(10));
-        Button back=button(tv?"‹  Voltar":"‹",false,dialog::dismiss);
-        back.setContentDescription("Voltar");
-        if(!tv)back.setTextSize(22);
-        topBar.addView(back,new LinearLayout.LayoutParams(tv?-2:dp(52),dp(48)));
+        topBar.setPadding(dp(16),dp(6),dp(16),dp(6));topBar.setBackgroundColor(0xff0d1019);
+        ImageButton back=iconButton("back","Voltar",false,dialog::dismiss);
+        topBar.addView(back,new LinearLayout.LayoutParams(dp(42),dp(42)));
         View topSpacer=new View(this);
         topBar.addView(topSpacer,new LinearLayout.LayoutParams(0,1,1));
         TextView kindChip=text(series?"SÉRIE":"FILME",12,PURPLE,true);
@@ -2637,15 +2925,15 @@ public final class NativeMainActivity extends Activity {
             LinearLayout.LayoutParams ccp=new LinearLayout.LayoutParams(0,-2,1);
             ccp.leftMargin=dp(8);topBar.addView(categoryChip,ccp);
         }
-        content.addView(topBar);
-        // Backdrop inteiro (FIT_CENTER, sem crop) em caixa 16:9 reservada.
+        surface.addView(topBar);surface.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
+        // Same Web portrait hierarchy: no empty backdrop until real art loads.
         ImageView backdrop=new ImageView(this);backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
         backdrop.setBackgroundColor(0xff05050a);backdrop.setClipToOutline(true);
         backdrop.setContentDescription(null);
         String wide=art(item,true);
         int heroHeight=dp(NativeFrenteC.detailsHeroHeightDp(dialogWidthDp,tv));
-        if(NativeImages.allowed(wide).isEmpty())backdrop.setVisibility(View.GONE);
-        else images.show(backdrop,wide);
+        backdrop.setVisibility(View.GONE);
+        if(!NativeImages.allowed(wide).isEmpty())images.show(backdrop,wide,()->backdrop.setVisibility(View.VISIBLE));
         content.addView(backdrop,new LinearLayout.LayoutParams(-1,heroHeight));
         LinearLayout body=linear(LinearLayout.VERTICAL);
         body.setPadding(dp(tv?26:18),dp(18),dp(tv?26:18),dp(22));
@@ -2654,7 +2942,7 @@ public final class NativeMainActivity extends Activity {
         ImageView poster=new NativePosterImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
         poster.setBackground(bg(0xff05050a,EDGE,14));poster.setClipToOutline(true);
         String cover=art(item,false);
-        int posterWidth=dp(NativeFrenteC.detailsPosterWidthDp(widthDp(),tv));
+        int posterWidth=tv?dp(NativeFrenteC.detailsPosterWidthDp(widthDp(),true)):0;
         if(posterWidth==0||NativeImages.allowed(cover).isEmpty())poster.setVisibility(View.GONE);
         else images.show(poster,cover);
         head.addView(poster,new LinearLayout.LayoutParams(posterWidth,
@@ -2663,8 +2951,8 @@ public final class NativeMainActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(0,-2,1);
         if(posterWidth>0)copyParams.leftMargin=dp(16);
         head.addView(copy,copyParams);
-        TextView title=text(item.optString("name",item.optString("seriesName","Título")),tv?34:26,WHITE,true);
-        title.setMaxLines(3);title.setEllipsize(TextUtils.TruncateAt.END);
+        TextView title=text(item.optString("name",item.optString("seriesName","Título")),tv?34:25,WHITE,true);
+        title.setMaxLines(tv?3:5);title.setEllipsize(TextUtils.TruncateAt.END);
         title.setLineSpacing(0,1.08f);copy.addView(title);
         gap(copy,10);
         HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
@@ -2677,38 +2965,33 @@ public final class NativeMainActivity extends Activity {
         // Assistir + Favorito na mesma linha, larguras repartidas (sem corte).
         long resume=0;try{if(profiles!=null)resume=profiles.resume(s,profile,item);}catch(Exception ignored){}
         final JSONObject[] firstEpisode=new JSONObject[1];
-        final LinearLayout seasonsBox=linear(LinearLayout.VERTICAL);
+        final LinearLayout seasonsBox=linear(LinearLayout.VERTICAL);final TextView[] synopsisAnchor=new TextView[1];
         Button watch=button(NativeFrenteC.watchLabel(series,resume,""),true,()->{
             if(series&&firstEpisode[0]==null){
-                sc.post(()->sc.smoothScrollTo(0,Math.max(0,seasonsBox.getTop())));
+                sc.post(()->sc.smoothScrollTo(0,Math.max(0,body.getTop()+seasonsBox.getTop())));
             }else{dialog.dismiss();
                 if(series)playEpisode(item,firstEpisode[0],dialog);else play(item);}});
         watch.setTextSize(tv?19:16);
-        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        actions.addView(watch,new LinearLayout.LayoutParams(0,dp(56),3));
-        if(profiles!=null){
-            Button favorite=button(NativeFrenteC.favoriteLabel(isFavorite(item)),
-                isFavorite(item),()->{});
-            favorite.setTextSize(tv?17:15);
-            favorite.setContentDescription(isFavorite(item)
-                ?"Remover dos favoritos":"Favoritar · adicionar à Minha lista");
-            favorite.setOnClickListener(v->{
-                favorite.setEnabled(false);
-                toggleFavorite(item,()->{
-                    boolean on=isFavorite(item);
-                    favorite.setText(NativeFrenteC.favoriteLabel(on));
-                    favorite.setBackground(selectable(on));
-                    favorite.setContentDescription(on
-                        ?"Remover dos favoritos"
-                        :"Favoritar · adicionar à Minha lista");
-                    favorite.setEnabled(true);});
-                // Se a sincronização falhar, o botão volta a ficar clicável.
-                main.postDelayed(()->favorite.setEnabled(true),20000);});
-            LinearLayout.LayoutParams favParams=new LinearLayout.LayoutParams(0,dp(56),2);
-            favParams.leftMargin=dp(10);actions.addView(favorite,favParams);
-        }
-        body.addView(actions);
+        body.addView(watch,new LinearLayout.LayoutParams(-1,dp(48)));gap(body,8);
+        LinearLayout actions=linear(LinearLayout.HORIZONTAL);actions.setGravity(Gravity.CENTER_VERTICAL);
+        Button favorite=button(isFavorite(item)?"Favorito":"Favoritar",isFavorite(item),()->{});
+        updateDetailIcon(favorite,isFavorite(item)?"heart_on":"heart");
+        favorite.setEnabled(profiles!=null);favorite.setOnClickListener(v->{
+            favorite.setEnabled(false);toggleFavorite(item,()->{boolean on=isFavorite(item);favorite.setText(on?"Favorito":"Favoritar");
+                updateDetailIcon(favorite,on?"heart_on":"heart");favorite.setBackground(selectable(on));favorite.setEnabled(true);});
+            main.postDelayed(()->{if(dialog.isShowing())favorite.setEnabled(profiles!=null);},20000);
+        });
+        actions.addView(favorite,new LinearLayout.LayoutParams(0,dp(48),1));
+        Button later=button(inMyList(item)?"Na minha lista":"Minha lista",inMyList(item),()->{});
+        updateDetailIcon(later,inMyList(item)?"bookmark_on":"bookmark");
+        later.setOnClickListener(v->toggleLater(item,()->{boolean on=inMyList(item);later.setText(on?"Na minha lista":"Minha lista");later.setBackground(selectable(on));updateDetailIcon(later,on?"bookmark_on":"bookmark");}));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);lp.leftMargin=dp(8);actions.addView(later,lp);body.addView(actions);
+        if(series){gap(body,8);LinearLayout seriesActions=linear(LinearLayout.HORIZONTAL);
+            Button facts=button("Detalhes",false,()->{if(synopsisAnchor[0]!=null)sc.post(()->sc.smoothScrollTo(0,body.getTop()+synopsisAnchor[0].getTop()));});
+            seriesActions.addView(facts,new LinearLayout.LayoutParams(0,dp(48),1));
+            Button seasons=button("Ver temporadas",false,()->sc.post(()->sc.smoothScrollTo(0,body.getTop()+seasonsBox.getTop())));
+            LinearLayout.LayoutParams seasonP=new LinearLayout.LayoutParams(0,dp(48),1);seasonP.leftMargin=dp(8);seriesActions.addView(seasons,seasonP);
+            body.addView(seriesActions);}
         // Trailer só com campo real (sem campo, sem botão).
         LinearLayout trailerBox=linear(LinearLayout.VERTICAL);body.addView(trailerBox);
         addTrailerButton(trailerBox,item);
@@ -2716,7 +2999,7 @@ public final class NativeMainActivity extends Activity {
         body.addView(text("SINOPSE",13,PURPLE,true));gap(body,6);
         String known=NativeParity.detailSynopsis(item.optString("plot"),item.optString("overview"),item.optString("snapshot_plot"));
         TextView synopsis=text(known.isEmpty()?"Carregando sinopse…":known,15,0xffddd6f2,false);
-        synopsis.setLineSpacing(0,1.35f);body.addView(synopsis);gap(body,8);
+        synopsisAnchor[0]=synopsis;synopsis.setLineSpacing(0,1.35f);body.addView(synopsis);gap(body,8);
         Button retry=button("Tentar carregar a sinopse novamente",false,()->{});
         retry.setVisibility(View.GONE);body.addView(retry,new LinearLayout.LayoutParams(-1,dp(49)));
         // Elenco em cards (foto real ou inicial), direção separada.
@@ -2727,13 +3010,11 @@ public final class NativeMainActivity extends Activity {
             loadDetailsSeasons(seasonsBox,item,dialog,watch,firstEpisode);}
         // Relacionados reais do payload, preenchidos com os metadados.
         LinearLayout relatedBox=linear(LinearLayout.VERTICAL);body.addView(relatedBox);
-        dialog.setContentView(sc);Window win=dialog.getWindow();
+        dialog.setContentView(surface);Window win=dialog.getWindow();
         if(win!=null){win.setBackgroundDrawableResource(android.R.color.transparent);
             win.setGravity(tv?Gravity.CENTER:Gravity.BOTTOM);}
         dialog.show();
-        if(win!=null)win.setLayout(dp(dialogWidthDp),
-            (int)(getResources().getDisplayMetrics().heightPixels
-                *NativeFrenteC.detailsDialogHeightFraction(tv)));
+        if(win!=null)win.setLayout(tv?dp(dialogWidthDp):-1,tv?(int)(getResources().getDisplayMetrics().heightPixels*NativeFrenteC.detailsDialogHeightFraction(true)):-1);
         if(tv)watch.requestFocus();
         String kind=item.optString("kind");
         if(!"movie".equals(kind)&&!"series".equals(kind)){
@@ -2769,7 +3050,7 @@ public final class NativeMainActivity extends Activity {
                         addCastRail(castBox,info);
                         String realBackdrop=info.optString("backdrop");
                         if(!NativeImages.allowed(realBackdrop).isEmpty()){
-                            backdrop.setVisibility(View.VISIBLE);images.show(backdrop,realBackdrop);}
+                            images.show(backdrop,realBackdrop,()->{if(dialog.isShowing())backdrop.setVisibility(View.VISIBLE);});}
                         String realPoster=info.optString("poster");
                         if(!NativeImages.allowed(realPoster).isEmpty()&&posterWidth>0){
                             poster.setVisibility(View.VISIBLE);images.show(poster,realPoster);}
@@ -2792,6 +3073,7 @@ public final class NativeMainActivity extends Activity {
         loadRef[0].run();
     }
     /** Chips de metadados reais em faixa rolável: nunca cortam nem sobrepõem. */
+    private void updateDetailIcon(Button b,String kind){NativeWebIcon icon=new NativeWebIcon(kind,WHITE);icon.setBounds(0,0,dp(18),dp(18));b.setCompoundDrawables(icon,null,null,null);b.setCompoundDrawablePadding(dp(5));}
     private void fillMetaChips(LinearLayout row,JSONObject source,JSONObject fallback){
         row.removeAllViews();
         String year=source.optString("year",fallback.optString("year"));
@@ -3162,7 +3444,8 @@ public final class NativeMainActivity extends Activity {
             guideBox.addView(text("Programação indisponível no momento.",14,MUTED,false));}});}});
     }
     private void play(JSONObject item){if(session==null||busy)return;final NativeApi.Session s=session;final String pid=profile;
-        request(()->api.authorize(s,item),url->{Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",url);i.putExtra("title",item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);
+        releaseEmbeddedPreview();
+        request(()->api.authorize(s,item),url->{if("live".equals(item.optString("kind")))recordRecentLive(item);Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",url);i.putExtra("title",item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);
             i.putExtra("category",item.optString("category_name",item.optString("group",categoryName)));
             {int index=-1;if(live)for(int n=0;n<data.length();n++)if(data.optJSONObject(n)==item){index=n;break;}
                 NativeLiveSession.install(api,s,index>=0?data:new JSONArray().put(item),Math.max(0,index),pid);}long resume=0;try{if(profiles!=null&&!live)resume=profiles.resume(s,pid,item);}catch(Exception ignored){}i.putExtra("resume_ms",resume);
@@ -3190,5 +3473,8 @@ public final class NativeMainActivity extends Activity {
         if(collectionOpen){collectionOpen=false;showShell();load();return;}
         if(session!=null&&!query.isEmpty()){query="";after=0;pageStack.clear();showShell();load();return;}
         if(session!=null&&!tab.equals("home")){switchTab("home");return;}new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();}
-    @Override protected void onDestroy(){generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onResume(){super.onResume();foreground=true;
+        if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);}
+    @Override protected void onPause(){foreground=false;releaseEmbeddedPreview();super.onPause();}
+    @Override protected void onDestroy(){releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

@@ -130,7 +130,7 @@ public final class NativeUiSmokeTest {
         boolean focused=false;
         try{
             for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(label)){
-                try{String name=node.getText()==null?"":node.getText().toString();if(
+                try{String name=node.getText()!=null?node.getText().toString():node.getContentDescription()==null?"":node.getContentDescription().toString();if(
                     (prefix?name.startsWith(label):name.contains(label))&&node.isFocusable()&&node.isEnabled()){
                     focused=node.isFocused()||node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS);
                     if(focused)break;
@@ -141,8 +141,9 @@ public final class NativeUiSmokeTest {
         assertFocusedRemoteControl(label,prefix);
     }
     private void assertFocusedRemoteControl(String label,boolean prefix){
-        assertTrue("Expected real focused control "+label,ui.wait(Until.hasObject(
-            prefix?By.textStartsWith(label).focused(true):By.textContains(label).focused(true)),4000));
+        boolean text=ui.wait(Until.hasObject(prefix?By.textStartsWith(label).focused(true):By.textContains(label).focused(true)),1500);
+        boolean desc=text||ui.wait(Until.hasObject(prefix?By.descStartsWith(label).focused(true):By.descContains(label).focused(true)),2500);
+        assertTrue("Expected real focused control "+label,desc);
     }
     private void activateRemoteButton(String label,boolean prefix){
         focusRemoteButton(label,prefix);
@@ -188,7 +189,8 @@ public final class NativeUiSmokeTest {
             int dp=activity.getResources().getConfiguration().screenWidthDp;
             UiModeManager mode=(UiModeManager)activity.getSystemService(Context.UI_MODE_SERVICE);
             boolean tv=(mode!=null&&mode.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)||activity.getPackageManager().hasSystemFeature("android.software.leanback");
-            assertEquals("Responsive column count",NativeDisplay.columns(dp,tv),g.getNumColumns());
+            int content=tv?dp-28-(NativeReplicaB.useSidebar(true,dp)?NativeReplicaB.sidebarWidthDp(dp)+10:0):dp;
+            assertEquals("Same responsive column rule as Web",NativeWebLayout.catalogColumns(content,tv),g.getNumColumns());
             assertTrue("Grid is visible",g.getWidth()>0&&g.getHeight()>0);
             assertTrue("Items present",g.getCount()>0);
             Rect bounds=new Rect();assertTrue(g.getGlobalVisibleRect(bounds));
@@ -213,6 +215,7 @@ public final class NativeUiSmokeTest {
     @Test public void authorizedNativeJourney() {
         // On startup the actual cloud profile dialog appears from fixture.
         String expectedShape=InstrumentationRegistry.getArguments().getString("wvExpectedShape","");
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem vai assistir?")),12000));screenshot("profile");
         clickText("Principal");
         assertTrue("Home rail not rendered",ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),12000));
         if("tv".equals(expectedShape))assertTrue("TV profile must render in landscape",ui.getDisplayWidth()>ui.getDisplayHeight());
@@ -244,15 +247,25 @@ public final class NativeUiSmokeTest {
             ui.pressDPadUp();instrumentation.waitForIdleSync();
             assertGridSelection(0,"D-pad up should restore the first poster");
             ui.pressDPadCenter();
-            assertTrue("D-pad OK should open the focused movie details",ui.wait(Until.hasObject(By.text("Assistir")),12000));
+            assertTrue("D-pad OK should open the focused movie details",ui.wait(Until.hasObject(By.textContains("Assistir")),12000));
             assertTrue("D-pad OK should open the exact first movie",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
             ui.pressBack();
-            assertTrue("Grid should remain reachable after D-pad detail back",ui.wait(Until.hasObject(By.textStartsWith("Categoria:")),12000));
+            awaitGrid("details back");
         }
-        UiObject2 category=ui.wait(Until.findObject(By.textStartsWith("Categoria:")),12000);
-        assertNotNull("Native category trigger absent",category);if(remoteDevice())activateRemoteButton("Categoria:",true);else category.click();
-        UiObject2 action=ui.wait(Until.findObject(By.textStartsWith("Ação")),12000);
-        assertNotNull("Native category list absent",action);screenshot("categories");if(remoteDevice())activateRemoteButton("Ação",true);else action.click();
+        if(remoteDevice()&&NativeReplicaB.useSidebar(true,activity.getResources().getConfiguration().screenWidthDp)){
+            UiObject2 action=ui.wait(Until.findObject(By.textStartsWith("Ação")),12000);assertNotNull("TV sidebar",action);screenshot("categories");
+            activateRemoteButton("Ação",true);
+        }else{
+            UiObject2 category=ui.wait(Until.findObject(By.descStartsWith("Categoria:")),12000);
+            assertNotNull("Native Web-style category trigger absent",category);
+            category.click();
+            UiObject2 action=ui.wait(Until.findObject(By.text("Ação")),12000);assertNotNull("Native category list absent",action);
+            screenshot("categories");
+            UiObject2 filter=ui.wait(Until.findObject(By.clazz("android.widget.EditText")),4000);assertNotNull(filter);
+            filter.setText("Categoria teste 23");
+            assertTrue("Last real category remains searchable without More",ui.wait(Until.hasObject(By.text("Categoria teste 23")),4000));
+            filter.setText("");action=ui.wait(Until.findObject(By.text("Ação")),4000);assertNotNull(action);action.click();
+        }
         assertTrue("Film grid unavailable after category",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
         long categoryDeadline=android.os.SystemClock.elapsedRealtime()+12000;
         while(!"ação|test".equals(chosenCategory)&&android.os.SystemClock.elapsedRealtime()<categoryDeadline)android.os.SystemClock.sleep(75);
@@ -262,8 +275,12 @@ public final class NativeUiSmokeTest {
             instrumentation.runOnMainSync(()->{GridView g=findGrid(activity.getWindow().getDecorView());assertNotNull(g);g.requestFocus();g.setSelection(0);});
             assertTrue(ui.pressDPadCenter());
         }else clickText("Filme de teste 1");
-        assertTrue("Native details action absent",ui.wait(Until.hasObject(By.text("Assistir")),12000));
-        screenshot("details");ui.pressBack();
+        assertTrue("Native details action absent",ui.wait(Until.hasObject(By.textContains("Assistir")),12000));
+        assertTrue("Separate Minha lista action",ui.wait(Until.hasObject(By.text("Minha lista")),4000));
+        screenshot("details");
+        if(remoteDevice())activateRemoteButton("Minha lista",true);else clickText("Minha lista");
+        assertTrue("Local list action is functional",ui.wait(Until.hasObject(By.text("Na minha lista")),6000));
+        ui.pressBack();
         activateTab("Séries");
         assertTrue("Series grid not rendered",ui.wait(Until.hasObject(By.text("Série de teste 1")),12000));
         assertGrid();
@@ -274,6 +291,11 @@ public final class NativeUiSmokeTest {
         activateTab("Futebol");
         assertTrue("Sports catalog not rendered",ui.wait(Until.hasObject(By.text("Canal esportivo de teste")),12000));
         screenshot("sports");
+        UiObject2 settings=ui.wait(Until.findObject(By.desc("Configurações")),6000);
+        assertNotNull("Direct settings shortcut",settings);
+        if(remoteDevice())activateRemoteButton("Configurações",false);else settings.click();
+        assertTrue("Web subscription card",ui.wait(Until.hasObject(By.text("ASSINATURA")),6000));
+        screenshot("settings");ui.pressBack();
         // Controlled fixture: no real account, no real stream.
         assertNull("Unhandled fixture contract",failure.get());
     }

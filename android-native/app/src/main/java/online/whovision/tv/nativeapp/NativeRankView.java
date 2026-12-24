@@ -28,17 +28,18 @@ final class NativeRankView extends View {
         // reserve room for the stroke so no glyph edge leaves the column.
         float stroke=2.2f*density;
         float maxWidth=Math.max(1,getWidth()-stroke*2-2*density);
-        paint.setTextSize(Math.min(getHeight()*.56f,getWidth()*.92f));
+        paint.setTextSize(Math.min(getHeight()*.68f,getWidth()*1.6f));
         float measured=paint.measureText(number);
         if(measured>maxWidth)paint.setTextSize(paint.getTextSize()*maxWidth/measured);
         canvas.clipRect(0,0,getWidth(),getHeight());
-        float x=getWidth()/2f,y=getHeight()-stroke-2*density-paint.getFontMetrics().descent;
+        Paint.FontMetrics metrics=paint.getFontMetrics();
+        float x=getWidth()/2f,y=getHeight()/2f-(metrics.ascent+metrics.descent)/2f;
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeJoin(Paint.Join.ROUND);
         // Outline only (hollow number, Netflix-style): never filled and
         // bounded to its own column so it never invades the poster.
         paint.setStrokeWidth(stroke);
-        paint.setColor(0xffc9a6ff);
+        paint.setColor(0xcce7d9ff);
         canvas.drawText(number,x,y,paint);
     }
 }

@@ -34,7 +34,7 @@ for screen in home films categories details series live sports player; do
   adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
 done
 case "${WV_TEST_SUITE:-all}" in
-  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(home films categories details series live sports);;
+  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(profile home films categories details series live sports settings);;
   player) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativePlayerSmokeTest); screens=(player);;
   all) extra=(); screens=(home films categories details series live sports player);;
   *) exit 2;;
