@@ -599,10 +599,11 @@ public final class NativePlayerActivity extends Activity {
     @Override protected void onPause() {
         foreground = false;
         handler.removeCallbacks(checkpoint);
+        boolean pip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
         if (player != null) {
             resumePlay = player.getPlayWhenReady();
             publishProgress();
-            player.pause();
+            if (!pip) player.pause();
         }
         // Fire OS 5/API 22 has limited decoder resources. Release during
         // pause, not only Stop, following Media3's older-device lifecycle.
