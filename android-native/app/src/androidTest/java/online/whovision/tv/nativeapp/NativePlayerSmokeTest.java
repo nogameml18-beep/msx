@@ -134,7 +134,8 @@ public final class NativePlayerSmokeTest {
             instrumentation.runOnMainSync(()->{View diagnostic=findByDescription(activity.getWindow().getDecorView(),"Diagnóstico");assertNotNull(diagnostic);diagnostic.performClick();});
             assertTrue("Premium diagnostic title",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("Diagnóstico")),5000));
             assertTrue("Actual playback engine information",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("WhoVision Media3")),5000));
-            assertTrue(ui.pressBack());
+            androidx.test.uiautomator.UiObject2 close=ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("Fechar")),5000);assertNotNull("Visible diagnostic close button",close);close.click();
+            assertTrue("Diagnostic closes back to actual player",ui.wait(androidx.test.uiautomator.Until.gone(androidx.test.uiautomator.By.textContains("WhoVision Media3")),5000));
         }finally{if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}NativePlayerActivity.installTestMedia(false);fixture.delete();}
     }
 }
