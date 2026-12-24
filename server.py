@@ -18133,6 +18133,25 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/admin/reseller':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,DETAIL_HTML,'text/html; charset=utf-8')
+            if path=='/api/admin/reseller-delete':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Exclusão indisponível no acesso delegado'})
+                try:
+                    group=int(parse_qs(urlsplit(self.path).query).get('group_id',['0'])[0])
+                    if not 1<=group<=2**63-1:raise ValueError()
+                except ValueError:return self.send(400,{'error':'Revenda inválida'})
+                with connect() as c:
+                    c.execute('BEGIN')
+                    viewer=None
+                    if identity['role']=='reseller':
+                        active=c.execute('SELECT group_id FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not active:return self.send(401,{'error':'Sessão inválida'})
+                        viewer=active['group_id']
+                    try:result=credits.delete_impact(c,group,viewer)
+                    except PermissionError as e:return self.send(403,{'error':str(e)})
+                    except ValueError as e:return self.send(404,{'error':str(e)})
+                return self.send(200,result)
             if path=='/api/admin/reseller-detail':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -19180,6 +19199,32 @@ class Handler(BaseHTTPRequestHandler):
                         viewer=active['group_id']
                     credits.set_modalities(c,group,d.get('annual'),d.get('monthly'),now,viewer)
                 return self.send(200,{'ok':True})
+            if path=='/api/admin/reseller-delete':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Exclusão indisponível no acesso delegado'})
+                group=d.get('group_id')
+                if type(group) is not int or not 1<=group<=2**63-1:raise ValueError('Revenda inválida')
+                current=d.get('current_password')
+                if not isinstance(current,str) or not current:raise ValueError('Informe sua senha atual para excluir')
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    viewer=None
+                    if identity['role']=='reseller':
+                        account=c.execute('SELECT group_id,salt,password_hash FROM reseller_accounts WHERE id=? AND enabled=1 AND generation=?',(identity['id'],identity['generation'])).fetchone()
+                        if not account:return self.send(401,{'error':'Sessão inválida'})
+                        if not hmac.compare_digest(reseller_hash(current,account['salt']),account['password_hash']):
+                            return self.send(403,{'error':'Senha atual incorreta'})
+                        viewer=account['group_id']
+                    else:
+                        row=c.execute('SELECT password_salt,password_hash FROM admin_identity WHERE singleton=1').fetchone()
+                        ok=bool(row and row['password_hash'] and hmac.compare_digest(reseller_hash(current,row['password_salt']),row['password_hash'])) or bool(not (row and row['password_hash']) and hmac.compare_digest(digest(current),digest(PASSWORD)))
+                        if not ok:return self.send(403,{'error':'Senha atual incorreta'})
+                    try:result=credits.delete_reseller(c,group,viewer,d,'admin' if viewer is None else 'reseller:'+str(viewer),now)
+                    except PermissionError as e:return self.send(403,{'error':str(e)})
+                if CATALOG_V3 is not None:
+                    for deleted in result['deleted_groups']:CATALOG_V3.provider.forget(deleted)
+                return self.send(200,result)
             if path=='/api/admin/reseller-detail':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})

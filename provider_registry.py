@@ -153,6 +153,14 @@ class ProviderRegistry:
                     if group==0:db.execute("UPDATE provider_config SET code=? WHERE id=1",(value,))
             else:raise ValueError('Ação inválida')
             return self._identity(db,group)
+    def forget(self,group):
+        """Exclusão permanente da revenda: código/nomes do provedor somem
+        e deixam de resolver login. Grupo 0 (Administrador) é protegido."""
+        if not group:return
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("DELETE FROM provider_names WHERE group_id=?",(group,))
+            db.execute("DELETE FROM provider_identity WHERE group_id=?",(group,))
     def find_identity(self,value):
         key=str(value).strip().lower()
         with self.store.connect() as db:
