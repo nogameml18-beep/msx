@@ -14594,12 +14594,6 @@ def provider_screens(info):
     # compartilhamento ilimitado por omissão do painel Xtream.
     return screens if type(screens) is int and screens>=1 else 1
 
-def provider_self_expiry(info,now):
-    # Ativação pelo login segue a licença do provedor, limitada ao plano
-    # mensal de 30 dias; vencida, o mesmo login válido renova.
-    exp=(info or {}).get('exp_date')
-    return min(now+30*86400,exp) if exp else now+30*86400
-
 def provider_scope_new_device(provider):
     """Escopo de um aparelho ainda sem dono: código identifica a revenda;
     DNS digitado só vale se cadastrado e ativo em exatamente uma revenda.
@@ -15186,6 +15180,8 @@ class Handler(BaseHTTPRequestHandler):
                 c.execute('BEGIN IMMEDIATE')
                 if c.execute('SELECT 1 FROM android_device_cloud WHERE native_mac=?',(mac,)).fetchone():
                     return self.send(409,{'error':'Este MAC acabou de ser vinculado. Tente entrar novamente.'})
+                if c.execute('SELECT 1 FROM devices WHERE code=?',(device_code(mac),)).fetchone():
+                    return self.send(403,{'error':'MAC já cadastrado por outro usuário.'})
                 try:
                     provider_screen_check(c,group,username,info,now)
                 except ProviderScreenLimit as e:
@@ -15198,30 +15194,27 @@ class Handler(BaseHTTPRequestHandler):
                             (code,device_mac(code))).fetchone():break
                 else:
                     return self.send(503,{'error':'Cadastro ocupado; tente novamente'})
-                c.execute('INSERT INTO devices(code,tokenhash,expires,seen) VALUES(?,?,?,?)',
-                          (code,digest(secrets.token_urlsafe(32)),
-                           provider_self_expiry(info,now),now))
+                c.execute('INSERT INTO devices(code,tokenhash,seen) VALUES(?,?,?)',
+                          (code,digest(secrets.token_urlsafe(32)),now))
                 c.execute('INSERT INTO billing_device_usage(code,registered_at) VALUES (?,?)',(code,now))
-                c.execute("INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'monthly')",
-                          (code,group or None))
-                credits.check_monthly_capacity(c,code,set(),now)
+                credits.provider_start_trial(c,code,group,now)
                 c.execute('''INSERT INTO android_device_cloud(device,native_mac) VALUES (?,?)
                       ON CONFLICT(device) DO UPDATE SET native_mac=excluded.native_mac''',(code,mac))
-                provider_account_record(c,code,group,username,info,now,self_activated=True)
+                provider_account_record(c,code,group,username,info,now)
             return self.provider_enqueue_claim(code,group,d,mac,False,origin_hint,now)
         code,owner=r['code'],r['owner']
+        if r['expires'] and r['expires']<=now:
+            return self.send(403,{'state':'expired','error':'A licença deste aparelho venceu. Renove o plano mensal no painel.'})
         detached,ready=provider_catalog_state(code,r['playlist'])
+        urls,origin_hint=provider_login_scope(d['provider'],owner)
         if not ready and provider_import_pending(code):
             # Importação enfileirada (#214): aguarda sem consumir o limite
             # de tentativas de credencial.
             return self.send(409,{'state':'importing','error':'Sua lista já está sendo importada. Aguarde a sincronização terminar.'})
-        urls,origin_hint=provider_login_scope(d['provider'],owner)
         self.require_api_rate('provider_login',code)
         if not r['expires'] or r['expires']<=now:
-            # Pendente vinculado ou vencido que se ativou pelo login:
-            # a licença válida do provedor ativa/renova. Vencido do
-            # painel continua renovando só no painel.
-            if r['expires'] and not r['self_activated']:
+            # Primeiro login validado concede um teste único. Vencidos só renovam pelo painel.
+            if r['expires']:
                 return self.send(403,{'state':'expired','error':'A licença deste aparelho venceu. Renove o plano mensal no painel.'})
             if r['playlist']!='[]' or CATALOG_V3.primary_removed(code) or (ready and not r['expires']):
                 state='pending' if not r['expires'] else 'expired'
@@ -15240,17 +15233,9 @@ class Handler(BaseHTTPRequestHandler):
                     provider_screen_check(c,owner,username,info,now,exclude=code)
                 except ProviderScreenLimit as e:
                     return self.send(403,{'state':'screen_limit','error':str(e)})
-                c.execute('UPDATE devices SET expires=?,seen=? WHERE code=?',
-                          (provider_self_expiry(info,now),now,code))
-                c.execute("""INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'monthly')
-                    ON CONFLICT(code) DO UPDATE SET
-                      group_id=COALESCE(client_meta.group_id,excluded.group_id),
-                      category=CASE WHEN client_meta.category='unclassified'
-                                    THEN 'monthly' ELSE client_meta.category END""",
-                          (code,owner or None))
-                credits.check_monthly_capacity(c,code,set(),now)
-                c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
-                provider_account_record(c,code,owner,username,info,now,self_activated=True)
+                credits.provider_start_trial(c,code,owner,now)
+                c.execute('UPDATE devices SET seen=? WHERE code=?',(now,code))
+                provider_account_record(c,code,owner,username,info,now)
                 if ready and not detached:
                     bearer=secrets.token_urlsafe(32)
                     c.execute('UPDATE devices SET tokenhash=?,seen=? WHERE code=?',(digest(bearer),now,code))
@@ -18816,7 +18801,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(token,str):raise ValueError('Token inválido')
                 with connect() as c:
                     r=c.execute("""SELECT d.code,d.expires,d.blocked,d.playlist,COALESCE(m.archived,0) AS archived,
-                        COALESCE(m.group_id,0) AS owner,m.group_id AS raw_group,a.group_id AS allowed,
+                        COALESCE(m.group_id,0) AS owner,m.code AS owner_registered,m.group_id AS raw_group,a.group_id AS allowed,
                         p.account_hash,p.self_activated
                         FROM devices d LEFT JOIN client_meta m ON m.code=d.code
                         LEFT JOIN provider_login_allowed a ON a.code=d.code
@@ -18829,12 +18814,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(403,{'state':'blocked','error':'Dispositivo bloqueado no painel.'})
                 code=r['code']
                 if (not r['expires'] or r['expires']<=now) and path.endswith('/connect'):
-                    # Paridade TV/MSX/Android: aparelho pendente sem lista
-                    # (ou vencido que se ativou pelo login) ativa/renova
-                    # com código+usuário+senha válidos, sem painel. Quem
-                    # já tem dono no painel não é reatribuído a outra
-                    # revenda, e vencido do painel renova só no painel.
-                    if r['expires'] and not r['self_activated']:
+                    # Paridade TV/MSX/Android: primeiro login válido concede
+                    # um teste único de 7 dias, sem reatribuir MAC ou renovar vencidos.
+                    if r['expires']:
                         return self.send(403,{'state':'expired','error':'A licença deste aparelho venceu. Renove o plano mensal no painel.'})
                     if r['playlist']!='[]' or CATALOG_V3.primary_removed(code) or (ready and not r['expires']):
                         state='pending' if not r['expires'] else 'expired'
@@ -18844,8 +18826,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(d.get('provider'),str) or not d['provider'].strip():
                         return self.send(400,{'error':'Informe o código do provedor ou o DNS da sua lista.'})
                     auth,output=credentials(d.get('username'),d.get('password'),d.get('output','m3u8'))
-                    if r['raw_group'] is not None:
-                        group=r['raw_group']
+                    if r['owner_registered'] is not None:
+                        group=r['owner']
                         urls,origin_hint=provider_login_scope(d['provider'],group)
                     else:
                         group,urls,origin_hint=provider_scope_new_device(d['provider'])
@@ -18858,24 +18840,16 @@ class Handler(BaseHTTPRequestHandler):
                     with connect() as c:
                         c.execute('BEGIN IMMEDIATE')
                         current=c.execute('SELECT d.blocked,COALESCE(m.archived,0) AS archived '
-                            'FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?',(code,)).fetchone()
+                            'FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND d.tokenhash=?',(code,digest(token))).fetchone()
                         if not current or current['blocked'] or current['archived'] or credits.device_financial_blocked(c,code,now):
                             return self.send(403,{'state':'blocked','error':'Dispositivo bloqueado no painel.'})
                         try:
                             provider_screen_check(c,group,d['username'],info,now,exclude=code)
                         except ProviderScreenLimit as e:
                             return self.send(403,{'state':'screen_limit','error':str(e)})
-                        c.execute('UPDATE devices SET expires=?,seen=? WHERE code=?',
-                                  (provider_self_expiry(info,now),now,code))
-                        c.execute("INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'monthly') "
-                            'ON CONFLICT(code) DO UPDATE SET '
-                            'group_id=COALESCE(client_meta.group_id,excluded.group_id),'
-                            "category=CASE WHEN client_meta.category='unclassified' "
-                            'THEN \'monthly\' ELSE client_meta.category END',
-                                  (code,group or None))
-                        credits.check_monthly_capacity(c,code,set(),now)
-                        c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
-                        provider_account_record(c,code,group,d['username'],info,now,self_activated=True)
+                        credits.provider_start_trial(c,code,group,now)
+                        c.execute('UPDATE devices SET seen=? WHERE code=?',(now,code))
+                        provider_account_record(c,code,group,d['username'],info,now)
                     if ready and not detached:
                         return self.send(200,{'state':'ready','code':code})
                     CATALOG_V3.scoped_provider_urls=scoped_provider_urls

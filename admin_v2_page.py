@@ -533,7 +533,7 @@ function clientCard(d){
   '<div class="clientFacts"><div class="clientMacFact"><small>MAC DO APARELHO</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
   '<div><small>LISTAS</small><b class="clientListNumber" data-client-lists>'+esc(count)+'</b></div>'+
   '<div><small>APLICATIVO / SISTEMA</small><b>'+esc(detailPlatform(d))+'</b>'+(d.platform_observed_at?'<small title="Plataforma informada em sessão autenticada">'+esc(date(d.platform_observed_at))+'</small>':'')+'</div></div>'+
-  '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
+  '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(d.category==='trial'?'<span class="badge" data-status="active">Teste grátis</span>':'')+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
   '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
   '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
   '<div class="clientQuickActions">'+btn('Renovar','data-client-action="renew"')+btn('Listas','data-client-action="m3u"')+btn('Mensagem','data-client-action="whatsapp"')+'</div></article>';
@@ -591,7 +591,7 @@ function clientIdentityMarkup(d){
  return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+btn(d.expires?'Renovar (+30 dias)':'Ativar mensal','data-client-action="renew"',true)+btn('Mensagem','data-client-action="whatsapp"')+'</div></div>'+
  '<div class="detailFacts"><div><small>MAC do dispositivo</small><div class="inline"><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
  '<div><small>Plataforma</small><b>'+esc(detailPlatform(d))+'</b></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b>'+
-  (d.category==='monthly'&&d.expires?btn('Alterar vencimento','data-client-action="expiry" class="expiryEdit"'):'')+'</div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
+  (['monthly','trial'].includes(d.category)&&d.expires?btn('Alterar vencimento','data-client-action="expiry" class="expiryEdit"'):'')+'</div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
  '<div><small>Último acesso</small><b>'+esc(time(seen(d))||'Não registrado')+'</b></div></div>'+
  (d.financial_blocked?'<p class="detailWarning">Acesso suspenso por bloqueio financeiro da revenda.</p>':'');
 }
@@ -672,7 +672,7 @@ function editExpiry(d){
  let quote=null,id=null;
  const original=Number(d.expires),today=expiryDateBrt(dateNow());
  modal('Alterar vencimento','<p><strong>'+esc(d.name||'Sem nome')+'</strong> · '+esc(mac(d))+'</p>'+
-  '<div class="importNotice"><strong>30 dias = 1 crédito mensal</strong><small>O saldo é contabilizado em dias inteiros. Reduzir a validade não gera estorno automático. A licença anual e faturas existentes não são alteradas.</small></div>'+
+  '<div class="importNotice"><strong>30 dias = 1 crédito mensal</strong><small>'+ (d.category==='trial'?'Prorrogar o teste converte o cliente ao plano mensal e debita somente os dias adicionais. ':'')+'O saldo é contabilizado em dias inteiros. Reduzir a validade não gera estorno automático. A licença anual e faturas existentes não são alteradas.</small></div>'+
   field('expiryDate','Nova data de vencimento (Brasília)','date','required min="'+esc(today)+'" value="'+esc(expiryDateBrt(original))+'"')+
   btn('Calcular ajuste','id="previewExpiry"')+'<div id="expiryQuote" role="status" aria-live="polite"></div>',
   'Confirmar alteração',async()=>{
@@ -1427,6 +1427,24 @@ $('loginForm').onsubmit=e=>{
   finally{$('password').value=''}
  })
 };
+// Keep an open client list current without disturbing forms, filters or dialogs.
+let clientRefreshBusy=false;
+async function refreshVisibleClients(){
+ if(clientRefreshBusy||!account||document.hidden||page!=='clients'||selectedClientCode||$('operation').open)return;
+ const priorAccount=account,priorVersion=version;
+ clientRefreshBusy=true;
+ try{
+  const rows=await api('devices');
+  if(account!==priorAccount||page!=='clients'||selectedClientCode||$('operation').open||version!==priorVersion)return;
+  const signature=xs=>JSON.stringify(xs.map(d=>[d.code,d.name,d.expires,d.blocked,d.archived,d.category,d.group_id,d.lists_count,d.platform,d.platform_observed_at,d.financial_blocked]));
+  const next=rows.filter(d=>!d.archived);
+  const changed=signature(devices)!==signature(next);
+  devices=next;archivedDevices=rows.filter(d=>d.archived);
+  if(changed)drawRows();
+ }catch(_){}finally{clientRefreshBusy=false}
+}
+setInterval(refreshVisibleClients,5000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshVisibleClients()});
 load().catch(()=>{});
 """
 

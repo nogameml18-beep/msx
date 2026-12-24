@@ -543,8 +543,8 @@ def _monthly_expiry_row(db,code,viewer):
                 COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
                 FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
     if not row or viewer is not None and row["group_id"]!=viewer:raise PermissionError("Cliente não autorizado")
-    if row["category"]!="monthly" or not row["expires"] or row["archived"]:
-        raise ValueError("Ajuste disponível para clientes mensais já ativados e não arquivados")
+    if row["category"] not in ("monthly","trial") or not row["expires"] or row["archived"]:
+        raise ValueError("Ajuste disponível para clientes mensais ou em teste já ativados e não arquivados")
     return row
 
 def monthly_expiry_quote(db,code,expected,target_date,now,viewer=None):
@@ -592,6 +592,8 @@ def monthly_expiry_adjust(db,data,actor,now,viewer=None):
     after=None if not wallet["enabled"] or wallet["unlimited"] else wallet["available_days"]-quote["charged_days"]
     before=monthly_memberships(db,code,now)
     db.execute("UPDATE devices SET expires=? WHERE code=?",(quote["expires"],code))
+    if row["category"]=="trial" and quote["added_days"]:
+        db.execute("UPDATE client_meta SET category='monthly' WHERE code=?",(code,))
     check_monthly_capacity(db,code,before,now)
     _monthly_day_event(db,group=group,request=request,fingerprint=fp,event="monthly_expiry_adjust",
                        delta=-quote["charged_days"],after=after,code=code,name=row["name"],old=expected,
@@ -727,6 +729,28 @@ def trial_activate(db,data,actor,now,group=None):
     if row["group_id"] is not None:
         db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(row["group_id"],actor,"Teste gratuito de 7 dias: "+code,now))
     return {"ok":True,"expires":expires,"replayed":False}
+
+def provider_start_trial(db,code,group,now):
+    """One free trial per existing device identity, only after provider authentication."""
+    row=db.execute("""SELECT d.expires,d.name,d.blocked,m.code AS meta_code,m.group_id,
+        COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
+        FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
+    if not row or row['blocked'] or row['archived']:raise PermissionError('Dispositivo bloqueado no painel.')
+    if row['meta_code'] is not None and (row['group_id'] or 0)!=group:
+        raise PermissionError('MAC já cadastrado por outro usuário.')
+    if row['expires'] or db.execute('SELECT 1 FROM trial_operations WHERE code=?',(code,)).fetchone():
+        raise PermissionError('O teste gratuito deste aparelho já foi utilizado. Renove o plano no painel.')
+    if group and financial_blocked(db,group,now):
+        raise PermissionError('A revenda deste aparelho está suspensa.')
+    # A pending record pre-classified by the operator has no license yet.
+    if row['category']=='monthly' and not db.execute('SELECT 1 FROM monthly_operations WHERE code=?',(code,)).fetchone():
+        db.execute("UPDATE client_meta SET category='unclassified' WHERE code=?",(code,))
+    elif row['category']!='unclassified':
+        raise PermissionError('Este aparelho já possui cadastro de outra modalidade. Consulte o painel.')
+    db.execute("INSERT OR IGNORE INTO client_meta(code,group_id,category) VALUES (?,?,'unclassified')",(code,group or None))
+    return trial_activate(db,dict(code=code,name=row['name'] or 'Novo cliente',
+                                 request_id='provider-trial-'+code),'provider-login',now,group or None)
+
 
 def billable_network(db,group,now):
     """Monthly category only; an expired or manually blocked device remains billable until archived."""

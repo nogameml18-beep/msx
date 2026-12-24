@@ -116,6 +116,67 @@ class UrgenteLoginTests(unittest.TestCase):
             if expires is not None:
                 db.execute('UPDATE devices SET expires=? WHERE code=?', (expires, code))
 
+    def admin_devices(self, cookie):
+        c=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+        try:
+            c.request('GET','/api/admin/devices',headers={'Cookie':cookie})
+            r=c.getresponse();self.assertEqual(r.status,200)
+            return json.loads(r.read())
+        finally:c.close()
+
+    def test_new_native_login_grants_one_free_trial_before_catalog_finishes(self):
+        admin=self.admin()
+        owner=self.reseller(admin,'trial-owner@example.invalid')
+        other=self.reseller(admin,'trial-other@example.invalid')
+        self.add_dns(admin,'http://good.example.invalid',owner)
+        self.add_dns(admin,'http://other.example.invalid',other)
+        self.record_hosts()
+        provider=self.provider_code(owner)
+        self.assertEqual(self.mac_connect(provider,username='bad')[0],401)
+        self.assertFalse(any(x.get('mac')==MAC for x in self.admin_devices(admin)))
+        started=int(time.time())
+        status,job=self.mac_connect(provider)
+        self.assertEqual(status,202,job)
+        card=next(x for x in self.admin_devices(admin) if x['mac']==MAC)
+        self.assertEqual((card['category'],card['status'],card['group_id']),('trial','active',owner))
+        self.assertGreaterEqual(card['expires'],started+7*86400)
+        self.assertLessEqual(card['expires'],int(time.time())+7*86400)
+        first_expiry=card['expires'];code=card['code']
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM trial_operations WHERE code=?',(code,)).fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT count(*) FROM monthly_operations WHERE code=?',(code,)).fetchone()[0],0)
+        self.assertEqual(self.mac_connect(self.provider_code(other))[0],403) # queued, no reassignment
+        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual(self.mac_connect(self.provider_code(other))[0],403)
+        status,_=self.mac_connect(provider)
+        self.assertEqual(status,200)
+        self.assertEqual(next(x for x in self.admin_devices(admin) if x['code']==code)['expires'],first_expiry)
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())-1,code))
+        status,result=self.mac_connect(provider)
+        self.assertEqual(status,403,result)
+        self.assertEqual(result['state'],'expired')
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM trial_operations WHERE code=?',(code,)).fetchone()[0],1)
+
+    def test_token_login_grants_trial_and_preserves_reseller_scope(self):
+        admin=self.admin();owner=self.reseller(admin,'token-trial@example.invalid')
+        self.add_dns(admin,'http://good.example.invalid',owner)
+        device=self.new_device(admin,active=False)
+        started=int(time.time())
+        status,job,_=self.connect(device,self.provider_code(owner))
+        self.assertEqual(status,202,job)
+        card=next(x for x in self.admin_devices(admin) if x['code']==device['code'])
+        self.assertEqual((card['category'],card['status'],card['group_id']),('trial','active',owner))
+        self.assertGreaterEqual(card['expires'],started+7*86400)
+        self.assertLessEqual(card['expires'],int(time.time())+7*86400)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())-1,device['code']))
+        code,body,_=self.connect(device,self.provider_code(owner))
+        self.assertEqual(code,403,body)
+        self.assertEqual(body['state'],'expired')
+
     # -- (a) código do provedor ------------------------------------------
     def test_code_login_tries_next_active_dns_of_same_reseller(self):
         admin = self.admin()
